@@ -149,14 +149,11 @@ where
                 });
             }
         };
-        let reply = self
-            .transport
-            .send(request)
-            .await
-            .map_err(|source| SpeechCallError::Sdk {
-                class: "APIConnectionError",
-                message: source.to_string(),
-            })?;
+        let sent = self.transport.send(request).await;
+        let reply = sent.map_err(|source| SpeechCallError::Sdk {
+            class: "APIConnectionError",
+            message: source.to_string(),
+        })?;
         transport::content(reply).await
     }
 }

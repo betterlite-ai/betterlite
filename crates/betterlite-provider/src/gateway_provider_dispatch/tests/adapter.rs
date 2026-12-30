@@ -161,7 +161,7 @@ fn eden_chat_rejects_an_invalid_base() {
 
 fn eden_embedding() -> OperationRequest {
     let request = EmbeddingRequest::parse(
-        br#"{"model":"public","input":"hello","dimensions":2,"headers":{"x-test":"old"},
+        br#"{"model":"public","input":"hello","dimensions":2,"headers":{"x-test":"old","x-original":"kept"},
               "extra_headers":{"x-test":"caller","x-extra":"new"}}"#,
     )
     .unwrap();
@@ -205,6 +205,7 @@ fn gateway_sends_and_decodes_eden_embeddings() {
     assert!(call.http.headers["authorization"].is_sensitive());
     assert_eq!(call.http.headers["x-test"], "caller");
     assert_eq!(call.http.headers["x-extra"], "new");
+    assert_eq!(call.http.headers["x-original"], "kept");
     let body: Object = serde_json::from_slice(&call.http.body).unwrap();
     assert!(!body.contains_key("headers"));
     assert_eq!(body["model"], "openai/seller");
@@ -334,9 +335,10 @@ async fn eden_stream_projects_usage_cost() {
         &[("content-type", "text/event-stream")],
         concat!(
             "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data:  \n\n",
             "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":3},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\n",
             "data:  \ndata: {\"error\":{\"message\":\"slow down\",\"code\":429}}\n\n",
-            "data: [DONE]\n\n"
+            "data: [DONE] \n\n"
         ),
     );
     let upstream = serve(response, Duration::ZERO).unwrap();

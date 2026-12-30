@@ -15,7 +15,7 @@ pub(super) fn with_cost(raw: StreamResponse) -> StreamResponse {
         while let Some(bytes) = body.next().await {
             for event in parser.push(&bytes.map_err(io::Error::other)?).map_err(io::Error::other)? {
                 yield frame(&event)?;
-                if event == b"[DONE]" {
+                if event.trim_ascii() == b"[DONE]" {
                     return;
                 }
             }
@@ -28,10 +28,13 @@ pub(super) fn with_cost(raw: StreamResponse) -> StreamResponse {
 }
 
 fn frame(event: &[u8]) -> io::Result<Vec<u8>> {
-    if event == b"[DONE]" {
+    if event.trim_ascii() == b"[DONE]" {
         return Ok(b"data: [DONE]\n\n".to_vec());
     }
-    let payload = serde_json::from_slice(event)?;
+    // LiteLLM's _string_to_dict_parser reads text that is not JSON, a blank event included, as an empty chunk
+    let Ok(payload) = serde_json::from_slice(event) else {
+        return Ok(Vec::new());
+    };
     let data = match chunk_parser(&payload, NEW_ID, system_clock) {
         Ok(chunk) => text_completion_stream::without_nulls(serde_json::to_value(&chunk)?),
         Err(Provider { .. }) => payload,

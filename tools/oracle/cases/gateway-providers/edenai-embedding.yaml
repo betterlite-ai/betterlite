@@ -16,7 +16,7 @@ request:
     model: eden-embed
     input: hello
     dimensions: 2
-    headers: {x-tenant: a}
+    headers: {x-tenant: a, x-original: kept}
     extra_headers: {x-tenant: b, x-extra: c}
 upstream:
   - status: 200
@@ -26,4 +26,4 @@ upstream:
       data: [{object: embedding, embedding: [0.25, 0.5], index: 0}]
       model: openai/text-embedding-3-small
       usage: {prompt_tokens: 1, total_tokens: 1}
-compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type, x-tenant, x-extra], ignore: []}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type, x-tenant, x-extra, x-original], ignore: []}

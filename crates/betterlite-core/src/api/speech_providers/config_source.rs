@@ -59,10 +59,11 @@ impl SpeechConfigOperation for EdenConfig {
     fn map_openai_params(
         &self,
         _model: &str,
-        optional: Object,
+        optional_params: Object,
         options: &SpeechMappingOptions,
     ) -> (Option<SpeechVoice>, Object) {
-        let (voice, params) = edenai_speech::map_openai_params(options.voice.as_ref(), &optional);
+        let (voice, params) =
+            edenai_speech::map_openai_params(options.voice.as_ref(), &optional_params);
         (voice.map(SpeechVoice::Name), params)
     }
 }

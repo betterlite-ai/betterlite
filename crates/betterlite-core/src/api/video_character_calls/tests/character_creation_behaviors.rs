@@ -221,10 +221,12 @@ fn create_edenai_reaches_the_character_handler() {
     let mut fixture = Fixture::new();
     let mut call = full_create_call();
     call.custom_llm_provider = "edenai".to_owned();
-    let outcome = fixture
-        .create(&call)
-        .expect("the Eden video config is installed");
-    assert!(matches!(outcome, CharacterOutcome::Done(_)));
+    assert!(matches!(
+        fixture
+            .create(&call)
+            .expect("the Eden video config is installed"),
+        CharacterOutcome::Done(_)
+    ));
     let seen = &fixture.handler.creates[0];
     assert_eq!(seen.provider, "edenai");
     assert_eq!(seen.logged.custom_llm_provider.as_deref(), Some("edenai"));

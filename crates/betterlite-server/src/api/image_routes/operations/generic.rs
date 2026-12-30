@@ -14,7 +14,7 @@ use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::ImageResponse;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::edenai_common::EdenAiEnv;
-use betterlite_openai::edenai_image::media::{MediaPlan, PlanInput};
+use betterlite_openai::edenai_image::media::{MediaPlan, PlanInput, embedded_error_status};
 use betterlite_openai::edenai_image::{plan, request_body, transform_response};
 use betterlite_openai::image_generation::reply::ImageReplyError;
 use betterlite_openai::image_generation::transport::ImageGenerationTransport as _;
@@ -156,7 +156,7 @@ async fn eden_image(
     }
     let image_reply = transform_response(&raw.body, now_seconds()).map_err(|error| {
         let status = if let ImageReplyError::ResponseObject { status, .. } = &error {
-            *status
+            embedded_error_status(*status, &error.to_string())
         } else {
             502
         };

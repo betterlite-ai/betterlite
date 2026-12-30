@@ -3,6 +3,7 @@
 use secrecy::SecretString;
 use serde_json::Value;
 
+use super::media::embedded_error_status;
 use super::{
     PlanInput, SUPPORTED_PARAMS, map_openai_params, plan, request_body, transform_response,
 };
@@ -240,4 +241,22 @@ fn transform_response_maps_an_error_object_to_the_reply_error() {
 fn transform_response_maps_invalid_json_to_the_reply_error() {
     let error = transform_response(b"not json", NOW).unwrap_err();
     assert!(matches!(&error, ImageReplyError::Json(_)));
+}
+
+#[rstest::rstest]
+#[case::no_code(422, "slow down", 400)]
+#[case::request_timed_out(422, "Request timed out", 408)]
+#[case::timeout_error(429, "a Request Timeout Error here", 408)]
+#[case::generating(500, "Timed out generating response", 408)]
+#[case::read_timed_out(400, "The read operation timed out", 408)]
+#[case::rate_limit(429, "slow down", 429)]
+#[case::bad_request(400, "slow down", 400)]
+#[case::unprocessable_423(423, "locked", 423)]
+#[case::lower_case_timeout(422, "request timed out", 400)]
+fn embedded_error_status_follows_exception_type(
+    #[case] status: u16,
+    #[case] message: &str,
+    #[case] expected: u16,
+) {
+    assert_eq!(embedded_error_status(status, message), expected);
 }

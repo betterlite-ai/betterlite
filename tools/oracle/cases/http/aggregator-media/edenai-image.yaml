@@ -44,3 +44,15 @@ steps:
       upstream_headers: [authorization, content-type]
       ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
       body: whole
+  - name: embedded-error-without-code
+    request: *generate
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: slow down}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
