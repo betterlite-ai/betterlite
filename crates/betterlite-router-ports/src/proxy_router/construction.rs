@@ -9,15 +9,19 @@ use betterlite_models::model_metadata_resolution::names::{ModelCostMap, VertexMo
 use betterlite_models::model_registration::{
     CostMapFetcher, JsonObject, ModelCostEntries, ModelRegistry, RegistrationEnvironment,
 };
+use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_models::source::CatalogSnapshot;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_router::access_windows::window::access_windows_config_error;
 use betterlite_router::catalog_updates::admission::admit_provider;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
 use betterlite_router::catalog_updates::updater::{CatalogEffects, CatalogUpdater};
 use betterlite_router::deployment_clients::mismatch::credential_mismatch_warning;
-use betterlite_router::deployment_identity::construct::{Construction, ConstructionPolicy};
-use betterlite_router::deployment_identity::error::InvalidDeployment;
+use betterlite_router::deployment_identity::construct::{
+    Construction, ConstructionPolicy, Created, DeploymentInput, create_deployment,
+};
+use betterlite_router::deployment_identity::error::{DeploymentError, InvalidDeployment};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_pricing::PricingInputs;
 use betterlite_router::static_eligibility::environment::active_in_environment;
@@ -27,10 +31,11 @@ use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
 use super::error::ProxyRouterError;
+use super::follow::Replay;
 use super::model_info::RouterModelInfo;
-use super::parameters::provider_catalog;
+use super::parameters::{hosted, provider_catalog};
 use super::parts::RouterParts;
-use super::{Memberships, memberships};
+use super::{Memberships, memberships, text};
 
 // Registration must settle without downloading while the registry is locked.
 #[derive(Debug, thiserror::Error)]
@@ -175,12 +180,60 @@ pub(super) fn build_catalog(
     Ok(handle.load_full())
 }
 
+pub(super) type Environment<'call, 'resolution> =
+    RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
+
+pub(super) async fn attempt(
+    view: &Replay<'_>,
+    registry: &mut ModelRegistry,
+    shared: &Environment<'_, '_>,
+    input: &DeploymentInput,
+    pricing: &PricingInputs,
+) -> Result<Created, DeploymentError<NoFetchError>> {
+    let model = text(&input.litellm_params, "model").unwrap_or_default();
+    let declared = text(&input.litellm_params, "custom_llm_provider");
+    let priced = RouterModelInfo {
+        resolution: &view.resolution(model, declared),
+        ..*shared.lookup
+    };
+    let environment = RegistrationEnvironment {
+        lookup: &priced,
+        ..*shared
+    };
+    let policy = ConfigPolicy {
+        environment: view.router.environment.as_deref(),
+        timezones: view.router.timezones.clone(),
+        resolution: &view.resolution("", None),
+    };
+    let mut construction = Construction {
+        registry,
+        environment: &environment,
+        pricing,
+        policy: &policy,
+        new_id: || Uuid::new_v4().to_string(),
+        ignore_invalid_deployments: true,
+    };
+    create_deployment(&mut construction, input).await
+}
+
 pub struct RouterCosts {
     pub history: Memberships,
+    pub openai: CatalogCapabilities,
     pub providers: CatalogSnapshot,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
+}
+
+impl RouterCosts {
+    #[must_use]
+    pub fn metadata_snapshot(&self, model: &str, declared: Option<&str>) -> &CatalogSnapshot {
+        if hosted(model, declared) {
+            &self.snapshot
+        } else {
+            &self.providers
+        }
+    }
 }
 
 // Only inbound maps have a byte limit. Runtime registrations can extend an already validated map.
@@ -200,7 +253,12 @@ pub(super) fn registered_cost_map(
         catalog: Arc::new(provider_catalog(&snapshot.catalog, &history)),
         ..snapshot.as_ref().clone()
     };
+    let names = |set| history.get(&set).cloned().unwrap_or_default();
     Ok(Arc::new(RouterCosts {
+        openai: CatalogCapabilities {
+            chat_models: names(Set::OpenAiChatCompletion),
+            text_models: names(Set::OpenAiTextCompletion),
+        },
         history,
         providers,
         snapshot,
