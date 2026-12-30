@@ -27,6 +27,7 @@ use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_models::decisions::Json;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
+use futures_util::TryFutureExt as _;
 use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
@@ -195,10 +196,8 @@ where
                     Some(gateway) => gateway_context(&plan, gateway)?,
                     None => execute_context(&plan),
                 };
-                let result = match self.run_loop(&plan, initial, &transport, &context).await {
-                    Ok(follow_up) => outcome_of_loop(follow_up).await,
-                    Err(error) => Err(error),
-                };
+                let follow_up = self.run_loop(&plan, initial, &transport, &context);
+                let result = follow_up.and_then(outcome_of_loop).await;
                 // A follow-up model call failed inside the loop, and the loop can only report its own error type.
                 let failure = transport
                     .failure
