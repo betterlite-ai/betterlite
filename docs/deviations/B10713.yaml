@@ -6,9 +6,12 @@ deviations:
   - what: When a Router deployment's own cost map entry is billed, betterlite lays its rates over the backend model's catalog record and sets a missing input or output token rate to 0, so rates LiteLLM's standalone entry lacks (cache reads without an input rate, long-context and audio rates) still come from the catalog.
     why: The catalog record carries the multipliers and provider fields the billing needs; the token rates a deployment omits are zeroed, as get_model_info does, and the tests only exercise plain text tokens.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6111-L6129
-  - what: Retained registrations live in one process-wide table that only mock stream billing reads; the stripped shared-key entry a Router deployment registers is not stored.
+  - what: Retained registrations live in one table the native module creates when the interpreter imports it, and only mock stream billing reads it; the stripped shared-key entry a Router deployment registers is not stored.
     why: Non-mock cost paths are outside this task, and the stripped entry carries no prices, so storing it changes no cost.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10115-L10125
+  - what: The retained table holds at most 4096 keys. Once it is full, a call that would register a new key fails with a 400 BadRequestError naming the limit, while a key already in the table still takes new rates.
+    why: litellm.model_cost grows by one entry per new model or deployment id with custom rates and never shrinks, so a caller that varies the model name could grow the process without bound.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5529-L5541
   - what: A ModelResponse streamed as a mock, per call or as a Router default, raises ValueError past 128 choices or 16 MiB before it is converted to a chunk, the same limits a supplied chunk already has.
     why: convert_model_response_to_streaming copies every choice and message, so an unbounded mock could take any amount of memory before the SDK rejects it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L967-L971

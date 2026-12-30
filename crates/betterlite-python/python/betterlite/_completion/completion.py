@@ -33,7 +33,7 @@ from betterlite._completion.stream import (
     response_from_wire,
 )
 from betterlite._completion.wire import RESPONSE
-from betterlite._native import NativeChatStream, NativeError, NativeSession
+from betterlite._native import REGISTERED_PRICES, NativeChatStream, NativeError, NativeSession
 from betterlite.llms.base_llm.base_utils import ResponseFormatModel
 from betterlite.types.utils import Message, ModelResponse, ModelResponseStream, StreamingChoices
 
@@ -140,19 +140,19 @@ def outcome_from_native(answer: str | NativeChatStream) -> CompletionOutcome:
             return CustomStreamWrapper(answer)
 
 
-def call_sync(text: str) -> CompletionOutcome:
+def call_sync(session: NativeSession, text: str) -> CompletionOutcome:
     answer: str | NativeChatStream
     try:
-        answer = NativeSession("{}").completion(text)
+        answer = session.completion(text)
     except NativeError as error:
         raise_native_error(error)
     return outcome_from_native(answer)
 
 
-async def call_async(text: str) -> CompletionOutcome:
+async def call_async(session: NativeSession, text: str) -> CompletionOutcome:
     answer: str | NativeChatStream
     try:
-        answer = await NativeSession("{}").acompletion(text)
+        answer = await session.acompletion(text)
     except NativeError as error:
         raise_native_error(error)
     return outcome_from_native(answer)
@@ -182,40 +182,47 @@ def completion_from_arguments(
         raise ValueError("model param not passed in.")
     reject_unsupported_arguments(values)
     check_mock_tiers(values)
-    logger_fn = values.pop("logger_fn", None)
-    if logger_fn is not None:
+    if values.pop("logger_fn", None) is not None:
         LOGGER.warning("logger_fn is not called: the completion runs in Rust")
     provider = provider_name(values.get("custom_llm_provider"))
     timeout = values.pop("timeout", None)
     forwarded_timeout = None if timeout is None else timeout_value(timeout)
     acompletion_flag = values.get("acompletion")
-    if values.get("mock_timeout") is True and forwarded_timeout is not None:
-        if acompletion_flag is True:
-            return araise_mock_timeout(forwarded_timeout, model)
-        raise_mock_timeout(forwarded_timeout, model)
-    forwarded: dict[str, JsonValue] = {
-        "model": model,
-        "messages": MESSAGES.validate_python(values.pop("messages", [])),
-    }
+    timed_out = values.get("mock_timeout") is True and forwarded_timeout is not None
+    if timed_out and acompletion_flag is True:
+        return araise_mock_timeout(forwarded_timeout, model)
+    messages = MESSAGES.validate_python(values.pop("messages", []))
+    forwarded: dict[str, JsonValue] = {"model": model, "messages": messages}
     response_format = values.pop("response_format", None)
     if response_format is not None:
         forwarded["response_format"] = response_format_value(response_format)
     if forwarded_timeout is not None:
         forwarded["timeout"] = forwarded_timeout
     mock_response = values.pop("mock_response", None)
-    if mock_response is not None:
-        stream = values.get("stream") is True
-        forwarded["mock_response"] = mock_value(mock_response, model, provider, stream=stream)
     forwarded |= {
         name: JSON.validate_python(value)
         for name, value in values.items()
         if value is not None and name not in SKIPPED_KWARGS
     }
     payload: dict[str, JsonValue] = {"arguments": forwarded, "settings": settings_snapshot()}
+    session = NativeSession.priced("{}", REGISTERED_PRICES)
+    # completion() registers prices before mock_completion runs, and Python raises some mocks itself
+    if timed_out or mock_response is not None:
+        # a stand-in keeps the plan a mock, and the real value replaces it once Python encodes it
+        forwarded["mock_response"] = "registered"
+        try:
+            session.register_prices(json.dumps(payload))
+        except NativeError as error:
+            raise_native_error(error)
+    if timed_out:
+        raise_mock_timeout(forwarded_timeout, model)
+    if mock_response is not None:
+        stream = values.get("stream") is True
+        forwarded["mock_response"] = mock_value(mock_response, model, provider, stream=stream)
     text = json.dumps(payload)
     if acompletion_flag is True:
-        return call_async(text)
-    return call_sync(text)
+        return call_async(session, text)
+    return call_sync(session, text)
 
 
 def completion(
