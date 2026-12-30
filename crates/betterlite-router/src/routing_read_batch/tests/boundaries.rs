@@ -1,11 +1,16 @@
 use std::collections::BTreeMap;
 use std::slice;
+use std::sync::Mutex;
 
 use super::support::{
-    BreakerTestClock, MemoryStore, TestClock, counter, key, read_keys, read_once, real_store, seed,
-    seed_remote, tier, tier_capped, tiers, usage, values,
+    BreakerTestClock, MemoryStore, TestClock, counter, key, keys, read_keys, read_once, real_store,
+    seed, seed_remote, tier, tier_capped, tiers, usage, values,
 };
-use crate::routing_read_batch::local::{DEFAULT_LOCAL_TTL_SECONDS, DEFAULT_READ_EXPIRY_SECONDS};
+use crate::cooldown_state::record::CooldownRecord;
+use crate::routing_read_batch::local::{
+    DEFAULT_LOCAL_TTL_SECONDS, DEFAULT_MAX_LAST_READS, DEFAULT_MAX_LOCAL_ENTRIES,
+    DEFAULT_READ_EXPIRY_SECONDS, LocalEntry, LocalTier, ReadTierSettings, TierState,
+};
 use crate::routing_read_batch::read::apply_prefetched;
 use crate::routing_read_batch::store::ReadWarning;
 use crate::routing_read_batch::{RequestReads, RoutingPrefetch, RoutingReadBatch};
@@ -556,4 +561,228 @@ fn apply_prefetched_requires_a_covered_key() {
         apply_prefetched(&cooldown, &[first, key("c")], &fetched, &values),
         None
     );
+}
+
+#[test]
+fn entry_promotion_order() {
+    let clock = TestClock::new();
+    let batch = keys(&["z", "b", "a"]);
+    let fetched = values(&[("z", 1), ("b", 2), ("a", 3)]);
+    let promoted = tier_capped(&clock, 2, DEFAULT_MAX_LAST_READS);
+    assert_eq!(
+        promoted.apply(&batch, &[None, None, None], &fetched),
+        [Some(counter(1)), Some(counter(2)), Some(counter(3))]
+    );
+    let survivors = [None, Some(counter(2)), Some(counter(3))];
+    assert_eq!(promoted.batch_get(&batch), survivors);
+    let backfilled = tier_capped(&clock, 2, DEFAULT_MAX_LAST_READS);
+    backfilled.backfill(&batch[..2], &fetched);
+    assert_eq!(backfilled.batch_get(&batch[..1]), [Some(counter(1))]);
+    backfilled.backfill(&batch[2..], &fetched);
+    assert_eq!(backfilled.batch_get(&batch), survivors);
+}
+
+#[test]
+fn reservation_order() {
+    let clock = TestClock::new();
+    let reads = tier_capped(&clock, DEFAULT_MAX_LOCAL_ENTRIES, 2);
+    let held = keys(&["z", "b"]);
+    assert_eq!(reads.prepare(&held).reservation.due, held);
+    clock.set(5.0_f64);
+    let batch = keys(&["a", "z", "b"]);
+    assert_eq!(reads.prepare(&batch).reservation.due, batch);
+    assert!(reads.state.lock().unwrap().last_reads.keys().eq(&held));
+}
+
+#[test]
+fn reservation_renewal() {
+    let clock = TestClock::new();
+    let reads = tier_capped(&clock, DEFAULT_MAX_LOCAL_ENTRIES, 3);
+    let [first, second, third] = [key("z"), key("b"), key("a")];
+    assert_eq!(
+        reads.prepare(slice::from_ref(&first)).reservation.due.len(),
+        1
+    );
+    clock.set(1.0_f64);
+    assert_eq!(
+        reads
+            .prepare(slice::from_ref(&second))
+            .reservation
+            .due
+            .len(),
+        1
+    );
+    clock.set(10.0_f64);
+    let renewed = [first.clone(), third.clone()];
+    assert_eq!(reads.prepare(&renewed).reservation.due, renewed);
+    clock.set(11.0_f64);
+    let renewal = reads.prepare(slice::from_ref(&second));
+    assert_eq!(renewal.reservation.due, [second.clone()]);
+    let dropped = [second.clone(), third.clone()];
+    assert!(reads.state.lock().unwrap().last_reads.keys().eq(&dropped));
+    assert_eq!(
+        reads.prepare(slice::from_ref(&first)).reservation.due.len(),
+        1
+    );
+    reads.release(&renewal.reservation);
+    let state = reads.state.lock().unwrap();
+    assert!(state.last_reads.keys().eq(&[third, first, second.clone()]));
+    assert_eq!(state.last_reads.get(&second), Some(&1.0_f64));
+    drop(state);
+}
+
+#[test]
+fn earliest_resident_expires() {
+    let clock = TestClock::new();
+    let mut memory = tier_capped(&clock, 2, DEFAULT_MAX_LAST_READS);
+    memory.settings.backfill_ttl_seconds = 40.0_f64;
+    seed(&memory, &key("late"), counter(1));
+    memory.settings.backfill_ttl_seconds = 14.0_f64;
+    seed(&memory, &key("early"), counter(2));
+    clock.set(3.0_f64);
+    memory.settings.backfill_ttl_seconds = 4.0_f64;
+    seed(&memory, &key("new"), counter(3));
+    assert_eq!(
+        memory.batch_get(&keys(&["late", "early", "new"])),
+        [Some(counter(1)), None, Some(counter(3))]
+    );
+}
+
+#[test]
+fn write_prunes_at_the_exact_deadline() {
+    let clock = TestClock::new();
+    let memory = tier(&clock, Some(10.0_f64), 10.0);
+    seed(&memory, &key("a"), counter(1));
+    clock.set(10.0_f64);
+    seed(&memory, &key("b"), counter(2));
+    assert_eq!(
+        memory.batch_get(&keys(&["a", "b"])),
+        [None, Some(counter(2))]
+    );
+}
+
+#[test]
+fn zero_capacities_keep_nothing() {
+    let clock = TestClock::new();
+    let memory = tier_capped(&clock, 0, 0);
+    let missing = key("a");
+    seed(&memory, &missing, counter(1));
+    assert_eq!(memory.batch_get(slice::from_ref(&missing)), [None]);
+    assert_eq!(
+        memory
+            .prepare(slice::from_ref(&missing))
+            .reservation
+            .due
+            .len(),
+        1
+    );
+    assert_eq!(
+        memory
+            .prepare(slice::from_ref(&missing))
+            .reservation
+            .due
+            .len(),
+        1
+    );
+    assert!(memory.state.lock().unwrap().last_reads.is_empty());
+}
+
+fn record_at(timestamp: f64, cooldown_time: f64) -> CooldownRecord {
+    CooldownRecord {
+        exception_received: String::new(),
+        status_code: "429".to_owned(),
+        timestamp,
+        cooldown_time,
+    }
+}
+
+// the local write CooldownCache.add makes, with the expiry it keeps or starts
+fn cool(memory: &LocalTier<CooldownRecord>, raw: &str, record: CooldownRecord, expires_at: f64) {
+    let entry = LocalEntry {
+        value: record,
+        expires_at,
+    };
+    memory.state.lock().unwrap().entries.insert(key(raw), entry);
+}
+
+// 200 cooldowns promoted at second 3 and corrected as active_from_results does: z0 ends at 11, the rest at 37
+fn promoted(clock: &TestClock) -> LocalTier<CooldownRecord> {
+    clock.set(3.0_f64);
+    let memory = LocalTier {
+        settings: ReadTierSettings {
+            backfill_ttl_seconds: DEFAULT_LOCAL_TTL_SECONDS,
+            read_expiry_seconds: 1.0_f64,
+            max_entries: DEFAULT_MAX_LOCAL_ENTRIES,
+            max_last_reads: DEFAULT_MAX_LAST_READS,
+        },
+        clock: clock.handle(),
+        state: Mutex::new(TierState::default()),
+    };
+    let ids: Vec<_> = (0..200_u16)
+        .map(|index| key(&format!("z{index}")))
+        .collect();
+    let fetched: BTreeMap<_, _> = ids
+        .iter()
+        .map(|id| {
+            let seconds = if id.as_ref() == "z0" {
+                11.0_f64
+            } else {
+                37.0_f64
+            };
+            (id.clone(), record_at(0.0_f64, seconds))
+        })
+        .collect();
+    let merged = memory.apply(&ids, &vec![None; ids.len()], &fetched);
+    assert_eq!(merged.len(), 200);
+    for (id, record) in fetched {
+        let deadline = record.cooldown_time;
+        cool(&memory, id.as_ref(), record, deadline);
+    }
+    memory
+}
+
+#[test]
+fn write_during_shared_miss() {
+    let clock = TestClock::new();
+    let memory = promoted(&clock);
+    let missing = key("a");
+    let pending = memory.prepare(slice::from_ref(&missing));
+    assert_eq!(pending.reservation.due, [missing.clone()]);
+    cool(&memory, "a", record_at(3.0_f64, 20.0_f64), 23.0_f64);
+    let merged = memory.apply(slice::from_ref(&missing), &pending.local, &BTreeMap::new());
+    assert_eq!(merged, [None]);
+    let state = memory.state.lock().unwrap();
+    assert!(state.entries.get(&key("z0")).is_none());
+    let written = state.entries.get(&missing).map(|entry| entry.expires_at);
+    assert_eq!(written, Some(23.0_f64));
+    assert_eq!(state.entries.ordered.len(), 200);
+    drop(state);
+}
+
+#[test]
+fn overwrite_at_capacity() {
+    let clock = TestClock::new();
+    let memory = promoted(&clock);
+    let missing = key("a");
+    let pending = memory.prepare(slice::from_ref(&missing));
+    cool(&memory, "a", record_at(3.0_f64, 4.0_f64), 7.0_f64);
+    assert!(
+        memory
+            .state
+            .lock()
+            .unwrap()
+            .entries
+            .get(&key("z0"))
+            .is_none()
+    );
+    cool(&memory, "z1", record_at(3.0_f64, 41.0_f64), 37.0_f64);
+    let merged = memory.apply(slice::from_ref(&missing), &pending.local, &BTreeMap::new());
+    assert_eq!(merged, [None]);
+    let state = memory.state.lock().unwrap();
+    assert!(state.entries.get(&missing).is_none());
+    let resident = state.entries.get(&key("z1")).unwrap();
+    assert_eq!(resident.value, record_at(3.0_f64, 41.0_f64));
+    assert_eq!(resident.expires_at.to_bits(), 37.0_f64.to_bits());
+    assert_eq!(state.entries.ordered.len(), 199);
+    drop(state);
 }
