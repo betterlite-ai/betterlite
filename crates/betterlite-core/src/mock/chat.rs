@@ -61,6 +61,7 @@ type Cost = Result<(rust_decimal::Decimal, PriceRecord), BilledTokenError>;
 #[derive(Debug, Default)]
 pub struct Rates<'tier> {
     pub service_tier: Option<&'tier str>,
+    pub base_model: Option<&'tier str>,
     pub request: PriceRecord,
     pub registered: PriceRecord,
     pub tiers: Option<Vec<Tier>>,
@@ -69,7 +70,9 @@ pub fn stream_cost(first: &Chunk, view: &UsageView, store: &Store, rates: Rates<
     let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
     let provider = field("custom_llm_provider");
     let custom = rates.request.keys().any(|key| key != "litellm_provider");
-    let reported = field("provider_response_model").filter(|name| !custom && *name != first.model);
+    let response = field("provider_response_model");
+    let named = rates.base_model.or(response);
+    let reported = named.filter(|name| !custom && *name != first.model);
     let prices = mock_prices(Store::from(store.load()));
     let lookup = |model: &str| prices.effective_priced_model(model, provider);
     let chosen = reported.and_then(lookup);
@@ -222,10 +225,8 @@ fn content_choices(content: &str, plan: &MockPlan<'_>) -> Result<Vec<MockChatCho
 }
 // ChatCompletionMessageToolCall fills a uuid id and the function type, and a missing argument list is empty
 fn wire_tool_call(call: &MockToolCall) -> ToolCall {
-    let id = call
-        .id
-        .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let fresh = || Uuid::new_v4().to_string();
+    let id = call.id.clone().unwrap_or_else(fresh);
     let kind = call.kind.clone().unwrap_or_else(|| "function".to_owned());
     ToolCall {
         id,

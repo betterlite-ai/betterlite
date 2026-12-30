@@ -135,6 +135,7 @@ pub(super) async fn bill_usage(
     let (tiers, applied) = applied_rates(&request, &registered);
     let search = get_web_search_options(&call.call.non_default_params);
     let options = search.map_err(serde_json::Error::custom)?;
+    let base = call.call.base_model.clone();
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
         let store = Store::bundled();
@@ -144,6 +145,7 @@ pub(super) async fn bill_usage(
         if let (None, Some(first)) = (usage.cost, history.first()) {
             let rates = Rates {
                 service_tier: tier.as_deref(),
+                base_model: base.as_deref(),
                 request: from_value(to_value(request)?)?,
                 registered: from_value(to_value(registered)?)?,
                 tiers: from_value(to_value(tiers)?)?,
