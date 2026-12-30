@@ -196,8 +196,7 @@ def completion_from_arguments(
     response_format = values.pop("response_format", None)
     if response_format is not None:
         forwarded["response_format"] = response_format_value(response_format)
-    if forwarded_timeout is not None:
-        forwarded["timeout"] = forwarded_timeout
+    values["timeout"] = forwarded_timeout
     mock_response = values.pop("mock_response", None)
     forwarded |= {
         name: JSON.validate_python(value)

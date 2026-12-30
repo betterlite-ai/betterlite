@@ -35,7 +35,7 @@ def billed(library: str, model: str) -> list[float]:
         ),
     ],
 )
-def test_raised_mock_keeps_its_prices(
+def test_raised_mock_keeps_prices(
     model: str, mock: str | Exception | None, raised: type[Exception]
 ) -> None:
     # Python raises each of these itself, after completion() has registered the call's prices
@@ -47,7 +47,7 @@ def test_raised_mock_keeps_its_prices(
     assert billed("betterlite", model) == pytest.approx((1.0, 1.0))
 
 
-def test_async_timeout_mock_registers_nothing() -> None:
+def test_async_timeout_no_prices() -> None:
     # acompletion raises its mock timeout before completion() registers, so the catalog price stays
     model = "openai/gpt-4.1-nano"
     pending = completion(
