@@ -8,6 +8,7 @@ use betterlite_error::error::ErrorClass::{
 };
 use betterlite_error::error::class_message;
 use betterlite_error::openai::OpenaiSdkBody;
+use betterlite_http::proxy::outbound::text_headers;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_execution::{
@@ -25,8 +26,26 @@ use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::Shape;
 use betterlite_streaming::stream_chunk_shaping::{StreamShapeError, records::StreamChunk};
+use http::HeaderMap;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
+
+// SecretHeaders has already discarded repeated fields, but the SDK source still owns the original response.
+pub(crate) fn status_headers(error: &TextCompletionError) -> Option<&HeaderMap> {
+    if let ErrorSource::Sdk(source) = error.source.as_ref()
+        && let SdkError::Status(details) = source.as_ref()
+    {
+        return Some(&details.headers);
+    }
+    None
+}
+
+impl NativeTextErrorPayload {
+    fn set_headers(&mut self, headers: &HeaderMap) {
+        self.response_headers = Some(ResponseHeaders::from(headers).0);
+        self.provider_headers = Some(text_headers(headers));
+    }
+}
 
 // handler.py wraps a failed create() in OpenAIError with status 500 unless it has one; a raw status error keeps the body the SDK parsed
 pub(super) fn refused(
@@ -53,7 +72,11 @@ pub(super) fn refused(
     };
     let mapped = provider_failure(&RawSource::Stream(&error), named, redactor);
     let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
-    payload.response_headers = error.headers.map(|fields| fields.0.into_iter().collect());
+    if let Some(headers) = status_headers(&error) {
+        payload.set_headers(headers);
+    } else {
+        payload.response_headers = error.headers.map(|fields| fields.0.into_iter().collect());
+    }
     (mapped, Box::new(payload))
 }
 
@@ -80,7 +103,7 @@ fn status_failure(
     } else {
         payload.body = matches!(*mapped.0, RateLimit(_) | InternalServer(_)).then_some(body);
     }
-    payload.response_headers = Some(ResponseHeaders::from(&details.headers).0);
+    payload.set_headers(&details.headers);
     (mapped, Box::new(payload))
 }
 

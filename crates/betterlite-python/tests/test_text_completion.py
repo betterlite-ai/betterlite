@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar, Final, Protocol, TypeVar, runtime_checkable
 
 import pytest
+from httpx2 import Headers
 from pydantic import InstanceOf, JsonValue, TypeAdapter
 from typing_extensions import TypedDict
 
@@ -25,7 +26,6 @@ from betterlite.exceptions import (
     Timeout,
     UnsupportedParamsError,
 )
-from betterlite.exceptions._http import Headers
 from betterlite.main import atext_completion, text_completion
 from betterlite.router import Router
 from betterlite.types.utils import TextCompletionResponse
@@ -77,10 +77,8 @@ USAGE: Final[dict[str, JsonValue]] = {
 }
 AUTH_BODY: Final[dict[str, JsonValue]] = {
     "error": {
-        "message": AUTH_TEXT,
-        "type": "invalid_request_error",
-        "param": None,
-        "code": "invalid_api_key",
+        "message": AUTH_TEXT, "type": "invalid_request_error",
+        "param": None, "code": "invalid_api_key",
     }
 }
 
@@ -342,6 +340,8 @@ class TextHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", JSON_TYPE)
         self.send_header("Retry-After", "7")
         self.send_header("X-Request-ID", "req-42")
+        self.send_header("WWW-Authenticate", 'Basic realm="one,two"')
+        self.send_header("WWW-Authenticate", "Bearer")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
@@ -938,6 +938,8 @@ def test_text_open_headers(
             headers = failure.litellm_response_headers
             assert headers["Retry-After"] == "7"
             assert headers["X-Request-ID"] == "req-42"
+            assert headers.get_list("WWW-Authenticate") == ['Basic realm="one,two"', "Bearer"]
+            assert headers["www-authenticate"] == 'Basic realm="one,two", Bearer'
         case AuthenticationError():
             pytest.fail("missing provider headers")
     response = error.response

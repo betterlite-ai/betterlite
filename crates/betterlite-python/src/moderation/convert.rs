@@ -141,6 +141,8 @@ pub(crate) struct NativeTextErrorPayload {
     pub(crate) body: Option<OpenaiSdkBody>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) response_headers: Option<IndexMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_headers: Option<Vec<(String, String)>>,
 }
 
 impl NativeTextErrorPayload {
@@ -161,6 +163,7 @@ impl NativeTextErrorPayload {
             sdk_body: None,
             body: None,
             response_headers: None,
+            provider_headers: None,
         }
     }
 }

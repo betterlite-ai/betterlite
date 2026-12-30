@@ -10,11 +10,11 @@ use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure,
 };
 use betterlite_openai::text_completion_transport::logging::SecretHeaders;
-use betterlite_openai::text_completion_transport::sdk::{SdkError, StatusError};
+use betterlite_openai::text_completion_transport::sdk::{self, SdkError, StatusError};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
-use http::HeaderValue;
-use http::header::RETRY_AFTER;
+use http::header::{RETRY_AFTER, WWW_AUTHENTICATE};
+use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::iter::once;
@@ -116,6 +116,21 @@ fn wrapped_headers() -> TextCompletionFailure {
     TextCompletionFailure::Wrapped(error)
 }
 
+fn challenges() -> TextCompletionFailure {
+    let mut headers = HeaderMap::new();
+    headers.append(RETRY_AFTER, HeaderValue::from_static("7"));
+    headers.append(WWW_AUTHENTICATE, HeaderValue::from_static("Basic"));
+    headers.append(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    let wrapped = SecretHeaders::from_response(&headers);
+    let source = sdk::status_error(401, headers, b"authentication required");
+    TextCompletionFailure::Wrapped(TextCompletionError {
+        status: ErrorStatus::Code(401),
+        message: source.to_string(),
+        headers: Some(wrapped),
+        source: Box::new(ErrorSource::Sdk(Box::new(source))),
+    })
+}
+
 #[rstest]
 #[case::wrapped(
     TextCompletionFailure::Wrapped(sdk_error(ErrorStatus::Missing, KEYWORD)),
@@ -161,7 +176,10 @@ enum Body {
 #[case::server(status_error(500, "server failed"), Body::Constructor)]
 #[case::conflict(status_error(409, "conflict"), Body::Absent)]
 #[case::wrapped(wrapped_headers(), Body::Absent)]
+#[case::challenges(challenges(), Body::Absent)]
 fn open_payload(#[case] failure: TextCompletionFailure, #[case] body: Body) {
+    let repeated = matches!(&failure, TextCompletionFailure::Wrapped(error)
+        if error.status == ErrorStatus::Code(401));
     let redactor = TextSession::build(r#"{"environment":{}}"#)
         .unwrap()
         .redactor;
@@ -181,6 +199,16 @@ fn open_payload(#[case] failure: TextCompletionFailure, #[case] body: Body) {
     );
     let headers = payload.response_headers.unwrap();
     assert_eq!(headers.get("retry-after").map(String::as_str), Some("7"));
+    if repeated {
+        assert_eq!(headers.get("www-authenticate").unwrap(), "Basic, Bearer");
+        let pairs = payload.provider_headers.unwrap();
+        let values = pairs.iter().filter(|(name, _)| name == "www-authenticate");
+        assert!(
+            values
+                .map(|(_, value)| value.as_str())
+                .eq(["Basic", "Bearer"])
+        );
+    }
 }
 
 // One text event, then a frame every 50 ms for two seconds: comments alone never end a read.

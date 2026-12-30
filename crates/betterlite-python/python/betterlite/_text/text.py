@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Mapping
 from typing import Annotated, Final, Literal, Protocol, TypeAlias, runtime_checkable
 
+from httpx2 import Headers
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict, override
 
@@ -21,7 +22,6 @@ from betterlite._endpoints import (
 )
 from betterlite._native import NativeTextError, NativeTextSession
 from betterlite._text.stream import ChunkList, TextCompletionStreamWrapper
-from betterlite.exceptions._http import Headers
 from betterlite.types.utils import ModelResponse, TextChoices, TextCompletionResponse
 from betterlite.types.utils.text_completion import HiddenParams
 
@@ -33,14 +33,8 @@ NAMED_ARGUMENTS: Final[tuple[str, ...]] = (
     "custom_llm_provider",
 )
 SKIPPED_KWARGS: Final[tuple[str, ...]] = (
-    "acompletion",
-    "client",
-    "litellm_logging_obj",
-    "logger_fn",
-    "model_list",
-    "prompt",
-    "shared_session",
-    "text_completion",
+    "acompletion", "client", "litellm_logging_obj", "logger_fn",
+    "model_list", "prompt", "shared_session", "text_completion",
 )
 CHAT_AWAITABLE: Final = "the chat fallback answered an awaitable to a synchronous call"
 
@@ -68,12 +62,15 @@ class ChatWire(BaseModel):
     kind: Literal["chat"]
     messages: list[JsonValue]
 
+class StreamPayload(ErrorPayload):
+    provider_headers: NotRequired[list[tuple[str, str]]]
+
 class ChunksWire(BaseModel):
     kind: Literal["chunks"]
     chunks: list[str]
     model: str | None = None
     provider: str | None = None
-    error: ErrorPayload | None = None
+    error: StreamPayload | None = None
 
 @runtime_checkable
 class StreamError(Protocol):
@@ -243,7 +240,8 @@ def chunk_stream(
 ) -> TextCompletionStreamWrapper:
     chunks = FailedChunks(wire.chunks)
     if wire.error is not None:
-        headers = wire.error.get("response_headers")
+        headers = wire.error.get("provider_headers")
+        fields = wire.error.get("response_headers") if headers is None else headers
         # Only the sync wrapper names a provider. Its synthetic response has no upstream headers.
         if provider is not None:
             wire.error.pop("response_headers", None)
@@ -251,7 +249,9 @@ def chunk_stream(
         match chunks.error:
             case StreamError() as failure:
                 failure.model = model
-                failure.litellm_response_headers = None if headers is None else Headers(headers)
+                failure.litellm_response_headers = (
+                    None if fields is None else Headers(fields, encoding="utf-8")
+                )
             case BaseException():
                 pass
     named: dict[str, CallValue] = {**values, "model": model, "custom_llm_provider": provider}

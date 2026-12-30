@@ -76,7 +76,11 @@ impl Errors {
                     ErrorStatus::Null => None,
                     ErrorStatus::Code(code) => Some(code),
                 };
-                let headers = wrapped.headers.map(|fields| fields.0.into_iter().collect());
+                let headers = if let Some(raw) = stream::status_headers(&wrapped) {
+                    Some(ResponseHeaders::from(raw))
+                } else {
+                    wrapped.headers.map(|fields| fields.0.into_iter().collect())
+                };
                 (wrapped.message, code, None, headers)
             }
             TextCompletionFailure::Raw(SdkError::Status(details)) => {
