@@ -675,14 +675,14 @@ async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
     };
     let agents = SettingsGroupWriter {
         shared: Arc::clone(&state.shared),
-        pending: Arc::default(),
+        order: Arc::default(),
     };
     port.get_config().await.unwrap();
     let first = names_listed(&["docs", "docs"]);
     let groups = vec![String::from("agent-1")];
     let (published, made_public) = join(
         port.save_config(first),
-        agents.save_public_groups(&groups, Arc::new(PublicAgentGroups::default())),
+        agents.save_public_groups(groups, Arc::new(PublicAgentGroups::default())),
     )
     .await;
     published.unwrap();
@@ -690,7 +690,7 @@ async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
     assert_lists(&path, &["docs", "docs"], &["agent-1"]).await;
     let regrouped = vec![String::from("agent-2")];
     let (regrouped_saved, cleared) = join(
-        agents.save_public_groups(&regrouped, Arc::new(PublicAgentGroups::default())),
+        agents.save_public_groups(regrouped, Arc::new(PublicAgentGroups::default())),
         port.save_config(names_listed(&[])),
     )
     .await;
@@ -749,11 +749,11 @@ async fn two_single_agent_publications_at_once_keep_both_agents_in_the_file() {
     let state = publication_file_state(path.clone());
     let first = SettingsGroupWriter {
         shared: Arc::clone(&state.shared),
-        pending: Arc::default(),
+        order: Arc::default(),
     };
     let second = SettingsGroupWriter {
         shared: Arc::clone(&state.shared),
-        pending: Arc::default(),
+        order: Arc::default(),
     };
     let (first_groups, second_groups) =
         (PublicAgentGroups::default(), PublicAgentGroups::default());

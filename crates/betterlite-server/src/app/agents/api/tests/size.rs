@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use betterlite_config::sections::includes::{ConfigMap, MAX_CONFIG_BYTES};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupConfigWriter as _;
+use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
+    PublicGroupConfigWriter as _, PublicGroupStore as _,
+};
 use tempfile::tempdir;
 use tokio::fs;
 
@@ -42,13 +44,15 @@ async fn a_save_over_the_size_limit_keeps_the_file() {
     fs::write(&path, &source).await.unwrap();
     let state = state_for(&config(MASTER, &[]));
     point_config(&state, path.clone(), false).await;
+    let running = PublicAgentGroups::default();
     let failure = writer_over(&state)
-        .save_public_groups(&names(&["agent-1"]), Arc::new(PublicAgentGroups::default()))
+        .save_public_groups(names(&["agent-1"]), Arc::new(running.clone()))
         .await
         .unwrap_err();
     assert!(matches!(
         write_error(&failure),
         GroupWriteError::TooLarge { .. }
     ));
+    assert_eq!(running.groups(), Some(names(&["agent-1"])));
     assert_eq!(fs::read(&path).await.unwrap(), source);
 }

@@ -71,20 +71,12 @@ pub struct GroupAppend {
 
 impl GroupAppend {
     #[must_use]
-    pub fn already_public(&self, current: &[String]) -> bool {
-        current
-            .iter()
-            .any(|listed_id| self.known_ids.contains(listed_id))
-    }
-
-    // the list with the agent appended, or None when one of its ids is listed already
-    #[must_use]
-    pub fn appended(self, mut current: Vec<String>) -> Option<Vec<String>> {
-        if self.already_public(&current) {
-            return None;
+    pub fn append_to(self, current: &mut Vec<String>) -> bool {
+        if current.iter().any(|id| self.known_ids.contains(id)) {
+            return false;
         }
         current.push(self.agent_id);
-        Some(current)
+        true
     }
 }
 
@@ -98,9 +90,9 @@ pub trait PublicGroupConfigWriter: Send + Sync {
     ) -> Result<Option<Vec<String>>, PortFailure>;
     async fn save_public_groups(
         &self,
-        groups: &[String],
+        groups: Vec<String>,
         running: Arc<dyn PublicGroupStore>,
-    ) -> Result<(), PortFailure>;
+    ) -> Result<Vec<String>, PortFailure>;
 }
 
 // fire_kill_switch: the mount supplies the client and the route callers get whatever came back

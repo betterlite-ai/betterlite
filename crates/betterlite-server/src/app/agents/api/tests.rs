@@ -5,7 +5,7 @@ mod size;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -44,7 +44,6 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::callback_config::ports::ConfigSaver;
 use betterlite_server_ops::config_fields::ports::object_entries;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
-use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
@@ -57,7 +56,7 @@ use tower::ServiceExt as _;
 
 use super::ActivityPrivileges;
 use super::embedder::InferenceAgentEmbedders;
-use super::group_writer::{GroupWriteError, SettingsGroupWriter, database_edit};
+use super::group_writer::{GroupWriteError, SettingsGroupWriter};
 use super::public_groups::{PublicAgentGroups, ServerAgentListSettings};
 use super::settings::{identity_settings, jwt_agent_settings};
 use super::stores::{DatabaseAgentRows, StoreIdentityStatus};
@@ -90,7 +89,7 @@ fn names(groups: &[&str]) -> Vec<String> {
 
 fn seeded(loaded: &Config) -> PublicAgentGroups {
     PublicAgentGroups {
-        current: Arc::new(RwLock::new(
+        current: Arc::new(Mutex::new(
             loaded.sections.agent_routes.public_agent_groups.clone(),
         )),
     }
@@ -462,7 +461,7 @@ const FILE_CONFIG: &str = "general_settings:\n  master_key: os.environ/PROXY_KEY
 fn writer_over(state: &Arc<ServerState>) -> SettingsGroupWriter {
     SettingsGroupWriter {
         shared: Arc::clone(&state.shared),
-        pending: Arc::default(),
+        order: Arc::default(),
     }
 }
 
@@ -484,9 +483,8 @@ async fn without_store_model_in_db_the_groups_are_written_to_the_config_file() {
     fs::write(&path, FILE_CONFIG).await.unwrap();
     let state = state_for(&config(MASTER, &[]));
     point_config(&state, path.clone(), false).await;
-    let groups = names(&["agent-1"]);
-    writer_over(&state)
-        .save_public_groups(&groups, Arc::new(PublicAgentGroups::default()))
+    let groups = writer_over(&state)
+        .save_public_groups(names(&["agent-1"]), Arc::new(PublicAgentGroups::default()))
         .await
         .unwrap();
     let written = fs::read_to_string(&path).await.unwrap();
@@ -513,7 +511,7 @@ async fn a_config_file_that_cannot_be_read_fails_the_save() {
     point_config(&state, folder.path().join("missing.yaml"), false).await;
     let writer = writer_over(&state);
     let missing = writer
-        .save_public_groups(&names(&["agent-1"]), Arc::new(PublicAgentGroups::default()))
+        .save_public_groups(names(&["agent-1"]), Arc::new(PublicAgentGroups::default()))
         .await
         .unwrap_err();
     let refusal = missing.source.downcast_ref::<ConfigStateError>();
@@ -525,7 +523,7 @@ async fn a_config_file_that_cannot_be_read_fails_the_save() {
     fs::write(&root, "include: [absent.yaml]\n").await.unwrap();
     point_config(&state, root, false).await;
     let unread = writer
-        .save_public_groups(&names(&["agent-1"]), Arc::new(PublicAgentGroups::default()))
+        .save_public_groups(names(&["agent-1"]), Arc::new(PublicAgentGroups::default()))
         .await
         .unwrap_err();
     assert!(matches!(write_error(&unread), GroupWriteError::Read(_)));
@@ -537,14 +535,14 @@ async fn a_settings_save_between_the_edit_and_the_save_survives() {
     let state = gateway_state("", Some(pool.clone()));
     point_config(&state, PathBuf::from("proxy.yaml"), true).await;
     let policy = state.settings.policy.as_ref();
-    let staged = policy.store.state.config.settings_snapshot().await;
-    let loaded = ConfigWithBaseline::from_values(staged.snapshot());
-    let edit = database_edit(loaded, &names(&["agent-1"])).unwrap();
+    let writer = writer_over(&state);
+    let publication =
+        writer.save_public_groups(names(&["agent-1"]), Arc::new(PublicAgentGroups::default()));
     let other = serde_json::from_str(r#"{"litellm_settings":{"drop_params":true}}"#).unwrap();
     ConfigSaver::save_config(policy, ConfigWithBaseline::from_values(other))
         .await
         .unwrap();
-    ConfigSaver::save_config(policy, edit).await.unwrap();
+    publication.await.unwrap();
     let live = policy.store.state.config.lock().await.snapshot();
     assert_eq!(live["litellm_settings"]["drop_params"], true);
     assert_eq!(
@@ -574,7 +572,8 @@ impl ConfigOverlayPort for ReloadedOwnership {
         let mut live = self.live.lock().await;
         let mut settings = SettingsStore::from(Section::LitellmSettings);
         settings.load_yaml(self.yaml.clone());
-        let stored = object_entries(self.stored.get("litellm_settings")).unwrap();
+        let stored = object_entries(self.stored.get("litellm_settings"))
+            .map_err(|_invalid| ConfigOverlayPortError::Reload)?;
         settings.apply_db_row(DbRow::from(Section::LitellmSettings), stored);
         live.litellm_settings = settings;
         let mut general = SettingsStore::from(Section::GeneralSettings);
@@ -652,11 +651,9 @@ async fn reloading_state(pool: Pool, reload: Reload<'_>) -> Arc<ServerState> {
 async fn ownership_the_file_gains_after_startup_refuses_the_database_save() {
     let (fixture, pool) = database().await;
     let state = reloading_state(pool.clone(), OWNED_ONLY).await;
+    let running = PublicAgentGroups::default();
     let failure = writer_over(&state)
-        .save_public_groups(
-            &names(&["agent-1", "agent-2"]),
-            Arc::new(PublicAgentGroups::default()),
-        )
+        .save_public_groups(names(&["agent-1", "agent-2"]), Arc::new(running.clone()))
         .await
         .unwrap_err();
     // the port carries the ConfigStateError itself, so B4786's error mapping can downcast to it
@@ -665,6 +662,7 @@ async fn ownership_the_file_gains_after_startup_refuses_the_database_save() {
         panic!("expected a config-owned refusal");
     };
     assert_eq!(detail.keys, names(&["public_agent_groups"]));
+    assert_eq!(running.groups(), Some(names(&["agent-1", "agent-2"])));
     drop(state);
     pool.close();
     fixture.close_async().await.unwrap();
@@ -711,7 +709,7 @@ async fn ownership_the_file_drops_after_startup_lets_the_database_save() {
     live_config.lock().await.litellm_settings.load_yaml(startup);
     writer_over(&state)
         .save_public_groups(
-            &names(&["agent-1", "agent-2"]),
+            names(&["agent-1", "agent-2"]),
             Arc::new(PublicAgentGroups::default()),
         )
         .await
@@ -796,7 +794,7 @@ async fn store_model_in_db_the_file_turns_on_after_startup_sends_the_save_to_the
     let state = reloading_state(pool.clone(), enabled).await;
     point_config(&state, path.clone(), false).await;
     writer_over(&state)
-        .save_public_groups(&names(&["agent-1"]), Arc::new(PublicAgentGroups::default()))
+        .save_public_groups(names(&["agent-1"]), Arc::new(PublicAgentGroups::default()))
         .await
         .unwrap();
     assert_eq!(fs::read_to_string(&path).await.unwrap(), FILE_CONFIG);
@@ -821,17 +819,6 @@ async fn store_model_in_db_the_file_turns_on_after_startup_sends_the_save_to_the
 async fn a_null_settings_section_saves_as_an_empty_mapping() {
     let (fixture, pool) = database().await;
     let stored = r#"{"litellm_settings":null,"general_settings":null,"router_settings":null}"#;
-    let nulls: ConfigMap = serde_json::from_str(stored).unwrap();
-    let loaded = ConfigWithBaseline::with_baseline(nulls.clone(), nulls);
-    let edit = database_edit(loaded, &names(&["agent-1"])).unwrap();
-    let empty: JsonValue = serde_json::from_str("{}").unwrap();
-    let baseline = edit.baseline.unwrap();
-    assert_eq!(baseline["litellm_settings"], empty);
-    assert_eq!(baseline["general_settings"], empty);
-    assert_eq!(baseline["router_settings"], empty);
-    assert_eq!(edit.values["general_settings"], empty);
-    assert_eq!(edit.values["router_settings"], empty);
-    // the same null sections through the route's writer: reload, edit, then the database save
     let cleared = Reload {
         yaml: "{}",
         general: "{}",
@@ -839,7 +826,7 @@ async fn a_null_settings_section_saves_as_an_empty_mapping() {
     };
     let state = reloading_state(pool.clone(), cleared).await;
     writer_over(&state)
-        .save_public_groups(&names(&["agent-1"]), Arc::new(PublicAgentGroups::default()))
+        .save_public_groups(names(&["agent-1"]), Arc::new(PublicAgentGroups::default()))
         .await
         .unwrap();
     let live = state.shared.config_sync.live_config.lock().await.snapshot();

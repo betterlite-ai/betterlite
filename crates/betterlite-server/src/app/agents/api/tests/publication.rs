@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,32 +11,44 @@ use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::sections::settings::settings_store::Resolution;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section, SettingsStore};
+use betterlite_db::postgres_store::session::DbSession;
 use betterlite_models::decisions::Json;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
     GroupAppend, PublicGroupConfigWriter as _, PublicGroupStore as _,
 };
+use betterlite_server_mcp::proxy_config_state::database::ConfigSectionTransaction as _;
 use betterlite_server_mcp::proxy_config_state::database::postgres::{
     READ_CONFIG_SQL, decode_section_values,
 };
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use deadpool_postgres::Pool;
 use futures_util::FutureExt as _;
 use futures_util::future::join;
 use rstest::rstest;
 use tempfile::tempdir;
 use tokio::fs;
+use tokio::task::yield_now;
 use tokio::time::timeout;
 
 use super::{
     OWNED_ONLY, POLICY_AGENT, PUBLIC_AGENT, Reload, call, database, gateway_state, names,
-    point_config, reloading_state, router, writer_over,
+    point_config, reloading_state, router, write_error, writer_over,
 };
 use crate::app::agents::api::config_file::tests::held;
-use crate::app::agents::api::group_writer::settle_groups;
+use crate::app::agents::api::config_file::{LOCK_WAIT, LockedConfig};
+use crate::app::agents::api::group_writer::database::CommitOrder;
+use crate::app::agents::api::group_writer::{GroupWriteError, Publication, settle_groups};
 use crate::app::agents::api::public_groups::PublicAgentGroups;
 
-// a worker that never runs a publication fails the test instead of hanging it
+// A blocked database statement or file lock must fail the test instead of hanging it.
 const LIMIT: Duration = Duration::from_secs(10);
 const CACHED: &str = "litellm_config:param:litellm_settings";
+
+const LOCAL: CacheOptions = CacheOptions {
+    ttl: None,
+    local_only: true,
+    refresh_ttl: false,
+};
 
 fn appending(agent_id: &str) -> GroupAppend {
     GroupAppend {
@@ -43,7 +57,6 @@ fn appending(agent_id: &str) -> GroupAppend {
     }
 }
 
-// two make_public calls at once on one proxy take turns, so the second appends to the list the first saved
 #[tokio::test]
 async fn two_single_agent_publications_at_once_keep_both_agents() {
     let (fixture, pool) = database().await;
@@ -124,6 +137,11 @@ fn an_mcp_settings_save_during_the_database_save_keeps_both_lists() {
     assert_eq!(untouched, saved);
 }
 
+const STALE: Reload<'static> = Reload {
+    stored: r#"{"litellm_settings":{"public_agent_groups":["old"]}}"#,
+    ..EMPTY
+};
+
 const EMPTY: Reload<'static> = Reload {
     yaml: "{}",
     general: "{}",
@@ -181,17 +199,15 @@ async fn a_database_append_evicts_the_cached_settings_row_and_a_duplicate_does_n
     };
     let writer = writer_over(&reloading_state(pool.clone(), listed).await);
     let cache = &writer.shared.config_sync.config_cache;
-    let options = CacheOptions {
-        ttl: None,
-        local_only: true,
-        refresh_ttl: false,
-    };
     cache
-        .async_set_cache(CACHED, &Json::Bool(true), options)
+        .async_set_cache(CACHED, &Json::Bool(true), LOCAL)
         .await;
     let running = Arc::new(PublicAgentGroups::default());
     let duplicate = writer
-        .append_public_group(appending("agent-1"), Arc::clone(&running))
+        .append_public_group(
+            appending("agent-1"),
+            Arc::<PublicAgentGroups>::clone(&running),
+        )
         .await
         .unwrap();
     assert_eq!(duplicate, None);
@@ -224,11 +240,12 @@ async fn a_bulk_file_save_keeps_the_given_list_running() {
     point_config(&state, path.clone(), false).await;
     let groups = PublicAgentGroups::default();
     let replacement = names(&["agent-2"]);
-    writer_over(&state)
-        .save_public_groups(&replacement, Arc::new(groups.clone()))
+    let saved = writer_over(&state)
+        .save_public_groups(replacement, Arc::new(groups.clone()))
         .await
         .unwrap();
-    assert_eq!(groups.groups(), Some(replacement));
+    assert_eq!(saved, names(&["agent-2"]));
+    assert_eq!(groups.groups(), Some(saved));
     drop(state);
     pool.close();
     fixture.close_async().await.unwrap();
@@ -247,13 +264,21 @@ async fn bulk_replaces_a_pending_append_in_memory_and_in_the_row(#[case] replace
     let state = reloading_state(pool.clone(), stale).await;
     let writer = writer_over(&state);
     let groups = PublicAgentGroups::default();
-    let (one, bulk) = join(
-        writer.append_public_group(appending("agent-1"), Arc::new(groups.clone())),
-        writer.save_public_groups(&replacement, Arc::new(groups.clone())),
-    )
-    .await;
-    one.unwrap().unwrap();
-    bulk.unwrap();
+    let mut client = pool.get().await.unwrap();
+    let blocker = client.transaction().await.unwrap();
+    blocker
+        .lock_section(Section::LitellmSettings)
+        .await
+        .unwrap();
+    let mut first = writer.append_public_group(appending("agent-1"), Arc::new(groups.clone()));
+    assert!(first.as_mut().now_or_never().is_none());
+    timeout(LIMIT, wait_for_writer(&blocker)).await.unwrap();
+    let mut bulk = writer.save_public_groups(replacement.clone(), Arc::new(groups.clone()));
+    assert!(bulk.as_mut().now_or_never().is_none());
+    blocker.commit().await.unwrap();
+    drop(client);
+    assert_eq!(first.await.unwrap(), Some(names(&["agent-1"])));
+    assert_eq!(bulk.await.unwrap(), replacement);
     let saved = persisted(&pool).await;
     assert_eq!(saved, replacement);
     assert_eq!(groups.groups(), Some(saved));
@@ -287,15 +312,38 @@ async fn a_shadowed_database_key_refreshes_the_running_list_from_yaml() {
     fixture.close_async().await.unwrap();
 }
 
+// Even root cannot open a directory for writing. Supply the parsed document at the edit boundary.
 #[tokio::test]
-async fn duplicate_in_a_read_only_file_is_a_bad_request() {
+async fn duplicate_in_a_read_only_file_needs_no_write_access() {
+    let folder = tempdir().unwrap();
+    let target = folder.path().to_path_buf();
+    let denied = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&target)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.kind(), ErrorKind::IsADirectory);
+    let publication = Publication {
+        append: Some(appending("agent-1")),
+        groups: Vec::new(),
+        running: Arc::new(PublicAgentGroups::default()),
+    };
+    let loaded = serde_saphyr::from_str(PUBLIC_AGENT).unwrap();
+    let locked = LockedConfig::open(target, LOCK_WAIT).await.unwrap();
+    let refused = locked
+        .edit(move |path| publication.save_file(path, loaded))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, GroupWriteError::Duplicate));
+}
+
+#[tokio::test]
+async fn duplicate_in_the_file_is_a_bad_request() {
     let (fixture, pool) = database().await;
     let folder = tempdir().unwrap();
     let path = folder.path().join("proxy.yaml");
     fs::write(&path, PUBLIC_AGENT).await.unwrap();
-    let mut permissions = fs::metadata(&path).await.unwrap().permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(&path, permissions).await.unwrap();
     let state = gateway_state("", Some(pool.clone()));
     point_config(&state, path.clone(), false).await;
     let application = router(state, Router::new(), Router::new());
@@ -325,7 +373,7 @@ async fn cancelled_bulk_waiting_for_an_append_never_replaces_the_list() {
     let mut saving = writer.append_public_group(appending("agent-2"), Arc::new(groups.clone()));
     assert!(saving.as_mut().now_or_never().is_none());
     let replacement = names(&["agent-3"]);
-    let bulk = writer.save_public_groups(&replacement, Arc::new(groups.clone()));
+    let bulk = writer.save_public_groups(replacement, Arc::new(groups.clone()));
     assert!(bulk.now_or_never().is_none());
     assert_eq!(groups.groups(), None);
     holder.release().await;
@@ -335,4 +383,163 @@ async fn cancelled_bulk_waiting_for_an_append_never_replaces_the_list() {
     let following = writer.append_public_group(appending("agent-3"), Arc::new(groups));
     let next = timeout(LIMIT, following).await.unwrap().unwrap();
     assert_eq!(next, Some(names(&["agent-1", "agent-2", "agent-3"])));
+}
+
+async fn wait_for_writer(blocker: &DbSession<'_>) {
+    let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks
+        WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+    while !blocker
+        .query_one(waiting, &[])
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn disconnect_during_persistence_finishes_the_append_and_cache_eviction() {
+    let (fixture, pool) = database().await;
+    let state = reloading_state(pool.clone(), STALE).await;
+    let writer = writer_over(&state);
+    let running = PublicAgentGroups::default();
+    let cache = &state.shared.config_sync.config_cache;
+    cache
+        .async_set_cache(CACHED, &Json::Bool(true), LOCAL)
+        .await;
+    let mut client = pool.get().await.unwrap();
+    let blocker = client.transaction().await.unwrap();
+    blocker
+        .query_one(
+            &format!("{READ_CONFIG_SQL} FOR UPDATE"),
+            &[&"litellm_settings"],
+        )
+        .await
+        .unwrap();
+    let mut reply = writer.append_public_group(appending("agent-1"), Arc::new(running.clone()));
+    assert!(reply.as_mut().now_or_never().is_none());
+    timeout(LIMIT, wait_for_writer(&blocker)).await.unwrap();
+    assert_eq!(running.groups(), None);
+    drop(reply);
+    yield_now().await;
+    blocker.commit().await.unwrap();
+    drop(client);
+    let tracker = &state.shared.http.tracker;
+    tracker.close();
+    timeout(LIMIT, tracker.wait()).await.unwrap();
+    assert_eq!(persisted(&pool).await, names(&["old", "agent-1"]));
+    assert_eq!(running.groups(), Some(names(&["old", "agent-1"])));
+    assert_eq!(cache.async_get_cache(CACHED, true).await, None);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_overlay_reload_never_replaces_the_running_groups() {
+    let (fixture, pool) = database().await;
+    let invalid = Reload {
+        stored: r#"{"litellm_settings":[]}"#,
+        ..EMPTY
+    };
+    let state = reloading_state(pool.clone(), invalid).await;
+    let running = PublicAgentGroups::default();
+    running.set_groups(names(&["old"]));
+    let refused = writer_over(&state)
+        .save_public_groups(Vec::new(), Arc::new(running.clone()))
+        .await
+        .unwrap_err();
+    assert!(matches!(write_error(&refused), GroupWriteError::Reload(_)));
+    assert_eq!(running.groups(), Some(names(&["old"])));
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_bulk_reload_leaves_the_previous_list_visible() {
+    let (fixture, pool) = database().await;
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    fs::write(&path, "include: [missing.yaml]").await.unwrap();
+    let state = gateway_state(PUBLIC_AGENT, Some(pool.clone()));
+    point_config(&state, path, false).await;
+    let app = router(state, Router::new(), Router::new());
+    let body = Some(r#"{"agent_ids":[]}"#);
+    let (status, _) = call(&app, Method::POST, "/v1/agents/make_public", body).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (_, listed) = call(&app, Method::GET, "/v1/agents", None).await;
+    assert_eq!(listed[0]["litellm_params"]["is_public"], true);
+    drop(app);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn identical_bulk_after_stale_reload_keeps_the_overlapping_mcp_row() {
+    let (fixture, pool) = database().await;
+    let state = reloading_state(pool.clone(), STALE).await;
+    let writer = writer_over(&state);
+    let mut client = pool.get().await.unwrap();
+    let mcp = client.transaction().await.unwrap();
+    mcp.lock_section(Section::LitellmSettings).await.unwrap();
+    let running = PublicAgentGroups::default();
+    let list = names(&["agent-1"]);
+    let mut bulk = writer.save_public_groups(list.clone(), Arc::new(running.clone()));
+    assert!(bulk.as_mut().now_or_never().is_none());
+    timeout(LIMIT, wait_for_writer(&mcp)).await.unwrap();
+    let row = litellm_row(&[
+        ("public_agent_groups", JsonValue::from(list.clone())),
+        ("public_mcp_servers", JsonValue::from(vec!["docs"])),
+    ]);
+    mcp.write_values(Section::LitellmSettings, &row.resolved())
+        .await
+        .unwrap();
+    let live = &state.shared.config_sync.live_config;
+    live.lock().await.litellm_settings = row;
+    mcp.commit().await.unwrap();
+    drop(client);
+    assert_eq!(bulk.await.unwrap(), list);
+    let settings = live.lock().await.litellm_settings.clone();
+    assert_eq!(
+        settings.resolution("public_agent_groups"),
+        Resolution::Db(&JsonValue::from(list.clone()))
+    );
+    assert_eq!(
+        settings.get("public_mcp_servers"),
+        Some(&JsonValue::from(vec!["docs"]))
+    );
+    assert_eq!(running.groups(), Some(list));
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[test]
+fn a_delayed_commit_cannot_undo_a_later_publication() {
+    let order = CommitOrder::default();
+    let mut live = ProxyConfigState::new(PathBuf::new(), true);
+    let before = live.litellm_settings.clone();
+    let running = PublicAgentGroups::default();
+    let publication = |id: &str| Publication {
+        append: None,
+        groups: names(&[id]),
+        running: Arc::new(running.clone()),
+    };
+    let committed = |id: &str| {
+        let row = litellm_row(&[("public_agent_groups", JsonValue::from(vec![id]))]);
+        Some((&before, row))
+    };
+    order.install(2, &mut live, &publication("second"), committed("second"));
+    order.install(1, &mut live, &publication("first"), committed("first"));
+    assert_eq!(running.groups(), Some(names(&["second"])));
+    assert_eq!(
+        live.snapshot["litellm_settings"]["public_agent_groups"][0],
+        "second"
+    );
+    order.install(4, &mut live, &publication("failed"), None);
+    order.install(3, &mut live, &publication("third"), committed("third"));
+    assert_eq!(running.groups(), Some(names(&["failed"])));
+    assert_eq!(
+        live.snapshot["litellm_settings"]["public_agent_groups"][0],
+        "third"
+    );
 }

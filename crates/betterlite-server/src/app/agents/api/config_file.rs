@@ -10,55 +10,53 @@ use tokio::fs::File as AsyncFile;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-// how long a save waits for another writer's lock on the config file before it fails
 pub const LOCK_WAIT: Duration = Duration::from_secs(10);
 const LOCK_RETRY: Duration = Duration::from_millis(20);
 
-// the text to write, None when the edit changes nothing, and what the edit decided
-pub struct FileEdit<Outcome> {
-    pub yaml: Option<String>,
-    pub outcome: Outcome,
+pub struct LockedConfig {
+    path: PathBuf,
+    file: File,
 }
 
-// the agents and MCP publications edit the config file under its exclusive lock, so neither list is lost
-pub async fn edit_config_file<E, Outcome, Edit>(
-    path: PathBuf,
-    wait: Duration,
-    edit: Edit,
-) -> Result<Outcome, E>
-where
-    E: From<ConfigStateError> + Send + 'static,
-    Outcome: Send + 'static,
-    Edit: FnOnce(&Path) -> Result<FileEdit<Outcome>, E> + Send + 'static,
-{
-    let failed = |source: io::Error| {
-        E::from(ConfigStateError::WriteConfigFile {
+impl LockedConfig {
+    pub async fn open(path: PathBuf, wait: Duration) -> Result<Self, ConfigStateError> {
+        let failed = |source| ConfigStateError::WriteConfigFile {
             path: path.clone(),
             source,
-        })
-    };
-    // A duplicate needs only a readable handle. Defer write access until the edit produces text.
-    let opened = AsyncFile::open(&path).await;
-    let file = opened.map_err(failed)?.into_std().await;
-    // the lock is only ever tried, so a request dropped while it waits never writes the file
-    match timeout(wait, locked(&file)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(source)) => return Err(failed(source)),
-        Err(_elapsed) => return Err(failed(io::Error::from(ErrorKind::TimedOut))),
+        };
+        // A duplicate needs only a readable handle, even on a read-only mount.
+        let file = AsyncFile::open(&path)
+            .await
+            .map_err(failed)?
+            .into_std()
+            .await;
+        match timeout(wait, locked(&file)).await {
+            Ok(Ok(())) => Ok(Self { path, file }),
+            Ok(Err(source)) => Err(failed(source)),
+            Err(_elapsed) => Err(failed(io::Error::from(ErrorKind::TimedOut))),
+        }
     }
-    let target = path.clone();
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || {
-        let edited = written(&target, edit);
-        drop(file);
-        edited
-    });
-    let source = match tasks.join_next().await {
-        Some(Ok(edited)) => return edited,
-        Some(Err(joined)) => io::Error::other(joined),
-        None => io::Error::from(ErrorKind::Interrupted),
-    };
-    Err(failed(source))
+
+    pub async fn edit<E, Outcome, Edit>(self, edit: Edit) -> Result<Outcome, E>
+    where
+        E: From<ConfigStateError> + Send + 'static,
+        Outcome: Send + 'static,
+        Edit: FnOnce(&Path) -> Result<Outcome, E> + Send + 'static,
+    {
+        let path = self.path.clone();
+        let mut tasks = JoinSet::new();
+        tasks.spawn_blocking(move || {
+            let edited = edit(&self.path);
+            drop(self.file);
+            edited
+        });
+        let source = match tasks.join_next().await {
+            Some(Ok(edited)) => return edited,
+            Some(Err(joined)) => io::Error::other(joined),
+            None => io::Error::from(ErrorKind::Interrupted),
+        };
+        Err(E::from(ConfigStateError::WriteConfigFile { path, source }))
+    }
 }
 
 async fn locked(file: &File) -> io::Result<()> {
@@ -71,19 +69,9 @@ async fn locked(file: &File) -> io::Result<()> {
     }
 }
 
-fn written<E, Outcome, Edit>(path: &Path, edit: Edit) -> Result<Outcome, E>
-where
-    E: From<ConfigStateError>,
-    Edit: FnOnce(&Path) -> Result<FileEdit<Outcome>, E>,
-{
-    let FileEdit { yaml, outcome } = edit(path)?;
-    if let Some(text) = yaml {
-        fs::write(path, text).map_err(|source| {
-            E::from(ConfigStateError::WriteConfigFile {
-                path: path.to_path_buf(),
-                source,
-            })
-        })?;
-    }
-    Ok(outcome)
+pub fn write_config(path: &Path, yaml: &str) -> Result<(), ConfigStateError> {
+    fs::write(path, yaml).map_err(|source| ConfigStateError::WriteConfigFile {
+        path: path.to_path_buf(),
+        source,
+    })
 }

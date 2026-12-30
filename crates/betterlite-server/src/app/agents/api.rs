@@ -8,7 +8,7 @@ pub mod stores;
 mod tests;
 
 use std::convert::Infallible;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -106,7 +106,7 @@ pub fn agent_routes(
         identity: identity_settings(config),
         jwt: jwt_agent_settings(config),
         groups: PublicAgentGroups {
-            current: Arc::new(RwLock::new(seeded)),
+            current: Arc::new(Mutex::new(seeded)),
         },
         reads: Arc::new(PgAgentReads {
             store: state.shared.db.clone(),
@@ -188,7 +188,7 @@ fn admin_state(mounted: &MountedAgents<'_>) -> AgentAdminState {
         public_groups: Arc::new(mounted.groups.clone()),
         config: Arc::new(SettingsGroupWriter {
             shared: Arc::clone(shared),
-            pending: Arc::default(),
+            order: Arc::default(),
         }),
         kill_switch: Arc::new(DeliveringTrigger {
             client: ServerKillSwitchClient {

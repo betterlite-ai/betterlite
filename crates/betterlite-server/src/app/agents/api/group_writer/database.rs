@@ -1,42 +1,56 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::settings_store::Resolution;
-use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
+use betterlite_config::sections::settings::{DbRow, JsonValue, SettingsStore};
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::DbSession;
 use betterlite_db::table_ops::ConfigParamInvalidator as _;
-use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{GroupAppend, PublicGroupStore};
+use betterlite_server_mcp::proxy_config_state::database::ConfigSectionTransaction as _;
 use betterlite_server_mcp::proxy_config_state::database::postgres::{
-    decode_section_values, encode_config_value,
-};
-use betterlite_server_mcp::proxy_config_state::database::{
-    ConfigSectionTransaction as _, ConfigStateDatabase,
+    READ_CONFIG_SQL, decode_section_values,
 };
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
-use betterlite_server_mcp::proxy_config_state::save::save_config;
-use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_fields::rows::RedisParamChangePublisher;
+use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::config_param_cache::store::ConfigParamCacheInvalidator;
-use deadpool_postgres::Client;
 use tokio_postgres::Error as PostgresError;
 
-use super::{GroupWriteError, PUBLIC_AGENT_GROUPS, database_edit, refresh_groups};
+use super::{
+    GroupWriteError, PUBLIC_AGENT_GROUPS, Publication, SECTION, Saved, SettingsGroupWriter,
+    listed_groups, settle_groups,
+};
 use crate::state::shared::Shared;
 
-const SECTION: Section = Section::LitellmSettings;
-const ATTEMPTS: usize = 4;
-const READ: &str =
-    r#"SELECT xmin::text, "param_value"::text FROM "LiteLLM_Config" WHERE "param_name" = $1"#;
-const CREATE: &str = r#"INSERT INTO "LiteLLM_Config" ("param_name", "param_value")
-    VALUES ($1, $2::text::jsonb) ON CONFLICT ("param_name") DO NOTHING"#;
-const UPDATE: &str = r#"UPDATE "LiteLLM_Config" SET "param_value" = $2::text::jsonb
-    WHERE "param_name" = $1 AND xmin::text = $3"#;
-
+// PostgreSQL releases its lock before the committing task necessarily resumes.
 #[derive(Default)]
-struct Row {
-    version: Option<String>,
-    values: ConfigMap,
+pub(crate) struct CommitOrder {
+    next: AtomicU64,
+    installed: AtomicU64,
+    // A failed bulk save changes only the running list, never the committed snapshot.
+    visible: AtomicU64,
+}
+
+impl CommitOrder {
+    pub(in super::super) fn install(
+        &self,
+        revision: u64,
+        live: &mut ProxyConfigState,
+        publication: &Publication,
+        committed: Option<(&SettingsStore, SettingsStore)>,
+    ) {
+        if let Some((before, saved)) = committed
+            && revision >= self.installed.fetch_max(revision, Ordering::Relaxed)
+        {
+            settle_groups(&mut live.litellm_settings, before, saved);
+            update_snapshot(live, &publication.groups);
+        }
+        if revision >= self.visible.fetch_max(revision, Ordering::Relaxed) {
+            publication.running.set_groups(publication.groups.clone());
+        }
+    }
 }
 
 fn failure(source: PostgresError) -> ConfigStateError {
@@ -45,101 +59,129 @@ fn failure(source: PostgresError) -> ConfigStateError {
     }
 }
 
-impl Row {
-    async fn read(transaction: &DbSession<'_>) -> Result<Self, ConfigStateError> {
-        let found = transaction.query_opt(READ, &[&SECTION.name()]).await;
-        let Some(row) = found.map_err(failure)? else {
-            return Ok(Self::default());
-        };
-        let text: Option<String> = row.try_get(1).map_err(failure)?;
-        let values = match text {
-            Some(stored) => decode_section_values(SECTION, &stored)?,
-            None => ConfigMap::new(),
-        };
-        Ok(Self {
-            version: Some(row.try_get(0).map_err(failure)?),
-            values,
-        })
-    }
-
-    async fn write(&self, transaction: &DbSession<'_>) -> Result<bool, ConfigStateError> {
-        let value = serde_json::to_value(&self.values);
-        let encoded =
-            encode_config_value(&value.map_err(|source| ConfigStateError::Encode { source })?)?;
-        let name = SECTION.name();
-        let written = if let Some(version) = &self.version {
-            transaction
-                .execute(UPDATE, &[&name, &encoded, version])
-                .await
-        } else {
-            transaction.execute(CREATE, &[&name, &encoded]).await
-        };
-        Ok(written.map_err(failure)? == 1)
+async fn locked_row(transaction: &DbSession<'_>) -> Result<ConfigMap, ConfigStateError> {
+    // MCP uses the same section lock, which also serializes creation of a missing row.
+    transaction.lock_section(SECTION).await?;
+    let sql = format!("{READ_CONFIG_SQL} FOR UPDATE");
+    let found = transaction
+        .query_opt(&sql, &[&SECTION.name()])
+        .await
+        .map_err(failure)?;
+    let Some(row) = found else {
+        return Ok(ConfigMap::new());
+    };
+    let text: Option<String> = row.try_get(0).map_err(failure)?;
+    match text {
+        Some(stored) => decode_section_values(SECTION, &stored),
+        None => Ok(ConfigMap::new()),
     }
 }
 
-pub(super) async fn replace(
+async fn write_row(
+    transaction: &DbSession<'_>,
     staged: &mut ProxyConfigState,
-    loaded: ConfigWithBaseline,
-    list: &[String],
-    database: &dyn ConfigStateDatabase,
-) -> Result<(), GroupWriteError> {
-    let mut saved = database_edit(loaded, list)?;
-    // A cached baseline matching the requested list cannot prove that the current row still matches.
-    if !matches!(
-        staged.litellm_settings.resolution(PUBLIC_AGENT_GROUPS),
+    mut row: ConfigMap,
+    groups: &[String],
+) -> Result<(), ConfigStateError> {
+    let key = PUBLIC_AGENT_GROUPS.to_owned();
+    let value = JsonValue::from(groups);
+    if matches!(
+        staged.litellm_settings.resolution(&key),
         Resolution::Config(_)
-    ) && let Some(JsonValue::Object(settings)) = saved
-        .baseline
-        .as_mut()
-        .and_then(|values| values.get_mut(SECTION.name()))
-    {
-        settings.remove(PUBLIC_AGENT_GROUPS);
+    ) {
+        return staged.reject_config_owned_writes(SECTION, &ConfigMap::from([(key, value)]));
     }
-    save_config(staged, &mut saved, false, Some(database)).await?;
+    row.insert(key, value);
+    transaction.write_values(SECTION, &row).await?;
+    staged
+        .litellm_settings
+        .apply_db_row(DbRow::LitellmSettings, row);
     Ok(())
 }
 
-pub(super) async fn append(
-    client: &mut Client,
-    staged: &mut ProxyConfigState,
-    adding: &GroupAppend,
-    running: &dyn PublicGroupStore,
-) -> Result<Option<Vec<String>>, GroupWriteError> {
-    for _attempt in 0..ATTEMPTS {
-        let transaction = client.transaction().await.map_err(failure)?;
-        let mut row = Row::read(&transaction).await?;
-        let settings = &mut staged.litellm_settings;
-        settings.apply_db_row(DbRow::LitellmSettings, row.values.clone());
-        // Presence in the row triggers refresh even when the effective list comes from YAML.
-        if row.values.contains_key(PUBLIC_AGENT_GROUPS) {
-            refresh_groups(settings, running)?;
+impl SettingsGroupWriter {
+    pub(super) async fn save_database(
+        &self,
+        mut publication: Publication,
+        mut staged: ProxyConfigState,
+    ) -> Saved {
+        let before = staged.litellm_settings.clone();
+        let bulk = publication.append.is_none();
+        // Failures before lock acquisition have no transaction order.
+        let mut revision = self.order.next.fetch_add(1, Ordering::Relaxed);
+        let saved = self
+            .persist(&mut publication, &mut staged, &mut revision)
+            .await;
+        let committed = saved.is_ok() || matches!(saved, Err(GroupWriteError::Duplicate));
+        if saved.is_ok()
+            && matches!(
+                staged.litellm_settings.resolution(PUBLIC_AGENT_GROUPS),
+                Resolution::Db(_)
+            )
+        {
+            invalidate(&self.shared).await;
         }
-        let mut list = running.groups().unwrap_or_default();
-        if adding.already_public(&list) {
-            return Ok(None);
+        if committed || bulk {
+            let row = committed.then_some((&before, staged.litellm_settings));
+            let mut live = self.shared.general_settings.state.config.lock().await;
+            self.order.install(revision, &mut live, &publication, row);
         }
-        list.push(adding.agent_id.clone());
-        let value = JsonValue::from(list.clone());
-        let key = PUBLIC_AGENT_GROUPS.to_owned();
-        if matches!(settings.resolution(&key), Resolution::Config(_)) {
-            staged.reject_config_owned_writes(SECTION, &ConfigMap::from([(key, value)]))?;
-            return Ok(Some(list));
-        }
-        row.values.insert(key, value);
-        // Share the section lock with MCP. xmin also detects edits made since our read.
-        transaction.lock_section(SECTION).await?;
-        if row.write(&transaction).await? {
-            transaction.commit().await.map_err(failure)?;
-            settings.apply_db_row(DbRow::LitellmSettings, row.values);
-            return Ok(Some(list));
-        }
-        transaction.rollback().await.map_err(failure)?;
+        saved?;
+        Ok(publication.groups)
     }
-    Err(GroupWriteError::Conflict)
+
+    async fn persist(
+        &self,
+        publication: &mut Publication,
+        staged: &mut ProxyConfigState,
+        revision: &mut u64,
+    ) -> Result<(), GroupWriteError> {
+        let store = self
+            .shared
+            .db
+            .as_deref()
+            .ok_or(ConfigOverlayPortError::DatabaseUnavailable)?;
+        let mut client = store
+            .session()
+            .await
+            .map_err(|source| ConfigStateError::Database { source })?;
+        let transaction = client.transaction().await.map_err(failure)?;
+        let row = locked_row(&transaction).await?;
+        *revision = self.order.next.fetch_add(1, Ordering::Relaxed);
+        staged
+            .litellm_settings
+            .apply_db_row(DbRow::LitellmSettings, row.clone());
+        let current = match row.get(PUBLIC_AGENT_GROUPS) {
+            None => None,
+            Some(stored) => match staged.litellm_settings.resolution(PUBLIC_AGENT_GROUPS) {
+                Resolution::Config(_) => {
+                    listed_groups(staged.litellm_settings.get(PUBLIC_AGENT_GROUPS))?
+                }
+                Resolution::Db(_) | Resolution::Unset => listed_groups(Some(stored))?,
+            },
+        };
+        let merged = publication.merge(current);
+        if merged.is_ok() {
+            write_row(&transaction, staged, row, &publication.groups).await?;
+        }
+        transaction.commit().await.map_err(failure)?;
+        merged
+    }
 }
 
-pub(super) async fn invalidate(shared: &Shared) {
+fn update_snapshot(live: &mut ProxyConfigState, groups: &[String]) {
+    if let Some(JsonValue::Object(settings)) = live.snapshot.get_mut(SECTION.name()) {
+        settings.insert(PUBLIC_AGENT_GROUPS.to_owned(), JsonValue::from(groups));
+    } else {
+        let settings = live.litellm_settings.resolved();
+        live.snapshot.insert(
+            SECTION.name().to_owned(),
+            JsonValue::Object(settings.into_iter().collect()),
+        );
+    }
+}
+
+async fn invalidate(shared: &Shared) {
     let sync = &shared.config_sync;
     let cache = ConfigParamCache {
         cache: sync.config_cache.as_ref(),

@@ -39,7 +39,7 @@ pub(super) async fn make_single(
     }
 }
 
-// make_agents_public: check every supplied id exists, then replace the list in memory before saving the config
+// make_agents_public: check every supplied id exists, then save the whole list
 pub(super) async fn make_bulk(
     state: &AgentAdminState,
     database: &dyn AgentRowLookup,
@@ -49,15 +49,14 @@ pub(super) async fn make_bulk(
     if let Some(error) = missing_listed_agent(state, database, agent_ids).await {
         return error.into_response();
     }
-    let groups = agent_ids.to_vec();
-    if let Err(error) = state
+    match state
         .config
-        .save_public_groups(&groups, Arc::clone(&state.public_groups))
+        .save_public_groups(agent_ids.to_vec(), Arc::clone(&state.public_groups))
         .await
     {
-        return save_failure(error);
+        Ok(saved) => Json(make_public_response(saved, caller)).into_response(),
+        Err(error) => save_failure(error),
     }
-    Json(make_public_response(groups, caller)).into_response()
 }
 
 // AGENT_REGISTRY.get_agent_by_id first, then the row the agents table holds for an id the registry does not know

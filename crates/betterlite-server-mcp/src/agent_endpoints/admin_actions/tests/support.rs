@@ -281,9 +281,10 @@ impl PublicGroupConfigWriter for FakeConfig {
         if let Some(listed) = refreshed {
             groups.set_groups(listed);
         }
-        let Some(updated) = append.appended(groups.groups().unwrap_or_default()) else {
+        let mut updated = groups.groups().unwrap_or_default();
+        if !append.append_to(&mut updated) {
             return Ok(None);
-        };
+        }
         self.save(&updated)?;
         groups.set_groups(updated.clone());
         Ok(Some(updated))
@@ -291,11 +292,13 @@ impl PublicGroupConfigWriter for FakeConfig {
 
     async fn save_public_groups(
         &self,
-        groups: &[String],
+        groups: Vec<String>,
         running: Arc<dyn PublicGroupStore>,
-    ) -> Result<(), PortFailure> {
-        running.set_groups(groups.to_vec());
-        self.save(groups)
+    ) -> Result<Vec<String>, PortFailure> {
+        let saved = self.save(&groups);
+        running.set_groups(groups.clone());
+        saved?;
+        Ok(groups)
     }
 }
 

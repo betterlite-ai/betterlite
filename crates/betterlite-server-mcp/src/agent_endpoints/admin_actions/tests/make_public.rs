@@ -255,7 +255,7 @@ async fn bulk_success_replaces_the_whole_list() {
         Some(body.public_agent_groups.clone())
     );
     assert_eq!(fixture.groups.current(), Some(body.public_agent_groups));
-    assert_eq!(events(&fixture.steps).join(","), "memory,config");
+    assert_eq!(events(&fixture.steps).join(","), "config,memory");
 }
 
 #[tokio::test]
@@ -324,7 +324,7 @@ async fn bulk_config_failure_keeps_the_replaced_memory() {
         fixture.groups.current(),
         Some(vec![String::from("agent-1")])
     );
-    assert_eq!(events(&fixture.steps).join(","), "memory,config");
+    assert_eq!(events(&fixture.steps).join(","), "config,memory");
 }
 
 #[tokio::test]

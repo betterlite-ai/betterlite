@@ -21,10 +21,7 @@ deviations:
   - what: Without store_model_in_db, a single-agent make_public checks the agent against the list the config file holds under its lock, and the running list takes that file list after the append. An agent the file lists since startup answers 400 already public, where LiteLLM checks only the running litellm.public_agent_groups and answers 200.
     why: The append has to read the list it writes back, or a save another process made in between is lost. For a database save, a row containing the key refreshes the running list from its effective value.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1204
-  - what: A worker on each proxy orders single and bulk make_public calls from reload through publication, with room for 32 waiting requests. A full queue returns 500. LiteLLM runs them interleaved and the later save drops the earlier agent.
-    why: Both requests answer success, so the dropped agent is silent data loss.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1211
-  - what: With store_model_in_db enabled, a single-agent publication checks duplicates and appends against the current database row. A conflicting insert or row version change retries the transaction up to four attempts in total.
-    why: Two replicas can read the same list and both report success while one agent disappears. A conditional write preserves both appends or reports a conflict if contention persists.
+  - what: With store_model_in_db enabled, single and bulk publications lock the settings section and read the row FOR UPDATE in one transaction. Single publications check duplicates and append to the locked list. The proxy installs the committed list and evicts the cached row even if the caller disconnects.
+    why: Two replicas can read the same list and both report success while one agent disappears. The section lock also orders inserts when the row is absent and coordinates with MCP saves.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1209
 kept_bugs: []
