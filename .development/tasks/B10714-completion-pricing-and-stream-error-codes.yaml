@@ -1,10 +1,16 @@
 id: B10714
 title: "Shared completion pricing respects deployment rates and routed text streams preserve provider error codes"
 description: |-
-  B10683 (#4891) leaves five pricing cases and two provider error cases
-  open for Router.atext_completion(stream=True). Its text_stream/assembly.rs
-  calls the cost engine. Fix pricing in betterlite-core's completion_cost
-  so every caller benefits. Keep the stream adapter free of pricing rules.
+  B10683 (#4891) leaves pricing and provider error cases open for
+  Router.atext_completion(stream=True). Fix shared price selection in
+  betterlite-core's completion_cost so every caller benefits.
+
+  In text_stream/pricing.rs keep the selected deployment provider in
+  the typed billing response even when the text transport supplies a
+  different hidden custom_llm_provider. Use catalog rates for hosted
+  text providers. Pass cost_discount_config and cost_margin_config from
+  the Python settings to the shared engine in resources.rs. Preserve
+  both maps when Route::engine adds a deployment to the catalog.
 
   Match the full router_model_id before removing a provider prefix.
   billing_model_name must decide whether the deployment is priced from
@@ -28,8 +34,11 @@ description: |-
   If the chosen key fails provider validation, continue with the
   assembled response model and then the requested model.
 
-  Carry the mapped cause's code and its JSON type through the native
-  stream error payload into MidStreamFallbackError.original_exception.
+  In text_stream/chat.rs decode the provider body independently of
+  the code's JSON type. Preserve the mapped exception, its status,
+  generated content and first-chunk flag through the native stream
+  payload into Python. Keep the cause's code and its JSON type on
+  MidStreamFallbackError.original_exception.
   Decode a chat SSE code only when the payload identifies that encoding
   explicitly. Ordinary provider strings can start with "sse:".
 scope:
@@ -45,16 +54,44 @@ scope:
     - crates/betterlite-core/src/cost/completion/tests.rs
     - crates/betterlite-core/src/cost/completion/tests/lookup.rs
     - crates/betterlite-core/src/cost/completion/tests/rig.rs
+    - crates/betterlite-python/src/router_call/settings.rs
+    - crates/betterlite-python/src/router_call/settings/parse.rs
+    - crates/betterlite-python/src/router_call/assembly.rs
+    - crates/betterlite-python/src/router_call/convert.rs
     - crates/betterlite-python/src/router_call/streams.rs
     - crates/betterlite-python/src/router_call/streams/tests.rs
-    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/assembly/tests.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/resources.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/chat.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/pricing.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/pricing/tests.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/embedding_resources.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/text_stream.rs
     - crates/betterlite-python/src/router_call/endpoints/tests/text_stream/pricing.rs
+    - crates/betterlite-python/python/betterlite/_router/settings.py
+    - crates/betterlite-python/python/betterlite/_completion/errors.py
     - crates/betterlite-python/python/betterlite/_completion/stream.py
     - crates/betterlite-python/tests/test_router_text_stream.py
   lint_tables: false
 references:
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L850-L858
-    why: Custom pricing selects the exact router_model_id if its entry prices anything and otherwise uses the requested model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L759-L770
+    why: The stream wrapper writes the logging provider over the transport's hidden provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1546-L1549
+    why: The cost calculator takes the provider from the response's hidden parameters when present.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/model_prices_and_context_window_backup.json#L25950-L25957
+    why: Fireworks prices both input and output at 0.0000001 per token for this model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1876-L1899
+    why: The provider discount applies first and the margin uses the discounted cost.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1193-L1207
+    why: A fixed_amount margin adds a constant to the cost.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3722-L3727
+    why: CustomPricingLiteLLMParams inherits cache_read_input_token_cost.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L5578-L5582
+    why: A single non-null pricing key in litellm_params enables custom pricing regardless of usage.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L850-L861
+    why: Custom pricing selects the exact router_model_id if priced, otherwise the requested model. Without custom pricing the reported model can win.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L803-L812
     why: A schedule alone does not count as a base price.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8890-L8896
@@ -77,8 +114,16 @@ references:
     why: Effective lookup checks provider compatibility after matching a catalog key.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1472-L1480
     why: The assembled and requested models follow the selected pricing model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2310-L2316
+    why: A mapped 400 surfaces directly while 429 remains eligible for fallback.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2318-L2325
-    why: The fallback error carries the mapped exception as its original cause.
+    why: The fallback carries the mapped exception, accumulated text and whether the first chunk is still pending.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L1138-L1154
+    why: The fallback and its response inherit the cause's status, defaulting to 503 only when absent, and the exception retains stream state.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L307-L316
+    why: A rate limit message maps to RateLimitError with the original body.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L373-L381
+    why: An invalid_request_error maps to BadRequestError with the original body, including param.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L382-L391
     why: The server error message maps to InternalServerError with the original body.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L788-L791
@@ -86,7 +131,7 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L423-L431
     why: HTTP 400 maps to BadRequestError with the original provider body.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L249-L251
-    why: BadRequestError passes the body through with its literal code.
+    why: BadRequestError passes the body through with its param and literal code.
 dod:
   - text: >-
       In prefixed_deployment_id use the shared calculator and a loaded catalog
@@ -138,6 +183,49 @@ dod:
       assert BadRequestError with status 400 and the exact string code
       "sse:400". Decoding it would produce integer 400.
     proof: [python-text-stream, stream-tests]
+  - text: >-
+      Restore endpoint_text_stream_fireworks with deployment
+      fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct.
+      Have the text transport report the bare model with 3 prompt and
+      9 completion tokens and no cost. Assert final usage.cost is
+      0.0000012 from the Fireworks catalog despite the transport's
+      hidden custom_llm_provider.
+    proof: [text-stream-tests]
+  - text: >-
+      Extend endpoint_text_stream_qualified for openai/gpt-4o with 3 prompt
+      and 9 completion tokens, no reported cost and deployment rates of
+      0.1 and 0.2. With cost_discount_config={"openai":0.1} assert final
+      usage.cost is 1.89 instead of 2.1. Add
+      cost_margin_config={"openai":{"fixed_amount":0.05}} and expect 1.94.
+      In test_text_stream_adjustments configure both maps before building
+      the Python Router. With the same usage and standard service tier,
+      assert 1.94 with deployment rates and 0.05008775 without them
+      (shared catalog cost 0.0000975 before adjustments).
+    proof: [text-stream-tests, python-text-stream, router-settings-tests]
+  - text: >-
+      In test_chat_rate_limit_cause iterate a routed chat-backed text
+      stream that sends "Rate limit reached" before any chunk or after
+      a chunk containing "hi". In both cases assert MidStreamFallbackError
+      with a RateLimitError as original_exception and status 429 on the
+      cause, fallback and response. Assert generated_content="" and
+      is_pre_first_chunk=True before the first chunk, then "hi" and False
+      for the second case.
+    proof: [python-text-stream, text-stream-tests, stream-tests]
+  - text: >-
+      In test_chat_bad_request_fields send an invalid_request_error SSE
+      frame with param="max_tokens" on the first read of a routed chat-backed
+      text stream. For numeric code 400 and string code "400" assert a
+      direct BadRequestError with status 400, type "invalid_request_error",
+      param "max_tokens" and the original code value and JSON type.
+    proof: [python-text-stream, stream-tests]
+  - text: >-
+      In endpoint_text_stream_custom::cache_only request
+      gpt-3.5-turbo-instruct and have the provider report davinci-002.
+      Use 3 prompt and 9 completion tokens, no cached tokens and no
+      reported cost. With only cache_read_input_token_cost=0.1 assert
+      usage.cost is 0.0000225 for the requested model. Omit that rate
+      and assert 0.000024 for the reported model.
+    proof: [text-stream-tests]
 checks:
   optional: []
   commands:
@@ -145,8 +233,12 @@ checks:
       why: shared price selection can lose a deployment rate or fall back to the wrong catalog model
       run: >-
         cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^cost::(completion|context|call_price)::tests::/)'
+    - id: router-settings-tests
+      why: routing cost settings through the provider registry must preserve existing settings and default endpoint construction
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::(convert::tests::settings_|endpoints::tests::(endpoint_direct$|endpoint_embedding_))/)'
     - id: text-stream-tests
-      why: routed text streams can stamp a catalog cost when the selected deployment has no applicable rate
+      why: routed text streams can lose the selected provider, choose the wrong model or stamp a cost without an applicable rate
       run: >-
         cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::tests::(endpoint_text_stream|endpoint_buffered_usage|endpoint_direct_text_stream|text_usage_)/)'
     - id: pricing-fallback-test
@@ -158,7 +250,7 @@ checks:
       run: >-
         cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::streams::tests::/)'
     - id: python-text-stream
-      why: public exceptions can lose the mapped cause code or decode an ordinary HTTP error code
+      why: routed streams can lose Python cost adjustments, mapped causes, stream state or provider error fields
       run: >-
         uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_text_stream.py
 oracle_cases: []
@@ -172,5 +264,5 @@ pitfalls:
   - Keep the distinction between numeric 400 and string "400" in actual chat SSE errors.
 review_level: standard
 budget:
-  max_changed_lines: 400
+  max_changed_lines: 700
   max_new_expects: 0

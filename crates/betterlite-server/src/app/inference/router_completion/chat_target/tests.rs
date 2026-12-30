@@ -3,14 +3,19 @@
 mod attempts;
 mod deadlines;
 mod identities;
+mod provenance;
+mod selection;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::app::inference::router_completion::identity::catalog::installed_rows;
+use crate::app::inference::router_completion::identity::{startup_ids, startup_row};
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -35,6 +40,7 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::Provider;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::{generate_model_id, generated_ids};
 use betterlite_router::router_observations::logged::request_facts;
@@ -962,4 +968,16 @@ async fn failure_callback_masks_the_provider_resolved_base() {
     assert_eq!(failed.api_base, format!("{base}*****1234"));
     let payload = serde_json::to_string(failed.as_ref()).unwrap();
     assert!(!payload.contains("hidden1234"));
+}
+
+fn check_aws_rows(config: &Config, catalog: &DeploymentCatalog, first: &str, second: &str) {
+    let rows = installed_rows(config, catalog, &startup_ids(config));
+    let position = |index: usize, id: &str| {
+        let row = &catalog.models[index];
+        assert_eq!(row.id(), Some(id));
+        let (_, found) = startup_row(&rows, &row.model_info, "aws", &row.litellm_params).unwrap();
+        found.index
+    };
+    assert_eq!(position(0, first), 0);
+    assert_eq!(position(1, second), 1);
 }
