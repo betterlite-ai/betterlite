@@ -494,3 +494,88 @@ async fn reversed_rows_keep_handler() {
     assert_eq!(verify(), "shared");
     tasks.shutdown().await;
 }
+
+use crate::config_loader::config::McpServerConfig;
+use crate::config_loader::loader::ConfigLoader;
+use crate::config_loader::ports::ServerDefinitionCaches;
+use indexmap::IndexMap;
+
+impl ServerDefinitionCaches for FakeCaches {
+    fn invalidate(&self, server_id: &str) {
+        self.invalidate_server(server_id);
+    }
+}
+
+async fn labeled_specs(tasks: &mut JoinSet<()>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route(
+            "/first.json",
+            get(|| async {
+                r#"{"paths":{"/tool":{"get":{"operationId":"read","summary":"first"}}}}"#
+            }),
+        )
+        .route(
+            "/second.json",
+            get(|| async {
+                r#"{"paths":{"/tool":{"get":{"operationId":"read","summary":"second"}}}}"#
+            }),
+        );
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{address}")
+}
+
+#[tokio::test]
+async fn config_reuses_vacated_prefix() {
+    let mut tasks = JoinSet::new();
+    let specs = labeled_specs(&mut tasks).await;
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    assert_eq!(compute_short_server_prefix("config-129", 0).unwrap(), "HwV");
+    assert_eq!(
+        compute_short_server_prefix("config-129#1", 1).unwrap(),
+        "kzJ"
+    );
+    let vacating =
+        r#"{"server_id":"config-2","name":"vacating","transport":"http","short_prefix":"HwV"}"#;
+    fixture.put_db_server(server(vacating)).await;
+    let previous =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"o5V"}"#;
+    fixture.put_config_server(server(previous)).await;
+    let builder = fixture.builder();
+    let removed = row(r#"{"server_id":"config-2","transport":"http"}"#);
+    fixture.mutator(&builder).remove(&removed).await;
+    let config: IndexMap<String, McpServerConfig> = serde_json::from_str(&format!(r#"{{
+        "first":{{"server_id":"config-129","transport":"http","url":"https://first.test","spec_path":"{specs}/first.json"}},
+        "second":{{"server_id":"config-129#1","transport":"http","url":"https://second.test","spec_path":"{specs}/second.json"}}
+    }}"#)).unwrap();
+    let loader = ConfigLoader {
+        builder: &builder,
+        slots: &fixture.discovery,
+        registry: Arc::clone(&fixture.registry),
+        dcr: &fixture.hydrator,
+        tools: &fixture.tools,
+        instructions: &fixture.instructions,
+        caches: &fixture.caches,
+        spec_fetcher: &fixture.spec_fetcher,
+        client: &fixture.client,
+        id_jag_gap: None,
+    };
+    loader.load(&config, None).await.unwrap();
+    let held = fixture.registry.read().await;
+    let prefix = |id: &str| held.config_servers[id].fields.short_prefix.clone();
+    assert_eq!(prefix("config-129").as_deref(), Some("HwV"));
+    assert_eq!(prefix("config-129#1").as_deref(), Some("o5V"));
+    drop(held);
+    let tools = &fixture.tools.registry;
+    assert_eq!(tools.get_tool("HwV-read").unwrap().description, "first");
+    assert_eq!(tools.get_tool("o5V-read").unwrap().description, "second");
+    assert!(tools.get_tool("kzJ-read").is_none());
+    let owners = fixture.tools.owners();
+    assert_eq!(owners["HwV-read"], "HwV");
+    assert_eq!(owners["o5V-read"], "o5V");
+    assert_eq!(owners["read"], "o5V");
+    assert!(!owners.contains_key("kzJ-read"));
+    tasks.shutdown().await;
+}

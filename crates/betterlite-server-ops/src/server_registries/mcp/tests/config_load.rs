@@ -446,11 +446,12 @@ async fn failed_replacement_retries() {
     tasks.shutdown().await;
 }
 
-async fn failed_first_spec_keeps_position() {
+#[tokio::test]
+async fn failed_spec_retry_keeps_order() {
     let live = registry(&config());
     let dir = TempDir::new().unwrap();
     let mut tasks = JoinSet::new();
-    let (url, _) = upstream(&mut tasks, "foo response").await;
+    let (url, calls) = upstream(&mut tasks, "foo response").await;
     let archive_path = operation_spec(&dir, "foo-read").await;
     let foo_path = operation_spec(&dir, "write").await;
     let archive = format!(
@@ -471,8 +472,19 @@ async fn failed_first_spec_keeps_position() {
     live.load_servers_from_config(&retry, None).await.unwrap();
     assert!(live.tools.get_tool("archive-foo-read").is_some());
     assert_routes(&live, "foo-id", "foo", "read").await;
+    assert_eq!(owner_id(&live, "archive-foo-read").await, "archive-id");
     virtual_read(&live).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     tasks.shutdown().await;
+}
+
+async fn owner_id(live: &McpRegistry, name: &str) -> String {
+    let held = live.servers.read().await;
+    let owners = live.owners.read().unwrap().clone();
+    let server = held
+        .server_for_tool_name(name, &owners, &live.prefixes, &live.parts.stdio)
+        .unwrap();
+    server.fields.server_id.clone()
 }
 
 async fn reject_first_archive_spec(live: &McpRegistry, entry: &str, path: &str) {
@@ -490,12 +502,13 @@ async fn reject_first_archive_spec(live: &McpRegistry, entry: &str, path: &str) 
     assert_retired(live, "archive", "foo-read");
 }
 
-async fn refreshed_exact_claim_beats_old_bare() {
+#[tokio::test]
+async fn refresh_replaces_bare_claim() {
     let live = registry(&config());
     let dir = TempDir::new().unwrap();
     let mut tasks = JoinSet::new();
-    let (first, _) = upstream(&mut tasks, "first").await;
-    let (second, _) = upstream(&mut tasks, "second").await;
+    let (first, first_calls) = upstream(&mut tasks, "first").await;
+    let (second, second_calls) = upstream(&mut tasks, "second").await;
     let write = operation_spec(&dir, "write").await;
     let overlapping = operation_spec(&dir, "foo-read").await;
     let servers = serde_json::from_str(&format!(r#"{{
@@ -507,6 +520,8 @@ async fn refreshed_exact_claim_beats_old_bare() {
     refresh_shared_specs(&live, &servers, &dir, &write, &overlapping).await;
     assert_routes(&live, "second-id", "foo", "read").await;
     assert_eq!(invoke(&live, "foo-read").await, "second");
+    assert_eq!(first_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 1);
     assert_retired(&live, "foo", "write");
     assert!(live.tools.get_tool("foo-foo-read").is_none());
     tasks.shutdown().await;
@@ -586,4 +601,31 @@ async fn later_error_keeps_owned_tools() {
     ));
     assert!(live.tools.get_tool("docs-read").is_some());
     assert_routes(&live, "reader", "docs", "read").await;
+}
+
+async fn drain(live: &McpRegistry) {
+    let tracker = &live.parts.tasks;
+    tracker.close();
+    timeout(Duration::from_secs(10), tracker.wait())
+        .await
+        .unwrap();
+    tracker.reopen();
+}
+
+#[tokio::test]
+async fn config_discovers_once() {
+    let live = registry(&config());
+    let mut tasks = JoinSet::new();
+    let (url, probes) = upstream(&mut tasks, "no metadata").await;
+    let servers = oauth_config(&format!("{url}/tool"), "");
+    live.load_servers_from_config(&servers, None).await.unwrap();
+    drain(&live).await;
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+    // A second caller inside the failure backoff shares the finished attempt.
+    let current = snapshot(&live).await;
+    let server = current.server_by_id("id", None).unwrap();
+    assert!(live.slots.prime_one(server).is_some());
+    drain(&live).await;
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+    tasks.shutdown().await;
 }
