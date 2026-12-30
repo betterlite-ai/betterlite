@@ -788,6 +788,8 @@ mod registration {
         let path = "/project/registration-relay";
         let reply = call(booted(&state), "POST", path, Some(MASTER_KEY)).await;
         assert_ne!(reply.status, StatusCode::NOT_FOUND);
+        // the target port is closed, so only the configured relay's own failure answers here
+        assert_ne!(reply.status, StatusCode::OK);
         let absent = call(
             booted(&state),
             "POST",
