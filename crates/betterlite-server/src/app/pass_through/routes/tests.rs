@@ -287,21 +287,215 @@ mod deps {
             assert_eq!(NoTeams.find_team_metadata("team-a").await.unwrap(), None);
         }
     }
+
+    mod writes {
+        use std::sync::{Arc, Mutex as StdMutex};
+        use std::time::Duration;
+
+        use async_trait::async_trait;
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use betterlite_config::sections::settings::JsonValue;
+        use betterlite_db::budget_permission_rows::JsonData;
+        use betterlite_server_base::auth_context::AuthContext;
+        use betterlite_server_base::auth_context::testing::{
+            caller_through_key_stage, master_caller,
+        };
+        use tokio::sync::Mutex;
+        use tokio::time::timeout;
+        use tower::ServiceExt as _;
+
+        use super::server_state;
+        use crate::app::pass_through::configured::matching::{RouteMatch, match_route};
+        use crate::app::pass_through::routes::deps::writes::{
+            CallerSettings, DeferredOverlay, WriteBase, routes,
+        };
+        use crate::config_fields::ports::ConfigFieldCaller;
+        use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+        use crate::endpoints::passthrough_config_writes::settings_port::GeneralSettingsStore as _;
+        use crate::proxy_config_state::snapshot::ConfigWithBaseline;
+        use crate::proxy_config_state::state::ProxyConfigState;
+        use crate::shared_ports::settings::ProxySettingsStore;
+        use crate::shared_ports::tests::support::{
+            Overlay, SettingsFakes, config_field_state, settings_fakes, value,
+        };
+        use crate::state::ServerState;
+
+        const FIELD: &str = "pass_through_endpoints";
+        const CREATED_PATH: &str = "/writes-created";
+        const CREATED: &str =
+            r#"{"path": "/writes-created", "target": "http://127.0.0.1:9/created"}"#;
+        const READER: &str = r#"{"user_id": "reader", "user_role": "internal_user", "allowed_routes": ["/config/pass_through_endpoint"]}"#;
+
+        // publish_pass_through's shape: the overlay worker locks the live config the write just edited
+        struct LiveOverlay {
+            config: Arc<Mutex<ProxyConfigState>>,
+            served: StdMutex<Vec<Vec<JsonValue>>>,
+        }
+
+        #[async_trait]
+        impl ConfigOverlayPort for LiveOverlay {
+            async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
+                Err(ConfigOverlayPortError::Reload)
+            }
+
+            async fn serve_pass_through_endpoints(
+                &self,
+                db_endpoints: &[JsonValue],
+            ) -> Result<(), ConfigOverlayPortError> {
+                drop(self.config.lock().await);
+                self.served.lock().unwrap().push(db_endpoints.to_vec());
+                Ok(())
+            }
+        }
+
+        struct Written {
+            status: StatusCode,
+            fakes: SettingsFakes,
+            overlay: Arc<LiveOverlay>,
+            state: Arc<ServerState>,
+        }
+
+        fn settings(fakes: &SettingsFakes) -> (Arc<ProxySettingsStore>, Arc<LiveOverlay>) {
+            let state = config_field_state(fakes, "{}");
+            let overlay = Arc::new(LiveOverlay {
+                config: Arc::clone(&state.config),
+                served: StdMutex::new(Vec::new()),
+            });
+            let store = ProxySettingsStore {
+                state,
+                overlay: Arc::<LiveOverlay>::clone(&overlay),
+            };
+            (Arc::new(store), overlay)
+        }
+
+        fn caller_store(store: &Arc<ProxySettingsStore>, context: &AuthContext) -> CallerSettings {
+            CallerSettings {
+                settings: Arc::clone(store),
+                caller: ConfigFieldCaller::from_principal(&context.principal).unwrap(),
+                order: Arc::new(Mutex::new(())),
+            }
+        }
+
+        async fn create_as(caller: Option<AuthContext>) -> Written {
+            let state = server_state();
+            let fakes = settings_fakes(true, Overlay::working());
+            let (store, overlay) = settings(&fakes);
+            let shared = &state.shared;
+            let app = routes(WriteBase {
+                settings: store,
+                order: Arc::new(Mutex::new(())),
+                routes: Arc::clone(&shared.config_sync.pass_through.routes),
+                secrets: Arc::clone(&shared.secrets),
+                environment: Arc::new(shared.environment.clone()),
+            });
+            let mut request = Request::post("/config/pass_through_endpoint");
+            if let Some(context) = caller {
+                request = request.extension(context);
+            }
+            let sent = app.oneshot(request.body(Body::from(CREATED)).unwrap());
+            let response = timeout(Duration::from_secs(5), sent)
+                .await
+                .unwrap()
+                .unwrap();
+            Written {
+                status: response.status(),
+                fakes,
+                overlay,
+                state,
+            }
+        }
+
+        fn served_live(state: &ServerState) -> bool {
+            let routes = state.shared.config_sync.pass_through.routes.lock().unwrap();
+            matches!(
+                match_route(&routes, CREATED_PATH, "POST"),
+                RouteMatch::Found { .. }
+            )
+        }
+
+        #[tokio::test]
+        async fn an_admin_create_stores_publishes_and_serves_the_endpoint() {
+            let written = create_as(Some(master_caller())).await;
+            assert_eq!(written.status, StatusCode::OK);
+            let inserted = written.fakes.store.inserted_rows();
+            assert_eq!(inserted.len(), 1);
+            assert!(inserted[0].1.to_string().contains(CREATED_PATH));
+            let served = written.overlay.served.lock().unwrap().clone();
+            assert_eq!(served.len(), 1);
+            assert!(served[0][0].to_string().contains(CREATED_PATH));
+            assert!(served_live(&written.state));
+        }
+
+        #[tokio::test]
+        async fn a_granted_non_admin_key_changes_no_endpoint() {
+            let written = create_as(Some(caller_through_key_stage(READER))).await;
+            assert_eq!(written.status, StatusCode::BAD_REQUEST);
+            assert!(written.fakes.store.inserted_rows().is_empty());
+            assert!(written.overlay.served.lock().unwrap().is_empty());
+            assert!(!served_live(&written.state));
+        }
+
+        #[tokio::test]
+        async fn a_write_without_a_caller_answers_unauthorized() {
+            let written = create_as(None).await;
+            assert_eq!(written.status, StatusCode::UNAUTHORIZED);
+            assert!(written.fakes.store.inserted_rows().is_empty());
+        }
+
+        #[tokio::test]
+        async fn the_caller_store_reads_the_stored_list_with_the_callers_role() {
+            let fakes = settings_fakes(true, Overlay::working());
+            let row = format!(r#"{{"pass_through_endpoints": [{CREATED}]}}"#);
+            fakes.rows.set("general_settings", value(&row));
+            let (store, _overlay) = settings(&fakes);
+            let info = caller_store(&store, &master_caller())
+                .get_field(FIELD)
+                .await
+                .unwrap();
+            assert_eq!(info.field_name, FIELD);
+            let JsonData::Array(items) = info.field_value else {
+                panic!("a stored list");
+            };
+            assert_eq!(items.len(), 1);
+            let refused = caller_store(&store, &caller_through_key_stage(READER))
+                .get_field(FIELD)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+        }
+
+        #[tokio::test]
+        async fn the_deferred_overlay_holds_the_list_and_refuses_a_reload() {
+            let deferred = DeferredOverlay::default();
+            assert_eq!(
+                deferred.reload_config().await.unwrap_err(),
+                ConfigOverlayPortError::Reload
+            );
+            let list = vec![value(CREATED)];
+            deferred.serve_pass_through_endpoints(&list).await.unwrap();
+            assert_eq!(deferred.published.into_inner(), Some(list));
+        }
+    }
 }
 
 mod sockets;
 
 mod registration {
     use std::collections::BTreeMap;
+    use std::io;
     use std::sync::Arc;
+    use std::time::Duration;
 
     use axum::Router;
-    use axum::body::{Body, to_bytes};
+    use axum::body::{Body, Bytes, to_bytes};
     use axum::http::{Request, StatusCode, header};
     use axum::routing::get;
     use betterlite_config::loader::ConfigLoader;
+    use futures_util::stream::pending;
     use rstest::rstest;
     use serde::Deserialize;
+    use tokio::time::timeout;
     use tower::ServiceExt as _;
 
     use crate::app::pass_through::{mount, mount_public};
@@ -314,6 +508,7 @@ mod registration {
     const MASTER_KEY: &str = "sk-pass-through-master";
     const MASTER: &str = "general_settings:\n  master_key: sk-pass-through-master\n";
     const POST_ONLY: &str = r#"{"path": "/registration-post-only", "target": "http://127.0.0.1:9/post-only", "methods": ["POST"]}"#;
+    const PROJECT_RELAY: &str = r#"{"path": "/project/registration-relay", "target": "http://127.0.0.1:9/relay", "methods": ["POST"]}"#;
 
     #[derive(Deserialize)]
     struct Detail {
@@ -396,10 +591,8 @@ mod registration {
         assert_eq!(detail(&reply), "Not Found");
     }
 
-    #[tokio::test]
-    async fn a_configured_endpoint_refuses_other_methods() {
-        let state = server();
-        let endpoint: PassThroughEndpoint = serde_json::from_str(POST_ONLY).unwrap();
+    fn install(state: &ServerState, endpoint: &str) {
+        let endpoint: PassThroughEndpoint = serde_json::from_str(endpoint).unwrap();
         let shared = &state.shared;
         initialize_pass_through_endpoints(
             &shared.config_sync.pass_through.routes,
@@ -409,10 +602,62 @@ mod registration {
             &shared.environment,
         )
         .unwrap();
+    }
+
+    async fn stalled(app: Router, path: &str) -> StatusCode {
+        let body = Body::from_stream(pending::<Result<Bytes, io::Error>>());
+        let request = Request::post(path)
+            .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+            .body(body)
+            .unwrap();
+        let answered = timeout(Duration::from_secs(120), app.oneshot(request));
+        answered.await.unwrap().unwrap().status()
+    }
+
+    // Starlette's router answers before user_api_key_auth runs, so the key makes no difference
+    #[rstest]
+    #[case::without_a_key(None)]
+    #[case::with_the_master_key(Some(MASTER_KEY))]
+    #[tokio::test]
+    async fn a_configured_endpoint_refuses_other_methods(#[case] key: Option<&str>) {
+        let state = server();
+        install(&state, POST_ONLY);
         let path = "/registration-post-only";
-        let reply = call(booted(&state), "GET", path, Some(MASTER_KEY)).await;
+        let reply = call(booted(&state), "GET", path, key).await;
         assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(reply.allow.as_deref(), Some("POST"));
+    }
+
+    #[tokio::test]
+    async fn a_configured_project_endpoint_passes_the_gate() {
+        let state = server();
+        install(&state, PROJECT_RELAY);
+        let path = "/project/registration-relay";
+        let reply = call(booted(&state), "POST", path, Some(MASTER_KEY)).await;
+        assert_ne!(reply.status, StatusCode::NOT_FOUND);
+        let absent = call(
+            booted(&state),
+            "POST",
+            "/project/registration-absent",
+            Some(MASTER_KEY),
+        )
+        .await;
+        assert_eq!(absent.status, StatusCode::NOT_FOUND);
+        assert_eq!(detail(&absent), "Not Found");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_config_write_answers_request_timeout() {
+        let status = stalled(booted(&server()), "/config/pass_through_endpoint").await;
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_configured_body_still_answers() {
+        let state = server();
+        install(&state, POST_ONLY);
+        let status = stalled(booted(&state), "/registration-post-only").await;
+        assert_ne!(status, StatusCode::OK);
     }
 
     #[tokio::test]
