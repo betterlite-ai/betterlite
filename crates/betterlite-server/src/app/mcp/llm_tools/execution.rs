@@ -1,4 +1,4 @@
-use super::{McpLlmTools, Ports, hooks, listing::raw, logging};
+use super::{McpLlmTools, Ports, hooks, listing::raw};
 
 use crate::app::inference::failure_logging::{FailureExit, HookStep, hook_step};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -9,7 +9,7 @@ use betterlite_core::api::{
     responses_mcp_execute::{
         McpToolExecution,
         error::ExecuteError,
-        logging::{ExecutionLog, LogRequest, ToolLog},
+        logging::LogRequest,
         records::{CallContext, ToolRequest},
     },
 };
@@ -27,7 +27,6 @@ use betterlite_server_mcp::mcp::{
     tool_call::{ToolCall, credentials::OAuthRead},
     tool_precheck::records::{GuardrailLogWriter, RequestLogger},
 };
-use chrono::{DateTime, Utc};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::{error::Error, io, slice::from_ref};
 
@@ -38,22 +37,6 @@ where
     tracing::warn!(%error, "Gateway MCP call failed");
     ExecuteError::Transport {
         source: io::Error::other(error),
-    }
-}
-#[async_trait]
-impl<A> ExecutionLog for McpLlmTools<A> {
-    fn now(&self) -> DateTime<Utc> {
-        (self.now)()
-    }
-    fn new_call_id(&self) -> String {
-        (self.id)().to_string()
-    }
-    async fn initialize(
-        &self,
-        request: &LogRequest,
-    ) -> Result<Option<Box<dyn ToolLog>>, ExecuteError> {
-        let active = logging::initialize(self, request)?;
-        Ok(Some(Box::new(active)))
     }
 }
 #[async_trait]

@@ -1,3 +1,13 @@
+macro_rules! wire_fields {
+    ($target:ty, $value_type:ty; $($name:literal : $value:expr),+ $(,)?) => {{
+        use std::result::Result as WireResult;
+        [$(($name.to_owned(), serde_json::to_value(&$value).and_then(serde_json::from_value::<$value_type>))),+]
+            .into_iter()
+            .map(|(name, value)| value.map(|item| (name, item)))
+            .collect::<WireResult<$target, serde_json::Error>>()
+    }};
+}
+
 pub(crate) mod chat;
 mod execution;
 mod hooks;

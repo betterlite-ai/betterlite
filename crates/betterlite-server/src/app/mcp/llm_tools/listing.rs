@@ -1,3 +1,4 @@
+use super::hooks::rejected;
 use super::{McpLlmTools, Ports, execution::transport};
 use crate::api::mcp_rest_tools::error::ToolListError;
 use betterlite_auth::{
@@ -8,7 +9,9 @@ use betterlite_auth::{
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::api::responses_mcp_dispatch::interception::input::tag_texts;
 use betterlite_core::api::{
+    request_destination::RequestData,
     responses_mcp_discovery::ToolListingRequest,
+    responses_mcp_execute::error::ExecuteError,
     responses_mcp_selection::records::{McpPermissionContext, TOOLSET_SCOPE_ID},
 };
 use betterlite_core::dispatch::error::DispatchError;
@@ -19,14 +22,16 @@ use betterlite_mcp::{
     rest_access::{allowed::AccessContexts as _, error::RestAccessError},
     tools::schemas::McpTool,
 };
+use betterlite_models::decisions::Json;
 use betterlite_sdk::completion_call::error::CompletionCallError;
+use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::{
     catalog_guard::headers::HeaderSanitizeContext,
     ops_auth::HeaderInput,
     ops_listing::{
         Request,
         error::OperationsError,
-        logging::{Disabled, SpendLog},
+        logging::{Disabled, RequestData as Listing, SpendLog},
     },
     ops_scoping::denial::Denial,
 };
@@ -157,4 +162,39 @@ impl From<ListingError> for CompletionCallError {
             message: detail.error,
         })
     }
+}
+
+pub(super) fn spend_data(data: &Listing<'_>) -> Result<RequestData, ExecuteError> {
+    let encode = |source| ExecuteError::Metadata { source };
+    let mut fields = data.principal_metadata.clone();
+    let metadata = fields
+        .entry("metadata".to_owned())
+        .or_insert_with(|| Json::Object(RequestData::new()));
+    if let Json::Object(values) = metadata {
+        let mut spend = wire_fields! { RequestData, Json;
+            "mcp_operation":data.operation,"source":data.source
+        }
+        .map_err(encode)?;
+        if let Some(servers) = data.requested_servers {
+            let names = convert(&servers).map_err(rejected)?;
+            spend.insert("requested_mcp_servers".to_owned(), names);
+        }
+        let listing = wire_fields! { RequestData, Json;
+            "headers":data.headers,"tags":data.tags,"spend_logs_metadata":spend
+        }
+        .map_err(encode)?;
+        values.extend(listing);
+    }
+    let content = wire_fields! { RequestData, Json;
+        "operation":data.input.operation,"requested_servers":data.input.requested_servers
+    }
+    .map_err(encode)?;
+    let input = wire_fields! { RequestData, Json; "role":data.input.role,"content":content }
+        .map_err(encode)?;
+    fields.extend(wire_fields! { RequestData, Json;
+        "model":data.model,"call_type":data.call_type,"litellm_call_id":data.call_id.to_string(),
+        "litellm_trace_id":data.trace_id,"user":data.user,"input":[input]
+    }
+    .map_err(encode)?);
+    Ok(fields)
 }

@@ -1,5 +1,5 @@
 use std::error::Error as StdError;
-use std::{iter::successors, sync::Arc};
+use std::iter::successors;
 
 use crate::api::assistant_records::error::class_name;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
@@ -29,8 +29,7 @@ use thiserror::Error;
 #[error("{message}")]
 pub struct InterceptionError {
     pub message: String,
-    // CreateInterception has one error type, but each deployment supplies its own port failures.
-    pub source: Option<Arc<dyn StdError + Send + Sync>>,
+    pub source: Option<Box<dyn StdError + Send + Sync>>,
 }
 
 impl InterceptionError {
@@ -40,7 +39,7 @@ impl InterceptionError {
     {
         Self {
             message: source.to_string(),
-            source: Some(Arc::new(source)),
+            source: Some(Box::new(source)),
         }
     }
 
@@ -49,14 +48,7 @@ impl InterceptionError {
     where
         Port: StdError + Send + Sync + 'static,
     {
-        let root: &(dyn StdError + 'static) = self;
-        let mut causes = successors(Some(root), |&cause| {
-            let next: &(dyn StdError + 'static) = match cause.downcast_ref::<Self>() {
-                Some(nested) => nested.source.as_deref()?,
-                None => cause.source()?,
-            };
-            Some(next)
-        });
+        let mut causes = successors(self.source(), |&cause| cause.source());
         match causes.find_map(<dyn StdError>::downcast_ref::<DiscoveryError<Port>>)? {
             DiscoveryError::Listing(error) | DiscoveryError::AllowedServers(error) => Some(error),
             DiscoveryError::Preparation(_) => None,

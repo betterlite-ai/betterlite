@@ -238,7 +238,6 @@ async fn execute_chat(
     // Dispatch must resolve the request's routed deployment, including intake overrides.
     let log = Arc::new(TracingCallLog);
     let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
-    let stepped = prepared.stepped.as_ref();
     let planned = ChatMcpCall::select(&prepared, deployment, &state.calls).await;
     let operation = Operation::Chat(DispatchChatRequest {
         call_id: call.id.to_owned(),
@@ -249,9 +248,12 @@ async fn execute_chat(
             Ok(calls) => calls,
             Err(error) => return Box::pin(call_failed(error, &prepared, call, deployment)).await,
         },
-        logging: stepped.map(|step| Arc::clone(&step.hooked.logging)),
+        logging: prepared
+            .stepped
+            .as_ref()
+            .map(|step| Arc::clone(&step.hooked.logging)),
     });
-    if let Some(step) = stepped {
+    if let Some(step) = &prepared.stepped {
         let streaming = prepared.request.stream;
         let logging = &step.hooked.logging;
         step.exit.defer_for_guardrails(logging, streaming).await;

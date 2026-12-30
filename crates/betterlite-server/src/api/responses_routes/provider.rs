@@ -60,7 +60,6 @@ pub(super) struct Provider {
     pub(super) tool_calls: Arc<DualLocalCache>,
     // one per dispatched call: what its chat bridge answered, for the success log to carry in place of the Responses body
     pub(super) bridged: BridgedReply,
-    // One callback snapshot per request, shared with the agentic follow-ups.
     pub(super) sdk: Arc<SdkHooks>,
 }
 

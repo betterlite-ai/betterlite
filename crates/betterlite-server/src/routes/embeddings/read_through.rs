@@ -2,7 +2,8 @@ use crate::api::llm_api_exception::{self as api, convert::Raised};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::route_exit;
 use crate::route_read_through::route_with_read_through;
-use crate::routing::{router_weights, routing_budgets::period_inputs};
+use crate::routing::router_weights;
+use crate::routing::{router_weights::Scope, routing_budgets::period_inputs};
 use crate::state::ServerState;
 use axum::response::Response;
 use betterlite_auth::model_grant_intersection::token::GrantToken;
@@ -169,7 +170,7 @@ type Pick = Result<(ChatDeployment, Option<Settings>), Rejection>;
 type Principal = (Option<String>, bool, access::KeyGrants);
 type Selection = (Arc<ServerState>, Principal, Option<JsonValue>);
 
-fn admitted(target: Selection, requested: &str, scope: &router_weights::Scope) -> Option<Pick> {
+fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     let (server, (owner, proxy_admin, grants), saved) = target;
     let Some(router) = server.shared.router.get() else {
         let row = scope.pick(&server.executor).ok()?;
