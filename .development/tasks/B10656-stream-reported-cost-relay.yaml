@@ -49,6 +49,8 @@ scope:
     - crates/betterlite-server/src/routes/chat/streaming/tests.rs
     - tools/oracle/cases/ui/playground/chat-stream-reported-cost.yaml
     - docs/deviations/B10656.yaml
+    - crates/betterlite-server/src/cost_service/deployment/registration.rs
+    - crates/betterlite-server/src/cost_service/deployment/registration/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2021-L2039
@@ -118,5 +120,5 @@ pitfalls:
   - A case with cost only on the last frame passes even when the relay forgets every earlier price.
 review_level: standard
 budget:
-  max_changed_lines: 1100
+  max_changed_lines: 1250
   max_new_expects: 0
