@@ -179,9 +179,9 @@ def dispatch_completion(
             stream = fields.get("stream") is True
             fields["mock_response"] = mock_value(mock, model, provider, stream=stream)
     except mock_errors(mock) as error:
-        fields["mock_response"] = "registered"
-        failure = error
-    text = json.dumps({"arguments": fields, "settings": settings_snapshot()})
+        failure, fields["mock_response"] = error, "registered"
+    payload: dict[str, JsonValue] = {"arguments": fields, "settings": settings_snapshot()}
+    text = json.dumps(payload)
     if asynchronous:
         return call_async(text, mock, failure)
     with priced_session() as session:

@@ -30,7 +30,6 @@ from betterlite.types.utils.base import DumpOptions
 
 HI: Final[dict[str, JsonValue]] = {"choices": [{"delta": {"content": "hi"}}]}
 
-
 class OversizedMock(ModelResponseStream):
     @override
     def model_dump(self, **kwargs: Unpack[DumpOptions]) -> dict[str, JsonValue]:
@@ -40,7 +39,8 @@ def oversized_mock(count: int, size: int, shape: str | None) -> CallValue:
     if shape is None:
         choice: JsonValue = {"delta": {"content": "x" * size}}
         choices: list[JsonValue] = [choice] * count
-        return OversizedMock.model_validate({"choices": choices})
+        payload: dict[str, JsonValue] = {"choices": choices}
+        return OversizedMock.model_validate(payload)
     mock: dict[str, JsonValue] = {"outer": "x" * size}
     if shape == "chunk":
         mock["object"] = "chat.completion.chunk"
