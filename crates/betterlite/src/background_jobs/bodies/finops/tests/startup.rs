@@ -5,7 +5,7 @@ use betterlite_config::sections::callback_settings::{Raw, Settings};
 use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use indexmap::IndexMap;
 
-use super::super::setup::startup::{Item, Lists, Startup, startup_lists};
+use super::super::setup::startup::{Lists, Startup, startup_lists, webhook_identities};
 use crate::deployment_sync::callbacks::{CallbackEntry, CallbackList};
 
 const LIMITER: &str = "_PROXY_VirtualKeyModelMaxBudgetLimiter";
@@ -27,6 +27,7 @@ fn settings(limit: usize, callbacks: &[&str], success: &[&str], failure: &[&str]
 fn replay(settings: &Settings, starts: &dyn Fn(&str) -> bool, extra: &[CallbackEntry]) -> Lists {
     startup_lists(&Startup {
         settings,
+        webhooks: &webhook_identities(settings, &BTreeMap::new()),
         starts,
         extra,
     })
@@ -38,8 +39,8 @@ fn listed(lists: &Lists, list: CallbackList) -> Vec<String> {
         .iter()
         .filter(|(at, _)| *at == list)
         .map(|(_, item)| {
-            let class = item.entry.class();
-            if item.text {
+            let class = item.class();
+            if matches!(item, CallbackEntry::Name(_)) {
                 format!("{class}'")
             } else {
                 class.to_owned()
@@ -154,7 +155,10 @@ fn webhook_and_compatible_names_are_objects() {
     let full = webhook_settings("    headers: {X-Callback: generic}\n");
     let lists = replay(&full, &all, &[]);
     let success = listed(&lists, CallbackList::SuccessCallback);
-    assert_eq!(success[..3], ["vantage", "sumologic", ROUTED]);
+    assert_eq!(
+        success[..3],
+        ["GenericAPILogger", "GenericAPILogger", ROUTED]
+    );
     assert!(success.contains(&"langfuse".to_owned()));
     assert!(!success.contains(&"langfuse'".to_owned()));
     let asynchronous = listed(&lists, CallbackList::AsyncSuccessCallback);
@@ -216,9 +220,6 @@ fn extras_join_after_cost() {
         listed(&listed_once, CallbackList::Callbacks),
         [LIMITER, COST, SHADOW]
     );
-    let item = Item {
-        entry: logger("hook", IndexMap::new()),
-        text: false,
-    };
+    let item = logger("hook", IndexMap::new());
     assert!(roomy.contains(&(CallbackList::AsyncFailureCallback, item)));
 }

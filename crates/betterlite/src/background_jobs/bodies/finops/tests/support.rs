@@ -25,6 +25,7 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
+use betterlite_server::app::callbacks::hooks::rate_limit::v3;
 use betterlite_server_spend::finops::cloudzero::schedule::lease::UsageExportLease;
 use betterlite_server_spend::finops::focus::error::ScheduleError;
 use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusExporter};
@@ -392,7 +393,12 @@ impl LoggerResolver for TestResolver {
         _params: &BTreeMap<String, String>,
     ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
         let callback = CallbackName::from_name(name).unwrap();
-        Ok(Some(Arc::new(TestLogger(callback.as_str()))))
+        let reported = if callback == CallbackName::DynamicRateLimiterV3 {
+            v3::CLASS_NAME
+        } else {
+            callback.as_str()
+        };
+        Ok(Some(Arc::new(TestLogger(reported))))
     }
 }
 

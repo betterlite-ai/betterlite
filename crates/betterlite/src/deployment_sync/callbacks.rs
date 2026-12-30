@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -131,6 +132,8 @@ pub(crate) struct DatabaseRegistration {
 pub struct CallbackState {
     lists: Arc<dyn CallbackLists>,
     pub(crate) vantage: Option<VantageRegistration>,
+    // Unregistering a setting restores list entries but leaves the constructed logger in memory.
+    initialized: BTreeSet<String>,
     registrations: BTreeMap<(CallbackSetting, String), DatabaseRegistration>,
 }
 
@@ -140,6 +143,7 @@ impl CallbackState {
         Self {
             lists,
             vantage: None,
+            initialized: BTreeSet::new(),
             registrations: BTreeMap::new(),
         }
     }
@@ -185,6 +189,7 @@ impl CallbackState {
     ) {
         self.unregister_stale(&configured);
         let mut pending = Pending::kept(environment, pointfive_key, &self.registrations);
+        pending.initialized = mem::take(&mut self.initialized);
         let mut next = BTreeMap::new();
         let mut vantage_events = BTreeSet::new();
         for key in configured {
@@ -206,6 +211,7 @@ impl CallbackState {
         if let Some(vantage) = &mut self.vantage {
             vantage.retain(&vantage_events);
         }
+        self.initialized = pending.initialized;
         self.registrations = next;
     }
 

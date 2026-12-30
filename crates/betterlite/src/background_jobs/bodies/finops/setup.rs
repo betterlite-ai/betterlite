@@ -1,7 +1,7 @@
 pub(crate) mod admission;
 pub(crate) mod startup;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
@@ -21,7 +21,7 @@ use indexmap::IndexMap;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
 use self::admission::{Pending, occupancy};
-use self::startup::replayed;
+use self::startup::{replayed, webhook_identities};
 use super::engines::{FocusEngines, ProductionEngine, ProductionError};
 use super::{VantageLoggers, event_lists, vantage_lists};
 use crate::deployment_sync::callbacks::{
@@ -45,7 +45,7 @@ pub(crate) struct VantageRegistration {
     cached: Option<Instance>,
     identity: CallbackIdentity,
     database: BTreeSet<CallbackEvent>,
-    capacity: usize,
+    webhooks: BTreeMap<String, CallbackIdentity>,
     // The YAML settings, startup environment and YAML Vantage build that decide what startup left in each list
     settings: CallbackSettings,
     environment: Env,
@@ -72,7 +72,7 @@ pub(crate) fn bind(
             attributes: IndexMap::new(),
         },
         database: BTreeSet::new(),
-        capacity: settings.max_callbacks,
+        webhooks: webhook_identities(settings, env),
         settings: settings.clone(),
         environment: env.clone(),
         stranded: BTreeSet::new(),
@@ -96,7 +96,9 @@ impl VantageRegistration {
         let startup = replayed(self, &[]);
         let holds = |list: EventList, text: bool| {
             startup.iter().any(|(at, item)| {
-                *at == list && item.text == text && item.entry.class() == VANTAGE_CALLBACK
+                *at == list
+                    && matches!(item, CallbackEntry::Name(_)) == text
+                    && item.class() == VANTAGE_CALLBACK
             })
         };
         for &list in lists {
@@ -130,10 +132,9 @@ impl VantageRegistration {
         let before = lists.entries();
         let [sync, _] = event.lists();
         let marks = &mut registration.marks;
-        // LiteLLM skips a logger class an event already lists, so the logger keeps the lists a kept registration admitted it to
         let kept = self.database.contains(&event) && pending.admitted.contains(&event);
         let held = occupancy(self, &before, event, pending, VANTAGE_CALLBACK);
-        let room = held.map(|count| count < self.capacity);
+        let room = held.map(|count| count < self.settings.max_callbacks);
         let removed = (event, VANTAGE_CALLBACK.to_owned());
         if !kept
             && self.admit(event, room, pending.environment)
@@ -141,10 +142,9 @@ impl VantageRegistration {
             && pending.removed.insert(removed.clone())
         {
             marks.removed.insert(removed);
-            for (list, entry) in &before {
-                if *list == sync && *entry == CallbackEntry::Name(VANTAGE_CALLBACK.to_owned()) {
-                    lists.remove_entry(sync, entry);
-                }
+            let plain = (sync, CallbackEntry::Name(VANTAGE_CALLBACK.to_owned()));
+            if before.contains(&plain) {
+                lists.remove_entry(sync, &plain.1);
             }
             let after = lists.entries();
             registration.displaced.extend(missing_from(&before, &after));

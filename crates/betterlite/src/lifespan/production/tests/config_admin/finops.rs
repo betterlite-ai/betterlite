@@ -954,3 +954,36 @@ async fn focus_fills_failure_slots() {
     handoff.stop().await;
     targets.server.shutdown().await;
 }
+
+#[rstest]
+#[case::same("events", true)]
+#[case::distinct("other", false)]
+#[tokio::test]
+async fn general_webhook_aliases(#[case] path: &str, #[case] room: bool) {
+    let mut targets = Destinations::listen().await;
+    let base = &targets.environment;
+    let yaml = format!(
+        "{CONFIG}callback_settings:
+  first: {{callback_type: generic_api, endpoint: {base}/events, headers: {{}}}}
+  second: {{callback_type: generic_api, endpoint: {base}/{path}, headers: {{}}}}
+litellm_settings:
+  callbacks: [first, second]
+"
+    );
+    let env = [("LITELLM_MAX_CALLBACKS", "6")];
+    let app = targets.events(&yaml, SUCCESS, &env).await;
+    let registry = app.started.callbacks.read().unwrap();
+    let resolved = registry.loggers(CallbackPhase::Success);
+    drop(registry);
+    let hooks = resolved
+        .iter()
+        .filter(|logger| logger.callback_name() == "generic_api");
+    assert_eq!(hooks.count(), 2);
+    assert_events(&app.started.vantage_loggers, [room, room, false, false]);
+    if room {
+        targets.export(&app, "stored").await;
+    } else {
+        targets.refused(&app).await;
+    }
+    targets.close(app).await;
+}

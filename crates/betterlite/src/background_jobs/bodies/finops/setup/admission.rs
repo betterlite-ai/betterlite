@@ -1,10 +1,10 @@
+mod constructors;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::callback_settings::names::CallbackName;
-use betterlite_config::sections::focus_export_schedule::Settings as FocusSchedule;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_env::number;
 use betterlite_logging::finops::pointfive::logger::client::{
     ENV_REFERENCE_PREFIX, POINTFIVE_API_KEY_VARIABLE,
 };
@@ -12,8 +12,9 @@ use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize as _;
 
+use self::constructors::constructible;
 use super::VantageRegistration;
-use super::startup::{Lists, replayed};
+use super::startup::replayed;
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackSetting,
     DatabaseRegistration,
@@ -24,6 +25,7 @@ use crate::lifespan::ports::Env;
 pub(crate) struct Pending<'env> {
     pub(crate) environment: &'env Env,
     pub(crate) pointfive_key: bool,
+    pub(crate) initialized: BTreeSet<String>,
     pub(crate) slots: BTreeSet<(CallbackList, String)>,
     pub(crate) removed: BTreeSet<(CallbackEvent, String)>,
     pub(crate) admitted: BTreeSet<CallbackEvent>,
@@ -57,6 +59,7 @@ impl<'env> Pending<'env> {
         Self {
             environment,
             pointfive_key,
+            initialized: BTreeSet::new(),
             slots,
             removed,
             admitted,
@@ -64,48 +67,8 @@ impl<'env> Pending<'env> {
     }
 
     pub(crate) fn initializes(&self, name: &str) -> bool {
-        let named = CallbackName::from_name(name);
-        let environment = self.environment;
-        if named == Some(CallbackName::Focus) {
-            return FocusSchedule::from_environment(environment).is_ok();
-        }
-        if named == Some(CallbackName::Openmeter) {
-            let key = environment.get("OPENMETER_API_KEY");
-            return key.is_some_and(|value| !value.is_empty());
-        }
-        if named == Some(CallbackName::Mavvrik) {
-            let frequency = environment.get("MAVVRIK_FOCUS_FREQUENCY");
-            let rows = environment.get("MAVVRIK_FOCUS_MAX_ROWS");
-            return frequency
-                .is_none_or(|value| value.is_empty() || value.eq_ignore_ascii_case("daily"))
-                && rows.is_none_or(|raw| number::<i64>("MAVVRIK_FOCUS_MAX_ROWS", raw).is_ok())
-                && FocusSchedule::from_environment(environment).is_ok();
-        }
-        if named == Some(CallbackName::Langsmith) {
-            let size = environment.get("LANGSMITH_BATCH_SIZE");
-            return size.is_none_or(|raw| number::<i64>("LANGSMITH_BATCH_SIZE", raw).is_ok());
-        }
-        // CloudZero falls back to its defaults, either OTel logger starts with the console exporter, Prometheus reads settings startup validated, and the three hooks take none.
-        (named == Some(CallbackName::Pointfive) && self.pointfive_key)
-            || matches!(
-                named,
-                Some(
-                    CallbackName::Cloudzero
-                        | CallbackName::Otel
-                        | CallbackName::Prometheus
-                        | CallbackName::AnthropicCacheControlHook
-                        | CallbackName::VectorStorePreCallHook
-                        | CallbackName::LitellmAgent
-                )
-            )
-    }
-
-    // _in_memory_loggers hands back a logger startup built, or one an earlier database build marked, before any constructor runs again
-    fn existing(&self, name: &str, startup: &Lists) -> bool {
-        let listed = startup.iter().any(|(_, item)| {
-            matches!(&item.entry, CallbackEntry::Logger(logger) if logger.class_name == name)
-        });
-        listed || self.removed.iter().any(|(_, held)| held == name)
+        CallbackName::from_name(name)
+            .is_some_and(|callback| constructible(callback, self.environment, self.pointfive_key))
     }
 
     // _add_custom_logger_callback_to_specific_event adds the logger to each list of the event that still has room and a started logger, and a kept logger keeps its lists
@@ -139,56 +102,64 @@ impl<'env> Pending<'env> {
         (name, event): (&str, CallbackEvent),
         marks: &mut Marks,
     ) {
-        lists.add_custom_logger(name, event);
-        let class = |list: &CallbackList, entry: &CallbackEntry| {
-            event.lists().contains(list)
-                && matches!(entry, CallbackEntry::Logger(found) if found.class_name == name)
-        };
-        let found = lists.entries();
-        let startup = vantage.map(|own| replayed(own, &found)).unwrap_or_default();
-        let starts = self.existing(name, &startup) || self.initializes(name);
-        if !starts {
-            drop_refused(lists, &found, name, &class);
+        let startup = vantage
+            .map(|own| replayed(own, &lists.entries()))
+            .unwrap_or_default();
+        let class = |entry: &CallbackEntry| matches!(entry, CallbackEntry::Logger(found) if found.class_name == name);
+        let existing =
+            self.initialized.contains(name) || startup.iter().any(|(_, item)| class(item));
+        let starts = existing || self.initializes(name);
+        if !starts && (needs_cache(name) || name == CallbackName::Mavvrik.as_str()) {
+            return;
         }
+        lists.add_custom_logger(name, event);
         let entries = lists.entries();
-        let built = entries.iter().any(|(list, entry)| class(list, entry));
-        let exists = startup.iter().any(|(list, item)| class(list, &item.entry));
+        let built = entries
+            .iter()
+            .any(|(list, entry)| event.lists().contains(list) && class(entry));
+        if !built && !starts {
+            return;
+        }
+        self.initialized.insert(name.to_owned());
+        let exists = startup
+            .iter()
+            .any(|(list, item)| event.lists().contains(list) && class(item));
+        let room = self.room(vantage, &entries, (name, event), built || exists);
+        self.hold(name, event, room, marks);
+        let removed = (event, name.to_owned());
+        if !exists && self.removed.insert(removed.clone()) {
+            marks.removed.insert(removed);
+        }
+    }
+
+    fn room(
+        &self,
+        vantage: Option<&VantageRegistration>,
+        entries: &[(CallbackList, CallbackEntry)],
+        (name, event): (&str, CallbackEvent),
+        listed: bool,
+    ) -> Option<[bool; 2]> {
         let waiting = event
             .lists()
             .iter()
             .any(|&list| self.slots.contains(&(list, name.to_owned())));
-        let room = match vantage {
-            Some(_) if waiting && !built && !exists => None,
-            Some(own) if !built && !exists => {
-                let held = occupancy(own, &entries, event, self, name);
-                Some(held.map(|count| starts && count < own.capacity))
+        match vantage {
+            Some(_) if !listed && waiting => None,
+            Some(own) if !listed => {
+                let held = occupancy(own, entries, event, self, name);
+                Some(held.map(|count| count < own.settings.max_callbacks))
             }
             Some(_) | None => Some([false; 2]),
-        };
-        self.hold(name, event, room, marks);
-        let removed = (event, name.to_owned());
-        if (built || starts) && !exists && self.removed.insert(removed.clone()) {
-            marks.removed.insert(removed);
         }
     }
 }
 
-// MavvrikFocusLogger raises on its settings and event setup gives the v3 limiter no usage cache, so an entry the registry built anyway goes
-fn drop_refused(
-    lists: &dyn CallbackLists,
-    found: &[(CallbackList, CallbackEntry)],
-    name: &str,
-    class: &dyn Fn(&CallbackList, &CallbackEntry) -> bool,
-) {
-    let refused = matches!(
+// Only general startup supplies the usage cache the two limiters require.
+pub(super) fn needs_cache(name: &str) -> bool {
+    matches!(
         CallbackName::from_name(name),
-        Some(CallbackName::Mavvrik | CallbackName::DynamicRateLimiterV3)
-    );
-    for (list, entry) in found {
-        if refused && class(list, entry) {
-            lists.remove_entry(*list, entry);
-        }
-    }
+        Some(CallbackName::DynamicRateLimiter | CallbackName::DynamicRateLimiterV3)
+    )
 }
 
 // Each list of the event holds what startup left in it, the registry entries startup did not list, and the slots of loggers still waiting to build
@@ -199,17 +170,16 @@ pub(crate) fn occupancy(
     pending: &Pending<'_>,
     name: &str,
 ) -> [usize; 2] {
-    // A count decides only while the event lists no logger of the name, so a webhook named vantage counts like any other logger
     let startup = replayed(vantage, entries);
     event.lists().map(|list| {
-        let listed: Vec<&str> = startup
+        let listed: Vec<&CallbackEntry> = startup
             .iter()
             .filter(|(at, item)| {
-                let removed = (event, item.entry.class().to_owned());
-                let gone = item.text && pending.removed.contains(&removed);
-                *at == list && !gone
+                let removed = (event, item.class().to_owned());
+                let text = matches!(item, CallbackEntry::Name(_));
+                *at == list && !(text && pending.removed.contains(&removed))
             })
-            .map(|(_, item)| item.entry.class())
+            .map(|(_, item)| item)
             .collect();
         let waiting: Vec<&str> = pending
             .slots
@@ -219,7 +189,13 @@ pub(crate) fn occupancy(
             .collect();
         let registered = entries.iter().filter(|(at, entry)| {
             let class = entry.class();
-            holds(*at, entry, list, event) && !listed.contains(&class) && !waiting.contains(&class)
+            let counted = match vantage.webhooks.get(class) {
+                Some(identity) => listed.iter().any(
+                    |found| matches!(found, CallbackEntry::Logger(logger) if logger == identity),
+                ),
+                None => listed.iter().any(|found| found.class() == class),
+            };
+            holds(*at, entry, list, event) && !counted && !waiting.contains(&class)
         });
         let count = registered.count();
         count

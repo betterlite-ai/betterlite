@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::Section as _;
@@ -10,6 +10,7 @@ use betterlite_logging::registry::phases::CallbackList as RegistryList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use indexmap::IndexMap;
+use rstest::rstest;
 
 use super::super::setup::admission::{Pending, pointfive_key};
 use super::super::setup::bind;
@@ -78,6 +79,11 @@ fn plain_success_names_hold_one_slot() {
     // A general name outside the compatible set stays in litellm.callbacks and takes no event slot.
     let general = r#"{"callbacks":["athina","vantage"]}"#;
     assert_eq!(admitted_at(5, general, resolved()), [true, true]);
+}
+
+#[test]
+fn compatible_names_use_both_lists() {
+    let resolved = || CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
     let langfuse = r#"{"success_callback":["langfuse","vantage"]}"#;
     assert_eq!(admitted_at(5, langfuse, resolved()), [false, false]);
     // Before the resolver is installed a logger takes its slots only when LiteLLM would initialize it.
@@ -147,13 +153,7 @@ fn stranded_yaml_name_leaves_its_list() {
 #[test]
 fn pending_loggers_follow_the_environment() {
     let defaults = environment_from(&[]);
-    let keyed = Pending {
-        environment: &defaults,
-        pointfive_key: true,
-        slots: BTreeSet::new(),
-        removed: BTreeSet::new(),
-        admitted: BTreeSet::new(),
-    };
+    let keyed = Pending::kept(&defaults, true, &BTreeMap::new());
     assert!(keyed.initializes("focus"));
     assert!(keyed.initializes("anthropic_cache_control_hook"));
     assert!(keyed.initializes("vector_store_pre_call_hook"));
@@ -764,6 +764,7 @@ fn database_rate_limiter_needs_startup_instance() {
     settings
         .callbacks
         .push("dynamic_rate_limiter_v3".to_owned());
+    assert_eq!(first_sync(&settings, &[], limiter), [false, false]);
     assert_eq!(
         first_sync_in(&settings, &[], limiter, resolved()),
         [false, false]
@@ -788,4 +789,164 @@ fn owner_removal_frees_kept_events() {
     assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
     assert!(loggers.has_registered_in(VantageCallbackList::Failure));
     assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+}
+
+#[rstest]
+#[case::dotprompt("dotprompt", &[], false)]
+#[case::generic_api("generic_api", &[("GENERIC_LOGGER_ENDPOINT", "https://example.test")], false)]
+#[case::no_endpoint("generic_api", &[], true)]
+#[case::empty_endpoint("generic_api", &[("GENERIC_LOGGER_ENDPOINT", "")], true)]
+#[case::literal("literalai", &[], false)]
+#[case::bad_batch("literalai", &[("LITERAL_BATCH_SIZE", "many")], true)]
+#[case::logfire("logfire", &[("LOGFIRE_TOKEN", "fixture")], false)]
+#[case::posthog("posthog", &[("POSTHOG_API_KEY", "fixture")], false)]
+#[case::unconfigured("posthog", &[], true)]
+#[case::datadog_agent("datadog", &[("LITELLM_DD_AGENT_HOST", "localhost")], false)]
+#[case::datadog_direct("datadog", &[("DD_API_KEY", "fixture")], true)]
+#[case::observability("datadog_llm_observability", &[("DD_API_KEY", "fixture"), ("DD_SITE", "datadoghq.com")], false)]
+#[case::phoenix("arize_phoenix", &[], false)]
+#[case::metrics("datadog_metrics", &[], false)]
+#[case::registry_only("bitbucket", &[], true)]
+#[case::no_cache("dynamic_rate_limiter", &[], true)]
+#[case::no_v3_cache("dynamic_rate_limiter_v3", &[], true)]
+#[case::deepeval("deepeval", &[("CONFIDENT_API_KEY", "fixture")], false)]
+#[case::langtrace("langtrace", &[("LANGTRACE_API_KEY", "fixture")], false)]
+#[case::braintrust("braintrust", &[("BRAINTRUST_API_KEY", "fixture")], false)]
+#[case::signoz("signoz", &[("SIGNOZ_INGESTION_ENDPOINT", "https://example.test")], false)]
+#[case::storage("azure_storage", &[("AZURE_STORAGE_ACCOUNT_NAME", "test"), ("AZURE_STORAGE_FILE_SYSTEM", "logs")], false)]
+#[case::sentinel("azure_sentinel", &[], true)]
+#[case::levo("levo", &[], true)]
+#[case::weave("weave_otel", &[("WANDB_API_KEY", "fixture"), ("WANDB_PROJECT_ID", "test")], false)]
+#[case::langfuse("langfuse", &[("LANGFUSE_PUBLIC_KEY", "public"), ("LANGFUSE_SECRET_KEY", "fixture")], false)]
+#[case::pubsub("gcs_pubsub", &[("GCS_PUBSUB_PROJECT_ID", "test"), ("GCS_PUBSUB_TOPIC_ID", "topic")], false)]
+#[case::lago("lago", &[("LAGO_API_KEY", "fixture"), ("LAGO_API_BASE", "https://example.test"), ("LAGO_API_EVENT_CODE", "event")], false)]
+#[case::clickhouse("clickhouse", &[("CLICKHOUSE_URL", "http://localhost:8123")], false)]
+#[case::bad_url("clickhouse", &[("CLICKHOUSE_URL", "invalid")], true)]
+fn first_sync_failure_capacity(
+    #[case] name: &str,
+    #[case] variables: &[(&str, &str)],
+    #[case] room: bool,
+) {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut state = limited_state(5, &exports, CallbackRegistry::new(100));
+    let names = format!(r#"{{"failure_callback":["{name}","vantage"]}}"#);
+    let config = serde_json::from_str(&names).unwrap();
+    let environment = environment_from(variables);
+    state
+        .sync_with_environment(Some(&config), &environment)
+        .unwrap();
+    let lists = [
+        VantageCallbackList::Failure,
+        VantageCallbackList::AsyncFailure,
+    ];
+    assert_eq!(
+        lists.map(|list| exports.vantage_loggers.has_registered_in(list)),
+        [room; 2]
+    );
+}
+
+#[rstest]
+#[case::pending(CallbackRegistry::new(100))]
+#[case::resolved(CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver)))]
+fn mavvrik_moves_between_events(#[case] registry: CallbackRegistry) {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut state = limited_state(5, &exports, registry);
+    let first = serde_json::from_str(r#"{"success_callback":["mavvrik"]}"#).unwrap();
+    let daily = environment_from(&[("MAVVRIK_FOCUS_FREQUENCY", "daily")]);
+    state.sync_with_environment(Some(&first), &daily).unwrap();
+    let next = serde_json::from_str(
+        r#"{"failure_callback":["mavvrik","vantage"],"success_callback":["vantage"]}"#,
+    )
+    .unwrap();
+    let weekly = environment_from(&[("MAVVRIK_FOCUS_FREQUENCY", "weekly")]);
+    state.sync_with_environment(Some(&next), &weekly).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+}
+
+#[rstest]
+#[case::same("", true)]
+#[case::defaults("log_format: json_array, max_retries: 0", true)]
+#[case::retry_count("max_retries: 2", false)]
+#[case::format("log_format: ndjson", false)]
+#[case::timeout("timeout: 3", false)]
+#[case::fraction("timeout: 2.5", true)]
+#[case::delay("retry_delay: 2", true)]
+#[case::events("event_types: [llm_api_failure]", true)]
+fn webhook_scalar_identity(#[case] extra: &str, #[case] room: bool) {
+    let source = format!("callback_settings:
+  one: {{callback_type: generic_api, endpoint: https://example.test, headers: {{}}}}
+  two: {{callback_type: generic_api, endpoint: https://example.test, headers: {{X-Tag: other}}, {extra}}}
+litellm_settings:
+  callbacks: [one, two]
+");
+    let (raw, _) = Raw::parse(&source).unwrap();
+    let mut settings = raw.convert(&BTreeMap::new()).unwrap();
+    settings.max_callbacks = 6;
+    let names = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(first_sync(&settings, &[], names), [room; 2]);
+}
+
+#[rstest]
+#[case::configured("https://123.zerobus.test", "logs.daily.usage", false)]
+#[case::invalid_workspace("https://name.zerobus.test", "logs.daily.usage", true)]
+#[case::invalid_table("https://123.zerobus.test", "usage", true)]
+fn zerobus_first_sync(#[case] endpoint: &str, #[case] table: &str, #[case] room: bool) {
+    let vars = [
+        ("ZEROBUS_SERVER_ENDPOINT", endpoint),
+        ("ZEROBUS_TABLE_NAME", table),
+        ("ZEROBUS_WORKSPACE_URL", "https://workspace.test"),
+        ("ZEROBUS_CLIENT_ID", "fixture"),
+        ("ZEROBUS_CLIENT_SECRET", "fixture"),
+    ];
+    let names = r#"{"success_callback":["zerobus","vantage"]}"#;
+    let lists = admitted_with(5, names, CallbackRegistry::new(100), &vars);
+    assert_eq!(lists, [room; 2]);
+}
+
+#[rstest]
+#[case::default("dotprompt", &[], false)]
+#[case::endpoint("generic_api", &[("GENERIC_LOGGER_ENDPOINT", "https://example.test")], false)]
+#[case::missing("generic_api", &[], true)]
+#[case::registered("bitbucket", &[], true)]
+fn startup_constructor_rules(
+    #[case] name: &'static str,
+    #[case] environment: &[(&str, &str)],
+    #[case] room: bool,
+) {
+    let mut settings = Settings::default();
+    settings.max_callbacks = 5;
+    settings.callbacks.push(name.to_owned());
+    let database = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(first_sync(&settings, environment, database), [room; 2]);
+    let mut registry = CallbackRegistry::new(100);
+    register_logger(&mut registry, name, RegistryList::Callbacks);
+    let with_logger = first_sync_in(&settings, environment, database, registry);
+    assert_eq!(with_logger, [false; 2]);
+}
+
+#[test]
+fn event_aliases_count_once() {
+    let source = "callback_settings:
+  one: {callback_type: generic_api, endpoint: https://example.test, headers: {}}
+  two: {callback_type: generic_api, endpoint: https://example.test, headers: {}}
+litellm_settings:
+  callbacks: [one]
+  success_callback: [two]
+";
+    let (raw, _) = Raw::parse(source).unwrap();
+    let mut settings = raw.convert(&BTreeMap::new()).unwrap();
+    settings.max_callbacks = 6;
+    let mut registry = CallbackRegistry::new(100);
+    let identity = CallbackIdentity {
+        class_name: "two".to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let sink = CallbackSink::Logger(Arc::new(TestLogger("generic_api")));
+    let _registered = registry.register(identity, sink, RegistryList::Success);
+    let names = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(first_sync_in(&settings, &[], names, registry), [true; 2]);
 }
