@@ -69,6 +69,7 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrails/video_translation.rs
     - crates/betterlite-server/src/app/inference/handler_hooks/audio.rs
     - crates/betterlite-server/src/app/inference/pre_call_hooks/adapters.rs
+    - crates/betterlite-server-ops/src/pre_call_step/step.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12510-L12803
