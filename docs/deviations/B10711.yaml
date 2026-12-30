@@ -12,8 +12,8 @@ deviations:
   - what: Local routing writes skip LiteLLM's per-item size check.
     why: The tier holds cooldown records, usage counters and one health snapshot. LiteLLM measures Python interpreter memory with __sizeof__, so there is no byte limit to carry over.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L148-L177
-  - what: The cooldown tier always caps Redis read reservations at 1000 and ignores the DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE environment variable.
-    why: The router builds the cooldown cache from the config sections alone, with no environment lookup on that path, and the router may not read the process environment itself. The cap reuses betterlite-cache's MAX_REDIS_BATCH_CACHE_SIZE, the same default DualCache falls back to.
+  - what: A DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE that isn't a whole number of at least 1 leaves the cooldown tier's reservation cap at 1000 and logs a warning.
+    why: LiteLLM's int() fails the import on a malformed value, and a size of zero makes every reservation pop from an empty dict. Betterlite reads the variable through the same range check DualCacheSettings uses, so both caches agree.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L499-L501
 kept_bugs:
   - what: A write at full capacity evicts the earliest deadline first, even when it only replaces a live key's value, and that key itself can be the one evicted.

@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
+use crate::env_integer::get_env_int_in_range;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
 use crate::resolve::{parse_float, resolve_number};
@@ -14,6 +15,8 @@ const DEFAULT_HEALTH_CHECK_INTERVAL: f64 = 300.0;
 const STALENESS_MULTIPLIER: f64 = 2.0;
 const READ_INTERVAL_VARIABLE: &str = "DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS";
 const DEFAULT_READ_INTERVAL_SECONDS: f64 = 1.0;
+const BATCH_CACHE_SIZE_VARIABLE: &str = "DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE";
+const DEFAULT_BATCH_CACHE_SIZE: usize = 1000;
 
 mod tests;
 
@@ -45,6 +48,7 @@ pub struct CooldownStateSettings {
     pub staleness_threshold: f64,
     pub ignore_transient_errors: bool,
     pub read_interval_seconds: f64,
+    pub read_batch_capacity: usize,
 }
 
 // one pointer in Sections: the loaded Config sits in futures that await with it, and 24 inline bytes had tipped clippy's 16384-byte limit
@@ -58,6 +62,7 @@ impl Default for CooldownStateSettings {
             staleness_threshold: DEFAULT_HEALTH_CHECK_INTERVAL.mul_add(STALENESS_MULTIPLIER, 0.0),
             ignore_transient_errors: false,
             read_interval_seconds: DEFAULT_READ_INTERVAL_SECONDS,
+            read_batch_capacity: DEFAULT_BATCH_CACHE_SIZE,
         }
     }
 }
@@ -89,12 +94,21 @@ impl Section for Raw {
             &lookup.lookup(READ_INTERVAL_VARIABLE).unwrap_or_default(),
         )?
         .unwrap_or(DEFAULT_READ_INTERVAL_SECONDS);
+        // DualCacheSettings::from_environment resolves the same variable with the same range
+        let batch_size = get_env_int_in_range(
+            BATCH_CACHE_SIZE_VARIABLE,
+            lookup.lookup(BATCH_CACHE_SIZE_VARIABLE).as_deref(),
+            1000,
+            1,
+            i64::MAX,
+        );
         Ok(Box::new(CooldownStateSettings {
             enable_health_check_routing: enable,
             staleness_threshold: configured
                 .unwrap_or_else(|| interval.mul_add(STALENESS_MULTIPLIER, 0.0)),
             ignore_transient_errors: ignore,
             read_interval_seconds: read_interval,
+            read_batch_capacity: usize::try_from(batch_size).unwrap_or(DEFAULT_BATCH_CACHE_SIZE),
         }))
     }
 }

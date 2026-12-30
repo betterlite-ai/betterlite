@@ -10,8 +10,8 @@ use crate::cooldown_state::record::{
 use crate::cooldown_state::settings::Settings;
 use crate::cooldown_state::shared::{SharedCooldowns, SharedHandle};
 use crate::routing_read_batch::local::{
-    DEFAULT_LOCAL_TTL_SECONDS, DEFAULT_MAX_LAST_READS, DEFAULT_MAX_LOCAL_ENTRIES, LocalEntry,
-    LocalTier, ReadTierSettings, TierState,
+    DEFAULT_LOCAL_TTL_SECONDS, DEFAULT_MAX_LOCAL_ENTRIES, LocalEntry, LocalTier, ReadTierSettings,
+    TierState,
 };
 use crate::routing_read_batch::{ReadTiers, RequestReads, RoutingReadBatch, RoutingReadSession};
 use crate::routing_value_store::{Clock, RouteKey, StoreError};
@@ -46,7 +46,7 @@ impl CooldownCache {
                     backfill_ttl_seconds: DEFAULT_LOCAL_TTL_SECONDS,
                     read_expiry_seconds: settings.redis_read_interval_seconds,
                     max_entries: DEFAULT_MAX_LOCAL_ENTRIES,
-                    max_last_reads: DEFAULT_MAX_LAST_READS,
+                    max_last_reads: settings.read_batch_capacity,
                 },
                 clock: Arc::clone(&clock),
                 state: Mutex::new(TierState::default()),

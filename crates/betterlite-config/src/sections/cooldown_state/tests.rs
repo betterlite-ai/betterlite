@@ -39,6 +39,7 @@ fn an_empty_config_takes_the_litellm_defaults() {
         staleness_threshold: 600.0,
         ignore_transient_errors: false,
         read_interval_seconds: 1.0,
+        read_batch_capacity: 1000,
     }
 )]
 #[case::health_check_staleness_threshold(
@@ -49,6 +50,7 @@ fn an_empty_config_takes_the_litellm_defaults() {
         staleness_threshold: 90.0,
         ignore_transient_errors: false,
         read_interval_seconds: 1.0,
+        read_batch_capacity: 1000,
     }
 )]
 #[case::a_fractional_threshold(
@@ -59,6 +61,7 @@ fn an_empty_config_takes_the_litellm_defaults() {
         staleness_threshold: 2.5,
         ignore_transient_errors: false,
         read_interval_seconds: 1.0,
+        read_batch_capacity: 1000,
     }
 )]
 #[case::a_threshold_from_the_environment(
@@ -69,6 +72,7 @@ fn an_empty_config_takes_the_litellm_defaults() {
         staleness_threshold: 45.0,
         ignore_transient_errors: false,
         read_interval_seconds: 1.0,
+        read_batch_capacity: 1000,
     }
 )]
 #[case::health_check_ignore_transient_errors(
@@ -79,6 +83,7 @@ fn an_empty_config_takes_the_litellm_defaults() {
         staleness_threshold: 600.0,
         ignore_transient_errors: true,
         read_interval_seconds: 1.0,
+        read_batch_capacity: 1000,
     }
 )]
 fn each_key_alone_is_read(
@@ -153,6 +158,19 @@ fn the_redis_read_interval_defaults_to_one_second(
     // the interval variable leaves the other settings at their own defaults
     assert_eq!(settings.staleness_threshold.to_bits(), 600.0_f64.to_bits());
     assert!(!settings.enable_health_check_routing);
+}
+
+#[rstest]
+#[case::unset(&[], 1000)]
+#[case::reads_the_environment(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "2")], 2)]
+#[case::the_smallest_size(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "1")], 1)]
+#[case::zero_is_out_of_range(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "0")], 1000)]
+#[case::not_a_number(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "abc")], 1000)]
+fn the_read_batch_capacity_defaults_to_a_thousand(
+    #[case] environment: &[(&str, &str)],
+    #[case] expected: usize,
+) {
+    assert_eq!(loaded("{}", environment).read_batch_capacity, expected);
 }
 
 #[rstest]

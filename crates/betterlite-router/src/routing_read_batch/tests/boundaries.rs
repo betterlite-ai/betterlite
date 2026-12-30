@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::slice;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use betterlite_config::loader::ConfigLoader;
 use opentelemetry::Context;
 use rstest::rstest;
 
@@ -9,8 +10,11 @@ use super::support::{
     BreakerTestClock, MemoryStore, TestClock, counter, key, keys, read_keys, read_once, real_store,
     seed, seed_remote, tier, tier_capped, tiers, usage, values,
 };
+use crate::cooldown_decisions::config::cooldown_settings;
+use crate::cooldown_state::cooldown::CooldownCache;
 use crate::cooldown_state::health::HealthSnapshot;
-use crate::cooldown_state::record::CooldownRecord;
+use crate::cooldown_state::record::{CooldownRecord, KEY_PREFIX, KEY_SUFFIX};
+use crate::cooldown_state::store::StoreCooldowns;
 use crate::routing_read_batch::local::{
     BackfillLimit, DEFAULT_LOCAL_TTL_SECONDS, DEFAULT_MAX_LAST_READS, DEFAULT_MAX_LOCAL_ENTRIES,
     DEFAULT_READ_EXPIRY_SECONDS, LocalEntry, LocalTier, ReadTierSettings, TierState,
@@ -934,6 +938,49 @@ fn prefetched_promotion_follows_request_order() {
     let merged = apply_prefetched(&memory, &requested, &fetched, &remote);
     assert_eq!(merged, Some(vec![Some(counter(1)), Some(counter(2))]));
     assert_eq!(memory.batch_get(&requested), [None, Some(counter(2))]);
+}
+
+#[tokio::test]
+async fn configured_reservation_capacity_spans_requests() {
+    let lookup = BTreeMap::from([
+        (
+            "DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE".to_owned(),
+            "2".to_owned(),
+        ),
+        (
+            "DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS".to_owned(),
+            "10".to_owned(),
+        ),
+    ]);
+    let config = ConfigLoader { lookup }.load("{}").unwrap();
+    let settings = cooldown_settings(&config.sections.cooldown_state, 5.0_f64);
+    let server = FakeRedis::try_start().await.unwrap();
+    let breaker_clock = BreakerTestClock::new();
+    let store = real_store(&server, 100, 60_000, &breaker_clock);
+    let shared = Arc::new(StoreCooldowns {
+        store: Some(Arc::new(store)),
+    });
+    let clock = TestClock::new();
+    let cache = CooldownCache::new(&settings, shared, clock.handle());
+    for (at, model_id) in [(0.0_f64, "a"), (1.0_f64, "b"), (2.0_f64, "c")] {
+        clock.set(at);
+        let mut batch = RoutingReadBatch::default();
+        let mut request = RequestReads::default();
+        let requested = [model_id.to_owned()];
+        let read = cache.read(&mut batch, &mut request, &requested).await;
+        assert_eq!(read.unwrap(), [None]);
+    }
+    let record = record_at(0.0_f64, 30.0_f64);
+    let stored = serde_json::to_vec(&record).unwrap();
+    for model_id in ["a", "b"] {
+        server.seed(&format!("{KEY_PREFIX}{model_id}{KEY_SUFFIX}"), &stored, -1);
+    }
+    clock.set(3.0_f64);
+    let mut batch = RoutingReadBatch::default();
+    let mut request = RequestReads::default();
+    let requested = ["b".to_owned(), "a".to_owned()];
+    let reread = cache.read(&mut batch, &mut request, &requested).await;
+    assert_eq!(reread.unwrap(), [None, Some(record)]);
 }
 
 #[rstest]
