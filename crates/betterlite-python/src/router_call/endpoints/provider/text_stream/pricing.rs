@@ -25,7 +25,6 @@ use chrono::{DateTime, Utc};
 use jiff::tz::{TimeZoneDatabase, db};
 use rust_decimal::Decimal;
 use std::{convert::Infallible, sync::Arc, time::Duration};
-
 pub(in crate::router_call::endpoints) struct Clock {
     elapsed: Box<dyn Fn() -> Duration + Send + Sync>,
     moment: fn() -> DateTime<Utc>,
@@ -39,7 +38,6 @@ pub(in crate::router_call::endpoints) fn billing_clock() -> Clock {
         zones: db(),
     }
 }
-
 pub(in crate::router_call::endpoints) struct Pricing {
     catalog: Arc<CatalogSnapshot>,
     requested: String,
@@ -141,12 +139,11 @@ impl Pricing {
         };
         let found = find_info(&self.catalog.catalog, &BEDROCK_NAMES, &query).ok()??;
         let raw = self.catalog.cost_map.entries.get(&found.key)?;
-        let fields: RequestMap = serde_json::from_str(raw.get()).ok()?;
+        let fields = serde_json::from_str(raw.get()).ok()?;
         takes_custom_pricing(&fields).then_some(())?;
         priced_model(&fields, None)
     }
 }
-
 impl ProviderInference for Pricing {
     type Failure = Infallible;
     fn inferred_provider(&self, _: &str) -> Result<ProviderIdentity, Self::Failure> {
@@ -155,8 +152,7 @@ impl ProviderInference for Pricing {
 }
 impl PriceLookup for Pricing {
     fn effective_model_info(&self, model: &str, _: Option<&str>) -> Option<PriceRecord> {
-        self.effective_priced_model(model, self.provider())
-            .map(|price| price.record)
+        Some(self.effective_priced_model(model, self.provider())?.record)
     }
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
         if self.router_model_id.as_deref() == Some(key) {
@@ -165,18 +161,15 @@ impl PriceLookup for Pricing {
         serde_json::from_str(self.catalog.cost_map.entries.get(key)?.get()).ok()
     }
     fn effective_priced_model(&self, model: &str, _: Option<&str>) -> Option<PricedModel> {
-        let key = model
-            .strip_prefix(&format!("{}/", self.provider))
-            .unwrap_or(model);
-        if self.router_model_id.as_deref() != Some(key) {
+        let prefix = format!("{}/", self.provider);
+        let id = self.router_model_id.as_deref();
+        if id != Some(model.strip_prefix(&prefix).unwrap_or(model)) {
             return self.catalog_price(model);
         }
-        let inherit = self.prices.contains_key("tiered_pricing")
-            || self.prices.contains_key("off_peak_pricing");
-        let backend = inherit
-            .then(|| self.catalog_price(&self.requested))
-            .flatten();
-        priced_model(&self.prices, backend.as_ref())
+        let tables = ["tiered_pricing", "off_peak_pricing"];
+        let inherit = tables.iter().any(|key| self.prices.contains_key(*key));
+        let base = self.catalog_price(&self.requested);
+        priced_model(&self.prices, base.as_ref().filter(|_| inherit))
     }
 }
 impl StreamLogging for Pricing {
@@ -187,7 +180,6 @@ impl StreamLogging for Pricing {
         Ok(self.cost(input, (self.clock.elapsed)()))
     }
 }
-
 fn counters(usage: &Usage) -> Result<(CostUsage, PromptExtras), GenericError> {
     let mut tokens: CostUsage = convert(usage)?;
     tokens.completion_details = convert(&usage.completion_tokens_details)?;

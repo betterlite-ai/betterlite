@@ -46,6 +46,11 @@ fn requested_model_fallback() {
     assert_eq!(inferred.slug(), "text-completion-openai");
     let raw = pricing.raw_cost_map_entry("davinci-002").unwrap();
     assert!(raw.contains_key("input_cost_per_token"));
+    assert!(
+        pricing
+            .effective_model_info("missing-base", pricing.provider())
+            .is_none()
+    );
     let requested = pricing.response_cost(&input).unwrap();
     assert_eq!(requested, Some("0.0000225".parse().unwrap()));
     input.model = "davinci-002";
@@ -71,10 +76,20 @@ fn duration_only_pricing() {
 
 #[test]
 fn off_peak_requested_model_fallback() {
-    let mut pricing = fixed_pricing(
-        r#"{"input_cost_per_token":0.1,"model_info":{"id":"east"},"_router_text_pricing":{"input_cost_per_token":0.1,"output_cost_per_token":0.2,"off_peak_pricing":{"hours_utc":"00:00-01:00","input_cost_per_token":0.01,"output_cost_per_token":0.02}}}"#,
-        Duration::ZERO,
+    check_schedule(
+        r#"{"model_info":{"id":"east"},"_router_text_pricing":{"off_peak_pricing":{"hours_utc":"00:00-01:00","input_cost_per_token":0.001}}}"#,
+        "0.003018",
+        "0.0000225",
     );
+    check_schedule(
+        r#"{"input_cost_per_token":0.1,"model_info":{"id":"east"},"_router_text_pricing":{"input_cost_per_token":0.1,"output_cost_per_token":0.2,"off_peak_pricing":{"hours_utc":"00:00-01:00","input_cost_per_token":0.01,"output_cost_per_token":0.02}}}"#,
+        "0.21",
+        "2.1",
+    );
+}
+
+fn check_schedule(args: &str, peak_discount: &str, normal: &str) {
+    let mut pricing = fixed_pricing(args, Duration::ZERO);
     let provider = pricing.provider();
     assert!(pricing.effective_priced_model("east", provider).is_some());
     assert!(
@@ -92,12 +107,12 @@ fn off_peak_requested_model_fallback() {
     };
     assert_eq!(
         pricing.response_cost(&input).unwrap(),
-        Some("0.21".parse().unwrap())
+        Some(peak_discount.parse().unwrap())
     );
     pricing.clock.moment = || DateTime::from_timestamp(3600, 0).unwrap();
     assert_eq!(
         pricing.response_cost(&input).unwrap(),
-        Some("2.1".parse().unwrap())
+        Some(normal.parse().unwrap())
     );
 }
 

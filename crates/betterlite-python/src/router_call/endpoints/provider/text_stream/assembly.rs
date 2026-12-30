@@ -14,7 +14,6 @@ use betterlite_streaming::streamed_response_assembly::{
     Request, cost::StreamLogging, records::Chunk, stream_chunk_builder,
 };
 use std::{collections::BTreeMap, mem};
-
 pub(super) enum Pump {
     Text(Box<StreamState<TextCompletionError>>),
     Chat(Box<Chat>),
@@ -23,9 +22,8 @@ pub(super) enum Pump {
 impl Output {
     async fn assemble(&mut self, rows: &[Chunk], now: i64) -> Result<Option<Json>, GenericError> {
         let logging = self.pricing.as_mut().map(|fee| -> &dyn StreamLogging {
-            let mut chunks = rows.iter().rev();
-            let served =
-                chunks.find_map(|row| row.service_tier.as_deref().filter(|tier| !tier.is_empty()));
+            let mut tiers = rows.iter().filter_map(|row| row.service_tier.as_deref());
+            let served = tiers.rfind(|tier| !tier.is_empty());
             fee.service_tier = resolve_billable_service_tier(fee.service_tier.as_deref(), served);
             fee
         });
@@ -118,7 +116,6 @@ pub(super) async fn read_chunk(
             .map_err(|error| stream.errors.iteration(error, first)),
     }
 }
-
 pub(super) async fn open(stream: &mut TextStream, send: PendingStream) -> Result<(), GenericError> {
     let state = send.await.map_err(|error| stream.errors.send(error))?;
     stream.pump = Some(Pump::Text(Box::new(state)));

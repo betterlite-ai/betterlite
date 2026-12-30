@@ -1,4 +1,5 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
+use std::sync::PoisonError;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -32,7 +33,6 @@ fn stream_rates(deployment: &Deployment, request: &RequestMap, mut prices: JsonO
     }
     Json::Object(prices)
 }
-
 pub const TEXT_PRICING: &str = "_router_text_pricing";
 pub const ASYNC_TEXT_ATTEMPT: &str = "_routed_async_text";
 

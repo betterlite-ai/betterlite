@@ -114,7 +114,6 @@ impl Resources {
         let plan = Pricing::take(&mut args, &self.text, billing_clock())?;
         let original_messages = text_options::project_prompt(&mut args)?;
         let mut wire = text_options::prepare(args, &self.text).await?;
-        // Select the pending text transport only after applying the chat parameter policy.
         if plan.as_ref().is_some_and(|pricing| pricing.chat.is_some()) {
             wire.arguments.custom_llm_provider = Some("text-completion-openai".to_owned());
         }
