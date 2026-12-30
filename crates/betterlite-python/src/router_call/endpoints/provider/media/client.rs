@@ -165,12 +165,10 @@ const fn connection_failure(error: &IdentityError) -> bool {
             )
     )
 }
-pub(super) fn finish<T: Exchange>(
-    result: Reply,
-    model: &str,
-    state: &Session,
-    mut url: Url,
-) -> Parsed {
+pub(super) fn finish<T>(result: Reply, model: &str, state: &Session, mut url: Url) -> Parsed
+where
+    T: Exchange,
+{
     url.set_query(None);
     url.set_fragment(None);
     let response = result.map_err(|error| {

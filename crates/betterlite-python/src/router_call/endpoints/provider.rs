@@ -63,7 +63,7 @@ impl<T: Exchange> WorkloadIdentityTransport for TokenExchange<T> {
         // Only a token refresh needs HTTPX to validate all the exchange proxy mounts.
         let policy = Arc::new(resolve_httpx(&self.0.environment));
         let client = ProxiedClient::outbound(&policy).map_err(TransportError::Rejected)?;
-        self.1.dispatch(&client, request).await
+        Box::pin(self.1.dispatch(&client, request)).await
     }
 }
 pub(super) struct Calls<T = SdkExchange>(
