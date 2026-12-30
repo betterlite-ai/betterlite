@@ -9,7 +9,7 @@ use betterlite_core::api::chat_mcp_loop::records::{
     ChatMcpLoopResult as Reply, Completion, CompletionTransport,
 };
 use betterlite_core::api::chat_mcp_plans::records::{
-    CallMode, ChatMcpPlansInput, ChatMcpPlansResult, InitialCall,
+    CallMode, ChatMcpPlansInput, ChatMcpPlansResult as Plan, InitialCall,
 };
 use betterlite_core::api::responses_mcp_discovery::records::DiscoveryRequest;
 use betterlite_core::api::responses_mcp_execute::records::CallContext;
@@ -27,6 +27,7 @@ use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::{error::CompletionCallError, ports::McpLoopRunner};
 use betterlite_sdk::completion_request::call::PreparedCall;
 use betterlite_sdk::mcp_loop::{GatewayCaller, PortRunner, gateway_context};
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use futures_util::stream::{iter, try_unfold};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use http::HeaderMap;
@@ -39,7 +40,7 @@ pub(crate) struct ChatMcpCall {
     server: Arc<ServerState>,
     deployment: ChatDeployment,
     runner: Arc<Runner>,
-    plan: Arc<ChatMcpPlansResult<Json>>,
+    plan: Arc<Plan<Json>>,
     context: Arc<CallContext>,
     headers: Arc<ArcSwap<HeaderMap>>,
     request: ChatRequest,
@@ -205,7 +206,7 @@ impl CompletionTransport for ChatMcpCall {
         Ok(Reply::Stream(stream.boxed()))
     }
 }
-fn add_listing(plan: &ChatMcpPlansResult<Json>, response: &mut Completion) -> Answer<()> {
+fn add_listing(plan: &Plan<Json>, response: &mut Completion) -> Answer<()> {
     if plan.follow_up.is_some() || plan.openai_tools.is_empty() {
         return Ok(());
     }
@@ -244,51 +245,50 @@ impl ChatCall for ChatMcpCall {
     }
     async fn stream(&self, _: ChatCallInput<'_>, _: ControlOptions) -> Answer<ChatStreamAnswer> {
         let first = self.initial().await?;
-        Ok(stream_answer(self.clone(), first))
-    }
-}
-fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAnswer {
-    let upstream_headers = transport.headers.load().as_ref().clone();
-    let upstream_time = transport.start.elapsed();
-    let body = async_stream::stream! {
-        let plan = &transport.plan;
-        let reply = match transport.runner.run_loop(plan, first, &transport, &transport.context).await {
-            Ok(answer) => answer,
-            Err(error) => { yield Err(stream_error(error)); return; }
-        };
-        if let Reply::Stream(mut chunks) = reply {
-            while let Some(item) = chunks.next().await {
-                let frame = item.and_then(|mut chunk| {
-                    if plan.follow_up.is_none() && !plan.openai_tools.is_empty() {
-                        for choice in chunk.choices.iter_mut().filter(|choice| choice.finish_reason.is_some()) {
-                            let tools = serde_json::from_value(serde_json::to_value(&plan.openai_tools)?)?;
-                            choice.delta.provider_specific_fields.get_or_insert_default()
-                                .insert("mcp_list_tools".to_owned(), tools);
-                        }
+        let transport = self.clone();
+        let upstream_headers = self.headers.load().as_ref().clone();
+        let upstream_time = self.start.elapsed();
+        let body = async_stream::stream! {
+            let plan = &transport.plan;
+            let reply = match transport.runner.run_loop(plan, first, &transport, &transport.context).await {
+                Ok(answer) => answer,
+                Err(error) => { yield Err(stream_error(&error)); return; }
+            };
+            if let Reply::Stream(mut chunks) = reply {
+                while let Some(item) = chunks.next().await {
+                    match item.and_then(|chunk| encode_chunk(plan, chunk)) {
+                        Ok(bytes) => yield Ok(bytes),
+                        Err(error) => { yield Err(stream_error(&error)); return; }
                     }
-                    let mut fields: JsonMap = serde_json::from_value(serde_json::to_value(&chunk)?)?;
-                    fields.retain(|name, value| name != "hidden_params" && (name != "provider_specific_fields" || !value.is_null()));
-                    let json = serde_json::to_string(&fields)?;
-                    Ok(format!("data: {json}\n\n").into_bytes())
-                });
-                match frame {
-                    Ok(bytes) => yield Ok(bytes),
-                    Err(error) => { yield Err(stream_error(error)); return; }
                 }
             }
-        }
-        yield Ok(b"data: [DONE]\n\n".to_vec());
-    };
-    ChatStreamAnswer {
-        body: body.boxed(),
-        upstream_headers,
-        upstream_time,
+            yield Ok(b"data: [DONE]\n\n".to_vec());
+        };
+        Ok(ChatStreamAnswer {
+            body: body.boxed(),
+            upstream_headers,
+            upstream_time,
+        })
     }
 }
-fn stream_error<E>(error: E) -> HttpError
-where
-    E: Display,
-{
+fn encode_chunk(plan: &Plan<Json>, mut chunk: StreamChunk) -> Result<Vec<u8>, ChatMcpError> {
+    if plan.follow_up.is_none() && !plan.openai_tools.is_empty() {
+        let choices = chunk.choices.iter_mut();
+        for choice in choices.filter(|choice| choice.finish_reason.is_some()) {
+            let tools = serde_json::from_value(serde_json::to_value(&plan.openai_tools)?)?;
+            let metadata = &mut choice.delta.provider_specific_fields;
+            let extra = metadata.get_or_insert_default();
+            extra.insert("mcp_list_tools".to_owned(), tools);
+        }
+    }
+    let mut fields: JsonMap = serde_json::from_value(serde_json::to_value(chunk)?)?;
+    fields.retain(|name, value| {
+        name != "hidden_params" && (name != "provider_specific_fields" || !value.is_null())
+    });
+    let json = serde_json::to_string(&fields)?;
+    Ok(format!("data: {json}\n\n").into_bytes())
+}
+fn stream_error(error: &dyn Display) -> HttpError {
     tracing::warn!(%error, "MCP stream stopped");
     HttpError::Timeout
 }
