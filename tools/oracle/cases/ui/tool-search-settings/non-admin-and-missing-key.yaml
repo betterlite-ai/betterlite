@@ -6,8 +6,16 @@ config: |
       litellm_params: {model: openai/gpt-4o, api_key: oracle-key, api_base: "{{upstream}}/v1"}
     - model_name: oracle-embed
       litellm_params: {model: openai/text-embedding-3-small, api_key: oracle-key, api_base: "{{upstream}}/v1"}
+  search_tools:
+    - search_tool_name: config-web
+      litellm_params: {search_provider: tavily, api_key: tvly-config-web-secret}
+      search_tool_info: {description: Web search from the config file}
   litellm_settings:
-    websearch_interception_params: {enabled: true}
+    websearch_interception_params:
+      enabled: true
+      enabled_providers: [bedrock]
+      search_tool_name: config-web
+      max_agentic_loops: 2
 env: {ORACLE_CASE_GROUP: ui-tool-search-settings-non-admin}
 database:
   seed:
@@ -29,10 +37,14 @@ steps:
       upstream_headers: []
       ignore: []
       expected_difference:
-        - pointer: /values/enabled
-          reference: true
-          rust: true
-          why: The explicit configured flag takes precedence over local activation.
+        - pointer: /values
+          reference: &original
+            enabled: true
+            enabled_providers: [bedrock]
+            search_tool_name: config-web
+            max_agentic_loops: 2
+          rust: *original
+          why: The rejected save must leave the configured flag, provider, search tool and loop limit intact.
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L566-L578
         - pointer: /active_on_this_pod
           reference: false
