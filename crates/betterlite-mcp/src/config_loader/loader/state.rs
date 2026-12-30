@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::super::dump::redacted_registry_dump;
+use super::super::error::ConfigError;
 use super::super::ports::DcrHydrator;
+use super::Entry;
 use crate::discovery_slots::DiscoverySlots;
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::registry::servers::{ServerRegistry, SharedRegistry};
-use crate::server_build::{BuildError, ServerBuilder};
+use crate::server_build::ServerBuilder;
 use crate::server_record::MCPServer;
 
 pub(super) async fn hydrate_dcr_clients<H>(registry: &SharedRegistry, dcr: &H)
@@ -62,13 +64,21 @@ pub(super) fn used_prefixes(held: &ServerRegistry, server_id: &str) -> BTreeMap<
     used
 }
 
-// Another load can install the same free prefix between the first read and the registry write.
-pub(super) fn reserve_prefix<D, F, S, R>(
+// Startup discovery and the write lock await, so a database row or another load can claim first.
+pub(super) fn recheck_claims<D, F, S, R>(
     builder: &ServerBuilder<'_, D, F, S, R>,
     held: &ServerRegistry,
+    entry: Entry<'_>,
     server: &mut MCPServer,
-) -> Result<(), BuildError> {
-    let used = used_prefixes(held, &server.fields.server_id);
+) -> Result<(), ConfigError> {
+    let server_id = &server.fields.server_id;
+    if entry.config.server_id.is_some() && held.db_servers.contains_key(server_id) {
+        return Err(ConfigError::CollisionDatabase {
+            server_name: entry.server_name.to_owned(),
+            server_id: server_id.clone(),
+        });
+    }
+    let used = used_prefixes(held, server_id);
     let taken = server
         .fields
         .short_prefix

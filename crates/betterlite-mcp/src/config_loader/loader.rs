@@ -14,7 +14,7 @@ use self::prepare::{
     display_name, resolve_server_id, select_alias, warn_oauth_unresolved, warn_stdio_blocked,
 };
 use self::state::{
-    hydrate_dcr_clients, log_redacted_dump, prime_discovery, reserve_prefix, used_prefixes,
+    hydrate_dcr_clients, log_redacted_dump, prime_discovery, recheck_claims, used_prefixes,
 };
 use super::checks::{config_identifier_owners, validate_config, validate_config_server_names};
 use super::config::McpServerConfig;
@@ -143,7 +143,7 @@ where
             per_server_oauth_discovery,
             dcr_bridge,
         })?;
-        let installed = self.install_server(server, &plan).await?;
+        let installed = self.install_server(entry, server, &plan).await?;
         self.register_configured_spec(entry, &installed).await
     }
 
@@ -211,6 +211,7 @@ where
 
     async fn install_server(
         &self,
+        entry: Entry<'_>,
         mut server: MCPServer,
         plan: &OAuthPlan,
     ) -> Result<MCPServer, ConfigError> {
@@ -221,7 +222,7 @@ where
         warn_id_jag_gap(&server, self.id_jag_gap, &self.builder.prefixes);
         self.caches.invalidate(&server.fields.server_id);
         let mut held = self.registry.write().await;
-        reserve_prefix(self.builder, &held, &mut server)?;
+        recheck_claims(self.builder, &held, entry, &mut server)?;
         held.config_servers
             .insert(server.fields.server_id.clone(), server.clone());
         drop(held);

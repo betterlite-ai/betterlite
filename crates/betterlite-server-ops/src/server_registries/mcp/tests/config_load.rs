@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicBool;
 use axum::routing::MethodRouter;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::config_loader::error::ConfigError;
+use betterlite_mcp::discovery_slots::settings::ON_STARTUP_VARIABLE;
 use betterlite_mcp::server_utils::prefixes::compute_short_server_prefix;
 
 use super::error::McpRegistryError;
@@ -78,7 +79,11 @@ async fn delayed_document(tasks: &mut JoinSet<()>, kind: Document) -> PendingDoc
     pending
 }
 
-async fn run_overlapping<F>(live: &McpRegistry, servers: &JsonValue, concurrent: F)
+async fn run_overlapping<F>(
+    live: &McpRegistry,
+    servers: &JsonValue,
+    concurrent: F,
+) -> Result<(), McpRegistryError>
 where
     F: Future<Output = ()>,
 {
@@ -87,7 +92,7 @@ where
     }))
     .await
     .unwrap();
-    result.unwrap();
+    result
 }
 
 async fn overlapping_configs(tasks: &mut JoinSet<()>, replacement_id: &str) -> McpRegistry {
@@ -114,7 +119,7 @@ async fn overlapping_configs(tasks: &mut JoinSet<()>, replacement_id: &str) -> M
         assert!(live.tools.get_tool("shared-read").is_none());
         pending.resume.notify_one();
     };
-    run_overlapping(&live, &first, next).await;
+    run_overlapping(&live, &first, next).await.unwrap();
     assert_routes(&live, replacement_id, "shared", "write").await;
     assert_eq!(invoke(&live, "shared-write").await, "writer");
     live
@@ -167,7 +172,7 @@ async fn overlapping_short_prefixes() {
         assert_routes(&live, "config-129", &next, "read").await;
         spec.resume.notify_one();
     };
-    run_overlapping(&live, &first, concurrent).await;
+    run_overlapping(&live, &first, concurrent).await.unwrap();
     assert_routes(&live, "config-2", &natural, "read").await;
     let fast_name = format!("{next}-read");
     assert_eq!(live.owners.read().unwrap().mapping[&fast_name], next);
@@ -196,7 +201,7 @@ async fn newer_spec_at_same_url_wins() {
             .unwrap();
         spec.resume.notify_one();
     };
-    run_overlapping(&live, &definition, refresh).await;
+    run_overlapping(&live, &definition, refresh).await.unwrap();
     assert_retired(&live, "docs", "read");
     assert_routes(&live, "id", "docs", "write").await;
     tasks.shutdown().await;
@@ -223,7 +228,9 @@ async fn reversed_config_invalidations() {
         revisions.lock().unwrap().insert("id".to_owned(), previous);
         pending.resume.notify_one();
     };
-    run_overlapping(&live, &replacement, reversed).await;
+    run_overlapping(&live, &replacement, reversed)
+        .await
+        .unwrap();
     assert_eq!(registered_urls(&live).await, [Some(new)]);
     let current = Arc::clone(&revisions.lock().unwrap()["id"]);
     let registered = snapshot(&live).await;
@@ -259,7 +266,9 @@ async fn config_publishes_matched_pair() {
         assert_retired(&live, "old", "write");
         pending.resume.notify_one();
     };
-    run_overlapping(&live, &replacement, unrelated).await;
+    run_overlapping(&live, &replacement, unrelated)
+        .await
+        .unwrap();
     assert_retired(&live, "old", "write");
     assert_routes(&live, "id", "new", "read").await;
     assert_eq!(invoke(&live, "new-read").await, "replacement");
@@ -302,7 +311,7 @@ async fn discovery_during_replacement() {
         provider.started.notified().await;
         spec.resume.notify_one();
     };
-    run_overlapping(&live, &replacement, request).await;
+    run_overlapping(&live, &replacement, request).await.unwrap();
     resume.notify_one();
     live.parts.tasks.close();
     timeout(Duration::from_secs(10), live.parts.tasks.wait())
@@ -574,7 +583,7 @@ async fn ready_spec_precedes_next_fetch() {
         assert_retired(&live, "docs", "read");
         pending.resume.notify_one();
     };
-    run_overlapping(&live, &servers, dispatch).await;
+    run_overlapping(&live, &servers, dispatch).await.unwrap();
     assert_routes(&live, "reader", "docs", "read").await;
     tasks.shutdown().await;
 }
@@ -626,7 +635,7 @@ async fn config_discovers_once() {
         assert_eq!(probes.load(Ordering::SeqCst), 0);
         spec.resume.notify_one();
     };
-    run_overlapping(&live, &servers, passive).await;
+    run_overlapping(&live, &servers, passive).await.unwrap();
     drain(&live).await;
     assert_eq!(probes.load(Ordering::SeqCst), 1);
     // A second caller inside the failure backoff shares the finished attempt.
@@ -661,17 +670,44 @@ async fn database_row_keeps_discovery() {
         assert_eq!(probes.load(Ordering::SeqCst), 1);
         spec.resume.notify_one();
     };
-    let (result, ()) = Box::pin(timeout(Duration::from_secs(10), async {
-        tokio::join!(live.load_servers_from_config(&servers, None), admin)
-    }))
-    .await
-    .unwrap();
+    let error = run_overlapping(&live, &servers, admin).await.unwrap_err();
     assert!(matches!(
-        result,
-        Err(McpRegistryError::Config(ConfigError::CollisionDatabase { server_id, .. })) if server_id == "github-id"
+        error,
+        McpRegistryError::Config(ConfigError::CollisionDatabase { server_id, .. }) if server_id == "github-id"
     ));
     drain(&live).await;
     assert_eq!(probes.load(Ordering::SeqCst), 1);
     assert_server_name(&live, "github-id", "github").await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn startup_fetch_keeps_database_row() {
+    let environment = BTreeMap::from([(ON_STARTUP_VARIABLE.to_owned(), "true".to_owned())]);
+    let live = McpRegistry::new(McpRegistryInputs {
+        config: &config(),
+        db: None,
+        http: client(),
+        environment: &environment,
+        tasks: TaskTracker::new(),
+    })
+    .unwrap();
+    let mut tasks = JoinSet::new();
+    let provider = delayed_document(&mut tasks, Document::OAuth).await;
+    let servers = oauth_config(&provider.url, "");
+    let mut row = server_row("https://database.test/mcp");
+    row.server_id = "id".to_owned();
+    // The row lands while the configured entry waits on its authorization server metadata.
+    let admin = async {
+        provider.started.notified().await;
+        live.add(&row).await.unwrap();
+        provider.resume.notify_one();
+    };
+    let error = run_overlapping(&live, &servers, admin).await.unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::CollisionDatabase { server_id, .. }) if server_id == "id"
+    ));
+    assert_server_name(&live, "id", "github").await;
     tasks.shutdown().await;
 }
