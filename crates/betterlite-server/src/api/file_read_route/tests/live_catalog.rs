@@ -39,6 +39,9 @@ credential_list:
   - credential_name: new
     credential_info: {}
     credential_values: {vertex_credentials: new.json, vertex_project: new-project, gcs_bucket_name: new-bucket}
+  - credential_name: broken
+    credential_info: {}
+    credential_values: {vertex_credentials: broken.json, gcs_bucket_name: new-bucket, extra_headers: 'Bearer x'}
 model_list:
   - model_name: north
     litellm_params: {model: vertex_ai/gemini-2.5-flash, vertex_credentials: dev.json, vertex_project: dev-project, gcs_bucket_name: new-bucket}
@@ -86,6 +89,19 @@ impl CredentialExecutor for Recording {
     }
 }
 
+const NEW_FILE: &str = "gs://new-bucket/litellm-vertex-files/f";
+
+// points the live active row at another named credential, after the routes were built
+fn point(router: &ProxyRouter, credential: &str) {
+    let mut catalog = router.catalog_snapshot();
+    let index = catalog.id_index["0"];
+    let row = &mut Arc::make_mut(&mut catalog).models[index];
+    let name = Json::Text(credential.to_owned());
+    row.litellm_params
+        .insert("litellm_credential_name".to_owned(), name);
+    *router.catalog.write().unwrap() = catalog;
+}
+
 async fn metadata(routes: &Router, file_id: &str) -> (StatusCode, String) {
     let request = Request::get(format!("/v1/files/{file_id}?model=north"))
         .extension(caller())
@@ -125,25 +141,24 @@ async fn live_file_metadata() {
         .route(V1_FILE_PATH, get(serve::<ConfigCatalog, ConfigGrants>))
         .with_state(Arc::new(read));
     let router = live.router.get().unwrap();
-    let mut catalog = router.catalog_snapshot();
-    let index = catalog.id_index["0"];
-    let row = &mut Arc::make_mut(&mut catalog).models[index];
-    let name = Json::Text("new".to_owned());
-    row.litellm_params
-        .insert("litellm_credential_name".to_owned(), name);
-    *router.catalog.write().unwrap() = catalog;
-    let (_, body) = metadata(&routes, "gs://inline-bucket/litellm-vertex-files/f").await;
+    point(&router, "new");
+    let (_, mismatch) = metadata(&routes, "gs://inline-bucket/litellm-vertex-files/f").await;
     assert!(
-        body.contains("file_id bucket does not match the configured storage bucket"),
-        "{body}"
+        mismatch.contains("file_id bucket does not match the configured storage bucket"),
+        "{mismatch}"
     );
     assert!(asked.lock().unwrap().is_empty());
-    let (_, body) = metadata(&routes, "gs://new-bucket/litellm-vertex-files/f").await;
+    let (_, minted) = metadata(&routes, NEW_FILE).await;
     let signed = vec![(Some("new.json".to_owned()), Some("new-project".to_owned()))];
-    assert_eq!(*asked.lock().unwrap(), signed, "{body}");
+    assert_eq!(*asked.lock().unwrap(), signed, "{minted}");
+    point(&router, "broken");
+    let (status, rejected) = metadata(&routes, NEW_FILE).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{rejected}");
+    assert!(rejected.contains("extra_headers"), "{rejected}");
+    assert!(!rejected.contains("Bearer x"), "{rejected}");
     // a deployment gone from the live router never falls back to its startup row
     *router.catalog.write().unwrap() = Arc::new(DeploymentCatalog::default());
-    let (status, body) = metadata(&routes, "gs://new-bucket/litellm-vertex-files/f").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (missing, unknown) = metadata(&routes, NEW_FILE).await;
+    assert_eq!(missing, StatusCode::BAD_REQUEST, "{unknown}");
     assert_eq!(*asked.lock().unwrap(), signed);
 }

@@ -180,7 +180,7 @@ impl FileReadDispatch for ServerReadDispatch {
                 file_pins(&self.shared, &mut pins).map_err(ServerReadError::Catalog)?;
                 let mut entry = file_deployment(&self.config, env, Some(&pins), None)
                     .map_err(AdapterError::from)?;
-                entry.storage.api_key = read.api_key;
+                entry.storage.api_key = pins.values.get("api_key").cloned().or(read.api_key);
                 entry.storage.headers = read.headers;
                 let metadata = FileOperation::Metadata(file_id);
                 let client = &self.files.transport;
