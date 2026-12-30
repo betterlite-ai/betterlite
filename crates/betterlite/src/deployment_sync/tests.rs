@@ -6,17 +6,23 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use betterlite_config::credentials::CredentialValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::resolver::LoggerResolver;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::error::RegistryError;
+use betterlite_logging::registry::startup::set_resolver;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog as _;
 use betterlite_server_management::model_team_assignment::types::ModelEviction as _;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::deployment_sync::callback_lists::RegistryCallbackLists;
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackList, CallbackLists, CallbackState,
 };
@@ -440,6 +446,44 @@ fn callbacks_restore_displaced_strings() {
             .entries_of(CallbackList::AsyncSuccessCallback)
             .is_empty()
     );
+}
+
+struct Built(String);
+
+impl CallbackLogger for Built {
+    fn callback_name(&self) -> &str {
+        &self.0
+    }
+}
+
+struct BuildAll;
+
+impl LoggerResolver for BuildAll {
+    fn resolve(
+        &self,
+        name: &str,
+        _params: &BTreeMap<String, String>,
+    ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
+        Ok(Some(Arc::new(Built(name.to_owned()))))
+    }
+}
+
+// Before its logger can build, a name outside LiteLLM's compatible set keeps its string, and the undo leaves nothing behind
+#[test]
+fn incompatible_name_keeps_string_until_built() {
+    let registry = Arc::new(RwLock::new(CallbackRegistry::new(100)));
+    let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(Arc::clone(&registry)));
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    let settings = json_value(r#"{"success_callback":["athina","langfuse"]}"#);
+    state.sync(Some(&settings)).unwrap();
+    let plain = CallbackEntry::Name("athina".to_owned());
+    assert_eq!(lists.entries(), [(CallbackList::SuccessCallback, plain)]);
+    set_resolver(&mut registry.write().unwrap(), Arc::new(BuildAll));
+    state.sync(Some(&settings)).unwrap();
+    let built = (CallbackList::AsyncSuccessCallback, logger_entry("athina"));
+    assert!(lists.entries().contains(&built));
+    state.sync(None).unwrap();
+    assert!(lists.entries().is_empty());
 }
 
 // The row's other settings apply first, then routing_groups alone; its Target failure is logged and skipped

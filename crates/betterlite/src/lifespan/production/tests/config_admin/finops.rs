@@ -1,6 +1,6 @@
 use std::future::poll_fn;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
@@ -9,9 +9,13 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::routing::post;
 use axum::{Extension, Router};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
-use betterlite_logging::registry::phases::CallbackPhase;
+use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
+use betterlite_logging::registry::phases::{CallbackList as RegistryList, CallbackPhase};
+use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_models::decisions::Json;
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
@@ -33,7 +37,8 @@ use super::super::support::{execute_sql, open_fixture};
 use super::{CALLBACKS, CONFIG, FIRST, Gateway};
 use crate::background_jobs::BackgroundJobInputs;
 use crate::background_jobs::ports::{ExportJob, SpendExportKind, VantageSetup};
-use crate::deployment_sync::callbacks::CallbackSetting;
+use crate::deployment_sync::callback_lists::RegistryCallbackLists;
+use crate::deployment_sync::callbacks::{CallbackList, CallbackLists as _, CallbackSetting};
 use crate::lifespan::tests::handoff_support::{Extra, Handoff, HandoffSetup, start_handoff};
 
 const LIST: &str = r#"{"callbacks":["vantage"]}"#;
@@ -49,6 +54,11 @@ litellm_settings:
 ";
 const EMPTY: &str = r#"{"success_callback":[]}"#;
 const LIMIT: Duration = Duration::from_secs(10);
+const FIFTEEN: (&str, &str) = ("LITELLM_MAX_CALLBACKS", "15");
+const SOON: (&str, &str) = ("FOCUS_CRON_OFFSET", "soon");
+const OFFSET: &str = r#"UPDATE "LiteLLM_Config"
+    SET param_value = param_value || jsonb_build_object('FOCUS_CRON_OFFSET', $1::text)
+    WHERE param_name = 'environment_variables'"#;
 
 #[derive(Deserialize)]
 struct WebhookEvent {
@@ -131,7 +141,7 @@ impl Destinations {
         Gateway::with_database(fixture, yaml, &self.variables()).await
     }
 
-    async fn events(&self, yaml: &str, settings: &str) -> Gateway {
+    async fn events(&self, yaml: &str, settings: &str, extra: &[(&str, &str)]) -> Gateway {
         let (fixture, opened) = open_fixture().await;
         let store = &opened.handle.store;
         Self::callbacks(store, settings).await;
@@ -139,11 +149,23 @@ impl Destinations {
             ('environment_variables', jsonb_build_object('vantage_base_url', $1::text))"#;
         execute_sql(store, sql, &[&self.stored]).await;
         close_database(opened).await;
-        Gateway::with_database(fixture, yaml, &self.variables()).await
+        let variables = [&self.variables()[..], extra].concat();
+        Gateway::with_database(fixture, yaml, &variables).await
+    }
+
+    // The database names sync after the server starts, with FOCUS_CRON_OFFSET=5 from the database.
+    async fn crowded(&self, yaml: &str, db: &str, env: &[(&str, &str)], taken: usize) -> Gateway {
+        let app = self.events(yaml, "{}", env).await;
+        crowd(&app.started.callbacks, taken);
+        let store = &app.started.database.as_ref().unwrap().store;
+        set_callbacks(store, db).await;
+        execute_sql(store, OFFSET, &[&"5"]).await;
+        app.started.model_sync.sync_port.add_deployment().await;
+        app
     }
 
     async fn mcp_only(&self) -> Gateway {
-        let app = self.events(CONFIG, EMPTY).await;
+        let app = self.events(CONFIG, EMPTY, &[]).await;
         // Publish the supported objects before the database starts requesting Vantage.
         app.set_general_row(r#"{"supported_db_objects":["mcp"]}"#)
             .await;
@@ -159,6 +181,17 @@ impl Destinations {
         app.request(FIRST, EXPORT_PATH, "{}", StatusCode::OK).await;
         assert_eq!(self.uploads.try_recv().unwrap(), destination);
         assert!(self.uploads.is_empty());
+    }
+
+    async fn refused(&self, app: &Gateway) {
+        app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
+            .await;
+        assert!(self.uploads.is_empty());
+    }
+
+    async fn close(mut self, app: Gateway) {
+        app.stop().await;
+        self.server.shutdown().await;
     }
 
     fn webhook_config(&self, setting: &str) -> String {
@@ -222,7 +255,7 @@ async fn webhook_and_vantage_coexist(#[case] setting: &str) {
     let mut targets = Destinations::listen().await;
     let hook = targets.webhook_config(setting);
     let yaml = format!("{CONFIG}environment_variables:\n  DEFAULT_BATCH_SIZE: '1'\n{hook}");
-    let app = targets.events(&yaml, SUCCESS).await;
+    let app = targets.events(&yaml, SUCCESS, &[]).await;
     let store = &app.started.database.as_ref().unwrap().store;
     let sync = &app.started.model_sync.sync_port;
     targets.webhook(&app, "startup").await;
@@ -240,9 +273,7 @@ async fn webhook_and_vantage_coexist(#[case] setting: &str) {
         .unwrap();
     sync.add_deployment().await;
     targets.webhook(&app, "removed").await;
-    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
-        .await;
-    assert!(targets.uploads.is_empty());
+    targets.refused(&app).await;
     set_callbacks(store, SUCCESS).await;
     sync.add_deployment().await;
     targets.webhook(&app, "restored").await;
@@ -250,8 +281,7 @@ async fn webhook_and_vantage_coexist(#[case] setting: &str) {
     set_callbacks(store, EMPTY).await;
     sync.add_deployment().await;
     targets.webhook(&app, "removed-again").await;
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 #[rstest]
@@ -262,7 +292,9 @@ async fn unregistered_cannot_export(#[case] webhook: Option<&str>) {
     let mut targets = Destinations::listen().await;
     let app = if let Some(callbacks) = webhook {
         let base = CONFIG.replace("store_model_in_db: true", "store_model_in_db: false");
-        let gateway = targets.events(&format!("{base}{callbacks}"), "{}").await;
+        let gateway = targets
+            .events(&format!("{base}{callbacks}"), "{}", &[])
+            .await;
         let listed = listed_callbacks(&gateway).await;
         assert!(listed.success.iter().any(|name| name == "GenericAPILogger"));
         gateway
@@ -279,10 +311,8 @@ async fn unregistered_cannot_export(#[case] webhook: Option<&str>) {
         app.started.model_sync.sync_port.add_deployment().await;
     }
     assert!(app.started.vantage_loggers.snapshot().is_empty());
-    assert_events(&app.started.vantage_loggers, false);
-    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
-        .await;
-    assert!(targets.uploads.is_empty());
+    assert_events(&app.started.vantage_loggers, [false; 4]);
+    targets.refused(&app).await;
     if webhook.is_none() {
         app.set_general_row(r#"{"supported_db_objects":["models"]}"#)
             .await;
@@ -290,8 +320,7 @@ async fn unregistered_cannot_export(#[case] webhook: Option<&str>) {
         app.started.model_sync.sync_port.add_deployment().await;
         targets.export(&app, "stored").await;
     }
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 #[tokio::test]
@@ -301,13 +330,9 @@ async fn yaml_uses_database_credentials() {
     let variables = [("VANTAGE_BASE_URL", targets.environment.as_str())];
     let app = Gateway::start(&yaml, &variables).await;
     let environment = &app.started.environment;
-    assert!(!environment.lock().await.contains_key("VANTAGE_API_KEY"));
-    assert!(
-        !environment
-            .lock()
-            .await
-            .contains_key("VANTAGE_INTEGRATION_TOKEN")
-    );
+    for key in ["VANTAGE_API_KEY", "VANTAGE_INTEGRATION_TOKEN"] {
+        assert!(!environment.lock().await.contains_key(key));
+    }
     let store = &app.started.database.as_ref().unwrap().store;
     Destinations::callbacks(store, "{}").await;
     let sql = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
@@ -327,14 +352,13 @@ async fn yaml_uses_database_credentials() {
         .await;
     assert_eq!(targets.uploads.try_recv().unwrap(), "environment");
     assert!(targets.uploads.is_empty());
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 #[tokio::test]
 async fn sync_with_environment_reader() {
     let mut targets = Destinations::listen().await;
-    let app = targets.events(CONFIG, EMPTY).await;
+    let app = targets.events(CONFIG, EMPTY, &[]).await;
     let store = &app.started.database.as_ref().unwrap().store;
     set_callbacks(store, SUCCESS).await;
     let mut sync = app.started.model_sync.sync_port.add_deployment();
@@ -347,14 +371,10 @@ async fn sync_with_environment_reader() {
     });
     timeout(LIMIT, contended).await.unwrap();
     drop(sync);
-    assert!(
-        app.started
-            .vantage_loggers
-            .has_registered_in(VantageCallbackList::Success)
-    );
+    let loggers = &app.started.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
     targets.export(&app, "stored").await;
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 #[derive(Deserialize)]
@@ -403,32 +423,26 @@ async fn listed_callbacks(app: &Gateway) -> ListedCallbacks {
 #[case::general(CallbackSetting::Callbacks, SUCCESS)]
 #[tokio::test]
 async fn webhook_listing_uses_class(#[case] setting: CallbackSetting, #[case] database: &str) {
-    let mut targets = Destinations::listen().await;
+    let targets = Destinations::listen().await;
     let yaml = format!("{CONFIG}{}", targets.webhook_config(setting.name()));
-    let app = targets.events(&yaml, database).await;
+    let app = targets.events(&yaml, database, &[]).await;
     // The resolved settings request both Vantage events independently of the startup webhook.
-    assert_events(&app.started.vantage_loggers, true);
+    assert_events(&app.started.vantage_loggers, [true; 4]);
     let listed = listed_callbacks(&app).await;
     let webhook = String::from("GenericAPILogger");
     let vantage = String::from("vantage");
-    assert_eq!(
-        listed.success.contains(&webhook),
-        setting == CallbackSetting::SuccessCallback
-    );
-    assert_eq!(
-        listed.failure.contains(&webhook),
-        setting == CallbackSetting::FailureCallback
-    );
-    assert_eq!(
-        listed.success_and_failure.contains(&webhook),
-        setting == CallbackSetting::Callbacks
-    );
+    for (names, expected) in [
+        (&listed.success, CallbackSetting::SuccessCallback),
+        (&listed.failure, CallbackSetting::FailureCallback),
+        (&listed.success_and_failure, CallbackSetting::Callbacks),
+    ] {
+        assert_eq!(names.contains(&webhook), setting == expected);
+    }
     assert!(!listed.success.contains(&vantage));
     assert!(!listed.failure.contains(&vantage));
     assert!(listed.success_and_failure.contains(&vantage));
     assert_admin_rows(&app).await;
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 async fn admin_callbacks(app: &Gateway) -> AdminCallbacks {
@@ -474,9 +488,11 @@ litellm_settings:
 )]
 #[tokio::test]
 async fn plain_name_remains_until_sync(#[case] yaml: &str, #[case] webhook: Option<&str>) {
-    let mut targets = Destinations::listen().await;
+    let targets = Destinations::listen().await;
     let settings = r#"{"success_callback":["vantage","GenericAPILogger"]}"#;
-    let app = targets.events(&format!("{CONFIG}{yaml}"), settings).await;
+    let app = targets
+        .events(&format!("{CONFIG}{yaml}"), settings, &[])
+        .await;
     let name = String::from("GenericAPILogger");
     let generic = |row: &CallbackRow| row.name == name;
     let initial = admin_callbacks(&app).await;
@@ -505,8 +521,7 @@ async fn plain_name_remains_until_sync(#[case] yaml: &str, #[case] webhook: Opti
     let synced = listed_callbacks(&app).await;
     assert!(!synced.success.contains(&name));
     assert_eq!(synced.failure.contains(&name), webhook.is_some());
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 fn assert_named_webhook(app: &Gateway, admin: &AdminCallbacks, alias: &str) {
@@ -530,7 +545,7 @@ fn assert_named_webhook(app: &Gateway, admin: &AdminCallbacks, alias: &str) {
 #[tokio::test]
 async fn sync_lists_accepted_vantage() {
     let mut targets = Destinations::listen().await;
-    let app = targets.events(CONFIG, SUCCESS).await;
+    let app = targets.events(CONFIG, SUCCESS, &[]).await;
     let sync = &app.started.model_sync.sync_port;
     let first = app.started.vantage_loggers.snapshot();
     assert_eq!(first.len(), 1);
@@ -547,128 +562,94 @@ async fn sync_lists_accepted_vantage() {
     sync.add_deployment().await;
     assert!(!listed_callbacks(&app).await.success.contains(&name));
     drop(first);
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 #[tokio::test]
 async fn sync_retries_invalid_offset() {
     let mut targets = Destinations::listen().await;
-    let app = targets.events(CONFIG, EMPTY).await;
+    let app = targets.events(CONFIG, EMPTY, &[]).await;
     let store = &app.started.database.as_ref().unwrap().store;
     let sync = &app.started.model_sync.sync_port;
-    let offset = r#"UPDATE "LiteLLM_Config"
-        SET param_value = param_value || jsonb_build_object('FOCUS_CRON_OFFSET', $1::text)
-        WHERE param_name = 'environment_variables'"#;
     let vantage = String::from("vantage");
+    let environment = &app.started.environment;
     set_callbacks(store, SUCCESS).await;
-    execute_sql(store, offset, &[&"soon"]).await;
+    execute_sql(store, OFFSET, &[&"soon"]).await;
     sync.add_deployment().await;
-    assert_eq!(
-        app.started.environment.lock().await["FOCUS_CRON_OFFSET"],
-        "soon"
-    );
+    assert_eq!(environment.lock().await["FOCUS_CRON_OFFSET"], "soon");
     let rejected = listed_callbacks(&app).await;
     assert!(!rejected.success.contains(&vantage));
     assert!(!rejected.failure.contains(&vantage));
     assert!(!rejected.success_and_failure.contains(&vantage));
     let loggers = &app.started.vantage_loggers;
     assert!(loggers.snapshot().is_empty());
-    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
-        .await;
-    assert!(targets.uploads.is_empty());
+    targets.refused(&app).await;
 
-    execute_sql(store, offset, &[&"5"]).await;
+    execute_sql(store, OFFSET, &[&"5"]).await;
     sync.add_deployment().await;
-    assert_eq!(
-        app.started.environment.lock().await["FOCUS_CRON_OFFSET"],
-        "5"
-    );
+    assert_eq!(environment.lock().await["FOCUS_CRON_OFFSET"], "5");
     assert!(listed_callbacks(&app).await.success.contains(&vantage));
-    assert!(loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert_events(loggers, [true, true, false, false]);
     targets.export(&app, "stored").await;
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 #[tokio::test]
 async fn sync_toggles_database_logger() {
     let mut targets = Destinations::listen().await;
-    let app = targets.events(CONFIG, SUCCESS).await;
+    let app = targets.events(CONFIG, SUCCESS, &[]).await;
     let loggers = &app.started.vantage_loggers;
     let store = &app.started.database.as_ref().unwrap().store;
     let sync = &app.started.model_sync.sync_port;
     let first = loggers.snapshot();
     assert_eq!(first.len(), 1);
-    assert!(loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
-    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
-    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    assert_events(loggers, [true, true, false, false]);
     assert!(!loggers.has_registered_in(VantageCallbackList::Callbacks));
     targets.export(&app, "stored").await;
     sync.add_deployment().await;
     set_callbacks(store, EMPTY).await;
-    app.started
-        .config_sync
-        .shared
-        .config_overlay
-        .reload_config()
-        .await
-        .unwrap();
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    overlay.reload_config().await.unwrap();
     assert!(Arc::ptr_eq(&first[0], &loggers.snapshot()[0]));
     sync.add_deployment().await;
     assert!(loggers.snapshot().is_empty());
-    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
-        .await;
-    assert!(targets.uploads.is_empty());
+    targets.refused(&app).await;
     set_callbacks(store, SUCCESS).await;
     sync.add_deployment().await;
     assert!(Arc::ptr_eq(&first[0], &loggers.snapshot()[0]));
     targets.export(&app, "stored").await;
     drop(first);
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 #[tokio::test]
 async fn sync_retains_failure() {
     let mut targets = Destinations::listen().await;
     let overlapping = r#"{"callbacks":["vantage"],"failure_callback":["vantage"]}"#;
-    let app = targets.events(CONFIG, overlapping).await;
+    let app = targets.events(CONFIG, overlapping, &[]).await;
     let store = &app.started.database.as_ref().unwrap().store;
     let sync = &app.started.model_sync.sync_port;
     let loggers = &app.started.vantage_loggers;
     let first = loggers.snapshot();
     assert_eq!(first.len(), 1);
     let name = String::from("vantage");
-    assert!(
-        listed_callbacks(&app)
-            .await
-            .success_and_failure
-            .contains(&name)
-    );
-    assert_events(loggers, true);
+    let listed = listed_callbacks(&app).await;
+    assert!(listed.success_and_failure.contains(&name));
+    assert_events(loggers, [true; 4]);
     assert!(!loggers.has_registered_in(VantageCallbackList::Callbacks));
     set_callbacks(store, r#"{"failure_callback":["vantage"]}"#).await;
     sync.add_deployment().await;
     assert!(listed_callbacks(&app).await.failure.contains(&name));
-    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
-    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
-    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    assert_events(loggers, [false, false, true, true]);
     assert!(Arc::ptr_eq(&first[0], &loggers.snapshot()[0]));
     targets.export(&app, "stored").await;
     set_callbacks(store, r#"{"failure_callback":["focus"]}"#).await;
     sync.add_deployment().await;
     assert!(!listed_callbacks(&app).await.failure.contains(&name));
     assert!(loggers.snapshot().is_empty());
-    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
-        .await;
-    assert!(targets.uploads.is_empty());
+    targets.refused(&app).await;
     drop(first);
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 #[rstest]
@@ -692,25 +673,14 @@ async fn yaml_keeps_original_endpoint(
 ) {
     let mut targets = Destinations::listen().await;
     let yaml = format!("{CONFIG}{YAML_SUCCESS}{overrides}");
-    let app = targets.events(&yaml, database).await;
+    let app = targets.events(&yaml, database, &[]).await;
     let changes = &app.started.environment;
     assert_eq!(changes.lock().await["VANTAGE_BASE_URL"], targets.stored);
     let listed = listed_callbacks(&app).await;
-    assert_eq!(
-        listed
-            .success_and_failure
-            .contains(&String::from("vantage")),
-        failure
-    );
+    let vantage = String::from("vantage");
+    assert_eq!(listed.success_and_failure.contains(&vantage), failure);
     let loggers = &app.started.vantage_loggers;
-    assert_eq!(
-        loggers.has_registered_in(VantageCallbackList::Failure),
-        failure
-    );
-    assert_eq!(
-        loggers.has_registered_in(VantageCallbackList::AsyncFailure),
-        failure
-    );
+    assert_events(loggers, [true, true, failure, failure]);
     assert_eq!(loggers.snapshot().len(), 1);
     targets.export(&app, "environment").await;
     let store = &app.started.database.as_ref().unwrap().store;
@@ -718,13 +688,9 @@ async fn yaml_keeps_original_endpoint(
     app.started.model_sync.sync_port.add_deployment().await;
     let remaining = listed_callbacks(&app).await;
     assert!(remaining.success.iter().any(|name| name == "vantage"));
-    assert!(loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
-    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
-    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    assert_events(loggers, [true, true, false, false]);
     targets.export(&app, "environment").await;
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 #[tokio::test]
@@ -758,26 +724,18 @@ async fn delete(app: &Gateway) {
         .header(header::AUTHORIZATION, "Bearer sk-config-master")
         .body(Body::empty())
         .unwrap();
-    send(&app.router, request).await;
+    send(&app.router, request, StatusCode::OK).await;
 }
 
-fn assert_events(loggers: &VantageLoggers, present: bool) {
-    assert_eq!(
-        loggers.has_registered_in(VantageCallbackList::Success),
-        present
-    );
-    assert_eq!(
-        loggers.has_registered_in(VantageCallbackList::Failure),
-        present
-    );
-    assert_eq!(
-        loggers.has_registered_in(VantageCallbackList::AsyncSuccess),
-        present
-    );
-    assert_eq!(
-        loggers.has_registered_in(VantageCallbackList::AsyncFailure),
-        present
-    );
+// The expected registration in Success, AsyncSuccess, Failure and AsyncFailure.
+fn assert_events(loggers: &VantageLoggers, expected: [bool; 4]) {
+    let lists = [
+        VantageCallbackList::Success,
+        VantageCallbackList::AsyncSuccess,
+        VantageCallbackList::Failure,
+        VantageCallbackList::AsyncFailure,
+    ];
+    assert_eq!(lists.map(|list| loggers.has_registered_in(list)), expected);
 }
 
 // proxy_server.py:5385-5389 skips a scalar even when its text names a compatible logger.
@@ -787,15 +745,12 @@ async fn scalar_skips_event_callbacks() {
     let app = targets.boot(CONFIG, r#"{"callbacks":"vantage"}"#).await;
     let loggers = &app.started.vantage_loggers;
     assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
-    assert_events(loggers, false);
+    assert_events(loggers, [false; 4]);
     targets.export(&app, "stored").await;
     delete(&app).await;
-    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
-        .await;
+    targets.refused(&app).await;
     assert!(loggers.snapshot().is_empty());
-    assert!(targets.uploads.is_empty());
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 // proxy_server.py:7534-7536,11034-11050 keeps the stored logger ahead of the event logger.
@@ -804,15 +759,14 @@ async fn stored_precedes_db_events() {
     let mut targets = Destinations::listen().await;
     let app = targets.boot(CONFIG, LIST).await;
     let loggers = &app.started.vantage_loggers;
-    assert_events(loggers, true);
+    assert_events(loggers, [true; 4]);
     assert_eq!(loggers.snapshot().len(), 2);
     targets.export(&app, "stored").await;
     delete(&app).await;
     assert!(!loggers.has_registered_in(VantageCallbackList::Callbacks));
     assert_eq!(loggers.snapshot().len(), 1);
     targets.export(&app, "environment").await;
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 // proxy/utils.py:1388-1417 shares the YAML instance with every event list.
@@ -823,13 +777,12 @@ async fn yaml_logger_survives_delete() {
     let app = targets.boot(&yaml, "{}").await;
     let loggers = &app.started.vantage_loggers;
     assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
-    assert_events(loggers, true);
+    assert_events(loggers, [true; 4]);
     assert_eq!(loggers.snapshot().len(), 1);
     targets.export(&app, "environment").await;
     delete(&app).await;
     targets.export(&app, "environment").await;
-    app.stop().await;
-    targets.server.shutdown().await;
+    targets.close(app).await;
 }
 
 async fn routes(handoff: &Handoff) -> Router {
@@ -852,12 +805,12 @@ async fn routes(handoff: &Handoff) -> Router {
         .layer(Extension(master_caller()))
 }
 
-async fn send(router: &Router, request: Request<Body>) {
+async fn send(router: &Router, request: Request<Body>, status: StatusCode) {
     let response = timeout(LIMIT, router.clone().oneshot(request))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), status);
 }
 
 // proxy_server.py:7512-7513,11038-11050 preserves event registrations across a concurrent get_config.
@@ -876,14 +829,11 @@ async fn reload_during_registration() {
     let job = register_across_reload(&handoff, &inputs).await;
     let app = routes(&handoff).await;
     let export = || Request::post(EXPORT_PATH).body(Body::from("{}")).unwrap();
-    send(&app, export()).await;
+    send(&app, export(), StatusCode::OK).await;
     assert_eq!(targets.uploads.try_recv().unwrap(), "stored");
-    send(
-        &app,
-        Request::delete(DELETE_PATH).body(Body::empty()).unwrap(),
-    )
-    .await;
-    send(&app, export()).await;
+    let delete = Request::delete(DELETE_PATH).body(Body::empty()).unwrap();
+    send(&app, delete, StatusCode::OK).await;
+    send(&app, export(), StatusCode::OK).await;
     assert_eq!(targets.uploads.try_recv().unwrap(), "environment");
     timeout(LIMIT, (job.run)()).await.unwrap();
     drop(job);
@@ -906,7 +856,7 @@ async fn register_across_reload(handoff: &Handoff, inputs: &BackgroundJobInputs)
     assert!(reload.as_mut().now_or_never().is_none());
     let mut setup = exports.setup();
     assert!(setup.as_mut().now_or_never().is_none());
-    assert_events(&handoff.started().vantage_loggers, true);
+    assert_events(&handoff.started().vantage_loggers, [true; 4]);
     let loaded = timeout(LIMIT, reload).await.unwrap().unwrap();
     assert!(
         loaded
@@ -918,4 +868,128 @@ async fn register_across_reload(handoff: &Handoff, inputs: &BackgroundJobInputs)
     assert_eq!(setup.await.vantage, VantageSetup::InDatabase);
     exports.register_vantage_from_db().await;
     exports.job(SpendExportKind::Vantage).await.unwrap()
+}
+
+struct Filler;
+
+impl CallbackLogger for Filler {
+    fn callback_name(&self) -> &str {
+        "filler"
+    }
+}
+
+// Loggers that hold a synchronous and an asynchronous slot fill each event list to `taken`.
+fn crowd(registry: &Arc<RwLock<CallbackRegistry>>, taken: usize) {
+    for mapped in [RegistryList::Success, RegistryList::Failure] {
+        let listed = registry.read().unwrap().list_identities(mapped).len();
+        for slot in listed..taken {
+            let number = Attribute::Integer(i64::try_from(slot).unwrap());
+            let attributes = IndexMap::from([("slot".to_owned(), number)]);
+            let identity = CallbackIdentity {
+                class_name: "filler".to_owned(),
+                attributes,
+            };
+            let sink = CallbackSink::Logger(Arc::new(Filler));
+            let registered = registry.write().unwrap().register(identity, sink, mapped);
+            assert_eq!(registered, Registration::Registered);
+        }
+    }
+    let entries = RegistryCallbackLists::new(Arc::clone(registry)).entries();
+    let events = entries
+        .iter()
+        .filter(|(list, _)| *list != CallbackList::Callbacks);
+    assert_eq!(events.count(), taken.saturating_mul(4_usize));
+}
+
+async fn crowded_out(yaml: &str, db: &str, env: &[(&str, &str)], taken: usize) {
+    let targets = Destinations::listen().await;
+    let app = targets.crowded(yaml, db, env, taken).await;
+    assert!(app.started.vantage_loggers.snapshot().is_empty());
+    targets.refused(&app).await;
+    targets.close(app).await;
+}
+
+#[tokio::test]
+async fn athina_leaves_async_slot() {
+    let mut targets = Destinations::listen().await;
+    let db = r#"{"success_callback":["athina","vantage"]}"#;
+    let app = targets.crowded(CONFIG, db, &[FIFTEEN], 14).await;
+    assert_events(&app.started.vantage_loggers, [false, true, false, false]);
+    targets.export(&app, "stored").await;
+    targets.close(app).await;
+}
+
+#[tokio::test]
+async fn pointfive_fills_both_slots() {
+    let env = [FIFTEEN, ("POINTFIVE_API_KEY", "fixture")];
+    crowded_out(
+        CONFIG,
+        r#"{"success_callback":["pointfive","vantage"]}"#,
+        &env,
+        14,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn otel_v2_fills_both_slots() {
+    let env = [FIFTEEN, ("LITELLM_OTEL_V2", "true")];
+    crowded_out(
+        CONFIG,
+        r#"{"success_callback":["otel","vantage"]}"#,
+        &env,
+        14,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_yaml_leaves_cost_slots() {
+    let yaml = format!("{CONFIG}litellm_settings:\n  callbacks: [vantage]\n");
+    crowded_out(&yaml, LIST, &[("LITELLM_MAX_CALLBACKS", "3"), SOON], 3).await;
+}
+
+#[tokio::test]
+async fn failure_name_frees_next_sync() {
+    let mut targets = Destinations::listen().await;
+    let yaml = format!("{CONFIG}litellm_settings:\n  failure_callback: [vantage]\n");
+    let env = [("LITELLM_MAX_CALLBACKS", "1"), SOON];
+    let db = r#"{"failure_callback":["vantage"]}"#;
+    let app = targets.crowded(&yaml, db, &env, 1).await;
+    // Both lists rejected Vantage, and the YAML name it replaces still left the synchronous list.
+    let registry = app.started.callbacks.read().unwrap();
+    assert!(registry.list_identities(RegistryList::Failure).is_empty());
+    drop(registry);
+    assert!(app.started.vantage_loggers.snapshot().is_empty());
+    targets.refused(&app).await;
+    app.started.model_sync.sync_port.add_deployment().await;
+    let loggers = &app.started.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    targets.export(&app, "stored").await;
+    targets.close(app).await;
+}
+
+#[tokio::test]
+async fn focus_fills_failure_slots() {
+    let mut targets = Destinations::listen().await;
+    let environment = [&targets.variables()[..], &[FIFTEEN][..]].concat();
+    let handoff = start_handoff(HandoffSetup {
+        config: CONFIG,
+        environment: &environment,
+        extras: &[Extra::Database],
+    })
+    .await;
+    let inputs = handoff.take_job_inputs().unwrap();
+    crowd(&handoff.started().callbacks, 14);
+    let db = r#"{"failure_callback":["focus","vantage"]}"#;
+    Destinations::callbacks(&inputs.database.store, db).await;
+    // The shared resolver is not installed yet, so Focus cannot build but still takes both slots.
+    inputs.deployment_sync.add_deployment().await;
+    assert_events(&handoff.started().vantage_loggers, [false; 4]);
+    let export = Request::post(EXPORT_PATH).body(Body::from("{}")).unwrap();
+    send(&routes(&handoff).await, export, StatusCode::NOT_FOUND).await;
+    assert!(targets.uploads.is_empty());
+    drop(inputs);
+    handoff.stop().await;
+    targets.server.shutdown().await;
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 
 use super::error::DeploymentSyncError;
@@ -61,7 +62,6 @@ pub enum CallbackEvent {
 }
 
 impl CallbackEvent {
-    // LiteLLM's synchronous and asynchronous list for the event, each with its own limit
     #[must_use]
     pub const fn lists(self) -> [CallbackList; 2] {
         match self {
@@ -165,18 +165,14 @@ impl CallbackState {
 
     // _add_callbacks_from_db_config: stale entries are undone first
     fn unregister_stale(&mut self, configured: &[(CallbackSetting, String)]) {
-        let still_configured: BTreeSet<&(CallbackSetting, String)> = configured.iter().collect();
-        let stale: Vec<(CallbackSetting, String)> = self
-            .registrations
-            .keys()
-            .filter(|key| !still_configured.contains(key))
-            .cloned()
-            .collect();
-        for key in stale {
-            if let Some(registration) = self.registrations.remove(&key) {
-                unregister(self.lists.as_ref(), &registration);
+        let lists = self.lists.as_ref();
+        self.registrations.retain(|key, registration| {
+            let kept = configured.contains(key);
+            if !kept {
+                unregister(lists, registration);
             }
-        }
+            kept
+        });
     }
 
     // then every configured callback registers again in database order, against the room each list has left
@@ -228,10 +224,12 @@ impl CallbackState {
                 self.lists.add_custom_logger(callback, event);
                 let [sync, _] = event.lists();
                 let built = self.lists.entries().iter().any(|(list, entry)| {
-                    *list == sync
-                        && matches!(entry, CallbackEntry::Logger(identity) if identity.class_name == *callback)
+                    *list == sync && matches!(entry, CallbackEntry::Logger(found) if found.class_name == *callback)
                 });
-                if !built && pending.initializes(callback) {
+                if !built && !KNOWN_CALLBACKS.contains(&callback.as_str()) {
+                    // LiteLLM keeps a name outside its compatible set as a string, whether or not a logger can be built
+                    self.lists.add_name(setting.existing_list(), callback);
+                } else if !built && pending.initializes(callback) {
                     let taken = pending.slots.entry(event).or_default();
                     *taken = taken.saturating_add(1);
                 }
@@ -240,8 +238,11 @@ impl CallbackState {
             self.lists.add_name(setting.existing_list(), callback);
         }
         let after = self.lists.entries();
+        // A name this registration added on an earlier sync and has since built is not a displaced entry
+        let mut displaced = missing_from(&before, &after);
+        displaced.retain(|entry| !registration.added.contains(entry));
         registration.added.extend(missing_from(&after, &before));
-        registration.displaced.extend(missing_from(&before, &after));
+        registration.displaced.extend(displaced);
     }
 }
 

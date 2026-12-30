@@ -31,7 +31,7 @@ use futures_util::future::{BoxFuture, FutureExt as _};
 use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 
-use super::super::setup::{VantageEvents, bind};
+use super::super::setup::{Pending, VantageEvents, bind, pointfive_key};
 use super::support::{
     FakeFocusFactory, FakeTransport, FixedClock, NameList, RecordingLease, TestExports,
     base_exports, environment_from, fixed_now, handle_without_database,
@@ -112,7 +112,9 @@ fn shared_state(
     let original: Arc<dyn CallbackLists> =
         Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
     let mut state = CallbackState::new(Arc::clone(&original));
-    state.vantage = Some(bind(source, settings, &exports.environment));
+    let mut limited = settings.clone();
+    limited.max_callbacks = 100;
+    state.vantage = Some(bind(source, &limited, &exports.environment));
     (state, original)
 }
 
@@ -174,17 +176,25 @@ fn exports_during_event_transfers() {
     });
     let logger: Arc<dyn VantageExportLogger> = Arc::<TransferLogger>::clone(&probe);
     source.build = Box::new(move |_| Some(Arc::clone(&logger)));
-    let mut registration = bind(source, &Settings::default(), env);
+    let mut settings = Settings::default();
+    settings.max_callbacks = 1;
+    let mut registration = bind(source, &settings, env);
     let success = BTreeSet::from([CallbackEvent::Success]);
     let failure = BTreeSet::from([CallbackEvent::Failure]);
-    assert!(registration.sync(&success, env));
+    // A full asynchronous list still leaves the synchronous slot.
+    assert!(!registration.admit(CallbackEvent::Success, [0, 1], env));
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
     let initial = loggers.snapshot();
     probe.pending.store(true, Ordering::SeqCst);
-    assert!(registration.sync(&failure, env));
+    assert!(!registration.admit(CallbackEvent::Failure, [1, 0], env));
+    registration.retain(&failure);
     assert!(!loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
     probe.pending.store(true, Ordering::SeqCst);
-    assert!(registration.sync(&success, env));
+    assert!(!registration.admit(CallbackEvent::Success, [0, 0], env));
+    registration.retain(&success);
     assert!(loggers.has_registered_in(VantageCallbackList::Success));
     assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
     assert!(Arc::ptr_eq(&initial[0], &loggers.snapshot()[0]));
@@ -280,6 +290,7 @@ fn failed_vantage_keeps_handler() {
 fn failed_yaml_logger_can_retry_on_sync() {
     let mut settings = Settings::default();
     settings.success_callback.push("vantage".to_owned());
+    settings.max_callbacks = 100;
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
     let loggers = &exports.vantage_loggers;
     let source = events(&exports, CallbackRegistry::new(100));
@@ -312,6 +323,85 @@ fn failed_yaml_logger_can_retry_on_sync() {
     state.sync_with_environment(None, &corrected).unwrap();
     assert!(loggers.snapshot().is_empty());
     assert!(lists.entries().is_empty());
+}
+
+fn admitted_at_one(names: &str) -> [bool; 2] {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut settings = Settings::default();
+    settings.max_callbacks = 1;
+    let registry = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    let source = events(&exports, registry);
+    let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
+    let mut state = CallbackState::new(lists);
+    state.vantage = Some(bind(source, &settings, &exports.environment));
+    let config = serde_json::from_str(names).unwrap();
+    let env = &exports.environment;
+    state.sync_with_environment(Some(&config), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    [
+        VantageCallbackList::Success,
+        VantageCallbackList::AsyncSuccess,
+    ]
+    .map(|list| loggers.has_registered_in(list))
+}
+
+// LiteLLM keeps athina as a synchronous string and dynamodb as an asynchronous one, while a compatible logger takes both
+#[test]
+fn plain_success_names_hold_one_slot() {
+    let athina = r#"{"success_callback":["athina","vantage"]}"#;
+    assert_eq!(admitted_at_one(athina), [false, true]);
+    let dynamodb = r#"{"success_callback":["dynamodb","vantage"]}"#;
+    assert_eq!(admitted_at_one(dynamodb), [true, false]);
+    let langfuse = r#"{"success_callback":["langfuse","vantage"]}"#;
+    assert_eq!(admitted_at_one(langfuse), [false, false]);
+    let alone = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(admitted_at_one(alone), [true, true]);
+}
+
+// A database logger the registry cannot build yet still takes its slots when LiteLLM would initialize it
+#[test]
+fn pending_loggers_follow_the_environment() {
+    let defaults = environment_from(&[]);
+    let keyed = Pending {
+        environment: &defaults,
+        pointfive_key: true,
+        slots: BTreeMap::new(),
+    };
+    assert!(keyed.initializes("focus"));
+    assert!(keyed.initializes("pointfive"));
+    assert!(!keyed.initializes("otel"));
+    assert!(!keyed.initializes("langfuse"));
+    let changed = environment_from(&[("LITELLM_OTEL_V2", "true"), ("FOCUS_CRON_OFFSET", "soon")]);
+    let unkeyed = Pending {
+        environment: &changed,
+        pointfive_key: false,
+        slots: BTreeMap::new(),
+    };
+    assert!(unkeyed.initializes("otel"));
+    assert!(!unkeyed.initializes("focus"));
+    assert!(!unkeyed.initializes("pointfive"));
+}
+
+// pointfive_params.api_key wins over POINTFIVE_API_KEY, and an empty value counts as unset
+#[test]
+fn pointfive_key_reads_params_then_environment() {
+    let none = environment_from(&[]);
+    let fallback = environment_from(&[("POINTFIVE_API_KEY", "fallback")]);
+    let secret = environment_from(&[("SECRET", "key"), ("POINTFIVE_API_KEY", "")]);
+    let literal: JsonValue =
+        serde_json::from_str(r#"{"pointfive_params":{"api_key":"key"}}"#).unwrap();
+    let empty: JsonValue = serde_json::from_str(r#"{"pointfive_params":{"api_key":""}}"#).unwrap();
+    let reference: JsonValue =
+        serde_json::from_str(r#"{"pointfive_params":{"api_key":"os.environ/SECRET"}}"#).unwrap();
+    assert!(!pointfive_key(None, &none));
+    assert!(pointfive_key(None, &fallback));
+    assert!(!pointfive_key(None, &secret));
+    assert!(pointfive_key(Some(&literal), &none));
+    assert!(pointfive_key(Some(&empty), &fallback));
+    assert!(!pointfive_key(Some(&empty), &none));
+    assert!(pointfive_key(Some(&reference), &secret));
+    assert!(!pointfive_key(Some(&reference), &none));
+    assert!(pointfive_key(Some(&reference), &fallback));
 }
 
 fn single_focus_logger(exports: &TestExports) -> Arc<FocusLogger<FakeFocusFactory>> {

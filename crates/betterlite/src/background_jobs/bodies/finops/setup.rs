@@ -148,10 +148,13 @@ impl VantageRegistration {
         let waiting = pending.slots.get(&event).copied().unwrap_or(0);
         let taken = event.lists().map(|list| {
             let listed = before.iter().filter(|(entry_list, entry)| {
-                // LiteLLM keeps a name outside its compatible set as a string in the synchronous list alone
-                let kept_as_string = CallbackName::from_name(entry.class())
-                    .is_some_and(|name| !KNOWN_CALLBACKS.contains(&name.as_str()));
-                *entry_list == list && (list == sync || !kept_as_string)
+                // LiteLLM keeps a name outside its compatible set as a string in one list, the asynchronous one for a dynamodb success
+                let named = CallbackName::from_name(entry.class());
+                let kept_as_string =
+                    named.is_some_and(|name| !KNOWN_CALLBACKS.contains(&name.as_str()));
+                let asynchronous =
+                    event == CallbackEvent::Success && named == Some(CallbackName::Dynamodb);
+                *entry_list == list && (!kept_as_string || (list == sync) != asynchronous)
             });
             listed.count().saturating_add(waiting)
         });
@@ -165,9 +168,8 @@ impl VantageRegistration {
             registration.displaced.extend(missing_from(&before, &after));
         }
         if let Some(identity) = self.publish(event) {
-            registration
-                .added
-                .push((sync, CallbackEntry::Logger(identity)));
+            let published = (sync, CallbackEntry::Logger(identity));
+            registration.added.push(published);
         }
     }
 
