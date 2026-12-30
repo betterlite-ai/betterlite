@@ -26,7 +26,7 @@ const TIMEOUT_PHRASES: [&str; 4] = [
 
 #[must_use]
 pub fn embedded_error_status(status: u16, message: &str) -> u16 {
-    if TIMEOUT_PHRASES.iter().any(|phrase| message.contains(phrase)) {
+    if TIMEOUT_PHRASES.iter().any(|text| message.contains(text)) {
         408
     } else if status == 422 {
         400
