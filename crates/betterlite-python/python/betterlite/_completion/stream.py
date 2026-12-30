@@ -159,12 +159,10 @@ class CustomStreamWrapper:
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
-        text = self.source.next_chunk()
-        if self._updated(text):
-            text = self.source.next_chunk()
-        if text is None:
-            raise StopIteration
-        return self._chunk(text)
+        for text in iter(self.source.next_chunk, None):
+            if not self._updated(text):
+                return self._chunk(text)
+        raise StopIteration
 
     def __aiter__(self) -> AsyncIterator[ModelResponseStream]:
         return self
