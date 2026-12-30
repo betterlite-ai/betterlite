@@ -33,7 +33,8 @@ model_list:
     let router = router_completion(&state).unwrap().completion;
     let mut request = chat_request();
     let options: RequestMap = serde_json::from_str(
-        r#"{"model":"alias/staging","custom_llm_provider":"anthropic","deployment_id":"production"}"#,
+        r#"{"model":"alias/staging","custom_llm_provider":"anthropic","deployment_id":"production",
+        "extra_body":{"model":"staging","private":true,"vendor_flag":"caller"},"additional_drop_params":["private"]}"#,
     ).unwrap();
     request.extend(options);
     let handle = logging(0.0);
@@ -42,7 +43,12 @@ model_list:
         .await
         .unwrap();
     assert_provider_reply(answer, "pattern");
-    assert_eq!(upstream.finish().unwrap().line, AZURE_PATH);
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, AZURE_PATH);
+    let body: RequestMap = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(body["model"], Json::Text("production".to_owned()));
+    assert_eq!(body["vendor_flag"], Json::Text("caller".to_owned()));
+    assert!(!body.contains_key("private"));
     let logged = handle.state.lock().unwrap();
     assert_eq!(logged.model, "production");
     assert_eq!(logged.custom_llm_provider.as_deref(), Some("azure"));
@@ -85,14 +91,35 @@ async fn pick_pattern(source: &str, model: &str, options: &str) -> ChatDeploymen
     target(&state).picker.pick(&merged).unwrap()
 }
 
+#[rstest]
+#[case::qualified(
+    "vertex_ai/*",
+    "vertex_ai/*, custom_llm_provider: vertex_ai",
+    "vertex_ai/1234567890",
+    "{}",
+    "vertex_ai/1234567890"
+)]
+#[case::overridden(
+    "alias/*",
+    "'*'",
+    "alias/1234567890",
+    r#"{"custom_llm_provider":"vertex_ai"}"#,
+    "1234567890"
+)]
 #[tokio::test]
-async fn qualified_vertex_pattern_keeps_the_gemini_route() {
-    let source = "model_list:
-  - model_name: vertex_ai/*
-    model_info: {id: pattern}
-    litellm_params: {model: vertex_ai/*, custom_llm_provider: vertex_ai, vertex_project: tenant, vertex_location: us-central1, base_model: gemini-2.0-flash}";
-    let picked = pick_pattern(source, "vertex_ai/1234567890", "{}").await;
-    assert_eq!(picked.litellm_model, "vertex_ai/1234567890");
+async fn vertex_pattern_keeps_the_gemini_route(
+    #[case] group: &str,
+    #[case] listed: &str,
+    #[case] model: &str,
+    #[case] options: &str,
+    #[case] expected: &str,
+) {
+    let source = format!("model_list:
+  - model_name: {group}
+    model_info: {{id: pattern}}
+    litellm_params: {{model: {listed}, vertex_project: tenant, vertex_location: us-central1, base_model: gemini-2.0-flash}}");
+    let picked = pick_pattern(&source, model, options).await;
+    assert_eq!(picked.litellm_model, expected);
     assert!(picked.api_base.is_empty());
     assert_eq!(picked.vertex_project.as_deref(), Some("tenant"));
     assert_eq!(picked.vertex_location.as_deref(), Some("us-central1"));
@@ -141,12 +168,13 @@ async fn inferred_openai_pattern_resolves_the_expanded_claude_model() {
 async fn openai_override_sends_the_merged_parameters(
     #[case] options: &str,
     #[case] expected: &str,
+    #[values("custom_llm_provider: anthropic, ", "")] configured: &str,
 ) {
     let upstream = answering();
     let source = format!("model_list:
   - model_name: alias/*
     model_info: {{id: pattern}}
-    litellm_params: {{model: '*', custom_llm_provider: anthropic, api_base: 'http://{}/v1', api_key: trusted, additional_drop_params: [temperature], extra_body: {{vendor_flag: configured}}, use_xai_oauth: true}}", upstream.address);
+    litellm_params: {{model: '*', {configured}api_base: 'http://{}/v1', api_key: trusted, additional_drop_params: [temperature], extra_body: {{vendor_flag: configured}}, use_xai_oauth: true}}", upstream.address);
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
@@ -166,8 +194,11 @@ async fn openai_override_sends_the_merged_parameters(
     assert_eq!(body, serde_json::from_str::<RequestMap>(expected).unwrap());
 }
 
+#[rstest]
 #[tokio::test]
-async fn keyless_xai_override_uses_the_configured_login() {
+async fn keyless_xai_override_uses_the_configured_login(
+    #[values("true", "os.environ/LOGIN")] login: &str,
+) {
     let tokens = tempfile::tempdir().unwrap();
     write(
         tokens.path().join("auth.json"),
@@ -181,9 +212,10 @@ async fn keyless_xai_override_uses_the_configured_login() {
         "model_list:
   - model_name: alias/*
     model_info: {{id: pattern}}
-    litellm_params: {{model: '*', api_base: '{base}', use_xai_oauth: true}}"
+    litellm_params: {{model: '*', api_base: '{base}', use_xai_oauth: {login}}}"
     );
     let environment = BTreeMap::from([
+        ("LOGIN".to_owned(), "1".to_owned()),
         ("XAI_OAUTH_API_BASE".to_owned(), base),
         (
             "XAI_OAUTH_TOKEN_DIR".to_owned(),

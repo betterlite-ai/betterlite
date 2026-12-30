@@ -1,7 +1,8 @@
 pub(super) mod catalog;
 pub(super) mod r#override;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::tls::TlsPolicyError;

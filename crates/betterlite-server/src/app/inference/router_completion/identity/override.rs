@@ -1,3 +1,5 @@
+use betterlite_context::non_default_params::names::EXTRA_BODY_PROVIDERS;
+use betterlite_env::flag as env_flag;
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -15,7 +17,7 @@ use crate::app::inference::router_completion::chat_target::ChatTarget;
 pub(in crate::app::inference::router_completion) fn for_attempt(
     found: &ChatDeployment,
     request: &JsonObject,
-) -> ChatDeployment {
+) -> Result<ChatDeployment, CallError> {
     let mut picked = found.clone();
     if let Some(Json::Text(key)) = request.get("api_key") {
         picked.api_key = Some(SecretString::from(key.clone()));
@@ -35,8 +37,11 @@ pub(in crate::app::inference::router_completion) fn for_attempt(
                 *name = format!("{prefix}{bare}");
             }
         }
+        if text(request, "custom_llm_provider").is_some() {
+            apply_parameters(&mut picked, found, request)?;
+        }
     }
-    picked
+    Ok(picked)
 }
 
 fn wildcard(row: &ChatDeployment, request: &JsonObject) -> bool {
@@ -62,8 +67,13 @@ fn arguments(request: &JsonObject, slug: &str, startup: Option<&ChatDeployment>)
         "custom_llm_provider".to_owned(),
         Json::Text(slug.to_owned()),
     );
-    if let Some(Json::Bool(flag)) = request.get("use_xai_oauth") {
-        args.insert("use_xai_oauth".to_owned(), Json::Bool(*flag));
+    let given = match request.get("use_xai_oauth") {
+        Some(Json::Bool(set)) => Some(*set),
+        Some(Json::Text(value)) => env_flag("use_xai_oauth", value).ok().flatten(),
+        Some(Json::Null | Json::Number(_) | Json::List(_) | Json::Object(_)) | None => None,
+    };
+    if let Some(set) = given {
+        args.insert("use_xai_oauth".to_owned(), Json::Bool(set));
     }
     args
 }
@@ -114,6 +124,7 @@ pub(in crate::app::inference::router_completion) fn apply_parameters(
     startup: &ChatDeployment,
     request: &JsonObject,
 ) -> Result<(), CallError> {
+    let routed = EXTRA_BODY_PROVIDERS.contains(&Provider::slug(picked));
     let policy = &mut picked.drop_policy;
     policy.drop_params =
         normalize_drop_params(request.get("drop_params")).or(startup.drop_policy.drop_params);
@@ -140,6 +151,10 @@ pub(in crate::app::inference::router_completion) fn apply_parameters(
     }
     if let Some(value) = text(request, "prompt_cache_retention") {
         params.prompt_cache_retention = Some(value.to_owned());
+    }
+    if routed && let Some(Json::Object(body)) = &mut params.extra_body {
+        let drops = &policy.additional_drop_params;
+        body.retain(|key, _| key != "model" && !drops.contains(key));
     }
     Ok(())
 }

@@ -1,9 +1,11 @@
 mod sdk;
 pub(crate) mod tests;
 
+use std::slice;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_error::error::class_message;
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
@@ -28,6 +30,7 @@ use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick}
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
+use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
 
 // acompletion's async attempt or completion's blocking one; both legs share the target's lookup and state step
@@ -170,7 +173,7 @@ impl DeploymentPick for ChatTarget {
         };
         let change = self.resolution_override(request, matching);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
-            r#override::for_attempt(found, request)
+            r#override::for_attempt(found, request)?
         } else {
             let (model, arguments) = change.unzip();
             let params = arguments.as_ref().unwrap_or(request);
@@ -184,6 +187,11 @@ impl DeploymentPick for ChatTarget {
             })?;
             if let Some(found) = matching {
                 r#override::apply_parameters(&mut rebuilt, found, request)?;
+                let pins = VertexPins {
+                    deployments: vec![PinParams(request.clone())],
+                    ..VertexPins::default()
+                };
+                apply_pins(slice::from_mut(&mut rebuilt), &pins);
             }
             rebuilt
         };
