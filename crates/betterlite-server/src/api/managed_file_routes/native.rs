@@ -1,6 +1,7 @@
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::batch_provider_cancel::http::sdk_timeout;
 use betterlite_core::api::file_content_stream::target::{ContentOperation, ContentReply};
 use betterlite_core::api::file_provider_read::target::{FileListing, ReadAnswer, ReadOperation};
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
@@ -9,15 +10,23 @@ use betterlite_core::xai_mistral::dispatch::{self, Action, Request, Result as Na
 use betterlite_core::xai_mistral::native::{Reply, Response};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::api::batch_records::WireDecodeLimits;
+use betterlite_openai::batches::sdk::TimeoutError;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, OpenAiDefaults};
 use betterlite_openai::files::error::{FilesError, StatusError};
 use betterlite_openai::files::records::{BinaryContent, FileCreate, FileDeleted, FileObject};
 use betterlite_openai::mistral_files::transformation::FileUploadRequest;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
 use betterlite_provider::api::file_provider_selection::FileProviderConfig as Provider;
+use betterlite_provider::operation::OperationError;
 use betterlite_provider::studio_dispatch::files::{StudioFileError, StudioFiles};
+use betterlite_provider::vertex_service_dispatch::{
+    Services, VertexServicePrepared, VertexServiceResult,
+    files::{FileOperation, run_file},
+    native::NativeError,
+};
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::studio_files::RequestParams;
+use betterlite_vertex::token_cache::CredentialCache;
 use chrono::{DateTime, FixedOffset, Utc};
 use jiff::tz::TimeZone;
 use std::{result::Result as StdResult, sync::Arc, time::SystemTime};
@@ -216,6 +225,10 @@ pub(in crate::api) enum AdapterError {
     Dispatch(#[from] DispatchError),
     #[error(transparent)]
     Studio(#[from] StudioFileError),
+    #[error(transparent)]
+    Vertex(#[from] NativeError),
+    #[error(transparent)]
+    Deadline(#[from] TimeoutError),
     #[error("{message}")]
     Http { status: u16, message: String },
     #[error("Unexpected native file response")]
@@ -227,11 +240,16 @@ impl From<AdapterError> for FilesError {
     fn from(error: AdapterError) -> Self {
         let status = match &error {
             AdapterError::Studio(source) => source.status(),
+            AdapterError::Vertex(NativeError::Operation(OperationError::Provider { response })) => {
+                let failure = StatusError::from_response(response.status, &response.body);
+                return Self::Status(Box::new(failure));
+            }
+            AdapterError::Vertex(source) => source.status(),
             AdapterError::Http { status, .. }
             | AdapterError::Dispatch(
                 DispatchError::Native { status, .. } | DispatchError::Rejected { status, .. },
             ) => *status,
-            AdapterError::Unsupported(_) => 400,
+            AdapterError::Unsupported(_) | AdapterError::Deadline(_) => 400,
             AdapterError::Deployment(_) | AdapterError::Dispatch(_) | AdapterError::Reply => 500,
         };
         Self::Status(Box::new(StatusError {
@@ -242,4 +260,26 @@ impl From<AdapterError> for FilesError {
             code: None,
         }))
     }
+}
+
+pub(in crate::api) async fn vertex_file(
+    deployment: &VertexServicePrepared,
+    operation: FileOperation<'_>,
+    timeout: &FineTuningTimeout,
+    transport: &ProxiedClient,
+    credentials: &CredentialCache,
+) -> Result<Box<FileObject>> {
+    let zone = (SYSTEM.zone)();
+    let services = Services {
+        transport,
+        credentials,
+        fetcher: &(),
+        local: &LocalTimeContext { zone },
+    };
+    let deadline = sdk_timeout(timeout).duration()?;
+    let result = run_file(deployment, operation, deadline, &services).await?;
+    let VertexServiceResult::File(file) = result else {
+        return Err(AdapterError::Reply);
+    };
+    Ok(file)
 }

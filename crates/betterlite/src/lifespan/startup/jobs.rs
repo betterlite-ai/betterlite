@@ -156,7 +156,7 @@ impl Jobs<'_> {
             ptu_rollup: reports::ptu(self, database),
             spend_capture_rate: reports::capture(self, database, loggers, Arc::clone(&clock)),
             clock,
-            spend_exports: reports::exports(self, database),
+            spend_exports: reports::exports(self, database, config, environment),
             handles: job_handles(body),
         })
     }

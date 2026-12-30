@@ -22,6 +22,28 @@ description: >-
   fixed on the way gets a docs/deviations/B10649.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-provider/src/prepared.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat.rs"
+    - "crates/betterlite-server/src/routes/completions/bridge.rs"
+    - "crates/betterlite-server/src/routes/completions/streaming.rs"
+    - "crates/betterlite-server/src/routes/completions/tests/call_hooks.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
+    - "crates/betterlite-server/src/routes/completions/options.rs"
+    - "crates/betterlite-server/src/server/chat_setup/entry.rs"
+    - "crates/betterlite-server/src/routes/completions/stepped.rs"
+    - "crates/betterlite-server/src/routes/completions/tests/hosted.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/call.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming.rs"
+    - "crates/betterlite-python/src/router_call/endpoints/provider/text_stream.rs"
+    - "crates/betterlite-python/src/router_call/endpoints/provider/resources.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/logging.rs"
+    - "crates/betterlite-openai/src/fireworks_ai_chat_params/supported.rs"
+    - "crates/betterlite-python/tests/test_text_completion.py"
+    - "crates/betterlite-python/src/router_call/endpoints.rs"
+    - "crates/betterlite-python/python/betterlite/_text/text.py"
+    - "crates/betterlite-openai/src/text_completion_request/tests.rs"
+    - "crates/betterlite-sdk/src/router_single_calls/blocking.rs"
     - crates/betterlite-openai/src/text_completion_execution.rs
     - crates/betterlite-openai/src/text_completion_execution/**
     - crates/betterlite-openai/src/text_completion_request.rs
@@ -32,6 +54,8 @@ scope:
     - crates/betterlite-python/src/moderation/text.rs
     - crates/betterlite-python/tests/test_router_endpoints.py
     - docs/deviations/B10649.yaml
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/chat.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/text_stream/pricing.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4982-L5003
@@ -57,10 +81,13 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Errors raised while iterating a text completion stream (chunks already received before the error, the two-stage LiteLLM exception mapping such as a bare 429 in the message, and the model shown on routed async errors and on the async wrapper): B10709. This task keeps main's behavior there."
+  - "Deployment config defaults for best_of, allowed_openai_params and echo (betterlite-config deployment_request_params RawParams and DeploymentRequestParams) and the raw collection checks before request_data in routes/completions.rs and the wire decoding in betterlite-python moderation/native.rs: B10703. This task keeps main's config loader and raw intake."
+  - "A typed header handoff at the provider dispatch boundaries (hosted platform, regional host, self-hosted and the others) that replaces the header serializer in routes/completions/options.rs, and caller header order (x-scope before X-Scope) kept on stepped intake including configured public routes: B10692. This task keeps main's serializer and header forwarding."
   - "B8355 owns the Python endpoint methods, their signatures and dispatch; B014 owns the provider dispatch behind each executor."
 pitfalls:
   - Reuse ChatParams::supported and map_listed_parameters; a new per-provider table in either crate is the copy this task removes.
 review_level: standard
 budget:
-  max_changed_lines: 900
+  max_changed_lines: 1400
   max_new_expects: 0

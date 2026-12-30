@@ -256,3 +256,120 @@ async fn swap_skips_write_back_when_config_server_disappears() {
     assert_eq!(fixture.hydrator.calls(), strings(&["srv-cfg"]));
     assert!(!captured.text().contains("hydrated persisted DCR client"));
 }
+
+use axum::Router;
+use axum::routing::get;
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+async fn delayed_spec(
+    tasks: &mut JoinSet<()>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/spec.json",
+        get(move || async move {
+            entered.notify_one();
+            release.notified().await;
+            r#"{"paths":{"/later":{"get":{"operationId":"later"}}}}"#
+        }),
+    );
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{address}/spec.json")
+}
+
+#[tokio::test]
+async fn superseded_reload_drops_specs() {
+    let mut tasks = JoinSet::new();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let delayed = delayed_spec(&mut tasks, Arc::clone(&entered), Arc::clone(&release)).await;
+    let fixture = test_fixture();
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    let mut first = row(PLAIN_ROW);
+    first.alias = Some("old".to_owned());
+    first.spec_path = Some(corpus("petstore.json"));
+    let mut later = row(PLAIN_ROW);
+    later.server_id = "second".to_owned();
+    later.spec_path = Some(delayed);
+    fixture.rows.set(vec![first.clone(), later]);
+    let replace = async {
+        timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        mutator.add(&first).await.unwrap();
+        assert!(fixture.tools.tools().contains("old-listpets"));
+        mutator.remove(&first).await;
+        fixture.rows.set(Vec::new());
+        mutator.reload_and_prune_owners().await.unwrap();
+        assert!(fixture.tools.tools().is_empty());
+        release.notify_one();
+    };
+    let (result, ()) = tokio::join!(mutator.reload_and_prune_owners(), replace);
+    result.unwrap();
+    fixture.settle().await;
+    assert!(fixture.db_ids().await.is_empty());
+    assert!(fixture.tools.tools().is_empty());
+    assert!(fixture.owners.read().unwrap().mapping.is_empty());
+    tasks.shutdown().await;
+}
+
+async fn delayed_row(
+    tasks: &mut JoinSet<()>,
+    fetching: &Arc<Notify>,
+    finish: &Arc<Notify>,
+    id: &str,
+) -> McpServerTable {
+    let mut entry = row(PLAIN_ROW);
+    entry.server_id = id.to_owned();
+    entry.alias = Some(id.to_owned());
+    entry.spec_path = Some(delayed_spec(tasks, Arc::clone(fetching), Arc::clone(finish)).await);
+    entry
+}
+
+#[tokio::test]
+async fn newer_reload_reserves_its_turn() {
+    let mut tasks = JoinSet::new();
+    let fetching = Arc::new(Notify::new());
+    let finish_old = Arc::new(Notify::new());
+    let finish_new = Arc::new(Notify::new());
+    let old = delayed_row(&mut tasks, &fetching, &finish_old, "old").await;
+    let new = delayed_row(&mut tasks, &fetching, &finish_new, "fresh").await;
+    let fixture = test_fixture();
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    fixture.rows.set(vec![old.clone()]);
+    let periodic = async {
+        mutator.reload().await.unwrap();
+        assert!(fixture.db_ids().await.is_empty());
+        assert!(fixture.tools.tools().is_empty());
+        finish_new.notify_one();
+    };
+    let admin = async {
+        fetching.notified().await;
+        mutator.remove(&old).await;
+        fixture.rows.set(vec![new]);
+        let release = async {
+            fetching.notified().await;
+            finish_old.notify_one();
+        };
+        let (result, ()) = tokio::join!(mutator.reload_and_prune_owners(), release);
+        result.unwrap();
+    };
+    Box::pin(timeout(Duration::from_secs(10), async {
+        tokio::join!(periodic, admin)
+    }))
+    .await
+    .unwrap();
+    fixture.settle().await;
+    assert_eq!(fixture.db_ids().await, strings(&["fresh"]));
+    assert!(fixture.tools.tools().contains("fresh-later"));
+    assert!(!fixture.tools.tools().contains("old-later"));
+    tasks.shutdown().await;
+}

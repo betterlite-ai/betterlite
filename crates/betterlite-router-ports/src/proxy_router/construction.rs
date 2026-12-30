@@ -28,7 +28,9 @@ use uuid::Uuid;
 
 use super::error::ProxyRouterError;
 use super::model_info::RouterModelInfo;
+use super::parameters::provider_catalog;
 use super::parts::RouterParts;
+use super::{Memberships, memberships};
 
 // Registration must settle without downloading while the registry is locked.
 #[derive(Debug, thiserror::Error)]
@@ -174,6 +176,8 @@ pub(super) fn build_catalog(
 }
 
 pub struct RouterCosts {
+    pub history: Memberships,
+    pub providers: CatalogSnapshot,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
@@ -183,13 +187,22 @@ pub struct RouterCosts {
 pub(super) fn registered_cost_map(
     registry: &ModelRegistry,
     snapshot: Arc<CatalogSnapshot>,
+    previous: &Memberships,
+    catalog: &DeploymentCatalog,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
     let bytes = serde_json::to_vec(&registry.model_cost)?;
     let entries = serde_json::from_slice(&bytes)?;
     let vertex = VertexModelSets::build(&entries);
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
+    let history = memberships(previous, registry, catalog, &cost_map.vertex);
+    let providers = CatalogSnapshot {
+        catalog: Arc::new(provider_catalog(&snapshot.catalog, &history)),
+        ..snapshot.as_ref().clone()
+    };
     Ok(Arc::new(RouterCosts {
+        history,
+        providers,
         snapshot,
         map: Arc::new(cost_map),
         fast_mode: Arc::new(fast_mode),

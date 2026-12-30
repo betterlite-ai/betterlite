@@ -1,3 +1,6 @@
+pub(super) mod clients;
+pub(super) mod seeds;
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -9,7 +12,9 @@ use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::nodes::StartupNodesInput;
 use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
+use betterlite_redis::redis_connection_settings::model::settings::RedisConnectionSettings;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
+use betterlite_redis::redis_connection_settings::resolve::ClientMode::Coordination;
 use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis::redis_connection_settings::secret_reads::{ReadProbe, read_through_manager};
 use betterlite_redis::redis_live_client::LiveClientError;
@@ -18,6 +23,7 @@ use betterlite_secret_managers::secret_lookup::text_to_bool;
 use secrecy::ExposeSecret as _;
 use serde::de::Error as _;
 
+use self::clients::connect;
 use super::env_refs::{References, inferred_overrides, redis_text};
 use super::error::CoordRedisError;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
@@ -83,16 +89,16 @@ pub async fn usage_reads(
     params: &CoordinationRedisParams,
     secrets: &LiveSecrets,
 ) -> Result<(BTreeMap<String, String>, RedisCacheFamily), CoordRedisError> {
-    usage_request(params, secrets)
-        .await
-        .map(|(request, env)| (env, request.family))
+    let request = usage_request(params, secrets).await?;
+    let (_settings, copy) = client_environment(&request, secrets, &[], ClientKind::Async).await?;
+    Ok((copy, request.family))
 }
 
 // The proxy hands the nodes that selected RedisClusterCache to its constructor.
 async fn usage_request(
     params: &CoordinationRedisParams,
     secrets: &LiveSecrets,
-) -> Result<(RedisCacheRequest, BTreeMap<String, String>), CoordRedisError> {
+) -> Result<RedisCacheRequest, CoordRedisError> {
     let mut selection = BTreeMap::new();
     if params.startup_nodes.is_none()
         && let Some(nodes) = secrets.secret_str(REDIS_CLUSTER_NODES).await?
@@ -111,18 +117,18 @@ async fn usage_request(
     {
         request.overrides.startup_nodes = Some(StartupNodesInput::Text(nodes));
     }
-    let env = client_environment(&request, secrets, Vec::new()).await?;
-    Ok((request, env))
+    Ok(request)
 }
 
 pub(super) async fn client_environment(
     request: &RedisCacheRequest,
     secrets: &LiveSecrets,
-    references: References,
-) -> Result<BTreeMap<String, String>, CoordRedisError> {
+    references: &[(String, String)],
+    kind: ClientKind,
+) -> Result<(RedisConnectionSettings, BTreeMap<String, String>), CoordRedisError> {
     let mut answers = BTreeMap::new();
     for (field, source) in references {
-        answers.insert(field, redis_text(secrets, &source).await?);
+        answers.insert(field.clone(), redis_text(secrets, source).await?);
     }
     // Keep the selected manager answer in the copy, but discard stale environment nodes for explicit lists.
     if request.family == RedisCacheFamily::Cluster {
@@ -134,7 +140,7 @@ pub(super) async fn client_environment(
     }
     let (mut copy, resolved) = read_through_manager(secrets, |probe| {
         let reads = ClientReads(probe, &answers);
-        resolve_redis_kwargs(request.overrides.clone(), ClientKind::Async, &reads)
+        resolve_redis_kwargs(request.overrides.clone(), Coordination(kind), &reads)
     })
     .await?;
     let settings = resolved.map_err(RedisCacheError::from)?;
@@ -153,7 +159,7 @@ pub(super) async fn client_environment(
             None => copy.remove(&name),
         };
     }
-    Ok(copy)
+    Ok((settings, copy))
 }
 
 struct ClientReads<'read>(
@@ -171,16 +177,18 @@ impl EnvironmentLookup for ClientReads<'_> {
     }
 }
 
+struct LiveRequest(RedisCacheRequest, References, LiveSecrets);
+
 pub async fn build_usage_redis(
     params: &CoordinationRedisParams,
     wiring: &RedisCacheWiring,
     secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
-    let (request, env) = usage_request(params, secrets).await?;
-    wiring
-        .build(request, &env)
-        .await
-        .map_err(CoordRedisError::from)
+    let request = usage_request(params, secrets).await?;
+    let live = LiveRequest(request, Vec::new(), secrets.clone());
+    let args =
+        serde_json::to_value(params).map_err(|source| CoordRedisError::Overrides { source })?;
+    Box::pin(connect(live, wiring, args)).await
 }
 
 pub(crate) async fn live_target(secrets: &LiveSecrets) -> Result<bool, RedisSettingsError> {
@@ -196,32 +204,28 @@ pub async fn build_from_live_environment(
     if !live_target(secrets).await? {
         return Ok(None);
     }
-    let (request, env) = fallback_request(secrets).await?;
-    Ok(Some(wiring.build(request, &env).await?))
+    let (request, references, args) = inferred_request(secrets).await?;
+    let live = LiveRequest(request, references, secrets.clone());
+    Box::pin(connect(live, wiring, args)).await.map(Some)
 }
 
 // The presence check, constructor arguments and client settings are independent manager reads.
-pub(super) async fn fallback_request(
+pub(super) async fn inferred_request(
     secrets: &LiveSecrets,
-) -> Result<(RedisCacheRequest, BTreeMap<String, String>), CoordRedisError> {
-    let (_copy, inferred) = read_through_manager(secrets, inferred_request).await?;
-    let (request, references) = inferred?;
-    let env = client_environment(&request, secrets, references).await?;
-    Ok((request, env))
-}
-
-pub(super) fn inferred_request(
-    probe: &ReadProbe<'_>,
-) -> Result<(RedisCacheRequest, References), CoordRedisError> {
-    let family = env_family(probe)?;
-    let (overrides, references) = inferred_overrides(probe, family)?;
+) -> Result<(RedisCacheRequest, References, JsonValue), CoordRedisError> {
+    let (mut copy, args) = clients::environment_args(secrets).await?;
+    if let Some(nodes) = redis_text(secrets, REDIS_CLUSTER_NODES).await? {
+        copy.insert(REDIS_CLUSTER_NODES.to_owned(), nodes);
+    }
+    let family = env_family(&copy)?;
+    let (overrides, references) = inferred_overrides(&copy, family)?;
     let request = RedisCacheRequest {
         overrides,
         family,
         namespace: None,
         redis_flush_size: None,
     };
-    Ok((request, references))
+    Ok((request, references, args))
 }
 
 // litellm hands RedisCache every model_dump field, so the cache's own namespace and flush size come from the block and the client never sees them.
@@ -233,6 +237,7 @@ fn usage_cache_request(
     carried.password = None;
     carried.url = None;
     carried.sentinel_password = None;
+    carried.startup_nodes = carried.startup_nodes.filter(|nodes| !nodes.is_empty());
     let serialized =
         serde_json::to_value(&carried).map_err(|source| CoordRedisError::Overrides { source })?;
     let JsonValue::Object(fields) = serialized else {

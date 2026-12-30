@@ -23,6 +23,7 @@ use serde::Serialize;
 use super::error::UserRouterError;
 use super::keys::{REDIS_ARGUMENTS, ROUTER_ARGUMENTS};
 use crate::health_access_and_connections::credential_scope::reject_os_environ_references;
+use crate::proxy_router::handle::restore_chat_params;
 
 // the kept arguments as one config document: model_list where config.yaml has it, the rest as its router_settings
 #[derive(Serialize)]
@@ -58,6 +59,7 @@ pub(super) fn router_parts(
     construction: RouterConstruction,
 ) -> RouterParts {
     let mut parts = RouterParts::from_config(config, cache_enabled, construction);
+    restore_chat_params(&mut parts, config);
     restore_declared_params(&mut parts, config);
     parts
 }
