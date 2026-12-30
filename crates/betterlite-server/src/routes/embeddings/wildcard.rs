@@ -1,8 +1,11 @@
+use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
 use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::url_path::quote_segment;
 use betterlite_http::url_policy::destination::destination_allowed;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Sent};
+use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
 use betterlite_router::deployment_catalog::scope::litellm_model;
@@ -11,6 +14,7 @@ use betterlite_router::deployment_credentials::selection::SelectedDeployment;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::wildcard_catalog::Candidate;
 use betterlite_router_ports::router_caches::reads::CatalogView;
+use serde::de::Error as _;
 use thiserror::Error;
 
 use super::vertex::{Settings, resolve};
@@ -152,6 +156,32 @@ fn validate(
             Adapter::Foundry | Adapter::Bedrock | Adapter::Sagemaker | Adapter::HuggingFace,
         ) => Err(WildcardError::Provider),
     }
+}
+
+// The gateway requires a single ID even where the standalone planner would quote a slash or fall back on an empty override.
+pub(super) fn bedrock(
+    model: &str,
+    request: &EmbeddingRequest,
+    defaults: &EmbeddingDefaults,
+) -> Result<(), EmbeddingError> {
+    if model.contains("async_invoke/") {
+        return Ok(());
+    }
+    let saved;
+    let id = match request.passthrough.get("model_id") {
+        Some(value) if !value.is_null() => value.as_str(),
+        Some(_) | None => {
+            saved = serde_json::to_value(defaults)
+                .map_err(|source| EmbeddingError::Encode { source })?;
+            saved.get("model_id").map_or(Some(model), JsonValue::as_str)
+        }
+    };
+    if id.is_none_or(|value| value.is_empty() || value.contains(['/', '\\'])) {
+        return Err(EmbeddingError::Body {
+            source: serde_json::Error::custom("model_id must be one nonempty path segment"),
+        });
+    }
+    Ok(())
 }
 
 // URL parsing drops tabs and newlines, trims trailing controls and spaces, and reads %2e as a dot and a backslash as a slash

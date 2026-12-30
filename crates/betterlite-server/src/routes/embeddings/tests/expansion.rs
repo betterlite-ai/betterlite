@@ -7,7 +7,7 @@ use axum::{Extension, Router};
 use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_catalog::types::{Authority, LookupRequest};
 use betterlite_router::model_catalog_lookup::alias::AliasTarget;
@@ -189,16 +189,48 @@ async fn empty_capture_is_valid() {
     assert!(line.starts_with(inference), "{line}");
 }
 
-async fn assert_bedrock_line(backend: &str, model: &str, line: &str) {
+fn bedrock(backend: &str) -> (Router, Serving) {
     let upstream = serve(reply("200 OK", &[], TITAN), Duration::ZERO).unwrap();
     let list = format!(
         "- {{model_name: emb-*, litellm_params: {{model: {backend}, {AWS}, api_base: 'http://{}'}}}}",
         upstream.address
     );
+    (adapters::routes(serving(&list, "", &[])), upstream)
+}
+
+async fn assert_bedrock_line(backend: &str, model: &str, line: &str) {
+    let (router, upstream) = bedrock(backend);
     let body = format!(r#"{{"model":"{model}","input":"hello"}}"#);
-    let router = adapters::routes(serving(&list, "", &[]));
     let _answer = exchange(router, &body, StatusCode::OK).await;
     assert_eq!(upstream.finish().unwrap().line, line);
+}
+
+#[rstest]
+#[case::parent("safe", Some(".."))]
+#[case::traversal("safe", Some("a/../b"))]
+#[case::dot("safe", Some("."))]
+#[case::empty("safe", Some(""))]
+#[case::slash("safe", Some("a/b"))]
+#[case::backslash("safe", Some(r"a\b"))]
+#[case::deployment("..", None)]
+#[case::deployment_path("a/../b", None)]
+#[tokio::test]
+async fn rejects_bedrock_model_id(#[case] saved: &str, #[case] supplied: Option<&str>) {
+    let backend = format!("'bedrock/amazon.titan-embed-text-*', model_id: '{saved}'");
+    let (router, upstream) = bedrock(&backend);
+    let body = json!({"model":"emb-v2:0","input":"hello","model_id":supplied});
+    assert_no_request(router, &body.to_string(), upstream).await;
+}
+
+#[tokio::test]
+async fn bedrock_quotes_override_once() {
+    let (router, upstream) = bedrock("'bedrock/amazon.titan-embed-text-*', model_id: 'a/../b'");
+    let body = r#"{"model":"emb-v2:0","input":"hello","model_id":"target:0"}"#;
+    let _answer = exchange(router, body, StatusCode::OK).await;
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /model/target%3A0/invoke HTTP/1.1"
+    );
 }
 
 #[tokio::test]
@@ -304,7 +336,11 @@ where
     let hosts = names.map(|host| (host, upstream.address));
     let body = format!(r#"{{"model":"{model}","input":"hello"}}"#);
     let router = gateway(serving(list, settings, &hosts));
-    let (_, answer) = exchange(router, &body, StatusCode::BAD_REQUEST).await;
+    assert_no_request(router, &body, upstream).await
+}
+
+async fn assert_no_request(router: Router, body: &str, upstream: Serving) -> String {
+    let answer = post(router, body, StatusCode::BAD_REQUEST).await;
     let ErrorEnvelope { error } = serde_json::from_slice(&answer).unwrap();
     assert_eq!(error.error_type, "invalid_request_error");
     assert_eq!(error.code, "400");
