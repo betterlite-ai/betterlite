@@ -106,9 +106,7 @@ impl Call<'_> {
         self.id = Some(id.clone());
         self.data = hooked.data;
         let dispatch = dispatch::execute(self.server, self.data.clone(), upload);
-        let response = hooked
-            .hooks
-            .during(&mut self.data, &id, dispatch)
+        let response = Box::pin(hooked.hooks.during(&mut self.data, &id, dispatch))
             .await
             .map_err(|error| match error {
                 CallFailure::Hook(hook) => LlmApiFailure::from(hook),
