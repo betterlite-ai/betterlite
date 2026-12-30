@@ -24,9 +24,10 @@ use crate::text_completion_transport::sdk::{
 };
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
+pub mod headers;
+use headers::{Headers, header_value};
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
-
 const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
 
 // The provider answer the route needs besides the body it already got from the transport
@@ -35,6 +36,7 @@ pub struct UpstreamFacts {
     pub headers: HeaderMap,
     pub elapsed: Duration,
     pub per_read_timeout: bool,
+    pub extra: Headers,
 }
 
 // The OpenAI SDK over betterlite's pooled outbound client; max_retries is not applied because the pool never retries
@@ -93,12 +95,6 @@ struct Prepared {
     url: Url,
     headers: HeaderMap,
     body: Vec<u8>,
-}
-
-fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkError> {
-    HeaderValue::try_from(value).map_err(|source| SdkError::Other {
-        message: format!("the {name} header value is not valid: {source}"),
-    })
 }
 
 impl HttpCompletionSdk {
@@ -161,12 +157,15 @@ impl HttpCompletionSdk {
             Some(Value::Object(fields)) => fields.into_iter().collect::<Vec<_>>(),
             Some(pairs @ Value::Array(_)) => serde_json::from_value(pairs).map_err(sdk_other)?,
             None | Some(Value::Bool(_) | Value::Null | Value::Number(_) | Value::String(_)) => {
-                return Ok(headers);
+                Vec::new()
             }
         };
         let mut overridden = HashSet::new();
-        for (name, value) in fields {
-            let text = value.as_str().ok_or_else(|| SdkError::Other {
+        let legacy = fields.iter().map(|(name, value)| (name, value.as_str()));
+        let state = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = state.iter().flat_map(|facts| &facts.extra);
+        for (name, raw) in legacy.chain(live.map(|(id, val)| (id, Some(val.0.expose_secret())))) {
+            let text = raw.ok_or_else(|| SdkError::Other {
                 message: format!("the extra header {name} is not a string"),
             })?;
             let header_name =
@@ -177,7 +176,7 @@ impl HttpCompletionSdk {
                 headers.remove(&header_name);
             }
             headers
-                .try_append(header_name, header_value(&name, text)?)
+                .try_append(header_name, header_value(name, text)?)
                 .map_err(sdk_other)?;
         }
         Ok(headers)
@@ -261,6 +260,7 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
         headers: headers.clone(),
         elapsed,
         per_read_timeout: false,
+        extra: Headers::new(),
     });
 }
 
@@ -276,18 +276,17 @@ pub type PendingStream =
     BoxFuture<'static, Result<StreamState<TextCompletionError>, TextCompletionFailure>>;
 pub fn prepare_stream(
     executor: &CompletionExecutor,
-    call: CompletionSend<'_>,
+    mut call: CompletionSend<'_>,
 ) -> Result<PendingStream, TextCompletionFailure> {
-    let mut keyed = call.deployment.clone();
-    keyed.api_key.clone_from(&call.request.api_key);
     let facts = UpstreamFacts {
         headers: HeaderMap::new(),
         elapsed: Duration::ZERO,
-        per_read_timeout: call.request.acompletion,
+        per_read_timeout: call.request.request.acompletion,
+        extra: Headers::new(),
     };
-    let transport = executor.transport(&keyed, &Arc::new(Mutex::new(Some(facts))));
+    let transport = executor.transport(&mut call, &Arc::new(Mutex::new(Some(facts))));
     let provider = executor.route(call.deployment).text_provider();
-    let begun = transport.begin(call.request, provider, &mut *call.logger)?;
+    let begun = transport.begin(call.request.request, provider, &mut *call.logger)?;
     Ok(Box::pin(async move {
         let sent = transport.send(&begun, None).await?;
         tracked_stream(&begun, sent, &TracingCompletionLog)
