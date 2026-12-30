@@ -4,13 +4,18 @@ mod deps {
     include!("tests/deps.rs");
 
     mod lifetimes {
+        use std::convert::Infallible;
         use std::fs::read_to_string;
         use std::future::pending;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Mutex};
+        use std::io;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex, Weak};
         use std::time::Duration;
 
-        use axum::http::Extensions;
+        use async_trait::async_trait;
+        use axum::body::{Body, Bytes, to_bytes};
+        use axum::http::{Extensions, Request, Response};
+        use betterlite_auth::reservation_settlement::error::SettlementError;
         use betterlite_auth::reservation_settlement::handle::ReservationHandle;
         use betterlite_logging::passthrough_stream_lifecycle::ports::{
             StreamJobKind, StreamLoggingJob, StreamLoggingQueue as _,
@@ -20,18 +25,41 @@ mod deps {
             Rejection, WorkerSettings,
         };
         use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+        use betterlite_server_base::middleware::budget_release::{
+            BudgetReleaseLayer, ReservationReleaser,
+        };
+        use futures_util::stream;
         use indexmap::IndexMap;
         use rstest::rstest;
         use rust_decimal::Decimal;
         use tempfile::NamedTempFile;
         use tokio::time::{sleep, timeout};
         use tokio_util::task::TaskTracker;
+        use tower::{Layer as _, ServiceExt as _, service_fn};
         use tracing::subscriber::set_default;
 
         use super::server_state;
         use crate::app::pass_through::routes::deps::PassThroughState;
         use crate::app::pass_through::routes::deps::handler::websocket;
         use crate::app::pass_through::routes::deps::runtime::stop_worker;
+        use crate::budget_services::BudgetReleaser;
+
+        #[derive(Default)]
+        struct Releases(AtomicUsize);
+
+        #[async_trait]
+        impl ReservationReleaser for Releases {
+            type Reservation = ReservationHandle;
+            type Error = SettlementError;
+
+            async fn release(
+                &self,
+                _reservation: &ReservationHandle,
+            ) -> Result<(), SettlementError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
 
         fn job(ran: &Arc<AtomicBool>) -> StreamLoggingJob {
             let flag = Arc::clone(ran);
@@ -48,6 +76,10 @@ mod deps {
 
         fn unbind(handle: &ReservationHandle) {
             handle.0.lock().unwrap().callback_bound = false;
+        }
+
+        fn worker() -> Arc<LoggingWorker<StreamLoggingJob>> {
+            Arc::new(LoggingWorker::start(WorkerSettings::default()).unwrap())
         }
 
         #[tokio::test]
@@ -68,18 +100,26 @@ mod deps {
             assert!(matches!(late, Admission::Rejected(Rejection::Closed)));
         }
 
+        // a kept worker waits for the close, a losing build's stops at once, and one whose server is gone stops then
         #[tokio::test(start_paused = true)]
-        async fn a_kept_worker_waits_for_the_close_and_a_losing_one_stops_at_once() {
+        async fn a_kept_worker_waits_for_the_close_or_the_end_of_its_server() {
             let tracker = TaskTracker::new();
-            let kept = Arc::new(LoggingWorker::start(WorkerSettings::default()).unwrap());
-            let lost = Arc::new(LoggingWorker::start(WorkerSettings::default()).unwrap());
-            stop_worker(&tracker, Arc::clone(&kept), true);
-            stop_worker(&tracker, Arc::clone(&lost), false);
+            let (kept, lost, orphan) = (worker(), worker(), worker());
+            let (owner, leaving) = (Arc::new(()), Arc::new(()));
+            stop_worker(&tracker, Arc::clone(&kept), Arc::downgrade(&owner));
+            stop_worker(&tracker, Arc::clone(&lost), Weak::<()>::new());
+            stop_worker(&tracker, Arc::clone(&orphan), Arc::downgrade(&leaving));
             sleep(Duration::from_secs(1)).await;
             let ran = Arc::new(AtomicBool::new(false));
             assert!(matches!(kept.submit(job(&ran)), Admission::Accepted));
+            assert!(matches!(orphan.submit(job(&ran)), Admission::Accepted));
             let refused = lost.submit(job(&ran));
             assert!(matches!(refused, Admission::Rejected(Rejection::Closed)));
+            drop(leaving);
+            sleep(Duration::from_secs(1)).await;
+            let ended = orphan.submit(job(&ran));
+            assert!(matches!(ended, Admission::Rejected(Rejection::Closed)));
+            assert!(matches!(kept.submit(job(&ran)), Admission::Accepted));
             tracker.close();
             timeout(Duration::from_secs(5), tracker.wait())
                 .await
@@ -117,12 +157,12 @@ mod deps {
                 shutdown_drain: Duration::from_millis(30),
                 timeout_summary_window: DEFAULT_TIMEOUT_SUMMARY_WINDOW,
             };
-            let worker = Arc::new(LoggingWorker::start(settings).unwrap());
+            let stopping = Arc::new(LoggingWorker::start(settings).unwrap());
             let ran = Arc::new(AtomicBool::new(false));
-            assert!(matches!(worker.submit(work(&ran)), Admission::Accepted));
+            assert!(matches!(stopping.submit(work(&ran)), Admission::Accepted));
             sleep(Duration::from_millis(10)).await;
             let tracker = TaskTracker::new();
-            stop_worker(&tracker, worker, false);
+            stop_worker(&tracker, stopping, Weak::<()>::new());
             tracker.close();
             timeout(Duration::from_secs(5), tracker.wait())
                 .await
@@ -133,29 +173,68 @@ mod deps {
         }
 
         #[tokio::test]
-        async fn a_request_handler_binds_the_reservation_key_auth_stamped() {
+        async fn bound_routes_take_the_reservation_key_auth_stamped() {
             let state = server_state();
             let built = PassThroughState::new(&state).unwrap();
             let handle = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
-            let mut extensions = Extensions::new();
             let slot = ReservationSlot(Arc::new(Mutex::new(Some(handle.clone()))));
-            extensions.insert(slot);
-            let handler = built.request_handler(&extensions);
+            let mut extensions = Extensions::new();
+            extensions.insert(slot.clone());
+            let (routes, held) = built.routes.bound(&extensions);
+            assert!(slot.0.lock().unwrap().is_none());
             let mut params = IndexMap::new();
-            handler.deps.binder.bind(&mut params);
+            routes.handler.deps.binder.bind(&mut params);
             assert!(bound(&handle));
             unbind(&handle);
-            handler.deps.streaming.binder.bind(&mut params);
+            routes.handler.deps.streaming.binder.bind(&mut params);
             assert!(bound(&handle));
             unbind(&handle);
-            built
-                .request_handler(&Extensions::new())
-                .deps
-                .binder
-                .bind(&mut params);
+            let relay = websocket(&state, &routes.handler, &built.routes.parts);
+            drop((relay, held));
+            let (empty, nothing) = built.routes.bound(&Extensions::new());
+            empty.handler.deps.binder.bind(&mut params);
             assert!(!bound(&handle));
-            let relay_handler = built.request_handler(&extensions);
-            let _relay = websocket(&built.server, &relay_handler, &built.parts);
+            assert!(nothing.handle.is_none());
+        }
+
+        // the release layer finds the slot empty, so only the reply's last frame releases the reservation
+        #[tokio::test]
+        async fn a_streamed_reply_keeps_its_reservation_past_the_release_layer() {
+            let state = server_state();
+            let built = Arc::new(PassThroughState::new(&state).unwrap());
+            let releases = Arc::new(Releases::default());
+            let counted = Arc::clone(&releases);
+            let routes = Arc::clone(&built.routes);
+            let reply = service_fn(move |request: Request<Body>| {
+                let handle = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
+                let slot = request
+                    .extensions()
+                    .get::<ReservationSlot<ReservationHandle>>();
+                slot.unwrap().set(handle);
+                let (_routes, mut held) = routes.bound(request.extensions());
+                let recorded: Arc<BudgetReleaser> = Arc::<Releases>::clone(&counted);
+                held.releaser = recorded;
+                let chunks = stream::iter([Ok::<_, io::Error>(Bytes::from_static(b"chunk"))]);
+                let body = Response::new(Body::from_stream(chunks));
+                async move { Ok::<_, Infallible>(held.attach(body)) }
+            });
+            let layer = BudgetReleaseLayer {
+                releaser: Arc::clone(&releases),
+                tasks: TaskTracker::new(),
+            };
+            let response = layer
+                .layer(reply)
+                .oneshot(Request::new(Body::empty()))
+                .await;
+            let streamed = response.unwrap().into_body();
+            assert_eq!(releases.0.load(Ordering::SeqCst), 0);
+            assert_eq!(to_bytes(streamed, 64).await.unwrap(), "chunk");
+            let tracker = &state.shared.http.tracker;
+            tracker.close();
+            timeout(Duration::from_secs(5), tracker.wait())
+                .await
+                .unwrap();
+            assert_eq!(releases.0.load(Ordering::SeqCst), 1);
         }
     }
 
@@ -178,14 +257,7 @@ mod deps {
             let stored = state.shared.pass_through_logging.get().unwrap();
             assert!(Arc::ptr_eq(&mounted.runtime, &public.runtime));
             assert!(Arc::ptr_eq(&mounted.runtime, stored));
-            assert!(Arc::ptr_eq(
-                &mounted.handler.deps.completion,
-                &public.runtime.completion
-            ));
-            assert!(Arc::ptr_eq(
-                &mounted.handler.deps.streaming.queue,
-                &public.handler.deps.streaming.queue
-            ));
+            assert!(Arc::ptr_eq(&mounted.routes.runtime, &public.routes.runtime));
         }
 
         #[tokio::test]
@@ -198,7 +270,7 @@ mod deps {
                 &built.ports.credentials.router,
                 &registries.credentials
             ));
-            assert!(Arc::ptr_eq(&built.handler, &built.routes.handler));
+            assert!(Arc::ptr_eq(&built.routes.server, &state));
             assert!(Arc::ptr_eq(
                 &built.ports.settings,
                 &state.shared.general_settings
@@ -212,38 +284,19 @@ mod deps {
             let state = server_state();
             let service = state.cost_service.service.as_ref().unwrap();
             let prices = ServicePrices(Arc::clone(service));
-            let resolved = prices.effective_model_info(PRICED, None).unwrap();
-            let raw = prices.raw_cost_map_entry(PRICED).unwrap();
-            let priced = prices.effective_priced_model(PRICED, None).unwrap();
             let lookup = &service.lookup;
+            let resolved = prices.effective_model_info(PRICED, None).unwrap();
+            let expected_info = lookup.effective_model_info(PRICED, None).unwrap();
             assert!(!resolved.is_empty());
-            assert_eq!(
-                resolved.keys().collect::<Vec<_>>(),
-                lookup
-                    .effective_model_info(PRICED, None)
-                    .unwrap()
-                    .keys()
-                    .collect::<Vec<_>>()
-            );
+            assert!(resolved.keys().eq(expected_info.keys()));
+            let raw = prices.raw_cost_map_entry(PRICED).unwrap();
+            let expected_raw = lookup.raw_cost_map_entry(PRICED).unwrap();
             assert!(!raw.is_empty());
-            assert_eq!(
-                raw.keys().collect::<Vec<_>>(),
-                lookup
-                    .raw_cost_map_entry(PRICED)
-                    .unwrap()
-                    .keys()
-                    .collect::<Vec<_>>()
-            );
+            assert!(raw.keys().eq(expected_raw.keys()));
+            let priced = prices.effective_priced_model(PRICED, None).unwrap();
+            let expected_priced = lookup.effective_priced_model(PRICED, None).unwrap();
             assert!(!priced.record.is_empty());
-            assert_eq!(
-                priced.record.keys().collect::<Vec<_>>(),
-                lookup
-                    .effective_priced_model(PRICED, None)
-                    .unwrap()
-                    .record
-                    .keys()
-                    .collect::<Vec<_>>()
-            );
+            assert!(priced.record.keys().eq(expected_priced.record.keys()));
         }
     }
 
@@ -328,8 +381,10 @@ mod deps {
             StreamFailure, StreamFailureDispatch as _,
         };
         use betterlite_models::decisions::Json;
+        use futures_util::FutureExt as _;
+        use tokio::time::timeout;
 
-        use super::{created, server_state};
+        use super::{Duration, created, server_state};
         use crate::app::pass_through::routes::deps::failure::StreamFailures;
         use crate::passthrough::callbacks::TeamCallbackWiring;
         use crate::proxy_logging::failure_ports::runtime::failure_runtime;
@@ -359,6 +414,30 @@ mod deps {
                 })
                 .unwrap();
             assert_eq!(logged, Some(Json::Bool(true)));
+        }
+
+        // the caller of the failure work goes away after its first poll; the blocking handlers still put the state back
+        #[tokio::test]
+        async fn a_cancelled_failure_dispatch_still_restores_the_stream_state() {
+            let state = server_state();
+            let failures = StreamFailures {
+                runtime: Arc::new(failure_runtime(&state).unwrap()),
+            };
+            let logging = created(&TeamCallbackWiring::default());
+            let failure = StreamFailure::upstream(
+                "APIConnectionError".to_owned(),
+                "cancelled".to_owned(),
+                String::new(),
+                Arc::new(io::Error::other("cancelled")),
+            );
+            let work = failures.dispatch_failure(Arc::clone(&logging.object), &failure);
+            drop(work.now_or_never());
+            let tracker = &state.shared.http.tracker;
+            tracker.close();
+            timeout(Duration::from_secs(5), tracker.wait())
+                .await
+                .unwrap();
+            assert!(logging.object.slot.lock().unwrap().is_some());
         }
     }
 
@@ -457,8 +536,10 @@ mod deps {
         use betterlite_server_base::auth_context::testing::{
             caller_through_key_stage, master_caller,
         };
+        use futures_util::FutureExt as _;
         use tokio::sync::Mutex;
         use tokio::time::timeout;
+        use tokio_util::task::TaskTracker;
         use tower::ServiceExt as _;
 
         use super::server_state;
@@ -468,7 +549,9 @@ mod deps {
         };
         use crate::config_fields::ports::ConfigFieldCaller;
         use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
-        use crate::endpoints::passthrough_config_writes::settings_port::GeneralSettingsStore as _;
+        use crate::endpoints::passthrough_config_writes::settings_port::{
+            ConfigFieldUpdate, GeneralSettingsStore as _,
+        };
         use crate::proxy_config_state::snapshot::ConfigWithBaseline;
         use crate::proxy_config_state::state::ProxyConfigState;
         use crate::shared_ports::settings::ProxySettingsStore;
@@ -530,6 +613,7 @@ mod deps {
                 settings: Arc::clone(store),
                 caller: ConfigFieldCaller::from_principal(&context.principal).unwrap(),
                 order: Arc::new(Mutex::new(())),
+                tasks: TaskTracker::new(),
             }
         }
 
@@ -541,6 +625,7 @@ mod deps {
             let app = routes(WriteBase {
                 settings: store,
                 order: Arc::new(Mutex::new(())),
+                tasks: TaskTracker::new(),
                 routes: Arc::clone(&shared.config_sync.pass_through.routes),
                 secrets: Arc::clone(&shared.secrets),
                 environment: Arc::new(shared.environment.clone()),
@@ -619,6 +704,26 @@ mod deps {
                 .await
                 .unwrap_err();
             assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+        }
+
+        // the request goes away after its first poll; the tracked write still stores and publishes the list
+        #[tokio::test]
+        async fn a_cancelled_write_still_stores_and_publishes_the_list() {
+            let fakes = settings_fakes(true, Overlay::working());
+            let (store, overlay) = settings(&fakes);
+            let writer = caller_store(&store, &master_caller());
+            let field_value = serde_json::from_str(&format!("[{CREATED}]")).unwrap();
+            let update = ConfigFieldUpdate {
+                field_name: FIELD.to_owned(),
+                field_value,
+            };
+            drop(writer.update_field(update).now_or_never());
+            writer.tasks.close();
+            timeout(Duration::from_secs(5), writer.tasks.wait())
+                .await
+                .unwrap();
+            assert_eq!(fakes.store.inserted_rows().len(), 1);
+            assert_eq!(overlay.served.lock().unwrap().len(), 1);
         }
 
         #[tokio::test]
@@ -738,6 +843,27 @@ mod registration {
         assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 
+    // the inner write router reads its body under max_request_size_mb, not axum's 2 MiB default
+    #[tokio::test]
+    async fn a_config_write_above_two_mib_passes_a_larger_configured_limit() {
+        let config = ConfigLoader {
+            lookup: BTreeMap::<String, String>::new(),
+        }
+        .load(&format!("{MASTER}  max_request_size_mb: 4\n"))
+        .unwrap();
+        let padding = "a".repeat(3 * 1_048_576);
+        let endpoint = format!(
+            r#"{{"path": "/registration-large", "target": "http://127.0.0.1:9/large", "headers": {{"pad": "{padding}"}}}}"#
+        );
+        let request = Request::post("/config/pass_through_endpoint")
+            .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(endpoint))
+            .unwrap();
+        let response = booted(&state_for(&config)).oneshot(request).await.unwrap();
+        assert_ne!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
     #[rstest]
     #[case::without_a_key(None)]
     #[case::with_the_master_key(Some(MASTER_KEY))]
@@ -748,8 +874,8 @@ mod registration {
         assert_eq!(detail(&reply), "Not Found");
     }
 
-    fn install(state: &ServerState, endpoint: &str) {
-        let endpoint: PassThroughEndpoint = serde_json::from_str(endpoint).unwrap();
+    fn install(state: &ServerState, endpoint_json: &str) {
+        let endpoint: PassThroughEndpoint = serde_json::from_str(endpoint_json).unwrap();
         let shared = &state.shared;
         initialize_pass_through_endpoints(
             &shared.config_sync.pass_through.routes,
@@ -830,11 +956,11 @@ mod registration {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stalled_configured_body_still_answers() {
+    async fn a_stalled_configured_body_answers_request_timeout() {
         let state = server();
         install(&state, POST_ONLY);
         let status = stalled(booted(&state), "/registration-post-only").await;
-        assert_ne!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
     }
 
     #[tokio::test]
