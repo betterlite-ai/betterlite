@@ -10,9 +10,8 @@ use betterlite_core::api::executed_batch_input::row::batch_error;
 use betterlite_core::api::file_credentials::routing::{
     authorize_model_for_key, authorized_credentials,
 };
-use betterlite_core::api::model_credentials::{
-    CredentialSource as _, apply_team_trusted, prepare_data_with_credentials,
-};
+use betterlite_core::api::model_credentials::CredentialSource as _;
+use betterlite_core::api::model_credentials::{apply_team_trusted, prepare_data_with_credentials};
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -183,7 +182,7 @@ impl ModelAccess {
         &self,
         principal: &Principal,
         provider: &str,
-        data: &JsonObject,
+        mut fields: JsonObject,
     ) -> Result<ProviderArgs, TuningError> {
         let snapshot = CredentialSnapshot::new(Vec::new());
         let expansion = ExpansionContext {
@@ -193,7 +192,6 @@ impl ModelAccess {
         };
         let catalog = self.catalog.current();
         let source = catalog.as_deref();
-        let mut fields = data.clone();
         fields.shift_remove(SLOT);
         let trusted = apply_team_trusted(&mut fields, source, principal, provider, &expansion)
             .map_err(|error| raised(&error, None))?;

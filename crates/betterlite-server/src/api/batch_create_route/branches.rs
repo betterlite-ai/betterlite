@@ -18,7 +18,6 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
-
 use secrecy::SecretString;
 
 use super::Call;
@@ -54,7 +53,7 @@ pub(super) async fn execute(
         BatchCreatePlan::Provider {
             requested,
             provider,
-        } => Box::pin(by_provider(call, &data, requested.as_deref(), &provider)).await,
+        } => Box::pin(by_provider(call, data, requested.as_deref(), &provider)).await,
     }
 }
 
@@ -176,19 +175,18 @@ async fn by_model(
 // scenario 3: the provider's own environment credentials, after the team's provider credentials
 async fn by_provider(
     call: &Call<'_>,
-    data: &JsonObject,
+    data: JsonObject,
     requested: Option<&str>,
     provider: &str,
 ) -> Result<BatchObject, TuningError> {
     let route = call.route;
-    let args = route.access.provider_args(call.principal, provider, data)?;
     let message = format!(
         "No such File object: {}",
-        text_of(data, "input_file_id").unwrap_or_default()
+        text_of(&data, "input_file_id").unwrap_or_default()
     );
-    route
-        .access
-        .unservable(args.key.as_ref(), requested, &message)?;
+    let access = &route.access;
+    let args = access.provider_args(call.principal, provider, data)?;
+    access.unservable(args.key.as_ref(), requested, &message)?;
     create_direct(call, &args.fields, provider, args.key).await
 }
 
@@ -210,13 +208,10 @@ async fn create_direct(
     provider: &str,
     key: Option<SecretString>,
 ) -> Result<BatchObject, TuningError> {
-    Box::pin(
-        call.route
-            .provider
-            .create(data, provider, call.resolution, key),
-    )
-    .await
-    .map_err(|error| raised(&error, Some(error.status())))
+    let service = &call.route.provider;
+    Box::pin(service.create(data, provider, call.resolution, key))
+        .await
+        .map_err(|error| raised(&error, Some(error.status())))
 }
 
 // B1112's run for one input, over the router port, the Files API probe and the runner clock

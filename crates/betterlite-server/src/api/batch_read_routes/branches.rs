@@ -1,9 +1,12 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
+use betterlite_core::api::batch_provider_read::error::BatchProviderReadError;
+use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_core::api::batch_read_routes::input::model_read_data;
 use betterlite_core::api::batch_read_routes::{
     BatchReadIds, BatchReadPlan, BatchReadProviders, MODEL_OPERATION_CONTEXT, plan,
 };
+use betterlite_core::api::executed_batch_input::row::batch_error;
 use betterlite_core::api::file_credentials::accounting::{
     add_deployment_model_info, add_internal_model_credentials,
 };
@@ -17,6 +20,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError;
 
 use super::Call;
+use super::provider::ReadError;
 use crate::api::batch_create_route::answer::{hidden_params, split_answer};
 use crate::api::batch_create_route::failure::{detail_error, raised};
 use crate::api::batch_create_route::provider::generic_status;
@@ -134,14 +138,22 @@ async fn by_provider(
 ) -> Result<BatchRead, TuningError> {
     let route = call.route;
     let access = &route.access;
-    let args = access.provider_args(call.front.principal, provider, data)?;
+    let args = access.provider_args(call.front.principal, provider, data.clone())?;
     access.unservable(args.key.as_ref(), requested, &call.not_found)?;
     let read = Box::pin(route.provider.read(&args.fields, provider, args.key)).await;
-    let batch = match read {
-        Ok(batch) => batch,
-        Err(error) if args.team => return Err(raised(&"Batch retrieval failed", error.status())),
-        Err(error) => return Err(raised(&error, error.status())),
-    };
+    let batch = read.map_err(|error| {
+        let upstream = matches!(&error, ReadError::Provider(source)
+            if matches!(source.as_ref(), BatchProviderReadError::Dispatch(
+                DispatchFailure::Status { .. } | DispatchFailure::Connection(_))));
+        if !args.team && !upstream {
+            return raised(&error, error.status());
+        }
+        let status = i64::from(error.status().unwrap_or(500));
+        let mut exception = batch_error(status, &error.to_string());
+        "internal_server_error".clone_into(&mut exception.error_type);
+        "Batch retrieval failed".clone_into(&mut exception.message);
+        TuningError::Proxy(Box::new(exception))
+    })?;
     let model = text_of(data, "model");
     let hidden = transcode(&hidden_params(data, provider, model.as_deref()))
         .map_err(|error| raised(&error, None))?;

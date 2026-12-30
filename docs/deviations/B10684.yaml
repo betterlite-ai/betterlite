@@ -9,7 +9,10 @@ deviations:
   - what: Provider-only batch calls pass the selected team credentials directly to the provider and keep them out of the public request data.
     why: Hooks and error handlers can observe that data. Merging a deployment into it could expose a team's credentials.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/common_utils.py#L556-L575
-  - what: Batch retrieval using team credentials keeps the provider HTTP status and reports "Batch retrieval failed" for every provider.
+  - what: Batch retrieval using team credentials applies the proxy status overrides before reporting "Batch retrieval failed" for every provider.
     why: Upstream errors can echo bearer tokens or private deployment values into logs, failure hooks and HTTP responses.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/batches/handler.py#L443-L446
+  - what: When no team deployment matches, batch retrieval also replaces upstream errors with "Batch retrieval failed" after determining the proxy status and code.
+    why: A provider can echo the server's fallback Authorization header into logs, failure hooks and HTTP responses.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L745-L829
 kept_bugs: []

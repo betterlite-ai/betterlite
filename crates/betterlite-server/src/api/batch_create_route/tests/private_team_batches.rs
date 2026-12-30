@@ -31,6 +31,7 @@ use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
+const FALLBACK_REQUEST: &str = "GET /v1/batches/777 Bearer sk-env";
 const JOB: &str = r#"{"name":"projects/example/locations/us-central1/batchPredictionJobs/777","state":"JOB_STATE_PENDING","createTime":"2024-01-01T00:00:00.000000Z","inputConfig":{"gcsSource":{"uris":["gs://bucket/publishers/google/models/gemini-pro/file.jsonl"]}}}"#;
 const SUBMIT: &str = r#"{"input_file_id":"gs://bucket/publishers/google/models/gemini-pro/file.jsonl","endpoint":"/v1/chat/completions","completion_window":"24h"}"#;
 
@@ -94,8 +95,7 @@ fn installed(rows: &str) -> Arc<ServerState> {
     state_with_entries(&source, BTreeMap::new())
 }
 
-fn app(rows: &str) -> (Router, Arc<Capture>) {
-    let server = installed(rows);
+fn app(server: Arc<ServerState>) -> (Router, Arc<Capture>) {
     let hooks = Arc::new(Capture::default());
     let capture = Arc::clone(&hooks);
     install_hooks_service(&server.shared.proxy_logging, capture);
@@ -130,21 +130,25 @@ fn public(text: &str) {
     assert!(!text.contains("http://127.0.0.1:"));
 }
 
-async fn send(app: &Router, team: &str, method: Method, path: &str, body: &'static str) {
+fn batch_request(team: &str, method: Method, path: &str, body: &'static str) -> Request<Body> {
     public(body);
     let key = format!(r#"{{"api_key":"sk-user","team_id":"{team}","models":["model-{team}"]}}"#);
-    let request = Request::builder()
+    Request::builder()
         .method(method)
         .uri(path)
         .header("content-type", "application/json")
         .extension(caller_through_key_stage(&key))
         .body(Body::from(body))
-        .unwrap();
+        .unwrap()
+}
+
+async fn send(app: &Router, team: &str, method: Method, path: &str, body: &'static str) {
+    let request = batch_request(team, method, path, body);
     let response = app.clone().oneshot(request).await.unwrap();
     public(&format!("{:?}", response.headers()));
     let (status, json) = answer_of(response).await;
     public(&json.to_string());
-    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(status, StatusCode::OK);
 }
 
 fn assert_success_hooks(capture: &Capture) {
@@ -187,7 +191,7 @@ async fn selected_team_owns_every_call(#[case] team: &str, #[case] location: &st
         row("north", &north, "us-east1"),
         row("south", &south, "europe-west1")
     );
-    let (gateway, hooks) = app(&rows);
+    let (gateway, hooks) = app(installed(&rows));
     send(
         &gateway,
         team,
@@ -218,11 +222,11 @@ async fn selected_team_owns_every_call(#[case] team: &str, #[case] location: &st
 #[tokio::test]
 async fn team_key_serves_default() {
     let (base, seen, _tasks) = upstream(StatusCode::OK, BATCH).await;
-    let (gateway, hooks) = app(&format!(
+    let (gateway, hooks) = app(installed(&format!(
         "  - model_name: model-east
     model_info: {{team_id: east, id: private-east}}
     litellm_params: {{model: openai/gpt-4o, api_base: {base}, api_key: sk-hidden-east}}"
-    ));
+    )));
     send(&gateway, "east", Method::POST, "/v1/batches", CREATE).await;
     send(&gateway, "east", Method::GET, "/v1/batches/777", "").await;
     send(
@@ -233,14 +237,12 @@ async fn team_key_serves_default() {
         "{}",
     )
     .await;
-    assert_eq!(
-        seen_lines(&seen),
-        [
-            "POST /v1/batches Bearer sk-hidden-east",
-            "GET /v1/batches/777 Bearer sk-hidden-east",
-            "POST /v1/batches/777/cancel Bearer sk-hidden-east"
-        ]
-    );
+    let expected = [
+        "POST /v1/batches Bearer sk-hidden-east",
+        "GET /v1/batches/777 Bearer sk-hidden-east",
+        "POST /v1/batches/777/cancel Bearer sk-hidden-east",
+    ];
+    assert!(seen_lines(&seen) == expected);
     assert_success_hooks(&hooks);
 }
 
@@ -250,7 +252,7 @@ async fn fallback_without_team_match() {
     let settings = config(&openai_fallback(&base));
     let gateway = router(state_for(&settings), Router::new(), Router::new());
     send(&gateway, "outside", Method::GET, "/v1/batches/777", "").await;
-    assert_eq!(seen_lines(&seen), ["GET /v1/batches/777 Bearer sk-env"]);
+    assert!(seen_lines(&seen) == [FALLBACK_REQUEST]);
 }
 
 #[tokio::test]
@@ -261,14 +263,11 @@ async fn caller_slot_is_never_trusted() {
         caller_through_key_stage(r#"{"api_key":"sk-user","team_id":"outside","models":["other"]}"#);
     let raw = format!(r#"{{"{SLOT}":"private-north","input_file_id":"file"}}"#);
     let fields = serde_json::from_str::<JsonObject>(&raw).unwrap();
-    let Ok(args) = access.provider_args(&caller.principal, "vertex_ai", &fields) else {
+    let Ok(args) = access.provider_args(&caller.principal, "vertex_ai", fields.clone()) else {
         panic!("no authorized deployment should leave the fallback available");
     };
-    assert_eq!(
-        serde_json::to_string(&args.fields).unwrap(),
-        r#"{"input_file_id":"file"}"#
-    );
-    assert_eq!(serde_json::to_string(&fields).unwrap(), raw);
+    assert!(serde_json::to_string(&args.fields).unwrap() == r#"{"input_file_id":"file"}"#);
+    assert!(serde_json::to_string(&fields).unwrap() == raw);
     assert!(!args.team);
     assert!(args.key.is_none());
 }
@@ -281,7 +280,7 @@ async fn team_key_stays_typed() {
         r#"{"api_key":"sk-user","team_id":"north","models":["model-north"]}"#,
     );
     let fields = serde_json::from_str::<JsonObject>(r#"{"api_key":"caller"}"#).unwrap();
-    let Ok(args) = access.provider_args(&caller.principal, "vertex_ai", &fields) else {
+    let Ok(args) = access.provider_args(&caller.principal, "vertex_ai", fields) else {
         panic!("authorized deployment should supply a key");
     };
     assert!(args.team);
@@ -298,34 +297,77 @@ async fn team_key_stays_typed() {
 )]
 #[tokio::test]
 async fn private_on_provider_error(#[case] expected: StatusCode, #[case] body: &'static str) {
-    let (base, seen, _tasks) = upstream(expected, body).await;
-    let (gateway, hooks) = app(&row("north", &base, "us-east1"));
-    let caller = caller_through_key_stage(
-        r#"{"api_key":"sk-user","team_id":"north","models":["model-north"]}"#,
-    );
-    let request = Request::get("/vertex_ai/v1/batches/777")
-        .extension(caller)
-        .body(Body::empty())
-        .unwrap();
+    team_failure(expected, body, expected).await;
+}
+
+#[rstest]
+#[case::unavailable("No deployments available", StatusCode::TOO_MANY_REQUESTS)]
+#[case::unhealthy("No healthy deployment available", StatusCode::TOO_MANY_REQUESTS)]
+#[case::tags(
+    "Not allowed to access model due to tags configuration",
+    StatusCode::UNAUTHORIZED
+)]
+#[tokio::test]
+async fn private_status_overrides(#[case] body: &'static str, #[case] expected: StatusCode) {
+    team_failure(StatusCode::SERVICE_UNAVAILABLE, body, expected).await;
+}
+
+async fn team_failure(status: StatusCode, body: &'static str, expected: StatusCode) {
+    let (base, seen, _tasks) = upstream(status, body).await;
+    let server = installed(&row("north", &base, "us-east1"));
+    let path = "/vertex_ai/v1/batches/777";
+    let observed = failed_retrieval(server, "north", path, expected, &seen).await;
+    assert_issuer(seen_lines(&seen).first().unwrap(), "north");
+    assert!(!observed.contains(body));
+}
+
+#[rstest]
+#[case::ordinary(
+    r#"{"error":{"message":"rejected <authorization>"}}"#,
+    StatusCode::FORBIDDEN
+)]
+#[case::override_status(
+    "No deployments available, rejected <authorization>",
+    StatusCode::TOO_MANY_REQUESTS
+)]
+#[tokio::test]
+async fn private_fallback_error(#[case] body: &'static str, #[case] expected: StatusCode) {
+    let (base, seen, _tasks) = upstream(StatusCode::FORBIDDEN, body).await;
+    let server = state_for(&config(&openai_fallback(&base)));
+    let observed = failed_retrieval(server, "outside", "/v1/batches/777", expected, &seen).await;
+    assert!(seen_lines(&seen) == [FALLBACK_REQUEST]);
+    assert!(!observed.contains("rejected"));
+}
+
+async fn failed_retrieval(
+    server: Arc<ServerState>,
+    team: &str,
+    path: &str,
+    expected: StatusCode,
+    seen: &Seen,
+) -> String {
+    let (gateway, hooks) = app(server);
+    let request = batch_request(team, Method::GET, path, "");
     let (logs, _guard) = capture_logs(tracing::Level::ERROR);
     let response = gateway.oneshot(request).await.unwrap();
     let headers = format!("{:?}", response.headers());
     let (status, json) = answer_of(response).await;
     assert_eq!(status, expected);
-    let lines = seen_lines(&seen);
-    assert_eq!(lines.len(), 1);
-    let line = lines.first().unwrap();
-    assert_issuer(line, "north");
-    let (_, token) = line.split_once(" Bearer ").unwrap();
     assert!(hooks.successes.lock().unwrap().is_empty());
     let failure = hooks.failure.lock().unwrap().take().unwrap();
     let output = logs.contents();
     let observed = format!("{headers} {json} {failure} {output}");
-    public(&observed);
+    let lines = seen_lines(seen);
+    assert_eq!(lines.len(), 1);
+    let (_, token) = lines.first().unwrap().split_once(" Bearer ").unwrap();
     assert!(!observed.contains(token));
+    public(&observed);
     let message = "Batch retrieval failed";
-    assert_eq!(error_text(&json, "code"), expected.as_str());
-    assert_eq!(error_text(&json, "message"), message);
+    assert!(error_text(&json, "code") == expected.as_str());
+    assert!(error_text(&json, "message") == message);
+    assert!(error_text(&json, "type") == "internal_server_error");
+    assert!(json["error"]["param"].is_null());
     assert!(failure.contains(message));
     assert!(output.contains(message));
+    observed
 }
