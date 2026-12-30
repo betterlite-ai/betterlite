@@ -13,12 +13,14 @@ use betterlite_server_passthrough::passthrough_openai_routes::socket::{
 };
 use http::StatusCode;
 
-use super::deps::handler::websocket;
 use super::deps::runtime::shared_runtime;
 use super::deps::{HeldReservation, RequestRoutes};
 use crate::app::pass_through::sockets::client::AxumClientSocket;
 use crate::app::pass_through::sockets::serve_client_socket;
-use crate::pass_through_lifecycle::websocket::WebSocketArgs as RelayArgs;
+use crate::app::pass_through::sockets::upstream::TungsteniteConnector;
+use crate::pass_through_lifecycle::websocket::{
+    WebSocketArgs as RelayArgs, WebSocketDeps, WebSocketRelay,
+};
 use crate::state::ServerState;
 
 pub struct AxumSocketServe;
@@ -113,13 +115,21 @@ impl WebSocketRelayPort for SocketPorts {
             tracing::error!("the upgraded pass-through socket is unavailable");
             return;
         };
-        let routes = &self.routes;
-        let Ok(runtime) = shared_runtime(&routes.server) else {
+        let RequestRoutes { server, parts } = self.routes.as_ref();
+        let Ok(runtime) = shared_runtime(server) else {
             tracing::error!("the pass-through socket runtime is unavailable");
             return;
         };
-        let handle = active.held.as_ref().and_then(|held| held.handle.clone());
-        let relay = websocket(routes, &runtime, runtime.binder(handle));
+        let proxy = Arc::clone(&server.shared.http.policy);
+        let relay = WebSocketRelay::new(WebSocketDeps {
+            hooks: Arc::clone(&parts.hooks),
+            logs: Arc::clone(&parts.logs),
+            worker: Arc::clone(&runtime.streaming.queue),
+            completion: Arc::clone(&runtime.completion),
+            binder: runtime.binder(active.held.as_ref().and_then(|held| held.handle.clone())),
+            connector: Arc::new(TungsteniteConnector { proxy }),
+            redactor: Arc::clone(&parts.redactor),
+        });
         let input = RelayArgs {
             target: args.target.clone(),
             custom_headers: args.custom_headers.clone(),

@@ -7,12 +7,11 @@ use betterlite_logging::passthrough_stream_logging::router::StreamLoggingRouter;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_redact::secret::Redactor;
 
+use super::DepsError;
 use super::failure::StreamFailures;
 use super::logging::PassThroughLogs;
 use super::pool::SharedClientPool;
-use super::{DepsError, RequestRoutes};
 use crate::app::pass_through::ports::logging::HooksAdapter;
-use crate::app::pass_through::sockets::upstream::TungsteniteConnector;
 use crate::pass_through_lifecycle::handler::keepalive::CommentPingKeepalive;
 use crate::pass_through_lifecycle::handler::ports::MergedCustomHeaders;
 use crate::pass_through_lifecycle::handler::{HandlerDeps, HandlerSettings, PassThroughHandler};
@@ -20,7 +19,6 @@ use crate::pass_through_lifecycle::request_prep::logging::LoggingObjectFactory;
 use crate::pass_through_lifecycle::request_prep::prepare::{PassThroughDeps, RequestPrep};
 use crate::pass_through_lifecycle::request_prep::send::UpstreamSender;
 use crate::pass_through_lifecycle::request_prep::types::ProxyHooks;
-use crate::pass_through_lifecycle::websocket::{WebSocketDeps, WebSocketRelay};
 use crate::passthrough_runtime::PassThroughRuntime;
 use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::state::ServerState;
@@ -121,24 +119,4 @@ pub fn handler(
         settings,
     };
     PassThroughHandler { deps }
-}
-
-#[must_use]
-pub fn websocket(
-    routes: &RequestRoutes,
-    runtime: &PassThroughRuntime,
-    binder: Arc<dyn ReservationBinder>,
-) -> WebSocketRelay {
-    let parts = &routes.parts;
-    WebSocketRelay::new(WebSocketDeps {
-        hooks: Arc::clone(&parts.hooks),
-        logs: Arc::clone(&parts.logs),
-        worker: Arc::clone(&runtime.streaming.queue),
-        completion: Arc::clone(&runtime.completion),
-        binder,
-        connector: Arc::new(TungsteniteConnector {
-            proxy: Arc::clone(&routes.server.shared.http.policy),
-        }),
-        redactor: Arc::clone(&parts.redactor),
-    })
 }
