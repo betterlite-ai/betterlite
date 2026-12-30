@@ -1,0 +1,132 @@
+id: B10713
+title: "Python mock streams honor Router defaults and retain registered prices"
+description: >-
+  B10663 handles a supplied ModelResponseStream. The Python callers in
+  _completion/completion.py and _router/calls.py still omit stream when calling
+  mock_response_value. Pass the effective flag for completion and acompletion,
+  including Router calls. Convert a ModelResponse to a chunk only for stream=True.
+  In _router/settings.py, defer encoding the default mock until the call selects
+  it so the encoder can enforce its limits before JSON validation.
+
+
+  Each direct call creates a NativeSession. The Python target installs NoPricing
+  and priced_usage starts over with CatalogStore::bundled(). Inject shared pricing
+  through SessionCore and the PricingRegistration port. Reuse request_pricing to
+  retain eligible rates across sessions in the same Python interpreter. Pass the
+  effective prices through CompletionTarget to chunk_mock, request::price and
+  stream_cost. Keep Router overrides local to the selected deployment ID and
+  direct registrations on the shared provider/model key.
+scope:
+  paths:
+    - crates/betterlite-python/python/betterlite/_completion/completion.py
+    - crates/betterlite-python/python/betterlite/_router/calls.py
+    - crates/betterlite-python/python/betterlite/_router/settings.py
+    - crates/betterlite-python/src/completion/native.rs
+    - crates/betterlite-python/src/completion/session.rs
+    - crates/betterlite-python/src/completion/ports.rs
+    - crates/betterlite-python/src/completion/targets.rs
+    - crates/betterlite-sdk/src/completion_request/ports.rs
+    - crates/betterlite-sdk/src/completion_call/target.rs
+    - crates/betterlite-sdk/src/completion_call/target_async.rs
+    - crates/betterlite-sdk/src/completion_call/request.rs
+    - crates/betterlite-core/src/mock/chat.rs
+    - crates/betterlite-python/tests/test_completion.py
+    - crates/betterlite-python/tests/test_router_calls.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5748-L5758
+    why: The completion entry point forwards stream, mock_response and acompletion together.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L964-L997
+    why: mock_completion returns dictionaries as responses and wraps streamed ModelResponse mocks for either iterator.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/base_model_iterator.py#L37-L61
+    why: Each message becomes a delta with its choice index and finish reason, and the chunk carries the response ID and usage.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1925-L1932
+    why: The sync wrapper finishes the stream and emits requested usage once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2157-L2159
+    why: The async wrapper also returns requested usage once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1126-L1130
+    why: Router retains default_litellm_params at construction.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3924-L3932
+    why: At call time a supplied mock takes precedence over the default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5529-L5541
+    why: Custom token rates register as a pair before mock dispatch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1300-L1317
+    why: Direct calls register shared rates and Router calls strip deployment prices from the shared entry.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L850-L858
+    why: Custom pricing uses the registered Router ID when it carries prices and falls back to the model otherwise.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8961-L8968
+    why: Final stream usage keeps a supplied cost or receives the positive calculated cost.
+dod:
+  - text: >-
+      In test_router_calls.py, parameterize test_streams_mock_response over direct
+      and Router calls, both sync and async. Pass a ModelResponse with a known ID
+      and message content as mock_response. With stream=True and
+      stream_options.include_usage=True, exhaust the iterator and compare the
+      ID, delta content, finish reason and single final usage chunk with
+      LiteLLM. With stream=False the result still has the original message.
+      A plain dictionary with model_response_stream={} still returns a
+      ModelResponse even with stream=True. See LiteLLM
+      [main.py:5748-5758](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5748-L5758),
+      [main.py:964-997](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L964-L997),
+      [base_model_iterator.py:37-61](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/base_model_iterator.py#L37-L61),
+      [streaming_handler.py:1925-1932](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1925-L1932) and
+      [streaming_handler.py:2157-2159](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2157-L2159).
+    proof: [router-streams, completion-mock, mock-target]
+  - text: >-
+      In test_router_calls.py, test_streams_mock_default constructs a Router with
+      default_litellm_params.mock_response set to a dictionary containing
+      model_response_stream={} and a 16 MiB sibling string. Verify the default
+      bypasses generic JSON validation at construction. A valid per-call override
+      streams successfully. Without the override, sync and async streamed calls
+      raise ValueError matching 'mock_response exceeds byte limit' before JSON
+      validation or serialization. Use a guard that fails if validation sees the
+      oversized mapping first. See LiteLLM
+      [router.py:1126-1130](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1126-L1130) and
+      [router.py:3924-3932](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3924-L3932).
+    proof: [router-streams]
+  - text: >-
+      In test_completion.py, extend test_mock_token_rates. Stream a fresh
+      openai/gpt-4o mock with eight prompt tokens, one completion token and
+      stream_options.include_usage=True. Check the initial catalog cost of 0.00003, then set
+      input_cost_per_token=0.1 and output_cost_per_token=0.2 on one call only.
+      Exhaust a new mock in a fresh session without rates using the other
+      iterator. Both final usage costs must be 1.0. Check that a lone token
+      rate cannot replace the pair and that a Router deployment's model_info
+      rates stay isolated from the direct call. See LiteLLM
+      [main.py:5529-5541](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5529-L5541),
+      [main.py:1300-1317](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1300-L1317),
+      [cost_calculator.py:850-858](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L850-L858) and
+      [main.py:8961-8968](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8961-L8968).
+    proof: [completion-mock, router-streams, mock-target, mock-chat]
+checks:
+  optional: []
+  commands:
+    - id: mock-chat
+      why: registered prices change how the mock bills the assembled usage
+      run: >-
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^mock::chat::tests::/)'
+    - id: mock-target
+      why: the target can lose the selected rates or reject a converted chunk
+      run: >-
+        cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::tests::target_calls::/)'
+    - id: completion-mock
+      why: a fresh session can revert to bundled prices
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_completion.py -k mock
+    - id: router-streams
+      why: Router calls can lose the stream flag or validate an unused mock default
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_calls.py -k streams
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10663 owns supplied chunk shaping and usage assembly. Preserve provider calls and non-streaming mock behavior.
+  - B8356 owns other Router defaults. Catalog reloads and persistence across processes are outside this task.
+pitfalls:
+  - B10663's mock.py encoder takes three arguments. Put the stream-aware mock_response_value in completion.py and reuse that encoder from both paths.
+  - B8356's check_stream_mock intercepts the three-argument call in _router/calls.py for an existing ModelResponseStream.
+  - Keep pricing state independent of the client and environment snapshot. Isolate registrations in tests so later catalog assertions stay deterministic.
+review_level: standard
+budget:
+  max_changed_lines: 300
+  max_new_expects: 0

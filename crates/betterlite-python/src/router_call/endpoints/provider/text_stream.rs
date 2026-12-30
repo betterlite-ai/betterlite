@@ -1,5 +1,6 @@
 use super::response_usage::ResponseTokens;
 use super::{Answer, GenericError, GenericOutcome, Json, error::internal, relay::Relay};
+use crate::cost::engine::Engine;
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
@@ -17,7 +18,7 @@ use betterlite_openai::{
     text_completion_transport::{
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
-        stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk},
+        stream::TEXT_COMPLETION_PROVIDER,
     },
 };
 use betterlite_redact::secret::Redactor;
@@ -28,16 +29,20 @@ use betterlite_sdk::router_call_contract::{GenericStream, error::FailureCause};
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{InvalidChunk, Shape};
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
 use std::{cell::Cell, mem, sync::Arc, time::Instant};
 
 mod assembly;
+pub(in super::super) mod chat;
 mod duration;
+pub(in super::super) mod pricing;
 
 pub(super) struct Output {
+    pub(super) route: Option<pricing::Route>,
+    pub(super) costs: Arc<Engine>,
     pub(super) complete: bool,
+    pub(super) late_usage: bool,
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
 }
@@ -149,25 +154,18 @@ pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redacto
     }
     err
 }
+
 pub(super) async fn open(
     session: &TextSession,
     deployment: &ChatDeployment,
-    request: PreparedText,
+    prepared: PreparedText,
     output: Output,
 ) -> Answer {
     let errors = Errors {
-        model: request.request.model.clone().unwrap_or_default(),
+        model: prepared.request.model.clone().unwrap_or_default(),
         redactor: session.redactor.clone(),
     };
-    let lazy = request.request.acompletion;
-    let call = CompletionSend {
-        deployment,
-        request,
-        streamed: true,
-        redactor: &session.redactor,
-        logger: &mut TracingCompletionLog,
-    };
-    let send = http::prepare_stream(&session.executor, call).map_err(|error| errors.send(error))?;
+    let lazy = prepared.request.acompletion;
     let mut stream = Box::new(TextStream {
         pending: None,
         pump: None,
@@ -180,14 +178,22 @@ pub(super) async fn open(
         exhaustion_pending: false,
         terminal: Cell::default(),
     });
-    if lazy {
-        let settings = loads_stream_duration_settings(&session.environment).map_err(internal)?;
-        stream.pending = Some((send, settings.max_streaming_duration_seconds));
-        return Ok(GenericOutcome::Stream(stream));
+    let route = stream.output.route.as_mut();
+    if let Some(policy) = route.and_then(|plan| plan.chat.take()) {
+        return chat::Chat::open(session, deployment, prepared, stream, policy).await;
     }
-    stream.pump = Some(send.await.map_err(|error| stream.errors.send(error))?);
-    Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
+    let call = CompletionSend {
+        deployment,
+        request: prepared,
+        streamed: true,
+        redactor: &session.redactor,
+        logger: &mut TracingCompletionLog,
+    };
+    let send =
+        http::prepare_stream(&session.executor, call).map_err(|error| stream.errors.send(error))?;
+    assembly::start(session, stream, send).await
 }
+
 pub(crate) struct Live(pub(crate) Box<dyn RouterStream>, pub(crate) Redactor);
 #[async_trait]
 impl RouterStream for Live {
@@ -212,7 +218,7 @@ impl RouterStream for Live {
 impl GenericStream for TextStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         if let Some((send, limit)) = self.pending.take() {
-            self.pump = Some(send.await.map_err(|error| self.errors.send(error))?);
+            assembly::open(self, send).await?;
             self.duration = limit.map(|seconds| (Instant::now(), seconds));
         }
         self.relay_chunk().await
@@ -242,7 +248,7 @@ impl GenericStream for TextStream {
 
 pub(in crate::router_call::endpoints) struct TextStream {
     pending: Option<(http::PendingStream, Option<f64>)>,
-    pump: Option<StreamState<TextCompletionError>>,
+    pump: Option<assembly::Pump>,
     duration: Option<(Instant, f64)>,
     output: Output,
     errors: Errors,
@@ -254,18 +260,6 @@ pub(in crate::router_call::endpoints) struct TextStream {
 }
 
 impl TextStream {
-    async fn read_chunk(
-        &mut self,
-        pump: &mut StreamState<TextCompletionError>,
-    ) -> Result<Option<StreamChunk>, GenericError> {
-        let first = !mem::replace(&mut self.opened, true);
-        duration::check(&self.errors, self.duration)?;
-        next_chunk(pump)
-            .await
-            .transpose()
-            .map_err(|error| self.errors.iteration(error, first))
-    }
-
     async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let Some(mut pump) = self.pump.take() else {
             if mem::take(&mut self.exhaustion_pending) {
@@ -273,7 +267,7 @@ impl TextStream {
             }
             return Ok(None);
         };
-        while let Some(chunk) = self.read_chunk(&mut pump).await? {
+        while let Some(chunk) = assembly::read_chunk(self, &mut pump).await? {
             if self.decoded.is_none() && chunk.usage.is_some() {
                 return assembly::finalize(self, pump, Some(chunk)).await;
             }

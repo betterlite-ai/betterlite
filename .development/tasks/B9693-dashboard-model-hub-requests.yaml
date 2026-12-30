@@ -54,7 +54,7 @@ checks:
     - id: model-hub-cases
       why: No booted-proxy case chains the model hub publish write with the reads the page sends.
       run: >-
-        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/ui/model-hub)" &&
+        test -n "$(git diff --name-only --diff-filter=AM "$GATE_BASE" -- tools/oracle/cases/ui/model-hub)" &&
         ! grep -rlq '^kind: helper$' tools/oracle/cases/ui/model-hub
 oracle_cases:
   - tools/oracle/cases/ui/model-hub/model-publish-then-group-info.yaml

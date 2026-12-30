@@ -50,6 +50,8 @@ pub(crate) struct ChatCalls {
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) counter: Arc<Counter>,
     pub(crate) anthropic: Arc<AnthropicRuntime>,
+    pub(crate) owns_bedrock: bool,
+    pub(crate) bedrock_key: Option<String>,
     pub(crate) regional: Arc<RegionalRuntime>,
     pub(crate) self_hosted: Arc<SelfHostedRuntime>,
     pub(crate) subscription: Arc<SubscriptionRuntime>,
@@ -75,6 +77,8 @@ impl ChatCalls {
         let completion =
             CompletionExecutor::new(executor.client.clone(), Arc::clone(&executor.model_cost));
         Ok(Self {
+            owns_bedrock: Arc::ptr_eq(&state.executor, &executor),
+            bedrock_key: None,
             executor,
             counter: Arc::new(counter),
             anthropic: state.anthropic_runtime.runtime.clone()?,
@@ -89,6 +93,12 @@ impl ChatCalls {
                 .openai_chat_content
                 .openai_system_messages_first,
         })
+    }
+
+    fn apply_bedrock_key(&self, deployment: &mut ChatDeployment) {
+        if let Some(key) = &self.bedrock_key {
+            deployment.model_id.clone_from(key);
+        }
     }
 
     // every runtime a call through this port reaches, with the request's logging state an xAI failure posts on
@@ -117,9 +127,10 @@ impl ChatCall for ChatCalls {
 
     async fn complete(
         &self,
-        call: ChatCallInput<'_>,
+        mut call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatCompletionAnswer, ChatFailure> {
+        self.apply_bedrock_key(&mut call.deployment);
         let (result, upstream_headers, upstream_time) = answer_chat(
             &self.executor,
             call.request,
@@ -157,16 +168,16 @@ impl ChatCall for ChatCalls {
 
     async fn stream(
         &self,
-        call: ChatCallInput<'_>,
+        mut call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatStreamAnswer, ChatFailure> {
-        let executor = &self.executor;
-        if let Some(answered) = resolved_stream(executor, &call)? {
+        self.apply_bedrock_key(&mut call.deployment);
+        if let Some(answered) = resolved_stream(&self.executor, &call)? {
             return Ok(answered);
         }
         let started = Instant::now();
         let (result, upstream_headers) = provider_stream(
-            executor,
+            &self.executor,
             &call.deployment,
             call.request,
             control,

@@ -1,4 +1,5 @@
 use super::error::provider_status;
+use super::text_stream::pricing::Route;
 use super::{
     Answer, Executor, GenericCallExecutor, GenericError, GenericOutcome, GenericRequest, Json,
     RequestMap, SessionState, async_trait,
@@ -11,6 +12,8 @@ use super::{
     response_usage::ResponseTokens,
 };
 use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply, text_stream};
+use crate::cost::engine::Engine;
+use crate::cost::settings::{Settings, SettingsWire};
 use crate::embeddings::{
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
     response::routed_answer,
@@ -29,6 +32,7 @@ use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_stream_driver::synthetic::CHUNK_SIZE;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::error::StatusError;
 use betterlite_sdk::router_container::{
@@ -38,13 +42,20 @@ use betterlite_sdk::router_container::{
     stack::{Configs, NoCosts, SessionClock},
     transport::AsyncTransport,
 };
+use chrono::Utc;
 use std::{sync::Arc, time::Duration};
 pub(super) struct Resources {
     text: TextSession,
+    costs: Arc<Engine>,
     embeddings: EmbeddingSession,
     images: ImageSession,
     batches: Batches,
     tokens: Arc<ResponseTokens>,
+}
+pub(super) fn cost_engine(snapshot: Arc<CatalogSnapshot>) -> Result<Arc<Engine>, GenericError> {
+    let settings = Settings::build(SettingsWire::default()).map_err(internal)?;
+    settings.lookup.model_cost.store(snapshot);
+    Ok(Arc::new(Engine { settings }))
 }
 impl Resources {
     pub(super) fn build(settings: &str, state: &SessionState) -> Result<Self, GenericError> {
@@ -60,6 +71,7 @@ impl Resources {
             redactor: state.redactor.clone(),
         };
         Ok(Self {
+            costs: cost_engine(text.model_cost.load())?,
             text,
             embeddings,
             images,
@@ -110,8 +122,12 @@ impl Resources {
     }
     async fn text(&self, mut args: RequestMap, asynchronous: bool) -> Answer {
         let complete_response = text_reply::take_complete_response(&mut args)?;
+        let route = Route::take(&mut args, &self.text, Utc::now)?;
         let original_messages = text_options::project_prompt(&mut args)?;
-        let wire = text_options::prepare(args, &self.text).await?;
+        let mut wire = text_options::prepare(args, &self.text).await?;
+        if route.as_ref().is_some_and(|plan| plan.chat.is_some()) {
+            wire.arguments.custom_llm_provider = Some("text-completion-openai".to_owned());
+        }
         let globals = GlobalCredentials::default();
         let answer = text::prepare(&self.text, wire.arguments, &globals, None, true)
             .await
@@ -120,29 +136,25 @@ impl Resources {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
             buffered @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&buffered)?)),
             TextAnswer::Pending(pending) => {
-                let (deployment, mut request) = *pending;
-                request.request.acompletion = asynchronous;
+                let (deployment, mut prepared) = *pending;
+                prepared.request.acompletion = asynchronous;
                 // Token ID prompts have no text messages for the estimator.
-                let prompt = request
-                    .request
-                    .messages
-                    .as_ref()
-                    .and_then(|data| convert(data).ok());
                 let output = text_stream::Output {
+                    route,
+                    costs: Arc::clone(&self.costs),
+                    late_usage: false,
                     complete: complete_response,
-                    prompt,
+                    prompt: convert(&prepared.request.messages).ok().flatten(),
                     tokens: Arc::clone(&self.tokens),
                 };
-                text_stream::open(&self.text, &deployment, request, output).await
+                text_stream::open(&self.text, &deployment, prepared, output).await
             }
             TextAnswer::Chat { messages: fallback } => {
                 let messages = original_messages.unwrap_or(fallback);
+                let complete = Json::Bool(complete_response);
                 let fields = RequestMap::from([
                     ("router_chat_messages".to_owned(), Json::List(messages)),
-                    (
-                        "complete_response".to_owned(),
-                        Json::Bool(complete_response),
-                    ),
+                    ("complete_response".to_owned(), complete),
                 ]);
                 Ok(GenericOutcome::Json(Json::Object(fields)))
             }

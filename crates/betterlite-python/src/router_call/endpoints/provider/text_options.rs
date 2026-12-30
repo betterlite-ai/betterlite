@@ -1,6 +1,6 @@
 pub(in crate::router_call::endpoints) mod bounds;
 use super::error::status;
-use super::fields::{argument, opt_text};
+use super::fields::{argument, opt_text, take_map, text_at};
 use super::{EndpointError, GenericError, Json, RequestMap, convert};
 use crate::completion::ports::SessionTimeouts;
 use crate::images::error::context;
@@ -8,19 +8,28 @@ use crate::moderation::convert::{SettingsWire, TextArguments, TextCallWire};
 use crate::moderation::session::TextSession;
 use crate::moderation::text::global_drop;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
+use betterlite_context::non_default_params::{
+    Params,
+    filters::{Endpoint, get_non_default_params, get_standard_openai_params, non_default_kwargs},
+    pre_process::{PreProcessOptions, PreProcessRequest, pre_process_non_default_params},
+};
+use betterlite_core::api::responses_parameters::nested::apply_nested_drop_params;
 use betterlite_core::message_utilities::small_helpers::should_run_mock_completion;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::identity::provider_id::ProviderId::{
     self, FireworksAi, TextCompletionInception, TextCompletionOpenai, TogetherAi,
 };
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_execution::failure::PreparationError;
 use betterlite_openai::text_completion_execution::http::headers::{ExtraHeaders, ScopedHeaders};
 use betterlite_openai::text_completion_execution::request::{
     self, Parameters, prepared::PreparedOptions,
 };
+use betterlite_openai::text_completion_transport::stream::TEXT_COMPLETION_PROVIDER;
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_router_ports::completion_ports::clients::TEXT_PRICING;
 use betterlite_sdk::completion_request::{
     call::PreparedTimeout,
     ports::{CompletionTimeout as _, TimeoutRequest},
@@ -61,6 +70,42 @@ pub(super) fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>,
     Ok(Some(vec![original]))
 }
 
+pub(super) fn target<'model>(
+    model: &'model str,
+    custom: Option<&'model str>,
+    session: &TextSession,
+) -> (&'model str, &'model str) {
+    let (prefix, suffix) = model.split_once('/').unwrap_or(("openai", model));
+    let selected = custom.unwrap_or(prefix);
+    let bare = if prefix == selected { suffix } else { model };
+    let provider = match selected {
+        "openai" if !session.capabilities.chat_models.contains(bare) => TEXT_COMPLETION_PROVIDER,
+        other => other,
+    };
+    (provider, bare)
+}
+
+pub(super) fn stream_billing(
+    args: &mut RequestMap,
+) -> Result<Option<(RequestMap, RequestMap)>, GenericError> {
+    let Some(prices) = take_map(args, TEXT_PRICING)? else {
+        return Ok(None);
+    };
+    // Pricing reads the deployment's drop and allow lists before request preparation.
+    bounds::check_text_options(args)?;
+    let drops = names(args, "additional_drop_params")?;
+    if drops.iter().any(|key| key == "stream") {
+        return Ok(None);
+    }
+    let mut options = RequestMap::new();
+    if !drops.iter().any(|key| key == "service_tier")
+        && let Some(tier) = text_at(args, "service_tier")?
+    {
+        options.insert("service_tier".to_owned(), Json::Text(tier));
+    }
+    Ok(Some((prices, options)))
+}
+
 pub(in crate::router_call::endpoints) async fn prepare(
     mut args: RequestMap,
     session: &TextSession,
@@ -73,13 +118,7 @@ pub(in crate::router_call::endpoints) async fn prepare(
     if !model.contains('/') {
         custom.get_or_insert_with(|| "openai".to_owned());
     }
-    let (prefix, suffix) = model.split_once('/').unwrap_or(("openai", model));
-    let selected = custom.as_deref().unwrap_or(prefix);
-    let bare = if prefix == selected { suffix } else { model };
-    let provider = match selected {
-        "openai" if !session.capabilities.chat_models.contains(bare) => "text-completion-openai",
-        other => other,
-    };
+    let (provider, bare) = target(model, custom.as_deref(), session);
     let fields = &mut arguments.extra;
     arguments.timeout = deadline(requested.as_ref(), fields, provider)?;
     let global = global_drop(session, arguments.global_drop_params.as_ref());
@@ -136,17 +175,26 @@ async fn filter(
     global: bool,
     (scoped, extra): (&ScopedHeaders, Option<&ExtraHeaders>),
 ) -> Result<PreparedOptions, GenericError> {
+    let params = convert(fields)?;
     let result = if let Ok(
         id @ (FireworksAi | TogetherAi | TextCompletionOpenai | TextCompletionInception),
     ) = provider.parse()
     {
         let preparation = parameters(session, id, model, fields, global);
-        request::prepare(preparation, convert(fields)?, (scoped, extra)).await
+        request::prepare(preparation, params, (scoped, extra)).await
     } else {
-        // Chat handles its own parameter policy after the handoff, but validates affinity even on a mock.
-        scoped
-            .prepare(extra, &convert(fields)?, provider)
-            .map(|_| PreparedOptions::default())
+        // Routed OpenAI streams stay on this deployment. Other chat calls hand off the original arguments.
+        let prepared = scoped.prepare(extra, &params, provider);
+        let options = if provider == "openai" && fields.get("stream") == Some(&Json::Bool(true)) {
+            chat_options(params, &names(fields, "additional_drop_params")?)?
+        } else {
+            Object::new()
+        };
+        prepared
+            .map(|headers| PreparedOptions {
+                params: options,
+                headers,
+            })
             .map_err(PreparationError::Request)
     };
     result.map_err(|failure| match failure {
@@ -157,6 +205,25 @@ async fn filter(
         }
         PreparationError::Request(error) => status(Some(error.status), error.message),
     })
+}
+
+fn chat_options(mut params: Params, paths: &[String]) -> Result<Object, GenericError> {
+    params.remove("engine");
+    let request = PreProcessRequest {
+        passed_params: &get_non_default_params(&get_standard_openai_params(&params)),
+        special_params: &non_default_kwargs(&params, Endpoint::Completion),
+        custom_llm_provider: "openai",
+        additional_drop_params: paths,
+        provider_config: None,
+    };
+    let options = PreProcessOptions {
+        remove_sensitive_keys: false,
+        add_provider_specific_params: true,
+    };
+    let input =
+        pre_process_non_default_params(&request, options).map_err(EndpointError::Invalid)?;
+    let filtered = apply_nested_drop_params(input, paths).map_err(EndpointError::Invalid)?;
+    convert(&filtered)
 }
 
 fn parameters<'call>(
@@ -184,6 +251,13 @@ fn parameters<'call>(
         capabilities: &session.catalog,
         catalog: &session.capabilities,
         defaults: DeploymentDropPolicy::default(),
+    }
+}
+
+pub(super) fn names(fields: &RequestMap, key: &str) -> Result<Vec<String>, GenericError> {
+    match fields.get(key) {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(value) => convert(value),
     }
 }
 
