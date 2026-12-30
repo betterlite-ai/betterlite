@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, io, mem, sync::Arc, time::Duration};
+use std::{collections::VecDeque, io, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -31,7 +31,7 @@ use betterlite_tokenizer::count::Counter;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
-use super::render::{RelayModel, close, next_batch, stream_models};
+use super::render::{RelayModel, close, next_batch};
 use crate::app::inference::chat_stream::hidden_params;
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
@@ -60,8 +60,9 @@ impl FrameSource<io::Error> for RelaySource {
         for event in events {
             if event == b"[DONE]" {
                 let tracker = &self.executor.client.tracker;
-                for frame in close(mem::take(&mut self.usage), &self.counter, tracker).await? {
-                    pending.push_back(self.model.frame(frame)?);
+                let (frames, wrapper) = close(&mut self.usage, &self.counter, tracker).await?;
+                for frame in frames {
+                    pending.push_back(self.model.frame(frame, wrapper.clone())?);
                 }
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
                 return Ok(true);
@@ -77,7 +78,7 @@ impl FrameSource<io::Error> for RelaySource {
                 Event::Chunk(bytes) => bytes,
             };
             if let (Some(chunk), _) = client_frame(&sanitized, "", &mut self.usage, &self.origin)? {
-                pending.push_back(self.model.frame(chunk)?);
+                pending.push_back(self.model.frame(chunk, None)?);
             }
         }
         Ok(false)
@@ -132,15 +133,15 @@ pub(super) fn relay_bytes(
     let hidden = hidden_params(deployment, &answer.upstream_headers);
     let header = hidden_response_cost(Some(&hidden)).ok().flatten();
     let limit = executor.client.limits.body_bytes;
-    let model = stream_models(deployment);
+    let provider = Some(deployment.provider.clone());
     let source = RelaySource {
         upstream: answer.body,
         origin: Origin::from(deployment),
         counter,
         executor,
         parser: SseParser::default(),
-        model: RelayModel::new(request, deployment, &hidden),
-        usage: Accumulator::new(include, &request.messages, header, limit, model),
+        model: RelayModel::new(request, &deployment.model_group, &hidden),
+        usage: Accumulator::new(include, &request.messages, header, limit, provider),
     };
     stream::unfold(Pump::new(source), next_frame)
 }

@@ -1,14 +1,15 @@
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_foundry::model_router::is_model_router_call;
 use betterlite_http::{error::HttpError, proxy::timed_out};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::stream::SseParser;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
 use futures_util::stream::BoxStream;
-use std::io;
 use std::sync::Arc;
 use std::time::SystemTime;
+use std::{io, mem};
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
@@ -19,7 +20,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::chat::ChatStreamAnswer;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::deployment::Provider;
 use futures_util::StreamExt as _;
 
 use super::relay::relay_bytes;
@@ -44,7 +44,6 @@ pub(crate) async fn render_stream(
     state: &ChatRouteState,
     prepared: PreparedChat,
 ) -> Response {
-    // The generator already has the path model in pre-call data and may skip restamping.
     let request = prepared.request;
     let (stepped, stream) = (prepared.stepped, prepared.stream);
     let mut resolved = route_headers(&answer, deployment, call);
@@ -86,29 +85,21 @@ pub(super) struct RelayModel {
 }
 
 impl RelayModel {
-    pub(super) fn new(
-        request: &ChatRequest,
-        deployment: &ChatDeployment,
-        hidden: &JsonObject,
-    ) -> Self {
-        let model = request.model.as_ref().unwrap_or(&deployment.model_group);
+    pub(super) fn new(request: &ChatRequest, group: &str, hidden: &JsonObject) -> Self {
+        let model = request.model.as_deref().unwrap_or(group);
         let data = transcode(&request.passthrough)
             .inspect_err(|error| tracing::warn!(%error, "cannot read stream model options"))
             .unwrap_or_default();
         Self {
-            requested: model.clone(),
+            requested: model.to_owned(),
             data,
             fallback: fallback_metadata(hidden),
             mismatch_logged: false,
         }
     }
 
-    pub(super) fn frame(&mut self, body: JsonObject) -> io::Result<Bytes> {
-        let mut item = StreamItem::Chunk(StreamChunk {
-            body,
-            kind: ChunkKind::ModelStream,
-            hidden: JsonObject::new(),
-        });
+    pub(super) fn frame(&mut self, body: JsonObject, wrapper: Option<String>) -> io::Result<Bytes> {
+        let mut item = stream_chunk(body, JsonObject::new(), wrapper);
         let input = RestampInput {
             requested_model: &self.requested,
             request_data: &self.data,
@@ -218,25 +209,33 @@ pub(super) async fn next_batch(
 }
 
 pub(super) async fn close(
-    mut collected: Accumulator,
+    usage: &mut Accumulator,
     counter: &Arc<Counter>,
     tracker: &TaskTracker,
-) -> io::Result<Vec<JsonObject>> {
+) -> io::Result<(Vec<JsonObject>, Option<String>)> {
     let tokens = Arc::clone(counter);
-    tracker
+    let mut collected = mem::take(usage);
+    let wrapper = collected.frame_model(true).map(str::to_owned);
+    let frames = tracker
         .spawn_blocking(move || Handle::current().block_on(collected.finish(tokens.as_ref())))
         .await
         .map_err(io::Error::other)?
-        .map_err(io::Error::other)
+        .map_err(io::Error::other)?;
+    Ok((frames, wrapper))
 }
 
-pub(super) fn stream_models(deployment: &ChatDeployment) -> (&str, Option<&str>) {
-    match &deployment.provider {
-        Provider::OpenAi { model } => (model, None),
-        Provider::Unsupported { model } => match model.split_once('/') {
-            Some(("azure" | "azure_ai", name)) => ("", Some(name)),
-            Some((_, name)) => (name, None),
-            None => (model, None),
-        },
+pub(super) fn stream_chunk(
+    mut body: JsonObject,
+    hidden: JsonObject,
+    wrapper: Option<String>,
+) -> StreamItem {
+    if let Some(name) = wrapper {
+        body.insert("model".to_owned(), Json::Text(name));
     }
+    body.shift_remove("_hidden_params");
+    StreamItem::Chunk(StreamChunk {
+        body,
+        kind: ChunkKind::ModelStream,
+        hidden,
+    })
 }

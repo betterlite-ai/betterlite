@@ -2,6 +2,7 @@ use std::mem;
 
 use betterlite_http::{error::HttpError, proxy::limits::TransportLimits};
 use betterlite_logging::fields::usage::{parse::usage_from_mapping, project::usage_json};
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::stream::chunk::{Choice, Chunk, ChunkError, Delta};
 use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_redact::error::RedactionError;
@@ -38,8 +39,7 @@ pub enum ClosingError {
 type ClosingFrames = Result<Vec<JsonObject>, ClosingError>;
 
 pub struct Accumulator {
-    assembly_model: String,
-    wrapper_model: Option<String>,
+    provider: Option<Provider>,
     chunks: Option<Vec<StreamRecord>>,
     cost: Option<Decimal>,
     closing: Option<Chunk>,
@@ -53,7 +53,7 @@ pub struct Accumulator {
 impl Default for Accumulator {
     fn default() -> Self {
         let limit = TransportLimits::DEFAULT.body_bytes;
-        Self::new(true, &None::<()>, None, limit, ("", None))
+        Self::new(true, &None::<()>, None, limit, None)
     }
 }
 
@@ -64,15 +64,14 @@ impl Accumulator {
         messages: &M,
         header: Option<Decimal>,
         limit: usize,
-        (model, wrapper_model): (&str, Option<&str>),
+        provider: Option<Provider>,
     ) -> Self
     where
         M: Serialize,
     {
         let decoded = serde_json::to_value(messages).and_then(serde_json::from_value);
         Self {
-            assembly_model: model.to_owned(),
-            wrapper_model: wrapper_model.map(str::to_owned),
+            provider,
             messages: decoded.ok(),
             chunks: include_usage.then(Vec::new),
             cost: header.filter(|cost| *cost > Decimal::ZERO),
@@ -84,17 +83,31 @@ impl Accumulator {
         }
     }
 
+    // Azure changes the live model on provider chunks, but the wrapper caches its initial name.
+    #[must_use]
+    pub fn frame_model(&self, rebuilt: bool) -> Option<&str> {
+        match self.provider.as_ref()? {
+            Provider::OpenAi { model } => Some(model),
+            Provider::Unsupported { model } => match model.split_once('/') {
+                Some(("azure" | "azure_ai", _)) if !rebuilt => None,
+                Some((_, name)) => Some(name),
+                None => Some(model),
+            },
+        }
+    }
+
     pub fn push(
         &mut self,
         event: &[u8],
-        alias: &str,
+        model: &str,
         mode: UsageMode,
     ) -> Result<(Option<JsonObject>, Option<JsonObject>), ChunkError> {
         let remaining = self.remaining.checked_sub(event.len());
         self.remaining = remaining
             .ok_or_else(|| serde_json::Error::custom("chat stream exceeded the body limit"))?;
         let incoming: Incoming<StreamTokens> = serde_json::from_slice(event)?;
-        let Some(mut projected) = parse_body(incoming.body, &self.assembly_model, true)? else {
+        let ordinary = self.frame_model(false).unwrap_or(model);
+        let Some(mut projected) = parse_body(incoming.body, ordinary, true)? else {
             return Ok((None, None));
         };
         let show = self.visible(&mut projected)?;
@@ -107,9 +120,9 @@ impl Accumulator {
         let mut body = projected.render(mode)?;
         let usage = incoming.usage.map(|report| self.record_usage(report));
         let rebuilt = usage.is_some();
-        let model = &projected.chunk.model;
+        let model_name = &projected.chunk.model;
         let private = if rebuilt {
-            Some(log_frame(event, show.then_some(&body), model)?)
+            Some(log_frame(event, show.then_some(&body), model_name)?)
         } else {
             show.then(|| body.clone())
         };
@@ -118,10 +131,7 @@ impl Accumulator {
             chunks.push(serde_json::from_slice(&record)?);
         }
         let _discarded = projected.chunk.service_tier.take_if(|_| !show);
-        if rebuilt && let Some(wrapper) = &self.wrapper_model {
-            body.insert("model".to_owned(), Json::Text(wrapper.clone()));
-        }
-        self.keep_identity(projected.chunk, alias, &mut body);
+        self.keep_identity(projected.chunk, &mut body, rebuilt);
         Ok((show.then_some(body), private))
     }
 
@@ -174,14 +184,13 @@ impl Accumulator {
             && matches!(error, HttpError::Request(_))
     }
 
-    fn keep_identity(&mut self, mut chunk: Chunk, alias: &str, body: &mut JsonObject) {
-        if !alias.is_empty() {
-            alias.clone_into(&mut chunk.model);
-            body.insert("model".to_owned(), Json::Text(chunk.model.clone()));
+    fn keep_identity(&mut self, mut chunk: Chunk, body: &mut JsonObject, rebuilt: bool) {
+        let selected = self.frame_model(rebuilt);
+        if let Some(name) = selected.filter(|name| *name != chunk.model) {
+            body.insert("model".to_owned(), Json::Text(name.to_owned()));
         }
-        if let Some(previous) = self.closing.take() {
-            chunk.service_tier = chunk.service_tier.or(previous.service_tier);
-        }
+        let prior = self.closing.take().and_then(|last| last.service_tier);
+        chunk.service_tier = chunk.service_tier.or(prior);
         self.closing = Some(chunk);
     }
 
@@ -190,13 +199,6 @@ impl Accumulator {
             let closing = self.closing.as_ref();
             last.system_fingerprint = closing.and_then(|chunk| chunk.system_fingerprint.clone());
         }
-    }
-
-    // The generator logs the served model before stamping the synthesized stop and usage report.
-    pub fn take_for_logging(&mut self) -> (Self, Option<String>) {
-        let mut collected = mem::take(self);
-        let wrapper = collected.wrapper_model.take();
-        (collected, wrapper)
     }
 
     pub async fn finish(&mut self, counter: &dyn UsageTokenCounter) -> ClosingFrames {
@@ -211,7 +213,6 @@ impl Accumulator {
             finish_reason,
             logprobs: None,
         };
-        body.model = finished.wrapper_model.take().unwrap_or(body.model);
         if !finished.sent_last_chunk {
             let pending = finished.finish_reason.take();
             body.choices = vec![empty(Some(pending.unwrap_or_else(|| String::from("stop"))))];

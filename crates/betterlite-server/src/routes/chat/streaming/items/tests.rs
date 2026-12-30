@@ -294,8 +294,8 @@ async fn requested_estimate_closes_both_callers(
     assert_eq!(items.len(), 3);
     check_logged_model(&log, model);
     let body = serde_json::to_value(&last_chunk(&items).body).unwrap();
-    let azure = matches!(provider, "azure" | "azure_ai");
-    assert_eq!(body["model"], if azure { "test" } else { "chat" });
+    let wrapper = if provider == "openai" { model } else { "test" };
+    assert_eq!(body["model"], wrapper);
     let closing: Closing = serde_json::from_value(body).unwrap();
     let count = closing.usage.completion_tokens;
     if let Some(tokens) = expected {
@@ -889,9 +889,7 @@ async fn priced_usage_alone_still_emits_stop(#[case] include: bool) {
     assert_eq!(parsed.pointer("/usage/total_tokens").unwrap(), 7_i64);
     assert_eq!(parsed.pointer("/usage/cost").unwrap(), 0_i64);
     if include {
-        let mut visible = billed.clone();
-        visible.insert("model".to_owned(), Json::Text("chat".to_owned()));
-        assert_eq!(&last_chunk(&frames).body, &visible);
+        assert_eq!(&last_chunk(&frames).body, billed);
     }
 }
 

@@ -825,12 +825,11 @@ async fn chunk_log_keeps_chunk_order() {
     let after_done = sse(&[FIRST, LAST, DONE, FIRST]);
     let bodies: Vec<_> = items_over(&state, after_done, &log, &tracker)
         .map(|item| {
-            let Ok(StreamItem::Chunk(mut chunk)) = item else {
+            let Ok(StreamItem::Chunk(chunk)) = item else {
                 panic!("not a chunk: {item:?}");
             };
             let model = Json::Text("gpt-4o-mini".to_owned());
-            let alias = chunk.body.insert("model".to_owned(), model);
-            assert_eq!(alias, Some(Json::Text("chat".to_owned())));
+            assert_eq!(chunk.body.get("model"), Some(&model));
             chunk.body
         })
         .collect()

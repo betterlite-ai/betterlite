@@ -84,60 +84,66 @@ struct Closing {
     service_tier: Option<String>,
 }
 
+const OPENAI: &str = "openai/gpt-4o-mini";
+const AZURE: &str = "azure/production";
+const MINI: &str = "gpt-4o-mini";
+
+enum Requested {
+    Body(&'static str),
+    Path(&'static str),
+}
+
 #[rstest]
-#[case::openai(
-    false,
-    "openai/gpt-4o-mini",
-    "model-router",
-    "gpt-4o-mini",
-    "gpt-4o-mini"
-)]
-#[case::azure_generator(false, "azure/production", "model-router", "up", "production")]
-#[case::azure_bare(true, "azure/production", "model-router", "up", "production")]
-#[case::alias_generator(false, "azure/production", "chat", "chat", "chat")]
-#[case::alias_bare(true, "azure/production", "chat", "chat", "chat")]
+// proxy_server.py:9435-9436 preserves streaming_handler.py:1425 and 730-737 even on OpenAI.
+#[case::openai_body(OPENAI, Requested::Body("model-router"), (MINI, MINI))]
+// streaming_handler.py:1351-1357 takes the served name until 2032-2034 rebuilds the delta.
+#[case::azure_body(AZURE, Requested::Body("model-router"), ("up", "production"))]
+// proxy_server.py:9355-9356 and 9435-9436 preserve the wrapper for a path-only router.
+#[case::openai_path(OPENAI, Requested::Path("model-router"), (MINI, MINI))]
+// streaming_handler.py:1716, 2196 and 2126 use the cached deployment for both closing frames.
+#[case::azure_path(AZURE, Requested::Path("model-router"), ("up", "production"))]
+// proxy_server.py:9457-9462 restores a direct OpenAI name on every frame.
+#[case::openai_direct(OPENAI, Requested::Body(MINI), (MINI, MINI))]
+// proxy_server.py:9462 restores the OpenAI prefix when the client explicitly sent it.
+#[case::openai_prefixed(OPENAI, Requested::Body(OPENAI), (OPENAI, OPENAI))]
+// proxy_server.py:9457-9462 restores the full requested Azure name, including its prefix.
+#[case::azure_direct(AZURE, Requested::Body(AZURE), (AZURE, AZURE))]
+// proxy_server.py:9462 also overrides Azure's served name for a direct deployment request.
+#[case::azure_short(AZURE, Requested::Body("production"), ("production", "production"))]
+// proxy_server.py:9351-9353 and 9462 restore ordinary body aliases.
+#[case::openai_body_alias(OPENAI, Requested::Body("chat"), ("chat", "chat"))]
+// proxy_server.py:9462 applies an ordinary body alias even to Azure's rebuilt frames.
+#[case::azure_body_alias(AZURE, Requested::Body("chat"), ("chat", "chat"))]
+// proxy_server.py:9355-9356 use the path when no client model was saved.
+#[case::openai_path_alias(OPENAI, Requested::Path("chat"), ("chat", "chat"))]
+// proxy_server.py:9355-9356 and 9462 also restore ordinary path aliases.
+#[case::azure_path_alias(AZURE, Requested::Path("chat"), ("chat", "chat"))]
 #[tokio::test]
-async fn router_path_keeps_served_model(
-    #[case] bare: bool,
+async fn chat_frame_models(
     #[case] deployment: &str,
-    #[case] group: &str,
-    #[case] original: &str,
-    #[case] rebuilt: &str,
+    #[case] requested: Requested,
+    #[case] expected: (&str, &str),
+    #[values(false, true)] bare: bool,
+    #[values((STOP, DONE), ("", DONE), ("", ""))] tail: (&str, &str),
 ) {
-    let request = path_request(group);
-    let body = model_stream(bare, deployment, group, request, (STOP, DONE)).await;
-    assert_frame_models(&body, original, rebuilt, original);
-}
-
-#[rstest]
-#[case::generator(false)]
-#[case::bare(true)]
-#[tokio::test]
-async fn router_body_keeps_wrapper(#[case] bare: bool) {
-    let group = "model-router";
-    let request = posted("/v1/chat/completions", &WITH_USAGE.replace("chat", group));
-    let body = model_stream(bare, "azure/production", group, request, (STOP, DONE)).await;
-    assert_frame_models(&body, "up", "production", "up");
-}
-
-#[rstest]
-#[case::generator_done(false, DONE)]
-#[case::generator_eof(false, "")]
-#[case::bare_done(true, DONE)]
-#[case::bare_eof(true, "")]
-#[tokio::test]
-async fn router_stop_uses_wrapper_model(#[case] bare: bool, #[case] end: &str) {
-    let group = "model-router";
-    let request = path_request(group);
-    let body = model_stream(bare, "azure/production", group, request, ("", end)).await;
-    assert_frame_models(&body, "up", "production", "production");
-}
-
-fn path_request(group: &str) -> Request<Body> {
-    posted(
-        &format!("/openai/deployments/{group}/chat/completions"),
-        r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
-    )
+    let (group, request) = match requested {
+        Requested::Body(name) => (
+            name,
+            posted("/v1/chat/completions", &WITH_USAGE.replace("chat", name)),
+        ),
+        Requested::Path(name) => (
+            name,
+            posted(
+                &format!("/openai/deployments/{name}/chat/completions"),
+                r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
+            ),
+        ),
+    };
+    let body = model_stream(bare, deployment, group, request, tail).await;
+    let (ordinary, rebuilt) = expected;
+    // streaming_handler.py:2196 synthesizes a stop only when the provider supplied none.
+    let stop = if tail.0.is_empty() { rebuilt } else { ordinary };
+    assert_frame_models(&body, ordinary, rebuilt, stop);
 }
 
 async fn model_stream(
@@ -147,12 +153,12 @@ async fn model_stream(
     request: Request<Body>,
     (stop, end): (&str, &str),
 ) -> String {
-    let frames = format!("{FIRST}{EARLY}{stop}{end}").replace("gpt-4o-mini", "up");
+    let frames = format!("{FIRST}{EARLY}{stop}{end}").replace(MINI, "up");
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let yaml = config(&upstream.address.to_string(), "")
         .replace("model_name: chat", &format!("model_name: {group}"))
-        .replace("openai/gpt-4o-mini", deployment);
+        .replace(OPENAI, deployment);
     let (app, state) = booted(&yaml).await;
     let router = if bare {
         chat_routes_with_call_id(state.chat_calls().unwrap(), false).unwrap()

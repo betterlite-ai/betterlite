@@ -1,4 +1,4 @@
-use super::render::{close, next_batch, stream_models};
+use super::render::{close, next_batch, stream_chunk};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
@@ -25,7 +25,7 @@ use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };
-use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+use crate::stream_chunks::StreamItem;
 
 type Item = Result<StreamItem, StreamFailure>;
 
@@ -71,11 +71,10 @@ where
     let header = hidden_response_cost(Some(&source.hidden)).ok().flatten();
     let messages = source.end.log.collected().messages;
     let limit = source.executor.client.limits.body_bytes;
-    let models = stream_models(deployment);
+    let model = Some(deployment.provider.clone());
     let mut reader = Reader {
         report: None,
-        usage: Accumulator::new(billing.pricing.is_none(), &messages, header, limit, models),
-        stamp_alias: models.1.is_none() && !source.model.is_empty(),
+        usage: Accumulator::new(billing.pricing.is_none(), &messages, header, limit, model),
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
@@ -111,8 +110,6 @@ struct Reader {
     buffered: IntoIter<Vec<u8>>,
     billing: Arc<Billing>,
     usage: Accumulator,
-    // Only the generator can decide whether to restamp a wrapper's per-frame models.
-    stamp_alias: bool,
     report: Option<JsonObject>,
 }
 
@@ -148,10 +145,9 @@ impl Reader {
                 Decoded::Chunk(body) => return Read::Visible(self.logged_chunk(body, None)),
                 Decoded::Skipped => {}
                 Decoded::Done => {
-                    let (collected, wrapper) = self.usage.take_for_logging();
                     let source = &self.source;
-                    let mut frames =
-                        match close(collected, &source.counter, &source.end.tracker).await {
+                    let (mut frames, wrapper) =
+                        match close(&mut self.usage, &source.counter, &source.end.tracker).await {
                             Ok(frames) => frames,
                             Err(error) => return Read::Failed(relay_failure(&error)),
                         };
@@ -207,7 +203,7 @@ impl Reader {
         Decoded::Skipped
     }
 
-    fn logged_chunk(&mut self, mut body: JsonObject, wrapper: Option<String>) -> StreamItem {
+    fn logged_chunk(&mut self, body: JsonObject, wrapper: Option<String>) -> StreamItem {
         let mut logged = self.report.take().unwrap_or_else(|| body.clone());
         if !self.source.hidden.is_empty() && !logged.contains_key("_hidden_params") {
             let hidden = Json::Object(self.source.hidden.clone());
@@ -221,16 +217,7 @@ impl Reader {
             .unwrap_or_else(PoisonError::into_inner)
             .chunks
             .push(logged);
-        let alias = self.stamp_alias.then(|| self.source.model.clone());
-        if let Some(name) = wrapper.or(alias) {
-            body.insert("model".to_owned(), Json::Text(name));
-        }
-        body.shift_remove("_hidden_params");
-        StreamItem::Chunk(StreamChunk {
-            body,
-            kind: ChunkKind::ModelStream,
-            hidden: self.source.hidden.clone(),
-        })
+        stream_chunk(body, self.source.hidden.clone(), wrapper)
     }
 }
 

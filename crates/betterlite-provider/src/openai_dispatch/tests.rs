@@ -33,6 +33,7 @@ use async_trait::async_trait;
 use betterlite_http::error::HttpError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::stream_usage_assembly::{UsageAssemblyError, UsageTokenCounter};
@@ -726,7 +727,7 @@ fn configured_body_limit_counts_successive_events() {
     let first = event(r#"[{"index":0,"delta":{"content":"paid"}}]"#, "null");
     let second = event(r#"[{"index":0,"delta":{"content":"more text"}}]"#, "null");
     let limit = first.len().checked_add(second.len()).unwrap();
-    let mut usage = Accumulator::new(true, &None::<()>, None, limit, ("", None));
+    let mut usage = Accumulator::new(true, &None::<()>, None, limit, None);
     usage
         .push(first.as_bytes(), "up", UsageMode::Typed)
         .unwrap();
@@ -739,17 +740,12 @@ fn configured_body_limit_counts_successive_events() {
 }
 
 #[rstest]
-#[case::openai(("gpt-3.5-turbo", None), "gpt-3.5-turbo")]
-#[case::azure(("", Some("production")), "up")]
-fn private_usage_keeps_the_assembly_model(
-    #[case] models: (&str, Option<&str>),
-    #[case] expected: &str,
-) {
-    let mut usage = Accumulator::new(true, &None::<()>, None, 0x1_0000, models);
+#[case::openai(Provider::OpenAi { model: "gpt-3.5-turbo".to_owned() }, "gpt-3.5-turbo")]
+#[case::azure(Provider::Unsupported { model: "azure/production".to_owned() }, "up")]
+fn private_usage_keeps_the_assembly_model(#[case] provider: Provider, #[case] expected: &str) {
+    let mut usage = Accumulator::new(true, &None::<()>, None, 0x1_0000, Some(provider));
     let report = event("[]", r#"{"cost":0.01}"#);
-    let (visible, held) = usage
-        .push(report.as_bytes(), "chat", UsageMode::Typed)
-        .unwrap();
+    let (visible, held) = usage.push(report.as_bytes(), "", UsageMode::Typed).unwrap();
     assert!(visible.is_none());
     let private = serde_json::to_value(held.unwrap()).unwrap();
     assert_eq!(private["model"], expected);
@@ -766,7 +762,7 @@ fn only_positive_header_prices_are_stamped(#[case] cost: i64, #[case] expected: 
         &["message"],
         Some(Decimal::from(cost)),
         0x1_0000,
-        ("", None),
+        None,
     );
     let stop = event(r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#, "null");
     usage
@@ -806,13 +802,7 @@ fn empty_extensions_do_not_make_a_priced_delta_visible() {
 #[case::unasked_unpriced(false, "null")]
 #[case::requested_unpriced(true, "null")]
 fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] report: &str) {
-    let mut usage = Accumulator::new(
-        include_usage,
-        &Vec::<String>::new(),
-        None,
-        0x1_0000,
-        ("", None),
-    );
+    let mut usage = Accumulator::new(include_usage, &Vec::<String>::new(), None, 0x1_0000, None);
     let combined = event(
         r#"[{"index":0,"delta":{"content":"hi"},"finish_reason":"length"}]"#,
         report,
