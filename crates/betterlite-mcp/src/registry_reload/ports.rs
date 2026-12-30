@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use super::cleanup::Registrations;
 use crate::openapi_tools::tool::OpenApiToolConfig;
+use crate::registry::servers::SharedRegistry;
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_record::MCPServer;
 use crate::tool_registry::handler::LocalTool;
@@ -61,6 +62,12 @@ pub enum ToolChange {
     Reload(StagedTools, ServerNames),
     Install(String, ServerTools, ServerNames),
     Remove { id: String, names: BTreeSet<String> },
+}
+
+// Merges a stored DCR client into the live config entry, as both config loads and reloads do.
+pub struct LiveHydration<'dcr, H> {
+    pub inner: &'dcr H,
+    pub registry: SharedRegistry,
 }
 
 pub trait CacheInvalidator: Send + Sync {

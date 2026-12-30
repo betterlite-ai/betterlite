@@ -266,7 +266,7 @@ impl CacheInvalidator for FakeCaches {
 #[derive(Default)]
 struct HydratorState {
     result: bool,
-    evict_from: Option<SharedRegistry>,
+    live_edit: Option<(SharedRegistry, fn(&mut ServerRegistry, &str))>,
     calls: Vec<String>,
 }
 
@@ -280,14 +280,14 @@ impl FakeHydrator {
         Self {
             state: Mutex::new(HydratorState {
                 result,
-                evict_from: None,
+                live_edit: None,
                 calls: Vec::new(),
             }),
         }
     }
 
-    fn evicting(self, registry: &SharedRegistry) -> Self {
-        self.state.lock().unwrap().evict_from = Some(Arc::clone(registry));
+    fn editing(self, registry: &SharedRegistry, edit: fn(&mut ServerRegistry, &str)) -> Self {
+        self.state.lock().unwrap().live_edit = Some((Arc::clone(registry), edit));
         self
     }
 
@@ -301,14 +301,13 @@ impl DcrHydrator for FakeHydrator {
         let mut state = self.state.lock().unwrap();
         state.calls.push(server.fields.server_id.clone());
         let result = state.result;
-        let evict_from = state.evict_from.clone();
+        let live_edit = state.live_edit.clone();
         drop(state);
-        if let Some(registry) = evict_from {
-            let mut held = registry.try_write().unwrap();
-            held.config_servers.shift_remove(&server.fields.server_id);
+        if let Some((registry, edit)) = live_edit {
+            edit(&mut registry.try_write().unwrap(), &server.fields.server_id);
         }
         if result {
-            server.fields.instructions = Some(String::from("hydrated"));
+            server.fields.client_id = Some(String::from("hydrated"));
         }
         ready(result)
     }

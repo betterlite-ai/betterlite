@@ -194,7 +194,7 @@ async fn swap_hydrates_config_servers() {
         .get("srv-cfg")
         .cloned()
         .unwrap();
-    assert_eq!(held.fields.instructions.as_deref(), Some("hydrated"));
+    assert_eq!(held.fields.client_id.as_deref(), Some("hydrated"));
     assert_eq!(fixture.hydrator.calls(), strings(&["srv-cfg"]));
     assert!(
         captured
@@ -224,7 +224,7 @@ async fn swap_skips_hydration_when_dcr_returns_false() {
         .get("srv-cfg")
         .cloned()
         .unwrap();
-    assert_eq!(held.fields.instructions, None);
+    assert_eq!(held.fields.client_id, None);
     assert_eq!(fixture.hydrator.calls(), strings(&["srv-cfg"]));
     assert!(!captured.text().contains("hydrated persisted DCR client"));
 }
@@ -233,7 +233,9 @@ async fn swap_skips_hydration_when_dcr_returns_false() {
 async fn swap_skips_write_back_when_config_server_disappears() {
     let mut fixture = test_fixture();
     let registry = Arc::clone(&fixture.registry);
-    fixture.hydrator = FakeHydrator::returning(true).evicting(&registry);
+    fixture.hydrator = FakeHydrator::returning(true).editing(&registry, |held, id| {
+        held.config_servers.shift_remove(id);
+    });
     fixture
         .put_config_server(server(
             r#"{"server_id":"srv-cfg","name":"cfg","transport":"http"}"#,
@@ -255,6 +257,49 @@ async fn swap_skips_write_back_when_config_server_disappears() {
     );
     assert_eq!(fixture.hydrator.calls(), strings(&["srv-cfg"]));
     assert!(!captured.text().contains("hydrated persisted DCR client"));
+}
+
+#[rstest]
+#[case::replaced(
+    |held: &mut ServerRegistry, id: &str| held.config_servers[id].fields.url = Some("https://replaced.test".to_owned()),
+    None,
+    |fields: &ServerFields| fields.url.as_deref() == Some("https://replaced.test")
+)]
+#[case::unrelated(
+    |held: &mut ServerRegistry, id: &str| held.config_servers[id].fields.instructions = Some("kept".to_owned()),
+    Some("hydrated"),
+    |fields: &ServerFields| fields.instructions.as_deref() == Some("kept")
+)]
+#[case::explicit(
+    |held: &mut ServerRegistry, id: &str| held.config_servers[id].fields.client_id = Some("explicit".to_owned()),
+    Some("explicit"),
+    |fields: &ServerFields| fields.url.is_none()
+)]
+#[case::blank(
+    |held: &mut ServerRegistry, id: &str| held.config_servers[id].fields.client_id = Some(String::new()),
+    Some("hydrated"),
+    |fields: &ServerFields| fields.url.is_none()
+)]
+#[tokio::test]
+async fn swap_hydration_merges_live_entry(
+    #[case] edit: fn(&mut ServerRegistry, &str),
+    #[case] client_id: Option<&str>,
+    #[case] survived: fn(&ServerFields) -> bool,
+) {
+    let mut fixture = test_fixture();
+    let registry = Arc::clone(&fixture.registry);
+    fixture.hydrator = FakeHydrator::returning(true).editing(&registry, edit);
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"srv-cfg","name":"cfg","transport":"http"}"#,
+        ))
+        .await;
+    fixture.rows.set(Vec::new());
+    let builder = fixture.builder();
+    fixture.mutator(&builder).reload().await.unwrap();
+    let held = registry.read().await.config_servers["srv-cfg"].clone();
+    assert_eq!(held.fields.client_id.as_deref(), client_id);
+    assert!(survived(&held.fields));
 }
 
 use axum::Router;
