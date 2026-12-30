@@ -76,7 +76,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, OnceCell};
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::ports::{BoxedToolLister, DbServerRows, HttpMetadataFetcher, ListedTools};

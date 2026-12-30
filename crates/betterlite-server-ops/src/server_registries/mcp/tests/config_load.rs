@@ -1,10 +1,13 @@
+use std::future::poll_fn;
 use std::sync::atomic::AtomicBool;
+use std::task::Poll;
 
 use axum::routing::MethodRouter;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::config_loader::error::ConfigError;
 use betterlite_mcp::discovery_slots::settings::ON_STARTUP_VARIABLE;
 use betterlite_mcp::server_utils::prefixes::compute_short_server_prefix;
+use futures_util::FutureExt as _;
 
 use super::error::McpRegistryError;
 
@@ -601,23 +604,51 @@ async fn queued_writer_keeps_ready_spec() {
         "archive":{{"server_id":"writer","transport":"http","url":"{writer}","spec_path":"{archive}"}},
         "docs":{{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":"{docs}"}}
     }}"#)).unwrap();
-    let contention = async {
-        first.started.notified().await;
-        let reading = live.servers.read().await;
-        first.resume.notify_one();
-        // The docs install queues behind this reader, then an admin write queues behind the install.
-        sleep(Duration::from_millis(100)).await;
-        let admin = async { drop(live.servers.write().await) };
-        let release = async move { drop(reading) };
-        tokio::join!(admin, release);
-        second.started.notified().await;
-        assert_routes(&live, "writer", "archive", "read").await;
-        assert_eq!(invoke(&live, "archive-read").await, "writer");
-        second.resume.notify_one();
-    };
-    run_overlapping(&live, &servers, contention).await.unwrap();
+    let contention = publish_with_writer(&live, &servers, &first, &second);
+    timeout(Duration::from_secs(10), contention).await.unwrap();
     assert_routes(&live, "reader", "docs", "read").await;
     tasks.shutdown().await;
+}
+
+async fn publish_with_writer(
+    live: &McpRegistry,
+    servers: &JsonValue,
+    first: &PendingDocument,
+    second: &PendingDocument,
+) {
+    let mut load = Box::pin(live.load_servers_from_config(servers, None));
+    let mut started = Box::pin(first.started.notified());
+    poll_fn(|context| {
+        assert!(load.as_mut().poll(context).is_pending());
+        started.as_mut().poll(context)
+    })
+    .await;
+    first.resume.notify_one();
+    let mut admin = Box::pin(live.servers.write());
+    poll_fn(|context| {
+        let reading = live.servers.try_read().unwrap();
+        assert!(load.as_mut().poll(context).is_pending());
+        // Tokio refuses new readers only once the docs writer is queued.
+        if live.servers.try_read().is_ok() {
+            return Poll::Pending;
+        }
+        assert!(admin.as_mut().poll(context).is_pending());
+        drop(reading);
+        Poll::Ready(())
+    })
+    .await;
+    let inspect = async {
+        let held = admin.await;
+        assert!(held.is_config_declared_server("reader"));
+        assert!(live.tools.get_tool("archive-read").is_some());
+        drop(held);
+        second.started.notified().await;
+        assert_routes(live, "writer", "archive", "read").await;
+        assert_eq!(invoke(live, "archive-read").await, "writer");
+        second.resume.notify_one();
+    };
+    let (result, ()) = tokio::join!(load, inspect);
+    result.unwrap();
 }
 
 #[tokio::test]
@@ -737,6 +768,46 @@ async fn startup_fetch_keeps_database_row() {
     assert!(live.servers.read().await.is_config_declared_server("id"));
     assert_server_name(&live, "id", "github").await;
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn stale_dcr_skips_discovery() {
+    let (database, mut live) = db_registry().await;
+    live.parts.spec_fetcher.validation = false;
+    let seed = r#"INSERT INTO "LiteLLM_MCPServerOAuthClient" (server_id, credentials)
+                  VALUES ('id', '{"client_id":"persisted"}')"#;
+    database.execute(seed, &[]).await.unwrap();
+    let mut tasks = JoinSet::new();
+    let (old, old_probes) = upstream(&mut tasks, "old").await;
+    let (new, new_probes) = upstream(&mut tasks, "new").await;
+    let spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let old_url = format!("{old}/tool");
+    let new_url = format!("{new}/tool");
+    let first = oauth_config(&old_url, "");
+    let replacement = oauth_config(&new_url, &spec.url);
+    // With no spec or inline discovery, the first I/O is the persisted client lookup.
+    let mut older = Box::pin(live.load_servers_from_config(&first, None));
+    assert!(older.as_mut().now_or_never().is_none());
+    assert_eq!(registered_urls(&live).await, [Some(old_url)]);
+    let finish_older = async {
+        spec.started.notified().await;
+        older.await.unwrap();
+        drain(&live).await;
+        assert_eq!(old_probes.load(Ordering::SeqCst), 0);
+        assert_eq!(new_probes.load(Ordering::SeqCst), 0);
+        assert_eq!(registered_urls(&live).await, [Some(new_url)]);
+        spec.resume.notify_one();
+    };
+    run_overlapping(&live, &replacement, finish_older)
+        .await
+        .unwrap();
+    drain(&live).await;
+    assert_eq!(new_probes.load(Ordering::SeqCst), 1);
+    let current = snapshot(&live).await;
+    let server = current.server_by_id("id", None).unwrap();
+    assert_eq!(server.fields.client_id.as_deref(), Some("persisted"));
+    tasks.shutdown().await;
+    database.close().await.unwrap();
 }
 
 #[tokio::test]

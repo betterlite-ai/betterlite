@@ -20,18 +20,23 @@ where
             let held = registry.read().await;
             held.config_servers.get(&server_id).cloned()
         };
-        let Some(mut server) = stored else {
+        let Some(original) = stored else {
             continue;
         };
+        let mut server = original.clone();
         if !dcr.hydrate(&mut server).await {
             continue;
         }
-        {
-            let mut table = registry.write().await;
-            if let Some(entry) = table.config_servers.get_mut(&server_id) {
-                entry.clone_from(&server);
-            }
+        let mut table = registry.write().await;
+        // A replacement may have installed while the persisted client lookup was in flight.
+        let Some(entry) = table.config_servers.get_mut(&server_id) else {
+            continue;
+        };
+        if *entry != original {
+            continue;
         }
+        *entry = server;
+        drop(table);
         tracing::debug!(
             "hydrated persisted DCR client onto config MCP server server_id={server_id}"
         );

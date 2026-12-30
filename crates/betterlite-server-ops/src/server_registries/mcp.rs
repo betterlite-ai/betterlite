@@ -81,6 +81,8 @@ pub struct McpRegistryInputs<'inputs, L> {
 // LiteLLM's global_mcp_server_manager and global_mcp_tool_registry: one value per process, every reader holds this Arc
 pub struct McpRegistry {
     pub servers: SharedRegistry,
+    // Tool publication can reconcile an older origin, but only installation owns the discovery slot.
+    pub installs: Mutex<BTreeMap<String, Arc<ConfigOrigin>>>,
     // Access group routes mount synchronously after a database reload can already have shadowed a config id.
     pub config_servers: RwLock<BTreeMap<String, MCPServer>>,
     pub tools: Arc<ToolRegistry>,
@@ -120,6 +122,7 @@ impl McpRegistry {
         let parts = collaborators(inputs, fetcher, discovery, &held);
         Ok(Self {
             servers: held.servers,
+            installs: Mutex::default(),
             config_servers: RwLock::default(),
             tools: held.tools,
             owners: held.owners,

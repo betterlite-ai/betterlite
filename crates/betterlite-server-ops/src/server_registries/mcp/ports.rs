@@ -102,15 +102,16 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
             tracing::error!("Missing MCP configuration for {server_id}");
             return;
         };
-        let latest = &live.parts.sink.latest;
-        let mut revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let sink = &live.parts.sink;
+        let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let id = server_id.to_owned();
-        let previous = revisions.insert(id.clone(), Arc::clone(&origin));
+        let previous = latest.insert(id.clone(), Arc::clone(&origin));
         if previous.is_some_and(|prior| prior != origin) {
-            let change = ToolChange::RetireConfig(id.clone());
-            live.parts.sink.publish_tools(change, &live.owners);
+            sink.publish_tools(ToolChange::RetireConfig(id.clone()), &live.owners);
         }
-        drop(revisions);
+        drop(latest);
+        let mut revisions = live.installs.lock().unwrap_or_else(PoisonError::into_inner);
+        revisions.insert(id.clone(), Arc::clone(&origin));
         batch.accepted.push((id.clone(), Arc::clone(&origin)));
         batch.staged.push((id, ServerTools::new(), origin));
     }
@@ -118,7 +119,7 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
 
 pub(super) fn prime_accepted(load: &ConfigLoad<'_>, held: &ServerRegistry) {
     let batch = load.batch.lock().unwrap_or_else(PoisonError::into_inner);
-    let latest = &load.live.parts.sink.latest;
+    let latest = &load.live.installs;
     let revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
     let served = held.get_registry();
     for (id, origin) in &batch.accepted {
