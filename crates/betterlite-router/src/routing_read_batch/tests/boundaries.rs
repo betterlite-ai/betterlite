@@ -876,6 +876,18 @@ fn backfill_reads_hits_before_writing() {
 }
 
 #[test]
+fn backfill_keeps_a_hit_at_its_deadline() {
+    let clock = TestClock::new();
+    let memory = tier(&clock, Some(10.0_f64), 10.0);
+    let resident = key("a");
+    seed(&memory, &resident, counter(1));
+    clock.set(10.0_f64);
+    memory.backfill(slice::from_ref(&resident), &values(&[("a", 2)]));
+    let kept = memory.batch_get(slice::from_ref(&resident));
+    assert_eq!(kept, [Some(counter(1))]);
+}
+
+#[test]
 fn release_restores_in_reservation_order() {
     let clock = TestClock::new();
     let reads = tier_capped(&clock, DEFAULT_MAX_LOCAL_ENTRIES, 2);

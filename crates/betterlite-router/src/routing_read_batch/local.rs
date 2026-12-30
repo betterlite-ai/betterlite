@@ -163,28 +163,31 @@ where
                 promoted.insert(key, value);
             }
         }
-        self.promote(&promoted);
+        let now = (self.clock)();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.promote(&mut state, &promoted, now);
     }
 
     // _backfill_prefetched_cache: every local hit is read before the first write can evict one
     pub fn backfill(&self, keys: &[RouteKey], values: &BTreeMap<RouteKey, V>) {
-        let local = self.batch_get(keys);
+        let now = (self.clock)();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut missed = IndexMap::new();
-        for (key, stored) in keys.iter().zip(&local) {
-            if stored.is_none()
-                && let Some(value) = values.get(key)
-            {
+        for key in keys {
+            let live = state
+                .entries
+                .get(key)
+                .is_some_and(|entry| now <= entry.expires_at);
+            if !live && let Some(value) = values.get(key) {
                 missed.insert(key, value);
             }
         }
-        self.promote(&missed);
+        self.promote(&mut state, &missed, now);
     }
 
-    fn promote(&self, promoted: &IndexMap<&RouteKey, &V>) {
-        let now = (self.clock)();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+    fn promote(&self, state: &mut TierState<V>, promoted: &IndexMap<&RouteKey, &V>, now: f64) {
         for (key, value) in promoted {
-            insert(&mut state, key, value, now, self.settings);
+            insert(state, key, value, now, self.settings);
         }
     }
 }
