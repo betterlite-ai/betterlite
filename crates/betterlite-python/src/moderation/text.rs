@@ -155,10 +155,7 @@ async fn answer_for(
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
     // text.py marks an atext_completion call, since its iterator maps failures differently
-    let asynchronous = matches!(
-        arguments.extra.shift_remove("acompletion"),
-        Some(Json::Bool(true))
-    );
+    let asynchronous = arguments.extra.shift_remove("acompletion") == Some(Json::Bool(true));
     // a mock entry answers before any provider runs, and the SDK completion entry on the chat path applies it
     let answered = ["mock_response", "mock_tool_calls", "mock_timeout"]
         .iter()
@@ -192,36 +189,32 @@ async fn answer_for(
         selected.litellm_model = requested;
         return Ok(TextAnswer::Pending(Box::new((selected, transport))));
     }
-    // main.py's sync wrapper names the inner model and provider, its async iterator the caller's model and openai
-    let (model, provider) = match (asynchronous, facts.provider) {
-        (true, _) => (requested, "openai"),
-        (false, "openai") => (format!("text-completion-openai/{}", facts.model), "openai"),
-        (false, provider) => (requested, provider),
-    };
-    let named = CallFacts {
-        model: &model,
-        provider,
-    };
-    sent_text(
-        session,
-        deployment,
-        transport,
-        (facts, &named, asynchronous),
-    )
-    .await
+    let names = (facts, requested, asynchronous);
+    sent_text(session, deployment, transport, names).await
 }
 
 async fn sent_text(
     session: &TextSession,
     deployment: &ChatDeployment,
     transport: PreparedText,
-    names: (&CallFacts<'_>, &CallFacts<'_>, bool),
+    (facts, requested, asynchronous): (&CallFacts<'_>, String, bool),
 ) -> Result<TextAnswer, CallFailure> {
     let flag = transport.request.optional_params.get("stream");
     if flag.is_some_and(|value| value.as_bool() == Some(true)) {
+        // main.py's sync wrapper names the inner model and provider, its async iterator the caller's model and openai
+        let (model, provider) = match (asynchronous, facts.provider) {
+            (true, _) => (requested, "openai"),
+            (false, "openai") => (format!("text-completion-openai/{}", facts.model), "openai"),
+            (false, provider) => (requested, provider),
+        };
+        let named = CallFacts {
+            model: &model,
+            provider,
+        };
+        let names = (facts, &named, asynchronous);
         return streamed_text(session, deployment, transport, names).await;
     }
-    let (facts, redactor) = (names.0, &session.redactor);
+    let redactor = &session.redactor;
     let call = CompletionSend {
         deployment,
         streamed: false,
