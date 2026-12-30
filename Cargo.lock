@@ -5666,6 +5666,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-http",
  "opentelemetry_sdk",
+ "percent-encoding",
  "quick-xml",
  "rand 0.10.3",
  "redis",

@@ -1,0 +1,76 @@
+kind: http_scenario
+name: managed-hook-absent
+config: |-
+  general_settings: {master_key: oracle-master}
+  model_list: []
+env: {}
+steps:
+  - name: unified-delete
+    request:
+      method: DELETE
+      path: /vertex_ai/v1/files/bGl0ZWxsbV9wcm94eTpm
+      headers: &auth {authorization: Bearer oracle-master}
+    upstream: []
+    compare: &missing
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+      body: whole
+  - name: unified-metadata
+    request:
+      method: GET
+      path: /v1/files/bGl0ZWxsbV9wcm94eTpm?custom_llm_provider=vertex_ai
+      headers: *auth
+    upstream: []
+    compare: *missing
+  - name: unified-content
+    request:
+      method: GET
+      path: /files/bGl0ZWxsbV9wcm94eTpm/content
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: provider-unified-metadata
+    request:
+      method: GET
+      path: /vertex_ai/v1/files/bGl0ZWxsbV9wcm94eTpm
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: short-unified-metadata
+    request:
+      method: GET
+      path: /files/bGl0ZWxsbV9wcm94eTpm
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: versioned-unified-delete
+    request:
+      method: DELETE
+      path: /v1/files/bGl0ZWxsbV9wcm94eTpm
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: short-unified-delete
+    request:
+      method: DELETE
+      path: /files/bGl0ZWxsbV9wcm94eTpm
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: provider-unified-content
+    request:
+      method: GET
+      path: /vertex_ai/v1/files/bGl0ZWxsbV9wcm94eTpm/content
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: versioned-unified-content
+    request:
+      method: GET
+      path: /v1/files/bGl0ZWxsbV9wcm94eTpm/content
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing

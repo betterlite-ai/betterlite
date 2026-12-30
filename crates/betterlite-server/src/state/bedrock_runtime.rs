@@ -1,9 +1,12 @@
 use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_openai::compatible_wire::system_clock;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use betterlite_config::sections::bedrock_settings::AwsSettings;
+use betterlite_config::sections::claude_platform_inputs::PlatformInputs;
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
@@ -21,7 +24,8 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
     if let Ok(runtime) = &mut slot.runtime
         && let Some(chat) = Arc::get_mut(runtime)
     {
-        chat.bedrock = Some(bedrock_runtime(config, shared, executor));
+        let bedrock = bedrock_runtime(config, shared, executor);
+        chat.bedrock = Some(assign_runtime_rows(bedrock));
     }
     slot
 }
@@ -66,6 +70,20 @@ fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) ->
             prompts: ParamMap::new(),
         },
     }
+}
+
+fn assign_runtime_rows(mut runtime: BedrockRuntime) -> BedrockRuntime {
+    let next_id = runtime.sources.clock.next_id;
+    let mut assigned = BTreeSet::new();
+    for id in &mut runtime.ids {
+        if !assigned.insert(id.clone()) {
+            *id = next_id().to_string();
+        }
+    }
+    runtime.ids.push(next_id().to_string());
+    runtime.settings.deployments.push(AwsSettings::default());
+    runtime.platform.deployments.push(PlatformInputs::default());
+    runtime
 }
 
 fn sources(executor: &ChatExecutor) -> Sources {
