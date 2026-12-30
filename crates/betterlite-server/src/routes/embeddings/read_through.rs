@@ -4,11 +4,16 @@ use crate::app::inference::failure_logging::route_exit;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::{router_weights, routing_budgets::period_inputs};
 use crate::state::ServerState;
+use axum::response::Response;
 use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
+use betterlite_core::operation::embedding::{self, EmbeddingCall, EmbeddingCallInput as Input};
+use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
+use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
+use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
@@ -23,12 +28,6 @@ use betterlite_router::router_core::{candidates, no_deployment::NoDeployment};
 use betterlite_router::simple_shuffle::scoped::select;
 use std::future::ready;
 use std::sync::{Arc, PoisonError};
-
-use axum::response::Response;
-use betterlite_core::operation::embedding::{self, EmbeddingCall, EmbeddingCallInput as Input};
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
-use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
-use betterlite_provider::provider::embedding::Adapter;
 
 use super::cached::selected_input_type;
 use super::vertex::{Selected, Settings, resolve, startup_settings};
@@ -49,10 +48,10 @@ pub(super) async fn route(
     let redactor = &state.executor.redactor;
     route_with_read_through(model, state.read_through.as_deref(), move || {
         let requested = model_text.as_deref();
-        let picked = match target.clone() {
-            Some(input) => admitted(input, requested.unwrap_or_default(), &scope),
-            None => scope.pick(&chat).ok().map(|row| Ok((row.clone(), None))),
-        };
+        let picked = target.clone().map_or_else(
+            || scope.pick(&chat).ok().map(|row| Ok((row.clone(), None))),
+            |input| admitted(input, requested.unwrap_or_default(), &scope),
+        );
         let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
         let name = requested.unwrap_or("None");
         ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name, true)))

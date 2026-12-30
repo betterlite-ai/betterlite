@@ -25,7 +25,7 @@ use betterlite_sdk::router_completion::types::RouterError;
 use rand::Rng;
 use tokio::sync::OnceCell;
 
-use super::{Next, Ordered, Successors, weighted};
+use super::{Next, Ordered, Successors, Targets, weighted};
 use crate::call_ports::fallbacks::WalkErrors;
 use crate::completion_ports::chains::{Cursor, Entries, Found};
 use crate::completion_ports::error_classes::context;
@@ -150,22 +150,25 @@ impl<'list> Found<'list> {
                 // Mock errors print the lookup keys, so keep credentials only in the execution target.
                 let model = target_model_group(&decoded.0).to_owned();
                 keys.push(FallbackChainEntry::Target(FallbackTarget::Model(model)));
-                rows.push((None, OnceCell::from(vec![Ok(decoded)])));
+                rows.push((None, OnceCell::from(Targets::from([Ok(decoded)]))));
             }
         }
         let pending = Arc::from(rows);
         Ok(Entries::Present(Arc::from(keys), pending, field, direct))
     }
 
-    pub(crate) fn selected((raw, cell): &'list Pending, field: &'static str) -> &'list [Candidate] {
+    pub(crate) fn selected(
+        (raw, cell): &'list Pending,
+        field: &'static str,
+    ) -> Option<&'list Targets> {
         if cell.get().is_none() {
             let items = match raw {
                 Some(Json::List(seq)) => seq.iter().map(|row| decode_target(row, field)).collect(),
-                Some(_) | None => vec![Err(InvalidList(raw.as_ref().map(|_| field)))],
+                Some(_) | None => Targets::from([Err(InvalidList(raw.as_ref().map(|_| field)))]),
             };
             drop(cell.set(items));
         }
-        cell.get().map_or(&[], Vec::as_slice)
+        cell.get()
     }
 }
 
