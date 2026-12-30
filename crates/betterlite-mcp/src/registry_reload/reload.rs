@@ -197,14 +197,13 @@ where
         openapi_tools: StagedTools,
     ) {
         let mut held = self.registry.write().await;
-        {
-            let store = self.tools.registrations();
-            let mut latest = store.lock().unwrap_or_else(PoisonError::into_inner);
-            if !Arc::ptr_eq(&revision, &latest.revision) || held.db_servers != previous {
-                return;
-            }
-            latest.origins.clone_from(&registered);
+        let store = self.tools.registrations();
+        let mut latest = store.lock().unwrap_or_else(PoisonError::into_inner);
+        if !Arc::ptr_eq(&revision, &latest.revision) || held.db_servers != previous {
+            return;
         }
+        latest.origins.clone_from(&registered);
+        drop(latest);
         for (server_id, server) in &previous {
             if !registered.contains_key(server_id) {
                 self.slots.invalidate_state(&server.fields.server_id);

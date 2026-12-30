@@ -159,10 +159,12 @@ where
     }
 }
 
-fn same_openapi(previous: &MCPServer, server: &MCPServer) -> bool {
+pub(super) fn same_openapi(previous: &MCPServer, server: &MCPServer) -> bool {
     let old = &previous.fields;
     let new = &server.fields;
-    old.spec_path == new.spec_path
+    old.name == new.name
+        && old.server_name == new.server_name
+        && old.spec_path == new.spec_path
         && old.url.as_deref().unwrap_or_default() == new.url.as_deref().unwrap_or_default()
         && old.auth_type == new.auth_type
         && old.authentication_token == new.authentication_token

@@ -108,6 +108,30 @@ async fn cleanup_owned_mapping_values_lists_prefixes_and_name() {
 
 use super::cleanup::{ConfigOrigin, server_names};
 use super::ports::StagedTools;
+use super::registration::same_openapi;
+use crate::server_record::ServerFields;
+use betterlite_db::mcp_stored_contracts::MCPAuth;
+use rstest::rstest;
+
+#[rstest]
+#[case::name(|fields: &mut ServerFields| fields.name = "renamed".to_owned())]
+#[case::server_name(|fields: &mut ServerFields| fields.server_name = Some("secondary".to_owned()))]
+#[case::spec_path(|fields: &mut ServerFields| fields.spec_path = Some("replacement.json".to_owned()))]
+#[case::url(|fields: &mut ServerFields| fields.url = Some("https://replacement.test".to_owned()))]
+#[case::auth_type(|fields: &mut ServerFields| fields.auth_type = Some(MCPAuth::BearerToken))]
+#[case::token(|fields: &mut ServerFields| fields.authentication_token = serde_json::from_str(r#""fixture-token""#).unwrap())]
+#[case::token_header(|fields: &mut ServerFields| fields.upstream_token_header = Some("X-Key".to_owned()))]
+#[case::static_headers(|fields: &mut ServerFields| {
+    fields.static_headers = Some(BTreeMap::from([("X-Tenant".to_owned(), "other".to_owned())]));
+})]
+fn admin_openapi_identity(#[case] change: fn(&mut ServerFields)) {
+    let original = server(
+        r#"{"server_id":"id","name":"docs","transport":"http","url":"https://docs.test","spec_path":"openapi.json"}"#,
+    );
+    let mut changed = original.clone();
+    change(&mut changed.fields);
+    assert!(!same_openapi(&original, &changed));
+}
 
 #[tokio::test]
 async fn config_checks_upstream_headers() {

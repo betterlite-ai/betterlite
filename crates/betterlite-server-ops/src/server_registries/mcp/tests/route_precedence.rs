@@ -28,20 +28,22 @@ fn aliased_row(id: &str, url: &str, spec: &str) -> McpServerTable {
     row
 }
 
-#[tokio::test]
-async fn failed_refresh_keeps_handler() {
+async fn failed_admin_refresh_keeps_handler() {
     let live = registry(&config());
     let mut tasks = JoinSet::new();
     let (url, _) = upstream(&mut tasks, "original").await;
     let dir = TempDir::new().unwrap();
     let spec = operation_spec(&dir, "read").await;
     let mut row = aliased_row("foo-id", &url, &spec);
-    live.add(&row).await.unwrap();
+    reload_ordered(&live, vec![row.clone()]).await;
+    let original = live.tools.get_tool("foo-read").unwrap();
 
     fs::remove_file(spec).await.unwrap();
     row.instructions = Some("Read the latest entry".to_owned());
     let error = live.update(&row).await.unwrap_err();
     assert!(matches!(error, MutationError::Register(_)));
+    let retained = live.tools.get_tool("foo-read").unwrap();
+    assert!(Arc::ptr_eq(&original.handler, &retained.handler));
     assert_routes(&live, "foo-id", "foo", "read").await;
     assert_eq!(invoke(&live, "foo-read").await, "original");
 

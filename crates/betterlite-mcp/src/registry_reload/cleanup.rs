@@ -142,7 +142,7 @@ pub struct Registrations {
     pub installed: ServerTools,
     pub configured: StagedTools,
     pub database: StagedTools,
-    pub(super) origins: IndexMap<String, MCPServer>,
+    pub origins: IndexMap<String, MCPServer>,
     pub names: ServerNames,
 }
 
