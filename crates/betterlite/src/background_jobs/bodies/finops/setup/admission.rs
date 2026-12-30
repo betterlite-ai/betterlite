@@ -58,19 +58,13 @@ pub(crate) fn pointfive_key(litellm_settings: Option<&JsonValue>, environment: &
     chosen.is_some_and(|key| present(&key))
 }
 
-// _check_callback_list_size: a YAML event name joins its list only while the list has room
-pub(crate) fn listed_within(names: &[String], limit: usize) -> bool {
-    let position = names.iter().position(|name| name == VANTAGE_CALLBACK);
-    position.is_some_and(|index| index < limit)
-}
-
-// The YAML callbacks key extends litellm.callbacks with no limit, and the logger then fans into each event list that has room.
-pub(crate) fn yaml_fits(settings: &CallbackSettings, list: VantageCallbackList) -> bool {
+// Whether the YAML Vantage name joins the list itself, and whether the general YAML logger fans into it.
+// The callbacks key extends litellm.callbacks with no limit, while _check_callback_list_size bounds every event list.
+pub(crate) fn yaml_room(settings: &CallbackSettings, list: VantageCallbackList) -> [bool; 2] {
     let limit = settings.max_callbacks;
-    let general = settings
-        .callbacks
-        .iter()
-        .position(|name| name == VANTAGE_CALLBACK);
+    let position = |names: &[String]| names.iter().position(|name| name == VANTAGE_CALLBACK);
+    let named = |names: &[String]| position(names).is_some_and(|index| index < limit);
+    let general = position(&settings.callbacks);
     // model_max_budget_limiter joins litellm.callbacks at import, ahead of every YAML logger
     let fans = |names: usize| {
         let before = general.map(|index| names.saturating_add(index).saturating_add(1));
@@ -79,11 +73,11 @@ pub(crate) fn yaml_fits(settings: &CallbackSettings, list: VantageCallbackList) 
     let success = &settings.success_callback;
     let failure = &settings.failure_callback;
     match list {
-        VantageCallbackList::Callbacks => general.is_some(),
-        VantageCallbackList::Success => listed_within(success, limit) || fans(success.len()),
-        VantageCallbackList::AsyncSuccess => listed_within(success, limit) || fans(0),
-        VantageCallbackList::Failure => listed_within(failure, limit) || fans(failure.len()),
-        VantageCallbackList::AsyncFailure => listed_within(failure, limit) || fans(0),
+        VantageCallbackList::Callbacks => [false, general.is_some()],
+        VantageCallbackList::Success => [named(success), fans(success.len())],
+        VantageCallbackList::AsyncSuccess => [named(success), fans(0)],
+        VantageCallbackList::Failure => [named(failure), fans(failure.len())],
+        VantageCallbackList::AsyncFailure => [named(failure), fans(0)],
     }
 }
 

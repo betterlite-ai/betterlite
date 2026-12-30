@@ -13,12 +13,13 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusExporter};
 use betterlite_server_spend::finops::vantage::export::VantageExportLogger;
+use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 use futures_util::future::Shared;
 use indexmap::IndexMap;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
-use self::admission::{Pending, listed_within, occupied, yaml_fits};
+use self::admission::{Pending, occupied, yaml_room};
 use super::engines::{FocusEngines, ProductionEngine, ProductionError};
 use super::{VantageLoggers, event_lists, vantage_lists};
 use crate::deployment_sync::callbacks::{
@@ -62,16 +63,17 @@ pub(crate) fn bind(
         if let Some(logger) = &cached {
             for list in lists
                 .into_iter()
-                .filter(|&candidate| yaml_fits(settings, candidate))
+                .filter(|&candidate| yaml_room(settings, candidate).contains(&true))
             {
                 events.loggers.register(Arc::clone(logger), list);
             }
         } else {
-            for (event, names) in [
-                (CallbackEvent::Success, &settings.success_callback),
-                (CallbackEvent::Failure, &settings.failure_callback),
+            for (event, list) in [
+                (CallbackEvent::Success, VantageCallbackList::Success),
+                (CallbackEvent::Failure, VantageCallbackList::Failure),
             ] {
-                if listed_within(names, settings.max_callbacks) {
+                let [named, _] = yaml_room(settings, list);
+                if named {
                     stranded.insert(event);
                 }
             }
