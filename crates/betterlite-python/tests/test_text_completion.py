@@ -976,6 +976,15 @@ def test_async_text_engine_error(message: str, expected: type[Exception], status
     with pytest.raises(KeyError, match="model"):
         asyncio.run(atext_completion(prompt="hi", engine=TOGETHER_MODEL, stream=True))
 
+def test_async_text_open_headers() -> None:
+    with closing(TextServer()) as server:
+        outcome = asyncio.run(atext_completion(
+            model=OPENAI_TEXT, prompt="hi", stream=True, api_base=server.url, api_key=BAD_KEY,
+        ))
+    with pytest.raises(AuthenticationError) as raised:
+        next_chunk(STREAM.validate_python(outcome), asynchronous=True)
+    assert raised.value.response.headers["content-type"] == JSON_TYPE
+
 @pytest.mark.parametrize(("asynchronous", "expected"), [
     (False, InternalServerError), (True, APIConnectionError),
 ])

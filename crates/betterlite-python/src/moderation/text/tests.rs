@@ -127,7 +127,7 @@ fn open_failure(#[case] failure: TextCompletionFailure, #[case] kind: &str, #[ca
     assert_failure(&refused(failure, &NAMED, &redactor).0, kind, code);
 }
 
-// Only a BadRequestError hands the SDK body to the client's exception; every opening error keeps its headers
+// BadRequestError, ContentPolicyViolationError and APIError hand the SDK body on; every opening error keeps its headers
 #[rstest]
 #[case::bad_request(status_error(400), Some(("invalid_request_error", "prompt", "invalid_value")))]
 #[case::authentication(status_error(401), None)]

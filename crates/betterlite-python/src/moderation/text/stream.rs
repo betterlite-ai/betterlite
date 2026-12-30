@@ -1,7 +1,8 @@
 use super::{StreamBudget, internal_failure};
 use crate::moderation::convert::NativeTextErrorPayload;
 use crate::moderation::error::{CallFacts, CallFailure, RawSource, provider_failure};
-use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_error::error::ErrorClass::{Api, BadRequest, ContentPolicyViolation as Policy};
+use betterlite_error::error::class_message;
 use betterlite_error::openai::sdk_body;
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_stream::shaped_chunk;
@@ -42,7 +43,7 @@ pub(super) fn refused(
             };
             let mapped = provider_failure(&RawSource::Completion(&completion), named, redactor);
             let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
-            if matches!(*mapped.0, ErrorClass::BadRequest(_)) {
+            if matches!(*mapped.0, Api(_) | BadRequest(_) | Policy(_)) {
                 payload.sdk_body = sdk_body(&mapped.0);
             }
             if let Some(body) = payload.sdk_body.as_mut() {
@@ -140,7 +141,6 @@ impl Reader<'_> {
     }
 }
 
-// The provider's stream, read until it ends or fails: a trailing usage-only chunk moves its usage onto the last chunk LiteLLM can convert.
 pub(super) async fn collect_stream(
     mut stream: StreamState<TextCompletionError>,
     facts: &CallFacts<'_>,
