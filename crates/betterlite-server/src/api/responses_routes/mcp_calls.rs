@@ -29,7 +29,9 @@ use betterlite_core::api::{
 };
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json;
 use betterlite_sdk::mcp_loop::gateway_principal;
+use indexmap::indexmap;
 use rust_decimal::Decimal;
 use std::sync::Arc;
 
@@ -41,8 +43,6 @@ pub(super) enum RoundError {
     Dispatch(#[from] DispatchError),
     #[error(transparent)]
     Logging(#[from] ExecuteError),
-    #[error("invalid MCP round metadata")]
-    Json(#[from] serde_json::Error),
 }
 
 #[async_trait]
@@ -52,9 +52,12 @@ impl GatewayCreate for Provider {
         let create = call.create_call().map_err(FollowUpError::CreateCall)?;
         let request = placed(create, &self.deployment);
         let area = McpState::shared(&self.server);
-        let data = serde_json::from_value(serde_json::json!({
-            "model":call.model,"call_type":"aresponses","litellm_call_id":(area.id)().to_string(),"stream":request.stream
-        }))?;
+        let data = indexmap! {
+            "model".to_owned() => Json::Text(call.model.clone()),
+            "call_type".to_owned() => Json::Text("aresponses".to_owned()),
+            "litellm_call_id".to_owned() => Json::Text((area.id)().to_string()),
+            "stream".to_owned() => request.stream.map_or(Json::Null, Json::Bool),
+        };
         let log = state(&self.server, &data, (area.now)(), area.id)?;
         Ok(Box::pin(Dispatched::new(self.mcp_round(), log).execute(request)).await?)
     }
@@ -129,7 +132,6 @@ pub(super) async fn interception(provider: &Provider) -> impl CreateInterception
     let mut ports: McpLlmTools = McpLlmTools::from_state(&provider.server);
     ports.snapshot(&area).await;
     ports.key = Some(Arc::new(provider.auth.clone()));
-    let timeout = provider.deployment.timeout;
     let limits = ApiLimits::default();
     let execution = OwnedMcpExecute {
         port: Arc::new(ports.clone()),
@@ -137,11 +139,10 @@ pub(super) async fn interception(provider: &Provider) -> impl CreateInterception
         settings: ports.execution,
         limits,
         prefixes: area.core.registry.prefixes.clone(),
-        timeout,
+        timeout: provider.deployment.timeout,
     };
     let (id, now) = (area.id, area.now);
-    let settings = ports.settings.clone();
-    let (listing, registry) = (ports.clone(), ports.clone());
+    let (listing, registry, settings) = (ports.clone(), ports.clone(), ports.settings.clone());
     let discovery = Discovery::new(listing, ports.clone(), registry, settings, limits);
     DispatchInterception {
         create: provider.clone(),
@@ -159,7 +160,7 @@ pub(super) async fn interception(provider: &Provider) -> impl CreateInterception
         key_header_name: ports.scan.custom_key_header_name.clone(),
         upstream_header_names: ports.scan.upstream_credential_names.clone(),
         limits,
-        timeout,
+        timeout: provider.deployment.timeout,
         toolsets: ports,
     }
 }
