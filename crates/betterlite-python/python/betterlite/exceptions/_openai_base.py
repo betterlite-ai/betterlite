@@ -27,7 +27,7 @@ class APIError(OpenAIError):
                 self.code = fields.get("code")
                 self.param = fields.get("param")
                 self.type = fields.get("type")
-            case object():  # no-match-wildcard bans case _ beside a class pattern
+            case list() | str() | bool() | int() | float() | bytes() | None:
                 self.code = None
                 self.param = None
                 self.type = None
@@ -79,6 +79,25 @@ class BadRequestError(APIStatusError):
 
 class AuthenticationError(APIStatusError):
     status_code: int = 401
+
+
+class OAuthError(AuthenticationError):
+    error: str | None
+
+    def __init__(self, *, response: Response, body: JsonValue | bytes | None) -> None:
+        self.error = None
+        message = "OAuth authentication error."
+        match body:
+            case {"error": str() as name}:
+                self.error = name
+            case dict() | list() | str() | bool() | int() | float() | bytes() | None:
+                pass
+        match body:
+            case {"error_description": str() as description} if description:
+                message = description
+            case dict() | list() | str() | bool() | int() | float() | bytes() | None:
+                pass
+        super().__init__(message, response=response, body=body)
 
 
 class PermissionDeniedError(APIStatusError):

@@ -5,6 +5,7 @@ use std::time::Duration;
 use axum::body::to_bytes;
 use axum::extract::Extension;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -227,4 +228,19 @@ async fn a_voyage_key_is_read_once_and_passed_to_the_leaf() {
         Some("Bearer vault-voyage")
     );
     assert_eq!(live.reads(), ["VOYAGE_API_KEY"]);
+}
+
+#[tokio::test]
+async fn user_base_prevents_key_lookup() {
+    let name = "HOSTED_VLLM_API_KEY";
+    let live = Live::new("model_list: []", &[(name, "proxy-key")], &[name]);
+    let target = provider("200 OK", UPSTREAM);
+    let extra = format!(
+        r#","user_config":{{"model_list":[{{"model_name":"rank","litellm_params":{{"model":"hosted_vllm/rank","api_base":"http://{}"}}}}]}}"#,
+        target.address
+    );
+    let (status, bytes) = live.rerank("rank", &extra).await;
+    assert_eq!(status, 400, "{bytes:?}");
+    assert!(live.reads().is_empty());
+    assert!(matches!(target.finish(), Err(FixtureError::NoRequest)));
 }

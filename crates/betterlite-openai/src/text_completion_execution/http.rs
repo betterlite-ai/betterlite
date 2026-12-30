@@ -4,22 +4,21 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{CompletionExecutor, CompletionSend};
+use super::{CompletionExecutor, CompletionSend, log::TracingCompletionLog};
 use crate::text_completion_transport::{
     error::{TextCompletionError, TextCompletionFailure},
     stream::{StreamState, tracked_stream},
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use betterlite_http::proxy::transport_error::TransportError;
-use futures_util::{StreamExt as _, TryStreamExt as _};
+use futures_util::future::BoxFuture;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Map, Value};
+use tokio::time::timeout as with_timeout;
 use url::Url;
 
-use crate::speech::result::read_error_body;
 use crate::text_completion_transport::sdk::{
     ClientConstructor, RawCompletion, SdkArguments, SdkError, TextCompletionSdk, status_error,
 };
@@ -35,6 +34,7 @@ const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias l
 pub struct UpstreamFacts {
     pub headers: HeaderMap,
     pub elapsed: Duration,
+    pub per_read_timeout: bool,
 }
 
 // The OpenAI SDK over betterlite's pooled outbound client; max_retries is not applied because the pool never retries
@@ -221,26 +221,24 @@ impl TextCompletionSdk for HttpCompletionSdk {
 // The SDK's chunk iterator: the response headers are recorded before the bytes stream in.
 async fn streamed_completion(
     client: &ProxiedClient,
-    request: OutboundRequest,
+    mut request: OutboundRequest,
     facts: &Mutex<Option<UpstreamFacts>>,
 ) -> Result<RawCompletion, SdkError> {
+    let limit = request.deadline;
+    let settings = facts.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let routed_async = settings.is_some_and(|options| options.per_read_timeout);
+    if routed_async {
+        request.deadline = Duration::MAX;
+    }
     let started = Instant::now();
-    let response = client.send(request).await.map_err(stream_transport)?;
+    let response = with_timeout(limit, client.send(request))
+        .await
+        .map_err(|_elapsed| status_error(408, HeaderMap::new(), b"Request timed out."))??;
     let elapsed = started.elapsed();
     let status = response.response.status().as_u16();
     let headers = response.response.headers().clone();
     record_facts(facts, &headers, elapsed);
-    if status >= 400 {
-        // the SDK reads a failed response before it raises, so its exception keeps the provider's error object
-        let body = read_error_body(response.body_stream()).await;
-        return Err(status_error(status, headers, &body));
-    }
-    let body = response.body_stream().map_err(sdk_other).boxed();
-    Ok(RawCompletion::Stream {
-        status,
-        headers,
-        body,
-    })
+    RawCompletion::streamed(status, headers, response.body_stream(), limit, routed_async).await
 }
 
 async fn buffered_completion(
@@ -249,7 +247,7 @@ async fn buffered_completion(
     facts: &Mutex<Option<UpstreamFacts>>,
 ) -> Result<RawCompletion, SdkError> {
     let started = Instant::now();
-    let response = client.send_buffered(request).await.map_err(sdk_other)?;
+    let response = client.send_buffered(request).await?;
     record_facts(facts, &response.headers, started.elapsed());
     Ok(RawCompletion::Buffered {
         status: response.status,
@@ -262,6 +260,7 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
     *facts.lock().unwrap_or_else(PoisonError::into_inner) = Some(UpstreamFacts {
         headers: headers.clone(),
         elapsed,
+        per_read_timeout: false,
     });
 }
 
@@ -273,26 +272,24 @@ where
         message: source.to_string(),
     }
 }
-
-fn stream_transport(source: TransportError) -> SdkError {
-    if matches!(
-        source,
-        TransportError::Deadline(_) | TransportError::ConnectTimeout(_)
-    ) {
-        return status_error(408, HeaderMap::new(), b"Request timed out.");
-    }
-    sdk_other(source)
-}
-
-pub async fn open_stream(
+pub type PendingStream =
+    BoxFuture<'static, Result<StreamState<TextCompletionError>, TextCompletionFailure>>;
+pub fn prepare_stream(
     executor: &CompletionExecutor,
     call: CompletionSend<'_>,
-) -> Result<StreamState<TextCompletionError>, TextCompletionFailure> {
+) -> Result<PendingStream, TextCompletionFailure> {
     let mut keyed = call.deployment.clone();
     keyed.api_key.clone_from(&call.request.api_key);
-    let transport = executor.transport(&keyed, &Arc::default());
+    let facts = UpstreamFacts {
+        headers: HeaderMap::new(),
+        elapsed: Duration::ZERO,
+        per_read_timeout: call.request.acompletion,
+    };
+    let transport = executor.transport(&keyed, &Arc::new(Mutex::new(Some(facts))));
     let provider = executor.route(call.deployment).text_provider();
     let begun = transport.begin(call.request, provider, &mut *call.logger)?;
-    let sent = transport.send(&begun, None).await?;
-    tracked_stream(&begun, sent, call.logger)
+    Ok(Box::pin(async move {
+        let sent = transport.send(&begun, None).await?;
+        tracked_stream(&begun, sent, &TracingCompletionLog)
+    }))
 }

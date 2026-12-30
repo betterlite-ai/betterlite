@@ -651,9 +651,14 @@ fn endpoint_text_stream_limit(#[case] count: usize, #[case] bytes: usize) {
     let text = "x".repeat(bytes);
     let mut body = String::new();
     for id in 0..count {
+        let prefix = if bytes > 1 {
+            id.to_string()
+        } else {
+            String::new()
+        };
         writeln!(
             &mut body,
-            "data: {{\"id\":\"cmpl-{id}\",\"object\":\"text_completion\",\"created\":1,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{{\"index\":0,\"text\":\"{text}\",\"finish_reason\":null}}]}}\n",
+            "data: {{\"id\":\"cmpl-{id}\",\"object\":\"text_completion\",\"created\":1,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{{\"index\":0,\"text\":\"{prefix}{text}\",\"finish_reason\":null}}]}}\n",
         )
         .unwrap();
     }

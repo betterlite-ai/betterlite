@@ -82,10 +82,9 @@ fn runtime_parts(inputs: &SpendInstall<'_>) -> Result<SpendRuntimeParts, SpendIn
     let runner = inputs.runner;
     let (config, environment) = (&runner.inputs.config, &runner.inputs.environment);
     let chat = inputs.selecting.chat;
-    let model_cost = chat.model_cost.load();
     let cost_inputs = CostInputs {
         environment,
-        bundled_catalog: &model_cost.catalog,
+        model_cost: &chat.model_cost,
         http: &chat.client,
         overrides: inputs.overrides,
     };

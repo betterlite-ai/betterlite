@@ -1,0 +1,170 @@
+id: B10715
+title: Keep proxy router provider memberships across catalog replay and swaps
+description: |-
+  Review of B10698 (#4915) found six cases in the proxy router. LiteLLM
+  replaces the price map but adds to its provider sets. A name learned
+  from an earlier catalog or a registration can still decide a wildcard
+  route, an inherited rate or the parameters a model supports.
+
+  In proxy_router.rs:124, refresh_cost_map runs before the pending
+  deployment appears in the published catalog. When history fills,
+  protect its normalized registration names ahead of inactive OpenRouter
+  names, even when the names were already known.
+
+  In proxy_router/follow.rs:212, choose the resolution catalog for each
+  pricing lookup. The deployment model can be hosted while its service
+  tier base model needs historical memberships. In parameters.rs:52,
+  isolate synthetic prefix targets from registration writes, including
+  writes to real deployment IDs that happen to match a synthetic key.
+
+  In follow.rs, apply the memberships learned by retry to the replay
+  resolver before reapply prices the first served deployment. Keep the
+  per-key updates in Registration::clear_caches at line 87 for subsequent
+  registrations. In model_info.rs:223, retain OpenAI membership for
+  hosted parameter lists while reading capabilities from the new catalog.
+
+  In follow.rs:208, restore the Cow path from before c9da4b9c944.
+  Borrow litellm_params unless replay must remove a declared
+  custom_llm_provider from the pricing input. Pass that declaration
+  separately and keep the original parameters for registration.
+scope:
+  paths:
+    - crates/betterlite-router-ports/src/proxy_router.rs
+    - crates/betterlite-router-ports/src/proxy_router/follow.rs
+    - crates/betterlite-router-ports/src/proxy_router/parameters.rs
+    - crates/betterlite-router-ports/src/proxy_router/model_info.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/follow/membership.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L562-L566
+    why: A swap installs prices and adds the new catalog's names before replay.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L1009-L1015
+    why: Wildcard expansion draws on the accumulated provider sets across refreshes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L753-L772
+    why: Catalog keys enter separate OpenAI, Cohere chat, Mistral and OpenRouter sets.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L787-L788
+    why: The bare fresh row enters the Vertex chat set before retry registers the same name for OpenRouter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9966-L9967
+    why: Upsert delegates the incoming deployment to add_deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9798-L9804
+    why: Pricing registration precedes insertion into the router's model list and indexes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3442-L3445
+    why: OpenRouter registration adds the name after the first slash and keeps unslashed IDs intact.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10040-L10060
+    why: Replay reads deployment parameters and passes the declaration separately to each lookup. Only service tiers use the effective base model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8829-L8836
+    why: The tier lookup takes base_model from model_info or litellm_params before falling back to the deployment model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8847-L8861
+    why: The resolved base model's raw entry supplies missing priority rates.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5786-L5811
+    why: Without a declaration get_llm_provider infers a provider for the particular model being priced.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L56-L63
+    why: Either Cohere chat membership for x or Mistral membership for mistral/x qualifies azure/x.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L197-L200
+    why: The Azure check returns the original azure/x key with provider openai.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8890-L8907
+    why: An off-peak schedule alone lets the deployment inherit the backend provider and base rate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10108-L10116
+    why: The inherited payload registers under the literal deployment ID before the shared backend keys.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3429-L3432
+    why: An OpenAI registration adds its key to the OpenAI set without replacing any Cohere membership.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8816-L8826
+    why: The later deployment's cache rate depends on resolving its own backend.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9591-L9599
+    why: set_model_list sends each ordinary configured deployment through _create_deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9056-L9070
+    why: The router saves unresolved deployments for another creation attempt.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10163-L10180
+    why: All retries finish before the loop rebuilds prices from each served deployment's model and declared provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L445-L463
+    why: OpenRouter wins over Vertex when both sets contain fresh.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6031-L6050
+    why: A matching cost key still has to pass provider validation before its rates can be used.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6380-L6389
+    why: Model info requests supported parameters with the supplied model and provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/together_ai/chat/transformation.py#L216-L223
+    why: Together AI starts with the inherited OpenAI parameter list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L181-L193
+    why: Membership in the OpenAI chat or text set adds user to that list.
+dod:
+  - text: >-
+      Extend follow_full_registry with an openrouter case. Learn zebra,
+      swap to just openrouter/zebra priced at 2 and add 19,998 inactive
+      OpenRouter names sorting before zebra. Upsert openrouter/zebra with
+      ID night-id and only off_peak_pricing. Assert history stays at
+      20,000 and retains both night-id and zebra. Verify zebra selects
+      only wild immediately and after an empty catalog swap.
+    proof: [full-registry]
+  - text: >-
+      In follow_hosted_base_model serve perplexity/demo with standard input
+      rate 4 and base_model azure/x. Learn mistral/x, then swap to a catalog
+      without it that prices perplexity/demo cache reads at 6 and OpenAI
+      azure/x input_cost_per_token_priority at 7. Assert the registered
+      deployment ID has standard rate 4, cache rate 6 and priority rate 7.
+    proof: [hosted-base-model]
+  - text: >-
+      In follow_cohere_target make x the only Cohere chat name. Serve
+      openai/other with ID cohere_chat/0 and only off_peak_pricing before
+      a custom-priced azure/x. Swap in OpenAI rows for both backends.
+      Verify the first ID inherits openai and the second ID inherits
+      cache_read_input_token_cost 9 from azure/x. Omit mistral/x so only
+      the Cohere membership can make that lookup succeed.
+    proof: [cohere-target]
+  - text: >-
+      In follow_retry_membership serve a deployment with input rate 4 and
+      base_model fresh before an unresolved off-peak vendor/fresh. Swap in
+      vendor/fresh priced at 2 by OpenRouter and a vertex_ai-chat-models
+      fresh row with priority rate 7. Assert retry admits the waiting
+      deployment at 2, fresh resolves to openrouter and the earlier ID
+      keeps 4 with no input_cost_per_token_priority on this first swap.
+    proof: [retry-membership]
+  - text: >-
+      Extend follow_known_openai_params with a together_ai case. Replace
+      the bare OpenAI retained-demo row with only together_ai/retained-demo.
+      Assert model_info("retained-demo", Some("together_ai")) includes
+      user in supported_openai_params. Keep the explicit openai case.
+    proof: [known-openai-params]
+  - text: >-
+      In follow_replay_params exercise the parameter preparation used by
+      replay_price. Assert Cow::Borrowed refers to the original map when
+      custom_llm_provider is absent. With a declaration, assert only the
+      owned pricing copy loses that key and the original stays intact.
+    proof: [replay-params, router-regression]
+checks:
+  optional: []
+  commands:
+    - id: full-registry
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::follow::membership::follow_full_registry::case_[0-9]+_openrouter$/)'
+      why: Earlier OpenRouter names can crowd zebra out even when other provider sets are empty.
+    - id: hosted-base-model
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::follow::membership::follow_hosted_base_model$/)'
+      why: Choosing one catalog for both lookups loses the base model's priority rate.
+    - id: cohere-target
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::follow::membership::follow_cohere_target$/)'
+      why: A real ID can take the name allocated for the first synthetic Cohere target.
+    - id: retry-membership
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::follow::membership::follow_retry_membership$/)'
+      why: The final resolver can be correct even after the first deployment inherited a Vertex rate.
+    - id: known-openai-params
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::follow::membership::follow_known_openai_params::case_[0-9]+_together_ai$/)'
+      why: An explicit hosted provider still consults OpenAI membership for user.
+    - id: replay-params
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::follow::membership::follow_replay_params($|::)/)'
+      why: Equal prices cannot distinguish a borrow from an unconditional clone.
+    - id: router-regression
+      run: >-
+        test -f crates/betterlite-router-ports/src/proxy_router/tests/follow/membership.rs
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/) | test(/^router_source::/)'
+      why: Keep existing checks for declared providers, hosted capabilities, replay order and wildcard selection.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10428 owns catalog publication, cache invalidation and the reload hook. Keep deployment sync and shared pricing code unchanged.
+  - Preserve the history limits of 20,000 memberships and 32 MiB of names. Add no dependencies.
+pitfalls:
+  - The catalog adds openrouter/zebra verbatim while registration adds zebra. Extend the existing set when filling history.
+  - A different synthetic prefix alone still lets a deployment ID collide with a target.
+  - Historical membership must never restore a stale price or hosted capability.
+  - On B10698 follow.rs has 292 lines and tests/follow/membership.rs has 949. Reuse the fixtures and assertions in that module.
+budget: {max_changed_lines: 350, max_new_expects: 0}
+review_level: security

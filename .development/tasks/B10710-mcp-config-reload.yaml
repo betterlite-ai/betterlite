@@ -1,0 +1,143 @@
+id: B10710
+title: Reuse vacated MCP tool prefixes and start OAuth2 discovery once on config reload
+description: |-
+  B10693 stages MCP configuration in a private registry and rechecks short
+  prefixes against the live registry at publication. With
+  LITELLM_USE_SHORT_MCP_TOOL_PREFIX enabled (off by default), install_config
+  in registry_reload/cleanup.rs adds each new prefix to used but keeps the
+  replaced definition's old reservation. LiteLLM installs each definition
+  before assigning the next prefix.
+
+  Process accepted definitions in load order. As each replaces its live
+  predecessor, release the old prefix only if no other registration owns
+  it. Keep reservations for servers still awaiting replacement and for
+  concurrent publications. Keep the published server prefix, handler
+  names and tool routes in sync.
+
+  With LITELLM_MCP_OAUTH_DISCOVERY_ON_STARTUP off (the default),
+  McpRegistry::stage_config in server_registries/mcp.rs passes the real
+  HTTP fetcher to private discovery slots. ConfigLoader::load primes them
+  before publish_config can cancel them. A provider can receive a second
+  request when install_config primes the live slot. Keep deferred discovery
+  passive during staging. Start it once at publication for each accepted
+  definition that needs it, after checking the load revision and database
+  shadowing. A superseded load must leave live discovery state alone.
+
+  On B10693, ConfigLoad::publish in server_registries/mcp.rs:258 pops a
+  failed specification even though the server is already installed. Keep
+  its place in the configured handler map on a first failure so a retry
+  replays servers in registration order. A failed refresh of the same
+  definition must leave its successful tools intact.
+
+  In mcp/ports.rs:97, invalidate publishes completed specifications before
+  fetching the next one. Visible::update_routes in registry_reload/registration.rs
+  treats a spelling as unchanged if the same server claimed it before.
+  Distinguish a newly registered exact operation from that server's earlier
+  bare claim so the last registration wins both routes and the handler.
+scope:
+  paths:
+    - crates/betterlite-mcp/src/registry_reload/cleanup.rs
+    - crates/betterlite-mcp/src/registry_reload/registration.rs
+    - crates/betterlite-mcp/src/registry_reload/tests/**
+    - crates/betterlite-server-ops/src/server_registries/mcp.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/ports.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/tests.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/tests/config_load.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L90-L97
+    why: Short tool prefixes require an explicit opt-in.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L116-L118
+    why: The first retry for config-129 hashes the same seed as the initial attempt for config-129#1.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2377-L2381
+    why: The combined registry overlays database rows on configured servers by ID.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6853-L6860
+    why: A database reload drops departed rows from the registry used by the next config load.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2415-L2416
+    why: The manager visits configuration entries in mapping order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2679-L2697
+    why: Each new server replaces its predecessor before tool registration and the next collision check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5455-L5467
+    why: Only prefixes held by other servers in the current registry force a rehash.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2510-L2519
+    why: Deferred discovery skips the inline metadata fetch during config loading.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2703-L2707
+    why: The manager primes discovery after installing the configured servers and hydrating clients.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2205-L2240
+    why: Callers share the discovery task for a slot while it runs, during backoff and after success.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L4968-L4980
+    why: Discovery probes the server URL once per attempt before looking up well-known documents.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2869-L2871
+    why: A failed OpenAPI registration propagates the error without undoing the earlier server installation.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6730-L6737
+    why: Dispatch looks up the mapped owner before inferring a server from the tool prefix.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L1977-L1986
+    why: Resolving foo-read to archive denies a caller allowed only on foo with HTTP 403.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6709-L6714
+    why: Discovery writes the original and prefixed tool names into the same routing map.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2837-L2862
+    why: Each registration binds the handler to its own base URL and overwrites both bare and prefixed routes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/tool_registry.py#L37-L42
+    why: The last handler registered under the same exact tool name replaces its predecessor.
+dod:
+  - text: >-
+      config_reuses_vacated_prefix enables short prefixes. Start with
+      database server config-2 holding HwV and configured server config-129
+      holding o5V. Remove config-2, then call install_config once with
+      config-129 followed by the literal ID config-129#1, both exposing
+      read. Assert config-129 moves to HwV and config-129#1 takes o5V.
+      Verify HwV-read and o5V-read have the respective handlers and routes,
+      with no handler or route for kzJ-read.
+    proof: [vacated-prefix]
+  - text: >-
+      config_discovers_once stages one OAuth2 server with unresolved
+      endpoints and deferred discovery. Use a mock provider that counts
+      GETs to the configured server URL. After stage_config returns,
+      drain tracked work before publication and assert zero requests.
+      Reopen the tracker, call publish_config on that load and drain again.
+      Assert exactly one request in total using the same counter.
+    proof: [discovery-once]
+  - text: >-
+      failed_spec_retry_keeps_order fails archive's first OpenAPI load
+      and verifies archive is installed. Load foo with write. In one
+      retry load, register archive's foo-read followed by foo's read.
+      Assert read and foo-read resolve to foo and archive-foo-read still
+      resolves to archive. A virtual mcp_tool_call for foo-read allowed
+      only on foo must return foo's upstream response.
+    proof: [retry-order]
+  - text: >-
+      refresh_replaces_bare_claim loads two configured servers with
+      distinct IDs and upstreams sharing alias foo. The first exposes
+      write and the second foo-read. Set the bare foo-read mapping to
+      a discovery owner. Change both specifications at their existing
+      URLs to expose read, then reload both in the same order in one
+      sequential load. Assert read and foo-read both resolve to the
+      second server ID. Invoke foo-read and verify only the second
+      upstream receives the call.
+    proof: [refresh-claim]
+checks:
+  optional: []
+  commands:
+    - id: vacated-prefix
+      run: cargo nextest run --locked -p betterlite-mcp --no-tests=fail -E 'test(/^registry_reload::tests::config_reuses_vacated_prefix$/)'
+      why: Separate loads rebuild the reservation map and hide the stale prefix.
+    - id: discovery-once
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::config_discovers_once$/)'
+      why: A live slot assertion alone misses requests sent by the private registry.
+    - id: retry-order
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::failed_spec_retry_keeps_order$/)'
+      why: Replaying foo before archive sends foo-read to archive and gives a foo-only caller a 403.
+    - id: refresh-claim
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::refresh_replaces_bare_claim$/)'
+      why: Checking read alone misses the first server retaining the foo-read handler after early publication.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Preserve B10693's handler ownership and route precedence outside these two ordering cases. Leave database reload behavior unchanged.
+  - Leave prefix hashing, explicit startup discovery, metadata validation and retry policy unchanged.
+pitfalls:
+  - Dropping all replaced IDs from used up front can give an earlier definition a prefix that a later server still holds.
+  - Reuse the upstream fixture in mcp/tests.rs with /tool as the server URL path so well-known probes do not inflate the count.
+  - Waiting for tracked tasks between phases exposes early requests even when cancellation usually wins the race.
+budget: {max_changed_lines: 450, max_new_expects: 0}
+review_level: security

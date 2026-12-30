@@ -640,6 +640,7 @@ fn fallbacks_config_wires_retry_and_timeouts() {
         config.timeouts,
         RouterTimeouts {
             timeout: TimeoutSeconds(30.0_f64),
+            explicitly_set: true,
             stream_timeout: Some(TimeoutSeconds(20.0_f64)),
             request_timeout: None,
             default_stream_timeout: Some(TimeoutSeconds(9.0_f64)),
@@ -678,6 +679,7 @@ fn base_config_inputs_take_the_defaults() {
         fallbacks.timeouts,
         RouterTimeouts {
             timeout: TimeoutSeconds(6000.0_f64),
+            explicitly_set: false,
             stream_timeout: None,
             request_timeout: None,
             default_stream_timeout: None,

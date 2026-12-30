@@ -1,0 +1,13 @@
+id: B10700
+milestone: R2 bug fixes
+title: Match router cooldowns and error types for exhausted embedding pools
+status: todo
+depends_on: [B10681]
+file: tasks/B10700-embedding-exhaustion-cooldowns.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

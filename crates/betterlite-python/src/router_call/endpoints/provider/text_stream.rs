@@ -1,36 +1,48 @@
-use super::{
-    Answer, GenericError, GenericOutcome, Json, error::internal, relay::Relay,
-    response_usage::ResponseTokens, text_reply,
-};
+use super::response_usage::ResponseTokens;
+use super::{Answer, GenericError, GenericOutcome, Json, error::internal, relay::Relay};
+use crate::cost::engine::Engine;
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
+use async_trait::async_trait;
+use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
 use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody as ErrorBody, dispatch},
     error::{ErrorClass, class_message},
 };
+use betterlite_logging::payload::response::object_field;
+use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
-    text_completion_execution::{CompletionSend, http::open_stream, log::TracingCompletionLog},
-    text_completion_stream::shaped_chunk,
+    text_completion_execution::{CompletionSend, http, log::TracingCompletionLog},
     text_completion_transport::{
         call::TextCompletionRequest,
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
-        stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk as read_chunk},
+        stream::TEXT_COMPLETION_PROVIDER,
     },
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
-use betterlite_sdk::router_call_contract::error::FailureCause;
+use betterlite_sdk::router_call_contract::{GenericStream, error::FailureCause};
+use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{InvalidChunk, Shape};
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
-use std::{cell::Cell, sync::Arc};
+use std::{cell::Cell, mem, sync::Arc, time::Instant};
+
+mod assembly;
+pub(in super::super) mod chat;
+mod duration;
+pub(in super::super) mod pricing;
 
 pub(super) struct Output {
+    pub(super) route: Option<pricing::Route>,
+    pub(super) costs: Arc<Engine>,
     pub(super) complete: bool,
+    pub(super) late_usage: bool,
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
 }
@@ -153,6 +165,7 @@ pub(super) async fn open(
         model: request.model.clone().unwrap_or_default(),
         redactor: session.redactor.clone(),
     };
+    let lazy = request.acompletion;
     let call = CompletionSend {
         deployment,
         request,
@@ -160,53 +173,122 @@ pub(super) async fn open(
         redactor: &session.redactor,
         logger: &mut TracingCompletionLog,
     };
-    let pump = open_stream(&session.executor, call)
-        .await
-        .map_err(|error| errors.send(error))?;
-    let stream = TextStream {
-        pump: Some(pump),
+    let mut stream = Box::new(TextStream {
+        pending: None,
+        pump: None,
+        duration: None,
         output,
         errors,
         budget: StreamBudget::default(),
-        decoded: Vec::new(),
+        decoded: (!lazy).then(Vec::new),
+        opened: false,
+        exhaustion_pending: false,
         terminal: Cell::default(),
-    };
-    let relay = Relay::Text(Box::new(stream));
-    Ok(GenericOutcome::Stream(Box::new(relay)))
+    });
+    let route = stream.output.route.as_mut();
+    if let Some(policy) = route.and_then(|plan| plan.chat.take()) {
+        return chat::Chat::open(session, deployment, call.request, stream, policy).await;
+    }
+    let send =
+        http::prepare_stream(&session.executor, call).map_err(|error| stream.errors.send(error))?;
+    assembly::start(session, stream, send).await
+}
+
+pub(crate) struct Live(pub(crate) Box<dyn RouterStream>, pub(crate) Redactor);
+#[async_trait]
+impl RouterStream for Live {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
+        match self.0.next_chunk().await {
+            Ok(Some(Json::Text(text))) => Ok(Some(serde_json::from_str(&text)?)),
+            Err(mut error) => {
+                error.class = caller_error(GenericError::from(error.class), &self.1).class();
+                Err(error)
+            }
+            item => item,
+        }
+    }
+    async fn close(&mut self) {
+        self.0.close().await;
+    }
+    fn hidden_params(&self) -> HiddenParams {
+        self.0.hidden_params()
+    }
+}
+#[async_trait]
+impl GenericStream for TextStream {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        if let Some((send, limit)) = self.pending.take() {
+            assembly::open(self, send).await?;
+            self.duration = limit.map(|seconds| (Instant::now(), seconds));
+        }
+        self.relay_chunk().await
+    }
+    async fn close(&mut self) {
+        self.pending = None;
+        self.pump = None;
+        self.exhaustion_pending = false;
+    }
+    fn chunks(&self) -> Option<Vec<Json>> {
+        self.opened
+            .then(|| self.terminal.take().into_iter().collect())
+    }
+    fn hidden_params(&self) -> HiddenParams {
+        HiddenParams::new()
+    }
+    fn has_buffered_provider_output(&self) -> bool {
+        false
+    }
+    fn messages(&self) -> Option<Vec<Json>> {
+        None
+    }
+    fn model(&self) -> Option<String> {
+        None
+    }
 }
 
 pub(in crate::router_call::endpoints) struct TextStream {
-    pump: Option<StreamState<TextCompletionError>>,
+    pending: Option<(http::PendingStream, Option<f64>)>,
+    pump: Option<assembly::Pump>,
+    duration: Option<(Instant, f64)>,
     output: Output,
     errors: Errors,
     budget: StreamBudget,
-    decoded: Vec<Chunk>,
+    decoded: Option<Vec<Chunk>>,
+    opened: bool,
+    exhaustion_pending: bool,
     pub(super) terminal: Cell<Option<Json>>,
 }
 
 impl TextStream {
-    pub(super) async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+    async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let Some(mut pump) = self.pump.take() else {
+            if mem::take(&mut self.exhaustion_pending) {
+                duration::check(&self.errors, self.duration)?;
+            }
             return Ok(None);
         };
-        while let Some(item) = read_chunk(&mut pump).await {
-            let chunk =
-                item.map_err(|error| self.errors.iteration(error, self.decoded.is_empty()))?;
-            let shaped = shaped_chunk(chunk, "").map_err(internal)?;
-            let text = serde_json::to_string(&shaped).map_err(internal)?;
-            self.budget.charge(text.len()).map_err(internal)?;
-            self.decoded
-                .push(serde_json::from_str(&text).map_err(internal)?);
+        while let Some(chunk) = assembly::read_chunk(self, &mut pump).await? {
+            if self.decoded.is_none() && chunk.usage.is_some() {
+                return assembly::finalize(self, pump, Some(chunk)).await;
+            }
+            let text = assembly::encode(self, chunk)?;
             if !self.output.complete {
                 self.pump = Some(pump);
                 return serde_json::to_vec(&text).map(Some).map_err(internal);
             }
         }
-        let usage = pump.usage();
-        let answer =
-            text_reply::from_buffer(&mut self.decoded, &self.output, usage.as_ref()).await?;
-        let result = self.output.complete.then(|| serde_json::to_vec(&answer));
-        self.terminal.set(Some(answer));
-        result.transpose().map_err(internal)
+        assembly::finalize(self, pump, None).await
     }
+}
+
+pub(in crate::router_call::endpoints) fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
+    let messages = object_field(body, "router_chat_messages")?.clone();
+    let complete = object_field(body, "complete_response") == Some(&Json::Bool(true));
+    Some((messages, complete))
+}
+
+pub(in super::super) fn prepare_chat(args: &mut RequestMap, model: String, messages: Json) {
+    args.insert("messages".to_owned(), messages);
+    args.insert("model".to_owned(), Json::Text(model));
+    args.shift_remove("complete_response");
 }

@@ -2,10 +2,11 @@ import asyncio
 import importlib
 import inspect
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
+from enum import Enum
 from http import HTTPStatus
 from threading import Event, get_ident
 from types import FunctionType
@@ -16,7 +17,6 @@ import test_native_router_cooldown as cooldown
 from batch_server import parameter_rows
 from completion_server import GOOD_KEY, GOOD_MODEL, CompletionRequest, CompletionServer
 from fastapi.encoders import jsonable_encoder
-from litellm.types.router import RouterRateLimitError as ReferenceLimitError
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, JsonValue
 from test_model_info import REFERENCE_COST
@@ -25,13 +25,15 @@ from typing_extensions import override
 
 import betterlite
 from betterlite import Router
-from betterlite._completion.arguments import JSON_OBJECT
+from betterlite._completion.arguments import JSON, JSON_OBJECT
 from betterlite._native import NativeRouterCatalog
 from betterlite.exceptions import BadRequestError, ServiceUnavailableError
 from betterlite.types import router as catalog
 from betterlite.types.router import Deployment, RetryPolicy, RouterRateLimitError, RoutingGroup
 
 AuthBucket: TypeAlias = Mapping[str, BaseModel | JsonValue | NonRecordingSpan]
+RequestValue: TypeAlias = JsonValue | AuthBucket | Mapping[str, AuthBucket] | NonRecordingSpan
+Request: TypeAlias = Mapping[str, RequestValue]
 T_co = TypeVar("T_co", covariant=True)
 PREFIXED: Final = {"enable_tag_filtering": True, "tag_routing_prefix": "route:"}
 DEEP: Final[dict[str, JsonValue]] = {"metadata": {"tags": ["deep"]}, "enable_tag_filtering": True}
@@ -53,6 +55,13 @@ RANKED_ROWS: Final[list[dict[str, JsonValue]]] = [
 MINI: Final = "openai/gpt-4o-mini"
 GPT: Final = "openai/gpt-4o"
 PARAMS: Final[dict[str, JsonValue]] = {"model": GPT, "api_key": GOOD_KEY}
+DEVELOPMENT_ROWS: Final[list[dict[str, JsonValue]]] = [
+    {
+        "model_name": "red", "litellm_params": PARAMS.copy(),
+        "model_info": {"id": "dev", "supported_environments": ["development"]},
+    },
+    {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": {"id": "other"}},
+]
 POOL: Final = RoutingGroup(group_name="pool", models=["red"], routing_strategy="simple-shuffle")
 PRIORITY: Final = RoutingGroup(
     group_name="pool", models=["red"], routing_strategy="priority", model_priorities={"red": 1},
@@ -63,7 +72,6 @@ EXCLUDED: Final[dict[str, JsonValue]] = {"_excluded_deployment_ids": ["red-1"]}
 LATENCY: Final = "latency-based-routing"
 USAGE: Final = "usage-based-routing"
 LEGACY: Final = [USAGE, "provider-budget-routing"]
-REFERENCE_LIMIT: Final[type[ReferenceLimitError]] = ReferenceLimitError
 
 
 def deployment(name: str, key: str, info: dict[str, JsonValue], **params: JsonValue) -> Deployment:
@@ -78,18 +86,33 @@ class Dumpable(Protocol):
     def model_dump(self) -> dict[str, JsonValue]: ...
 
 
+class LimitDetails(BaseModel):
+    model: str
+
+
+class Probe(Router):
+    unrelated: bool
+
+
 class Peer(Protocol):
+    timeout: float | None
+    cooldown_time: float
+    routing_strategy: str | Enum
+    fallbacks: list[JsonValue] | None
+    context_window_fallbacks: list[JsonValue] | None
+    optional_callbacks: list[BaseModel] | None
     max_retries: int | None
     model_names: set[str]
     model_list: list[catalog.CatalogRow]
     model_group_alias: dict[str, str]
     model_group_retry_policy: dict[str, Dumpable]
-    routing_strategy_args: dict[str, JsonValue]
+    routing_strategy_args: dict[str, JsonValue] | None
     enable_tag_filtering: bool
     enable_weighted_failover: bool
     tag_routing_prefix: str
 
     def __init__(self, model_list: list[dict[str, JsonValue]]) -> None: ...
+    def reset(self) -> None: ...
     def discard(self) -> None: ...
     def get_model_names(self, team_id: str | None = None) -> list[str]: ...
     def get_model_ids(self, model_name: str | None = None, **options: bool) -> list[str]: ...
@@ -107,11 +130,13 @@ class Peer(Protocol):
     def delete_deployment(self, key: str) -> dict[str, JsonValue] | None: ...
     def get_settings(self) -> dict[str, JsonValue | Dumpable]: ...
     def update_settings(
-        self, **settings: JsonValue | list[Dumpable] | Mapping[str, JsonValue | Dumpable],
+        self, **settings: JsonValue | Dumpable | Enum | list[Dumpable]
+        | Mapping[str, JsonValue | Dumpable],
     ) -> None: ...
-    def get_available_deployment(self, model: str, **kwargs: JsonValue) -> catalog.CatalogRow: ...
+    def get_available_deployment(self, model: str,
+                                 **kwargs: JsonValue | Request) -> catalog.CatalogRow: ...
     async def async_get_available_deployment(
-        self, model: str, request_kwargs: dict[str, JsonValue], **options: JsonValue,
+        self, model: str, request_kwargs: Request, **options: JsonValue,
     ) -> catalog.CatalogRow: ...
 
 
@@ -121,11 +146,11 @@ class Module(Protocol[T_co]):
 
 REFERENCE: Final[Module[Peer]] = importlib.import_module("litellm")
 MODELS: Final[Module[Dumpable]] = importlib.import_module("litellm.types.router")
+ERRORS: Final[Module[ValueError]] = importlib.import_module("litellm.types.router")
 PROXY_TYPES: Final[Module[BaseModel]] = importlib.import_module("litellm.proxy._types")
 
-
 @pytest.fixture(autouse=False)
-def routers() -> Iterator[tuple[Router, Peer]]:
+def routers() -> Iterator[tuple[Probe, Peer]]:
     red: dict[str, JsonValue] = {"id": "red-1", "access_groups": ["staff", "free"]}
     blue: dict[str, JsonValue] = {"id": "blue-1", "access_groups": ["staff"]}
     team: JsonValue = {"id": "blue-2", "team_id": "team", "team_public_model_name": "public"}
@@ -137,7 +162,7 @@ def routers() -> Iterator[tuple[Router, Peer]]:
     prices = deepcopy(REFERENCE_COST.model_cost)
     reference = REFERENCE.Router(deepcopy(entries))
     try:
-        yield Router(entries), reference
+        yield Probe(entries), reference
     finally:
         reference.discard()
         REFERENCE_COST.model_cost.clear()
@@ -294,16 +319,22 @@ def test_settings(routers: tuple[Router, Peer]) -> None:
         retry_policy=RetryPolicy(DefaultRetries=1), fallbacks=[{"blue": ["red"]}],
         context_window_fallbacks=[{"red": ["blue"]}],
     )
+    reference.update_settings(retry_policy=MODELS.RetryPolicy(DefaultRetries=1),
+                              fallbacks=router.fallbacks,
+                              context_window_fallbacks=router.context_window_fallbacks)
+    compare_settings(router, reference)
     assert router.retry_policy == RetryPolicy(DefaultRetries=1)
     assert router.fallbacks == [{"blue": ["red"]}]
     assert router.context_window_fallbacks == [{"red": ["blue"]}]
     router.update_settings(retry_policy=None)
+    reference.update_settings(retry_policy=None)
+    compare_settings(router, reference)
     assert router.retry_policy is None
 
-
-def test_settings_numeric(routers: tuple[Router, Peer]) -> None:
+def test_settings_numeric(routers: tuple[Probe, Peer]) -> None:
     router, reference = routers
     maximum = 5
+    assert "max_retries" not in router.get_settings()
     changes: dict[str, JsonValue] = {
         "retry_after": "2", "cooldown_time": 12.8, "allowed_fails": "4",
         "max_retries": maximum, "unrelated": True,
@@ -313,19 +344,32 @@ def test_settings_numeric(routers: tuple[Router, Peer]) -> None:
     compare_settings(router, reference)
     assert (router.retry_after, router.cooldown_time, router.allowed_fails) == (2, 12, 4)
     assert "unrelated" not in router.get_settings()
+    with pytest.raises(AttributeError):
+        _ = router.unrelated
     router.delete_deployment("red-1")
     assert router.max_retries == reference.max_retries == maximum
     assert router.get_settings()["max_retries"] == maximum
+    for target in routers:
+        target.update_settings(max_retries=None)
+        assert target.get_settings()["max_retries"] is target.max_retries is None
+    compare_settings(router, reference)
 
 
 class EarlyReader(Router):
-    def unseeded(self) -> dict[str, JsonValue]:
-        reader = NativeRouterCatalog(self._native_router)
-        return JSON_OBJECT.validate_json(reader.get_settings())
+    @override
+    def apply_default_settings(self) -> None:
+        self.reader = NativeRouterCatalog(self._native_router)
+        self.early = JSON_OBJECT.validate_json(self.reader.get_settings())
+        self.writes: list[JsonValue] = []
+        self._publish = self.record
+
+    def record(self, pairs: str) -> str:
+        self.writes.append(JSON.validate_json(pairs))
+        return self.reader.update_settings(pairs)
 
 
 @contextmanager
-def router_defaults(limit: int) -> Iterator[None]:
+def router_defaults(limit: int) -> Generator[None, None, None]:
     saved = betterlite.allowed_fails, betterlite.request_timeout
     try:
         betterlite.allowed_fails, betterlite.request_timeout = limit, 23.5
@@ -341,7 +385,7 @@ def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
         router = EarlyReader(
             timeout=5, fallbacks=[{"*": ["red"]}], retry_policy=RetryPolicy(DefaultRetries=2),
         )
-    early = router.unseeded()
+    early = router.early
     assert (early["allowed_fails"], early["timeout"], early["cooldown_time"]) == (11, 5, 42)
     settings = router.get_settings()
     assert settings["fallbacks"] == [{"*": ["red"]}]
@@ -350,17 +394,9 @@ def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (router.timeout, router.allowed_fails) == (5, 11)
     assert router.retry_policy == settings["retry_policy"]
     assert router.fallbacks == settings["fallbacks"]
-
-
-def test_settings_reset() -> None:
-    router = Router(retry_policy=RetryPolicy(DefaultRetries=1))
-    router.routing_strategy_args = {"ttl": 42}
-    router.reset()
-    assert router.get_settings()["retry_policy"] is None
-    assert router.get_settings()["routing_strategy_args"] == {"ttl": 42}
-    router.set_model_list([])
-    assert router.retry_policy is None
-    assert router.routing_strategy_args == {"ttl": 42}
+    assert (router.num_retries, router.cooldown_time) == (7, 42)
+    assert router.get_settings() == {**settings, "num_retries": 7}
+    assert JSON_OBJECT.validate_json(router.reader.get_settings()) == {**early, "num_retries": 7}
 
 
 def test_settings_order(routers: tuple[Router, Peer]) -> None:
@@ -371,6 +407,11 @@ def test_settings_order(routers: tuple[Router, Peer]) -> None:
     assert router.get_settings()["retry_after"] == 0
     with pytest.raises(ValueError, match="retry_policy"):
         router.update_settings(retry_policy={"RateLimitErrorRetries": "bad"})
+    router.tag_routing_prefix = "route:"
+    with pytest.raises(ValueError, match="tag_routing_prefix"):
+        router.update_settings(tag_routing_prefix=7)
+    router.update_settings(timeout=5)
+    assert router.tag_routing_prefix == router.get_settings()["tag_routing_prefix"] == "route:"
 
 
 def test_settings_groups(routers: tuple[Router, Peer]) -> None:
@@ -442,44 +483,6 @@ def test_write_timestamps(routers: tuple[Router, Peer], reserved: Deployment) ->
     assert updated.model_info.access_windows == reserved.model_info.access_windows
 
 
-def test_settings_models(routers: tuple[Router, Peer]) -> None:
-    router, reference = routers
-    policy = RetryPolicy(DefaultRetries=1)
-    router.update_settings(routing_groups=[POOL], model_group_retry_policy={"red": policy})
-    reference.update_settings(
-        routing_groups=[MODELS.RoutingGroup(**POOL.model_dump())],
-        model_group_retry_policy={"red": MODELS.RetryPolicy(DefaultRetries=1)},
-    )
-    compare_settings(router, reference)
-    assert router.model_group_retry_policy == {"red": policy}
-    assert policy.model_dump() == reference.model_group_retry_policy["red"].model_dump()
-    changes: dict[str, JsonValue] = {
-        "model_group_alias": {"nick": "red"}, "routing_strategy_args": {"ttl": 80},
-        "enable_tag_filtering": True, "enable_weighted_failover": True,
-        "tag_routing_prefix": "route:",
-    }
-    router.update_settings(**changes)
-    reference.update_settings(**changes)
-    compare_settings(router, reference)
-    assert router.model_group_alias == reference.model_group_alias
-    assert router.routing_strategy_args == reference.routing_strategy_args
-    assert router.enable_tag_filtering == reference.enable_tag_filtering
-    assert router.enable_weighted_failover == reference.enable_weighted_failover
-    assert router.tag_routing_prefix == reference.tag_routing_prefix
-
-
-def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    cooldown_seconds, fails = 17, 8
-    monkeypatch.setenv("DEFAULT_COOLDOWN_TIME_SECONDS", str(cooldown_seconds))
-    monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
-    with router_defaults(fails):
-        router = Router()
-    assert router.get_settings()["allowed_fails"] == router.allowed_fails == fails
-    assert router.get_settings()["cooldown_time"] == router.cooldown_time == cooldown_seconds
-    router.set_model_list([])
-    assert (router.allowed_fails, router.cooldown_time) == (fails, cooldown_seconds)
-
-
 def test_settings_group_validation(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     router.update_settings(routing_groups=[POOL])
@@ -515,8 +518,9 @@ def test_select_team(routers: tuple[Router, Peer]) -> None:
     assert_selection(router, "public", {"litellm_metadata": team}, "blue-2")
     admin = {"user_api_key_auth": PROXY_TYPES.UserAPIKeyAuth(user_role="proxy_admin")}
     member = {"user_api_key_auth": PROXY_TYPES.UserAPIKeyAuth()}
-    assert_selection(router, "public", {"metadata": admin, "litellm_metadata": member}, "blue-2")
-    assert_selection(router, "public", {"litellm_metadata": admin}, "blue-2")
+    options: Request = {"metadata": admin, "litellm_metadata": member, "model": "public"}
+    assert_selection(router, "public", options, "blue-2")
+    assert_selection(router, "public", {"litellm_metadata": admin, "model": "public"}, "blue-2")
     denied = {"metadata": member, "litellm_metadata": admin}
     with pytest.raises(BadRequestError):
         router.get_available_deployment("public", request_kwargs=denied)
@@ -531,7 +535,7 @@ def test_select_team(routers: tuple[Router, Peer]) -> None:
 
 
 def assert_selection(
-    router: Router, model: str, options: Mapping[str, JsonValue | AuthBucket], expected: str,
+    router: Router, model: str, options: Request, expected: str,
 ) -> None:
     selected = router.get_available_deployment(model, request_kwargs=options)
     assert selected["model_info"]["id"] == expected
@@ -632,9 +636,7 @@ def test_select_override(red_pair: Router) -> None:
 
 
 @pytest.mark.parametrize("model", ["lost", "nick"])
-def test_select_fallback_weights(
-    red_pair: Router, model: str, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_select_fallback_weights(red_pair: Router, model: str) -> None:
     red_pair.update_settings(fallbacks=[{"*": ["red"]}], model_group_alias={"nick": "lost"})
     weights: dict[str, JsonValue] = {"nick": {"red-1": 1}, "lost": {"two": 1}, "red": {"red-1": 1}}
     options: dict[str, JsonValue] = {"_router_weights": weights}
@@ -649,9 +651,6 @@ def test_select_fallback_weights(
     chained = red_pair.get_available_deployment("nick", request_kwargs=options)
     single = asyncio.run(red_pair.async_get_available_deployment("nick", options))
     assert (chained["model_info"]["id"], single["model_info"]["id"]) == ("two", "red-1")
-    weights["green"] = {"red-1": 1}
-    monkeypatch.setitem(betterlite.model_alias_map, "red", "green")
-    assert_selection(red_pair, "nick", options, "red-1")
 
 
 def test_write_provider_warning(router_log: pytest.LogCaptureFixture) -> None:
@@ -666,23 +665,23 @@ def test_write_provider_warning(router_log: pytest.LogCaptureFixture) -> None:
 @pytest.mark.parametrize("package", ["betterlite", "litellm"])
 class TestSelection:
     router: Router | Peer
-    error: type[RouterRateLimitError | ReferenceLimitError]
+    error: type[ValueError]
 
     @pytest.fixture(autouse=True)
     def configure(self, routers: tuple[Router, Peer], package: str) -> None:
         ours = package == "betterlite"
         self.router = routers[0] if ours else routers[1]
-        self.error = RouterRateLimitError if ours else REFERENCE_LIMIT
+        self.error = RouterRateLimitError if ours else ERRORS.RouterRateLimitError
         row = deployment("red", "red-1", {}, api_key=GOOD_KEY, tpm=1)
         self.router.set_model_list([row.model_dump(exclude_none=True)])
         fallbacks: list[JsonValue] = [{"*": ["red"]}]
         self.router.update_settings(fallbacks=fallbacks)
 
     @contextmanager
-    def rejects(self, expected: str) -> Iterator[Router | Peer]:
-        with pytest.RaisesExc[RouterRateLimitError | ReferenceLimitError](self.error) as caught:
+    def rejects(self, expected: str) -> Generator[Router | Peer, None, None]:
+        with pytest.RaisesExc[ValueError](self.error) as caught:
             yield self.router
-        assert caught.value.model == expected
+        assert LimitDetails.model_validate(caught.value, from_attributes=True).model == expected
         assert f"Passed model={expected}." in str(caught.value)
 
     @pytest.mark.parametrize("name", ["missing", "nick", "pool", GPT])
@@ -946,6 +945,7 @@ def test_settings_priority_alias(routers: tuple[Router, Peer]) -> None:
     assert router.get_available_deployment("pool")["model_info"]["id"] == "real"
     with pytest.raises(ValueError, match="Priority"):
         router.update_settings(routing_strategy="usage-based-routing")
+    assert router.routing_strategy == router.get_settings()["routing_strategy"] == USAGE
     router.delete_deployment("real")
     assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
 

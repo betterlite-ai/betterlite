@@ -1,7 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::Settings;
@@ -24,28 +23,27 @@ use betterlite_router::routing_timeouts::plan::{
 };
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-use betterlite_sdk::router_completion::ports::FallbackRuns;
+use betterlite_sdk::router_completion::ports::{CompletionTimeouts, FallbackRuns};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError, SyncAnswer, SyncAttempt,
 };
-use rand::SeedableRng as _;
-use rand::rngs::{StdRng, SysRng};
+use rand::rngs::StdRng;
 
-use super::chains::ParsedChains;
-use super::error_classes::timeout_error;
+use super::chains::{Entries, ParsedChains};
 use super::errors::text;
 use super::fallback_helpers::{Answer, AttemptKind, Resumed, Source, WalkSource};
 use super::fallback_support::{
-    NameTables, answer_from_response, fallback_error, into_async, into_sync,
+    NameTables, answer_from_response, fallback_error, into_async, into_sync, routing_timeout,
 };
 use super::routing_helpers::stamped_attempts;
 use super::successors::Successors;
 use crate::call_ports::chains::chain_json;
 use crate::call_ports::fallbacks::WalkErrors;
-use crate::router_source::RouterSource;
+use crate::router_source::{CallSource, RouterSource};
 
 // B310's retry and fallback walk settings, the access and budget gates, and the router timeouts.
 pub struct FallbacksConfig {
+    pub calls: CallSource,
     pub policies: RetryPolicies,
     pub num_retries: i64,
     pub backoff: BackoffSettings,
@@ -87,26 +85,24 @@ impl FallbacksAdapter {
     }
 
     fn settings_for(&self, chains: &ParsedChains) -> Settings {
+        let owned = |entries: &Entries| entries.as_deref().unwrap_or_default().to_vec();
         Settings {
-            fallbacks: chains.fallbacks.clone().unwrap_or_default(),
-            context_window_fallbacks: chains.context_window.clone().unwrap_or_default(),
-            content_policy_fallbacks: chains.content_policy.clone().unwrap_or_default(),
+            fallbacks: owned(&chains.fallbacks),
+            context_window_fallbacks: owned(&chains.context_window),
+            content_policy_fallbacks: owned(&chains.content_policy),
             max_fallbacks: self.config.max_fallbacks,
             expose_router_debug_in_errors: false,
         }
     }
 
-    pub(crate) fn timeout_plan(
-        &self,
-        applied: &AppliedSettings,
-    ) -> Result<TimeoutPlan, RouterError> {
+    pub(crate) fn timeout_plan(&self, applied: &AppliedSettings) -> WalkResult<TimeoutPlan> {
         TimeoutPlan::new(
-            Instant::now(),
+            (self.config.calls.clock)().into_std(),
             &applied.router_timeouts(self.config.timeouts),
             &RequestTimeouts::default(),
             &DeploymentTimeouts::default(),
         )
-        .map_err(|error| timeout_error(error.to_string(), error.status_code(), None, ""))
+        .map_err(routing_timeout)
     }
 
     // async_function_with_retries and _time_to_sleep_before_retry read num_retries and retry_after off the router on every call
@@ -173,17 +169,26 @@ impl FallbacksAdapter {
         let weighted = applied
             .enable_weighted_failover
             .unwrap_or_else(|| source.services.weighted_failover());
+        let start = WalkStart {
+            random: (self.config.calls.random)(),
+            resumed,
+        };
         let retain_facts = errors.is_none();
         let next = Successors::new(source, errors.unwrap_or_default(), weighted);
-        execute_walk(next, run.request, &engine, resumed, retain_facts).await
+        execute_walk(next, run.request, &engine, start, retain_facts).await
     }
+}
+
+struct WalkStart {
+    random: StdRng,
+    resumed: Option<Resumed>,
 }
 
 fn execute_walk<'walk>(
     mut next: Successors,
     mut request: RequestMap,
     engine: &'walk EngineRun<'_>,
-    resumed: Option<Resumed>,
+    start: WalkStart,
     retain_facts: bool,
 ) -> Pin<Box<dyn Future<Output = Result<Answer, RouterError>> + Send + 'walk>> {
     Box::pin(async move {
@@ -191,7 +196,7 @@ fn execute_walk<'walk>(
             source: Arc::clone(&next.source),
             retain_facts,
         };
-        let response = walk_hops(&mut dispatch, &mut next, &mut request, engine, resumed).await?;
+        let response = walk_hops(&mut dispatch, &mut next, &mut request, engine, start).await?;
         answer_from_response(response, &next.source.kind, &next.source.stash)
     })
 }
@@ -212,18 +217,17 @@ async fn walk_hops(
     successors: &mut Successors,
     request: &mut RequestMap,
     engine_run: &EngineRun<'_>,
-    resumed: Option<Resumed>,
+    start: WalkStart,
 ) -> Result<Response, RouterError> {
+    let WalkStart {
+        mut random,
+        resumed,
+    } = start;
     let mut state = attempt_state(request, resumed.is_some());
     let mut walk = Walk {
         state: &mut state,
         run: engine_run,
     };
-    let mut random = StdRng::try_from_rng(&mut SysRng).map_err(|error| {
-        RouterError::from(format!(
-            "the router could not seed its random source: {error}"
-        ))
-    })?;
     let Some(known) = resumed else {
         let outcome =
             async_function_with_fallbacks(dispatch, successors, request, &mut walk, &mut random);
@@ -267,6 +271,18 @@ impl FallbackRuns for FallbacksAdapter {
         self.execute(*run, AttemptKind::Sync(attempt), None, None)
             .await
             .and_then(into_sync)
+    }
+
+    fn router_timeouts(&self) -> CompletionTimeouts {
+        let current = self.source.current();
+        let applied = current.map_or_else(|_| Arc::default(), |router| router.applied_settings());
+        let live = applied.router_timeouts(self.config.timeouts);
+        CompletionTimeouts {
+            timeout: live.timeout.0,
+            explicit_timeout: live.explicitly_set,
+            stream_timeout: live.stream_timeout.map(|stream| stream.0),
+            request_timeout: live.request_timeout.map(|request| request.0),
+        }
     }
 
     // Router.fallbacks and context_window_fallbacks as update_settings left them; the walk itself reports a missing router

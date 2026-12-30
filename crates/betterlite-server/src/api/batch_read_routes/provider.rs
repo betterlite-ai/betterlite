@@ -1,13 +1,13 @@
 use async_trait::async_trait;
 use betterlite_config::sections::batch_provider_read::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::batch_provider_create::http::BatchTransport;
 use betterlite_core::api::batch_provider_read::BatchProviderRead;
 use betterlite_core::api::batch_provider_read::error::BatchProviderReadError;
 use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_core::api::batch_read_routes::input::read_input;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
+use betterlite_provider::vertex_service_dispatch::gateway::Gateway as BatchTransport;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 

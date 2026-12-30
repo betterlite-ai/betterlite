@@ -1,6 +1,7 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::PoisonError;
 use std::time::Instant;
 
+use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_config::types::LiteLlmParams;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
@@ -29,6 +30,7 @@ use crate::app::inference::completion_target::targets::{
     Attempt, CallKind, DeploymentPick as _, call_target,
 };
 use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
+use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
 fn logged_proxy_request(request: &RequestMap) -> Json {
@@ -184,21 +186,26 @@ pub(super) fn apply_timeout(
 impl ChatTarget {
     pub(super) async fn dispatch(
         &self,
-        request: RequestMap,
+        mut request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
         let deployment = self.pick(&request)?;
-        let calls = Arc::clone(&self.client.calls);
+        let started = Instant::now();
+        let calls = self.bounded_calls(&deployment, &request).await?;
+        request.shift_remove(STARTUP_INDEX);
+        if calls.bedrock_key.is_some() {
+            request.retain(|name, _| !AUTHENTICATION_PARAMS.contains(&name.as_str()));
+        }
+        let usage = calls.executor.mock.usage;
         let bridge = self.client.bridge();
-        let deadline = Deadline(deployment.timeout);
+        let deadline = Deadline(deployment.timeout.saturating_sub(started.elapsed()));
         let prepared = Prepared(logging);
         let mut inner = self.client.target(deployment, &bridge, &deadline, calls)?;
+        inner.mock.usage = usage;
         inner.ports.logging = &prepared;
         inner.ports.model_metadata = self;
-        let fake = Runtime {
-            start: Instant::now(),
-        };
+        let fake = Runtime { start: started };
         let asynchronous;
         let target: &dyn CallTarget = match self.leg {
             Leg::Async => {

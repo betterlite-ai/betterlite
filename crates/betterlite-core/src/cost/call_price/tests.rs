@@ -151,7 +151,12 @@ impl Fake {
 }
 
 impl ProviderPricePolicy for Fake {
-    fn vertex_route(&self, model: &str, call_type: CallType) -> Result<VertexRoute, PolicyError> {
+    fn vertex_route(
+        &self,
+        model: &str,
+        call_type: CallType,
+        _catalog: &ModelCatalog,
+    ) -> Result<VertexRoute, PolicyError> {
         self.log(format!("route {model} {call_type:?}"));
         Ok(self.route)
     }

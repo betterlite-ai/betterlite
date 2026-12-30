@@ -1,13 +1,13 @@
 id: B10679
 milestone: R2 bug fixes
 title: "Validate NO_PROXY entries as HTTPX 0.28.1 does at client construction"
-status: todo
+status: done
 depends_on: [B10668]
 file: tasks/B10679-httpx-no-proxy-validation.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4880

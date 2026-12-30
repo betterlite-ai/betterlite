@@ -1,13 +1,13 @@
 id: B10678
 milestone: R2 bug fixes
 title: "Test the locked heartbeat deadline independently of startup and shutdown time"
-status: todo
+status: done
 depends_on: []
 file: tasks/B10678-locked-heartbeat-deadline.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4872

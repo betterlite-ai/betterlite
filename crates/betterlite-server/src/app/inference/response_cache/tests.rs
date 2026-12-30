@@ -20,12 +20,13 @@ use betterlite_cache::types::embedding::EmbeddingPayload;
 use betterlite_cache::types::semantic::SemanticCacheScope;
 use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::embedding::{
-    EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector,
+    EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector, PromptTokensDetails,
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -34,7 +35,7 @@ use chrono::Utc;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::embedding::{client_answer, merged_answer};
+use super::embedding::{client_answer, merged_answer, stored_embeddings};
 use super::facade::slot_facade;
 use super::kwargs::{call_kwargs, formed_kwargs};
 use super::replay::{AnswerShape, CachedAnswer, GatewayReplay};
@@ -344,6 +345,81 @@ fn embed_partial_hit_fills_the_gaps_in_input_order() {
     };
     assert_eq!(filled.embedding, EmbeddingVector::Floats(floats(&[9])));
     assert_eq!(merged.usage.prompt_tokens, 3);
+}
+
+#[rstest]
+#[case::score("-0.125", EmbeddingPayload::Score("-0.125".parse().unwrap()))]
+#[case::zero("0", EmbeddingPayload::Score(Number::from(0_u32)))]
+#[case::vector("[1,2]", EmbeddingPayload::Vector(floats(&[1, 2])))]
+#[case::base64(r#""AAAB""#, EmbeddingPayload::Text("AAAB".to_owned()))]
+fn cache_conversions_preserve_embedding_shape(
+    #[case] wire: &str,
+    #[case] payload: EmbeddingPayload,
+) {
+    let response: EmbeddingResponse = serde_json::from_str(&format!(
+        r#"{{"object":"list","model":"embed-up","data":[{{"index":7,"object":"embedding","embedding":{wire}}}],"usage":{{"prompt_tokens":0,"total_tokens":0}}}}"#
+    )).unwrap();
+    let CacheableResult::Embedding(stored) = stored_embeddings(&response).unwrap() else {
+        panic!("expected an embedding cache record");
+    };
+    assert_eq!(stored.data[0].embedding.as_ref(), Some(&payload));
+    let item = Embedding {
+        embedding: payload,
+        index: 7,
+    };
+    let hit = client_answer(stored.model, vec![item], &Usage::default()).unwrap();
+    assert_eq!(hit, response);
+    let merged = merged_answer(cached_batch(vec![None]), &response, Utc::now()).unwrap();
+    assert_eq!(merged.data[0].embedding, response.data[0].embedding);
+}
+
+#[test]
+fn cached_score_preserves_the_provider_index() {
+    let score = Embedding {
+        embedding: EmbeddingPayload::Score(Number::from(0_u32)),
+        index: 0x0001_0000_0000,
+    };
+    let response = client_answer(None, vec![score], &Usage::default()).unwrap();
+    assert_eq!(response.data[0].wire().index, 0x0001_0000_0000);
+    let CacheableResult::Embedding(stored) = stored_embeddings(&response).unwrap() else {
+        panic!("expected an embedding cache record");
+    };
+    assert_eq!(stored.data[0].index, Some(0x0001_0000_0000));
+}
+
+#[rstest]
+#[case::both(r#"{"image_count":2,"query_count":1}"#, 5, 3)]
+#[case::image(r#"{"image_count":2}"#, 5, 2)]
+#[case::query(r#"{"query_count":1}"#, 3, 3)]
+fn partial_hit_sums_zero_token_details_once(
+    #[case] counts: &str,
+    #[case] images: u64,
+    #[case] queries: u64,
+) {
+    let mut cached = cached_batch(vec![None]);
+    cached.usage = Some(Usage {
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        prompt_tokens_details: Some(serde_json::from_str(counts).unwrap()),
+    });
+    let fresh: EmbeddingResponse = serde_json::from_str(
+        r#"{"object":"list","model":"embed-up","data":[{"index":0,"object":"embedding","embedding":[1]}],
+        "usage":{"prompt_tokens":0,"total_tokens":0,"prompt_tokens_details":{"image_count":3,"query_count":2,"cached_tokens":1,"audio_tokens":4}}}"#
+    ).unwrap();
+    let merged = merged_answer(cached, &fresh, Utc::now()).unwrap();
+    assert_eq!(merged.usage.total_tokens, 0);
+    let Some(PromptTokensDetails::Billed(details)) = merged.usage.prompt_tokens_details else {
+        panic!("merged usage must include billed units");
+    };
+    assert_eq!(details.image_count, Some(images));
+    assert_eq!(details.query_count, Some(queries));
+    assert_eq!(details.cached_tokens, Some(1));
+    assert_eq!(details.audio_tokens, Some(4));
+    let wire = serde_json::to_value(details).unwrap();
+    assert_eq!(wire.get("text_tokens"), Some(&JsonValue::Null));
+    assert_eq!(wire.get("image_tokens"), Some(&JsonValue::Null));
+    assert_eq!(wire.get("video_tokens"), Some(&JsonValue::Null));
 }
 
 pub(crate) fn cache_over(backend: Backend, cache_type: LiteLlmCacheType) -> Arc<Cache> {

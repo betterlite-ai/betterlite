@@ -4,7 +4,7 @@ import importlib
 import inspect
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from copy import deepcopy
 from functools import partial
@@ -88,7 +88,7 @@ EMPTY_PLUGINS: Final[list[router_types.RoutingPlugin]] = []
 
 
 @contextmanager
-def discarding(router: ReferenceRouter) -> Iterator[ReferenceRouter]:
+def discarding(router: ReferenceRouter) -> Generator[ReferenceRouter, None, None]:
     try:
         yield router
     finally:
@@ -304,10 +304,8 @@ def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_build_pattern_order(provider: CompletionServer) -> None:
-    models = [
-        deployment(name, "openai/gpt-4o", provider.url, GOOD_KEY)
-        for name in ("*", "openai/*", "o*ai*")
-    ]
+    names = ("*", "openai/*", "o*ai*")
+    models = [deployment(name, "openai/gpt-4o", provider.url, GOOD_KEY) for name in names]
     models.append(deployment("openai/*", "openai/gpt-4o-mini", provider.url, GOOD_KEY))
     router = Router(models)
     patterns = router.pattern_router.patterns
@@ -398,8 +396,11 @@ def test_build_defaults() -> None:
     first.context_window_fallbacks.append({"small": ["large"]})
     first.content_policy_fallbacks.append({"primary": ["safe"]})
     first.default_litellm_params["user"] = "alice"
+    assert first.model_group_alias is not None
     first.model_group_alias["alias"] = "primary"
+    assert first.model_group_retry_policy is not None
     first.model_group_retry_policy["primary"] = router_types.RetryPolicy(DefaultRetries=1)
+    assert first.routing_strategy_args is not None
     first.routing_strategy_args["ttl"] = 1
     first.cache_kwargs["ttl"] = 1
     first.router_general_settings.async_only_mode = True
@@ -409,8 +410,7 @@ def test_build_defaults() -> None:
     for empty in (
         second.model_list, second.fallbacks, second.context_window_fallbacks,
         second.content_policy_fallbacks, second.search_tools, second.guardrail_list,
-        second.routing_plugins,
-        second.model_group_alias, second.model_group_retry_policy,
+        second.routing_plugins, second.model_group_alias, second.model_group_retry_policy,
         second.routing_strategy_args, second.cache_kwargs, second.auto_routers,
         second.adaptive_routers, second.complexity_routers, second.quality_routers,
         second.team_pattern_routers, second.pattern_router.patterns,

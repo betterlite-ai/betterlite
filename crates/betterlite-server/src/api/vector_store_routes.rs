@@ -138,10 +138,8 @@ impl Call<'_> {
     where
         Source: ClientSource<Client: WriteTransport>,
     {
-        let (route_type, data) = match operation
-            .data(self.stores, self.key, self.request, body)
-            .await
-        {
+        let request_data = operation.data(self.stores, self.key, self.request, body);
+        let (route_type, data) = match request_data.await {
             Ok(pair) => pair,
             Err(response) => return *response,
         };
@@ -174,25 +172,18 @@ impl Call<'_> {
 }
 
 pub(super) fn validate_destination(data: &Object) -> Result<(), Box<Response>> {
-    // Shared request safety has already checked the exact caller grants. Only
-    // validate caller documents here, before the trusted registration overlay.
-    if let Some(field) = [
-        "api_base",
-        "base_url",
-        "extra_headers",
-        "mock_response",
-        "vertex_project",
-        "vertex_ai_project",
-        "vertex_location",
-        "vertex_ai_location",
-    ]
-    .into_iter()
-    .find(|field| data.contains_key(*field))
-    .or_else(|| {
-        ["vertex_credentials", "vertex_ai_credentials"]
-            .into_iter()
-            .find(|field| data.get(*field).is_some_and(|value| !inline_account(value)))
-    }) {
+    // Validate both caller credentials before the trusted store overlay can hide either one.
+    if let Some(field) = ["api_base", "base_url", "extra_headers", "mock_response"]
+        .into_iter()
+        .chain(["vertex_project", "vertex_ai_project"])
+        .chain(["vertex_location", "vertex_ai_location"])
+        .find(|field| data.contains_key(*field))
+        .or_else(|| {
+            ["vertex_credentials", "vertex_ai_credentials"]
+                .into_iter()
+                .find(|field| data.get(*field).is_some_and(|value| !inline_account(value)))
+        })
+    {
         return Err(Box::new(detail_response(
             400,
             &format!("{field} is reserved for server configuration"),

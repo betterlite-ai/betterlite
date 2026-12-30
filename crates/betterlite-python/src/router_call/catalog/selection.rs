@@ -172,7 +172,10 @@ impl Picker {
         if sync {
             view.facts.tools.clear();
         }
-        let request = view.request(sync);
+        let mut request = view.request(sync);
+        if !sync {
+            view.options.apply_team_name(&mut request);
+        }
         let rows = match healthy::pool(&view.context(&request, sync), resolved).await {
             Ok(rows) => rows,
             Err(RoutingError::NoDeployment(error)) => return limit(view, &error.model),

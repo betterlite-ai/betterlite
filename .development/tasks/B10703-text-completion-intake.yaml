@@ -1,0 +1,145 @@
+id: B10703
+title: Apply deployment defaults to text completions and bound collections before decoding
+description: |-
+  B10649 prepares text parameters once, but loader.rs:125-128 rejects
+  best_of, echo and allowed_openai_params in model_list[].litellm_params.
+  Add them to RawParams and DeploymentRequestParams in betterlite-config's
+  deployment_request_params.rs (lines 31 and 72 on B10649, 74 and 124
+  on main). Keep the integer, boolean and list of strings
+  optional and tied to the deployment row. Use the existing scalar and
+  environment conversion rules. Preserve unknown-key errors.
+
+  B10649's text_completion_execution/request.rs:144 takes defaults through
+  ChatRequest, which misses all three fields. In routes/completions.rs
+  supply the selected deployment's text defaults to shared preparation
+  for both buffered and streamed requests. As in router.py:5056-5073,
+  caller values win, including false and an empty allowlist. Apply named
+  drops to the merged parameters. Keep allowed_openai_params local to
+  validation and mapping. Never send the control list to the provider.
+
+  Checking the decoded collections in prepare still lets an oversized
+  input allocate the whole list. Check the raw gateway body before
+  request_data at routes/completions.rs:189 and before the bare route's
+  CompletionRequest::parse. In moderation/native.rs:32,38 check arguments
+  in the standalone text_completion and atext_completion envelopes before
+  wire decodes TextCallWire. Share the bounded scan across both crates.
+  Stop on overflow before copying, materializing or preprocessing a
+  collection. Keep the existing post-merge and nested deletion checks.
+
+  Use B10649's limits independently for additional_drop_params,
+  allowed_openai_params and provider_specific_header. Each permits 256
+  entries and 64 KiB (65,536 bytes) in total. Count decoded UTF-8 bytes.
+  For a single header scope or a list, charge every scope's provider
+  string and nested extra_headers names and values before matching or
+  merging. Count unmatched scopes and repeated names across scopes.
+  Reject overflow with a 400 naming the field, without disclosing values.
+  These limits protect betterlite's intake. LiteLLM defines which
+  parameters and headers survive for requests within the limits.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/deployment_request_params.rs
+    - crates/betterlite-config/src/sections/deployment_request_params/**
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/routes/completions/tests.rs
+    - crates/betterlite-server/src/routes/completions/tests/**
+    - crates/betterlite-python/src/moderation/native.rs
+    - crates/betterlite-python/src/moderation/native/tests.rs
+    - crates/betterlite-python/src/moderation/native/tests/**
+    - crates/betterlite-python/tests/test_text_completion.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5056-L5073
+    why: The selected deployment supplies defaults beneath the caller's keyword arguments.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7528-L7531
+    why: Text completion forwards best_of and echo when set, including false.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L4553-L4559
+    why: The allowlist extends supported parameters before validation.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5103-L5109
+    why: Allowed parameters reach the provider only when supplied and still present.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5074-L5077
+    why: Named drops remove text extras from the merged OpenAI body.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5035-L5041
+    why: Nested drops still run after mapping.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_provider_specific_headers.py#L28-L37
+    why: Filtering and updating the header map hide unmatched scopes and earlier values.
+dod:
+  - text: >-
+      text_deployment_params loads two model_list rows with ConfigLoader.
+      Assert best_of=2, echo=true and allowed_openai_params=[temperature]
+      on the configured row and all three absent on the other. Check that
+      a misspelled sibling key still fails with its path.
+    proof: [text-deployment-params]
+  - text: >-
+      deployment_best_of posts to /v1/completions with a configured
+      text-completion-openai deployment. Capture best_of=2 at the mock
+      when omitted and best_of=3 when the caller overrides it.
+    proof: [deployment-best-of]
+  - text: >-
+      deployment_echo captures echo=true from the deployment on a streamed
+      /v1/completions call. Repeat with an explicit caller echo=false and
+      assert the mock receives false.
+    proof: [deployment-echo]
+  - text: >-
+      deployment_allowlist sends temperature=0.5 to text-completion-inception
+      with drop_params disabled. A deployment allowlist containing temperature
+      passes 0.5 to the mock without the list. A caller list of [] restores
+      the unsupported-parameter 400 with no upstream call.
+    proof: [deployment-allowlist]
+  - text: >-
+      named_text_drops configures best_of=2 and echo=true on a
+      text-completion-openai deployment. Set additional_drop_params to
+      [echo] on the request. Assert the mock receives best_of=2 and no
+      echo or additional_drop_params.
+    proof: [named-text-drops]
+  - text: >-
+      raw_gateway_collections exercises stepped and bare routes at 256 and
+      257 entries and 65,536 and 65,537 bytes for each collection. Include
+      unmatched Fireworks scopes on text-completion-openai and matching
+      scopes that overwrite the same header. At the limits allow dispatch.
+      Over either limit assert HTTP 400, type invalid_request_error, null
+      param, code "400" and a message naming the field before any pre-call
+      hook or provider runs.
+    proof: [raw-gateway-collections]
+  - text: >-
+      test_raw_text_collections exercises both standalone text methods at
+      and one past both limits for each arguments collection, including
+      unmatched scopes and overwritten headers. Assert success at the
+      limits and BadRequestError 400 naming the field without a provider
+      call on overflow. Pair overflow with a later invalid wire field to
+      prove the limit error wins over TextCallWire decoding.
+    proof: [raw-text-collections]
+checks:
+  optional: []
+  commands:
+    - id: text-deployment-params
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::deployment_request_params::tests::text_deployment_params($|::)/)'
+      why: Loading the complete config catches unknown keys and defaults assigned to the wrong row.
+    - id: deployment-best-of
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::hosted::deployment_best_of($|::)/)'
+      why: The chat merge can lose a configured best_of even when caller values work.
+    - id: deployment-echo
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::hosted::deployment_echo($|::)/)'
+      why: A late default can overwrite false on the streaming path.
+    - id: deployment-allowlist
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::hosted::deployment_allowlist($|::)/)'
+      why: Inception rejects temperature unless the effective allowlist admits it.
+    - id: named-text-drops
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::hosted::named_text_drops($|::)/)'
+      why: Adding defaults after filtering would restore a dropped parameter.
+    - id: raw-gateway-collections
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::hosted::raw_gateway_collections($|::)/)'
+      why: Checking only the final provider request misses allocations before hooks and header filtering.
+    - id: raw-text-collections
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_text_completion.py -k test_raw_text_collections
+      why: The two standalone methods decode the native envelope independently.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10649 owns shared provider preparation, post-merge limits, nested deletion work and the Python router.
+  - B10692 owns the typed provider header handoff and caller header order. Leave moderation calls, chat and embedding defaults unchanged.
+pitfalls:
+  - On main the options macro also builds EmbeddingDefaults. Keep text fields in RawParams and move conversion code to a submodule to stay within 300 lines.
+  - A full JSON value or a vector built solely to check its length already incurs the allocation. A final 400 alone cannot prove early rejection.
+budget: {max_changed_lines: 350, max_new_expects: 0}
+review_level: standard

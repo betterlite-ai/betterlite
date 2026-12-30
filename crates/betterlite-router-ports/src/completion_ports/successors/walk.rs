@@ -1,7 +1,10 @@
 use std::mem;
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::engine::{
@@ -9,14 +12,23 @@ use betterlite_router::fallback_attempts::engine::{
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
+use betterlite_router::fallback_attempts::targets::{
+    has_client_fallback_format, target_model_group,
+};
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
+use betterlite_router::fallback_plans::chains::{
+    Candidate, InvalidList, Pending, bind_target, decode_target, restore_chains,
+};
 use betterlite_router::router_core::headers::Response;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
 use rand::Rng;
+use tokio::sync::OnceCell;
 
-use super::{Next, Successors, weighted};
+use super::{Next, Ordered, Successors, Targets, weighted};
 use crate::call_ports::fallbacks::WalkErrors;
+use crate::completion_ports::chains::{Cursor, Entries, Found};
+use crate::completion_ports::error_classes::context;
 use crate::completion_ports::fallback_helpers::retain_failure;
 
 // A weighted retry may return its own error or resume the original failure and its provider details.
@@ -110,14 +122,90 @@ where
     run_async_fallback(source, successors, hop, &mut branch, random).await
 }
 
-fn walk_targets<'hop>(
-    ordered: &'hop [FallbackTarget],
-    shared: &'hop [FallbackTarget],
-) -> Box<dyn Iterator<Item = &'hop FallbackTarget> + Send + 'hop> {
-    if ordered.is_empty() {
-        return Box::new(shared.iter());
+impl<'list> Found<'list> {
+    fn lookup_error() -> FallbackError {
+        let mut details = context("generator raised StopIteration".to_owned(), None, None);
+        details.body_type = Some("RuntimeError".to_owned());
+        let failure = RouterError::from(super::ErrorClass::Unclassified(Box::new(details)));
+        FallbackError::Provider(Box::new(super::provider_failure(failure)))
     }
-    Box::new(ordered.iter().chain(shared.iter()))
+
+    pub(crate) fn parse(field: &'static str, value: &Json) -> Result<Entries, InvalidList> {
+        if matches!(value, Json::Null) {
+            return Ok(Entries::Absent);
+        }
+        let Json::List(items) = value else {
+            return Err(InvalidList(Some(field)));
+        };
+        let direct = field == "fallbacks" && has_client_fallback_format(Some(items));
+        let (mut keys, mut rows) = (Vec::new(), Vec::new());
+        for item in items {
+            if let (false, Json::Object(fields)) = (direct, item) {
+                let (name, raw) = fields.first().unzip();
+                let group = name.into_iter().map(|key| (key.clone(), Vec::new()));
+                keys.push(FallbackChainEntry::Group(group.collect()));
+                rows.push((raw.cloned(), OnceCell::new()));
+            } else {
+                let decoded = decode_target(item, field)?;
+                // Mock errors print the lookup keys, so keep credentials only in the execution target.
+                let model = target_model_group(&decoded.0).to_owned();
+                keys.push(FallbackChainEntry::Target(FallbackTarget::Model(model)));
+                rows.push((None, OnceCell::from(Targets::from([Ok(decoded)]))));
+            }
+        }
+        let pending = Arc::from(rows);
+        Ok(Entries::Present(Arc::from(keys), pending, field, direct))
+    }
+
+    pub(crate) fn selected(
+        (raw, cell): &'list Pending,
+        field: &'static str,
+    ) -> Option<&'list Targets> {
+        if cell.get().is_none() {
+            let items = match raw {
+                Some(Json::List(seq)) => seq.iter().map(|row| decode_target(row, field)).collect(),
+                Some(_) | None => Targets::from([Err(InvalidList(raw.as_ref().map(|_| field)))]),
+            };
+            drop(cell.set(items));
+        }
+        cell.get()
+    }
+}
+
+impl Cursor {
+    pub(crate) fn advance(active: &Mutex<Self>, request: &mut super::JsonMap) -> Arc<Mutex<Self>> {
+        let mut cursor = active.lock().unwrap_or_else(PoisonError::into_inner);
+        let model = super::text(request, "model").unwrap_or_default();
+        if cursor.0.as_ref() != model {
+            cursor.0 = Arc::from(model);
+        }
+        if let Some(Json::Object(mut original)) = cursor.1.take() {
+            restore_chains(&mut original, request);
+        }
+        Arc::new(Mutex::new(Self(Arc::clone(&cursor.0), None)))
+    }
+}
+
+fn walk_targets<'hop>(
+    ordered: &'hop Ordered,
+    shared: &'hop [Candidate],
+    active: Arc<Mutex<Cursor>>,
+    invalid: Arc<AtomicBool>,
+) -> Result<impl Iterator<Item = FallbackTarget> + 'hop, FallbackError> {
+    if let Some(InvalidList(Some(field))) = shared.iter().find_map(|item| item.as_ref().err()) {
+        invalid.store(true, Ordering::Relaxed);
+        return Err(FallbackError::InvalidField {
+            field: (*field).to_owned(),
+            expected: "a fallback target list",
+        });
+    }
+    let external = shared.iter().flatten().map(move |item| {
+        let mut cursor = active.lock().unwrap_or_else(PoisonError::into_inner);
+        cursor.1 = Some(item.1.clone());
+        bind_target(&item.0, &cursor.0)
+    });
+    let chain = ordered.targets().chain(external);
+    Ok(chain.take_while(move |_| !invalid.load(Ordering::Relaxed)))
 }
 
 #[async_trait]
@@ -133,12 +221,17 @@ impl FallbackSuccessors for Successors {
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let decision = self.next(&mut failed, walk).await;
+        let active = Cursor::advance(&self.nested.active, failed.request);
+        let decision = if self.source.chains.disabled {
+            Ok(Next::Stop)
+        } else {
+            self.next(&mut failed, walk).await
+        };
         let retain = matches!(&decision, Ok(Next::Run(_) | Next::Weighted(..)));
         let was_retaining = select_failure(self, &failed.error, retain);
         let (ordered, shared) = match decision? {
             Next::Stop => return Err(failed.error),
-            Next::Run(shared) => (Vec::new(), shared),
+            Next::Run(shared) => (Ordered::default(), shared),
             Next::Ordered(targets, shared) => (targets, shared),
             Next::Weighted(targets, exclusions) => {
                 let Some(hop) = provider_hop(&mut failed, targets) else {
@@ -149,16 +242,24 @@ impl FallbackSuccessors for Successors {
                     Err(error) if weighted::expected(&error) => {
                         exclusions.restore(failed.request);
                         restore_failure(self, parent);
-                        (Vec::new(), weighted::ordinary(self, &failed, walk))
+                        (Ordered::default(), weighted::ordinary(self, &failed, walk))
                     }
                     outcome => return outcome,
                 }
             }
         };
-        let original = retain.then(|| retain_failure(&mut failed.error));
-        let chain = walk_targets(&ordered, &shared);
+        let prior = retain.then(|| retain_failure(&mut failed.error));
+        let stop = Arc::clone(&self.nested.invalid);
+        if matches!(&*shared, [Err(InvalidList(None))]) {
+            let failure = Err(Found::lookup_error());
+            return WalkErrors::finish_chain(&self.errors, failure, prior, was_retaining);
+        }
+        let chain = walk_targets(&ordered, &shared, Arc::clone(&active), stop)?;
+        let outer = mem::replace(&mut self.nested.active, active);
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;
+        self.nested.active = outer;
+        let original = prior.filter(|_| !self.nested.invalid.load(Ordering::Relaxed));
         WalkErrors::finish_chain(&self.errors, result, original, was_retaining)
     }
 }

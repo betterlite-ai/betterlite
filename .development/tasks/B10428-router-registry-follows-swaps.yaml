@@ -153,6 +153,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Provider membership during cost map replay and live metadata reads (inferred versus explicit custom_llm_provider such as azure/x next to mistral/x, synthetic provider hints from bare entries, case-insensitive deployment ID keys, base_model in the replay hints): B10698. This task keeps main's provider resolution and covers following each swap and reapplying runtime registrations."
   - "The store, its seeding and CatalogDerived: B10410. The live CatalogLookup: B10411. Every other reader: B10412, B10413, B10426, B10427."
   - "Wiring the prompt affinity and JEV classifier services into production: the task that builds them passes Shared.model_cost."
 pitfalls:
