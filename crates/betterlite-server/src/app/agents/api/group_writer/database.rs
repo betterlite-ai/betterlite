@@ -18,6 +18,7 @@ use betterlite_server_ops::config_fields::rows::RedisParamChangePublisher;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::config_param_cache::store::ConfigParamCacheInvalidator;
+use deadpool_postgres::Client;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 use tokio_postgres::Error as PostgresError;
@@ -29,6 +30,8 @@ use super::{
 use crate::state::shared::Shared;
 
 const POOL_WAIT: Duration = Duration::from_secs(5);
+// Leave time for PostgreSQL to report its shorter lock and statement deadlines.
+const TRANSACTION_WAIT: Duration = Duration::from_secs(6);
 
 // Both pg_settings values use milliseconds, with zero meaning unlimited.
 const DEADLINES: &str =
@@ -145,11 +148,37 @@ async fn write_row(
     Ok(true)
 }
 
+fn locked_groups(
+    staged: &mut SettingsStore,
+    row: &ConfigMap,
+) -> Result<Option<Vec<String>>, GroupWriteError> {
+    staged.apply_db_row(DbRow::LitellmSettings, row.clone());
+    let Some(stored) = row.get(PUBLIC_AGENT_GROUPS) else {
+        return Ok(None);
+    };
+    match staged.resolution(PUBLIC_AGENT_GROUPS) {
+        Resolution::Config(_) => listed_groups(staged.get(PUBLIC_AGENT_GROUPS)),
+        Resolution::Db(_) | Resolution::Unset => listed_groups(Some(stored)),
+    }
+}
+
+async fn connection(shared: &Shared) -> Result<Client, GroupWriteError> {
+    let store = shared
+        .db
+        .as_deref()
+        .ok_or(ConfigOverlayPortError::DatabaseUnavailable)?;
+    let client = timeout(POOL_WAIT, store.session())
+        .await?
+        .map_err(|source| ConfigStateError::Database { source })?;
+    Ok(client)
+}
+
 impl SettingsGroupWriter {
     pub(super) async fn save_database(
         &self,
         mut publication: Publication,
         mut staged: ProxyConfigState,
+        refreshed: Option<Vec<String>>,
         turn: OwnedSemaphorePermit,
     ) -> Saved {
         let before = staged.litellm_settings.clone();
@@ -157,21 +186,28 @@ impl SettingsGroupWriter {
         let bulk = publication.append.is_none();
         if bulk {
             self.order.show(revision, &publication, &publication.groups);
+        } else if let Some(groups) = &refreshed {
+            self.order.show(revision, &publication, groups);
         }
-        let saved = self.persist(&mut publication, &mut staged, revision).await;
+        let mut changed = false;
+        let view = (revision, refreshed.as_deref());
+        let saved = self
+            .persist(&mut publication, &mut staged, view, &mut changed)
+            .await;
         if saved.is_ok() || matches!(saved, Err(GroupWriteError::Duplicate)) {
             let row = (&before, staged.litellm_settings);
             let mut live = self.shared.general_settings.state.config.lock().await;
             self.order.install(revision, &mut live, &publication, row);
-            // The turn permit is still held, so showing a bulk list again changes nothing.
-            if saved.is_ok() {
+            if !bulk && saved.is_ok() {
                 self.order.show(revision, &publication, &publication.groups);
             }
         }
         drop(turn);
-        if saved? {
+        // A lost COMMIT reply may hide a successful write. Evict without publishing it.
+        if changed {
             invalidate(&self.shared).await;
         }
+        saved?;
         Ok(publication.groups)
     }
 
@@ -179,41 +215,36 @@ impl SettingsGroupWriter {
         &self,
         publication: &mut Publication,
         staged: &mut ProxyConfigState,
-        revision: u64,
-    ) -> Result<bool, GroupWriteError> {
-        let store = self
-            .shared
-            .db
-            .as_deref()
-            .ok_or(ConfigOverlayPortError::DatabaseUnavailable)?;
-        let mut client = timeout(POOL_WAIT, store.session())
-            .await?
-            .map_err(|source| ConfigStateError::Database { source })?;
-        let transaction = client.transaction().await.map_err(failure)?;
-        let row = locked_row(&transaction).await?;
-        staged
-            .litellm_settings
-            .apply_db_row(DbRow::LitellmSettings, row.clone());
-        let current = match row.get(PUBLIC_AGENT_GROUPS) {
-            None => None,
-            Some(stored) => match staged.litellm_settings.resolution(PUBLIC_AGENT_GROUPS) {
-                Resolution::Config(_) => {
-                    listed_groups(staged.litellm_settings.get(PUBLIC_AGENT_GROUPS))?
-                }
-                Resolution::Db(_) | Resolution::Unset => listed_groups(Some(stored))?,
-            },
+        (revision, refreshed): (u64, Option<&[String]>),
+        changed: &mut bool,
+    ) -> Result<(), GroupWriteError> {
+        let mut client = connection(&self.shared).await?;
+        let save = async {
+            let transaction = client.transaction().await.map_err(failure)?;
+            let row = locked_row(&transaction).await?;
+            let current = locked_groups(&mut staged.litellm_settings, &row)?;
+            if publication.append.is_some()
+                && current.as_deref() != refreshed
+                && let Some(groups) = &current
+            {
+                self.order.show(revision, publication, groups);
+            }
+            let merged = publication.merge(current);
+            *changed =
+                merged.is_ok() && write_row(&transaction, staged, row, &publication.groups).await?;
+            if let Err(source) = transaction.commit().await {
+                *changed = *changed && source.as_db_error().is_none();
+                return Err(GroupWriteError::Save(failure(source)));
+            }
+            merged
         };
-        if publication.append.is_some()
-            && let Some(groups) = &current
-        {
-            self.order.show(revision, publication, groups);
+        match timeout(TRANSACTION_WAIT, save).await {
+            Ok(result) => result,
+            Err(elapsed) => {
+                drop(Client::take(client));
+                Err(GroupWriteError::PoolTimeout(elapsed))
+            }
         }
-        let merged = publication.merge(current);
-        let changed =
-            merged.is_ok() && write_row(&transaction, staged, row, &publication.groups).await?;
-        transaction.commit().await.map_err(failure)?;
-        merged?;
-        Ok(changed)
     }
 }
 

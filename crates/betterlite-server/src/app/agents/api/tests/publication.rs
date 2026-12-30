@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -15,7 +15,7 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_models::decisions::Json;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
-    GroupAppend, PublicGroupConfigWriter as _, PublicGroupStore as _,
+    GroupAppend, PublicGroupConfigWriter as _, PublicGroupStore,
 };
 use betterlite_server_mcp::proxy_config_state::database::ConfigSectionTransaction as _;
 use betterlite_server_mcp::proxy_config_state::database::postgres::{
@@ -190,12 +190,15 @@ async fn independent_writers_keep_both_agents_in_the_database_row(#[case] stored
     assert_eq!(saved, names(&["agent-1", "agent-2"]));
     let mut alias = appending("agent-3");
     alias.known_ids.insert(String::from("agent-2"));
+    let running = PublicAgentGroups::default();
     let duplicate = first
-        .append_public_group(alias, Arc::new(PublicAgentGroups::default()))
+        .append_public_group(alias, Arc::new(running.clone()))
         .await
         .unwrap();
     assert_eq!(duplicate, None);
-    assert_eq!(persisted(&pool).await.len(), 2);
+    let row = persisted(&pool).await;
+    assert_eq!(row.len(), 2);
+    assert_eq!(running.groups(), Some(row));
     pool.close();
     fixture.close_async().await.unwrap();
 }
@@ -431,7 +434,7 @@ async fn disconnect_during_persistence_finishes_the_append_and_cache_eviction() 
     let mut reply = writer.append_public_group(appending("agent-1"), Arc::new(running.clone()));
     assert!(reply.as_mut().now_or_never().is_none());
     timeout(LIMIT, wait_for_writer(&blocker)).await.unwrap();
-    assert_eq!(running.groups(), None);
+    assert_eq!(running.groups(), Some(names(&["old"])));
     drop(reply);
     yield_now().await;
     blocker.commit().await.unwrap();
@@ -621,13 +624,14 @@ async fn get_sees_a_bulk_replacement_before_the_database_save() {
     fixture.close_async().await.unwrap();
 }
 
+#[rstest]
+#[case::config_owned(false)]
+#[case::lock_timeout(true)]
 #[tokio::test]
-async fn a_refused_append_refreshes_yaml_after_a_refused_bulk_save() {
+async fn a_refused_append_refreshes_yaml_after_a_refused_bulk_save(#[case] blocked: bool) {
     let (fixture, pool) = database().await;
-    let shadowed = Reload {
-        yaml: OTHER_OWNED_LIST,
-        ..STALE
-    };
+    let mut shadowed = STALE;
+    shadowed.yaml = OTHER_OWNED_LIST;
     let state = reloading_state(pool.clone(), shadowed).await;
     let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
     state.shared.agents.registry.register_agent(agent);
@@ -637,14 +641,60 @@ async fn a_refused_append_refreshes_yaml_after_a_refused_bulk_save() {
     assert_eq!(bulk, StatusCode::BAD_REQUEST);
     let (_, replaced) = call(&app, Method::GET, "/v1/agents", None).await;
     assert_eq!(replaced[0]["litellm_params"]["is_public"], true);
+    let mut client = pool.get().await.unwrap();
+    let blocker = client.transaction().await.unwrap();
+    if blocked {
+        blocker
+            .lock_section(Section::LitellmSettings)
+            .await
+            .unwrap();
+    }
     let path = "/v1/agents/agent-1/make_public";
-    let (single, refused) = call(&app, Method::POST, path, None).await;
-    assert_eq!(single, StatusCode::BAD_REQUEST);
-    assert_eq!(refused["detail"]["keys"][0], "public_agent_groups");
+    let append = call(&app, Method::POST, path, None);
+    let (single, refused) = timeout(LIMIT, append).await.unwrap();
+    if blocked {
+        assert_eq!(single, StatusCode::INTERNAL_SERVER_ERROR);
+    } else {
+        assert_eq!(single, StatusCode::BAD_REQUEST);
+        assert_eq!(refused["detail"]["keys"][0], "public_agent_groups");
+    }
+    blocker.rollback().await.unwrap();
+    drop(client);
     let (_, refreshed) = call(&app, Method::GET, "/v1/agents", None).await;
     assert_eq!(refreshed[0]["litellm_params"]["is_public"], false);
     assert_eq!(persisted(&pool).await, names(&["old"]));
     drop(app);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[derive(Default)]
+struct RecordedGroups(Mutex<Vec<Vec<String>>>);
+
+impl PublicGroupStore for RecordedGroups {
+    fn groups(&self) -> Option<Vec<String>> {
+        self.0.lock().unwrap().last().cloned()
+    }
+
+    fn set_groups(&self, groups: Vec<String>) {
+        self.0.lock().unwrap().push(groups);
+    }
+}
+
+#[rstest]
+#[case::replace("agent-1")]
+#[case::unchanged("old")]
+#[tokio::test]
+async fn bulk_publishes_once_per_save(#[case] agent: &str) {
+    let (fixture, pool) = database().await;
+    let writer = writer_over(&reloading_state(pool.clone(), STALE).await);
+    let running = Arc::new(RecordedGroups::default());
+    let saved = writer
+        .save_public_groups(names(&[agent]), Arc::<RecordedGroups>::clone(&running))
+        .await
+        .unwrap();
+    assert_eq!(saved, names(&[agent]));
+    assert_eq!(*running.0.lock().unwrap(), vec![saved]);
     pool.close();
     fixture.close_async().await.unwrap();
 }
@@ -745,6 +795,67 @@ async fn blocked_database_publication_fails_within_the_lock_deadline(#[case] sec
     blocker.rollback().await.unwrap();
     drop(client);
     assert_eq!(persisted(&pool).await, names(&["old"]));
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+// Hold COMMIT past the client deadline without PostgreSQL ending the statement first.
+const STALL_COMMIT: &str = r#"
+    CREATE FUNCTION stall_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        IF TG_WHEN = 'BEFORE' THEN
+            SET LOCAL statement_timeout = 0;
+            SET LOCAL lock_timeout = 0;
+        ELSE
+            PERFORM pg_advisory_xact_lock(42);
+        END IF;
+        RETURN NEW;
+    END $$;
+    CREATE TRIGGER clear_limits BEFORE UPDATE ON "LiteLLM_Config"
+        FOR EACH ROW EXECUTE FUNCTION stall_commit();
+    CREATE CONSTRAINT TRIGGER wait_at_commit AFTER UPDATE ON "LiteLLM_Config"
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stall_commit();"#;
+
+#[rstest]
+#[case::begin(false)]
+#[case::commit(true)]
+#[tokio::test]
+async fn stalled_connection_releases_the_publication_turn(#[case] committing: bool) {
+    let (fixture, pool) = database().await;
+    let writer = writer_over(&reloading_state(pool.clone(), STALE).await);
+    let cache = &writer.shared.config_sync.config_cache;
+    cache
+        .async_set_cache(CACHED, &Json::Bool(true), LOCAL)
+        .await;
+    let mut client = pool.get().await.unwrap();
+    let blocker = client.transaction().await.unwrap();
+    let lock = "SELECT pg_advisory_xact_lock(42)";
+    blocker.batch_execute(lock).await.unwrap();
+    let connection = pool.get().await.unwrap();
+    if committing {
+        connection.batch_execute(STALL_COMMIT).await.unwrap();
+    } else {
+        // The outstanding query prevents the next checkout from receiving a BEGIN response.
+        assert!(connection.batch_execute(lock).now_or_never().is_none());
+    }
+    drop(connection);
+    let running = PublicAgentGroups::default();
+    let save = writer.append_public_group(appending("agent-1"), Arc::new(running.clone()));
+    let error = timeout(LIMIT, save).await.unwrap().unwrap_err();
+    assert!(matches!(
+        write_error(&error),
+        GroupWriteError::PoolTimeout(_)
+    ));
+    assert_eq!(pool.status().size, 1);
+    assert_eq!(running.groups(), Some(names(&["old"])));
+    assert_eq!(
+        cache.async_get_cache(CACHED, true).await.is_none(),
+        committing
+    );
+    blocker.rollback().await.unwrap();
+    drop(client);
+    let next = writer.save_public_groups(Vec::new(), Arc::new(running));
+    assert!(timeout(LIMIT, next).await.unwrap().unwrap().is_empty());
     pool.close();
     fixture.close_async().await.unwrap();
 }

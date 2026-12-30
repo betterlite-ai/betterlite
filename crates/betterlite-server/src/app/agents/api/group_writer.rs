@@ -49,7 +49,7 @@ pub enum GroupWriteError {
     Busy(#[from] TryAcquireError),
     #[error("the public agent group queue is closed")]
     Closed(#[from] AcquireError),
-    #[error("timed out acquiring a settings database connection")]
+    #[error("timed out waiting for the settings database")]
     PoolTimeout(#[from] Elapsed),
     #[error("the public agent group save stopped")]
     Stopped(#[from] JoinError),
@@ -112,12 +112,11 @@ impl SettingsGroupWriter {
         let tracker = &self.shared.http.tracker;
         // The request owns all cancellable waits. Persistence keeps its slot until the task finishes.
         let task = if store.state.database.is_some() && staged.store_model_in_db_enabled() {
-            let settings = object_entries(loaded.values.get(SECTION.name()))?;
-            let _validated = listed_groups(settings.get(PUBLIC_AGENT_GROUPS))?;
+            let view = publication.refreshed_groups(&loaded.values, &staged.litellm_settings)?;
             let writer = self.clone();
             tracker.spawn(async move {
                 let _slot = slot;
-                writer.save_database(publication, staged, turn).await
+                writer.save_database(publication, staged, view, turn).await
             })
         } else {
             let file = LockedConfig::open(staged.config_file_path, LOCK_WAIT).await?;
@@ -135,6 +134,21 @@ impl SettingsGroupWriter {
 }
 
 impl Publication {
+    fn refreshed_groups(
+        &self,
+        loaded: &ConfigMap,
+        store: &SettingsStore,
+    ) -> Result<Option<Vec<String>>, GroupWriteError> {
+        let settings = object_entries(loaded.get(SECTION.name()))?;
+        let groups = listed_groups(settings.get(PUBLIC_AGENT_GROUPS))?;
+        // get_config refreshes only keys present in the row, even when YAML wins.
+        Ok(groups.filter(|_| {
+            self.append.is_some()
+                && (matches!(store.resolution(PUBLIC_AGENT_GROUPS), Resolution::Db(_))
+                    || stored_row(store).contains_key(PUBLIC_AGENT_GROUPS))
+        }))
+    }
+
     fn merge(&mut self, current: Option<Vec<String>>) -> Result<(), GroupWriteError> {
         if let Some(adding) = self.append.take() {
             self.groups = current
