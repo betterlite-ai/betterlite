@@ -69,23 +69,51 @@ where
                 .and_then(|guard| guard.guardrail_name())
                 .is_none_or(|name| !context.suppressed_guardrails.contains(name))
         });
-        let mode = if skip_guardrails {
-            PreCallMode::SkipGuardrails
-        } else {
-            PreCallMode::Full
-        };
         let request = PreCallRequest {
             call_type: hook_call_type(route_type),
-            mode,
+            mode: if skip_guardrails {
+                PreCallMode::SkipGuardrails
+            } else {
+                PreCallMode::Full
+            },
             endpoint_type: EndpointType::Generic,
             logging: None,
         };
         let auth: &UserAPIKeyAuth = key.borrow();
+        let call_id = data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
         hook.run(Some(auth), Some(data), &listed, request)
             .await
             .map(Option::unwrap_or_default)
-            .map_err(hook_failure)
+            .map_err(|error| route_failure(error, route_type, call_id))
     }
+}
+
+fn route_failure(
+    error: ProxyHookError,
+    route: RouteType,
+    call_id: Option<String>,
+) -> PreCallFailure {
+    // The video endpoints wrap guardrail rejections through the common API exception handler.
+    if matches!(
+        route,
+        RouteType::VideoGeneration
+            | RouteType::VideoEdit
+            | RouteType::VideoExtension
+            | RouteType::VideoRemix
+    ) && let ProxyHookError::GuardrailRaised {
+        message, status, ..
+    } = error
+    {
+        let mut exception = proxy_exception(message, openai_error_type_for(status), status);
+        if let Some(id) = call_id {
+            exception.headers.insert("x-litellm-call-id".to_owned(), id);
+        }
+        return PreCallFailure::Proxy(Box::new(exception));
+    }
+    hook_failure(error)
 }
 
 // LiteLLM hands the hooks the route type as a string, which CallTypes may not name
