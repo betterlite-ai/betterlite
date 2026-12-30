@@ -4,7 +4,7 @@ pub(super) mod request;
 mod tests;
 mod wiring;
 use self::provider::text_stream::{Live, caller_error, chat_handoff, prepare_chat};
-use self::provider::{relay::Relay, text_reply};
+use self::provider::{relay::Relay, text_options, text_reply};
 use self::request::{Call, Request, Routed};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
@@ -23,10 +23,8 @@ use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
-use betterlite_sdk::router_completion::{
-    RouterCompletion,
-    types::{AsyncAnswer, AttemptScope, SyncAnswer},
-};
+use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, SyncAnswer};
 use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
@@ -161,9 +159,10 @@ impl Endpoints {
         &self,
         model: String,
         prompt: &str,
-        args: RequestMap,
+        mut args: RequestMap,
         asynchronous: bool,
     ) -> PyResult<Py<PyAny>> {
+        text_options::complete_default(&mut args, &self.completion.settings.default_litellm_params);
         let failed = |error| Error::Call(caller_error(error, &self.redactor));
         let (messages, complete) = if asynchronous {
             let scope = AttemptScope::default();

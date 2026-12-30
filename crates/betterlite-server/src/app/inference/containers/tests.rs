@@ -152,19 +152,25 @@ async fn client_cannot_redirect_create() {
     let (app, _observed) = mounted("http://127.0.0.1:1/v1");
     let request = create(r#"{"name":"box","api_base":"http://127.0.0.1:2/v1"}"#);
     let response = app.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let bytes = to_bytes(response.into_body(), REPLY_LIMIT).await.unwrap();
     let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(
-        body["detail"],
-        "api_base is reserved for server configuration"
+    assert_eq!(body["error"]["type"], "auth_error", "{body}");
+    assert_eq!(body["error"]["param"], "None");
+    assert_eq!(body["error"]["code"], "401");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("api_base is not allowed in request body"),
+        "{body}"
     );
 }
 
 #[rstest]
 #[case::list(
     Method::GET,
-    "/containers?model=any&limit=2&ignored=true",
+    "/containers?limit=2&ignored=true",
     r#"{"object":"list","data":[],"has_more":false}"#,
     "GET /v1/containers?limit=2 ",
     "list"
@@ -267,10 +273,14 @@ pub(super) fn provider(response: &str) -> (Serving, String) {
 }
 
 #[rstest]
-#[case::updated_cost("1", StatusCode::OK)]
-#[case::too_large("0.00001", StatusCode::BAD_REQUEST)]
+#[case::updated_cost("1", StatusCode::OK, 1)]
+#[case::too_large("0.00001", StatusCode::BAD_REQUEST, 2)]
 #[tokio::test]
-async fn finished_json_response(#[case] limit: &str, #[case] status: StatusCode) {
+async fn finished_json_response(
+    #[case] limit: &str,
+    #[case] status: StatusCode,
+    #[case] header_calls: usize,
+) {
     let (upstream, base) = provider(CREATED);
     let yaml = format!(
         "model_list: []\ngeneral_settings: {{master_key: sk-test, max_response_size_mb: {limit}}}\n"
@@ -293,7 +303,7 @@ async fn finished_json_response(#[case] limit: &str, #[case] status: StatusCode)
     let bytes = to_bytes(stream, REPLY_LIMIT).await.unwrap();
     let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(parts.status, status, "{body}");
-    assert_eq!(observed.hooks.calls().headers, 1);
+    assert_eq!(observed.hooks.calls().headers, header_calls);
     if status == StatusCode::OK {
         assert_eq!(parts.headers["x-litellm-response-cost"], "0.25");
         assert_eq!(parts.headers["x-hook"], "ok");

@@ -5,6 +5,7 @@ from pydantic import JsonValue
 
 from betterlite._completion.arguments import JSON_OBJECT
 from betterlite._completion.wire import (
+    CHAT,
     CHUNK,
     WireChoice,
     WireChunk,
@@ -64,7 +65,10 @@ def choice_from_wire(choice: WireChoice) -> Choices:
     )
 
 
-def response_from_wire(wire: WireResponse) -> ModelResponse:
+def response_from_wire(reply: WireResponse) -> ModelResponse:
+    if reply.get("object") == "chat.completion.chunk" or "model_response_stream" in reply:
+        return ModelResponse.model_validate(reply)
+    wire = CHAT.validate_python(reply)
     raw_usage = wire.get("usage")
     usage = None if raw_usage is None else usage_from_wire(raw_usage)
     return ModelResponse(
@@ -124,10 +128,17 @@ class CustomStreamWrapper:
         self.source = source
         self.closed = False
         self.sent_first = False
+        self.pending: tuple[dict[str, InitValue], str, InitValue] | None = None
         self._finish: dict[str, JsonValue] | None = None
 
     def __iter__(self) -> Iterator[ModelResponseStream]:
         return self
+
+    def _settle(self) -> None:
+        if self.pending is not None:
+            params, name, value = self.pending
+            params[name] = value
+            self.pending = None
 
     def _updated(self, text: str | None) -> bool:
         if self._finish is None or text is None:
@@ -143,6 +154,10 @@ class CustomStreamWrapper:
         first = not self.sent_first
         self.sent_first = True
         wire = CHUNK.validate_json(text)
+        if "usage" in wire:
+            self._settle()
+        if "hidden_params" in wire and "response_cost" in wire["hidden_params"]:
+            return self._mock_chunk(wire, first=first)
         chunk = chunk_from_wire(wire, first=first)
         params = wire.get("hidden_params")
         if params is not None and "usage" in params:
@@ -156,12 +171,26 @@ class CustomStreamWrapper:
                     pass
         return chunk
 
+    def _mock_chunk(self, wire: WireChunk, *, first: bool) -> ModelResponseStream:
+        params: dict[str, InitValue] = dict(wire.pop("hidden_params"))
+        for key in ("usage", "initial_usage"):
+            if params.get(key) is not None:
+                params[key] = Usage.model_validate(params[key])
+        if first:
+            field = "usage" if "initial_usage" in params else "response_cost"
+            self.pending = params, field, params[field]
+            params[field] = params.pop("initial_usage", None)
+        response = ModelResponseStream.model_validate(wire)
+        response["_hidden_params"] = params
+        return response
+
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
         for text in iter(self.source.next_chunk, None):
             if not self._updated(text):
                 return self._chunk(text)
+        self._settle()
         raise StopIteration
 
     def __aiter__(self) -> AsyncIterator[ModelResponseStream]:
@@ -174,6 +203,7 @@ class CustomStreamWrapper:
         while self._updated(text):
             text = await self.source.anext_chunk()
         if text is None:
+            self._settle()
             raise StopAsyncIteration
         return self._chunk(text)
 
