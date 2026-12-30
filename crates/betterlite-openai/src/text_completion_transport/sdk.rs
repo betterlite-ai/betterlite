@@ -104,20 +104,38 @@ fn error_fields(body: &[u8]) -> (Option<String>, Option<String>, Option<String>)
     (text("type"), text("param"), text("code"))
 }
 
+impl StatusError {
+    // Only an async provider refusal stores HTTP content in message.
+    // Redirects and local deadlines already carry an SDK diagnostic.
+    #[must_use]
+    pub fn stream_message(&self) -> String {
+        match self.status {
+            Some(408) if self.headers.is_empty() => self.message.clone(),
+            Some(status @ 400..) => format!("Error code: {status} - {}", self.message),
+            Some(_) | None => self.message.clone(),
+        }
+    }
+
+    // The async stream exposes the original HTTP content alongside the SDK's error fields.
+    #[must_use]
+    pub fn from_body(status: u16, headers: HeaderMap, body: &[u8]) -> Self {
+        let (error_type, param, code) = error_fields(body);
+        Self {
+            status: Some(status),
+            message: str::from_utf8(body).unwrap_or_default().to_owned(),
+            headers,
+            error_type,
+            param,
+            code,
+        }
+    }
+}
+
 #[must_use]
 pub fn status_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
-    let (error_type, param, code) = error_fields(body);
-    SdkError::Status(Box::new(StatusError {
-        status: Some(status),
-        message: format!(
-            "Error code: {status} - {}",
-            str::from_utf8(body).unwrap_or_default()
-        ),
-        headers,
-        error_type,
-        param,
-        code,
-    }))
+    let mut details = StatusError::from_body(status, headers, body);
+    details.message = format!("Error code: {status} - {}", details.message);
+    SdkError::Status(Box::new(details))
 }
 
 // LiteLLM maps an httpx deadline or connect timeout to a 408, streamed or buffered.
@@ -165,7 +183,12 @@ impl RawCompletion {
             }
             error.extend(bytes);
         }
-        Err(status_error(status, headers, &error))
+        // A redirect has no SDK error body to expose. Keep its HTTP diagnostic.
+        if status < 400 {
+            return Err(status_error(status, headers, &error));
+        }
+        let details = StatusError::from_body(status, headers, &error);
+        Err(SdkError::Status(Box::new(details)))
     }
 
     pub fn parse(self) -> Result<ParsedCompletion, SdkError> {
