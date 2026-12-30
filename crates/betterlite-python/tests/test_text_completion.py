@@ -897,8 +897,9 @@ def opened_stream(
     call["api_base"] = server.url
     call["api_key"] = GOOD_KEY
     if asynchronous:
-        return STREAM.validate_python(asyncio.run(atext_completion("hi", stream=True, **call)))
-    return STREAM.validate_python(text_completion("hi", stream=True, **call))
+        outcome = asyncio.run(atext_completion(prompt="hi", stream=True, **call))
+        return STREAM.validate_python(outcome)
+    return STREAM.validate_python(text_completion(prompt="hi", stream=True, **call))
 
 def next_chunk(
     stream: TextCompletionStreamWrapper, *, asynchronous: bool

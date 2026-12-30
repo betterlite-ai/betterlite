@@ -139,21 +139,21 @@ async fn ticking(listener: TcpListener, data: bool) {
 }
 
 #[rstest]
-#[case::deadline("", 0.5_f64, false, true, "Request timed out.")]
-#[case::sync_duration("0.2", 30.0_f64, true, false, "max streaming duration of 0.2s")]
-#[case::async_duration("0.2", 30.0_f64, true, true, "max streaming duration of 0.2s")]
+#[case::deadline("", 0.5_f64, true, "Request timed out.")]
+#[case::sync_duration("0.2", 30.0_f64, false, "max streaming duration of 0.2s")]
+#[case::async_duration("0.2", 30.0_f64, true, "max streaming duration of 0.2s")]
 #[tokio::test]
 async fn stream_time_limit(
     #[case] longest: &str,
     #[case] seconds: f64,
-    #[case] data: bool,
     #[case] asynchronous: bool,
     #[case] message: &str,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut server = JoinSet::new();
-    server.spawn(ticking(listener, data));
+    // the duration limit is checked before a read, so only data events reach it; the deadline case sends comments
+    server.spawn(ticking(listener, !longest.is_empty()));
     let session = TextSession::build(&format!(
         r#"{{"environment":{{"LITELLM_MAX_STREAMING_DURATION_SECONDS":"{longest}"}}}}"#
     ))
@@ -165,11 +165,11 @@ async fn stream_time_limit(
     let TextAnswer::Chunks { chunks, error, .. } = answer.unwrap() else {
         panic!("the stream returned another answer");
     };
-    let error = error.unwrap();
+    let failure = error.unwrap();
     assert!(!chunks.is_empty() && chunks.len() < 40);
     assert_eq!(
-        (error.kind.as_str(), error.status_code),
+        (failure.kind.as_str(), failure.status_code),
         ("Timeout", Some(408))
     );
-    assert!(error.message.contains(message), "{}", error.message);
+    assert!(failure.message.contains(message), "{}", failure.message);
 }

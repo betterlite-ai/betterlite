@@ -3,7 +3,7 @@ deviations:
   - what: A failed async text stream started as atext_completion("hi", "together_ai/model") names the model argument on the TextCompletionStreamWrapper and on the raised exception, where LiteLLM names the positional prompt "hi" in both places.
     why: atext_completion reads args[0] as the model, and args[0] is the prompt in LiteLLM's own signature, so treating it as the model exposes prompt text in wrapper and exception metadata.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7395
-  - what: A standalone atext_completion stream whose opening HTTP error body is larger than 1 MiB raises APIConnectionError 500 on the first read, without the provider's status or error fields. A body of exactly 1 MiB keeps its 400 and fields. LiteLLM reads the whole body.
+  - what: A standalone atext_completion stream whose opening HTTP error body is larger than 1 MiB raises APIConnectionError 500 on the first read, without the provider's status or error fields. A body of exactly 1 MiB keeps its 400. LiteLLM reads the whole body.
     why: The bounded read keeps an untrusted provider from filling memory, and a cut body is never treated as the provider's complete error. B10662 records the same limit for routed calls.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L301-L302
   - what: A standalone text stream stops at the call's timeout as a whole, reads that bring only SSE comments included, and raises Timeout 408 after the chunks it already read. LiteLLM's async client applies the timeout to each read, so a provider sending a comment before each read timeout keeps atext_completion collecting forever.
