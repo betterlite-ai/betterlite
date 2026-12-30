@@ -40,12 +40,6 @@ pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
 impl<A> McpLlmTools<A> {
     pub(crate) fn from_state(state: &ServerState) -> Self {
         let sections = &state.config.sections;
-        let tags = SelectionSettings {
-            separator: sections.mcp_env_values.prefix_separator.clone(),
-            short_prefix_enabled: sections.mcp_gateway_env.short_tool_prefix,
-            disable_user_agent_tags: false,
-            extra_spend_tag_headers: Vec::new(),
-        };
         // Completion targets can be installed before the MCP area mounts. Avoid keeping Shared alive through its router.
         let weak = Arc::downgrade(&state.shared);
         Self {
@@ -66,7 +60,11 @@ impl<A> McpLlmTools<A> {
             marker: PhantomData,
             settings: DiscoverySettings {
                 header_name: sections.mcp_client_side_auth.header_name.clone(),
-                tags,
+                tags: SelectionSettings {
+                    separator: sections.mcp_env_values.prefix_separator.clone(),
+                    short_prefix_enabled: sections.mcp_gateway_env.short_tool_prefix,
+                    ..SelectionSettings::default()
+                },
             },
             scan: scan_settings(state),
         }

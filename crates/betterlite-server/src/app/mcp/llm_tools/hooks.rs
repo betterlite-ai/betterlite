@@ -53,6 +53,7 @@ pub(super) fn dispatch_error(
     error: DispatchError<RestAccessError>,
     rejection: &Rejection,
 ) -> Failure {
+    let http = |status| Failure::Http { status };
     match error {
         DispatchError::Call(CallError::Hook(hook) | CallError::Check(CheckError::Hooks(hook)))
         | DispatchError::Precheck(PreCheckError::Check(CheckError::Hooks(hook))) => {
@@ -61,26 +62,18 @@ pub(super) fn dispatch_error(
         DispatchError::Call(
             CallError::UpstreamAuth { status, .. }
             | CallError::OpenApi(ManagedOpenApiError::UpstreamAuth { status, .. }),
-        ) => Failure::Http { status },
-        DispatchError::Call(CallError::Client(client)) => Failure::Http {
-            status: client.response().status_code,
-        },
+        ) => http(status),
+        DispatchError::Call(CallError::Client(client)) => http(client.response().status_code),
         DispatchError::Call(CallError::Spec(source) | CallError::Auth(AuthError::Spec(source))) => {
-            Failure::Http {
-                status: raise_public(&source).status_code,
-            }
+            http(raise_public(&source).status_code)
         }
         DispatchError::Precheck(check) => check
             .denial()
             .map(|denied| denied.status)
-            .map_or_else(|| transport(check), |status| Failure::Http { status }),
-        DispatchError::Call(CallError::Check(CheckError::Denied(denied))) => Failure::Http {
-            status: denied.status,
-        },
+            .map_or_else(|| transport(check), http),
+        DispatchError::Call(CallError::Check(CheckError::Denied(denied))) => http(denied.status),
         DispatchError::Call(source) => match source.http_response() {
-            Ok(Some(reply)) => Failure::Http {
-                status: reply.status,
-            },
+            Ok(Some(reply)) => http(reply.status),
             Ok(None) | Err(_) => transport(source),
         },
     }

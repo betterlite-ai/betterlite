@@ -95,12 +95,10 @@ impl<A: Clone + Send + Sync> McpToolListing for McpLlmTools<A> {
         let models = data.models();
         let view = data.view(&models);
         let grants = Box::pin(view.session().granted_toolset_ids(key)).await;
-        if user_api_key_has_admin_view(key) || grants.contains(&row.toolset_id) {
-            Ok(ToolsetLookup::Found {
-                toolset_id: row.toolset_id,
-            })
-        } else {
-            Ok(ToolsetLookup::Denied)
+        let toolset_id = row.toolset_id;
+        if user_api_key_has_admin_view(key) || grants.contains(&toolset_id) {
+            return Ok(ToolsetLookup::Found { toolset_id });
         }
+        Ok(ToolsetLookup::Denied)
     }
 }

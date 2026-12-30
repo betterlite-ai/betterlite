@@ -85,7 +85,6 @@ pub(super) async fn interception(provider: &Provider) -> impl Intercept<()> {
         prefixes: area.core.registry.prefixes.clone(),
         timeout: provider.deployment.timeout,
     };
-    let client_side_auth_header_name = ports.settings.header_name.clone();
     let (id, now) = (area.id, area.now);
     let (listing, registry, settings) = (ports.clone(), ports.clone(), ports.settings.clone());
     let discovery = Discovery::new(listing, ports.clone(), registry, settings, limits);
@@ -99,7 +98,7 @@ pub(super) async fn interception(provider: &Provider) -> impl Intercept<()> {
         ids: Arc::new(move || id().simple().to_string()),
         clock: Arc::new(move || Decimal::from(now().timestamp())),
         settings: DispatchSettings {
-            client_side_auth_header_name,
+            client_side_auth_header_name: ports.settings.header_name.clone(),
         },
         proxy_logging: true,
         key_header_name: ports.scan.custom_key_header_name.clone(),
