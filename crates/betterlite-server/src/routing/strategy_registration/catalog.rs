@@ -79,26 +79,53 @@ fn parameters<'spec>(
     lookup: &mut BTreeMap<String, String>,
 ) -> Cow<'spec, JsonObject> {
     let params = &spec.litellm_params;
-    let Some((_, kind)) = strategy_model(spec) else {
-        return Cow::Borrowed(params);
-    };
-    if spec.model_info.get("db_model") != Some(&Json::Bool(true)) {
+    if spec.model_info.get("db_model") != Some(&Json::Bool(true)) || strategy_model(spec).is_none()
+    {
         return Cow::Borrowed(params);
     }
     // The database resolves top-level strings only. Tag arrays are already literal in the loader.
     let mut stored = params.clone();
-    let mut nested: Vec<_> = stored
-        .values_mut()
-        .filter(|value| matches!(value, Json::Object(_)))
-        .collect();
+    for (name, value) in &mut stored {
+        let Json::Object(fields) = value else {
+            continue;
+        };
+        for (field, child) in fields {
+            let bare = name == "complexity_router_config" && literal_lists(field);
+            protect_strings(child, bare, lookup);
+        }
+    }
+    Cow::Owned(stored)
+}
+
+// These sections resolve mapping values only. Custom dimension matchers resolve every list item.
+fn literal_lists(field: &str) -> bool {
+    matches!(
+        field,
+        "tiers"
+            | "tier_models"
+            | "keyword_tier_rules"
+            | "code_keywords"
+            | "reasoning_keywords"
+            | "technical_keywords"
+            | "custom_technical_keywords"
+            | "simple_keywords"
+            | "escalation_keywords"
+            | "plan_mode_patterns"
+            | "housekeeping_patterns"
+    )
+}
+
+fn protect_strings(root: &mut Json, bare: bool, lookup: &mut BTreeMap<String, String>) {
+    let mut nested = vec![root];
     while let Some(value) = nested.pop() {
         match value {
             Json::Object(fields) => nested.extend(fields.values_mut()),
             Json::List(items) => {
-                // Tier pools keep bare list strings literal, but resolve model names in objects.
-                nested.extend(items.iter_mut().filter(|item| {
-                    kind != StrategyRouterKind::Complexity || matches!(item, Json::Object(_))
-                }));
+                nested.extend(
+                    items
+                        .iter_mut()
+                        .filter(|item| !bare || matches!(item, Json::Object(_))),
+                );
             }
             Json::Text(name) => {
                 if let Cow::Owned(reference) = literal(name, lookup) {
@@ -108,7 +135,6 @@ fn parameters<'spec>(
             Json::Null | Json::Bool(_) | Json::Number(_) => {}
         }
     }
-    Cow::Owned(stored)
 }
 
 pub fn catalog_declarations<'spec, Specs>(specs: Specs) -> Result<Declarations, CatalogError>

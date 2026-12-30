@@ -340,19 +340,72 @@ async fn configured_backend_reference() {
 }
 
 #[tokio::test]
+async fn literal_dimension_matchers() {
+    let (state, port) = installed().await;
+    let mut entry = tiered(false);
+    set_info(&mut entry, "db_model", Json::Bool(true));
+    params(&mut entry).insert(
+        "complexity_router_config".to_owned(),
+        serde_json::from_str(
+            r#"{"tiers":{"SIMPLE":"small","MEDIUM":"middle"},"classifier_type":"heuristic",
+                "code_keywords":["os.environ/HOME"],
+                "custom_dimensions":[{"name":"special","weight":0.2,
+                    "keywords":["os.environ/UNSET_MODEL_B10635"],
+                    "patterns":["os.environ/HOME"]}]}"#,
+        )
+        .unwrap(),
+    );
+    assert!(port.upsert_deployment(entry));
+    let live = state.shared.strategies.get().unwrap();
+    let registered = live.registration.published.load_full();
+    let scoring = &registered.complexity.entries["tiers"][0].strategy.scoring;
+    assert_eq!(scoring.code_keywords, ["os.environ/HOME"]);
+    assert_eq!(scoring.custom_dimensions.len(), 1);
+    let dimension = &scoring.custom_dimensions[0];
+    assert_eq!(dimension.keywords, ["os.environ/UNSET_MODEL_B10635"]);
+    assert_eq!(dimension.patterns, ["os.environ/HOME"]);
+}
+
+#[tokio::test]
 async fn literal_tier_references() {
     let (state, port) = installed().await;
     let mut entry = tiered(true);
     set_info(&mut entry, "db_model", Json::Bool(true));
     params(&mut entry).insert(
         "complexity_router_config".to_owned(),
-        serde_json::from_str(r#"{"tiers":{"SIMPLE":"os.environ/HOME","MEDIUM":["os.environ/PLAIN",{"model_name":"os.environ/OBJECT"}]},"adaptive":true,"deployment_affinity":false}"#).unwrap(),
+        serde_json::from_str(r#"{"tiers":{"SIMPLE":"os.environ/HOME","MEDIUM":["os.environ/PLAIN","os.environ/OTHER"]},"adaptive":true,"deployment_affinity":false}"#).unwrap(),
     );
     assert!(port.upsert_deployment(entry));
     assert_eq!(
         snapshots(&state)[0][0].available_models,
-        ["os.environ/HOME", "os.environ/PLAIN", "os.environ/OBJECT"]
+        ["os.environ/HOME", "os.environ/PLAIN", "os.environ/OTHER"]
     );
+}
+
+#[tokio::test]
+async fn detailed_tier_matches_config() {
+    // The shared complexity scoring view accepts only strings in a tier pool.
+    let config = r#"{"tiers":{"SIMPLE":"os.environ/HOME","MEDIUM":["os.environ/PLAIN",{"model_name":"os.environ/OBJECT"}]},"adaptive":true,"deployment_affinity":false}"#;
+    let source = format!(
+        "model_list:\n  - model_name: tiers\n    litellm_params:\n      model: {TIERED}\n      complexity_router_config: {config}"
+    );
+    let lookup = BTreeMap::<String, String>::new();
+    let expected = ConfigLoader { lookup }.load(&source).unwrap_err();
+    let (_state, port) = installed().await;
+    let mut entry = tiered(true);
+    set_info(&mut entry, "db_model", Json::Bool(true));
+    params(&mut entry).insert(
+        "complexity_router_config".to_owned(),
+        serde_json::from_str(config).unwrap(),
+    );
+    let UpsertError::Rejected(CatalogError::Config(actual)) =
+        upsert_live(&port, entry).unwrap_err()
+    else {
+        panic!("expected the shared loader error");
+    };
+    assert_eq!(actual.category(), expected.category());
+    assert!(matches!(actual, ConfigError::Yaml { .. }));
+    assert!(!port.model_ids().contains("complex"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
