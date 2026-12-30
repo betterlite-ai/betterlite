@@ -154,6 +154,9 @@ significant_drop_tightening = "allow" # follows struct fields through Arc into e
 [profile.release]
 panic = "unwind" # a panic that slips through ends one request's task, not every request in flight
 
+[profile.release.package.betterlite-server]
+incremental = true # the same rustc 1.98 dep-node limit as in the dev profile below
+
 [profile.dev]
 debug = false # nobody reads debug info here; dropping it cut a full CI test build by 18% (run 43735860292) and saves disk in every worktree
 incremental = false # only betterlite-server builds incrementally, below
