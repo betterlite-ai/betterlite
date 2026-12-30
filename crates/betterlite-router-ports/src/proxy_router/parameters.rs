@@ -12,7 +12,7 @@ use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use fancy_regex::{Regex, escape};
+use serde_json::value::RawValue;
 
 use super::model_info::RouterMetadata;
 use super::router::ProxyRouter;
@@ -100,6 +100,8 @@ pub(super) fn refresh_name(catalog: &mut ModelCatalog, key: &str, incoming: Opti
         return;
     }
     release(catalog, model);
+    let rule = openai_rule(model).filter(|_| incoming == Some("openai"));
+    catalog.generalizations.routing.splice(..0_usize, rule);
     let current = catalog.entries.get(model);
     for &(_, provider, registered) in INFERENCE {
         if current.is_some_and(|row| row.fields.metadata.litellm_provider == provider) {
@@ -192,23 +194,28 @@ pub(super) fn expanded(source: &ModelCatalog) -> ModelCatalog {
     catalog
 }
 
+// Inference skips a catalog row for an ft: name, so a registered one routes to openai by its exact name.
+fn openai_rule(name: &str) -> Option<RoutingRule> {
+    let mut pattern = String::from("(?-i)^ft:");
+    for character in name.strip_prefix("ft:")?.chars() {
+        if "\\.+*?()|[]{}^$#".contains(character) {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    let quoted = serde_json::to_string(&format!("{pattern}$")).ok()?;
+    let rule = format!(r#"{{"pattern":{quoted},"model_info":{{"litellm_provider":"openai"}}}}"#);
+    let compiled = CatalogGeneralizations::install(vec![RawValue::from_string(rule).ok()?]);
+    compiled.0.routing.pop()
+}
+
 pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> ModelCatalog {
     let mut catalog = expanded(source);
     catalog.generalizations =
         CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
-    // Inference skips a catalog row for an ft: name, but a registered one is an OpenAI chat member.
-    let mut routing = Vec::new();
-    let chat = history.get(&Set::OpenAiChatCompletion);
-    for name in chat.into_iter().flatten() {
-        if name.starts_with("ft:")
-            && let Ok(pattern) = Regex::new(&format!("^{}$", escape(name)))
-        {
-            let provider = String::from("openai");
-            routing.push(RoutingRule { pattern, provider });
-        }
-    }
-    routing.append(&mut catalog.generalizations.routing);
-    catalog.generalizations.routing = routing;
+    let chat = history.get(&Set::OpenAiChatCompletion).into_iter();
+    let routing = chat.flatten().map(String::as_str).filter_map(openai_rule);
+    catalog.generalizations.routing.splice(..0_usize, routing);
     for &(set, provider, _) in INFERENCE.iter().rev() {
         for name in history.get(&set).into_iter().flatten() {
             hint(&mut catalog, name, provider);

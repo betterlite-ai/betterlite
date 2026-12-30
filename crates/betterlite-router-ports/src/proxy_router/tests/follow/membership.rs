@@ -273,14 +273,12 @@ fn follow_declared_azure_price() {
 
 fn overlapping_router() -> ProxyRouter {
     let router = build(
-        r#"[
-        {"model_name":"outer","litellm_params":{"model":"azure/x"},
+        r#"[{"model_name":"outer","litellm_params":{"model":"azure/x"},
          "model_info":{"id":"outer-id","input_cost_per_token":3}},
         {"model_name":"inner","litellm_params":{"model":"azure/mistral/x"}},
         {"model_name":"chat","litellm_params":{"model":"cohere/mistral/x"}},
         {"model_name":"text","litellm_params":{"model":"cohere/x"},
-         "model_info":{"id":"plain","input_cost_per_token":1}}
-    ]"#,
+         "model_info":{"id":"plain","input_cost_per_token":1}}]"#,
         MISTRAL,
     );
     let cohere = r#"{"mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"}}"#;
@@ -288,12 +286,10 @@ fn overlapping_router() -> ProxyRouter {
     fill_history(&router);
     swap(
         &router,
-        r#"{
-        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":4},
+        r#"{"azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":4},
         "azure/mistral/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":5},
         "cohere/mistral/x":{"litellm_provider":"cohere_chat","mode":"chat","cache_read_input_token_cost":7},
-        "cohere/x":{"litellm_provider":"cohere","mode":"chat","cache_read_input_token_cost":6}
-    }"#,
+        "cohere/x":{"litellm_provider":"cohere","mode":"chat","cache_read_input_token_cost":6}}"#,
     );
     router
 }
@@ -374,10 +370,8 @@ fn follow_alias_and_bare_order() {
 fn follow_exact_ids_and_prefixes() {
     let router = build(
         "[]",
-        r#"{
-        "id":{"litellm_provider":"openrouter"},
-        "ID":{"litellm_provider":"anthropic"}
-    }"#,
+        r#"{"id":{"litellm_provider":"openrouter"},
+        "ID":{"litellm_provider":"anthropic"}}"#,
     );
     let mut catalog = DeploymentCatalog::default();
     catalog.push(deployment(
@@ -461,12 +455,10 @@ fn follow_mismatched_combined() {
 fn follow_canonical_alias() {
     let router = build(
         AZURE,
-        r#"{
-        "mistral/":{"litellm_provider":"openai","mode":"chat"},
+        r#"{"mistral/":{"litellm_provider":"openai","mode":"chat"},
         "cohere_chat/0":{"litellm_provider":"anthropic","mode":"chat"},
         "conversation":{"litellm_provider":"cohere_chat","mode":"chat"},
-        "real":{"litellm_provider":"mistral","mode":"chat","aliases":["mistral/x"]}
-    }"#,
+        "real":{"litellm_provider":"mistral","mode":"chat","aliases":["mistral/x"]}}"#,
     );
     let costs = router.costs();
     let source = &costs.snapshot.catalog;
@@ -490,8 +482,7 @@ fn follow_replay_keeps_prefixes() {
         r#"[
         {"model_name":"first","litellm_params":{"model":"mistral/x"}},
         {"model_name":"service","litellm_params":{"model":"azure/x"},
-         "model_info":{"id":"custom","input_cost_per_token":4}}
-    ]"#,
+         "model_info":{"id":"custom","input_cost_per_token":4}}]"#,
         MISTRAL,
     );
     let raw = r#"{"mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"},
@@ -599,11 +590,9 @@ fn follow_alias_provider() {
 fn follow_alias_routes() {
     let router = build(
         WILDCARD,
-        r#"{
-        "openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","aliases":["new-alias","taken"]},
+        r#"{"openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","aliases":["new-alias","taken"]},
         "taken":{"litellm_provider":"anthropic","mode":"chat"},
-        "video":{"litellm_provider":"vertex_ai-video-models","aliases":["vertex_ai/clip"]}
-    }"#,
+        "video":{"litellm_provider":"vertex_ai-video-models","aliases":["vertex_ai/clip"]}}"#,
     );
     routes_wild(&router, "new-alias");
     assert!(!router.costs().history[&ProviderModelSet::Openrouter].contains("taken"));
@@ -620,11 +609,9 @@ fn follow_overlap_token_limits() {
     let spec = &active.models[active.id_index["custom"]];
     swap(
         &router,
-        r#"{
-        "mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"},
+        r#"{"mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"},
         "azure/x":{"litellm_provider":"openai","mode":"chat","max_input_tokens":11},
-        "openai/azure/x":{"litellm_provider":"openai","mode":"chat","max_input_tokens":22}
-    }"#,
+        "openai/azure/x":{"litellm_provider":"openai","mode":"chat","max_input_tokens":22}}"#,
     );
     let limits = RouterTokenLimits {
         source: Arc::new(Arc::clone(&router)),
@@ -882,6 +869,21 @@ fn follow_cohere_target() {
     assert_eq!(registered(&router, "custom")[CACHE], number(9));
     let catalog = &router.costs().providers.catalog;
     assert_eq!(catalog.lookup["x"].as_ref(), "cohere_chat/1");
+}
+
+// A replay registration routes ft:demo+1 to openai before the next deployment reads it as a base model.
+#[test]
+fn follow_registered_fine_tune() {
+    let rows = r#"[{"model_name":"night","litellm_params":{"model":"vendor/fresh"},
+        "model_info":{"id":"ft:demo+1","input_cost_per_token_priority":7,
+        "off_peak_pricing":{"input_cost_per_token":1}}},
+        {"model_name":"priced","litellm_params":{"model":"azure/other"},
+        "model_info":{"id":"custom","base_model":"ft:demo+1","input_cost_per_token":4}}]"#;
+    let raw = r#"{"vendor/fresh":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":2},
+        "fallback_generalizations":{"rules":[{"pattern":"^ft:","model_info":{"litellm_provider":"anthropic"}}]}}"#;
+    let router = build(rows, &raw.replace("openai", "anthropic"));
+    swap(&router, raw);
+    assert_eq!(registered(&router, "custom")[TIER], number(7));
 }
 
 #[test]
