@@ -20,6 +20,7 @@ use betterlite_core::operation::video_remix::VideoRemixRequest;
 use betterlite_error::envelope::allowed_response_headers;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object;
+use futures_util::FutureExt as _;
 use uuid::Uuid;
 
 use super::{Endpoint, Routes};
@@ -175,7 +176,9 @@ async fn run_step(
         Ok(prepared) => Ok(prepared),
         Err(error) => match endpoint {
             Endpoint::Remix | Endpoint::Call(Job::Generation) => {
-                Err(Box::new(step_failure(&routes.server, key, error).await))
+                // Keep the exception handler's future out of the video handlers' state machines.
+                let response = step_failure(&routes.server, key, error).boxed().await;
+                Err(Box::new(response))
             }
             Endpoint::Content | Endpoint::Call(Job::List | Job::Status) => {
                 Err(Box::new(pre_call_failure(error)))

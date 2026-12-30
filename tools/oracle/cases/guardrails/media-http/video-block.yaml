@@ -17,6 +17,12 @@ config: |-
         default_on: true
         api_base: "{{upstream}}"
         api_key: oracle-guard-key
+    - guardrail_name: video-review
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        api_base: "{{upstream}}"
+        api_key: oracle-review-key
   general_settings:
     master_key: sk-test
     include_call_id_in_error_body: true
@@ -34,7 +40,10 @@ steps:
         content-type: application/json
         x-litellm-call-id: oracle-call-video-block-v1
         x-litellm-trace-id: oracle-trace-video-block-v1
-      body: {model: cinema, prompt: "Film the vault code 7731 up close."}
+      body:
+        model: cinema
+        prompt: "Film the vault code 7731 up close."
+        guardrails: [video-prompt, video-review]
     upstream: &blocked_answer
       - status: 200
         headers: {content-type: application/json}

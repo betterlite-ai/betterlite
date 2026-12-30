@@ -125,19 +125,34 @@ async fn guardrail_denial(
     assert_eq!(first, scan_trace(&sent[1].body));
 }
 
+#[rstest]
+#[case::explicit(
+    r#"{"model":"cinema","prompt":"new","guardrails":["first","second"]}"#,
+    "first,second"
+)]
+#[case::default_on(r#"{"model":"cinema","prompt":"new"}"#, "first")]
 #[tokio::test]
-async fn first_block_keeps_selection() {
-    let body = r#"{"model":"cinema","prompt":"new","guardrails":["first","second"]}"#;
+async fn first_block_keeps_selection(#[case] body: &str, #[case] applied: &str) {
     let (headers, sent) = denied_video("/v1/videos", body, false, None).await;
     assert_eq!(sent.len(), 1);
-    assert_eq!(headers["x-litellm-applied-guardrails"], "first,second");
+    assert!(
+        sent[0]
+            .head
+            .lines()
+            .any(|header| { header.eq_ignore_ascii_case("x-api-key: sk-first") })
+    );
+    assert_eq!(headers["x-litellm-applied-guardrails"], applied);
     assert!(!headers.contains_key("x-litellm-guardrail-scan-id"));
     assert!(!headers.contains_key("x-litellm-guardrail-scan-metadata"));
 }
 
+#[rstest]
+#[case::metadata(r#"{"model":"cinema","prompt":"new","guardrails":["prisma","first"]}"#)]
+#[case::litellm_metadata(
+    r#"{"model":"cinema","prompt":"new","litellm_metadata":{},"guardrails":["prisma","first"]}"#
+)]
 #[tokio::test]
-async fn block_keeps_prisma_scan() {
-    let body = r#"{"model":"cinema","prompt":"new","guardrails":["prisma","first"]}"#;
+async fn block_keeps_prisma_scan(#[case] body: &str) {
     let allow = r#"{"action":"allow","category":"benign","scan_id":"video-1","report_id":"Rvideo-1","profile_name":"profile","tr_id":"video-call"}"#;
     let (headers, sent) = denied_video("/v1/videos", body, false, Some(allow)).await;
     assert_eq!(sent.len(), 2);
