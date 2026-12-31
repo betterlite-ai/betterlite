@@ -1,36 +1,35 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::redis_cloud_auth::azure_production::SdkAzureGrants;
 use async_trait::async_trait;
+use betterlite_azure::azure_client_secret::SecretResolver;
+use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::azure_default_chain::{
     environment::ChainEnvironment, error::DefaultChainError as ChainError,
 };
-use betterlite_db::database_tokens::provider::{
-    AzureProviderFactory as _, AzureTokenProvider as _,
-};
-use betterlite_server_ops::database_startup::tokens::SdkAzureTokens;
-
-use betterlite_azure::azure_client_secret::SecretResolver;
-use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
 };
 use betterlite_azure::oidc_exchange::{AzureOidcExchange, OidcExchangeInput};
 use betterlite_config::sections::azure_default_chain::AzureCredentialType;
+use betterlite_db::database_tokens::provider::{
+    AzureProviderFactory as _, AzureTokenProvider as _,
+};
 use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_ocr::ocr_auth::AzureTokenSource;
 use betterlite_ocr::ocr_config::PreparedOcrRequest;
 use betterlite_ocr::ocr_config::connection::{OcrInputSource, OcrSourced};
 use betterlite_ocr::ocr_error::{OcrAuthError, OcrError};
 use betterlite_secret_managers::secret_lookup::ports::AzureOidcTokens as _;
+use betterlite_server_ops::database_startup::tokens::SdkAzureTokens;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 
 use super::auth_failure;
 use crate::redis_cloud_auth::azure_http::AzureHttp;
+use crate::redis_cloud_auth::azure_production::SdkAzureGrants;
 use crate::redis_cloud_auth::azure_runtime::ProductionClock;
 use crate::shared_ports::secrets::azure::ProductionAzureTokens;
 use crate::state::ServerState;
@@ -156,6 +155,24 @@ impl Sources {
             scope: scope.to_owned(),
         }
     }
+
+    pub(crate) fn refresh(
+        &self,
+        grants: &Arc<SdkAzureGrants<AzureHttp>>,
+        scope: &str,
+        credential: Option<AzureCredentialType>,
+    ) -> Result<Arc<dyn CallableTokenProvider>, SourceFailure> {
+        let sections = &self.server.config.sections;
+        let mut environment =
+            ChainEnvironment::from_settings(&sections.azure_default_chain, &self.environment);
+        environment.credential = credential.or(environment.credential);
+        let factory = SdkAzureTokens {
+            grants: Some(Arc::clone(grants)),
+            environment,
+        };
+        let provider = factory.build(scope).map_err(construction)?;
+        Ok(Arc::new(TokenGrant(move || provider.token().ok())))
+    }
 }
 
 impl CredentialSources for Sources {
@@ -232,25 +249,5 @@ fn construction(error: ChainError) -> SourceFailure {
         class: class.to_owned(),
         status: None,
         message: "Cannot construct Azure credential".to_owned(),
-    }
-}
-
-impl Sources {
-    pub(crate) fn refresh(
-        &self,
-        grants: &Arc<SdkAzureGrants<AzureHttp>>,
-        scope: &str,
-        credential: Option<AzureCredentialType>,
-    ) -> Result<Arc<dyn CallableTokenProvider>, SourceFailure> {
-        let sections = &self.server.config.sections;
-        let mut environment =
-            ChainEnvironment::from_settings(&sections.azure_default_chain, &self.environment);
-        environment.credential = credential.or(environment.credential);
-        let factory = SdkAzureTokens {
-            grants: Some(Arc::clone(grants)),
-            environment,
-        };
-        let provider = factory.build(scope).map_err(construction)?;
-        Ok(Arc::new(TokenGrant(move || provider.token().ok())))
     }
 }
