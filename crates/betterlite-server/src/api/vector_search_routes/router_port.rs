@@ -1,7 +1,10 @@
+pub(in crate::api) mod dispatch;
+
 use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_core::api::vector_store_http_write::error::HeaderMap;
 use betterlite_core::api::vector_store_search::error::raised_exception;
 use betterlite_error::error::details::{ResponseDetails, TimeoutDetails, TimeoutStatus};
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -23,7 +26,8 @@ use super::TIMED_OUT;
 use super::leg::leg_arguments;
 use super::processing::{invoke, provider_headers};
 use super::registry::{RegistryError, Stores};
-use super::sdk::InvokeError;
+use super::sdk::{InvokeError, Pending};
+use crate::api::vector_store_routes::executor::update_executor;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::error::RouterCallsError;
@@ -31,13 +35,15 @@ use crate::messages_call::plan::MessagesRouteInput;
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
+use tokio::sync::OnceCell;
 
 pub(crate) const SEARCH: &str = "avector_store_search";
 pub(crate) const CREATE: &str = "avector_store_create";
+pub(crate) const UPDATE: &str = "avector_store_update";
 
 type NamedExecutor = (String, Arc<dyn GenericCallExecutor>);
 
-// Router.avector_store_search and Router.avector_store_create; None while the proxy's router slot is empty, so the route calls the SDK itself
+// An empty proxy router slot leaves the SDK call to the route.
 #[async_trait]
 pub(crate) trait VectorStoreRouter: Send + Sync {
     async fn search(
@@ -50,9 +56,13 @@ pub(crate) trait VectorStoreRouter: Send + Sync {
         data: Object,
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>>;
+    async fn update(
+        &self,
+        data: &Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>>;
 }
 
-// factory_function's litellm.vector_stores.asearch and acreate: the merged arguments run the SDK call the route makes without a router
 struct VectorStoreExecutor {
     server: Arc<ServerState>,
     // a store setup failure answers each call, so the router's other call types still build
@@ -62,10 +72,9 @@ struct VectorStoreExecutor {
     clock: Arc<dyn WrapperClock>,
 }
 
-// the search executor first, then the create one
 pub(crate) fn vector_store_executors(
     state: &Arc<ServerState>,
-) -> Result<[NamedExecutor; 2], RouterCallsError> {
+) -> Result<[NamedExecutor; 3], RouterCallsError> {
     let metadata = Arc::new(router_metadata(state)?);
     let stores = Arc::new(Stores::new(state, routed_stores(state)));
     let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime {
@@ -74,6 +83,7 @@ pub(crate) fn vector_store_executors(
     let calls = [
         (SEARCH, RouteType::VectorStoreSearch),
         (CREATE, RouteType::VectorStoreCreate),
+        (UPDATE, RouteType::VectorStoreUpdate),
     ];
     Ok(calls.map(|(name, route)| {
         let executor: Arc<dyn GenericCallExecutor> = Arc::new(VectorStoreExecutor {
@@ -97,18 +107,10 @@ impl GenericCallExecutor for VectorStoreExecutor {
             .as_ref()
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
         let kwargs = &request.args;
-        let mut logging = self
+        let logging = self
             .logging(&request)
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
-        let arguments = serde_json::to_value(kwargs)
-            .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
-        let (args, provider) = leg_arguments(arguments).map_err(GenericError::from)?;
-        let server = self.server.as_ref();
-        let redactor = &server.executor.redactor;
-        let call = invoke(server, stores, self.route, args, &mut logging);
-        let mut body = Box::pin(call)
-            .await
-            .map_err(|error| reraised(&error, redactor, &provider))?;
+        let mut body = Box::pin(self.execute(stores, kwargs, logging)).await?;
         let update = MetadataUpdate {
             logging: request.logging.as_ref(),
             call_type: &request.call_type,
@@ -126,6 +128,40 @@ impl GenericCallExecutor for VectorStoreExecutor {
 }
 
 impl VectorStoreExecutor {
+    async fn execute(
+        &self,
+        stores: &Stores,
+        kwargs: &RequestMap,
+        mut logging: LoggingState,
+    ) -> Result<Json, GenericError> {
+        let server = self.server.as_ref();
+        let redactor = &server.executor.redactor;
+        if self.route == RouteType::VectorStoreUpdate {
+            let failure = OnceCell::new();
+            let source = Pending {
+                server,
+                pool: &stores.clients,
+                failure: &failure,
+                studio_create: None,
+                verify: None,
+            };
+            let call = update_executor(server, stores, kwargs, source, logging);
+            let result = Box::pin(call).await;
+            if let Some(error) = failure.into_inner() {
+                let provider = text(kwargs, "custom_llm_provider").unwrap_or("openai");
+                return Err(reraised(&error, redactor, provider));
+            }
+            return result;
+        }
+        let arguments = serde_json::to_value(kwargs)
+            .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
+        let (args, provider) = leg_arguments(arguments).map_err(GenericError::from)?;
+        let call = invoke(server, stores, self.route, args, &mut logging);
+        Box::pin(call)
+            .await
+            .map_err(|error| reraised(&error, redactor, &provider))
+    }
+
     // function_setup's logging object for kwargs that carry none, under the call id the route gave the request
     fn logging(&self, request: &GenericRequest) -> Result<LoggingState, LoggingStateError> {
         let call_id = text(&request.args, "litellm_call_id").map_or_else(
@@ -158,6 +194,10 @@ fn reraised(error: &InvokeError, redactor: &Redactor, provider: &str) -> Generic
         | InvokeError::Closed(_)
         | InvokeError::Worker(_) => None,
     };
+    router_error(route_class(error, redactor, provider), headers)
+}
+
+pub(in crate::api) fn router_error(class: ErrorClass, headers: Option<&HeaderMap>) -> GenericError {
     // header_map writes every provider header as text
     let response_headers = headers.map(|held| {
         let texts = held.iter().filter_map(|(name, value)| match value {
@@ -167,7 +207,7 @@ fn reraised(error: &InvokeError, redactor: &Redactor, provider: &str) -> Generic
         Box::new(texts.collect::<ResponseHeaders>())
     });
     GenericError::Failed(Box::new(GenericFailure {
-        cause: FailureCause::Class(route_class(error, redactor, provider)),
+        cause: FailureCause::Class(class),
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
         response_headers,

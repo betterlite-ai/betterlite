@@ -660,3 +660,45 @@ async fn unsupported_store_is_a_local_failure(#[case] method: Method) {
     assert!(!headers.contains_key("retry-after"));
     assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
 }
+
+#[rstest]
+#[case::ordinary("", StatusCode::BAD_REQUEST)]
+#[case::credentials("api_key: sk-stored", StatusCode::OK)]
+#[case::config("user_config: {}", StatusCode::OK)]
+#[tokio::test]
+async fn read_override_precedence(#[case] field: &str, #[case] status: StatusCode) {
+    let mock = serve(
+        reply("200 OK", &[("content-type", "application/json")], STORE),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "litellm_settings: {{api_base: 'http://{}/v1'}}
+vector_store_registry:
+  - vector_store_name: managed
+    litellm_params:
+      vector_store_id: vs_path
+      custom_llm_provider: openai
+      router_settings_override: {{timeout: invalid}}
+      {field}",
+        mock.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut call = request(Method::GET, PATH, "");
+    call.extensions_mut().insert(master_caller());
+    let (_, body) = send(app, call, status).await;
+    if status == StatusCode::OK {
+        assert_eq!(
+            finish(mock).await.unwrap().line,
+            "GET /v1/vector_stores/vs_path HTTP/1.1"
+        );
+    } else {
+        assert!(body.to_string().contains("timeout"));
+        assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
+    }
+}

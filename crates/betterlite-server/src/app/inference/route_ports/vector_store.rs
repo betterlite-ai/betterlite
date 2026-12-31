@@ -17,7 +17,7 @@ use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::{Answer, Engine, Executor};
 
 use super::blocked_model;
-use crate::api::vector_search_routes::router_port::{CREATE, SEARCH, VectorStoreRouter};
+use crate::api::vector_search_routes::router_port::{CREATE, SEARCH, UPDATE, VectorStoreRouter};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
@@ -132,14 +132,15 @@ impl VectorStoreRouter for RouterVectorStores {
         data: Object,
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
-        self.router.get()?;
-        let (calls, args) = match self.prepare(SEARCH, data, input) {
-            Ok(prepared) => prepared,
-            Err(error) => return Some(Err(error)),
-        };
-        // The table installs the embedding executor even when the SDK handles a model-less search.
-        let result = Box::pin(calls.call_types.call(SEARCH, args)).await;
-        Some(result.and_then(json_answer))
+        self.call(SEARCH, &data, input).await
+    }
+
+    async fn update(
+        &self,
+        data: &Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>> {
+        self.call(UPDATE, data, input).await
     }
 
     async fn create(
@@ -148,7 +149,7 @@ impl VectorStoreRouter for RouterVectorStores {
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        let (calls, mut args) = match self.prepare(CREATE, data, input) {
+        let (calls, mut args) = match self.prepare(CREATE, &data, input) {
             Ok(prepared) => prepared,
             Err(error) => return Some(Err(error)),
         };
@@ -169,10 +170,26 @@ impl VectorStoreRouter for RouterVectorStores {
 }
 
 impl RouterVectorStores {
+    async fn call(
+        &self,
+        route: &str,
+        data: &Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>> {
+        self.router.get()?;
+        let (calls, args) = match self.prepare(route, data, input) {
+            Ok(prepared) => prepared,
+            Err(error) => return Some(Err(error)),
+        };
+        // The table installs the embedding executor only for search.
+        let result = Box::pin(calls.call_types.call(route, args)).await;
+        Some(result.and_then(json_answer))
+    }
+
     fn prepare(
         &self,
         route: &str,
-        data: Object,
+        data: &Object,
         input: &MessagesRouteInput,
     ) -> Result<(&VectorCalls, RequestMap), GenericError> {
         let calls = self

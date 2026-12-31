@@ -1,6 +1,8 @@
+pub(super) mod executor;
 pub(super) mod projection;
 mod provider;
 mod reply;
+mod routing;
 mod sdk;
 mod tests;
 
@@ -26,7 +28,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
 use self::provider::Provider;
-use self::sdk::Arguments;
+use self::sdk::Target;
 use super::anthropic_messages_routes::errors::blocked::decision_json;
 use super::responses_read_routes::error::pre_call_failure;
 use super::vector_file_routes::failure::detail_response;
@@ -164,16 +166,17 @@ impl Call<'_> {
             Ok(output) => output,
             Err(error) => return pre_call_failure(error),
         };
-        let args = match Arguments::parse(self, &prepared.data) {
-            Ok(args) => args,
-            Err(response) => return *response,
-        };
+        let mut fields = prepared.data.clone();
+        if let Some(response) = Box::pin(self.route(route_type, &prepared, &mut fields)).await {
+            return response;
+        }
         let logging = Mutex::new(prepared.logging);
         let provider = Provider {
             server: &self.state.server,
             source,
         };
-        let result = Box::pin(args.invoke(&provider, operation, &logging)).await;
+        let direct = provider.invoke(self.stores, fields, Target::from(operation), &logging);
+        let result = Box::pin(direct).await;
         prepared.logging = logging.into_inner().unwrap_or_else(PoisonError::into_inner);
         reply::respond(self, route_type, &prepared, result)
     }

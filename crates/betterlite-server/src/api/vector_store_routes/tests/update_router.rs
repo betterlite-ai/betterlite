@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -10,13 +11,16 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::{PATH, STORE, assert_error, finish, request, send};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes::routes;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{empty_config, state_for};
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
 
 const USER_CONFIG: &str = r#"{"model_list":[{"model_name":"vs-group","litellm_params":{"model":"openai/text-embedding-3-small","api_key":"sk-user"}}]}"#;
 const RENAME: &str = r#"{"name":"renamed","model":"vs-group"}"#;
@@ -166,6 +170,14 @@ vector_store_registry:
     r#"{"model_list":[{"model_name":"vs-group","litellm_params":{"model":"openai/text-embedding-3-small","api_key":"os.environ/OPENAI_API_KEY"}}]}"#,
     "Environment variable references are not permitted in request parameters."
 )]
+#[case::vertex(
+    r#"{"default_litellm_params":{"vertex_credentials":"key.json"}}"#,
+    "user_config cannot set vertex_credentials to this value"
+)]
+#[case::auth_url(
+    r#"{"default_fallbacks":[{"model":"backup","gigachat_auth_url":"https://example.invalid"}]}"#,
+    "user_config cannot set gigachat_auth_url to this value"
+)]
 #[case::destination(
     r#"{"default_litellm_params":{"api_base":"http://127.0.0.1:9"}}"#,
     "user_config cannot set a destination through api_base"
@@ -220,4 +232,162 @@ async fn routed_failure_keeps_headers() {
     assert_eq!(headers.get("llm_provider-retry-after").unwrap(), "17");
     assert!(finish(direct).await.unwrap().line.contains("vs_path"));
     untouched(deployed).await;
+}
+
+#[tokio::test]
+async fn caller_key_keeps_proxy_model() {
+    let deployed = upstream();
+    let direct = upstream();
+    let app = proxy(&deployed, &direct, &direct);
+    let body = r#"{"name":"renamed","model":"vs-group","api_key":"sk-caller","user_config":[]}"#;
+    renamed(app, body, deployed, "sk-caller").await;
+    untouched(direct).await;
+}
+
+#[tokio::test]
+async fn attempt_stamps_hidden_timing() {
+    let record = r#"{"id":"vs_a","object":"vector_store","_hidden_params":{}}"#;
+    let direct = serve(
+        reply("200 OK", &[("content-type", "application/json")], record),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = installed("model_list: []", &direct);
+    let call = request(Method::POST, PATH, "{}");
+    let (headers, answer) = send(app, call, StatusCode::OK).await;
+    assert!(headers.contains_key("x-litellm-response-duration-ms"));
+    assert_eq!(answer, serde_json::from_str::<JsonValue>(STORE).unwrap());
+    assert!(finish(direct).await.unwrap().line.contains("vs_path"));
+}
+
+#[tokio::test]
+async fn custom_provider_is_preserved() {
+    let direct = upstream();
+    let app = installed("model_list: []", &direct);
+    let call = request(Method::POST, PATH, r#"{"custom_llm_provider":"azure"}"#);
+    let (_, answer) = send(app, call, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert_error(&answer, "internal_server_error", "500", &JsonValue::Null);
+    untouched(direct).await;
+}
+
+#[tokio::test]
+async fn user_router_is_request_local() {
+    let deployed = upstream();
+    let user = upstream();
+    let app = proxy(&deployed, &user, &user);
+    let first = format!(r#"{{"name":"renamed","model":"vs-group","user_config":{USER_CONFIG}}}"#);
+    renamed(app.clone(), &first, user, "sk-user").await;
+    renamed(app, RENAME, deployed, "sk-deployment").await;
+}
+
+#[tokio::test]
+async fn failed_group_uses_fallback() {
+    let primary = serve(
+        reply(
+            "500 Internal Server Error",
+            &[("content-type", "application/json")],
+            r#"{"error":{"message":"unavailable"}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let backup = upstream();
+    let direct = upstream();
+    let source = format!(
+        "model_list:
+  - model_name: vs-group
+    litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: sk-primary}}
+  - model_name: backup
+    litellm_params: {{model: openai/text-embedding-3-large, api_base: 'http://{}/v1', api_key: sk-backup}}
+router_settings:
+  num_retries: 0
+  fallbacks: [{{vs-group: [backup]}}]",
+        primary.address, backup.address
+    );
+    let app = installed(&source, &direct);
+    renamed(app, RENAME, backup, "sk-backup").await;
+    let failed = finish(primary).await.unwrap();
+    assert_eq!(failed.line, "POST /v1/vector_stores/vs_path HTTP/1.1");
+    assert!(
+        failed
+            .head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-primary")
+    );
+    untouched(direct).await;
+}
+
+#[tokio::test]
+async fn build_failure_keeps_detail() {
+    let config = empty_config();
+    let state = state_for(&config);
+    // Only the fresh user router builds its outbound client with this environment.
+    let environment = BTreeMap::from([(
+        "SSL_CERT_FILE".to_owned(),
+        "/nonexistent/user-vector-store-ca".to_owned(),
+    )]);
+    let injected = shared(
+        Arc::clone(&state.executor.model_cost),
+        state.shared.client.clone(),
+        environment,
+    )
+    .unwrap();
+    let configured = Arc::new(ServerState::new(
+        &config,
+        Arc::clone(&state.executor),
+        Arc::new(injected),
+    ));
+    let app = routes(&configured, ProcessorSettings::default()).layer(Extension(master_caller()));
+    let body = format!(r#"{{"model":"vs-group","user_config":{USER_CONFIG}}}"#);
+    let call = request(Method::POST, PATH, &body);
+    let (_, answer) = send(app, call, StatusCode::INTERNAL_SERVER_ERROR).await;
+    let message = answer.get("detail").and_then(JsonValue::as_str).unwrap();
+    assert!(
+        message.starts_with("the user router's deployments do not build"),
+        "{message}"
+    );
+    assert!(!message.contains("sk-user"));
+}
+
+#[rstest]
+#[case::restricted(r#"{"api_key":"fixture","models":["primary"]}"#, false)]
+#[case::spent(
+    r#"{"api_key":"fixture","models":["primary","backup"],"max_budget":1,"spend":2}"#,
+    false
+)]
+#[case::permitted(r#"{"api_key":"fixture","models":["primary","backup"]}"#, true)]
+#[tokio::test]
+async fn user_fallback_checks_caller(#[case] identity: &str, #[case] allowed: bool) {
+    let backup = upstream();
+    let base = format!("http://{}/v1", backup.address);
+    let lookup = BTreeMap::from([("OPENAI_API_BASE".to_owned(), base)]);
+    let config = ConfigLoader { lookup }.load(
+        "model_list: []\ngeneral_settings: {enforce_fallback_model_access: true, enforce_fallback_budget: true}",
+    ).unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut call = request(
+        Method::POST,
+        PATH,
+        r#"{
+        "name":"renamed","model":"primary","user_config":{
+            "model_list":[
+                {"model_name":"primary","litellm_params":{"model":"hosted_vllm/first"}},
+                {"model_name":"backup","litellm_params":{"model":"openai/text-embedding-3-small","api_key":"sk-user"}}
+            ],
+            "num_retries":0,"fallbacks":[{"primary":["backup"]}]
+        }
+    }"#,
+    );
+    call.extensions_mut()
+        .insert(caller_through_key_stage(identity));
+    let response = app.oneshot(call).await.unwrap();
+    if allowed {
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = finish(backup).await.unwrap();
+        assert_eq!(sent.line, "POST /v1/vector_stores/vs_path HTTP/1.1");
+        assert!(!sent.body.contains("user_config"));
+    } else {
+        assert_ne!(response.status(), StatusCode::OK);
+        untouched(backup).await;
+    }
 }

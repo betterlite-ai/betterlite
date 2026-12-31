@@ -14,6 +14,7 @@ use thiserror::Error;
 
 use super::Call;
 use super::projection::{self, FailureReply};
+use super::sdk::BindingError;
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::pre_call::route_type::RouteType;
@@ -22,6 +23,8 @@ use crate::sse_error_frames::ErrorFields;
 
 #[derive(Debug, Error)]
 pub(super) enum Failure {
+    #[error(transparent)]
+    Invalid(#[from] BindingError),
     #[error("vector_store_id must be a string")]
     MissingId,
     #[error("provider resolution is unavailable")]
@@ -32,6 +35,27 @@ pub(super) enum Failure {
     Write(#[from] VectorStoreWriteFailure),
 }
 
+impl Failure {
+    pub(super) const fn headers(&self) -> Option<&HeaderMap> {
+        match self {
+            Self::Read(VectorStoreReadFailure {
+                error:
+                    VectorStoreReadError::Read(CreateReadError::Write(WriteError::Provider(provider))),
+                ..
+            })
+            | Self::Write(VectorStoreWriteFailure {
+                error: VectorStoreWriteError::Write(WriteError::Provider(provider)),
+                ..
+            }) => Some(&provider.headers),
+            Self::Read(_)
+            | Self::Write(_)
+            | Self::Invalid(_)
+            | Self::MissingId
+            | Self::Unavailable => None,
+        }
+    }
+}
+
 pub(super) fn respond(
     call: &Call<'_>,
     route: RouteType,
@@ -40,28 +64,16 @@ pub(super) fn respond(
 ) -> Response {
     match result {
         Ok(body) => projection::success(call.state, call.key, route, prepared, body),
-        Err(Failure::MissingId) => detail_response(400, &Failure::MissingId.to_string()),
-        Err(Failure::Unavailable) => internal_error(),
-        Err(Failure::Read(error)) => {
-            let headers = if let VectorStoreReadError::Read(CreateReadError::Write(
-                WriteError::Provider(provider),
-            )) = &error.error
-            {
-                Some(&provider.headers)
-            } else {
-                None
+        Err(error) => {
+            let class = match &error {
+                Failure::Invalid(_) | Failure::MissingId => {
+                    return detail_response(400, &error.to_string());
+                }
+                Failure::Unavailable => return internal_error(),
+                Failure::Read(failure) => &failure.class,
+                Failure::Write(failure) => &failure.class,
             };
-            sdk_failure(call, prepared, &error.class, headers)
-        }
-        Err(Failure::Write(error)) => {
-            let headers = if let VectorStoreWriteError::Write(WriteError::Provider(provider)) =
-                &error.error
-            {
-                Some(&provider.headers)
-            } else {
-                None
-            };
-            sdk_failure(call, prepared, &error.class, headers)
+            sdk_failure(call, prepared, class, error.headers())
         }
     }
 }
