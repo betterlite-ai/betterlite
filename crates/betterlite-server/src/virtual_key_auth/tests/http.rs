@@ -7,13 +7,14 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::routing::{get, post};
-use betterlite_auth::auth_errors::request_state::BodySource as _;
+use betterlite_auth::auth_errors::request_state::{BodyReadError, BodySource as _};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, TimeZone as _, Utc};
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure};
@@ -707,6 +708,45 @@ fn body_source_preserves_path_parameters() {
     let body: JsonObject =
         serde_json::from_str(r#"{"model":"gpt-test"}"#).expect("the source body is valid JSON");
     assert_eq!(source.populate_path_params(body.clone()).unwrap(), body);
+}
+
+// a text route refuses an oversized collection before the reader decodes the body; a chat route reads it
+#[rstest]
+#[case::text_at_limit("/v1/completions", 256, false)]
+#[case::text_over("/v1/completions", 257, true)]
+#[case::engine_over("/engines/m/completions", 257, true)]
+#[case::chat_over("/v1/chat/completions", 257, false)]
+#[tokio::test]
+async fn text_collections_counted_before_the_body(
+    #[case] path: &str,
+    #[case] count: usize,
+    #[case] refused: bool,
+) {
+    let state = state_yaml("");
+    let names = vec![r#""x""#; count].join(",");
+    let text = format!(r#"{{"model":"m","prompt":"hi","allowed_openai_params":[{names}]}}"#);
+    let incoming = request("POST", path, &[("content-type", "application/json")], &text);
+    let (parts, _) = incoming.into_parts();
+    let bytes = Bytes::from(text);
+    let mut source = Source {
+        parts: &parts,
+        bytes: &bytes,
+        state: &state,
+    };
+    match source.read_body().await {
+        Ok(_body) => assert!(!refused, "{path} read {count} names"),
+        Err(BodyReadError::Proxy(exception)) => {
+            assert!(refused, "{path} refused {count} names");
+            let message = "allowed_openai_params exceeds 256 entries or 64 KiB";
+            assert_eq!(exception.message, message);
+            assert_eq!(
+                (exception.code.as_str(), exception.param.as_deref()),
+                ("400", None)
+            );
+            assert_eq!(exception.error_type, "invalid_request_error");
+        }
+        Err(BodyReadError::Unreadable) => panic!("{path} could not read the body"),
+    }
 }
 
 // the trace body stays unread for the auth path, so only the method and route reach the decision
