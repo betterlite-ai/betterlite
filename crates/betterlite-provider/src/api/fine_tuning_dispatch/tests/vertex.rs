@@ -447,7 +447,7 @@ fn vertex_wire_request_omits_userinfo_fragment_and_sensitive_query_values() {
     let wire = WireResponse::from(&request);
     assert_eq!(
         wire.url,
-        "https://vertex.test:8443/path?key=[REDACTED_API_KEY]&retry=1&key=[REDACTED_API_KEY]&access%5Ftoken=REDACTED"
+        "https://vertex.test:8443/path?key=[REDACTED_API_KEY]&retry=1&key=[REDACTED_API_KEY]&access%5Ftoken=*****"
     );
 }
 
@@ -455,4 +455,52 @@ fn vertex_wire_request_omits_userinfo_fragment_and_sensitive_query_values() {
 fn vertex_unmodified_error_content_keeps_binary_data() {
     let body = b"invalid byte: \xff";
     assert_eq!(masked_content(body).as_slice(), body);
+}
+
+#[rstest]
+#[case::camel_case("apiKey")]
+#[case::signature("Signature")]
+#[case::short_signature("sig")]
+#[case::encoded_signature("s%69G")]
+#[case::encoded_key("api%4Bey")]
+fn vertex_masks_query_credentials_in_debug_and_request_url(#[case] name: &str) {
+    let url = format!("https://example.test/jobs?{name}=private-value&retry=1");
+    let request = OutboundRequest {
+        method: Method::POST,
+        url: Url::parse(&url).unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Empty,
+        deadline: Duration::ZERO,
+    };
+    let wire = WireResponse::from(&request);
+    assert!(!format!("{wire:?}").contains("private-value"));
+    assert_eq!(
+        wire.url,
+        format!("https://example.test/jobs?{name}=*****&retry=1")
+    );
+}
+
+#[rstest]
+#[case::member(
+    r#"{"?key=private-value":"denied"}"#,
+    r#"{"?key=[REDACTED_API_KEY]":"denied"}"#
+)]
+#[case::duplicate(
+    r#"{"message":"key=private-value","message":"denied"}"#,
+    r#"{"message":"key=[REDACTED_API_KEY]","message":"denied"}"#
+)]
+#[case::escaped_member(
+    r#"{"\u003fkey\u003dprivate-value":[0,true,"\u0041"]}"#,
+    r#"{"?key=[REDACTED_API_KEY]":[0,true,"\u0041"]}"#
+)]
+#[case::escaped_value(
+    r#" [ "key\u003dprivate-value", "key=private-value" ] "#,
+    r#" [ "key=[REDACTED_API_KEY]", "key=[REDACTED_API_KEY]" ] "#
+)]
+fn vertex_masks_every_json_string_before_collecting_fields(
+    #[case] body: &str,
+    #[case] expected: &str,
+) {
+    assert_eq!(masked_content(body.as_bytes()), expected.as_bytes());
 }

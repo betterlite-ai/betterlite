@@ -214,12 +214,13 @@ with (
     check.assertIs(error.request, error.response.request)
     check.assertEqual(error.request.method, 'GET' if status == 429 else 'POST')
     content = text.replace('\"private-value\"', 'private-value').replace('private-value', '[REDACTED_API_KEY]')
-    if status == 503 and text.startswith('{') and 'private-value' in text:
+    if status == 503 and text.startswith('{') and 'invalid key=' in text:
         masked = {'error': {'message': 'invalid key=[REDACTED_API_KEY]&retry=1'}}
         content = json.dumps(masked, separators=(',', ':'))
+    check.assertNotIn(b'private-value', error.response.content)
     check.assertEqual(error.response.content, content.encode())
     if status == 503:
-        check.assertEqual(error.request.url, 'https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/tuningJobs?key=[REDACTED_API_KEY]')
+        check.assertEqual(error.request.url, 'https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/tuningJobs?key=[REDACTED_API_KEY]&apiKey=*****&s%69G=*****&Signature=*****')
         check.assertNotIn('content-encoding', error.response.headers)
         check.assertEqual(int(error.response.headers.get('content-length', 0)), len(content.encode()))
     if status == 429:
@@ -290,7 +291,7 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
         503 => (
             ResponseOrigin::Vertex,
             Method::POST,
-            "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/tuningJobs?key=private-value",
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/tuningJobs?key=private-value&apiKey=private-value&s%69G=private-value&Signature=private-value",
         ),
         429 => (
             ResponseOrigin::Sdk,
@@ -317,6 +318,8 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
 #[rstest]
 #[case::vertex_json(503, r#"{"param": "ignored", "error": {"message": "try later"}}"#)]
 #[case::vertex_text(503, "busy")]
+#[case::vertex_member(503, r#"{"?key=private-value":"denied"}"#)]
+#[case::vertex_repeated(503, r#"{"message":"key=private-value","message":"denied"}"#)]
 #[case::vertex_empty(503, "")]
 #[case::vertex_quoted(503, r#"invalid key="private-value"&retry=1"#)]
 #[case::vertex_escaped(

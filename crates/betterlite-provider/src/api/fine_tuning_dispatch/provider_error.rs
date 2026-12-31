@@ -4,12 +4,14 @@ use std::str::from_utf8;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::limits::body_text::{decode_value, header_encoding};
 use betterlite_http::proxy::outbound::{OutboundRequest, merge_query};
+use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_models::decisions::Json;
 use betterlite_openai::aleph_alpha::adapter::mask_sensitive_info;
 use betterlite_openai::request::is_credential_header;
-use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
+use betterlite_redact::structured::REDACTED;
 use http::header::{HeaderMap, HeaderValue};
-use url::{Position, form_urlencoded};
+use serde_json::Deserializer;
+use serde_json::value::RawValue;
 
 use super::error::{FineTuningDispatchError, ResponseOrigin, WireResponse};
 
@@ -17,37 +19,13 @@ impl From<&OutboundRequest> for WireResponse {
     fn from(request: &OutboundRequest) -> Self {
         let mut url = request.url.clone();
         merge_query(&mut url, &request.query);
-        let target = &url[Position::BeforeHost..Position::AfterPath];
-        let mut sanitized = format!("{}://{}", url.scheme(), mask_keys(target));
-        if let Some(query) = url.query() {
-            sanitized.push('?');
-            sanitized.push_str(&masked_query(query));
-        }
+        url.set_fragment(None);
         Self {
-            url: sanitized,
+            url: mask_keys(url.as_str()),
             method: request.method.clone(),
             bytes: Vec::new(),
         }
     }
-}
-
-// Decode names for the credential check while keeping the original encoding of ordinary parameters.
-fn masked_query(query: &str) -> String {
-    let masker = SensitiveDataMasker::default();
-    query
-        .split('&')
-        .map(|pair| {
-            if let Some((name, _)) = pair.split_once('=')
-                && !name.ends_with("key")
-                && let Some((decoded, _)) = form_urlencoded::parse(pair.as_bytes()).next()
-                && masker.is_sensitive_key(&decoded, &[])
-            {
-                return format!("{name}={REDACTED}");
-            }
-            mask_sensitive_info(pair)
-        })
-        .collect::<Vec<_>>()
-        .join("&")
 }
 
 #[must_use]
@@ -82,48 +60,46 @@ pub fn provider_error(
 }
 
 fn mask_keys(text: &str) -> String {
-    text.split('&')
+    mask_api_base(text)
+        .split('&')
         .map(mask_sensitive_info)
         .collect::<Vec<_>>()
         .join("&")
 }
 
-fn mask_strings(body: &mut Json, changed: &mut bool) {
-    match body {
-        Json::Text(text) => {
-            if text.contains("key=") {
-                *text = mask_keys(text);
-                *changed = true;
-            }
+// Serde finds the end of each quoted token, including escapes. A map would already have lost duplicate fields.
+fn masked_json(mut rest: &str) -> Option<Vec<u8>> {
+    let mut output = Vec::with_capacity(rest.len());
+    while let Some(start) = rest.find('"') {
+        let (prefix, token) = rest.split_at_checked(start)?;
+        output.extend_from_slice(prefix.as_bytes());
+        let mut strings = Deserializer::from_str(token).into_iter::<String>();
+        let decoded = strings.next()?.ok()?;
+        let (original, tail) = token.split_at_checked(strings.byte_offset())?;
+        let sanitized = mask_keys(&decoded);
+        if sanitized == decoded {
+            output.extend_from_slice(original.as_bytes());
+        } else {
+            serde_json::to_writer(&mut output, &sanitized).ok()?;
         }
-        Json::Object(fields) => {
-            for field in fields.values_mut() {
-                mask_strings(field, changed);
-            }
-        }
-        Json::List(items) => {
-            for item in items {
-                mask_strings(item, changed);
-            }
-        }
-        Json::Bool(_) | Json::Number(_) | Json::Null => {}
+        rest = tail;
     }
+    output.extend_from_slice(rest.as_bytes());
+    Some(output)
 }
 
 pub(super) fn masked_content(bytes: &[u8]) -> Vec<u8> {
-    let Ok(mut value) = serde_json::from_slice::<Json>(bytes) else {
-        let text = String::from_utf8_lossy(bytes);
-        if text.contains("key=") {
-            return mask_keys(&text).into_bytes();
-        }
-        return bytes.to_vec();
-    };
-    let mut changed = false;
-    mask_strings(&mut value, &mut changed);
-    if !changed {
+    if let Ok(document) = from_utf8(bytes)
+        && serde_json::from_str::<&RawValue>(document).is_ok()
+    {
+        return masked_json(document).unwrap_or_else(|| REDACTED.as_bytes().to_vec());
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let sanitized = mask_keys(&text);
+    if sanitized == text.as_ref() {
         return bytes.to_vec();
     }
-    serde_json::to_vec(&value).unwrap_or_else(|_source| REDACTED.as_bytes().to_vec())
+    sanitized.into_bytes()
 }
 
 pub(super) fn response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
