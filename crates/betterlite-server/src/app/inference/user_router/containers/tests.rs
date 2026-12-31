@@ -1,11 +1,8 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::container_router_calls::types::{
     ContainerCallArgs, ContainerCalls, ContainerReply, ContainerRouteType,
@@ -16,8 +13,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 
 use crate::api::video_content_remix_routes::tests::captured;
-use crate::app::inference::router_completion::tests::state_from;
-use crate::app::inference::user_router::UserRouterSource;
+use crate::app::inference::user_router::video::tests::proxy_source;
 
 fn upstream() -> Serving {
     let body = r#"{"id":"cntr_abc","object":"container","created_at":1700000000,"status":"running","expires_after":{"anchor":"last_active_at","minutes":20},"last_active_at":null,"name":"box"}"#;
@@ -25,26 +21,11 @@ fn upstream() -> Serving {
     serve(answer, Duration::ZERO).unwrap()
 }
 
-fn source_for(proxy: SocketAddr) -> UserRouterSource {
-    let config = format!(
-        "model_list:\n  - model_name: proxy-model\n    litellm_params: {{model: openai/gpt-4o, api_key: sk-config, api_base: 'http://{proxy}/v1'}}\nrouter_settings:\n  num_retries: 0\n"
-    );
-    let state = state_from(&config, &BTreeMap::new());
-    assert!(
-        state
-            .shared
-            .router
-            .install_from_config(&state.config, false, RouterConstruction::default())
-            .unwrap()
-    );
-    UserRouterSource { state }
-}
-
 #[tokio::test]
 async fn container_port_creates_on_the_users_row() {
     let user = upstream();
     let proxy = upstream();
-    let source = source_for(proxy.address);
+    let source = proxy_source("proxy-model", "openai/gpt-4o", proxy.address).await;
     let document = format!(
         r#"{{"model_list":[{{"model_name":"proxy-model","litellm_params":{{"model":"openai/gpt-4o","api_key":"sk-user","api_base":"http://{}/v1"}}}}]}}"#,
         user.address

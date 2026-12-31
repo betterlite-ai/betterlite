@@ -1,4 +1,4 @@
-mod tests;
+pub(super) mod tests;
 
 use std::sync::Arc;
 

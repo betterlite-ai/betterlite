@@ -315,7 +315,9 @@ async fn user_config_refusal_answers_edit_with_its_status(
     #[values("invalid", "build")] kind: &str,
 ) {
     let users = refusing(kind);
-    let failure = run_user_config("edit", &users).await.unwrap_err();
+    let Err(failure) = run_user_config("edit", &users).await else {
+        panic!("a refused user_config answers an error");
+    };
     assert_refused(failure, kind, &users);
 }
 

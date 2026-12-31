@@ -12,6 +12,7 @@ use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply}
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use tokio::task::JoinSet;
 
 use crate::api::video_content_remix_routes::tests::captured;
 use crate::app::inference::router_completion::tests::state_from;
@@ -24,26 +25,36 @@ fn upstream() -> Serving {
     serve(answer, Duration::ZERO).unwrap()
 }
 
-fn source_for(proxy: SocketAddr) -> UserRouterSource {
+// config.yaml lists the same model_name on the proxy mock; ConfigLoader joins a thread, so the state builds off the runtime
+pub(in crate::app::inference::user_router) async fn proxy_source(
+    name: &'static str,
+    model: &'static str,
+    proxy: SocketAddr,
+) -> UserRouterSource {
     let config = format!(
-        "model_list:\n  - model_name: movies\n    litellm_params: {{model: openai/sora-2, api_key: sk-config, api_base: 'http://{proxy}/v1'}}\nrouter_settings:\n  num_retries: 0\n"
+        "model_list:\n  - model_name: {name}\n    litellm_params: {{model: {model}, api_key: sk-config, api_base: 'http://{proxy}/v1'}}\nrouter_settings:\n  num_retries: 0\n"
     );
-    let state = state_from(&config, &BTreeMap::new());
-    assert!(
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || {
+        let state = state_from(&config, &BTreeMap::new());
+        let installed = state.shared.router.install_from_config(
+            &state.config,
+            false,
+            RouterConstruction::default(),
+        );
+        assert!(installed.unwrap());
         state
-            .shared
-            .router
-            .install_from_config(&state.config, false, RouterConstruction::default())
-            .unwrap()
-    );
-    UserRouterSource { state }
+    });
+    UserRouterSource {
+        state: tasks.join_next().await.unwrap().unwrap(),
+    }
 }
 
 #[tokio::test]
 async fn video_port_generates_on_the_users_row() {
     let user = upstream();
     let proxy = upstream();
-    let source = source_for(proxy.address);
+    let source = proxy_source("movies", "openai/sora-2", proxy.address).await;
     let document = format!(
         r#"{{"model_list":[{{"model_name":"movies","litellm_params":{{"model":"openai/sora-2","api_key":"sk-user","api_base":"http://{}/v1"}}}}]}}"#,
         user.address
@@ -80,7 +91,7 @@ async fn video_port_generates_on_the_users_row() {
 #[tokio::test]
 async fn video_port_refuses_a_config_that_is_not_an_object() {
     let proxy = upstream();
-    let source = source_for(proxy.address);
+    let source = proxy_source("movies", "openai/sora-2", proxy.address).await;
     let document = serde_json::from_str(r#""text""#).unwrap();
     let Err(refusal) = UserRouterPorts::<dyn VideoRouterCalls>::for_config(&source, document).await
     else {
