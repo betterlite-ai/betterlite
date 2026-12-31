@@ -62,7 +62,7 @@ pub struct RunnerParts {
     pub environment: BTreeMap<String, String>,
 }
 
-// litellm.asearch over the proxy's transport, the same live call /v1/search makes
+// SearchClient::send makes this call for /v1/search but needs ServerState and sits outside this task's scope, so the two can't share it yet
 #[derive(Clone)]
 pub struct LiveRunner {
     pub parts: Arc<RunnerParts>,
