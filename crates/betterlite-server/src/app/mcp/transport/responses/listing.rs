@@ -48,11 +48,11 @@ impl AppListing<'_> {
             .object_permission
             .and_then(|direct| direct.mcp_tool_permissions);
         let registry = self.ports.mcp.core.registry.servers.read().await;
-        let mut grants = registry.expand_tool_permissions(selected.mcp_tool_permissions.as_ref());
-        for (id, tools) in registry.expand_tool_permissions(own.as_ref()) {
-            if let Some(allowed) = grants.get_mut(&id) {
-                allowed.extend(tools);
-            }
+        // A server reached through an access group still needs its direct tool restrictions.
+        let mut grants = registry.expand_tool_permissions(own.as_ref());
+        for (id, tools) in registry.expand_tool_permissions(selected.mcp_tool_permissions.as_ref())
+        {
+            grants.entry(id).or_default().extend(tools);
         }
         let scoped = scope_to_toolset(key, TOOLSET_SCOPE_ID, &grants);
         Ok(Arc::new(with_explicit_grants_only(scoped)))
