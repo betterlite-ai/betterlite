@@ -564,11 +564,9 @@ fn assert_json(actual: &str, expected: &str) {
 }
 
 #[rstest]
-#[case::arize("arize")]
-#[case::phoenix("arize_phoenix")]
-#[case::weave("weave_otel")]
-fn private_model_parameters(#[case] vendor: &str) {
-    let kwargs = map(r#"{
+#[case::model_parameters(
+    "llm.invocation_parameters",
+    r#"{
         "optional_params":{"user":"private user","functions":[{"description":"private function"}],
             "tools":[{"function":{"name":"private tool","description":"private description"}}]},
         "standard_logging_object":{"call_type":"rerank","model_parameters":{
@@ -577,33 +575,29 @@ fn private_model_parameters(#[case] vendor: &str) {
             "tool_choice":{"function":{"name":"private choice"}},"reasoning_effort":["private effort"],
             "response_format":{"type":"json_schema","json_schema":{"description":"private schema"}},
             "unknown":"private string","unknown_list":[42],"unknown_object":{"value":true},
-            "max_output_tokens":32,"stream":false,"seed":null}}}"#);
-    let key = "llm.invocation_parameters";
-    let hidden = redacted_attributes(vendor, &kwargs, None, key);
-    assert_json(
-        &hidden[key].to_string(),
-        r#"{"max_output_tokens":32,"stream":false,"seed":null,"response_format":{"type":"json_schema"}}"#,
-    );
-}
-
-#[rstest]
-#[case::arize("arize")]
-#[case::phoenix("arize_phoenix")]
-#[case::weave("weave_otel")]
-fn private_metadata(#[case] vendor: &str) {
-    let kwargs = map(r#"{"metadata":{"display_name":"private display"},
+            "max_output_tokens":32,"stream":false,"seed":null}}}"#,
+    r#"{"max_output_tokens":32,"stream":false,"seed":null,"response_format":{"type":"json_schema"}}"#
+)]
+#[case::metadata(
+    "metadata",
+    r#"{"metadata":{"display_name":"private display"},
         "standard_logging_object":{"call_type":"call_mcp_tool","metadata":{
             "trace_name":"private trace","mcp_tool_call_metadata":{"name":"private name",
                 "arguments":{"query":"private input"},"result":"private result"},
             "prompt_management_metadata":{"prompt_variables":{"topic":"private topic"}},
             "vector_store_request_metadata":[{"query":"private query","results":["private match"]}],
             "llm":{"tools":[{"name":"private tool"}]},"unknown":"private metadata","extra":42,
-            "session_id":{"content":"private nested"},"user_api_key_team_id":"team-1","cache_hit":true}}}"#);
-    let hidden = redacted_attributes(vendor, &kwargs, None, "metadata");
-    assert_json(
-        &hidden["metadata"].to_string(),
-        r#"{"user_api_key_team_id":"team-1","cache_hit":true}"#,
-    );
+            "session_id":{"content":"private nested"},"user_api_key_team_id":"team-1","cache_hit":true}}}"#,
+    r#"{"user_api_key_team_id":"team-1","cache_hit":true}"#
+)]
+fn private_request_fields(
+    #[case] key: &str,
+    #[case] request: &str,
+    #[case] expected: &str,
+    #[values("arize", "arize_phoenix", "weave_otel")] vendor: &str,
+) {
+    let hidden = redacted_attributes(vendor, &map(request), None, key);
+    assert_json(&hidden[key].to_string(), expected);
     assert!(!hidden.contains_key("tool.name"));
 }
 
