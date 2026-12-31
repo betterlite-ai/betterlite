@@ -39,11 +39,11 @@ use betterlite_proxy::agent_endpoints::a2a_stream::ports::{StreamOpen, UpstreamA
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
 use betterlite_server_mcp::agent_endpoints::a2a_routes;
-use betterlite_server_mcp::agent_endpoints::a2a_routes::A2aRouteState;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{
     AgentFinder, AgentGate as _, AgentSend, FailureHook as _, PortFailure, SendRequest,
     SuccessHook as _,
 };
+use betterlite_server_mcp::agent_endpoints::a2a_routes::{A2aRouteState, A2aServices};
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
@@ -66,7 +66,7 @@ use super::reservation::StreamBudget;
 use super::reservation::hold_for_stream;
 use super::runtime::a2a_runtime;
 use super::send::{A2aSend, EntryError, port_failure};
-use super::state::{ServerA2a, route_state};
+use super::state::route_state;
 use super::stream::{raised, stream_call};
 use super::{routes, routes_with_budget};
 use crate::app::agents::a2a_ports::error::{A2aCompletionError, A2aProviderError};
@@ -74,6 +74,7 @@ use crate::app::agents::mount;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
 use crate::app::agents::services::tests::{Groups, access_reads};
 use crate::app::inference::chat_stream::tests::logging_state;
+use crate::app::inference::shared_stream_ports::PerStreamHooks;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
@@ -370,7 +371,10 @@ async fn a_slow_send_keeps_the_agent_reply(#[case] seconds: u64) {
     assert_eq!(answer["result"]["kind"], "message");
 }
 
-fn mounted_state(state: &Arc<ServerState>, built: A2aRouteState<ServerA2a>) -> Router {
+fn mounted_state<P>(state: &Arc<ServerState>, built: A2aRouteState<P>) -> Router
+where
+    P: A2aServices<Hooks = PerStreamHooks>,
+{
     let settlements = Arc::new(Settlements::default());
     let budget = StreamBudget {
         settlement: Arc::<Settlements>::clone(&settlements),
@@ -400,14 +404,12 @@ async fn a_stalled_setup_answers_408_at_the_intake_deadline(#[case] backend: boo
     let state = keyed_state();
     state.shared.agents.registry.register_agent(agent(AGENT));
     let mut built = route_state(&state).unwrap();
-    let isolated = keyed_state();
-    if backend {
-        built.hop_auth.0.secrets = isolated.shared.live_secrets.clone();
+    let application = if backend {
+        mounted_state(&state, setup::stall_auth(built))
     } else {
         built.agents = Arc::new(StalledAgents);
-    }
-    let _held = isolated.shared.live_secrets.environment.lock().await;
-    let application = mounted_state(&state, built);
+        mounted_state(&state, built)
+    };
     let response = timeout(Duration::from_secs(91), application.oneshot(send_request()))
         .await
         .unwrap()

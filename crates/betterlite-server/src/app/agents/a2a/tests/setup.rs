@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,10 +8,14 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_proxy::agent_endpoints::a2a_forwarding::backend_auth::{
+    AgentParams, AppAuth, HopAuth,
+};
+use betterlite_proxy::agent_endpoints::a2a_forwarding::headers::HeaderPairs;
 use betterlite_proxy::agent_endpoints::a2a_forwarding::validate_push_url;
-use betterlite_server_mcp::agent_endpoints::a2a_routes::Invocation;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::prepare::prepare;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::request::{RpcCall, read_call};
+use betterlite_server_mcp::agent_endpoints::a2a_routes::{A2aRouteState, A2aServices, Invocation};
 use futures_util::FutureExt as _;
 use opentelemetry::{Context, context::FutureExt as _};
 use rstest::rstest;
@@ -22,8 +27,8 @@ use super::{
     AGENT, AnsweringAgent, MASTER_KEY, PARAMS, agent, empty_config, key, keyed_state,
     mounted_state, route_state, send_request, state_for,
 };
-use crate::app::agents::a2a::setup::Setup;
-use crate::app::agents::a2a_backend_auth::databricks::DatabricksAppAuth;
+use crate::app::agents::a2a::setup::{Backend, Setup};
+use crate::app::agents::a2a::state::ServerA2a;
 use crate::app::pass_through::IntakeDone;
 
 fn invoke(method: &str, params: &str) -> Request<Body> {
@@ -43,6 +48,57 @@ fn card_request() -> Request<Body> {
         .unwrap()
 }
 
+pub(super) struct StalledAuth;
+
+impl AppAuth for StalledAuth {
+    type Failure = Infallible;
+
+    async fn resolve(&self, params: &AgentParams) -> Result<Option<HeaderPairs>, Infallible> {
+        assert!(params.contains_key("databricks_oauth"));
+        pending().await
+    }
+}
+
+impl HopAuth for StalledAuth {
+    type Failure = Infallible;
+
+    async fn resolve(
+        &self,
+        params: &AgentParams,
+        _provider: Option<&str>,
+    ) -> Result<Option<HeaderPairs>, Infallible> {
+        assert!(!params.contains_key("databricks_oauth"));
+        pending().await
+    }
+}
+
+impl A2aServices for StalledAuth {
+    type App = Backend<Self>;
+    type Hop = Backend<Self>;
+    type Upstream = <ServerA2a as A2aServices>::Upstream;
+    type Hooks = <ServerA2a as A2aServices>::Hooks;
+}
+
+pub(super) fn stall_auth(built: A2aRouteState<ServerA2a>) -> A2aRouteState<StalledAuth> {
+    A2aRouteState {
+        agents: built.agents,
+        access: built.access,
+        pre_call: built.pre_call,
+        send: built.send,
+        client: built.client,
+        upstream: built.upstream,
+        app_auth: Backend(StalledAuth),
+        hop_auth: Backend(StalledAuth),
+        custom_urls: built.custom_urls,
+        success: built.success,
+        failure: built.failure,
+        generator: built.generator,
+        push_urls: built.push_urls,
+        version: built.version,
+        keepalive_seconds: built.keepalive_seconds,
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stalled_databricks_secret_lookup_keeps_the_setup_deadline() {
     let state = keyed_state();
@@ -52,15 +108,8 @@ async fn a_stalled_databricks_secret_lookup_keeps_the_setup_deadline() {
         .agents
         .registry
         .register_agent(agent(configured));
-    let mut built = route_state(&state).unwrap();
-    let isolated = keyed_state();
-    built.app_auth.0 = DatabricksAppAuth::new(
-        state.shared.http.clone(),
-        isolated.shared.live_secrets.clone(),
-    )
-    .unwrap();
-    let _held = isolated.shared.live_secrets.environment.lock().await;
-    let app = mounted_state(&state, built);
+    let built = route_state(&state).unwrap();
+    let app = mounted_state(&state, stall_auth(built));
     let response = timeout(Duration::from_secs(91), app.oneshot(send_request()))
         .await
         .unwrap()
@@ -93,17 +142,20 @@ async fn only_generator_streams_wait_for_stalled_pricing(
     built.send = Arc::new(AnsweringAgent {
         delay: Duration::ZERO,
     });
-    // Isolate pricing from the live environment used by backend auth.
+    // Model an in-flight pricing lookup without blocking any of the backend's reads.
     let mut config = empty_config();
     config.sections.stream_usage_cost.enabled = true;
     let pricing = state_for(&config);
     built.generator = route_state(&pricing).unwrap().generator;
-    let _held = pricing.shared.live_secrets.environment.lock().await;
+    let hooks = Arc::clone(&built.generator.hooks);
+    let mut pricing_lookup = Box::pin(hooks.injection.get_or_init(pending));
+    assert!(pricing_lookup.as_mut().now_or_never().is_none());
     let application = mounted_state(&state, built);
     let response = timeout(Duration::from_secs(91), application.oneshot(request))
         .await
         .unwrap()
         .unwrap();
+    drop(pricing_lookup);
     assert_eq!(response.status(), expected);
 }
 

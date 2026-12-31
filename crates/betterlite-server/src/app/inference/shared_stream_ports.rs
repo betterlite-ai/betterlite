@@ -104,7 +104,7 @@ pub(crate) fn route_stream_generator(
 pub(crate) struct PerStreamHooks {
     state: Arc<ServerState>,
     counter: Arc<Counter>,
-    injection: OnceCell<Option<Arc<dyn CostInjection>>>,
+    pub(crate) injection: OnceCell<Option<Arc<dyn CostInjection>>>,
 }
 
 pub(crate) async fn stream_ptu(state: &ServerState) -> bool {

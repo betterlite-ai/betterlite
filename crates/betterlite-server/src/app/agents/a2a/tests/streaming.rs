@@ -174,12 +174,9 @@ async fn cost_injection_reads_the_live_ptu_setting(#[case] value: &str, #[case] 
         .insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), value.to_owned());
     assert_eq!(stream_ptu(&state).await, attributed);
     let built = route_state(&state).unwrap();
-    {
-        let _locked = state.shared.live_secrets.environment.lock().await;
-        assert!(built.generator.hooks.prepare().now_or_never().is_none());
-    }
+    assert!(!built.generator.hooks.injection.initialized());
     built.generator.hooks.prepare().await;
-    let _locked = state.shared.live_secrets.environment.lock().await;
+    assert!(built.generator.hooks.injection.initialized());
     built.generator.hooks.prepare().now_or_never().unwrap();
     let cost = built.generator.cost.as_ref().unwrap();
     let item = StreamItem::Text("plain".to_owned());
@@ -190,8 +187,8 @@ async fn cost_injection_reads_the_live_ptu_setting(#[case] value: &str, #[case] 
 async fn disabled_cost_injection_does_not_read_secrets() {
     let state = state_for(&empty_config());
     let built = route_state(&state).unwrap();
-    let _locked = state.shared.live_secrets.environment.lock().await;
     built.generator.hooks.prepare().now_or_never().unwrap();
+    assert!(!built.generator.hooks.injection.initialized());
     assert!(built.generator.cost.is_none());
 }
 
