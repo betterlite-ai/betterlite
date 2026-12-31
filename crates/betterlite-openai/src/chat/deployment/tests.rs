@@ -532,34 +532,44 @@ fn merged_request_carries_the_deployment_oauth_flag(
     assert_eq!(written, expected);
 }
 
+fn resolved_target(
+    catalog: &ModelCatalog,
+    policies: &ProviderPolicies,
+    entry: &str,
+    custom: Option<&str>,
+) -> (String, String) {
+    let names = BTreeSet::new();
+    let environment = BTreeMap::new();
+    let context = ResolutionContext {
+        catalog,
+        known_model_names: &names,
+        custom_providers: &names,
+        environment: &environment,
+        registry: JSONProviderRegistry::default(),
+        policies: policies.clone(),
+        globals: GlobalCredentials::default(),
+    };
+    let defaults = OpenAiDefaults::default();
+    let resolved =
+        ChatDeployment::resolve_with(&deployment(entry), &defaults, custom, &context).unwrap();
+    let Provider::Unsupported { model } = resolved.provider else {
+        panic!("{entry} has no OpenAI identity");
+    };
+    (model, resolved.api_base)
+}
+
 // main.py dispatches on the renamed provider, so the stored model carries the slug get_llm_provider returned
 #[test]
 fn model_set_renames() {
     let catalog = BundledCatalog::default().get();
     let mut sets = ModelSets::default();
     sets.add_known_models(&catalog);
-    let names = BTreeSet::new();
-    let environment = BTreeMap::new();
-    let observe = |entry: &str, custom: Option<&str>, policies: &ProviderPolicies| {
-        let context = ResolutionContext {
-            catalog: &catalog,
-            known_model_names: &names,
-            custom_providers: &names,
-            environment: &environment,
-            registry: JSONProviderRegistry::default(),
-            policies: policies.clone(),
-            globals: GlobalCredentials::default(),
-        };
-        let defaults = OpenAiDefaults::default();
-        let resolved =
-            ChatDeployment::resolve_with(&deployment(entry), &defaults, custom, &context).unwrap();
-        let Provider::Unsupported { model } = resolved.provider else {
-            panic!("{entry} has no OpenAI identity");
-        };
-        (model, resolved.api_base)
-    };
     let filled = ProviderPolicies::from(Arc::new(sets));
     let empty = ProviderPolicies::default();
+    let known =
+        |entry: &str, custom: Option<&str>| resolved_target(&catalog, &filled, entry, custom);
+    let unknown =
+        |entry: &str, custom: Option<&str>| resolved_target(&catalog, &empty, entry, custom);
     let base = "https://res.openai.azure.com/";
     let azure_ai = format!(
         "{{model_name: g, litellm_params: {{model: azure_ai/gpt-4o, api_base: '{base}'}}}}"
@@ -569,27 +579,21 @@ fn model_set_renames() {
     let jamba = "{model_name: g, litellm_params: {model: ai21/jamba-1.5-mini}}";
     let cohere = "{model_name: g, litellm_params: {model: cohere/command-r}}";
     assert_eq!(
-        observe(&azure_ai, None, &filled),
+        known(&azure_ai, None),
         ("azure/gpt-4o".to_owned(), base.to_owned())
     );
-    assert_eq!(observe(&azure_ai, None, &empty).0, "azure_ai/gpt-4o");
-    assert_eq!(
-        observe(&declared, Some("azure_ai"), &filled).0,
-        "azure/openai/gpt-4o"
-    );
-    assert_eq!(
-        observe(&declared, Some("azure_ai"), &empty).0,
-        "openai/gpt-4o"
-    );
+    assert_eq!(unknown(&azure_ai, None).0, "azure_ai/gpt-4o");
+    assert_eq!(known(&declared, Some("azure_ai")).0, "azure/openai/gpt-4o");
+    assert_eq!(unknown(&declared, Some("azure_ai")).0, "openai/gpt-4o");
     let studio = "https://api.ai21.com/studio/v1".to_owned();
     assert_eq!(
-        observe(jamba, None, &filled),
+        known(jamba, None),
         ("ai21_chat/jamba-1.5-mini".to_owned(), studio)
     );
     assert_eq!(
-        observe(jamba, None, &empty),
+        unknown(jamba, None),
         ("ai21/jamba-1.5-mini".to_owned(), String::new())
     );
-    assert_eq!(observe(cohere, None, &filled).0, "cohere/command-r");
-    assert_eq!(observe(cohere, None, &empty).0, "cohere/command-r");
+    assert_eq!(known(cohere, None).0, "cohere/command-r");
+    assert_eq!(unknown(cohere, None).0, "cohere/command-r");
 }
