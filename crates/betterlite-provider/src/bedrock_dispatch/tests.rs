@@ -443,7 +443,7 @@ async fn text_headers() {
     let operation = fixture::chat(&inputs.model);
     let mut supplied = fixture::supplied(&operation);
     supplied.merged.insert(
-        String::from("x-amzn-trace-id"),
+        String::from("x-amz-meta-trace"),
         HeaderSecret(SecretString::from("signed-trace")),
     );
     let prepared = supplied
@@ -463,7 +463,7 @@ async fn text_headers() {
     let (_url, headers, body) = execution::signed_call(&inputs, prepared).await;
     let signature = headers["authorization"].to_str().unwrap();
     assert!(signature.contains("Credential=first-access/"));
-    assert!(signature.contains("x-amzn-trace-id"));
-    assert_eq!(headers["x-amzn-trace-id"], "signed-trace");
+    assert!(signature.contains("x-amz-meta-trace"));
+    assert_eq!(headers["x-amz-meta-trace"], "signed-trace");
     fixture::wire(&headers, &serde_json::to_vec(&body).unwrap());
 }
