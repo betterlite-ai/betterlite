@@ -5087,6 +5087,7 @@ dependencies = [
  "clap",
  "cookie",
  "deadpool-postgres",
+ "encoding_rs",
  "fancy-regex 0.19.2",
  "form_urlencoded",
  "futures-util",
