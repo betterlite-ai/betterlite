@@ -61,13 +61,6 @@ impl<'gateway> From<&'gateway Gateway> for SystemGateway<'gateway> {
     }
 }
 
-fn single(reply: Reply) -> Result<BatchObject, NativeError> {
-    let Reply::Batch(batch) = reply else {
-        return Err(NativeError::Unsupported);
-    };
-    Ok(*batch)
-}
-
 impl<Ids: Fn() -> Uuid + Send + Sync> LocalGateway<'_, Ids> {
     async fn job(
         &self,
@@ -84,6 +77,18 @@ impl<Ids: Fn() -> Uuid + Send + Sync> LocalGateway<'_, Ids> {
             local: &self.local,
         };
         Ok(run_batch(&entry, job, timeout, &services).await?)
+    }
+
+    async fn single_job(
+        &self,
+        entry: Deployment,
+        job: Job<'_>,
+        timeout: Option<Duration>,
+    ) -> Result<BatchObject, NativeError> {
+        let Reply::Batch(batch) = self.job(entry, job, timeout).await? else {
+            return Err(NativeError::Unsupported);
+        };
+        Ok(*batch)
     }
 
     pub async fn page(&self, entry: Deployment, window: &Window) -> Result<Page, NativeError> {
@@ -152,8 +157,7 @@ impl<Ids: Fn() -> Uuid + Send + Sync> BatchCreateTransport for LocalGateway<'_, 
             request: &input.body,
             display_id: (self.display_ids)(),
         };
-        let reply = self.job(entry, job, None).await;
-        reply.and_then(single).map_err(failure)
+        self.single_job(entry, job, None).await.map_err(failure)
     }
 }
 impl<Ids: Fn() -> Uuid + Send + Sync> BatchReadDispatch for LocalGateway<'_, Ids> {
@@ -179,8 +183,7 @@ impl<Ids: Fn() -> Uuid + Send + Sync> BatchReadDispatch for LocalGateway<'_, Ids
         let (project, location) = (input.vertex_project.clone(), input.vertex_location.clone());
         let entry = Deployment::resolved(base, project, location, account).map_err(failure)?;
         let job = Job::Retrieve { batch_id };
-        let reply = self.job(entry, job, None).await;
-        reply.and_then(single).map_err(failure)
+        self.single_job(entry, job, None).await.map_err(failure)
     }
 }
 impl<Ids: Fn() -> Uuid + Send + Sync> BatchCancelDispatch for LocalGateway<'_, Ids> {
@@ -202,8 +205,9 @@ impl<Ids: Fn() -> Uuid + Send + Sync> BatchCancelDispatch for LocalGateway<'_, I
         let entry = Deployment::resolved(base, project, location, account).map_err(failure)?;
         let job = Job::Cancel { batch_id };
         let timeout = sdk_timeout(input.values.timeout).duration()?;
-        let reply = self.job(entry, job, Some(timeout)).await;
-        reply.and_then(single).map_err(failure)
+        self.single_job(entry, job, Some(timeout))
+            .await
+            .map_err(failure)
     }
 }
 
