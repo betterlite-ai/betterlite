@@ -112,10 +112,11 @@ async fn gateway_failure_log_a_routed_native_failure_uses_the_bound_log() {
     let seen = record_failures(&server);
     let seam = proxy_seam(&server).unwrap();
     let gateway = GatewayRouterMessages::new(&server, &seam).unwrap();
+    let state = Arc::new(Mutex::new(logging_state()));
     let bound = gateway
         .bind_logging(MessagesLog {
             logging: LoggingHandle {
-                state: Arc::new(Mutex::new(logging_state())),
+                state: Arc::clone(&state),
                 correlation: Arc::default(),
                 deferred: Arc::default(),
             },
@@ -131,6 +132,10 @@ async fn gateway_failure_log_a_routed_native_failure_uses_the_bound_log() {
     upstream.finish().unwrap();
     drain_tasks(&server).await;
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+    let held = state.lock().unwrap();
+    let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
+    let information = &details["standard_logging_object"]["error_information"];
+    assert_eq!(information["error_class"], failure.class.as_str());
 }
 
 #[tokio::test]
@@ -168,11 +173,7 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
     let held = state.lock().unwrap();
     let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
     let information = &details["standard_logging_object"]["error_information"];
-    assert!(
-        information["error_class"]
-            .as_str()
-            .is_some_and(|class| !class.is_empty())
-    );
+    assert_eq!(information["error_class"], "InternalServerError");
 }
 
 #[rstest]
