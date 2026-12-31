@@ -334,12 +334,12 @@ async fn catalog_database() -> PostgresFixture {
         .expect("a Postgres database fixture")
 }
 
-async fn pooled_catalog(transport: Option<&PoolTransport>) -> (PostgresFixture, NativePool) {
+async fn pooled_catalog(transport: Option<&PoolTransport>) -> (PostgresFixture, Arc<NativePool>) {
     let fixture = catalog_database().await;
     let pool = NativePoolProvider
         .build(&fixture.options.url, transport)
         .expect("the fixture pool builds");
-    (fixture, pool)
+    (fixture, Arc::new(pool))
 }
 
 // Seed, serve and simulate outages on the same pool, even when the proxy config names another URL.
@@ -354,10 +354,7 @@ impl CatalogDatabase {
             max_size: Some(max_size),
         };
         let (fixture, pool) = pooled_catalog(Some(&transport)).await;
-        Self {
-            fixture,
-            pool: Arc::new(pool),
-        }
+        Self { fixture, pool }
     }
 
     pub(crate) fn state(&self, config: &Config) -> Arc<ServerState> {
@@ -402,8 +399,8 @@ impl ReplicaPair {
         Self {
             writer,
             reader,
-            writer_pool: Arc::new(writer_pool),
-            reader_pool: Arc::new(reader_pool),
+            writer_pool,
+            reader_pool,
             stores,
         }
     }
