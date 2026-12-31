@@ -56,6 +56,12 @@ description: |-
   reaching logs or callbacks through chat JSON and record any further fixes.
 scope:
   paths:
+    - "crates/betterlite-provider/src/self_hosted_dispatch/native.rs"
+    - "crates/betterlite-provider/src/self_hosted_dispatch/native/chat/requests/wire.rs"
+    - "crates/betterlite-provider/src/gateway_provider_dispatch/adapter.rs"
+    - "crates/betterlite-provider/src/azure_dispatch/call_environment.rs"
+    - "crates/betterlite-provider/src/anthropic_dispatch/gateway/parameters.rs"
+    - "crates/betterlite-provider/src/anthropic_dispatch/gateway/live_credentials.rs"
     - "crates/betterlite-server/src/routes/completions/stepped/header_order.rs"
     - "crates/betterlite-server/src/routes/completions/bridge.rs"
     - "crates/betterlite-provider/src/vertex_partner_dispatch.rs"
