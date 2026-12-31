@@ -116,14 +116,13 @@ async fn google(
     if let Some(cached) = cached_token(lookup, secret_name) {
         return Ok(cached);
     }
-    let request = OidcRequest {
+    let outcome = lookup.oidc_http.get(OidcRequest {
         url: GOOGLE_IDENTITY_URL.to_owned(),
         query: vec![("audience".to_owned(), audience.to_owned())],
         headers: vec![("Metadata-Flavor".to_owned(), "Google".to_owned())],
         timeouts: OidcHttpTimeouts::DEFAULT,
-    };
-    let outcome = lookup.oidc_http.get(request).await;
-    let response = outcome.map_err(|source| SecretLookupError::OidcRequest { source })?;
+    });
+    let response = outcome.await?;
     if response.status != 200 {
         return Err(SecretLookupError::GoogleOidcFailed);
     }
@@ -155,7 +154,7 @@ async fn github(
     if let Some(cached) = cached_token(lookup, secret_name) {
         return Ok(Some(cached));
     }
-    let request = OidcRequest {
+    let outcome = lookup.oidc_http.get(OidcRequest {
         url: request_url.clone(),
         query: vec![("audience".to_owned(), audience.to_owned())],
         headers: vec![
@@ -169,9 +168,8 @@ async fn github(
             ),
         ],
         timeouts: OidcHttpTimeouts::DEFAULT,
-    };
-    let outcome = lookup.oidc_http.get(request).await;
-    let response = outcome.map_err(|source| SecretLookupError::OidcRequest { source })?;
+    });
+    let response = outcome.await?;
     if response.status != 200 {
         return Err(SecretLookupError::GithubOidcFailed);
     }

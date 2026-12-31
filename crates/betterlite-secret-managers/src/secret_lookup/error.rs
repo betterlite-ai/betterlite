@@ -43,7 +43,7 @@ pub enum SecretLookupError {
     OidcPath(#[from] OidcError),
     #[error("OIDC request failed: {source}")]
     OidcRequest {
-        #[source]
+        #[from]
         source: OidcHttpError,
     },
     #[error("OIDC token file {} could not be read", path.display())]
