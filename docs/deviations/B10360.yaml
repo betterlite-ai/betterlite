@@ -1,0 +1,6 @@
+task: B10360
+deviations:
+  - what: Bulk user creation counts billable users on the writer. LiteLLM can read that count from the replica.
+    why: B10360 preserves the existing use_writer setting. Counting needs only the writer session, even when the reader is unreachable.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L788
+kept_bugs: []
