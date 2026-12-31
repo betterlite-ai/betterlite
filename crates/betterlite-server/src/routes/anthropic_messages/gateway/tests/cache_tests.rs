@@ -174,6 +174,44 @@ async fn the_map_selects_the_breakpoint_dialect_for_a_bare_model(
     assert!(marked.contains(expected));
 }
 
+#[tokio::test]
+async fn qualified_cache_policy_follows_a_swapped_cost_map() {
+    let state = state_for(&load(
+        "litellm_settings: {enable_anthropic_prompt_caching: true}",
+    ));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let hosts = dispatch.parts.host.as_ref().unwrap();
+    let messages: Vec<Json> = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
+    let marked = || {
+        let mut kwargs = IndexMap::new();
+        let outcome = hosts
+            .current()
+            .cache
+            .maybe_inject_cache_control(CacheControlRequest {
+                messages: &messages,
+                system: None,
+                kwargs: &mut kwargs,
+                model: "claude-example",
+                custom_llm_provider: Some("vertex_ai"),
+                tools: None,
+                api_base: None,
+            })
+            .unwrap();
+        serde_json::to_string(&outcome.messages)
+            .unwrap()
+            .contains("cache_control")
+    };
+    let store = &state.shared.model_cost;
+    store.store(super::raw_snapshot(
+        br#"{"claude-example":{"supports_prompt_caching":true},"vertex_ai/Claude-example":{}}"#,
+    ));
+    assert!(marked());
+    store.store(super::raw_snapshot(
+        br#"{"claude-example":{"supports_prompt_caching":true},"vertex_ai/Claude-example":{"supports_prompt_caching":false}}"#,
+    ));
+    assert!(!marked());
+}
+
 pub(super) fn cache_control_marks(cache: &GatewayCache) -> String {
     let messages: Vec<Json> =
         serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();

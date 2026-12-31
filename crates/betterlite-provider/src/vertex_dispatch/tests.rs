@@ -831,8 +831,19 @@ fn vertex_chat_follows_a_swapped_cost_map() {
     };
     let supports = || lookup.supports(CapabilityKind::SystemMessages, "added", "vertex_ai");
     assert!(supports().is_err());
-    let updated = model_catalog(r#"{"vertex_ai/added":{"supports_system_messages":true}}"#);
-    store.store(Arc::new(CatalogSnapshot::from(updated)));
+    store.store(Arc::new(CatalogSnapshot::from(model_catalog(
+        r#"{"vertex_ai/Added":{}}"#,
+    ))));
+    assert!(!supports().unwrap());
+    let swap = |qualified: &str| {
+        let updated = model_catalog(&format!(
+            r#"{{"vertex_ai/Added":{qualified},"added":{{"supports_system_messages":true}}}}"#
+        ));
+        store.store(Arc::new(CatalogSnapshot::from(updated)));
+    };
+    swap(r#"{"supports_system_messages":false}"#);
+    assert!(!supports().unwrap());
+    swap(r#"{"supports_response_schema":false}"#);
     assert!(supports().unwrap());
 }
 

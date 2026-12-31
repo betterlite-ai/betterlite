@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::vertex::VertexDispatchSettings;
@@ -36,6 +37,36 @@ use super::error::warn_rejection;
 use super::execution::LegacyState;
 use super::{execution, gemini, live_reads, partner, route};
 
+// Both the typed model index and the raw Claude flags use the same lookup order.
+// A known model with no declaration defaults to false. An unknown model has no answer.
+pub fn provider_capability<T, Flag>(
+    entries: &BTreeMap<String, T>,
+    model: &str,
+    provider: &str,
+    flag: Flag,
+) -> Option<bool>
+where
+    Flag: Fn(&str, &T) -> Option<bool>,
+{
+    let prefix = format!("{provider}/");
+    let bare = model.strip_prefix(&prefix).unwrap_or(model);
+    let qualified = format!("{prefix}{bare}");
+    let mut known = false;
+    for name in [qualified.as_str(), bare] {
+        let found = entries.get_key_value(name).or_else(|| {
+            let folded = name.to_lowercase();
+            entries.iter().find(|(key, _)| key.to_lowercase() == folded)
+        });
+        if let Some((key, record)) = found {
+            known = true;
+            if let Some(value) = flag(key, record) {
+                return Some(value);
+            }
+        }
+    }
+    known.then_some(false)
+}
+
 // The model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
 pub struct CatalogLookup<Source = ModelCatalog> {
     pub catalog: Arc<Source>,
@@ -49,18 +80,16 @@ impl<Source: CatalogInput> ModelCapabilityLookup for CatalogLookup<Source> {
         provider: &str,
     ) -> Result<bool, CapabilityLookupError> {
         let catalog = Arc::clone(&self.catalog).current_catalog();
-        let qualified = format!("{provider}/{model}");
-        let entry = [qualified.as_str(), model]
-            .into_iter()
-            .find_map(|name| catalog.lookup.get(name))
-            .and_then(|canonical| catalog.entries.get(canonical.as_ref()))
-            .ok_or_else(|| CapabilityLookupError {
-                message: format!("the model catalog has no entry for {qualified}"),
-            })?;
-        let tooling = &entry.fields.capabilities.tooling;
-        Ok(match kind {
-            CapabilityKind::SystemMessages => tooling.supports_system_messages.unwrap_or(false),
-            CapabilityKind::ResponseSchema => tooling.supports_response_schema.unwrap_or(false),
+        provider_capability(&catalog.lookup, model, provider, |_key, canonical| {
+            let entry = catalog.entries.get(canonical.as_ref())?;
+            let tooling = &entry.fields.capabilities.tooling;
+            match kind {
+                CapabilityKind::SystemMessages => tooling.supports_system_messages,
+                CapabilityKind::ResponseSchema => tooling.supports_response_schema,
+            }
+        })
+        .ok_or_else(|| CapabilityLookupError {
+            message: format!("the model catalog has no entry for {provider}/{model}"),
         })
     }
 }

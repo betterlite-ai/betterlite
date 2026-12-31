@@ -15,6 +15,7 @@ use betterlite_prompts::cache_defaults::messages::{MessagesInjection, maybe_inje
 use betterlite_prompts::cache_defaults::{CacheFacts, CachePolicy};
 use betterlite_prompts::cache_placement::system::SystemPrompt as CacheSystemPrompt;
 use betterlite_prompts::message_content::Message;
+use betterlite_provider::vertex_dispatch::runtime::provider_capability;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
@@ -53,16 +54,13 @@ impl ModelFacts for CallFacts<'_> {
 }
 
 impl CacheFacts for CallFacts<'_> {
-    fn supports_prompt_caching(&self, model: &str, _provider: &str) -> bool {
-        let suffix = model.rsplit('/').next().unwrap_or(model);
-        [model, suffix]
-            .into_iter()
-            .find_map(|name| {
-                exact_capability(self.raw, name, "supports_prompt_caching")
-                    .ok()
-                    .flatten()
-            })
-            .unwrap_or(false)
+    fn supports_prompt_caching(&self, model: &str, provider: &str) -> bool {
+        provider_capability(self.raw, model, provider, |name, _record| {
+            exact_capability(self.raw, name, "supports_prompt_caching")
+                .ok()
+                .flatten()
+        })
+        .unwrap_or(false)
     }
 }
 
