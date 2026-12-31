@@ -33,9 +33,10 @@ impl From<Action> for RouteType {
     }
 }
 
-pub(in crate::api) fn read_executors(
-    named: impl Fn(&str, Endpoint) -> NamedExecutor,
-) -> [NamedExecutor; 3] {
+pub(in crate::api) fn read_executors<Build>(named: Build) -> [NamedExecutor; 3]
+where
+    Build: Fn(&str, Endpoint) -> NamedExecutor,
+{
     [Action::Retrieve, Action::List, Action::Delete].map(|action| {
         let name = <&str>::from(RouteType::from(action));
         named(name, Endpoint::Store(action))
