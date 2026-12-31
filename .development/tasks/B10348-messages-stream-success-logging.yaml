@@ -68,6 +68,7 @@ description: >-
   stop_workers returns, and a job offered after it is rejected.
 scope:
   paths:
+    - "crates/betterlite-router-ports/src/call_ports/call_types/responses.rs"
     - "crates/betterlite-server/src/app/inference/router_routing.rs"
     - "crates/betterlite-sdk/src/router_generic.rs"
     - "crates/betterlite-sdk/src/router_generic/attempt.rs"
