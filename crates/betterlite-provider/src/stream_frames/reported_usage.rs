@@ -175,7 +175,8 @@ impl Accumulator {
         let (present, scored) = survey(projected)?;
         let pending = self.finish_reason.is_some();
         let found = present || (role.is_some() && !opened);
-        let shaped = found || (special && !closed) || (scored && !pending);
+        let listed = special && !found && !closed;
+        let shaped = found || listed || (scored && !pending);
         let assistant = (!opened).then(|| String::from("assistant"));
         if let Some(opening) = projected.chunk.choices.first_mut() {
             opening.delta.role = if shaped { assistant } else { role };
@@ -183,15 +184,15 @@ impl Accumulator {
         let fallback = !shaped && closed && reported;
         // Usage-only reports have a synthetic choice but no corresponding extension map.
         let terminal = !shaped && pending && !closed && !projected.extensions.is_empty();
-        if fallback || terminal {
+        if listed || fallback || terminal {
             let received = self.finish_reason.as_deref().filter(|_| terminal);
-            single(projected, received);
+            single(projected, received, fallback || (listed && !pending));
         }
         self.progress.sent_last_chunk |= terminal;
         let returned = shaped || fallback || terminal;
         self.progress.sent_first_chunk |= returned;
         let tier = projected.chunk.service_tier.as_deref();
-        let tiered = found && tier.is_some_and(|given| !given.is_empty());
+        let tiered = tier.is_some_and(|given| !given.is_empty());
         Ok(returned && (!reported || terminal || tiered || meaningful(projected)?))
     }
 
@@ -243,7 +244,7 @@ impl Accumulator {
     }
 }
 
-// Strips every reason and reports whether a choice qualifies as content and whether one has logprobs.
+// Later choices count too, since a frame that only they fill stays visible (docs/deviations/B10672.yaml).
 fn survey(projected: &mut Projected) -> Result<(bool, bool), ChunkError> {
     let (mut present, mut scored) = (false, false);
     for (choice, extra) in zip(&mut projected.chunk.choices, &projected.extensions) {

@@ -399,6 +399,20 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
     Stopped("stop"),
     &[Usage]
 )]
+#[case::open_indexed_tools(
+    Open,
+    &[Choices(r#"[{"index":1,"delta":{"tool_calls":[]}}]"#)],
+    &[Some(TOOLS)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::open_priced_secondary_tools(
+    Open,
+    &[Priced(r#"[{"index":0,"delta":{"tool_calls":[]}},{"index":1,"delta":{"role":"assistant"}}]"#)],
+    &[None],
+    Open,
+    &[Choices(STOP), Usage]
+)]
 fn chunk_states(
     #[case] before: State,
     #[case] provider: &[Frame<'static>],
@@ -444,12 +458,13 @@ fn configured_empty_stream_closes_with_stop() {
     let provider = Provider::OpenAi {
         model: String::from("gpt-4o"),
     };
-    let clock = || StreamInstant {
-        seconds: 9,
-        timestamp: 9.0_f64,
-    };
-    let mut usage = Accumulator::new(false, &None::<()>, None, limit, Some(provider))
-        .with_clock(clock, Uuid::nil);
+    let mut usage = Accumulator::new(false, &None::<()>, None, limit, Some(provider)).with_clock(
+        || StreamInstant {
+            seconds: 9,
+            timestamp: 9.0_f64,
+        },
+        Uuid::nil,
+    );
     let frames = usage.finish(&counter).now_or_never().unwrap().unwrap();
     let terminal: JsonObject = serde_json::from_str(
         r#"{"id":"chatcmpl-00000000-0000-0000-0000-000000000000","object":"chat.completion.chunk","created":9,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
@@ -460,20 +475,51 @@ fn configured_empty_stream_closes_with_stop() {
     assert!(again.is_empty());
 }
 
-#[test]
-fn a_tiered_priced_frame_survives_usage_stripping() {
-    let mut usage = prepared(Open, true);
-    let event = r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","service_tier":"priority","choices":[{"index":0,"delta":{"annotations":[]},"finish_reason":"length"}],"usage":{"cost":0.25}}"#;
+#[rstest]
+#[case::annotations(
+    Open,
+    r#"{"annotations":[]},"finish_reason":"length""#,
+    r#"[{"index":0,"delta":{"annotations":[]}}],"service_tier":"priority""#,
+    Pending("length"),
+    &[Choices(LENGTH), Usage]
+)]
+#[case::pending_tools(
+    Open,
+    r#"{"tool_calls":[]},"finish_reason":"length""#,
+    r#"[{"index":0,"delta":{"tool_calls":[]}}],"service_tier":"priority""#,
+    Pending("length"),
+    &[Choices(LENGTH), Usage]
+)]
+#[case::late_tools(
+    Stopped("stop"),
+    r#"{"tool_calls":[]}"#,
+    r#"[{"index":0,"delta":{"role":"assistant","tool_calls":[]}}]"#,
+    Stopped("stop"),
+    &[Usage]
+)]
+fn tiered_priced_frames(
+    #[case] before: State,
+    #[case] choice: &str,
+    #[case] sent: &str,
+    #[case] after: State,
+    #[case] closing: &[Frame<'static>],
+) {
+    let mut usage = prepared(before, true);
+    let event = format!(
+        r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","service_tier":"priority","choices":[{{"index":0,"delta":{choice}}}],"usage":{{"cost":0.25}}}}"#
+    );
     let (client, _) = usage
         .push(event.as_bytes(), "up", UsageMode::Typed)
         .unwrap();
-    let frame = client.unwrap();
-    assert_eq!(frame["service_tier"], Json::Text(String::from("priority")));
-    let annotated = r#"[{"index":0,"delta":{"annotations":[]}}]"#;
-    assert_eq!(outline(&frame), expected(Choices(annotated)));
-    assert_state(&usage, Pending("length"));
+    let frame: JsonObject = serde_json::from_str(&format!(
+        r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":{sent}}}"#
+    ))
+    .unwrap();
+    assert_eq!(client, Some(frame));
+    assert_state(&usage, after);
     let counter = CollectedCounter::bundled().unwrap();
     let frames = usage.finish(&counter).now_or_never().unwrap().unwrap();
     let finished: Vec<_> = frames.iter().map(outline).collect();
-    assert_eq!(finished, vec![expected(Choices(LENGTH)), expected(Usage)]);
+    let closed: Vec<_> = closing.iter().map(|frame| expected(*frame)).collect();
+    assert_eq!(finished, closed);
 }

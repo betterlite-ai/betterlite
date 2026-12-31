@@ -24,8 +24,11 @@ pub enum ClosingError {
     Assembly(#[from] AssemblyError),
 }
 
-// LiteLLM sends a terminal or a post-stop usage delta as the one default choice of a fresh response.
-pub(super) fn single(projected: &mut Projected, terminal: Option<&str>) {
+// LiteLLM sends these deltas as the one choice of its own response, which some branches leave untiered.
+pub(super) fn single(projected: &mut Projected, terminal: Option<&str>, fresh: bool) {
+    if fresh {
+        projected.chunk.service_tier = None;
+    }
     projected.chunk.choices.truncate(1);
     projected
         .extensions
