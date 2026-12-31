@@ -8,6 +8,7 @@ mod dispatch;
 mod failed;
 pub(crate) mod handler;
 mod hooked;
+mod mcp_calls;
 mod poll_cache;
 pub(crate) mod polling;
 pub(crate) mod processing;
