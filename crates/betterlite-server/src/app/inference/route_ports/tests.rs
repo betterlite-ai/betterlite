@@ -27,6 +27,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::call_ports::call_types::vector::VectorContext;
+use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -699,7 +700,7 @@ async fn rerank_retry_requires_query() {
             start: Instant::now(),
         }),
         cache: Arc::new(OnceCell::new()),
-        server: Arc::downgrade(&state),
+        api_base: RuntimeApiBase::bundled(),
     };
     let request =
         serde_json::from_str(r#"{"model":"hosted_vllm/primary-rerank","documents":["a"]}"#)
