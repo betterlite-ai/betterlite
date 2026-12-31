@@ -72,7 +72,6 @@ impl Workers {
     }
 }
 
-// A canceled file read stays tracked until shutdown can join it.
 pub(super) async fn off_runtime<Work, Output>(
     workers: &Workers,
     work: Work,
