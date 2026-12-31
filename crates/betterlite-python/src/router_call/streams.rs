@@ -12,6 +12,7 @@ use betterlite_sdk::router_completion::types::{RouterError, RouterStream, SyncCh
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::{Deserialize, Serialize};
+use serde_with::rust::unwrap_or_skip;
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -20,18 +21,20 @@ mod tests;
 pub(in crate::router_call) const TEXT_FAILURE: &str = "_router_text_failure";
 // A fallback envelope's mapped cause and the provider's error body, which belongs to the cause when there is one.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(in crate::router_call) struct TextFailure {
     pub(in crate::router_call) cause: Option<ErrorClass>,
+    // A null the provider sent stays a body, apart from one it never sent.
+    #[serde(skip_serializing_if = "Option::is_none", with = "unwrap_or_skip")]
     pub(in crate::router_call) body: Option<Json>,
 }
 impl TextFailure {
-    // The SDK's body for a status error: the answer's "error" member when it has one, else the answer, and none for null.
+    // The SDK's body for a status error: the answer's "error" member when it has one, null too, else the answer, and none for an unparsed one.
     pub(in crate::router_call) fn answered(sent: Json) -> Self {
         let error = object_field(&sent, "error").cloned();
-        let body = error.unwrap_or(sent);
         Self {
             cause: None,
-            body: (body != Json::Null).then_some(body),
+            body: error.or_else(|| (sent != Json::Null).then_some(sent)),
         }
     }
 }

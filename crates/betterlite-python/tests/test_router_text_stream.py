@@ -32,6 +32,7 @@ from betterlite.types.utils import ModelResponseStream, TextCompletionResponse, 
 REASONING_TOKENS: Final = 4
 SERVER_ERROR: Final = "The server had an error processing your request."
 BAD_TOKENS: Final = "invalid_request_error: max_tokens too large"
+REJECTED: Final = "provider rejected request"
 ADJUSTED_USAGE: Final[dict[str, JsonValue]] = {
     "prompt_tokens": 3, "completion_tokens": 9, "total_tokens": 12,
 }
@@ -376,11 +377,10 @@ async def check_late_usage(server: LateUsageServer) -> None:
 
 
 class OpeningErrorServer(text.TextServer):
-    def __init__(self, code: JsonValue) -> None:
+    def __init__(self, error: JsonValue) -> None:
         super().__init__()
         self.RequestHandlerClass = OpeningErrorHandler
-        sent = {"error": {"message": "provider rejected request", "code": code}}
-        OpeningErrorHandler.rejection = json.dumps(sent).encode()
+        OpeningErrorHandler.rejection = json.dumps({"error": error}).encode()
 
 
 class OpeningErrorHandler(text.TextHandler):
@@ -413,7 +413,7 @@ class ErrorHeaders(BaseModel):
     (HTTPStatus.SERVICE_UNAVAILABLE, ServiceUnavailableError),
 ])
 def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusError]) -> None:
-    with closing(OpeningErrorServer("sse:400")) as server:
+    with closing(OpeningErrorServer({"message": REJECTED, "code": "sse:400"})) as server:
         router = text_router(server, {"api_key": f"sk-rejected-{status.value}"})
         error = asyncio.run(read_opening_error(router, error_type))
         assert len(server.calls) == 1
@@ -427,23 +427,34 @@ def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusErr
 
 
 async def read_opening_error(
-    router: RouterEndpoints, error_type: type[APIStatusError],
+    router: RouterEndpoints, error_type: type[APIStatusError], message: str | None = REJECTED,
 ) -> APIStatusError:
     answer = await router.atext_completion("public", "hello", stream=True, max_retries=0)
     stream = require_text_stream(answer)
-    with pytest.raises(error_type, match="provider rejected request") as raised:
+    with pytest.raises(error_type, match=message) as raised:
         await anext(stream)
     return raised.value
 
 
-@pytest.mark.parametrize("code", ["sse:400", "\u0000sse-json:400", 400])
+@pytest.mark.parametrize("code", ["sse:400", "\u0000sse-json:400", 400, "400"])
 def test_text_literal_error_code(code: JsonValue) -> None:
-    with closing(OpeningErrorServer(code)) as server:
+    sent: dict[str, JsonValue] = {"message": REJECTED, "code": code}
+    with closing(OpeningErrorServer(sent)) as server:
         router = text_router(server, {"api_key": f"sk-rejected-{HTTPStatus.BAD_REQUEST.value}"})
         error = asyncio.run(read_opening_error(router, BadRequestError))
     assert error.status_code == HTTPStatus.BAD_REQUEST
     assert json.dumps(error.code) == json.dumps(code)
-    assert error.body == {"message": "provider rejected request", "code": code}
+    assert error.body == sent
+
+
+def test_null_error_member() -> None:
+    status = HTTPStatus.INTERNAL_SERVER_ERROR
+    with closing(OpeningErrorServer(None)) as server:
+        router = text_router(server, {"api_key": f"sk-rejected-{status.value}"})
+        error = asyncio.run(read_opening_error(router, InternalServerError, None))
+    assert error.status_code == status
+    assert (error.body, error.code) == (None, None)
+    assert error.type == "internal_server_error"
 
 
 def test_chat_server_error_code() -> None:

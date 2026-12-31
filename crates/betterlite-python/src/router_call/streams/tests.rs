@@ -151,6 +151,7 @@ fn a_fallback_without_a_cause_keeps_its_stream_state() {
     r#"{"type":"invalid_request_error","message":"max_tokens too large"}"#
 )]
 #[case::not_forwarded(CONNECTION, Some(r#"{"code":503}"#), "null")]
+#[case::sent_null(SERVER, Some("null"), "null")]
 fn provider_bodies_reach_the_exceptions_litellm_hands_them(
     #[case] raised_as: &str,
     #[case] sent: Option<&str>,
@@ -166,7 +167,7 @@ fn provider_bodies_reach_the_exceptions_litellm_hands_them(
 
 #[rstest]
 #[case::error_member(r#"{"error":{"code":400}}"#, Some(r#"{"code":400}"#))]
-#[case::null_error_member(r#"{"error":null}"#, None)]
+#[case::null_error_member(r#"{"error":null}"#, Some("null"))]
 #[case::whole_object(r#"{"message":"rejected"}"#, Some(r#"{"message":"rejected"}"#))]
 #[case::text(r#""rejected""#, Some(r#""rejected""#))]
 #[case::unparsed("null", None)]
@@ -294,6 +295,22 @@ async fn broken_text_reads_raise(
         panic!("the raised error has no message")
     };
     assert!(text.contains(message), "{text}");
+}
+
+#[rstest]
+#[case::sent_null(r#"{"cause":null,"body":null}"#, None)]
+#[case::never_sent(r#"{"cause":null}"#, Some(r#""server_error""#))]
+#[tokio::test]
+async fn a_failure_frame_keeps_a_sent_null_body(#[case] failure: &str, #[case] code: Option<&str>) {
+    let reads = vec![
+        Ok(Some(frame(failure))),
+        Err(RouterError::from(class(SERVER))),
+    ];
+    let mut source = text_source(reads);
+    let payload = error_of(source.next().await);
+    let body = object_field(&payload, "body").unwrap();
+    assert_eq!(*body == Json::Null, code.is_none());
+    assert_eq!(object_field(body, "code"), code.map(json).as_ref());
 }
 
 #[tokio::test]
