@@ -1,0 +1,26 @@
+# A JSON-RPC call to an agent neither the registry nor the read-through knows is a 404 JSON-RPC error -32000.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L708-L711
+name: a2a-routes-invoke-unknown-agent
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /a2a/missing/message/send
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-2
+    method: message/send
+    params:
+      message:
+        role: user
+        parts: [{kind: text, text: hello}]
+        messageId: msg-1
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

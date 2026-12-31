@@ -1,0 +1,36 @@
+# The legacy /.well-known/agent.json path serves the same card. A 1.0 card gets the proxy URL in its top-level url
+# and in its first supportedInterfaces entry, and the second entry keeps its own.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L566-L579
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L616-L623
+name: a2a-wiring-card-legacy-path
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: research
+      agent_card_params:
+        protocolVersion: "1.0"
+        name: research
+        description: Finds papers
+        url: http://127.0.0.1:9/research
+        supportedInterfaces:
+          - {url: "http://127.0.0.1:9/research", protocolBinding: JSONRPC, protocolVersion: "1.0"}
+          - {url: "http://127.0.0.1:9/research/grpc", protocolBinding: GRPC, protocolVersion: "1.0"}
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+env:
+  PROXY_BASE_URL: https://proxy.example
+request:
+  method: GET
+  path: /a2a/research/.well-known/agent.json
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

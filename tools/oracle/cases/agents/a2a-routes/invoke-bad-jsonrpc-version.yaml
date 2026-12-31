@@ -1,0 +1,27 @@
+# A body whose jsonrpc is not "2.0" is a 400 JSON-RPC error -32600 that echoes the request id, before any agent lookup.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L681-L683
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L194-L208
+name: a2a-routes-invoke-bad-jsonrpc-version
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /a2a/missing
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "1.0"
+    id: req-1
+    method: message/send
+    params:
+      message:
+        role: user
+        parts: [{kind: text, text: hello}]
+        messageId: msg-1
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,141 @@
+# The playground's agent chat: the picker lists GET /v1/agents, a send posts JSON-RPC message/send to
+# /a2a/<agent_id>/message/send and Compare streams message/stream from /a2a/<agent_id> as SSE frames. The agent is
+# stored through POST /v1/agents with its card url on the mock A2A server; LiteLLM's A2A client reads that card
+# before each call and then posts to the url the card names.
+# A synthetic model exposes the mock URL to the agent form, and PROXY_BASE_URL fixes the base URL both peers write.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/playground/llm_calls/a2a_send_message.tsx#L117-L300
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L842-L921
+name: ui-playground-a2a-send-and-stream
+config: |
+  general_settings:
+    master_key: oracle-master
+    user_url_allowed_hosts: [127.0.0.1]
+  model_list:
+    - model_name: "{{upstream}}"
+      litellm_params: {model: openai/oracle-chat}
+env:
+  PROXY_BASE_URL: https://proxy.example
+database: {seed: {}}
+upstream:
+  # message/send: the card read, then the JSON-RPC answer
+  - status: 200
+    headers: {content-type: application/json}
+    body: &card
+      protocolVersion: "0.3"
+      name: helpdesk
+      description: Answers support questions
+      url: "{{upstream}}/agent"
+      version: "1.0.0"
+      defaultInputModes: [text]
+      defaultOutputModes: [text]
+      capabilities: {streaming: true}
+      skills: []
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: upstream-1
+      result:
+        kind: message
+        role: agent
+        messageId: reply-1
+        parts: [{kind: text, text: Your ticket is open.}]
+  # message/stream: the card read, then two SSE events
+  - status: 200
+    headers: {content-type: application/json}
+    body: *card
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - >-
+        {"jsonrpc": "2.0", "id": "upstream-2", "result": {"kind": "status-update", "taskId": "task-1",
+        "contextId": "ctx-1", "status": {"state": "working"}, "final": false}}
+      - >-
+        {"jsonrpc": "2.0", "id": "upstream-2", "result": {"kind": "message", "role": "agent",
+        "messageId": "reply-2", "parts": [{"kind": "text", "text": "Still on it."}]}}
+steps:
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    captures:
+      - {name: upstream, source: {body: {pointer: /data/0/id}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        agent_name: helpdesk
+        agent_card_params:
+          protocolVersion: "0.3"
+          name: helpdesk
+          description: Answers support questions
+          url: "{{capture:upstream:raw}}/agent"
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: true}
+          skills: []
+    captures:
+      - {name: agent, source: {body: {pointer: /agent_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: &id each peer generates its own agent uuid4}
+        - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
+        - {pointer: /updated_at, why: *clock}
+  # the agent picker
+  - request: {method: GET, path: /v1/agents, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/agent_id, why: *id}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+  # the chat's send
+  - request:
+      method: POST
+      path: "/a2a/{{capture:agent:query}}/message/send"
+      headers: *admin
+      body:
+        jsonrpc: "2.0"
+        id: req-send
+        method: message/send
+        params:
+          message:
+            role: user
+            parts: [{kind: text, text: Is my ticket open?}]
+            messageId: msg-1
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [content-type]
+      ignore:
+        - {pointer: /upstream/1/body/id, why: &rpc the A2A client draws each JSON-RPC request id from a fresh uuid4}
+  # Compare's stream
+  - request:
+      method: POST
+      path: "/a2a/{{capture:agent:query}}"
+      headers: *admin
+      body:
+        jsonrpc: "2.0"
+        id: req-stream
+        method: message/stream
+        params:
+          message:
+            role: user
+            parts: [{kind: text, text: Any news?}]
+            messageId: msg-2
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [accept, content-type]
+      ignore:
+        # an upstream selector counts the provider requests of the whole case, not of its step
+        - {pointer: /upstream/3/body/id, why: *rpc}

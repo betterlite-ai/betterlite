@@ -1,0 +1,34 @@
+# A config.yaml agent's card comes back by agent name with its url rewritten to the proxy's custom URL for route
+# a2a/<agent_id>; PROXY_BASE_URL fixes that base so both peers name the same one. A 0.3 card stays 0.3.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L610-L626
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8310-L8335
+name: a2a-wiring-card-config-agent
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: research
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: research
+        description: Finds papers
+        url: http://127.0.0.1:9/research
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills:
+          - {id: search, name: Search, description: Finds papers by topic, tags: [papers], examples: []}
+env:
+  PROXY_BASE_URL: https://proxy.example
+request:
+  method: GET
+  path: /a2a/research/.well-known/agent-card.json
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
