@@ -1,0 +1,13 @@
+task: B8609
+deviations:
+  - what: >-
+      A request to /fal_ai, /assemblyai, /eu.assemblyai or /tinyfish with a method the route doesn't list (HEAD, TRACE, OPTIONS, and PUT, DELETE or PATCH on /tinyfish) and no valid key is refused 401 auth_error by betterlite's auth stage. FastAPI checks the method before the route's user_api_key_auth dependency, so LiteLLM answers 405 {"detail":"Method Not Allowed"}. With a valid key both answer 405 with that body.
+    why: >-
+      betterlite's auth stage runs before the method router. Moving the method check in front of auth for these prefixes means changing auth/route_match.rs, as B10026 did for /vllm, /gigachat and /watsonx, and that file is outside this task's scope. The Rust test each_path_needs_a_key pins the 401, and the keyed 405 is pinned by head_is_refused_with_the_listed_methods, unlisted_methods_are_refused_with_the_listed_methods and the tinyfish-put-405 case.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3426-L3436
+  - what: >-
+      /fal_ai/v1/files, /fal_ai/v1/batches and the item paths under them, and the same paths under /assemblyai, /eu.assemblyai and /tinyfish, reach the provider pass-through handler. LiteLLM includes the files and batches routers before the LLM pass-through router, so its /{provider}/v1/files and /{provider}/v1/batches routes match these paths first and run the native file or batch endpoint with the prefix as the provider.
+    why: >-
+      axum prefers the literal /fal_ai/ segment over the {provider} capture, so the native routes never see these paths. B10026 sends the same overlap back to the native router for /vllm, /gigachat and /watsonx in saas_vgw/vgw/registration.rs, whose root list and dispatch are private to that module, and the task says to leave that module as it is. None of these paths is a real Fal, AssemblyAI or TinyFish API path, and TinyFish refuses them with its 403 allowlist answer anyway.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L530-L531
+kept_bugs: []

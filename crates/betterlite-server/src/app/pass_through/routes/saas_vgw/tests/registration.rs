@@ -1,0 +1,344 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderValue, Request, StatusCode, header};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_models::price_lookup::PriceLookup as _;
+use rstest::rstest;
+use secrecy::ExposeSecret as _;
+use serde::Deserialize;
+use tower::ServiceExt as _;
+
+use crate::app::pass_through::routes::deps::PassThroughState;
+use crate::app::pass_through::routes::saas_vgw::saas_deps;
+use crate::passthrough_saas_routes::deps::ProviderCredentials as _;
+use crate::routes::tests::{router, state_in};
+use crate::state::ServerState;
+
+const MASTER_KEY: &str = "sk-saas-master";
+const MASTER: &str = "general_settings:\n  master_key: sk-saas-master\n";
+const TUNED: &str =
+    "general_settings:\n  master_key: sk-saas-master\n  pass_through_request_timeout: 30\n";
+const LISTED: &str = "GET, POST, PUT, DELETE, PATCH";
+const TINYFISH_LISTED: &str = "GET, POST";
+const FAL_NO_KEY: &str =
+    "FAL_AI_API_KEY is not set and no fal_ai pass-through deployment credentials are configured";
+const TINYFISH_NO_KEY: &str = "TinyFish API key not found. Set the TINYFISH_API_KEY environment variable or add a deployment with use_in_pass_through: true.";
+const FAL_PRICED: &str = "fal_ai/fal-ai/flux/schnell";
+const VLLM_BASE_MISSING: &str = "Provider vllm api base not found";
+
+#[derive(Deserialize)]
+struct TextDetail {
+    detail: String,
+}
+
+#[derive(Deserialize)]
+struct Failure {
+    error: ErrorFields,
+}
+
+#[derive(Deserialize)]
+struct ErrorFields {
+    #[serde(rename = "type")]
+    kind: String,
+    param: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct Internal {
+    error: InternalFields,
+}
+
+#[derive(Deserialize)]
+struct InternalFields {
+    message: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+struct Reply {
+    status: StatusCode,
+    allow: Option<String>,
+    body: Vec<u8>,
+}
+
+fn server(
+    yaml: &str,
+    lookup: BTreeMap<String, String>,
+    environment: BTreeMap<String, String>,
+) -> Arc<ServerState> {
+    let config = ConfigLoader { lookup }.load(yaml).unwrap();
+    state_in(&config, environment)
+}
+
+fn plain() -> Arc<ServerState> {
+    server(MASTER, BTreeMap::new(), BTreeMap::new())
+}
+
+fn app(state: &Arc<ServerState>) -> Router {
+    router(Arc::clone(state), Router::new(), Router::new())
+}
+
+// the live registry the mounted routes read, changed after the mount as a config load or a secret write would
+async fn set_secret(state: &ServerState, name: &str, value: &str) {
+    let credentials = &state.shared.config_sync.pass_through.credentials;
+    let live = credentials.read().unwrap().secrets.clone();
+    live.environment
+        .lock()
+        .await
+        .insert(name.to_owned(), value.to_owned());
+}
+
+async fn call(application: Router, request: Request<Body>) -> Reply {
+    let response = application.oneshot(request).await.unwrap();
+    let status = response.status();
+    let allow = response
+        .headers()
+        .get(header::ALLOW)
+        .map(|value| value.to_str().unwrap().to_owned());
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    Reply {
+        status,
+        allow,
+        body: body.to_vec(),
+    }
+}
+
+fn request(method: &str, path: &str) -> Request<Body> {
+    let builder = Request::builder().method(method).uri(path);
+    if method == "POST" {
+        builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    }
+}
+
+fn keyed(method: &str, path: &str) -> Request<Body> {
+    let mut authenticated = request(method, path);
+    let bearer = HeaderValue::try_from(format!("Bearer {MASTER_KEY}")).unwrap();
+    authenticated
+        .headers_mut()
+        .insert(header::AUTHORIZATION, bearer);
+    authenticated
+}
+
+fn detail(reply: &Reply) -> String {
+    let parsed: TextDetail = serde_json::from_slice(&reply.body).unwrap();
+    parsed.detail
+}
+
+#[rstest]
+#[case::queue("/fal_ai/fal-ai/flux/schnell")]
+#[case::poll("/fal_ai/fal-ai/flux/schnell/requests/req-1/status")]
+#[case::root("/fal_ai/")]
+#[tokio::test]
+async fn fal_takes_the_five_methods(
+    #[case] path: &str,
+    #[values("GET", "POST", "PUT", "DELETE", "PATCH")] method: &str,
+) {
+    let reply = call(app(&plain()), keyed(method, path)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(detail(&reply), FAL_NO_KEY);
+}
+
+// a key no header can carry stops the handler right after its key lookup, before anything is forwarded
+#[rstest]
+#[case::us("/assemblyai/v2/transcript")]
+#[case::eu("/eu.assemblyai/v2/transcript")]
+#[case::us_root("/assemblyai/")]
+#[case::eu_root("/eu.assemblyai/")]
+#[tokio::test]
+async fn assemblyai_takes_the_five_methods(
+    #[case] path: &str,
+    #[values("GET", "POST", "PUT", "DELETE", "PATCH")] method: &str,
+) {
+    let state = plain();
+    let application = app(&state);
+    set_secret(&state, "ASSEMBLYAI_API_KEY", "line\nbreak").await;
+    let reply = call(application, keyed(method, path)).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let parsed: Internal = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(parsed.error.kind, "internal_server_error");
+    assert_eq!(parsed.error.message, "Internal server error");
+}
+
+#[rstest]
+#[case::listing("/tinyfish/v1/runs", "/v1/runs")]
+#[case::root("/tinyfish/", "/")]
+#[tokio::test]
+async fn tinyfish_takes_get_and_post(
+    #[case] path: &str,
+    #[case] endpoint: &str,
+    #[values("GET", "POST")] method: &str,
+) {
+    let reply = call(app(&plain()), keyed(method, path)).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    let expected =
+        format!("{method} {endpoint} is not an allowed TinyFish Agent passthrough endpoint.");
+    assert!(detail(&reply).starts_with(&expected));
+}
+
+#[tokio::test]
+async fn tinyfish_post_reaches_the_key_lookup() {
+    let reply = call(app(&plain()), keyed("POST", "/tinyfish/v1/automation/run")).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(detail(&reply), TINYFISH_NO_KEY);
+}
+
+#[rstest]
+#[case::fal("/fal_ai/fal-ai/flux/schnell", LISTED)]
+#[case::assemblyai("/assemblyai/v2/transcript", LISTED)]
+#[case::eu_assemblyai("/eu.assemblyai/v2/transcript", LISTED)]
+#[case::tinyfish("/tinyfish/v1/automation/run", TINYFISH_LISTED)]
+#[case::fal_root("/fal_ai/", LISTED)]
+#[case::tinyfish_root("/tinyfish/", TINYFISH_LISTED)]
+#[tokio::test]
+async fn unlisted_methods_are_refused_with_the_listed_methods(
+    #[case] path: &str,
+    #[case] allow: &str,
+    #[values("TRACE", "OPTIONS")] method: &str,
+) {
+    let reply = call(app(&plain()), keyed(method, path)).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.allow.as_deref(), Some(allow));
+    assert_eq!(detail(&reply), "Method Not Allowed");
+}
+
+#[rstest]
+#[tokio::test]
+async fn tinyfish_refuses_the_methods_fal_takes(
+    #[values("/tinyfish/v1/automation/run", "/tinyfish/")] path: &str,
+    #[values("PUT", "DELETE", "PATCH")] method: &str,
+) {
+    let state = plain();
+    let application = app(&state);
+    set_secret(&state, "TINYFISH_API_KEY", "sk-tinyfish").await;
+    let reply = call(application, keyed(method, path)).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.allow.as_deref(), Some(TINYFISH_LISTED));
+    assert_eq!(detail(&reply), "Method Not Allowed");
+}
+
+// axum would run the GET handler for HEAD and forward it with the provider's key
+#[rstest]
+#[case::fal("/fal_ai/fal-ai/flux/schnell", LISTED)]
+#[case::assemblyai("/assemblyai/v2/transcript", LISTED)]
+#[case::eu_assemblyai("/eu.assemblyai/v2/transcript", LISTED)]
+#[case::tinyfish("/tinyfish/v1/runs/run-1", TINYFISH_LISTED)]
+#[case::fal_root("/fal_ai/", LISTED)]
+#[case::eu_root("/eu.assemblyai/", LISTED)]
+#[case::tinyfish_root("/tinyfish/", TINYFISH_LISTED)]
+#[tokio::test]
+async fn head_is_refused_with_the_listed_methods(#[case] path: &str, #[case] allow: &str) {
+    let state = plain();
+    let application = app(&state);
+    set_secret(&state, "FAL_AI_API_KEY", "sk-fal").await;
+    set_secret(&state, "ASSEMBLYAI_API_KEY", "sk-assemblyai").await;
+    set_secret(&state, "TINYFISH_API_KEY", "sk-tinyfish").await;
+    let reply = call(application, keyed("HEAD", path)).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.allow.as_deref(), Some(allow));
+}
+
+#[rstest]
+#[case::fal("/fal_ai/fal-ai/flux/schnell")]
+#[case::assemblyai("/assemblyai/v2/transcript")]
+#[case::eu_assemblyai("/eu.assemblyai/v2/transcript")]
+#[case::tinyfish("/tinyfish/v1/automation/run")]
+#[tokio::test]
+async fn each_path_needs_a_key(
+    #[case] path: &str,
+    #[values("GET", "POST", "PUT", "HEAD")] method: &str,
+) {
+    let reply = call(app(&plain()), request(method, path)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    if method != "HEAD" {
+        let parsed: Failure = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(parsed.error.kind, "auth_error");
+        assert_eq!(parsed.error.param, "None");
+        assert_eq!(parsed.error.code, "401");
+    }
+}
+
+#[tokio::test]
+async fn fal_prices_the_request_from_the_cost_service() {
+    let state = plain();
+    let application = app(&state);
+    set_secret(&state, "FAL_AI_API_KEY", "sk-fal").await;
+    let path = "/fal_ai/fal-ai/oracle-unpriced-model";
+    let reply = call(application, keyed("POST", path)).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        detail(&reply),
+        "fal_ai/fal-ai/oracle-unpriced-model has no pricing entry for this request; only priced Fal requests can be submitted through /fal_ai"
+    );
+}
+
+#[tokio::test]
+async fn deps_read_the_pass_through_state() {
+    let lookup = BTreeMap::from([(
+        "TINYFISH_ALLOW_AUTHENTICATED_RUNS".to_owned(),
+        "true".to_owned(),
+    )]);
+    let base = "http://fal-queue.example";
+    let environment = BTreeMap::from([("FAL_AI_QUEUE_API_BASE".to_owned(), base.to_owned())]);
+    let state = server(TUNED, lookup, environment);
+    let shared = PassThroughState::new(&state).unwrap();
+    let service = state.cost_service.service.as_ref().unwrap();
+    let deps = saas_deps(&shared, service);
+    assert_eq!(deps.fal_queue_base.as_deref(), Some(base));
+    assert!(deps.tinyfish_route.allow_authenticated_runs);
+    let sections = &state.config.sections;
+    assert_eq!(deps.tinyfish_route, sections.tinyfish_route);
+    assert_eq!(
+        deps.passthrough_timeout,
+        sections.passthrough_request_policies
+    );
+    let priced = deps.prices.raw_cost_map_entry(FAL_PRICED).unwrap();
+    let expected = service.lookup.raw_cost_map_entry(FAL_PRICED).unwrap();
+    assert!(!priced.is_empty());
+    assert!(priced.keys().eq(expected.keys()));
+    set_secret(&state, "FAL_AI_API_KEY", "sk-fal-live").await;
+    let key = deps.credentials.provider_key("fal_ai", None).await.unwrap();
+    assert_eq!(key.unwrap().expose_secret(), "sk-fal-live");
+}
+
+#[tokio::test]
+async fn deps_without_a_queue_base_keep_the_default() {
+    let state = plain();
+    let shared = PassThroughState::new(&state).unwrap();
+    let service = state.cost_service.service.as_ref().unwrap();
+    let deps = saas_deps(&shared, service);
+    assert!(deps.fal_queue_base.is_none());
+    assert!(!deps.tinyfish_route.allow_authenticated_runs);
+}
+
+// the SaaS merge sits beside VGW's, the config routes and the configured fallback in one app
+#[tokio::test]
+async fn merges_beside_the_other_families() {
+    let application = app(&plain());
+    let vllm = call(application.clone(), keyed("GET", "/vllm/v1/models")).await;
+    assert_eq!(vllm.status, StatusCode::NOT_FOUND);
+    assert_eq!(detail(&vllm), VLLM_BASE_MISSING);
+    let vllm_head = call(application.clone(), keyed("HEAD", "/vllm/v1/models")).await;
+    assert_eq!(vllm_head.allow.as_deref(), Some(LISTED));
+    let config = call(application, keyed("GET", "/config/pass_through_endpoint")).await;
+    assert_eq!(config.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[rstest]
+#[case::fal("/fal_aix/fal-ai/flux")]
+#[case::tinyfish("/tinyfishy/v1/runs")]
+#[case::assemblyai("/us.assemblyai/v2/transcript")]
+#[tokio::test]
+async fn a_sibling_prefix_stays_unmatched(#[case] path: &str) {
+    let reply = call(app(&plain()), keyed("GET", path)).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(detail(&reply), "Not Found");
+}
