@@ -30,6 +30,7 @@ use betterlite_openai::image_edits::request::{
 use betterlite_openai::image_edits::response::transform_image_edit_response;
 use betterlite_openai::openai_base_config::Headers;
 use http::Method;
+use serde::Deserialize;
 use uuid::Uuid;
 
 use super::super::error;
@@ -90,6 +91,12 @@ impl OpenAiEdits<'_> {
     }
 }
 
+// Read just the original usage without copying base64 image data a second time.
+#[derive(Deserialize)]
+struct EditUsage {
+    usage: Option<ImageParams>,
+}
+
 // HTTPX edits keep the supplied image usage. Only the generation SDK adds chat aliases.
 pub(super) fn kept_reply(
     status: u16,
@@ -100,10 +107,9 @@ pub(super) fn kept_reply(
         .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
     let mut answered = serde_json::to_value(&reply).and_then(serde_json::from_value)?;
     if let Json::Object(fields) = &mut answered
-        && let Some(usage @ Json::Object(_)) =
-            serde_json::from_slice::<ImageParams>(body)?.shift_remove("usage")
+        && let Some(usage) = serde_json::from_slice::<EditUsage>(body)?.usage
     {
-        fields.insert("usage".to_owned(), usage);
+        fields.insert("usage".to_owned(), Json::Object(usage));
     }
     *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(ImageEditResult {
         reply,
