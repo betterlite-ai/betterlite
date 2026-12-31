@@ -9,6 +9,7 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
+use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::{Capability, ModelGroupInfo};
 use betterlite_server_management::list_api::memory::Cell;
 use betterlite_server_management::list_api::plan::types::{ComparisonOp, FilterOp, FilterType};
@@ -62,7 +63,7 @@ struct Catalog {
 impl ModelGroupCatalog for Catalog {
     fn model_group_info(&self, name: &str) -> Result<Option<ModelGroupInfo>, CatalogError> {
         if self.fail {
-            return Err(CatalogError::Lookup);
+            return Err(CatalogError::Lookup(GroupInfoError::Totals));
         }
         Ok(self.groups.get(name).cloned().flatten())
     }
@@ -296,7 +297,9 @@ fn published_rows_reports_a_catalog_failure() {
     let result = published_rows(Some(&source), Some(&names(&["a"])));
     assert!(matches!(
         result,
-        Err(ModelHubError::Catalog(CatalogError::Lookup))
+        Err(ModelHubError::Catalog(CatalogError::Lookup(
+            GroupInfoError::Totals
+        )))
     ));
 }
 

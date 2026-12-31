@@ -42,10 +42,7 @@ struct RouterGroups {
 
 impl ModelGroupCatalog for RouterGroups {
     fn model_group_info(&self, name: &str) -> Result<Option<ModelGroupInfo>, CatalogError> {
-        model_group_info(&self.router, name).map_err(|error| {
-            tracing::error!(%error, model_group = name, "the router's model group lookup failed");
-            CatalogError::Lookup
-        })
+        model_group_info(&self.router, name).map_err(CatalogError::Lookup)
     }
 }
 

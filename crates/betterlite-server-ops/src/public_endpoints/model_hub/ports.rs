@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_models::resolution::ResolutionError;
+use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 
 use super::health::HealthCheck;
@@ -29,6 +31,6 @@ pub trait HealthSnapshots: Send + Sync {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
-    #[error("the model group metadata lookup failed")]
-    Lookup,
+    #[error("the model group metadata lookup failed: {0}")]
+    Lookup(#[source] GroupInfoError<ResolutionError>),
 }
