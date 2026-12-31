@@ -91,47 +91,41 @@ fn to_openai_body(body: &RawExceptionBody) -> OpenaiErrorBody {
 pub fn dispatch(input: &DispatchInput, redactor: &Redactor) -> ErrorClass {
     match input {
         DispatchInput::Mapped(class) => class.clone(),
-        DispatchInput::Raw(raw) => {
-            let redacted = RawException {
-                model: raw.model.clone(),
-                custom_llm_provider: raw.custom_llm_provider.clone(),
-                error_str: redactor.redact_string(&raw.error_str),
-                status_code: raw.status_code,
-                status_code_is_synthesized: raw.status_code_is_synthesized,
-                message: raw
-                    .message
-                    .as_deref()
-                    .map(|message| redactor.redact_string(message)),
-                body: raw.body.as_ref().map(|body| RawExceptionBody {
-                    kind: body.kind.clone(),
-                    param: body.param.clone(),
-                    code: body.code.clone(),
-                    message: body
-                        .message
-                        .as_deref()
-                        .map(|message| redactor.redact_string(message)),
-                    error: body.error.as_ref().map(|detail| RawExceptionBodyDetail {
-                        kind: detail.kind.clone(),
-                        param: detail.param.clone(),
-                        code: detail.code.clone(),
-                        message: detail
-                            .message
-                            .as_deref()
-                            .map(|message| redactor.redact_string(message)),
-                        inner_error: detail.inner_error.clone(),
-                        innererror: detail.innererror.clone(),
-                    }),
-                }),
-                exception_type: raw.exception_type.clone(),
-            };
-            dispatch_raw(&redacted)
-        }
+        DispatchInput::Raw(raw) => dispatch_answered(raw, None, redactor),
     }
 }
 
-fn dispatch_raw(raw: &RawException) -> ErrorClass {
+// answer is the provider's error body: an openai SDK error's message holds it, so it picks the openai family's class, while the class text stays raw.message
+#[must_use]
+pub fn dispatch_answered(
+    raw: &RawException,
+    answer: Option<&str>,
+    redactor: &Redactor,
+) -> ErrorClass {
+    let redact = |text: &String| redactor.redact_string(text);
+    let body = raw.body.as_ref().map(|body| RawExceptionBody {
+        message: body.message.as_ref().map(redact),
+        error: body.error.as_ref().map(|detail| RawExceptionBodyDetail {
+            message: detail.message.as_ref().map(redact),
+            ..detail.clone()
+        }),
+        ..body.clone()
+    });
+    let redacted = RawException {
+        error_str: redact(&raw.error_str),
+        message: raw.message.as_ref().map(redact),
+        body,
+        ..raw.clone()
+    };
+    let answered = answer
+        .filter(|_text| is_openai_family(&raw.custom_llm_provider))
+        .map(|text| redactor.redact_string(text));
     // exception_type() overwrites error_str with str(original_exception.message) whenever that attribute exists
-    let error_str = raw.message.as_deref().unwrap_or(&raw.error_str);
+    let message = redacted.message.as_deref().unwrap_or(&redacted.error_str);
+    dispatch_raw(&redacted, answered.as_deref().unwrap_or(message))
+}
+
+fn dispatch_raw(raw: &RawException, error_str: &str) -> ErrorClass {
     // exception_type() nests every branch below under `if model or custom_llm_provider:`
     let has_model_or_provider = !raw.model.is_empty() || !raw.custom_llm_provider.is_empty();
     // the four literal phrases exception_type() checks before any provider-specific branch runs

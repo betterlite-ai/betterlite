@@ -196,6 +196,32 @@ fn a_provider_400_keeps_the_body_type_param_and_code(#[case] body: String, #[cas
     assert!(!class_message(&class).contains("bad temperature"));
 }
 
+const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit reached for requests","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#;
+
+// an openai SDK error's message is the provider's answer, which exception_type() classifies on; other families read their own message
+#[rstest]
+#[case::openai("openai", 429)]
+#[case::anthropic("anthropic", 400)]
+fn a_provider_400_naming_a_rate_limit_classifies_on_the_answer(
+    #[case] provider: &str,
+    #[case] status: u16,
+) {
+    let routed = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(ChatError::Provider {
+            response: Box::new(UpstreamResponse {
+                status: 400,
+                headers: HeaderMap::new(),
+                body: RATE_LIMITED.as_bytes().to_vec(),
+            }),
+        }),
+    });
+    let redactor = Redactor::new(16).unwrap();
+    let class = into_call_error(&routed, "gpt-4o", provider, &redactor).class;
+    assert_eq!(class.metadata().status_code, status);
+    // the class text stays betterlite's own
+    assert!(!class_message(&class).contains("Rate limit reached"));
+}
+
 #[test]
 fn provider_headers_debug_prints_only_the_names() {
     let shown = format!("{:?}", ResponseHeaders::from(&failing_headers()));

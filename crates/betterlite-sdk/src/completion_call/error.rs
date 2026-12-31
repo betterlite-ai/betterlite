@@ -9,7 +9,7 @@ use betterlite_core::api::chat_mcp_plans::ChatMcpPlanError;
 use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
-use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
+use betterlite_error::dispatch::{RawException, RawExceptionBody, dispatch_answered};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::billed_tokens::BilledTokenError;
@@ -106,7 +106,9 @@ pub fn into_call_error(
         body: response.and_then(|answer| provider_body(&answer.body)),
         exception_type: String::new(),
     };
-    let class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);
+    // exception_type() classifies an openai SDK error on its message, which holds the provider's whole answer
+    let text = response.map(|answer| String::from_utf8_lossy(&answer.body));
+    let class = dispatch_answered(&raw, text.as_deref(), redactor);
     let mut call_error = CallError::from(class);
     // exception_type's litellm_response_headers
     call_error.response_headers =

@@ -39,6 +39,7 @@ const ANSWER: &str = r#"{"id":"chatcmpl-oracle","object":"chat.completion","crea
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const BAD_REQUEST: &str =
     r#"{"error":{"message":"bad input","type":"invalid_request_error","param":null,"code":null}}"#;
+const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit reached for requests","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#;
 const PATH: &str = "/v1/chat/completions";
 // one chunk and no end, so the stream stays open until the gateway drops it
 const OPEN_STREAM: &str = concat!(
@@ -201,6 +202,23 @@ async fn a_failed_item_carries_the_timeout_its_attempt_ran_with() {
     assert_eq!(got.body[0]["timeout"], 7.0_f64, "{}", got.text);
     assert_eq!(got.body[1]["timeout"], 7.0_f64, "{}", got.text);
     assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+// exception_type() classifies on the provider's answer, so a 400 naming a rate limit fails its slot as a RateLimitError
+#[tokio::test]
+async fn a_provider_400_naming_a_rate_limit_fails_its_item_as_a_429() {
+    let failure = reply("400 Bad Request", &JSON_HEADERS, RATE_LIMITED);
+    let upstream = serve(failure, Duration::ZERO).unwrap();
+    let (app, _state) = routed_app(upstream.address, true).await;
+    let got = answered(app, &chat("alpha,nope", "")).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.text);
+    let item = &got.body[0];
+    assert_eq!(item["status_code"], 429_u16, "{item}");
+    assert_eq!(item["type"], "throttling_error", "{item}");
+    assert_eq!(item["param"], JsonValue::Null, "{item}");
+    assert_eq!(item["code"], "429", "{item}");
+    assert_eq!(item["body"]["code"], "rate_limit_exceeded", "{item}");
+    upstream.finish().unwrap();
 }
 
 struct Unlogged;
