@@ -83,11 +83,10 @@ fn secret(value: &CredentialValue, field: &'static str) -> Result<SecretString, 
     Err(Failure::Expected(field, "a string"))
 }
 
-fn fill<T: DeserializeOwned>(
-    target: &mut Option<T>,
-    values: &CredentialValues,
-    field: &str,
-) -> Result<(), Failure> {
+fn fill<T>(target: &mut Option<T>, values: &CredentialValues, field: &str) -> Result<(), Failure>
+where
+    T: DeserializeOwned,
+{
     if target.is_none()
         && let Some(value) = values.0.get(field)
     {
