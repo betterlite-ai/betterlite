@@ -1,3 +1,5 @@
+mod scoped;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -10,6 +12,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
@@ -17,7 +20,7 @@ use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::{Answer, Engine, Executor};
 
 use super::blocked_model;
-use crate::api::vector_search_routes::router_port::{CREATE, SEARCH, VectorStoreRouter};
+use crate::api::vector_search_routes::router_port::{SEARCH, StoreContext, VectorStoreRouter};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
@@ -26,6 +29,7 @@ use crate::app::inference::user_router::UserRouterSource;
 use crate::messages_call::outcome::MessagesRouting;
 use crate::messages_call::plan::{MessagesRoute, MessagesRouteInput, plan_messages_route};
 use crate::messages_call::team_model;
+use crate::pre_call::route_type::RouteType;
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
@@ -66,6 +70,7 @@ pub(crate) async fn user_vector_stores(
     table.generic = Arc::new(CallerEngine {
         inner: Arc::clone(&table.generic),
         caller: Arc::new(caller.clone()),
+        logging: None,
     });
     let calls = VectorCalls {
         call_types: Arc::clone(&user.calls.call_types),
@@ -81,6 +86,7 @@ pub(crate) async fn user_vector_stores(
 struct CallerEngine {
     inner: Arc<dyn Engine>,
     caller: Arc<UserAPIKeyAuth>,
+    logging: Option<LoggingHandle>,
 }
 
 #[async_trait]
@@ -92,6 +98,9 @@ impl Engine for CallerEngine {
         blocking: bool,
     ) -> Answer {
         request.caller = Some(Arc::clone(&self.caller));
+        if let Some(logging) = &self.logging {
+            request.logging = Some(logging.clone());
+        }
         self.inner.routed(request, executor, blocking).await
     }
 
@@ -125,50 +134,78 @@ pub(crate) fn vector_store_router(state: &Arc<ServerState>) -> Arc<dyn VectorSto
     })
 }
 
-#[async_trait]
-impl VectorStoreRouter for RouterVectorStores {
-    async fn search(
-        &self,
-        data: Object,
-        input: &MessagesRouteInput,
-    ) -> Option<Result<Json, GenericError>> {
-        self.router.get()?;
-        let (calls, args) = match self.prepare(SEARCH, data, input) {
-            Ok(prepared) => prepared,
-            Err(error) => return Some(Err(error)),
-        };
-        // The table installs the embedding executor even when the SDK handles a model-less search.
-        let result = Box::pin(calls.call_types.call(SEARCH, args)).await;
-        Some(result.and_then(json_answer))
-    }
+macro_rules! vector_router_calls {
+    ($($plain:ident => $kind:ident),+; $($method:ident => $route:ident),+ $(,)?) => {
+        #[async_trait]
+        impl VectorStoreRouter for RouterVectorStores {
+            $(async fn $plain(
+                &self,
+                data: Object,
+                input: &MessagesRouteInput,
+            ) -> Option<Result<Json, GenericError>> {
+                self.call(RouteType::$kind, data, input, None).await
+            })+
+            $(async fn $method(
+                &self,
+                data: Object,
+                input: &MessagesRouteInput,
+                context: StoreContext,
+            ) -> Option<Result<Json, GenericError>> {
+                self.call(RouteType::$route, data, input, Some(context)).await
+            })+
+        }
+    };
+}
 
-    async fn create(
-        &self,
-        data: Object,
-        input: &MessagesRouteInput,
-    ) -> Option<Result<Json, GenericError>> {
-        self.router.get()?;
-        let (calls, mut args) = match self.prepare(CREATE, data, input) {
-            Ok(prepared) => prepared,
-            Err(error) => return Some(Err(error)),
-        };
+vector_router_calls!(
+    search => VectorStoreSearch,
+    create => VectorStoreCreate;
+    retrieve => VectorStoreRetrieve,
+    list => VectorStoreList,
+    delete => VectorStoreDelete,
+);
+
+impl VectorCalls {
+    async fn create(&self, mut args: RequestMap) -> Answer {
         // Bind the group separately so it cannot overwrite the deployment model in the SDK kwargs.
         let model = match args.shift_remove(MODEL) {
             None | Some(Json::Null) => None,
             Some(Json::Text(name)) => Some(name),
             Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-                return Some(Err(GenericError::from(FailureCause::Argument {
+                return Err(GenericError::from(FailureCause::Argument {
                     key: String::from(MODEL),
                     expected: "a string",
-                })));
+                }));
             }
         };
-        let result = Box::pin(calls.batch.avector_store_create(model.as_deref(), args)).await;
-        Some(result.and_then(json_answer))
+        Box::pin(self.batch.avector_store_create(model.as_deref(), args)).await
     }
 }
 
 impl RouterVectorStores {
+    async fn call(
+        &self,
+        route: RouteType,
+        data: Object,
+        input: &MessagesRouteInput,
+        context: Option<StoreContext>,
+    ) -> Option<Result<Json, GenericError>> {
+        self.router.get()?;
+        let name = <&str>::from(route);
+        let (calls, args) = match self.prepare(name, data, input) {
+            Ok(prepared) => prepared,
+            Err(error) => return Some(Err(error)),
+        };
+        let result = if let Some(scope) = context {
+            scope.call(&calls.call_types, name, args).await
+        } else if matches!(route, RouteType::VectorStoreCreate) {
+            calls.create(args).await
+        } else {
+            Box::pin(calls.call_types.call(name, args)).await
+        };
+        Some(result.and_then(json_answer))
+    }
+
     fn prepare(
         &self,
         route: &str,
