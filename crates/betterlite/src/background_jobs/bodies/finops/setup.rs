@@ -132,15 +132,16 @@ impl VantageRegistration {
         let before = lists.entries();
         let [sync, _] = event.lists();
         let marks = &mut registration.marks;
-        let kept = self.database.contains(&event) && pending.admitted.contains(&event);
+        let kept = pending.reserved(VANTAGE_CALLBACK, event);
         let startup = replayed(self, &before, &pending.slots);
         let held = occupancy(self, &before, event, pending, &startup.lists);
         let room = held.map(|count| count < self.settings.max_callbacks);
         let removed = (event, VANTAGE_CALLBACK.to_owned());
-        if !kept
-            && self.admit(event, room, pending.environment)
-            && self.stranded.contains(&event)
-            && pending.removed.insert(removed.clone())
+        let initialized = !kept && self.admit(event, room, pending.environment);
+        if initialized {
+            pending.reserve(VANTAGE_CALLBACK, event, room, marks);
+        }
+        if initialized && self.stranded.contains(&event) && pending.removed.insert(removed.clone())
         {
             marks.removed.insert(removed);
             let plain = (sync, CallbackEntry::Name(VANTAGE_CALLBACK.to_owned()));
@@ -149,14 +150,6 @@ impl VantageRegistration {
             }
             let after = lists.entries();
             registration.displaced.extend(missing_from(&before, &after));
-        }
-        if !kept {
-            if self.database.contains(&event) {
-                marks.admitted.insert(event);
-                pending.admitted.insert(event);
-            } else {
-                marks.admitted.remove(&event);
-            }
         }
         if let Some(identity) = self.publish(event) {
             let published = (sync, CallbackEntry::Logger(identity));

@@ -78,6 +78,12 @@ use crate::callback_config::{error::ValidationError, options::callback_config_er
 use crate::callback_logger::{CallbackLogger, resolver::LoggerResolver};
 use crate::otel::logger_runtime::LoggerRuntime;
 
+#[must_use]
+pub fn valid_clickhouse_url(value: &str) -> bool {
+    url::Url::parse(value)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
+}
+
 pub fn validate_callback_vars(
     callback_name: Option<&str>,
     vars: &CallbackVars,

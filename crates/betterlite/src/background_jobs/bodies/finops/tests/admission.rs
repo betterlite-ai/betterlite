@@ -826,6 +826,7 @@ fn owner_removal_frees_kept_events() {
 #[case::lago("lago", &[("LAGO_API_KEY", "fixture"), ("LAGO_API_BASE", "https://example.test"), ("LAGO_API_EVENT_CODE", "event")], false)]
 #[case::clickhouse("clickhouse", &[("CLICKHOUSE_URL", "http://localhost:8123")], false)]
 #[case::bad_url("clickhouse", &[("CLICKHOUSE_URL", "invalid")], true)]
+#[case::bad_port("clickhouse", &[("CLICKHOUSE_URL", "http://localhost:99999")], true)]
 fn first_sync_failure_capacity(
     #[case] name: &str,
     #[case] variables: &[(&str, &str)],

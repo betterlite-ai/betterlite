@@ -19,9 +19,49 @@ use betterlite_logging::langfuse_settings::export::check_prompt_cache_ttl;
 use betterlite_logging::otel::integrations::levo_settings::LevoConfig;
 use betterlite_logging::otel::integrations::phoenix_settings::PhoenixConfig;
 use betterlite_logging::otel::integrations::weave_settings::WeaveOtelConfig;
+use betterlite_logging::registry::catalog::valid_clickhouse_url;
 use indexmap::IndexMap;
+use secrecy::ExposeSecret as _;
 
 use crate::lifespan::ports::Env;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Construction {
+    Ready,
+    Invalid,
+    Registry,
+}
+
+fn zerobus_workspace(env: &Env) -> bool {
+    let endpoint = env
+        .get("ZEROBUS_SERVER_ENDPOINT")
+        .and_then(|url| url.parse::<Uri>().ok());
+    let Some(server) = endpoint.filter(|uri| matches!(uri.scheme_str(), Some("http" | "https")))
+    else {
+        return false;
+    };
+    let workspace = server.host().and_then(|host| host.split('.').next());
+    workspace.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn langfuse(env: &Env) -> Construction {
+    let Ok(settings) = LangfuseRaw::default().convert(env) else {
+        return Construction::Invalid;
+    };
+    if check_prompt_cache_ttl(&settings).is_err() {
+        return Construction::Invalid;
+    }
+    match (settings.public_key, settings.secret_key) {
+        // With neither credential supplied, the catalog can provide a configured logger.
+        (None, None) => Construction::Registry,
+        (Some(public), Some(secret))
+            if !public.is_empty() && !secret.expose_secret().is_empty() =>
+        {
+            Construction::Ready
+        }
+        _ => Construction::Invalid,
+    }
+}
 
 // Keep the default and registry-only cases exhaustive alongside the environment-dependent constructors.
 macro_rules! constructors {
@@ -30,14 +70,13 @@ macro_rules! constructors {
         registry { $($registry:ident),+ $(,)? }
         requires { $($keyed:ident => $key:literal),+ $(,)? }
     ) => {
-        pub(super) fn constructible(callback: CallbackName, env: &Env, pointfive_key: bool) -> bool {
+        pub(super) fn constructible(callback: CallbackName, env: &Env, pointfive_key: bool) -> Construction {
             let present = |name: &str| env.get(name).is_some_and(|value| !value.is_empty());
             let integer = |name: &str| env.get(name).is_none_or(|value| number::<i64>(name, value).is_ok());
-            let web = |name: &str| env.get(name).and_then(|url| url.parse::<Uri>().ok())
-                .filter(|endpoint| endpoint.host().is_some() && matches!(endpoint.scheme_str(), Some("http" | "https")));
-            match callback {
+            let valid = match callback {
                 $(CallbackName::$default)|+ => true,
-                $(CallbackName::$registry)|+ => false,
+                $(CallbackName::$registry)|+ => return Construction::Registry,
+                CallbackName::DynamicRateLimiter | CallbackName::DynamicRateLimiterV3 => false,
                 $(CallbackName::$keyed => present($key),)+
                 CallbackName::Focus => FocusSchedule::from_environment(env).is_ok(),
                 CallbackName::Mavvrik => integer("MAVVRIK_FOCUS_MAX_ROWS") && FocusSchedule::from_environment(env).is_ok()
@@ -51,25 +90,20 @@ macro_rules! constructors {
                 CallbackName::WeaveOtel => WeaveOtelConfig::from_env(env).is_ok(),
                 CallbackName::AzureSentinel => SentinelSettings::resolve(&SentinelInit::default(), env).is_ok(),
                 CallbackName::AzureStorage => AzureStorageSettings::from_environment(env).is_ok(),
-                CallbackName::Langfuse => present("LANGFUSE_PUBLIC_KEY") && present("LANGFUSE_SECRET_KEY")
-                    && LangfuseRaw::default().convert(env).is_ok_and(|settings| check_prompt_cache_ttl(&settings).is_ok()),
+                CallbackName::Langfuse => return langfuse(env),
                 CallbackName::Deepeval => present("CONFIDENT_API_KEY")
                     && validate_environment(env.get("LITELM_ENVIRONMENT").map_or("development", String::as_str)).is_ok(),
                 CallbackName::GcsPubsub => present("GCS_PUBSUB_PROJECT_ID") && present("GCS_PUBSUB_TOPIC_ID"),
                 CallbackName::Lago => ["LAGO_API_KEY", "LAGO_API_BASE", "LAGO_API_EVENT_CODE"].into_iter().all(present),
                 CallbackName::Datadog => DatadogSettings::resolve(&DatadogInit::default(), env).is_ok(),
                 CallbackName::DatadogLlmObservability => DatadogLlmObsSettings::resolve(&DatadogLlmObsInit::default(), env).is_ok(),
-                CallbackName::Zerobus => {
-                    let server = web("ZEROBUS_SERVER_ENDPOINT");
-                    let workspace = server.as_ref().and_then(Uri::host).and_then(|host| host.split('.').next());
-                    workspace.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-                        && ["ZEROBUS_WORKSPACE_URL", "ZEROBUS_CLIENT_ID", "ZEROBUS_CLIENT_SECRET"].into_iter().all(present)
-                        && env.get("ZEROBUS_TABLE_NAME").is_some_and(|table| table.split('.').count() == 3)
-                }
-                // NativeTraceStorage needs an SQL identifier for the database, and an empty name counts as unset.
-                CallbackName::Clickhouse => web(URL_VARIABLE).is_some()
+                CallbackName::Zerobus => zerobus_workspace(env)
+                    && ["ZEROBUS_WORKSPACE_URL", "ZEROBUS_CLIENT_ID", "ZEROBUS_CLIENT_SECRET"].into_iter().all(present)
+                    && env.get("ZEROBUS_TABLE_NAME").is_some_and(|table| table.split('.').count() == 3),
+                CallbackName::Clickhouse => env.get(URL_VARIABLE).is_some_and(|value| valid_clickhouse_url(value))
                     && env.get(DATABASE_VARIABLE).is_none_or(|name| name.bytes().all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())),
-            }
+            };
+            if valid { Construction::Ready } else { Construction::Invalid }
         }
     };
 }
@@ -81,7 +115,7 @@ constructors! {
         ResendEmail, SendgridEmail, SmtpEmail, S3V2, AwsSqs, Newrelic,
     }
     registry {
-        DynamicRateLimiter, DynamicRateLimiterV3, GcsBucket, Argilla, Mlflow, Bitbucket, Gitlab,
+        GcsBucket, Argilla, Mlflow, Bitbucket, Gitlab,
         Vantage, CompressionInterception, Sentry, Slack, Traceloop, Athina, Helicone, Lunary,
         Promptlayer, Dynamodb, S3, Wandb, Supabase, Greenscale, DatadogCostManagement,
         SampleCallback, Rubrik, Sumologic, QualifireEval, Ramp,

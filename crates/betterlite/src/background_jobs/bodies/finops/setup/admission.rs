@@ -12,7 +12,7 @@ use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize as _;
 
-use self::constructors::constructible;
+use self::constructors::{Construction, constructible};
 use super::VantageRegistration;
 use super::startup::{replayed, success_list};
 use crate::deployment_sync::callbacks::{
@@ -28,14 +28,12 @@ pub(crate) struct Pending<'env> {
     pub(crate) initialized: BTreeSet<String>,
     pub(crate) slots: BTreeSet<(CallbackList, String)>,
     pub(crate) removed: BTreeSet<(CallbackEvent, String)>,
-    pub(crate) admitted: BTreeSet<CallbackEvent>,
 }
 
 // Each registration owns its slots and the names it displaced until the setting is removed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Marks {
     pub(crate) reserved: BTreeSet<CallbackList>,
-    pub(crate) admitted: BTreeSet<CallbackEvent>,
     pub(crate) removed: BTreeSet<(CallbackEvent, String)>,
 }
 
@@ -48,13 +46,11 @@ impl<'env> Pending<'env> {
     ) -> Self {
         let mut slots = BTreeSet::new();
         let mut removed = BTreeSet::new();
-        let mut admitted = BTreeSet::new();
         for ((_, name), entry) in registrations {
             for &list in &entry.marks.reserved {
                 slots.insert((list, name.clone()));
             }
             removed.extend(entry.marks.removed.iter().cloned());
-            admitted.extend(&entry.marks.admitted);
         }
         Self {
             environment,
@@ -62,23 +58,42 @@ impl<'env> Pending<'env> {
             initialized: BTreeSet::new(),
             slots,
             removed,
-            admitted,
         }
     }
 
     pub(crate) fn initializes(&self, name: &str) -> bool {
-        CallbackName::from_name(name)
-            .is_some_and(|callback| constructible(callback, self.environment, self.pointfive_key))
+        CallbackName::from_name(name).is_some_and(|callback| {
+            constructible(callback, self.environment, self.pointfive_key) == Construction::Ready
+        })
+    }
+
+    fn resolve(&self, name: &str, startup: &BTreeSet<String>) -> Construction {
+        let Some(callback) = CallbackName::from_name(name) else {
+            return Construction::Invalid;
+        };
+        let current = constructible(callback, self.environment, self.pointfive_key);
+        // These integrations check their environment before looking for a reusable logger.
+        let checks_first = matches!(
+            callback,
+            CallbackName::Signoz
+                | CallbackName::Logfire
+                | CallbackName::Langtrace
+                | CallbackName::DatadogLlmObservability
+        );
+        if !checks_first && (self.initialized.contains(name) || startup.contains(name)) {
+            Construction::Ready
+        } else {
+            current
+        }
     }
 
     // A logger present on either list keeps that exact placement on the next sync.
-    fn reserved(&self, name: &str, event: CallbackEvent) -> bool {
+    pub(super) fn reserved(&self, name: &str, event: CallbackEvent) -> bool {
         self.slots
             .iter()
             .any(|(list, held)| held == name && event.lists().contains(list))
     }
 
-    // The catalog can build a logger before the two event lists decide whether to admit it.
     pub(crate) fn attempt(
         &mut self,
         vantage: Option<&VantageRegistration>,
@@ -90,70 +105,90 @@ impl<'env> Pending<'env> {
         let startup = vantage
             .map(|own| replayed(own, &before, &self.slots))
             .unwrap_or_default();
-        let in_event = |items: &[(CallbackList, CallbackEntry)]| {
-            items.iter().any(|(list, item)| {
-                event.lists().contains(list)
-                    && matches!(item, CallbackEntry::Logger(found) if found.class_name == name)
-            })
-        };
-        let fresh = name == CallbackName::DatadogLlmObservability.as_str();
-        let cached =
-            !fresh && (self.initialized.contains(name) || startup.initialized.contains(name));
-        let starts = cached || self.initializes(name);
-        if !starts && (fresh || needs_cache(name) || needs_live_settings(name)) {
+        let status = self.resolve(name, &startup.initialized);
+        if status == Construction::Invalid || has_logger(&before, name, event) {
             return;
         }
-        lists.add_custom_logger(name, event);
+        let kept = has_logger(&startup.lists, name, event) || self.reserved(name, event);
+        let room = vantage.map_or([true; 2], |own| {
+            let held = occupancy(own, &before, event, self, &startup.lists);
+            held.map(|count| count < own.settings.max_callbacks)
+        });
+        if (kept || room.contains(&true))
+            && vantage
+                .is_none_or(|own| registry_room(&before, name, event, own.settings.max_callbacks))
+        {
+            lists.add_custom_logger(name, event);
+        }
         let entries = lists.entries();
-        if !starts && !in_event(&entries) {
+        if status == Construction::Registry && !has_logger(&entries, name, event) {
             return;
         }
-        if !fresh {
-            self.initialized.insert(name.to_owned());
+        self.initialized.insert(name.to_owned());
+        if let Some(own) = vantage.filter(|_| !kept) {
+            self.reserve(name, event, room, marks);
+            if !own.webhooks.contains_key(name) {
+                self.displace(lists, entries, (name, event), marks);
+            }
         }
-        let Some(own) = vantage else {
-            return;
-        };
-        if in_event(&startup.lists) || in_event(&before) || self.reserved(name, event) {
-            return;
-        }
-        let held = occupancy(own, &before, event, self, &startup.lists);
-        let room = held.map(|count| count < own.settings.max_callbacks);
-        self.reserve(name, event, room, marks);
-        displace(own, lists, entries, (name, event), room.contains(&true));
     }
 
-    fn reserve(&mut self, name: &str, event: CallbackEvent, room: [bool; 2], marks: &mut Marks) {
+    // Even a constructed logger that lost both slots displaces its matching YAML string.
+    fn displace(
+        &mut self,
+        lists: &dyn CallbackLists,
+        entries: Vec<(CallbackList, CallbackEntry)>,
+        (name, event): (&str, CallbackEvent),
+        marks: &mut Marks,
+    ) {
+        let removed = (event, name.to_owned());
+        if self.removed.insert(removed.clone()) {
+            marks.removed.insert(removed);
+        }
+        for (list, entry) in entries {
+            if event.lists().contains(&list)
+                && matches!(&entry, CallbackEntry::Name(text) if text == name)
+            {
+                lists.remove_entry(list, &entry);
+            }
+        }
+    }
+
+    pub(super) fn reserve(
+        &mut self,
+        name: &str,
+        event: CallbackEvent,
+        room: [bool; 2],
+        marks: &mut Marks,
+    ) {
         for (list, open) in event.lists().into_iter().zip(room) {
             if open {
                 self.slots.insert((list, name.to_owned()));
                 marks.reserved.insert(list);
             }
         }
-        let removed = (event, name.to_owned());
-        if self.removed.insert(removed.clone()) {
-            marks.removed.insert(removed);
-        }
     }
 }
 
-// The registry has one list per event. Undo a new entry if neither destination list accepted it.
-fn displace(
-    own: &VantageRegistration,
-    lists: &dyn CallbackLists,
-    entries: Vec<(CallbackList, CallbackEntry)>,
-    (name, event): (&str, CallbackEvent),
-    admitted: bool,
-) {
-    for (list, entry) in entries {
-        let remove = match &entry {
-            CallbackEntry::Logger(_) => !admitted,
-            CallbackEntry::Name(_) => !own.webhooks.contains_key(name),
-        };
-        if remove && event.lists().contains(&list) && entry.class() == name {
-            lists.remove_entry(list, &entry);
-        }
-    }
+fn has_logger(entries: &[(CallbackList, CallbackEntry)], name: &str, event: CallbackEvent) -> bool {
+    entries.iter().any(|(list, item)| {
+        event.lists().contains(list)
+            && matches!(item, CallbackEntry::Logger(found) if found.class_name == name)
+    })
+}
+
+// The synchronous view includes every merged registry entry. A matching string will be replaced.
+fn registry_room(
+    entries: &[(CallbackList, CallbackEntry)],
+    name: &str,
+    event: CallbackEvent,
+    limit: usize,
+) -> bool {
+    let [sync, _] = event.lists();
+    let occupied = entries.iter().filter(|(list, entry)| {
+        *list == sync && !matches!(entry, CallbackEntry::Name(text) if text == name)
+    });
+    occupied.count() < limit
 }
 
 // Only general startup supplies the usage cache the two limiters require.
@@ -235,12 +270,4 @@ fn holds(
     } else {
         at == list
     }
-}
-
-// The catalog can supply an exporter without checking its credentials or schedule against this deployment.
-fn needs_live_settings(name: &str) -> bool {
-    matches!(
-        CallbackName::from_name(name),
-        Some(CallbackName::Focus | CallbackName::Mavvrik | CallbackName::Pointfive)
-    )
 }

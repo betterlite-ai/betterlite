@@ -1,13 +1,19 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::callback_settings::{Raw, Settings};
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
 use betterlite_logging::registry::phases::CallbackList as RegistryList;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use rstest::rstest;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use super::super::super::setup::bind;
+use super::super::engines::{aws_chain, plain_client};
 use super::super::loggers::events;
 use super::super::support::{
     NameList, TestExports, TestResolver, base_exports, environment_from, handle_without_database,
@@ -28,7 +34,36 @@ enum Prior {
     YamlDirect,
     Direct,
     ResolvedDirect,
+    Installed,
     Empty,
+}
+
+fn startup_catalog() -> Arc<LoggerCatalog> {
+    let lookup = environment_from(&[
+        ("CLICKHOUSE_URL", "http://localhost:8123"),
+        ("CONFIDENT_API_KEY", "fixture"),
+    ]);
+    let http = plain_client();
+    let inputs = CatalogInputs {
+        aws: Arc::new(aws_chain(&lookup, &http)),
+        env: Arc::new(lookup.clone()),
+        config: Arc::new(ConfigLoader { lookup }.load("").unwrap()),
+        callback_settings: BTreeMap::new(),
+        tracker: TaskTracker::new(),
+        shutdown: CancellationToken::new(),
+        http,
+    };
+    Arc::new(LoggerCatalog::new(inputs))
+}
+
+fn installed_slots(exports: &TestExports, name: &str, variables: &[(&str, &str)]) -> [bool; 2] {
+    let catalog = startup_catalog();
+    let registry = CallbackRegistry::new(5).with_resolver(Arc::<LoggerCatalog>::clone(&catalog));
+    let mut state = limited_state(5, exports, registry);
+    let admitted = failure_slots(exports, &mut state, name, variables);
+    assert!(catalog.existing(name).is_none());
+    assert!(catalog.resolve_logger(name).unwrap().is_some());
+    admitted
 }
 
 fn webhook_slots(name: &str, registry: CallbackRegistry) -> [bool; 2] {
@@ -47,7 +82,11 @@ litellm_settings:
 
 fn observability_state(prior: Prior, name: &str, exports: &TestExports) -> CallbackState {
     let registry = CallbackRegistry::new(100);
-    let direct = environment_from(&[("DD_API_KEY", "fixture"), ("DD_SITE", "datadoghq.com")]);
+    let direct = environment_from(&[
+        ("DD_API_KEY", "fixture"),
+        ("DD_SITE", "datadoghq.com"),
+        ("SIGNOZ_INGESTION_ENDPOINT", "https://example.test"),
+    ]);
     if matches!(prior, Prior::YamlDirect) {
         let mut settings = Settings::default();
         settings.max_callbacks = 5;
@@ -78,6 +117,9 @@ fn observability_state(prior: Prior, name: &str, exports: &TestExports) -> Callb
 #[case::ttl(Prior::Empty, "langfuse", &[("LANGFUSE_PUBLIC_KEY", "public"), ("LANGFUSE_SECRET_KEY", "fixture"), ("LANGFUSE_PROMPT_CACHE_DEFAULT_TTL_SECONDS", "soon")], [true; 2])]
 #[case::database(Prior::Empty, "clickhouse", &[("CLICKHOUSE_URL", "http://localhost:8123"), ("CLICKHOUSE_DATABASE", "bad-name")], [true; 2])]
 #[case::environment(Prior::Empty, "deepeval", &[("CONFIDENT_API_KEY", "fixture"), ("LITELM_ENVIRONMENT", "qa")], [true; 2])]
+#[case::installed_clickhouse(Prior::Installed, "clickhouse", &[("CLICKHOUSE_URL", "http://localhost:8123"), ("CLICKHOUSE_DATABASE", "bad-name")], [true; 2])]
+#[case::installed_deepeval(Prior::Installed, "deepeval", &[("CONFIDENT_API_KEY", "fixture"), ("LITELM_ENVIRONMENT", "qa")], [true; 2])]
+#[case::cleared_endpoint(Prior::ResolvedDirect, "signoz", &[("SIGNOZ_INGESTION_ENDPOINT", "")], [true; 2])]
 fn vantage_capacity(
     #[case] prior: Prior,
     #[case] name: &'static str,
@@ -104,6 +146,10 @@ fn vantage_capacity(
         }
         Prior::YamlDirect | Prior::Direct | Prior::ResolvedDirect => {
             observability_state(prior, name, &exports)
+        }
+        Prior::Installed => {
+            assert_eq!(installed_slots(&exports, name, variables), expected);
+            return;
         }
         Prior::Empty => limited_state(5, &exports, registry),
     };
@@ -143,20 +189,57 @@ fn focus_uses_deployment_offset() {
     );
 }
 
-#[test]
-fn rejected_focus_retries_in_database_order() {
+#[rstest]
+#[case::full(
+    r#"{"success_callback":["athina","dynamodb","focus"]}"#,
+    r#"{"success_callback":["vantage","focus"]}"#,
+    [true; 2], false
+)]
+#[case::async_vantage(
+    r#"{"success_callback":["athina","vantage"]}"#,
+    r#"{"success_callback":["focus","vantage"]}"#,
+    [false, true], true
+)]
+#[case::sync_vantage(
+    r#"{"success_callback":["dynamodb","vantage"]}"#,
+    r#"{"success_callback":["focus","vantage"]}"#,
+    [true, false], true
+)]
+fn rejected_focus_retries_in_database_order(
+    #[case] initial: &str,
+    #[case] changed: &str,
+    #[case] expected: [bool; 2],
+    #[case] focus: bool,
+) {
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
-    let registry = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
-    let mut state = limited_state(5, &exports, registry);
-    let full =
-        serde_json::from_str(r#"{"success_callback":["athina","dynamodb","focus"]}"#).unwrap();
+    let catalog = startup_catalog();
+    let registry = CallbackRegistry::new(5).with_resolver(Arc::<LoggerCatalog>::clone(&catalog));
+    let source = events(&exports, registry);
+    let lists: Arc<dyn CallbackLists> =
+        Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    let mut settings = Settings::default();
+    settings.max_callbacks = 5;
+    state.vantage = Some(bind(source, &settings, &exports.environment));
+    let full = serde_json::from_str(initial).unwrap();
     let env = &exports.environment;
     state.sync_with_environment(Some(&full), env).unwrap();
-    let retry = serde_json::from_str(r#"{"success_callback":["vantage","focus"]}"#).unwrap();
+    state.sync_with_environment(Some(&full), env).unwrap();
+    assert!(catalog.existing("focus").is_none());
+    let retry = serde_json::from_str(changed).unwrap();
     state.sync_with_environment(Some(&retry), env).unwrap();
-    let loggers = &exports.vantage_loggers;
-    assert!(loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    let destinations = [
+        VantageCallbackList::Success,
+        VantageCallbackList::AsyncSuccess,
+    ];
+    let actual = destinations.map(|list| exports.vantage_loggers.has_registered_in(list));
+    assert_eq!(actual, expected);
+    let registered = lists
+        .entries()
+        .iter()
+        .any(|(_, entry)| matches!(entry, CallbackEntry::Logger(id) if id.class_name == "focus"));
+    assert_eq!(registered, focus);
+    assert_eq!(catalog.existing("focus").is_some(), focus);
 }
 
 #[test]
