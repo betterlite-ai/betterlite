@@ -56,15 +56,14 @@ struct SourcePorts {
     metadata: Arc<dyn ResponseMetadataUpdater>,
 }
 
-fn base_adapters(
+// the production selection adapter, which also answers GroupEligibility for B349's automatic router preview
+pub(super) fn routing_adapter(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
     runtime: &RoutingRuntime,
     inputs: &Inputs,
-) -> Result<Base, RouterPortError> {
-    let router_handle = Arc::clone(&seam.router);
-    let source: Arc<dyn RouterSource> = router_handle;
-    let routing: Arc<dyn Routing> = Arc::new(RoutingAdapter {
+) -> Result<Arc<RoutingAdapter>, RouterPortError> {
+    Ok(Arc::new(RoutingAdapter {
         // the selection reads the router through its optional checks, reconciled before each pick
         source: Arc::new(CheckedSource {
             handle: Arc::clone(&seam.router),
@@ -73,7 +72,18 @@ fn base_adapters(
             runtime: Handle::current(),
         }),
         config: Arc::new(inputs.routing_config(seam.config, runtime)?),
-    });
+    }))
+}
+
+fn base_adapters(
+    state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
+    runtime: &RoutingRuntime,
+    inputs: &Inputs,
+) -> Result<Base, RouterPortError> {
+    let router_handle = Arc::clone(&seam.router);
+    let source: Arc<dyn RouterSource> = router_handle;
+    let routing: Arc<dyn Routing> = routing_adapter(state, seam, runtime, inputs)?;
     let fallbacks: Arc<dyn FallbackRuns> = Arc::new(FallbacksAdapter {
         source: Arc::clone(&source),
         config: Arc::new(inputs.fallbacks_config(state, seam.config)),

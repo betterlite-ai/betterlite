@@ -50,13 +50,13 @@ router_settings:
 ";
 
 // answers the compactor with one compaction block; the parent fails `parent_failures` times first
-struct Compacting {
+pub(super) struct Compacting {
     requests: Mutex<Vec<RequestMap>>,
     parent_failures: Mutex<usize>,
     reject_compactor: bool,
 }
 
-fn compacting(parent_failures: usize, reject_compactor: bool) -> Arc<Compacting> {
+pub(super) fn compacting(parent_failures: usize, reject_compactor: bool) -> Arc<Compacting> {
     Arc::new(Compacting {
         requests: Mutex::new(Vec::new()),
         parent_failures: Mutex::new(parent_failures),
@@ -65,18 +65,18 @@ fn compacting(parent_failures: usize, reject_compactor: bool) -> Arc<Compacting>
 }
 
 impl Compacting {
-    fn seen(&self) -> Vec<RequestMap> {
+    pub(super) fn seen(&self) -> Vec<RequestMap> {
         self.requests.lock().unwrap().clone()
     }
 
-    fn children(&self) -> Vec<RequestMap> {
+    pub(super) fn children(&self) -> Vec<RequestMap> {
         let all = self.seen();
         all.into_iter()
             .filter(|request| request.get("compaction").is_some())
             .collect()
     }
 
-    fn parents(&self) -> Vec<RequestMap> {
+    pub(super) fn parents(&self) -> Vec<RequestMap> {
         let all = self.seen();
         all.into_iter()
             .filter(|request| request.get("compaction").is_none())
@@ -150,7 +150,7 @@ fn assembled(state: &Arc<ServerState>, target: &Arc<Compacting>) -> RouterComple
         .completion
 }
 
-fn router_state(settings: &str) -> Arc<ServerState> {
+pub(super) fn router_state(settings: &str) -> Arc<ServerState> {
     let state = state_from(&format!("{CONFIG}{settings}"), &environment());
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
     // betterlite-config declares no model_info token-limit keys, so the test hands the router its windows here
@@ -172,14 +172,14 @@ fn router_state(settings: &str) -> Arc<ServerState> {
 }
 
 // five turns of about 400 tokens each against a 1200 token window, with a short latest turn
-fn long_request(model: &str) -> RequestMap {
+pub(super) fn long_request(model: &str) -> RequestMap {
     let filler = "alpha ".repeat(400);
     json_request(&format!(
         r#"{{"model":"{model}","messages":[{{"role":"system","content":"be brief"}},{{"role":"user","content":"{filler}"}},{{"role":"assistant","content":"{filler}"}},{{"role":"user","content":"{filler}"}},{{"role":"assistant","content":"{filler}"}},{{"role":"user","content":"latest question"}}]}}"#
     ))
 }
 
-fn short_request(model: &str) -> RequestMap {
+pub(super) fn short_request(model: &str) -> RequestMap {
     json_request(&format!(
         r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]}}"#
     ))
@@ -196,7 +196,7 @@ fn text_of(value: Option<&Json>) -> String {
 }
 
 // (role, content) of every message the target was sent
-fn turns(request: &RequestMap) -> Vec<(String, String)> {
+pub(super) fn turns(request: &RequestMap) -> Vec<(String, String)> {
     let Some(Json::List(messages)) = request.get("messages") else {
         panic!("the request carries no messages");
     };
@@ -211,7 +211,7 @@ fn turns(request: &RequestMap) -> Vec<(String, String)> {
         .collect()
 }
 
-fn assert_compacted(request: &RequestMap) {
+pub(super) fn assert_compacted(request: &RequestMap) {
     assert_eq!(
         turns(request),
         vec![

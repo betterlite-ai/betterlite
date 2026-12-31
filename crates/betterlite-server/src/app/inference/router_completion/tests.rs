@@ -6,6 +6,7 @@ pub(crate) mod check_loggers;
 mod compaction;
 pub(crate) mod cooldown_selection;
 mod fallback_errors;
+mod pre_routing_selection;
 mod runtime_settings;
 pub(crate) mod startup;
 
