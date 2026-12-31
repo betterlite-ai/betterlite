@@ -932,10 +932,8 @@ async fn team_source_reports_a_plain_failure_without_a_database() {
 
 fn replica_keys(pair: &ReplicaPair) -> InstalledKeys {
     let settings = config(Some(&pair.writer.options.url));
-    let mut serving = ServingDatabase::configured(&settings, None).unwrap();
-    serving.stores.reader = Arc::clone(&pair.stores.reader);
     InstalledKeys {
-        state: state_over(&settings, serving),
+        state: state_over(&settings, pair.serving(&settings)),
     }
 }
 
