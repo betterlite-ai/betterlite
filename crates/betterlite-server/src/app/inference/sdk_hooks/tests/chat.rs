@@ -16,6 +16,7 @@ use betterlite_context::agentic_callback::{
 use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap};
 use betterlite_core::api::skills::wiring::request::SKILLS_STATE_KEY;
 use betterlite_core::routes::CallType;
+use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::{reply::reply as fixture_reply, server::serve};
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::logging_state::LoggingState;
@@ -160,7 +161,7 @@ async fn chat_deployment_hooks(
         assert!(answer.contains(r#""model":"routed""#), "{answer}");
     }
     assert!(!answer.contains("failure hook broke"));
-    assert_eq!(hook.failures.load(Ordering::SeqCst), usize::from(failed));
+    assert_eq!(hook.failures.lock().unwrap().len(), usize::from(failed));
     let calls = test.sent.lock().unwrap();
     assert_eq!(calls.len(), usize::from(!matches!(script, Script::Refuse)));
     if matches!(script, Script::Rename) {
@@ -851,10 +852,18 @@ async fn chat_raw_versioned_model() {
 #[tokio::test]
 async fn chat_failure_has_rate_limit() {
     let test = fixture(Status::TOO_MANY_REQUESTS).await;
-    let hook = install(&test.state, Script::RateLimit);
+    let hook = install(&test.state, Script::Listen);
     let reply = test.post(PATH, ASK, Status::TOO_MANY_REQUESTS).await;
     assert!(reply.contains("bad tool"));
-    assert_eq!(hook.failures.load(Ordering::SeqCst), 1);
+    let failures = hook.failures.lock().unwrap();
+    let [ErrorClass::RateLimit(limit)] = failures.as_slice() else {
+        panic!("expected exactly one rate-limit failure, got {failures:?}");
+    };
+    assert_eq!(limit.context.body_param.as_deref(), Some("messages"));
+    assert_eq!(
+        limit.context.body_type.as_deref(),
+        Some("invalid_request_error")
+    );
 }
 
 struct ConvertMessages;

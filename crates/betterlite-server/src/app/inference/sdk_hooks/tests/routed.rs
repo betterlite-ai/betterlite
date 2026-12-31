@@ -141,7 +141,7 @@ async fn messages_routed_hook_error_skips_the_send() {
     };
     assert!(error.to_string().contains("refused by the hook"), "{error}");
     assert!(called.sent.lock().unwrap().is_empty());
-    assert_eq!(hook.failures.load(Ordering::SeqCst), 0);
+    assert!(hook.failures.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -156,7 +156,7 @@ async fn messages_routed_failure_hook_keeps_the_error() {
         message.contains("the upstream refused the message"),
         "{message}"
     );
-    assert_eq!(hook.failures.load(Ordering::SeqCst), 1);
+    assert_eq!(hook.failures.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

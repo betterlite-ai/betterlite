@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -62,13 +62,12 @@ enum Script {
     Refuse,
     Replace,
     Listen,
-    RateLimit,
 }
 
-// one scripted behaviour per hook, with a count of the failure and success calls it saw
+// Keep the classified failures so each test can inspect what the SDK passed to the hook.
 struct Scripted {
     script: Script,
-    failures: AtomicUsize,
+    failures: Mutex<Vec<ErrorClass>>,
     successes: AtomicUsize,
 }
 
@@ -128,20 +127,10 @@ impl DeploymentHook for Scripted {
         _call_type: Option<CallType>,
         _fallback_depth: Option<i64>,
     ) -> Result<(), HookError> {
-        if matches!(self.script, Script::RateLimit) {
-            let ErrorClass::RateLimit(limit) = error else {
-                panic!("expected rate limit")
-            };
-            assert_eq!(limit.context.body_param.as_deref(), Some("messages"));
-            assert_eq!(
-                limit.context.body_type.as_deref(),
-                Some("invalid_request_error")
-            );
-        }
-        let earlier = self.failures.fetch_add(1, Ordering::SeqCst);
+        self.failures.lock().unwrap().push(error.clone());
         Err(HookError::Failed {
-            hook: "scripted".to_owned(),
-            message: format!("the failure hook broke after {earlier} earlier calls"),
+            hook: self.callback_name().to_owned(),
+            message: "the failure hook broke".to_owned(),
         })
     }
 }
@@ -233,7 +222,7 @@ fn messages_dispatch(state: &ServerState) -> GatewayMessagesDispatch {
 fn install(state: &ServerState, script: Script) -> Arc<Scripted> {
     let hook = Arc::new(Scripted {
         script,
-        failures: AtomicUsize::new(0),
+        failures: Mutex::default(),
         successes: AtomicUsize::new(0),
     });
     let deployment: Arc<dyn DeploymentHook> = Arc::<Scripted>::clone(&hook);
@@ -310,7 +299,7 @@ async fn messages_hook_error_answers_without_a_send() {
     );
     assert_eq!(error.status(), 500);
     assert!(error.to_string().contains("refused by the hook"));
-    assert_eq!(hook.failures.load(Ordering::SeqCst), 0);
+    assert!(hook.failures.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -330,7 +319,7 @@ async fn messages_failure_hook_keeps_the_upstream_error() {
         error.to_string(),
         "anthropic: the provider rejected the request body"
     );
-    assert_eq!(hook.failures.load(Ordering::SeqCst), 1);
+    assert_eq!(hook.failures.lock().unwrap().len(), 1);
     provider.finish().unwrap();
 }
 
