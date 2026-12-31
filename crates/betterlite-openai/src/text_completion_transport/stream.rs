@@ -206,12 +206,9 @@ where
     E: Send + 'static,
 {
     let state = pump(provider, bytes, setup, wrap);
-    Box::pin(stream::unfold(state, read_state))
-}
-
-async fn read_state<E>(mut state: StreamState<E>) -> Option<(Item<E>, StreamState<E>)> {
-    let item = next_chunk(&mut state).await?;
-    Some((item, state))
+    Box::pin(stream::unfold(state, |mut source| async move {
+        next_chunk(&mut source).await.map(|item| (item, source))
+    }))
 }
 
 impl<E> StreamState<E> {
@@ -286,7 +283,9 @@ pub fn completion_stream(bytes: ByteStream, setup: StreamSetup) -> CompletionStr
         text_completion_error,
     );
     state.event_errors = EventErrorMode::Gateway;
-    Box::pin(stream::unfold(state, read_state))
+    Box::pin(stream::unfold(state, |mut source| async move {
+        next_chunk(&mut source).await.map(|item| (item, source))
+    }))
 }
 // handler.py wraps every iteration failure in OpenAIError, so the text path maps each pump error to ErrorSource.
 #[must_use]
