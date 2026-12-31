@@ -10,8 +10,8 @@ use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::capabilities::versions::{HANDSHAKE_VERSIONS, SpecVersion};
 use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
+use betterlite_server_mcp::mcp::auth_challenge::ChallengePorts as _;
 use betterlite_server_mcp::mcp::auth_challenge::preemptive::PreemptiveInput;
-use betterlite_server_mcp::mcp::auth_challenge::{ChallengePorts as _, probe::ProbeAnswer};
 use betterlite_server_mcp::mcp::auth_challenge::{RequestScope, RequestView};
 use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
 use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
@@ -81,13 +81,8 @@ async fn refused_probe_answers_ok() {
     let failed = ports
         .probe(&unavailable, &token, Duration::from_secs(5))
         .await;
-    assert_eq!(
-        failed,
-        ProbeAnswer {
-            status: 200,
-            www_authenticate: None
-        }
-    );
+    assert_eq!(failed.status, 200);
+    assert_eq!(failed.www_authenticate, None);
 }
 
 #[tokio::test]
