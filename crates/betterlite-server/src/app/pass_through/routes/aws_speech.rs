@@ -89,12 +89,12 @@ pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
         )]),
         filters: caller_filters(&ps.routes.server),
     };
-    let served = router(Arc::new(deps))
+    let bedrock_routes = router(Arc::new(deps))
         .route_layer(from_fn_with_state(regions, with_live_regions))
         .merge(speech_router(ps, signing))
         .route(BEDROCK_ROUTE, head(refused))
         .method_not_allowed_fallback(refused);
-    router_in.merge(served)
+    router_in.merge(bedrock_routes)
 }
 
 async fn with_live_regions(

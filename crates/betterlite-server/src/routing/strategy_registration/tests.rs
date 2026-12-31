@@ -2,45 +2,33 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
-use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::source::CatalogStore;
 use betterlite_router::adaptive_classification::config::AdaptiveRouterPreferences;
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::bandit_math::initial_cell;
-use betterlite_router::capability_classifier::service::CapabilityRequest;
-use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
-use betterlite_router::llm_classifier::outcome::ClassifierOutcome;
-use betterlite_router::llm_classifier::service::ClassifierRequest;
-use betterlite_router::strategy_registration::complexity::ComplexityDeclaration;
-use betterlite_router::strategy_registration::complexity::classifier::Classifier;
-use betterlite_router::strategy_registration::declarations::{Marker, declarations};
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::strategy_registration::error::RegistrationError;
-use betterlite_router::tier_definitions::checks::ClassifierKind;
+use betterlite_router::strategy_registration::registry::StrategyKey;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use tracing::Level;
-use tracing::instrument::WithSubscriber as _;
 
-use super::catalog::{CatalogError, catalog_config};
-use super::pending_classifier::pending_classifier;
+use super::catalog::{Admission, CatalogError, catalog_config, release};
 use super::start;
-use crate::app::inference::evals::tests::capture;
-use crate::app::inference::router_completion::tests::state_from;
-use crate::health_readiness::tests::support::LogBuffer;
 use crate::routes::tests::{self as routes, state_for};
 use crate::server::ServerError;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::SharedStateError;
 use crate::state::ServerState;
 
+mod catalog_retries;
+mod classifier_registration;
 mod live_strategies;
 
 #[tokio::test]
@@ -768,214 +756,213 @@ async fn catalog_start_keeps_key_errors() {
     assert!(state.shared.strategies.get().is_none());
 }
 
-fn classified_router(kind: &str) -> String {
-    let settings = if kind == "jev" {
-        "jev_classifier_config: {}"
-    } else {
-        "classifier_llm_config: {model: judge, timeout_ms: 10000}"
+#[tokio::test]
+async fn catalog_start_next_backend() {
+    let state = with_catalog(
+        r#"[{"model_name":"choice","model_info":{"id":"consumer","db_model":true},
+              "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}},
+            {"model_name":"small","model_info":{"id":"quality","db_model":true,
+              "adaptive_router_preferences":{"quality_tier":4}},"litellm_params":{"model":"auto_router/quality_router"}},
+            {"model_name":"small","model_info":{"id":"backend","db_model":true,
+              "adaptive_router_preferences":{"quality_tier":3}},"litellm_params":{"model":"openai/gpt-4o"}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.id_index.get("consumer"), Some(&0));
+    assert_eq!(catalog.id_index.get("backend"), Some(&1));
+    let live = state.shared.strategies.get().unwrap();
+    let snapshots = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(snapshots.len(), 1);
+    let choice = &snapshots[0][0];
+    assert_eq!(choice.router_name, "choice");
+    let preferences = AdaptiveRouterPreferences {
+        quality_tier: 3,
+        strengths: Vec::new(),
     };
+    let expected = initial_cell(&preferences, RequestType::General).unwrap();
+    let general = choice
+        .cells
+        .iter()
+        .find(|cell| cell.request_type == RequestType::General)
+        .unwrap();
+    assert_eq!(general.alpha.to_bits(), expected.alpha.to_bits());
+    assert_eq!(general.beta.to_bits(), expected.beta.to_bits());
+}
+
+const VACANT_SLOT: &str = r#"[{"model_name":"choice","model_info":{"id":"owner","db_model":true},
+      "litellm_params":{"model":"auto_router/adaptive_router","tags":["blue"],
+        "adaptive_router_config":{"available_models":["small"]}}},
+    {"model_name":"choice","model_info":{"id":"duplicate","db_model":true},
+      "litellm_params":{"model":"auto_router/adaptive_router","tags":["blue"],
+        "adaptive_router_config":{"available_models":["small"],"weights":{"quality":0.6,"cost":0.6}}}}]"#;
+
+const JUDGE: &str = r#"{"model":"auto_router/quality_router",
+    "quality_router_config":{"available_models":[],"default_model":"small"}}"#;
+
+const BANDIT: &str = r#"{"model":"auto_router/adaptive_router",
+    "adaptive_router_config":{"available_models":["small"]}}"#;
+
+const PLACEMENT: &str = r#"{"model":"auto_router/complexity_router","complexity_router_config":
+    {"tiers":{"SIMPLE":"small","MEDIUM":"middle"},"adaptive":true,"deployment_affinity":false}}"#;
+
+// The owner holds the slot at start, so its malformed duplicate stays in the catalog until the owner is released.
+async fn vacant_slot(delete: bool) -> Arc<ServerState> {
+    let state = with_catalog(VACANT_SLOT);
+    start(&state).await.unwrap();
+    let router = state.shared.router.get().unwrap();
+    let mut catalog = (*router.catalog_snapshot()).clone();
+    let owner = if delete {
+        let removed = catalog.remove("owner", 0).unwrap();
+        *router.catalog.write().unwrap() = Arc::new(catalog);
+        removed
+    } else {
+        catalog.models[0].clone()
+    };
+    release(state.shared.strategies.get().unwrap(), &owner);
+    state
+}
+
+fn database_row(name: &str, id: &str, params: &str) -> DeploymentSpec {
+    let info = format!(r#"{{"id":"{id}","db_model":true}}"#);
+    DeploymentSpec::new(
+        name.to_owned(),
+        serde_json::from_str(params).unwrap(),
+        serde_json::from_str(&info).unwrap(),
+        JsonObject::new(),
+        String::new,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn quality_upsert_after_delete() {
+    let state = vacant_slot(true).await;
+    let live = state.shared.strategies.get().unwrap();
+    let published = state.shared.router.get().unwrap().catalog_snapshot();
+    let judge = database_row("judge", "judge", JUDGE);
+    Admission::default()
+        .admit(live, &published, &judge)
+        .unwrap();
+    let registered = live.registration.published.load_full();
+    assert_eq!(registered.quality.entries["judge"].len(), 1);
+    let slot = StrategyKey {
+        model_name: "choice".to_owned(),
+        tags: vec!["blue".to_owned()],
+    };
+    assert!(!registered.adaptive.contains(&slot));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.id_index.get("duplicate"), Some(&0));
+    assert!(!catalog.id_index.contains_key("owner"));
+}
+
+#[rstest]
+#[case::incoming_router(true, "bandit", "bandit", BANDIT)]
+#[case::incoming_placement(true, "tiered", "tiered", PLACEMENT)]
+#[case::replaced_router(false, "judge", "owner", JUDGE)]
+#[tokio::test]
+async fn admission_runs_adaptive_pass(
+    #[case] delete: bool,
+    #[case] name: &str,
+    #[case] id: &str,
+    #[case] params: &str,
+) {
+    let state = vacant_slot(delete).await;
+    let live = state.shared.strategies.get().unwrap();
+    let published = state.shared.router.get().unwrap().catalog_snapshot();
+    let row = database_row(name, id, params);
+    let error = Admission::default()
+        .admit(live, &published, &row)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        CatalogError::Registration(RegistrationError::AdaptiveConfig(_))
+    ));
+    assert!(
+        live.registration
+            .published
+            .load()
+            .quality
+            .entries
+            .is_empty()
+    );
+}
+
+const OWNER: &str = r#"{"model_name":"choice","model_info":{"id":"owner","db_model":true},
+    "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}}"#;
+
+async fn unsupported_paths(rows: &[&str]) -> Vec<String> {
+    let state = with_catalog(&format!("[{}]", rows.join(",")));
+    let ServerError::SharedState(SharedStateError::StrategyConfig(source)) =
+        start(&state).await.unwrap_err()
+    else {
+        panic!("expected the loader error");
+    };
+    let CatalogError::Config(ConfigError::Unsupported { paths }) = *source else {
+        panic!("expected an unsupported configuration key");
+    };
+    assert!(state.shared.strategies.get().is_none());
+    paths
+}
+
+fn duplicate_router(object: &str) -> String {
     format!(
-        "model_list:
-  - model_name: judged
-    litellm_params:
-      model: auto_router/complexity_router
-      complexity_router_config:
-        tiers: {{SIMPLE: small, MEDIUM: middle}}
-        classifier_type: {kind}
-        {settings}
-"
+        r#"{{"model_name":"choice","model_info":{{"id":"duplicate","db_model":true}},
+          "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{object}}}}}"#
     )
 }
 
-fn declaration(kind: &str) -> ComplexityDeclaration {
-    let mut declared = declarations(&config(&classified_router(kind))).unwrap();
-    let Marker::Complexity(complexity) = declared.markers.remove(0).marker else {
-        panic!("the deployment is not a complexity router");
-    };
-    *complexity
-}
-
-#[rstest]
-#[case::heuristic("heuristic", false, None)]
-#[case::heuristic_with_a_model("heuristic", true, None)]
-#[case::heuristic_v2("heuristic_v2", true, None)]
-#[case::llm("llm", true, None)]
-#[case::llm_without_a_model("llm", false, None)]
-#[case::llm_v2("llm_v2", false, Some(ClassifierKind::LlmV2))]
-#[case::capability("capability", true, None)]
-#[case::jev("jev", false, Some(ClassifierKind::Jev))]
-#[case::heuristic_first_with_a_model("heuristic_first", true, None)]
-#[case::heuristic_first_without_a_model("heuristic_first", false, None)]
-#[case::hybrid_with_a_model("hybrid", true, None)]
-#[case::hybrid_without_a_model("hybrid", false, None)]
-fn classifier_pending_kinds(
-    #[case] kind: &str,
-    #[case] judged: bool,
-    #[case] expected: Option<ClassifierKind>,
-) {
-    let mut declared = declaration(kind);
-    if !judged {
-        declared.classifier.classifier_llm_config = None;
-    }
-    assert_eq!(pending_classifier(&declared), expected);
-}
-
-const OTHER_DEPLOYMENTS: &str = "
-  - model_name: tiered
-    litellm_params:
-      model: auto_router/complexity_router
-      complexity_router_config:
-        tiers: {SIMPLE: small, MEDIUM: middle}
-  - model_name: bandit
-    litellm_params:
-      model: auto_router/adaptive_router
-      adaptive_router_config:
-        available_models: [small]
-  - model_name: small
-    litellm_params:
-      model: openai/gpt-4o-mini
-";
-
-async fn startup_log(state: &Arc<ServerState>) -> String {
-    let log = LogBuffer::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(Level::WARN)
-        .with_ansi(false)
-        .with_writer(log.clone())
-        .finish();
-    start(state).with_subscriber(subscriber).await.unwrap();
-    log.contents()
-}
-
-#[rstest]
-#[case::llm_v2("llm_v2")]
-#[case::jev("jev")]
-#[tokio::test]
-async fn classifier_pending_warning(#[case] kind: &str) {
-    let mut yaml = classified_router(kind);
-    yaml.push_str(OTHER_DEPLOYMENTS);
-    let state = state_for(&config(&yaml));
-    let output = startup_log(&state).await;
-    let live = state.shared.strategies.get().unwrap();
-    let published = live.registration.published.load_full();
-    let complexity: Vec<&String> = published.complexity.entries.keys().collect();
-    assert_eq!(complexity, ["tiered"]);
-    let adaptive: Vec<&String> = published.adaptive.entries.keys().collect();
-    assert_eq!(adaptive, ["bandit"]);
-    let warnings: Vec<&str> = output.lines().collect();
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("model_name=judged"));
-    assert!(warnings[0].contains(&format!("classifier_type={kind}")));
-}
-
-async fn registered(kind: &str, extra: &str, content: &str) -> (Arc<ServerState>, Serving) {
-    let message = serde_json::to_string(content).unwrap();
-    let body = format!(
-        r#"{{"id":"verdict","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{{"index":0,"message":{{"role":"assistant","content":{message}}},"finish_reason":"stop"}}]}}"#
-    );
-    let answer = reply("200 OK", &[("content-type", "application/json")], &body);
-    let provider = serve(answer, Duration::ZERO).unwrap();
-    let declared = classified_router(kind);
-    let address = provider.address;
-    let yaml = format!(
-        "{declared}{extra}
-  - model_name: judge
-    model_info: {{id: judge-id}}
-    litellm_params:
-      model: openai/gpt-4o
-      api_base: http://{address}/v1
-      api_key: judge-key
-router_settings:
-  routing_strategy: simple-shuffle
-"
-    );
-    let state = state_from(&yaml, &BTreeMap::new());
-    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    // The production lifespan installs the full parameters, including the classifier declarations.
-    let identity = &state.config.sections.deployment_identity;
-    for (index, entry) in parts.entries.iter_mut().enumerate() {
-        entry.litellm_params = identity
-            .loaded_params(&state.config.document, index)
-            .unwrap();
-    }
-    assert!(
-        state
-            .shared
-            .router
-            .install(ProxyRouter::build(parts).unwrap())
-    );
-    let log = startup_log(&state).await;
-    assert!(!log.contains("complexity router not registered"), "{log}");
-    (state, provider)
-}
-
-async fn assert_judge_called(state: &ServerState, provider: Serving) {
-    let sent = capture(provider).await.unwrap();
-    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
-    assert!(
-        sent.head
-            .to_lowercase()
-            .contains("authorization: bearer judge-key")
-    );
-    let calls = state.shared.router_calls.get().unwrap();
-    let counts = calls.completion.counters.lock().unwrap();
-    assert_eq!(counts.len(), 1);
-    assert_eq!(counts.values().next().unwrap().total, 1);
-}
-
-#[rstest]
-#[case::llm("llm", "")]
-#[case::heuristic_first("heuristic_first", "        heuristic_first_max_tier: SIMPLE\n")]
-#[case::hybrid("hybrid", "        hybrid_boundary_margin: 0.1\n")]
-#[tokio::test]
-async fn classifier_registered_llm(#[case] kind: &str, #[case] extra: &str) {
-    let (state, provider) = registered(kind, extra, r#"{"tier":"MEDIUM"}"#).await;
-    let live = state.shared.strategies.get().unwrap();
-    let published = live.registration.published.load_full();
-    let strategy = &published.complexity.entries["judged"][0].strategy;
-    let Classifier::Llm(service) = &strategy.classifier else {
-        panic!("expected a tier classifier");
-    };
-    // No local signal, so heuristic_first and hybrid also consult the judge.
-    let request = ClassifierRequest {
-        prompt: "Describe the winter plumage of birds that nest near the northern lake.",
-        system_prompt: None,
-        request_kwargs: None,
-        messages: &[],
-        markers: &[],
-        encrypted_task: None,
-    };
-    let outcome = service.classify(&request).await;
-    assert_judge_called(&state, provider).await;
-    let ClassifierOutcome::Classified(verdict) = outcome.unwrap() else {
-        panic!("the classifier used the default model");
-    };
-    assert_eq!(verdict.cause, RoutingDecisionCause::LlmClassifier);
-    assert_eq!(verdict.tier.name(), "MEDIUM");
+fn unused_backend(preferences: &str) -> String {
+    format!(
+        r#"{{"model_name":"unused","model_info":{{"id":"backend","db_model":true,"adaptive_router_preferences":{preferences}}},
+          "litellm_params":{{"model":"openai/gpt-4o"}}}}"#
+    )
 }
 
 #[tokio::test]
-async fn classifier_capability_model() {
-    let extra =
-        "        capability_classifier_config: {capable_tier: MEDIUM, base_threshold: 0.5}\n";
-    let content = r#"{"crux":"quote the text","primary_rule":"SUP-1","capability_boundary":"supported","p_solve":0.9}"#;
-    let (state, provider) = registered("capability", extra, content).await;
-    let live = state.shared.strategies.get().unwrap();
-    let published = live.registration.published.load_full();
-    let strategy = &published.complexity.entries["judged"][0].strategy;
-    let Classifier::Capability(service) = &strategy.classifier else {
-        panic!("expected a capability classifier");
-    };
-    let request = CapabilityRequest {
-        prompt: "Quote the opening sentence.",
-        request_kwargs: None,
-        messages: &[],
-        markers: &[],
-        encrypted_task: None,
-    };
-    let outcome = service.classify(&request).await;
-    assert_judge_called(&state, provider).await;
-    let verdict = outcome.unwrap();
-    assert_eq!(verdict.cause, RoutingDecisionCause::CapabilityClassifier);
-    assert_eq!(verdict.tier.name(), "SIMPLE");
+async fn catalog_start_config_path() {
+    let duplicate = duplicate_router(r#"{"fallback_model":"small"}"#);
+    assert_eq!(
+        unsupported_paths(&[OWNER, &duplicate]).await,
+        ["model_list.1.litellm_params.adaptive_router_config.?.fallback_model"]
+    );
+}
+
+#[tokio::test]
+async fn catalog_start_preference_path() {
+    let backend = unused_backend(r#"{"confidence":0.9}"#);
+    assert_eq!(
+        unsupported_paths(&[OWNER, &backend]).await,
+        ["model_list.1.model_info.adaptive_router_preferences.?.confidence"]
+    );
+}
+
+#[rstest]
+#[case::nested_weights(
+    duplicate_router(r#"{"weights":{"quality":0.6,"cost":0.4,"bias":1}}"#),
+    "model_list.1.litellm_params.adaptive_router_config.?.weights.?.bias"
+)]
+#[case::malformed_weights(
+    duplicate_router(r#"{"weights":"heavy","fallback_model":"small"}"#),
+    "model_list.1.litellm_params.adaptive_router_config.?.fallback_model"
+)]
+#[case::malformed_strengths(
+    unused_backend(r#"{"strengths":"coding","confidence":0.9}"#),
+    "model_list.1.model_info.adaptive_router_preferences.?.confidence"
+)]
+#[case::malformed_models(
+    duplicate_router(
+        r#"{"available_models":"small","weights":{"quality":0.6,"cost":0.4,"bias":1}}"#
+    ),
+    "model_list.1.litellm_params.adaptive_router_config.?.weights.?.bias"
+)]
+#[case::unresolved_weight(
+    duplicate_router(
+        r#"{"weights":{"quality":"os.environ/BETTERLITE_B10716_UNSET_WEIGHT","cost":0.4,"bias":1}}"#
+    ),
+    "model_list.1.litellm_params.adaptive_router_config.?.weights.?.bias"
+)]
+#[tokio::test]
+async fn catalog_start_deferred_unknown_key(#[case] row: String, #[case] path: &str) {
+    assert_eq!(unsupported_paths(&[OWNER, &row]).await, [path]);
 }
