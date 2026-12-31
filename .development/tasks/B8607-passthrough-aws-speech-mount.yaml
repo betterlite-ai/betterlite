@@ -10,6 +10,8 @@ description: >-
   Oracle cases. Take over B3621's 9 cases at their paths; do not move or rename the files.
 scope:
   paths:
+    - "crates/betterlite-server/src/passthrough_saas_routes/tests/tinyfish_timeout.rs"
+    - "crates/betterlite-server/src/passthrough_saas_routes/tests/support.rs"
     - "crates/betterlite-config/src/sections/passthrough_request_policies.rs"
     - "crates/betterlite-config/src/sections/passthrough_request_policies/tests.rs"
     - crates/betterlite-server/src/app/pass_through/routes/aws_speech.rs
