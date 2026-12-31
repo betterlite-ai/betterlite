@@ -75,15 +75,11 @@ pub(super) fn optional_params(
         .passthrough
         .get("base_model")
         .and_then(JsonValue::as_str);
-    let validate =
-        |accepted: &[&'static str]| standard_parameters(request, context.deployment, accepted);
-    let listed = if let Some(base) = hint.filter(|base| !base.is_empty() && *base != model) {
-        let mut accepted = names(base)?;
-        accepted.extend_from_slice(&deployment_names);
-        validate(&accepted)?
-    } else {
-        validate(&deployment_names)?
-    };
+    let mut accepted = deployment_names.clone();
+    if let Some(base) = hint.filter(|base| !base.is_empty() && *base != model) {
+        accepted.extend(names(base)?);
+    }
+    let listed = standard_parameters(request, context.deployment, &accepted)?;
     let (mut optional, remaining) = mapped(platform, &listed.standard, &context, listed.call_drop)?;
     if platform == HostedPlatform::Perplexity {
         optional.retain(|name, _| deployment_names.contains(&name.as_str()));
@@ -98,23 +94,14 @@ pub(super) fn optional_params(
         }
     }
     body::drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
-    set_stream(&mut optional, platform, request, context.hosted);
-    Ok(optional)
-}
-
-fn set_stream(
-    optional: &mut Object,
-    platform: HostedPlatform,
-    request: &ChatRequest,
-    hosted: &HostedSettings,
-) {
-    // The bridge marks an absent stream flag because the OpenAI client pops it for buffered calls.
+    // the text bridge leaves this key only when its client named no stream; the httpx handler names the flag and a custom OpenAI client pops it
     let absent = !request.stream && request.passthrough.contains_key(STREAM_ABSENT);
     let pops_stream =
         platform == HostedPlatform::Perplexity || platform == HostedPlatform::NvidiaNim;
-    if !absent && (request.stream || !pops_stream || hosted.experimental_handler) {
+    if !absent && (request.stream || !pops_stream || context.hosted.experimental_handler) {
         optional.insert(String::from("stream"), Json::Bool(request.stream));
     }
+    Ok(optional)
 }
 
 // get_supported_openai_params of the platform's config, which ChatParams answers for the same tags; capabilities is the cost map the platform's gates read
@@ -159,6 +146,7 @@ fn mapped(
     call_drop: bool,
 ) -> Result<(Object, Option<OpenAiObject>), OperationError> {
     let model = context.deployment.model.as_str();
+    let openai = config();
     let mut optional = OpenAiObject::new();
     match platform {
         HostedPlatform::NvidiaNim => {
@@ -169,7 +157,7 @@ fn mapped(
                 model,
                 non_default: standard,
                 optional_params: &optional,
-                config: &config(),
+                config: &openai,
                 catalog: context.catalog,
                 capabilities: &*context.hosted.catalog,
                 drop_params: call_drop,
