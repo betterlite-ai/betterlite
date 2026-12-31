@@ -22,7 +22,7 @@ pub enum HttpError {
     TooLarge { limit: usize },
 }
 
-// a failed stream read: the provider's own error answer, or a broken transport with its typed cause
+// Only provider failures can be classified as upstream responses.
 #[derive(Debug, Error)]
 pub enum StreamReadError {
     #[error("the provider failed the stream")]
@@ -31,6 +31,10 @@ pub enum StreamReadError {
     Transport(#[from] HttpError),
     #[error(transparent)]
     Connection(#[from] TransportError),
+    #[error("the stream chunk could not be encoded")]
+    Encode(#[from] serde_json::Error),
+    #[error("the stream does not support {0}")]
+    Unsupported(&'static str),
 }
 
 impl StreamReadError {
@@ -39,7 +43,9 @@ impl StreamReadError {
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Provider(failure) => failure.status,
-            Self::Transport(_) | Self::Connection(_) => None,
+            Self::Transport(_) | Self::Connection(_) | Self::Encode(_) | Self::Unsupported(_) => {
+                None
+            }
         }
     }
 }

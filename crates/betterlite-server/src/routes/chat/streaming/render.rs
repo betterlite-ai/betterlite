@@ -11,21 +11,16 @@ use betterlite_openai::stream::SseParser;
 use betterlite_provider::bedrock_dispatch::frames::projection::UsageMode;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
-use futures_util::stream::BoxStream;
-use std::sync::Arc;
-use std::time::SystemTime;
-use std::{io, mem};
+use futures_util::{StreamExt as _, stream::BoxStream};
+use std::{io, mem, sync::Arc, time::SystemTime};
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
-use axum::body::Bytes;
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::{body::Bytes, http::HeaderMap, response::Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::chat::ChatStreamAnswer;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use futures_util::StreamExt as _;
 
 use super::relay::relay_bytes;
 use crate::app::inference::chat_stream::{
@@ -209,6 +204,9 @@ pub(super) async fn next_batch(
         Some(Err(StreamReadError::Provider(failure))) => return Ok(Batch::Failed(failure)),
         Some(Err(StreamReadError::Transport(error))) => Err(timed_out(error)),
         Some(Err(StreamReadError::Connection(error))) => return Err(io::Error::other(error)),
+        Some(Err(local @ (StreamReadError::Encode(_) | StreamReadError::Unsupported(_)))) => {
+            return Err(io::Error::other(local));
+        }
         Some(Ok(bytes)) => Ok(Some(bytes)),
         None => Ok(None),
     };
@@ -285,8 +283,10 @@ pub(super) fn vertex_failure(failure: VertexChatFailure) -> StreamReadError {
         } => (status, message),
         VertexChatFailure::Timeout => return StreamReadError::Transport(HttpError::Timeout),
         VertexChatFailure::Transport { source } => return StreamReadError::Connection(source),
-        VertexChatFailure::Encode { source } => (500, source.to_string()),
-        VertexChatFailure::Unsupported { operation } => (500, operation.to_owned()),
+        VertexChatFailure::Encode { source } => return StreamReadError::Encode(source),
+        VertexChatFailure::Unsupported { operation } => {
+            return StreamReadError::Unsupported(operation);
+        }
     };
     let refused = ProviderFailure {
         status: Some(status),

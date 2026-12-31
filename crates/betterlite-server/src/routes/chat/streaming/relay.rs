@@ -7,7 +7,7 @@ use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::operation::chat::{
     ChatCompletionAnswer, ChatFailure, ChatResult, ChatStreamAnswer, TextCallMode, text_failure,
 };
-use betterlite_http::error::{HttpError, StreamReadError};
+use betterlite_http::error::StreamReadError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -117,10 +117,7 @@ impl FrameSource<StreamReadError> for TextSource {
             return Ok(true);
         };
         let chunk = item.map_err(text_failure)?;
-        let framed = chat_chunk(&chunk, &self.model, self.include_usage).map_err(|error| {
-            tracing::warn!(message = %error, "the text chunk could not be written");
-            HttpError::Timeout
-        })?;
+        let framed = chat_chunk(&chunk, &self.model, self.include_usage)?;
         pending.extend(framed.map(|value| Bytes::from(format!("data: {value}\n\n"))));
         Ok(false)
     }

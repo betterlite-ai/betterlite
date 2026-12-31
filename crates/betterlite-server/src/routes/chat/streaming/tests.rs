@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::error::Error as _;
 use std::time::{Duration, Instant};
 use std::{io, str::from_utf8, sync::Arc};
 
@@ -59,31 +60,13 @@ fn executor_for(config: &Config) -> ChatExecutor {
 }
 
 async fn mock_call(source: &str, body: &str) -> (StatusCode, Vec<u8>) {
-    mock_call_at("/v1/chat/completions", source, body).await
+    let (status, _, bytes) = mock_call_at("/v1/chat/completions", source, body).await;
+    (status, bytes)
 }
 
-async fn mock_call_at(path: &str, source: &str, body: &str) -> (StatusCode, Vec<u8>) {
+async fn mock_call_at(path: &str, source: &str, body: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
     let config = config_for(source);
-    routed_at(path, &config, executor_for(&config), body).await
-}
-
-async fn mock_call_with_headers(source: &str, body: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let config = config_for(source);
-    routed_at_with_headers("/v1/chat/completions", &config, executor_for(&config), body).await
-}
-
-async fn routed(config: &Config, executor: ChatExecutor, body: &str) -> (StatusCode, Vec<u8>) {
-    routed_at("/v1/chat/completions", config, executor, body).await
-}
-
-async fn routed_at(
-    path: &str,
-    config: &Config,
-    executor: ChatExecutor,
-    body: &str,
-) -> (StatusCode, Vec<u8>) {
-    let (status, _headers, collected) = routed_at_with_headers(path, config, executor, body).await;
-    (status, collected)
+    routed_at_with_headers(path, &config, executor_for(&config), body).await
 }
 
 async fn routed_at_with_headers(
@@ -145,7 +128,8 @@ async fn mock_stream_frames_use_the_injected_id_and_clock() {
     let mut executor = executor_for(&config);
     executor.clock = || 1_700_000_000;
     executor.next_id = || Uuid::from_u128(7);
-    let (status, body) = routed(
+    let (status, _, body) = routed_at_with_headers(
+        "/v1/chat/completions",
         &config,
         executor,
         r#"{"model":"g","messages":[],"stream":true}"#,
@@ -180,7 +164,7 @@ async fn a_mock_stream_answers_with_the_path_model(#[case] group: &str, #[case] 
     );
     let path = format!("/openai/deployments/{group}/chat/completions");
     let request = r#"{"messages":[],"stream":true,"stream_options":{"include_usage":true}}"#;
-    let (status, body) = mock_call_at(&path, &source, request).await;
+    let (status, _, body) = mock_call_at(&path, &source, request).await;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8(body).expect("utf-8 SSE");
     let mut frames = text.lines().filter_map(|line| line.strip_prefix("data: "));
@@ -328,6 +312,7 @@ async fn mock_calls_behavior_tests_behavior(
 #[rstest]
 #[case::transport(Err(StreamReadError::Transport(HttpError::Timeout)))]
 #[case::vertex_transport(vertexed(VertexChatFailure::Timeout))]
+#[case::vertex_unsupported(vertexed(VertexChatFailure::Unsupported { operation: "chat" }))]
 #[case::provider_before_content(vertexed(VertexChatFailure::Provider { status: 429, headers: Box::default(), body: QUOTA.to_vec() }))]
 #[case::invalid_json(Ok(b"data: invalid\n\n".to_vec()))]
 #[case::invalid_utf8(Ok(b"data: \xff\n\n".to_vec()))]
@@ -638,6 +623,21 @@ fn vertex_reads_keep_their_cause(#[case] failure: VertexChatFailure, #[case] tim
     assert_eq!((kept, timeout), (!timed_out, timed_out), "{read:?}");
 }
 
+#[tokio::test]
+async fn vertex_encoding_stays_local() {
+    let source = serde_json::Error::io(io::Error::other("No healthy deployment available"));
+    let read = vertexed(VertexChatFailure::Encode { source }).unwrap_err();
+    assert_eq!(read.status(), None);
+    assert!(read.source().unwrap().is::<serde_json::Error>());
+    let mut relay = empty_relay();
+    relay.upstream = stream::iter([Ok(REASONING.as_bytes().to_vec()), Err(read)]).boxed();
+    let mut frames = stream::unfold(Pump::new(relay), next_frame).boxed();
+    frames.next().await.unwrap().unwrap();
+    let error = frames.next().await.unwrap().unwrap_err();
+    assert!(frames.next().await.is_none());
+    assert!(!error.to_string().contains("No healthy deployment"));
+}
+
 // a null error is not an error event: a direct Nova chunk keeps its choices and the stream its [DONE]
 #[tokio::test]
 async fn relay_bytes_keeps_a_null_error_chunk() {
@@ -714,7 +714,7 @@ pub(super) async fn bedrock_exchange(
     if platform {
         config.push_str("      workspace_id: fixture\n");
     }
-    let (status, headers, body) = mock_call_with_headers(&config, request).await;
+    let (status, headers, body) = mock_call_at("/v1/chat/completions", &config, request).await;
     let upstream = serving.finish().unwrap();
     if platform {
         let head = upstream.head.to_ascii_lowercase();
