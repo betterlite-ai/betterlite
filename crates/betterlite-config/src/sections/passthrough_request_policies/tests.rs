@@ -98,9 +98,10 @@ const AGENT_RUNTIME_KEY: &str = "general_settings:\n  disable_bedrock_agent_runt
 #[case::text_true("\"true\"", true)]
 #[case::padded_upper_text("\"  TRUE \"", true)]
 #[case::text_false("\"false\"", false)]
-#[case::text_yes("\"yes\"", false)]
+#[case::text_yes("\"yes\"", true)]
+#[case::text_no("\"no\"", false)]
 #[case::empty_text("\"\"", false)]
-fn reads_the_agent_runtime_flag_as_litellm_does(#[case] value: &str, #[case] expected: bool) {
+fn reads_the_agent_runtime_flag(#[case] value: &str, #[case] expected: bool) {
     let source = format!("{AGENT_RUNTIME_KEY}{value}\n");
     assert_eq!(
         load(&source, &[]).unwrap().bedrock_agent_runtime_disabled,
@@ -136,6 +137,7 @@ fn resolves_the_agent_runtime_flag_from_the_environment(
 #[case::list("[true]", "")]
 #[case::object("{name: true}", "")]
 #[case::unset_environment("os.environ/AGENT_RUNTIME_UNSET", "")]
+#[case::unreadable_text("\"maybe\"", "")]
 #[case::unreadable_environment("os.environ/AGENT_RUNTIME_OFF", "maybe")]
 fn refuses_an_agent_runtime_flag_it_cannot_read(#[case] value: &str, #[case] variable: &str) {
     let source = format!("{AGENT_RUNTIME_KEY}{value}\n");

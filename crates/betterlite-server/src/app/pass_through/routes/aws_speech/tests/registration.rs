@@ -164,7 +164,7 @@ async fn comprehend_reads_the_region_through_the_secret_lookup(
 #[case::text("\"true\"", true)]
 #[case::padded_text("\" True \"", true)]
 #[case::flag_off("false", false)]
-#[case::text_yes("\"yes\"", false)]
+#[case::text_no("\"no\"", false)]
 #[case::null("~", false)]
 #[tokio::test]
 async fn the_agent_runtime_gate_reads_the_loaded_section(

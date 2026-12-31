@@ -21,8 +21,8 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
     pass_through_request_timeout: Option<RawNumber>,
-    #[serde(default)]
-    disable_bedrock_agent_runtime_passthrough: JsonValue,
+    #[serde(default, rename = "disable_bedrock_agent_runtime_passthrough")]
+    agent_runtime_off: JsonValue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,34 +56,33 @@ impl Section for Raw {
         Ok(Settings {
             request_timeout: request_timeout.unwrap_or_else(|| Settings::default().request_timeout),
             bedrock_agent_runtime_disabled: agent_runtime_disabled(
-                self.general_settings
-                    .disable_bedrock_agent_runtime_passthrough,
+                self.general_settings.agent_runtime_off,
                 lookup,
             )?,
         })
     }
 }
 
-// LiteLLM takes a bool as is and reads a string through str_to_bool, which counts only a trimmed "true" in any case
+// LiteLLM reads a bool or a string and leaves the route open for anything else; text goes through the shared env flag parser
 fn agent_runtime_disabled<L>(value: JsonValue, lookup: &L) -> Result<bool, ConfigError>
 where
     L: EnvironmentLookup,
 {
-    match value {
-        JsonValue::Null => Ok(false),
-        JsonValue::Bool(flag) => Ok(flag),
-        JsonValue::String(text) => {
-            let Some(name) = text.strip_prefix("os.environ/").map(str::to_owned) else {
-                return Ok(text.trim().eq_ignore_ascii_case("true"));
-            };
-            let resolved = resolve_string(text, AGENT_RUNTIME_PATH, lookup)?;
-            Ok(betterlite_env::flag(&name, &resolved)?.unwrap_or(false))
-        }
+    let text = match value {
+        JsonValue::Null => return Ok(false),
+        JsonValue::Bool(flag) => return Ok(flag),
+        JsonValue::String(text) => text,
         JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
-            Err(ConfigError::InvalidScalar {
+            return Err(ConfigError::InvalidScalar {
                 path: AGENT_RUNTIME_PATH.to_owned(),
                 value: false,
-            })
+            });
         }
-    }
+    };
+    let name = text
+        .strip_prefix("os.environ/")
+        .unwrap_or(AGENT_RUNTIME_PATH)
+        .to_owned();
+    let resolved = resolve_string(text, AGENT_RUNTIME_PATH, lookup)?;
+    Ok(betterlite_env::flag(&name, &resolved)?.unwrap_or(false))
 }
