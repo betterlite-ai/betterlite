@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -77,8 +79,12 @@ pub(super) fn routed_failure(error: &MessagesCallError) -> ModerationFailure {
     };
     let raised = ProxyException::new(ProxyExceptionInit {
         message: error.to_string(),
+        error_type: error_type.clone().unwrap_or_default(),
+        param: param.clone(),
         code: ExceptionCode::Status(i64::from(status)),
-        ..ProxyExceptionInit::default()
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
     });
     ModerationFailure {
         status: raised.code.parse().unwrap_or(status),

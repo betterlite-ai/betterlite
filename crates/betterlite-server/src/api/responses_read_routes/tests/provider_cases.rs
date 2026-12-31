@@ -539,8 +539,7 @@ struct ProviderErrorCase<'provider_error> {
     method: Method,
     status: u16,
     reply: &'provider_error str,
-    error_type: JsonValue,
-    error_code: JsonValue,
+    error_type: &'provider_error str,
 }
 
 async fn assert_provider_error(
@@ -555,15 +554,20 @@ async fn assert_provider_error(
         status,
         reply,
         error_type,
-        error_code,
     } = case;
     let path = format!("/v1/responses/{managed}");
     let request = provider_request(method.clone(), &path, MODEL_BODY, caller, "live-call");
     let (answer, call) = exchange(router, request, listener, status, reply).await;
     assert_eq!(answer.status.as_u16(), status);
-    assert_eq!(error_member(&answer.json(), "type"), error_type);
+    assert_eq!(
+        error_member(&answer.json(), "type"),
+        JsonValue::String(error_type.to_owned())
+    );
     assert_eq!(error_member(&answer.json(), "param"), JsonValue::Null);
-    assert_eq!(error_member(&answer.json(), "code"), error_code);
+    assert_eq!(
+        error_member(&answer.json(), "code"),
+        JsonValue::String(status.to_string())
+    );
     assert_eq!(
         answer.header("x-litellm-call-id").as_deref(),
         Some("live-call")
@@ -575,7 +579,33 @@ pub(super) async fn provider_flow_headers_and_errors() {
     let (listener, server, router, recorder) = live_rig().await;
     let caller = master_caller();
     run_success_routes(&listener, &server, &router, &caller).await;
-    run_provider_error_routes(&listener, &server, &router, &caller).await;
+    // _handle_llm_api_exception's ProxyException: the status names the type and the code
+    for (response_id, method, status, reply, error_type) in [
+        (
+            "resp_rate",
+            Method::GET,
+            429,
+            PROVIDER_BUSY,
+            "throttling_error",
+        ),
+        (
+            "resp_bad",
+            Method::DELETE,
+            400,
+            DELETE_REJECTED,
+            "invalid_request_error",
+        ),
+    ] {
+        let managed = managed_response_id(&server, &caller.principal, response_id);
+        let case = ProviderErrorCase {
+            managed: &managed,
+            method,
+            status,
+            reply,
+            error_type,
+        };
+        assert_provider_error(&listener, &router, &caller, case).await;
+    }
     let route_names: Vec<&str> = recorder
         .calls()
         .iter()
@@ -619,45 +649,6 @@ async fn run_success_routes(
         )
         .await;
     }
-}
-
-async fn run_provider_error_routes(
-    listener: &TcpListener,
-    server: &Arc<ServerState>,
-    router: &Router,
-    caller: &AuthContext,
-) {
-    let rate_id = managed_response_id(server, &caller.principal, "resp_rate");
-    let bad_id = managed_response_id(server, &caller.principal, "resp_bad");
-    assert_provider_error(
-        listener,
-        router,
-        caller,
-        ProviderErrorCase {
-            managed: &rate_id,
-            method: Method::GET,
-            status: 429,
-            reply: PROVIDER_BUSY,
-            error_type: JsonValue::String(String::from("throttling_error")),
-            error_code: JsonValue::String(String::from("429")),
-        },
-    )
-    .await;
-    assert_provider_error(
-        listener,
-        router,
-        caller,
-        ProviderErrorCase {
-            managed: &bad_id,
-            method: Method::DELETE,
-            status: 400,
-            reply: DELETE_REJECTED,
-            // _handle_llm_api_exception's ProxyException: the status names the type and the code
-            error_type: JsonValue::String(String::from("invalid_request_error")),
-            error_code: JsonValue::String(String::from("400")),
-        },
-    )
-    .await;
 }
 
 pub(super) async fn provider_options_reach_all_operations() {

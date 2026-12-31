@@ -80,20 +80,17 @@ async fn read_executors_answer_from_the_routed_deployment(
 }
 
 // each name the executors register is one the router's call type table finds
-#[test]
-fn read_executors_register_the_five_call_types() {
+#[rstest]
+#[case::get("aget_responses")]
+#[case::delete("adelete_responses")]
+#[case::cancel("acancel_responses")]
+#[case::input_items("alist_input_items")]
+#[case::moderation("moderation")]
+fn read_executors_register_the_five_call_types(#[case] name: &str) {
     let unused: SocketAddr = "127.0.0.1:9".parse().unwrap();
     let state = installed(&read_config(unused));
     let calls = router_calls(&state).unwrap();
-    for name in [
-        "aget_responses",
-        "adelete_responses",
-        "acancel_responses",
-        "alist_input_items",
-        "moderation",
-    ] {
-        calls.call_types.executors.executor(name).unwrap();
-    }
+    calls.call_types.executors.executor(name).unwrap();
 }
 
 // router.amoderation runs litellm.amoderation once, whose provider failure carries the body's type and param

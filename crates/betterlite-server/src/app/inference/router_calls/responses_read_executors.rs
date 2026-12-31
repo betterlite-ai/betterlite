@@ -8,13 +8,10 @@ use async_trait::async_trait;
 use betterlite_core::api::responses_stream_primitives::decode::JsonShape as _;
 use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
-use betterlite_logging::logging_state::types::{
-    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
-};
-use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -27,9 +24,9 @@ use betterlite_sdk::call_wrapper::ports::{CallTimes, IdSource as _, WrapperClock
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_container::stack::init;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use chrono::{DateTime, FixedOffset};
-use indexmap::IndexMap;
 
 use super::error::RouterCallsError;
 use super::{CallExecutors, chat_target};
@@ -107,42 +104,24 @@ impl ExecutorParts {
     // function_setup's logging object, since the router's call type table hands an executor none
     fn logging(&self, request: &GenericRequest) -> Result<LoggingState, GenericError> {
         let args = &request.args;
+        let call_id = args.get("litellm_call_id").and_then(Json::optional_str);
+        let mut logged = init(&request.call_type, call_id, &self.runtime, &self.runtime);
+        args.get("model")
+            .and_then(Json::optional_str)
+            .unwrap_or_default()
+            .clone_into(&mut logged.model);
+        logged.litellm_trace_id = args
+            .get("litellm_trace_id")
+            .and_then(Json::optional_str)
+            .map(str::to_owned);
+        logged.kwargs.clone_from(args);
         let mut correlation = CorrelationContext::default();
         let setup = CorrelationSetup {
             context: &mut correlation,
             settings: CorrelationSettings::default(),
         };
-        let init = LoggingInit {
-            model: args
-                .get("model")
-                .and_then(Json::optional_str)
-                .unwrap_or_default()
-                .to_owned(),
-            call_type: request.call_type.clone(),
-            start_time: self.runtime.now(),
-            litellm_call_id: args
-                .get("litellm_call_id")
-                .and_then(Json::optional_str)
-                .map_or_else(|| self.runtime.next_call_id(), str::to_owned),
-            function_id: String::new(),
-            messages: None,
-            stream: None,
-            litellm_trace_id: args
-                .get("litellm_trace_id")
-                .and_then(Json::optional_str)
-                .map(str::to_owned),
-            kwargs: args.clone(),
-            litellm_params: IndexMap::new(),
-            callback_dynamic_params: IndexMap::new(),
-            trusted_callback_vars: Vec::new(),
-            standard_built_in_tools_params: IndexMap::new(),
-            dynamic_callbacks: DynamicCallbacks::default(),
-            applied_guardrails: None,
-            request_logging: RequestLoggingFlags::default(),
-            callback_policy: CallbackPolicy::default(),
-        };
         LoggingState::new(
-            init,
+            logged,
             setup,
             &self.redactor,
             || self.runtime.next_call_id(),

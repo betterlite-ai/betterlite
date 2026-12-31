@@ -91,16 +91,18 @@ pub fn calls_routing(
     router: Arc<RouterHandle>,
     calls: &RouterCalls,
 ) -> Arc<dyn MessagesRouting> {
-    let target = table_call_type(route_type).map_or_else(
-        || RouterTarget::Generic(Arc::clone(&calls.generic)),
-        |call_type| RouterTarget::Table {
-            call_type,
-            call_types: Arc::clone(&calls.call_types),
-        },
-    );
+    let Some(call_type) = table_call_type(route_type) else {
+        return router_routing(route_type, router, Arc::clone(&calls.generic));
+    };
+    let call_types = Arc::clone(&calls.call_types);
+    let views = RouterViews { handle: router };
+    let target = RouterTarget::Table {
+        call_type,
+        call_types,
+    };
     Arc::new(RouterRouting {
         route_type,
-        views: RouterViews { handle: router },
+        views,
         target,
     })
 }
