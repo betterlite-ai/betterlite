@@ -26,16 +26,18 @@ where
         .facts
         .input_token_count
         .map_or(0, |count| i64::try_from(count).unwrap_or(i64::MAX));
-    let selected = match context.route.services.usage() {
-        Some(windows) => select_window(
-            windows,
-            context.model_group,
-            context.deployments,
-            tokens,
-            context.route.services.usage_time(),
-        ),
-        None => select_counts(&WindowCounts::default(), context.deployments, tokens),
-    };
+    let selected = context.route.services.usage().map_or_else(
+        || select_counts(&WindowCounts::default(), context.deployments, tokens),
+        |windows| {
+            select_window(
+                windows,
+                context.model_group,
+                context.deployments,
+                tokens,
+                context.route.services.usage_time(),
+            )
+        },
+    );
     ready(selected.map(|index| index.unwrap_or(context.deployments.len())))
 }
 

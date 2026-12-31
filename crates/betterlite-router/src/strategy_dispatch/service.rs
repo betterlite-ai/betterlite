@@ -115,9 +115,8 @@ impl StrategyDispatch {
         args: Option<SelectorArgs>,
     ) -> Result<Option<SelectorId>, StrategyDispatchError> {
         let resolved = SelectorArgs::for_strategy(strategy, args)?;
-        Ok(self
-            .build_selector(strategy, resolved, false)
-            .map(|selector| selector.id))
+        let built = self.build_selector(strategy, resolved, false);
+        Ok(built.map(|selector| selector.id))
     }
 
     pub fn register_selector(&mut self, id: SelectorId) -> Result<(), StrategyDispatchError> {

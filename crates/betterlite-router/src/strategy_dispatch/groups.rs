@@ -22,8 +22,8 @@ pub struct RoutingGroupRoute {
 pub struct RoutingGroups {
     // Registration follows config order, even when the name index sorts differently.
     pub selector_ids: Vec<SelectorId>,
-    routes: BTreeMap<String, RoutingGroupRoute>,
-    model_to_group: BTreeMap<String, String>,
+    pub routes: BTreeMap<String, RoutingGroupRoute>,
+    pub model_to_group: BTreeMap<String, String>,
 }
 
 // the routing groups plus the model names that shadow a same-named group

@@ -33,11 +33,15 @@ where
             .map_or(0, |tokens| i64::try_from(tokens).unwrap_or(0)),
     };
     // the pinned selector answers None when no deployment is left, and the pipeline turns an index past the pool into no deployment
-    let selected = match context.route.services.cost() {
-        Some(service) => service.select(&costs, &request),
-        None => CostRouter::new(ColdWindows, Arc::new(SystemTime::now)).select(&costs, &request),
-    }
-    .map(|choice| choice.unwrap_or(context.deployments.len()));
+    let selected = context
+        .route
+        .services
+        .cost()
+        .map_or_else(
+            || CostRouter::new(ColdWindows, Arc::new(SystemTime::now)).select(&costs, &request),
+            |service| service.select(&costs, &request),
+        )
+        .map(|choice| choice.unwrap_or(context.deployments.len()));
     ready(selected.map_err(|error| RoutingError::Metric {
         field: error.field(),
     }))
