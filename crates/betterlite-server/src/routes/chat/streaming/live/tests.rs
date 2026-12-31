@@ -97,8 +97,8 @@ async fn live_reader_classifies_timeouts_before_the_first_event() {
         .await;
     let mut chunks = stream_items(Json::Null, &context);
     let error = chunks.next().await.unwrap().unwrap_err();
-    assert!(matches!(error.class, ErrorClass::Timeout(_)));
-    assert_eq!(error.class.metadata().status_code, 408);
+    assert!(matches!(error.error.class, ErrorClass::Timeout(_)));
+    assert_eq!(error.error.class.metadata().status_code, 408);
 }
 
 #[tokio::test]
@@ -111,8 +111,8 @@ async fn live_reader_masks_a_provider_message_before_the_router_records_it() {
         .await;
     let mut chunks = stream_items(Json::Null, &context);
     let error = chunks.next().await.unwrap().unwrap_err();
-    assert!(matches!(error.class, ErrorClass::RateLimit(_)));
-    assert!(!error.to_string().contains(secret));
+    assert!(matches!(error.error.class, ErrorClass::RateLimit(_)));
+    assert!(!error.error.to_string().contains(secret));
 }
 
 // exception_type's openai branch keeps a status outside its named arms as APIError with that status
@@ -128,6 +128,42 @@ async fn live_reader_keeps_a_409_stream_error_status(#[case] before: &str) {
         .await;
     let items: Vec<_> = stream_items(Json::Null, &context).collect().await;
     let error = items.into_iter().find_map(Result::err).unwrap();
-    assert!(matches!(error.class, ErrorClass::Api(_)), "{error}");
-    assert_eq!(error.class.metadata().status_code, 409);
+    assert!(
+        matches!(error.error.class, ErrorClass::Api(_)),
+        "{}",
+        error.error
+    );
+    assert_eq!(error.error.class.metadata().status_code, 409);
+    assert_eq!(error.original_status, Some(409));
+}
+
+const CONTENT: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n";
+
+// exception_type checks its timeout phrases before the openai branch, and the event's own status stays beside the mapped class
+#[rstest]
+#[case::timeout_first("", "Request timed out", 500_u16, 408_u16)]
+#[case::timeout_after_content(CONTENT, "Request timed out", 500_u16, 408_u16)]
+#[case::too_large(CONTENT, "Request too large", 413_u16, 429_u16)]
+#[tokio::test]
+async fn live_reader_maps_a_stream_error_through_exception_type(
+    #[case] before: &str,
+    #[case] message: &str,
+    #[case] sent: u16,
+    #[case] mapped: u16,
+) {
+    let context = Context::current_with_value(Live::default());
+    let data =
+        format!("{before}data: {{\"error\":{{\"message\":\"{message}\",\"code\":{sent}}}}}\n\n");
+    let _metadata = async { capture(answer(&[&data]), &limited(data.len())) }
+        .with_context(context.clone())
+        .await;
+    let items: Vec<_> = stream_items(Json::Null, &context).collect().await;
+    assert_eq!(items.first().unwrap().is_ok(), !before.is_empty());
+    let error = items.into_iter().find_map(Result::err).unwrap();
+    assert_eq!(error.error.class.metadata().status_code, mapped);
+    assert_eq!(
+        mapped == 408,
+        matches!(error.error.class, ErrorClass::Timeout(_))
+    );
+    assert_eq!(error.original_status, Some(sent));
 }

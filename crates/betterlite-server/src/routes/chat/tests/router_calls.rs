@@ -709,6 +709,36 @@ async fn router_second_disconnect_names_the_third_deployment() {
     third.finish().unwrap();
 }
 
+const ROLE_ONLY: &str = "data: {\"id\":\"p1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n";
+
+// each attempt's stream carries the group it routed to, so the backup's chunks name it after a primary chunk was already sent
+#[tokio::test]
+async fn router_backup_chunks_name_the_backup_group_after_a_role_only_primary_chunk() {
+    let head = str::from_utf8(DISCONNECT)
+        .unwrap()
+        .replace("Content-Length: 100", "Content-Length: 1000");
+    let primary = serve(format!("{head}{ROLE_ONLY}").into_bytes(), Duration::ZERO).unwrap();
+    let backup = serve(reply("200 OK", &[SSE_TYPE], CHUNKS), Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n{}{}router_settings: {{num_retries: 0, retry_after: 0, fallbacks: [{{primary: [backup]}}]}}\n",
+        deployment("primary", "first", &primary.address.to_string()),
+        deployment("backup", "second", &backup.address.to_string()),
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let answer = timeout(Duration::from_secs(3), ask(app, STREAMED))
+        .await
+        .unwrap();
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let content = answer
+        .body
+        .split("\n\n")
+        .find(|line| line.contains("streamed-hi"))
+        .unwrap_or_default();
+    assert!(content.contains(r#""model":"backup""#), "{}", answer.body);
+    assert!(backup.finish().unwrap().body.contains("backup-model"));
+    primary.finish().unwrap();
+}
+
 #[rstest]
 #[case::initial(false, StatusCode::TOO_MANY_REQUESTS)]
 #[case::committed(true, StatusCode::OK)]
@@ -737,6 +767,32 @@ async fn router_provider_rate_limit_before_and_after_content(
     assert!(answer.body.contains("throttling_error"), "{}", answer.body);
     assert!(answer.body.contains("slow down"), "{}", answer.body);
     upstream.finish().unwrap();
+}
+
+// _handle_stream_fallback_error also reads the status the provider sent, so a 413 mapped to a rate limit still skips the fallback
+#[tokio::test]
+async fn router_stream_413_mapped_to_429_never_calls_the_backup() {
+    let events = "data: {\"error\":{\"message\":\"Request too large\",\"code\":413}}\n\n";
+    let primary = serve(reply("200 OK", &[SSE_TYPE], events), Duration::ZERO).unwrap();
+    let backup = serve(reply("200 OK", &[SSE_TYPE], CHUNKS), Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n{}{}router_settings: {{num_retries: 0, retry_after: 0, fallbacks: [{{primary: [backup]}}]}}\n",
+        deployment("primary", "first", &primary.address.to_string()),
+        deployment("backup", "second", &backup.address.to_string()),
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let answer = timeout(Duration::from_secs(3), ask(app, STREAMED))
+        .await
+        .unwrap();
+    assert_eq!(
+        answer.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        answer.body
+    );
+    assert!(answer.body.contains("Request too large"), "{}", answer.body);
+    primary.finish().unwrap();
+    assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

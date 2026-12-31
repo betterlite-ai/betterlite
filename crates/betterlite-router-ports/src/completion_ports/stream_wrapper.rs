@@ -90,7 +90,21 @@ impl PrimaryStream for PrimarySource {
         let Some(raw) = self.items.next().await else {
             return Ok(None);
         };
-        match raw.and_then(parse_item).inspect_err(remember) {
+        let (parsed, original_status) = match raw {
+            Ok(value) => (parse_item(value), None),
+            Err(failed) => (Err(failed.error), failed.original_status),
+        };
+        match parsed.inspect_err(remember) {
+            // a non-429 4xx the provider sent raises as mapped, whatever exception_type mapped it to
+            Err(error)
+                if original_status
+                    .is_some_and(|code| (400..500).contains(&code) && code != 429) =>
+            {
+                Err(StreamFailure {
+                    class: error.class,
+                    original: None,
+                })
+            }
             Ok(item) => {
                 self.emitted = true;
                 if let Some(choice) = item.chunk.choices.first()

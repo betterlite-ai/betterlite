@@ -339,7 +339,7 @@ const KEYED_ERROR: &str = concat!(
 const FIXED_SECONDS: u64 = 1_700_000_000;
 const STOP_FINISH: &str = r#""finishReason":"STOP""#;
 
-// CustomStreamWrapper's finish_reason_handler: a stream that ends at [DONE] or EOF without a finish gets one stop chunk, and an agent finish gets none
+// CustomStreamWrapper's finish_reason_handler: a stream that ends at [DONE] or EOF gets one stop chunk, whether or not the agent sent a finish
 #[rstest]
 #[case::done_marker(AFTER_DONE, "streamed-ok")]
 #[case::end_of_body("", "streamed-ok")]
@@ -357,6 +357,51 @@ async fn a2a_stream_ends_with_exactly_one_finish(#[case] tail: &str, #[case] las
     assert!(text.contains(last), "{text}");
     assert!(!text.contains("after-done"), "{text}");
     assert_eq!(text.matches(STOP_FINISH).count(), 1, "{text}");
+    fixture.finish().unwrap();
+}
+
+const DONE_FLAG_EVENT: &str = concat!(
+    "data: {\"jsonrpc\":\"2.0\",\"done\":true,\"result\":{\"kind\":\"message\",\"role\":\"agent\",\"parts\":[]}}",
+    "\n\n"
+);
+const LATE_TEXT: &str = concat!(
+    "data: {\"jsonrpc\":\"2.0\",\"id\":\"test-0\",\"result\":{\"kind\":\"message\",\"role\":\"agent\",\"parts\":[{\"kind\":\"text\",\"text\":\"late-text\"}]}}",
+    "\n\n"
+);
+
+// CustomStreamWrapper strips the finish from a content chunk and sends it once on an empty last chunk, stopping at the first empty chunk after it
+#[rstest]
+#[case::agent_finished(&[FINISHED_EVENT])]
+#[case::repeated_finish(&[FINISHED_EVENT, DONE_FLAG_EVENT, LATE_TEXT])]
+#[tokio::test]
+async fn a2a_stream_sends_the_finish_alone_in_its_last_frame(#[case] tail: &[&str]) {
+    let events = format!("{TEXT_EVENT}{}", tail.concat());
+    let fixture = upstream("200 OK", &SSE_HEADERS, &events);
+    let (_state, call) = agent_state(STREAMING_CARD, "{}");
+    let outcome = bridged(call, Entry::AwaitStream, &agent_url(&fixture), "")
+        .await
+        .unwrap();
+    let text = streamed(outcome).await;
+    let frames: Vec<JsonValue> = text
+        .split("\n\n")
+        .filter_map(|frame| frame.strip_prefix("data: "))
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    let texts: Vec<&str> = frames
+        .iter()
+        .filter_map(|frame| frame["candidates"][0]["content"]["parts"][0]["text"].as_str())
+        .filter(|piece| !piece.is_empty())
+        .collect();
+    assert_eq!(texts, ["streamed-ok", "agent-finished"], "{text}");
+    let (last, content) = frames.split_last().unwrap();
+    assert_eq!(last["candidates"][0]["finishReason"], "STOP", "{text}");
+    assert!(last["usageMetadata"].is_object(), "{text}");
+    assert!(
+        content.iter().all(|frame| {
+            frame["candidates"][0]["finishReason"].is_null() && frame["usageMetadata"].is_null()
+        }),
+        "{text}"
+    );
     fixture.finish().unwrap();
 }
 

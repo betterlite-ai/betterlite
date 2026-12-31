@@ -64,7 +64,7 @@ fn read_events(
     }
 }
 
-// A2AModelResponseIterator under CustomStreamWrapper: text and finish events become chunks, [DONE] or EOF adds the stop chunk the agent left out, and an error ends the stream
+// A2AModelResponseIterator under CustomStreamWrapper: text becomes chunks, a finish event's reason waits for the one terminal chunk at [DONE] or EOF, and an error ends the stream
 pub(super) fn agent_chunks(
     mut body: BodyStream,
     id: String,
@@ -73,7 +73,7 @@ pub(super) fn agent_chunks(
 ) -> BoxStream<'static, Chunk> {
     async_stream::stream! {
         let mut parser = SseParser::default();
-        let mut finished = false;
+        let mut received: Option<String> = None;
         let mut open = true;
         while open {
             let read = body.next().await;
@@ -92,16 +92,21 @@ pub(super) fn agent_chunks(
                 }) else {
                     return;
                 };
-                if piece.is_finished || !piece.text.is_empty() {
-                    finished |= piece.is_finished;
-                    let reason = piece.is_finished.then_some(piece.finish_reason);
-                    yield chunk(id.clone(), created, model.clone(), delta(None, Some(piece.text)), reason);
+                // CustomStreamWrapper stops at the first empty chunk after a finish reason
+                if received.is_some() && piece.text.is_empty() {
+                    open = false;
+                    break;
+                }
+                if piece.is_finished {
+                    received = Some(piece.finish_reason);
+                }
+                if !piece.text.is_empty() {
+                    yield chunk(id.clone(), created, model.clone(), delta(None, Some(piece.text)), None);
                 }
             }
         }
-        if !finished {
-            yield chunk(id, created, model, delta(None, None), Some(STOP.to_owned()));
-        }
+        let reason = received.unwrap_or_else(|| STOP.to_owned());
+        yield chunk(id, created, model, delta(None, None), Some(reason));
     }
     .boxed()
 }

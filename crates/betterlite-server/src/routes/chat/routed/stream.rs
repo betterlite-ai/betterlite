@@ -103,7 +103,9 @@ async fn refresh(outcome: &mut MessagesOutcome) -> Result<(), RoutedError> {
 fn routed_items(source: SharedSource, hidden: &JsonMap, group: Option<String>) -> RoutedItems {
     let mut metadata = decision_object(hidden);
     if let (Some(name), Some(Json::Object(extra))) = (group, metadata.get_mut(ADDITIONAL_HEADERS)) {
-        extra.insert(MODEL_GROUP.to_owned(), Json::Text(name));
+        extra
+            .entry(MODEL_GROUP.to_owned())
+            .or_insert(Json::Text(name));
     }
     RoutedItems(Mutex::new(Some(source.items)), metadata)
 }
@@ -148,20 +150,8 @@ pub(in crate::routes::chat) async fn event(
         Some(StreamItem::Bytes(bytes)) => Ok(bytes.to_vec()),
         Some(StreamItem::Text(text)) => Ok(text.into_bytes()),
         Some(StreamItem::Chunk(chunk)) => {
-            let group = match hidden.get(ADDITIONAL_HEADERS) {
-                Some(Json::Object(extra)) => extra.get(MODEL_GROUP).cloned(),
-                None
-                | Some(
-                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
-                ) => None,
-            };
+            // an adopted chunk brings its own attempt's additional_headers, model group included
             hidden.extend(chunk.hidden);
-            // an adopted chunk brings its own additional_headers, and the generator still reads the group the route stamped
-            if let (Some(name), Some(Json::Object(extra))) =
-                (group, hidden.get_mut(ADDITIONAL_HEADERS))
-            {
-                extra.entry(MODEL_GROUP.to_owned()).or_insert(name);
-            }
             serde_json::to_vec(&chunk.body).map_err(|error| relay_failure(&error))
         }
         None => Ok(b"[DONE]".to_vec()),

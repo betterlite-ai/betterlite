@@ -2,8 +2,8 @@ use std::sync::PoisonError;
 use std::{io, mem};
 
 use betterlite_core::operation::chat::ChatStreamAnswer;
+use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::TaxonomyError;
-use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -12,7 +12,7 @@ use betterlite_openai::stream::{
     event::{StreamEvent, parse_event},
 };
 use betterlite_redact::secret::Redactor;
-use betterlite_router_ports::completion_ports::stream_codec::{Live, parse_error};
+use betterlite_router_ports::completion_ports::stream_codec::{ChunkError, Live, parse_error};
 use betterlite_sdk::router_completion::types::RouterError;
 use futures_util::{StreamExt as _, stream};
 use opentelemetry::Context;
@@ -78,7 +78,7 @@ fn read_failure(error: SseError) -> RouterError {
     RouterError::from(failure.classify())
 }
 
-fn decode(payload: &[u8], redactor: &Redactor) -> Result<Json, RouterError> {
+fn decode(payload: &[u8], redactor: &Redactor) -> Result<Json, ChunkError> {
     let mut raw = serde_json::from_slice(payload).map_err(parse_error)?;
     if let Json::Object(fields) = &mut raw {
         fields.shift_remove("_hidden_params");
@@ -86,9 +86,9 @@ fn decode(payload: &[u8], redactor: &Redactor) -> Result<Json, RouterError> {
             && error != Json::Null
             && let Ok(Some(StreamEvent::Error(event))) = parse_event(payload, "", true)
         {
-            // CustomStreamWrapper raises OpenAIError(status_code, message) into exception_type's openai branch
+            // CustomStreamWrapper raises OpenAIError(status_code, message) into exception_type, timeout phrases first
             let message = redactor.redact_internal_details(&event.message);
-            let input = OpenaiExceptionInput {
+            let input = DispatchInput::Raw(Box::new(RawException {
                 model: String::new(),
                 custom_llm_provider: "openai".to_owned(),
                 error_str: message.clone(),
@@ -96,8 +96,12 @@ fn decode(payload: &[u8], redactor: &Redactor) -> Result<Json, RouterError> {
                 status_code_is_synthesized: false,
                 message: Some(message),
                 body: None,
-            };
-            return Err(RouterError::from(map_openai_exception(&input)));
+                exception_type: "OpenAIError".to_owned(),
+            }));
+            return Err(ChunkError {
+                error: RouterError::from(dispatch(&input, redactor)),
+                original_status: Some(event.status_code),
+            });
         }
     }
     Ok(raw)

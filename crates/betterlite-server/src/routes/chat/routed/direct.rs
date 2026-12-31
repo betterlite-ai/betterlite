@@ -92,7 +92,11 @@ struct DirectChunks {
 #[async_trait]
 impl RouterStream for DirectChunks {
     async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
-        self.items.next().await.transpose()
+        self.items
+            .next()
+            .await
+            .transpose()
+            .map_err(|failed| failed.error)
     }
 
     async fn close(&mut self) {

@@ -63,7 +63,23 @@ pub(super) fn router_failure(error: RouterError) -> StreamFailure {
     }
 }
 
-pub type Chunks = BoxStream<'static, Result<Json, RouterError>>;
+// A failed read, with the status the provider sent before exception_type mapped it: _handle_stream_fallback_error checks both
+#[derive(Debug)]
+pub struct ChunkError {
+    pub error: RouterError,
+    pub original_status: Option<u16>,
+}
+
+impl From<RouterError> for ChunkError {
+    fn from(error: RouterError) -> Self {
+        Self {
+            error,
+            original_status: None,
+        }
+    }
+}
+
+pub type Chunks = BoxStream<'static, Result<Json, ChunkError>>;
 
 // A single attempt owns the upstream iterator while the SDK passes its JSON metadata to the wrapper.
 #[derive(Default)]
