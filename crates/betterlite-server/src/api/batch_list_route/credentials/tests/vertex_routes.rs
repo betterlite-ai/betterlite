@@ -171,40 +171,27 @@ async fn live_batch_model() {
     assert!(!claims.contains("inline@"), "{claims}");
 }
 
+fn fleet_row(name: &str, server: &Serving) -> String {
+    let info = if name == "inactive" {
+        "inactive, supported_environments: [development]"
+    } else {
+        name
+    };
+    let base = format!("http://{}", server.address);
+    let extra = format!("vertex_project: {name}-project, vertex_credentials: 'ACCOUNT'");
+    account(&vertex("fleet", info, &base, &extra), "ACCOUNT", name)
+}
+
 #[tokio::test]
 async fn live_batch_targets() {
     let active = serve(page("active-project", "701"), Duration::ZERO).unwrap();
     let late = serve(page("named-project", "702"), Duration::ZERO).unwrap();
     let inactive = serve(page("inactive-project", "700"), Duration::ZERO).unwrap();
-    let row = |id: &str, server: &Serving, extra: &str| {
-        format!(
-            "  - model_name: fleet\n    litellm_params: {{model: vertex_ai/gemini-2.5-flash, api_base: 'http://{}', vertex_location: us-central1, {extra}}}\n    model_info: {{id: {id}{}}}\n",
-            server.address,
-            if id == "inactive" {
-                ", supported_environments: [development]"
-            } else {
-                ""
-            }
-        )
-    };
-    let startup = format!(
-        "{}{}",
-        row(
-            "inactive",
-            &inactive,
-            "vertex_project: inactive-project, vertex_credentials: 'INACTIVE'"
-        ),
-        row(
-            "active",
-            &active,
-            "vertex_project: active-project, vertex_credentials: 'ACTIVE'"
-        ),
-    );
     let config = account(CREDENTIALS, "NAMED", "named");
-    let rows = account(
-        &account(&startup, "INACTIVE", "inactive"),
-        "ACTIVE",
-        "active",
+    let rows = format!(
+        "{}{}",
+        fleet_row("inactive", &inactive),
+        fleet_row("active", &active)
     );
     let env = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
     let server = boot(&Scenario {
@@ -212,11 +199,9 @@ async fn live_batch_targets() {
         env,
     });
     let gateway = router(Arc::clone(&server), Router::new(), Router::new());
-    add_after_startup(
-        &server,
-        &config,
-        &row("late", &late, "litellm_credential_name: named"),
-    );
+    let base = format!("http://{}", late.address);
+    let row = vertex("fleet", "late", &base, "litellm_credential_name: named");
+    add_after_startup(&server, &config, &row);
     let body = list(gateway, "target_model_names=fleet", StatusCode::OK).await;
     let first = body.find(r#""id":"701""#).unwrap();
     assert!(body.find(r#""id":"702""#).unwrap() > first, "{body}");
@@ -398,26 +383,9 @@ async fn live_batch_targets_concurrent() {
     let quick = serve(page("quick-project", "832"), Duration::ZERO).unwrap();
     let impostor = serve(page("impostor-project", "833"), Duration::ZERO).unwrap();
     let config = account(CREDENTIALS, "NAMED", "named");
-    let rows = format!(
-        "{}{}",
-        vertex(
-            "fleet",
-            "slow",
-            &format!("http://{}", slow.address),
-            "vertex_project: slow-project, vertex_credentials: 'SLOW'"
-        ),
-        vertex(
-            "fleet",
-            "quick",
-            &format!("http://{}", quick.address),
-            "vertex_project: quick-project, vertex_credentials: 'QUICK'"
-        ),
-    );
+    let rows = format!("{}{}", fleet_row("slow", &slow), fleet_row("quick", &quick));
     let server = boot(&Scenario {
-        config: format!(
-            "{config}{}",
-            account(&account(&rows, "SLOW", "slow"), "QUICK", "quick")
-        ),
+        config: format!("{config}{rows}"),
         env: BTreeMap::new(),
     });
     let gateway = router(Arc::clone(&server), Router::new(), Router::new());
