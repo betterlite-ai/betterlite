@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 use serde_json::Number;
 
 use super::support::{FakeSleeper, RecordingTarget, request};
@@ -74,6 +75,29 @@ async fn retry_one_means_a_single_call() {
         .unwrap_err();
     assert_eq!(target.call_map().len(), 1);
     assert_eq!(error.to_string(), "first down");
+}
+
+// the wrapper sets the last exception's timeout to the call's timeout, and a null one to nothing
+#[rstest]
+#[case::set(r#"{"num_retries":2,"timeout":7.5}"#, Some(7.5_f64))]
+#[case::null(r#"{"num_retries":2,"timeout":null}"#, None)]
+#[tokio::test]
+async fn retry_stamps_the_calls_timeout_on_its_last_error(
+    #[case] call: &str,
+    #[case] stamped: Option<f64>,
+) {
+    let target = RecordingTarget::always_failing();
+    let sleeper = FakeSleeper::default();
+    let error = with_retries(&target, request(call), None, &sleeper)
+        .await
+        .unwrap_err();
+    assert_eq!(target.call_map().len(), 2);
+    let timeout = error.timeout.as_ref().and_then(|value| match value {
+        Json::Number(number) => number.as_f64(),
+        Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
+    });
+    assert_eq!(timeout, stamped);
+    assert!(!matches!(error.timeout, Some(Json::Null)));
 }
 
 #[test]
