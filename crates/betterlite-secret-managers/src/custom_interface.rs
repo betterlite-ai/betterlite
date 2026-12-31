@@ -3,7 +3,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 
-use betterlite_pyhost::json_values::{JsonObject, JsonValue};
+use betterlite_pyhost::json_values::JsonValue;
 use secrecy::SecretString;
 
 pub type CustomSecretFuture<'borrowed, T> =
@@ -64,19 +64,6 @@ impl From<JsonValue> for CustomValue {
             ),
         }
     }
-}
-
-// the optional_params a custom manager's read receives: the settings' model_dump, or None without settings
-#[must_use]
-pub fn optional_params_json(optional_params: Option<&CustomParams>) -> JsonValue {
-    optional_params.map_or(JsonValue::Null, |params| {
-        JsonValue::Object(
-            params
-                .iter()
-                .map(|(name, value)| (name.clone(), JsonValue::from(value)))
-                .collect::<JsonObject>(),
-        )
-    })
 }
 
 #[derive(Debug)]

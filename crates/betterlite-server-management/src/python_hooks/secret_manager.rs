@@ -7,8 +7,7 @@ use betterlite_pyhost::call_error::PythonError;
 use betterlite_pyhost::callable_handle::CallableHandle;
 use betterlite_pyhost::host::PythonHost;
 use betterlite_secret_managers::custom_interface::{
-    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
-    CustomSecretOperation, optional_params_json,
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager, CustomSecretOperation,
 };
 use betterlite_secret_managers::custom_loader::{
     CustomSecretManagerRuntime, load_custom_secret_manager,
@@ -18,7 +17,7 @@ use secrecy::SecretString;
 
 use self::calls::{
     call_error, decode_async_answer, instantiate_manager, load_manager_class, operation_failure,
-    prepare_async_call, sync_read_in_hooks,
+    optional_params_json, prepare_async_call, sync_read_in_hooks,
 };
 use super::deadline::HOOK_DEADLINE;
 use super::{HooksError, HooksRuntime, PythonHooks, StartClaim};

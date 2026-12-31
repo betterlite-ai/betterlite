@@ -1,11 +1,12 @@
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::io;
 use std::sync::Arc;
 
-use betterlite_pyhost::json_values::{JsonValue, to_object};
+use betterlite_pyhost::json_values::JsonValue;
 use betterlite_secret_managers::custom_interface::{
     CustomOperationFailure, CustomParams, CustomSecretError, CustomSecretFuture,
-    CustomSecretManager, CustomSecretOperation, optional_params_json,
+    CustomSecretManager, CustomSecretOperation,
 };
 use pyo3::types::{PyAnyMethods as _, PyDict, PyDictMethods as _};
 use pyo3::{Bound, Py, PyAny, PyResult, Python};
@@ -36,13 +37,14 @@ impl CustomSecretManager for PythonCustomManager {
     ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
         let object = Arc::clone(&self.object);
         let name = secret_name.to_owned();
-        let params = optional_params_json(optional_params);
+        let params_text = params_json(CustomSecretOperation::AsyncRead, optional_params);
         Box::pin(async move {
+            let params = params_text?;
             let runtime = Handle::try_current()
                 .map_err(|source| host_failure(CustomSecretOperation::AsyncRead, source))?;
             let read = runtime.spawn_blocking(move || {
                 Python::attach(|py| {
-                    let coroutine = read_call(py, object.bind(py), ASYNC_READ, &name, &params);
+                    let coroutine = read_call(py, object.bind(py), ASYNC_READ, &name, params);
                     let answer = coroutine
                         .and_then(|pending| py.import("asyncio")?.call_method1("run", (pending,)));
                     answer_text(ASYNC_READ, &raised(py, ASYNC_READ, answer)?)
@@ -60,9 +62,9 @@ impl CustomSecretManager for PythonCustomManager {
         secret_name: &str,
         optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
-        let params = optional_params_json(optional_params);
+        let params = params_json(CustomSecretOperation::SyncRead, optional_params)?;
         Python::attach(|py| {
-            let answer = read_call(py, self.object.bind(py), SYNC_READ, secret_name, &params);
+            let answer = read_call(py, self.object.bind(py), SYNC_READ, secret_name, params);
             answer_text(SYNC_READ, &raised(py, SYNC_READ, answer)?)
         })
         .map_err(|error| custom_failure(CustomSecretOperation::SyncRead, error))
@@ -74,12 +76,33 @@ fn read_call<'py>(
     object: &Bound<'py, PyAny>,
     method: &'static str,
     secret_name: &str,
-    params: &JsonValue,
+    params: Option<String>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let keywords = PyDict::new(py);
     keywords.set_item("secret_name", secret_name)?;
-    keywords.set_item("optional_params", to_object(py, params)?)?;
+    let loaded = match params {
+        Some(text) => py.import("json")?.call_method1("loads", (text,))?,
+        None => py.None().into_bound(py),
+    };
+    keywords.set_item("optional_params", loaded)?;
     object.call_method(method, (), Some(&keywords))
+}
+
+// B10461's conversion, then json.loads on the Python side
+fn params_json(
+    operation: CustomSecretOperation,
+    optional_params: Option<&CustomParams>,
+) -> Result<Option<String>, CustomSecretError> {
+    let Some(params) = optional_params else {
+        return Ok(None);
+    };
+    let entries: BTreeMap<&str, JsonValue> = params
+        .iter()
+        .map(|(name, value)| (name.as_str(), JsonValue::from(value)))
+        .collect();
+    serde_json::to_string(&entries)
+        .map(Some)
+        .map_err(|source| host_failure(operation, source))
 }
 
 fn host_failure<Source>(operation: CustomSecretOperation, source: Source) -> CustomSecretError
