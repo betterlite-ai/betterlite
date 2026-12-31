@@ -377,7 +377,7 @@ def test_setting_defaults_match_litellm() -> None:
     assert differing == []
 
 
-def test_model_settings_dump_as_litellm_does() -> None:
+def test_model_settings_match() -> None:
     ours = _members(betterlite)
     theirs = _members(litellm)
     for name in MODEL_SETTINGS:
