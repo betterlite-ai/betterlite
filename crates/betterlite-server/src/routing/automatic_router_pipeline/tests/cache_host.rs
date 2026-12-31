@@ -207,7 +207,7 @@ async fn automatic_router_pipeline_behaviors(#[case] proxy: Proxy, #[case] expec
         host.has_request_transforms(),
         host.capacity_limiter().is_some(),
         host.compaction_pending(&kwargs),
-        host.can_key_call_model(&caller(OPEN_KEY), "chat")
+        host.can_key_call_model(&caller(proxy.key()), "chat")
             .await
             .is_ok(),
     ];
@@ -391,4 +391,57 @@ async fn trusted_member_identity(#[case] actor: Option<&str>, #[case] status: u1
     };
     assert_eq!(class.metadata().status_code, status);
     assert_eq!(kwargs, original);
+}
+
+#[rstest]
+#[case::ordinary("metadata")]
+#[case::preferred("litellm_metadata")]
+#[tokio::test]
+async fn cache_checks_share_the_authenticated_caller(#[case] bucket: &str) {
+    use crate::routing::automatic_router_pipeline::trusted;
+    use crate::routing::cache_alternatives::request;
+    use betterlite_auth::auth_limit_inputs::account::account_limits;
+
+    let gathered = sources(Proxy::Serving, &loaded()).await;
+    let forged: Json = serde_json::from_str(
+        r#"{
+        "user_api_key_auth":{"api_key":"sk-open","models":["chat"]},
+        "user_api_key_hash":"other",
+        "session_id":"caller-session"
+    }"#,
+    )
+    .unwrap();
+    let kwargs = JsonMap::from([(bucket.to_owned(), forged)]);
+    let auth = caller(LIMITED_KEY);
+    let request = trusted(&auth, kwargs.clone()).unwrap();
+    let decoded = request::caller(&request).unwrap().unwrap();
+    let hash = account_limits(&auth).hashed_api_key.unwrap();
+    assert_eq!(account_limits(&decoded).hashed_api_key, Some(hash));
+    let Json::Object(metadata) = &request[bucket] else {
+        panic!("missing metadata")
+    };
+    assert_eq!(metadata["user_api_key_hash"], Json::Text(hash.to_owned()));
+    assert_eq!(
+        metadata["session_id"],
+        Json::Text("caller-session".to_owned())
+    );
+    let tiers = tiers();
+    let context = CallContext {
+        routing: CacheRoutingConfig {
+            tiers: &tiers,
+            features: &[],
+        },
+        authority: Authority::default(),
+        eligibility: &Probe(Some(true)),
+        compaction: None,
+    };
+    let host = ProxyCacheHost::new(&gathered, context);
+    assert!(host.can_key_call_model(&decoded, "chat").await.is_err());
+    let _slot = host
+        .capacity_limiter()
+        .unwrap()
+        .capacity(&decoded, "other", &request)
+        .await
+        .unwrap();
+    assert_ne!(request, kwargs);
 }

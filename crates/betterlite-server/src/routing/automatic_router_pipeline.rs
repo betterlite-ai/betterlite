@@ -10,8 +10,10 @@ mod tests;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::auth_limit_inputs::account::account_limits;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_intake::parse_turn_off_message_logging;
+use betterlite_core::api::request_metadata_safety::metadata::metadata_name_from_data;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_privacy::PrivacyContext;
@@ -31,7 +33,6 @@ use betterlite_router::routing_plugins::PluginMessages;
 use betterlite_router::routing_plugins::pipeline::run_routing_plugins;
 use betterlite_router::semantic_router::service::AutoRouter;
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
-use betterlite_router::tag_routing::request::metadata_variable_name;
 use betterlite_sdk::router_completion::ports::CallCompaction;
 use rand::Rng;
 use tokio::sync::Mutex;
@@ -136,14 +137,7 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
             raw_messages: transcode(call.messages.unwrap_or_default()).map_err(internal)?,
             structured_messages: transcode(&structured).map_err(internal)?,
         };
-        let key = metadata_variable_name(&transcode(call.request_kwargs).map_err(internal)?);
-        let slot = call
-            .request_kwargs
-            .entry(key.to_owned())
-            .or_insert_with(|| Json::Object(JsonMap::new()));
-        let Json::Object(metadata) = slot else {
-            return Err(failure(400, "invalid routing metadata".to_owned()));
-        };
+        let metadata = routing_metadata(call.request_kwargs)?;
         run_routing_plugins(&router.routing_plugins, candidates, messages, metadata)
             .await
             .map_err(internal)?;
@@ -160,17 +154,13 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
         else {
             return Ok(());
         };
-        // A JSON object in caller-supplied metadata cannot establish a trusted identity.
-        let mut metadata = JsonMap::new();
-        if let Some(auth) = self.service.caller {
-            let mut fields: JsonMap = transcode(auth).map_err(internal)?;
-            fields.retain(|_, value| !matches!(value, Json::Null));
-            metadata.insert("user_api_key_auth".to_owned(), Json::Object(fields));
-        }
-        let trusted = JsonMap::from([("metadata".to_owned(), Json::Object(metadata))]);
+        let identity = match self.service.caller {
+            Some(auth) => trusted(auth, JsonMap::new())?,
+            None => JsonMap::new(),
+        };
         check(
             self.service.state,
-            Check::Inference(&selected.to_json(), &trusted),
+            Check::Inference(&selected.to_json(), &identity),
         )
         .await
         .map_err(|error| failure(error.rejection().status.as_u16(), error.to_string()))
@@ -215,4 +205,28 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
         complexity::route(self, strategy, marker, call).await
     }
+}
+
+// Only this copy reaches member checks or the cache chooser. Caller-supplied metadata cannot establish identity.
+fn trusted(auth: &UserAPIKeyAuth, mut kwargs: JsonMap) -> Result<JsonMap, ErrorClass> {
+    let metadata = routing_metadata(&mut kwargs)?;
+    let mut fields: JsonMap = transcode(auth).map_err(internal)?;
+    fields.retain(|_, value| !matches!(value, Json::Null));
+    metadata.insert("user_api_key_auth".to_owned(), Json::Object(fields));
+    let hash = account_limits(auth)
+        .hashed_api_key
+        .map_or(Json::Null, |value| Json::Text(value.to_owned()));
+    metadata.insert("user_api_key_hash".to_owned(), hash);
+    Ok(kwargs)
+}
+
+fn routing_metadata(kwargs: &mut JsonMap) -> Result<&mut JsonMap, ErrorClass> {
+    let name = metadata_name_from_data(kwargs).as_str();
+    let slot = kwargs
+        .entry(name.to_owned())
+        .or_insert_with(|| Json::Object(JsonMap::new()));
+    let Json::Object(metadata) = slot else {
+        return Err(failure(400, "invalid routing metadata".to_owned()));
+    };
+    Ok(metadata)
 }

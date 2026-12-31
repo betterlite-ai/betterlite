@@ -60,12 +60,8 @@ impl ServingRouter for Serving<'_> {
         &mut self,
         _repository: &ModelRepository<'_>,
     ) -> Result<ReconcileOutcome, ReloadFailure> {
-        Ok(self
-            .0
-            .model_sync
-            .deployment_sync
-            .add_deployment_locked()
-            .await)
+        let sync = &self.0.model_sync.deployment_sync;
+        Ok(sync.add_deployment_locked().await)
     }
 }
 
@@ -79,22 +75,17 @@ impl WriteReload for SyncReload<'_> {
                 return clear_cache(gate, router.as_mut(), Some(repository)).await;
             }
             // Creation refreshes UI settings before the sync service takes the lock.
-            self.shared
-                .model_sync
-                .deployment_sync
-                .add_with_outcome()
-                .await
+            let sync = &self.shared.model_sync.deployment_sync;
+            sync.add_with_outcome().await
         };
         let mut outcome = timeout(RELOAD_DEADLINE, reload).await.inspect_err(|elapsed| {
             tracing::warn!(%elapsed, "the router reload after a model write did not finish in time");
         }).unwrap_or_default();
         outcome.live_after.get_or_insert_with(|| {
-            self.shared
-                .router
-                .get()
-                .map_or_else(BTreeSet::new, |active| {
-                    active.catalog_snapshot().id_index.keys().cloned().collect()
-                })
+            let Some(active) = self.shared.router.get() else {
+                return BTreeSet::new();
+            };
+            active.catalog_snapshot().id_index.keys().cloned().collect()
         });
         outcome
     }

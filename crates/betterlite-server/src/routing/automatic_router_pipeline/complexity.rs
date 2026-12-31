@@ -1,3 +1,5 @@
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use std::sync::Arc;
 
 use betterlite_config::sections::Section as _;
@@ -10,7 +12,9 @@ use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::complexity::{
     ComplexityCall, ComplexityPorts, ResolveItem, decide, placement,
 };
-use betterlite_router::cache_cost_routing::PreRoutingResponse;
+use betterlite_router::cache_cost_routing::{
+    CacheAwareChoice, CachedModelChooser, ChooseCached, PreRoutingResponse,
+};
 use betterlite_router::complexity_pipeline::turn::{PendingCompaction, Semantic};
 use betterlite_router::complexity_pipeline::{Observations, PipelineError};
 use betterlite_router::complexity_placement_gates::vision::CatalogVision;
@@ -25,7 +29,9 @@ use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
-use super::{Attempt, ServerHook, Surface, caller_request, failure, internal, messages, resources};
+use super::{
+    Attempt, ServerHook, Surface, caller_request, failure, internal, messages, resources, trusted,
+};
 use crate::routing::cache_alternatives::CacheAlternatives;
 use crate::routing::cache_alternatives::config::CacheRoutingConfig;
 use crate::routing::cache_cost_routing::CacheCostRoutingService;
@@ -83,12 +89,29 @@ pub(super) async fn route(
     attempt.classify(call, strategy, &ports).await
 }
 
+struct TrustedChooser<'call> {
+    caller: &'call UserAPIKeyAuth,
+    alternatives: CacheAlternatives<ProxyCacheHost<'call>>,
+}
+
+#[async_trait]
+impl CachedModelChooser for TrustedChooser<'_> {
+    async fn choose(&self, request: ChooseCached<'_>) -> Option<CacheAwareChoice> {
+        let kwargs = trusted(self.caller, request.request_kwargs.clone()).ok()?;
+        let authenticated = ChooseCached {
+            request_kwargs: &kwargs,
+            ..request
+        };
+        self.alternatives.choose(authenticated).await
+    }
+}
+
 fn alternatives<'frame>(
     service: &ServerHook<'frame>,
     strategy: &'frame ComplexityStrategy,
     authority: Authority<'frame>,
     source: &'frame CacheRoutingSources,
-) -> CacheAlternatives<ProxyCacheHost<'frame>> {
+) -> TrustedChooser<'frame> {
     let request = CallContext {
         routing: CacheRoutingConfig {
             tiers: &strategy.resolved.tiers,
@@ -98,8 +121,10 @@ fn alternatives<'frame>(
         eligibility: service.eligibility,
         compaction: service.compaction,
     };
-    CacheAlternatives {
-        host: ProxyCacheHost::new(source, request),
+    let host = ProxyCacheHost::new(source, request);
+    TrustedChooser {
+        caller: &source.caller,
+        alternatives: CacheAlternatives { host },
     }
 }
 
@@ -143,12 +168,8 @@ fn cache_settings(
     let settings = raw
         .convert(&attempt.service.state.shared.environment)
         .map_err(internal)?;
-    Ok(settings
-        .deployments
-        .first()
-        .copied()
-        .flatten()
-        .unwrap_or_default())
+    let configured = settings.deployments.into_iter().next().flatten();
+    Ok(configured.unwrap_or_default())
 }
 
 impl Attempt<'_> {

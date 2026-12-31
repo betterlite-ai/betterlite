@@ -236,15 +236,14 @@ async fn only_current_encrypted_task_goes_native(#[case] current: bool) {
         );
     }
     let input = Json::List(items);
-    let answer = route(
+    let reply = route(
         &state,
         Surface::Responses,
         None,
         Some(&input),
         &Health(false),
-    )
-    .await
-    .unwrap();
+    );
+    let answer = reply.await.unwrap();
     assert_eq!(answer.model, "fast");
     assert_eq!(*judge.0.lock().unwrap(), [current.then_some(encrypted)]);
 }

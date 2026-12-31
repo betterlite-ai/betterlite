@@ -68,7 +68,7 @@ pub struct CacheRoutingSources {
     counter: AnthropicCountTokensHandler<ProxiedClient>,
     limiter: Option<Arc<RateLimitPreCallHook>>,
     rule: Arc<EntityModelRule>,
-    caller: UserAPIKeyAuth,
+    pub(super) caller: UserAPIKeyAuth,
     max_recurse_depth: i64,
     billing: BillingClock,
     clock: Clock,
@@ -264,7 +264,7 @@ impl CacheRoutingHost for ProxyCacheHost<'_> {
 
     async fn can_key_call_model(
         &self,
-        _caller: &UserAPIKeyAuth,
+        caller: &UserAPIKeyAuth,
         model: &str,
     ) -> Result<(), EntityModelAccessError> {
         let rule = &self.sources.rule;
@@ -286,6 +286,6 @@ impl CacheRoutingHost for ProxyCacheHost<'_> {
             now: (rule.now)(),
         };
         let requested = RequestedModels::One(model.to_owned());
-        can_key_call_resolved_model(&requested, &self.sources.caller, &context, &deps).await
+        can_key_call_resolved_model(&requested, caller, &context, &deps).await
     }
 }
