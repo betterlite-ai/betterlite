@@ -103,14 +103,19 @@ impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let otel_v2_enabled = telemetry::otel_v2_enabled(&shared.environment);
-        let transport = telemetry::management_transport(
+        let mut startup_error = None;
+        let management = telemetry::management_transport(
             config,
             &shared.environment,
             &shared.client.policy,
             otel_v2_enabled,
-        );
+        )
+        .unwrap_or_else(|error| {
+            startup_error = Some(Arc::new(error));
+            None
+        });
         let shutdown = CancellationToken::new();
-        let (catalog, mut runtime) = catalog(
+        let (catalog, runtime) = catalog(
             CatalogInputs {
                 config: Arc::new(config.clone()),
                 http: shared.http.clone(),
@@ -122,15 +127,11 @@ impl Slot {
             },
             shared,
         );
-        let management = transport.unwrap_or_else(|error| {
-            runtime = Err(Arc::new(error));
-            None
-        });
         Self {
             management,
-            runtime,
+            runtime: startup_error.map_or(runtime, Err),
             otel_v2_enabled,
-            catalog: Arc::new(catalog),
+            catalog,
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
             server: Arc::new(ServerLoggers {
                 callbacks: CallbackLoggers::new(config, shared),
@@ -161,9 +162,7 @@ impl Slot {
         if self.server.generic_only.contains(name) {
             return None;
         }
-        if name == "otel"
-            && let Some(adapter) = &self.management
-        {
+        if let ("otel", Some(adapter)) = (name, &self.management) {
             return Some(Arc::clone(&adapter.logger));
         }
         self.catalog.existing(name)
@@ -223,13 +222,14 @@ fn track_shutdown(shared: &Shared, token: CancellationToken) -> DropGuard {
     token.drop_guard()
 }
 
+// ServerState construction is infallible. The server checks this result before resolving callbacks.
 type BuiltRuntime = Result<Arc<LoggerRuntime>, Arc<TelemetryError>>;
 
-fn catalog(inputs: CatalogInputs, shared: &Shared) -> (LoggerCatalog, BuiltRuntime) {
+fn catalog(inputs: CatalogInputs, shared: &Shared) -> (Arc<LoggerCatalog>, BuiltRuntime) {
     let runtime = telemetry::build(&inputs, shared.trace_exporters.clone()).map_err(Arc::new);
     let mut catalog = LoggerCatalog::new(inputs).with_zerobus(shared.live_secrets.clone());
     if let Ok(active) = &runtime {
         catalog = catalog.with_runtime(Arc::clone(active));
     }
-    (catalog, runtime)
+    (Arc::new(catalog), runtime)
 }
