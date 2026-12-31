@@ -18,7 +18,7 @@ use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream;
 use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::stream::BodyStream;
-use betterlite_http::proxy::{ProxiedClient, StreamResponse, UpstreamResponse};
+use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
 use h2::{Error as H2Error, Reason};
@@ -26,7 +26,6 @@ use hyper::Error as HyperError;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use super::super::bridge::wiring::EncodedFactory;
 use super::super::stream_logging::{GatewayStreamSeams, StreamLog};
 use super::{NativeRequest, PortError, transport};
 use crate::app::inference::failure_logging::FailureExit;
@@ -37,8 +36,6 @@ pub(in super::super) struct StreamServices {
     pub(in super::super) registry: Arc<StreamRegistry>,
     pub(in super::super) limits: Result<RelayLimits, RelayConfigError>,
     pub(in super::super) httpx: bool,
-    pub(in super::super) factory: Option<EncodedFactory>,
-    pub(in super::super) encoded: OnceCell<ProxiedClient>,
     pub(in super::super) next_id: fn() -> Uuid,
 }
 

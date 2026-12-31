@@ -5,7 +5,7 @@ use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
+use betterlite_http::proxy::pool::{ClientChoice, ClientPool, PoolError};
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -34,6 +34,9 @@ use uuid::Uuid;
 
 use self::entry::{EntryInputs, EntrySections, resolve_entry};
 use self::vertex_embedding::VertexEmbeddingSetupError;
+use crate::routes::anthropic_messages::gateway::bridge::clients::{
+    install_stream_client, uses_httpx,
+};
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::azure_runtime;
 use crate::state::shared::Shared;
@@ -244,7 +247,8 @@ fn outbound_client(
     let default_tls = TlsPolicy::resolve(config, environment, None)?;
     let network_mock = config.sections.openai_mock_transport.network_mock;
     let mut client = match pool.select(None, network_mock, &default_tls, &policy)? {
-        ClientChoice::Supplied(client) | ClientChoice::Pooled(client) => client,
+        ClientChoice::Supplied(client) => return Ok(client),
+        ClientChoice::Pooled(client) => client,
         ClientChoice::Mock => {
             let mut mocked = pool.client(&default_tls, &policy)?;
             mocked.network_mock = true;
@@ -264,6 +268,10 @@ fn outbound_client(
         if let Some(last) = by_deployment.get_mut(id) {
             last.deployments = Arc::new(rows);
         }
+    }
+    if uses_httpx(&default_tls, config, environment)? {
+        install_stream_client(&client, &default_tls, &mut by_deployment)
+            .map_err(PoolError::from)?;
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)

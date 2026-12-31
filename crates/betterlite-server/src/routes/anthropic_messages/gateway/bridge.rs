@@ -37,6 +37,7 @@ use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 
+pub(crate) mod clients;
 mod failure;
 pub(super) mod logging;
 pub(super) mod summary;

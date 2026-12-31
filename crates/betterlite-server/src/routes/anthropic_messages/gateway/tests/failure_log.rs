@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
+use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,9 +12,10 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::base_builder;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_state::LoggingState;
@@ -40,22 +42,26 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::super::GatewayRouterMessages;
+use super::super::bridge::clients::stream_client;
 use super::super::bridge::logging::message_exception;
 use super::super::port::stream::host_stream;
 use super::bridge_log::{fixture, streamed, summary_fixture};
 use super::pending::register_pending;
 use super::{
-    COMPLETION, GatewayMessagesDispatch, answer_of, answering, anthropic_config, anthropic_request,
-    anthropic_yaml, chat_config, clock, error_of, no_interceptors, object, openai_request, text_of,
+    COMPLETION, GatewayMessagesDispatch, MESSAGE, answer_of, answering, anthropic_config,
+    anthropic_request, anthropic_yaml, chat_config, clock, error_of, no_interceptors, object,
+    openai_request, text_of,
 };
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::tests::support::{
     CALL_ID, DispatchReply, harness, hidden, logging_state, message_body, request,
 };
 use crate::app::inference::router_completion::proxy_seam;
+use crate::app::inference::router_completion::tests::state_from;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::messages_call::{Context, MessagesCallError};
@@ -152,6 +158,14 @@ fn bind_request(
         .unwrap()
 }
 
+fn routed_request(base: &str) -> MessagesDispatchInput {
+    let mut input: MessagesDispatchInput = serde_json::from_str(&format!(
+        r#"{{"request":{{"model":"anthropic/claude-3-haiku-20240307","messages":[{{"role":"user","content":"hi"}}],"max_tokens":16,"api_base":"{base}"}}}}"#
+    )).unwrap();
+    input.request.as_mut().unwrap().api_key = Some(SecretString::from("sk-provider"));
+    input
+}
+
 #[tokio::test]
 async fn gateway_failure_log_a_routed_native_failure_uses_the_bound_log() {
     let upstream = rejecting("500 Internal Server Error", ANTHROPIC_ERROR);
@@ -162,11 +176,7 @@ async fn gateway_failure_log_a_routed_native_failure_uses_the_bound_log() {
     let gateway = GatewayRouterMessages::new(&server, &seam).unwrap();
     let state = Arc::new(Mutex::new(logging_state()));
     let bound = bind_request(&gateway, &state);
-    let mut input: MessagesDispatchInput = serde_json::from_str(&format!(
-        r#"{{"request":{{"model":"anthropic/claude-3-haiku-20240307","messages":[{{"role":"user","content":"hi"}}],"max_tokens":16,"api_base":"{base}"}}}}"#
-    )).unwrap();
-    input.request.as_mut().unwrap().api_key = Some(SecretString::from("sk-provider"));
-    let failure = bound.dispatch(input).await.err().unwrap();
+    let failure = bound.dispatch(routed_request(&base)).await.err().unwrap();
     assert_eq!(failure.status, Some(500));
     upstream.finish().unwrap();
     drain_tasks(&server).await;
@@ -348,7 +358,10 @@ async fn gateway_failure_log_distinguishes_http2_and_tcp_resets_after_headers(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tls = http2.is_some() && variable == HTTPX;
     let (scheme, settings) = if tls {
-        ("https", "litellm_settings: {ssl_verify: false}")
+        (
+            "https",
+            "litellm_settings: {ssl_verify: false, http2: true}",
+        )
     } else {
         ("http", "")
     };
@@ -577,20 +590,160 @@ async fn gateway_failure_log_httpx_gzip_crc_failure_over_http1() {
 }
 
 #[tokio::test]
-async fn gateway_failure_log_http2_uses_the_supplied_stream_transport() {
+async fn gateway_failure_log_nonstreaming_uses_the_decoding_client() {
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    gzip.write_all(MESSAGE.as_bytes()).unwrap();
+    let data = gzip.finish().unwrap();
+    let length = data.len();
+    let mut response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: gzip\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+    ).into_bytes();
+    response.extend(data);
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let base = format!("http://{}", upstream.address);
+    let server = stream_server(&base, "litellm_settings: {http2: true}", None);
+    let seen = record_failures(&server);
+    let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
+    let state = Arc::new(Mutex::new(logging_state()));
+    let answer = dispatch
+        .dispatch(anthropic_request(&base, ""), Some(state))
+        .await
+        .unwrap();
+    upstream.finish().unwrap();
+    drain_tasks(&server).await;
+    assert_eq!(text_of(&answer_of(answer)), Some("hello"));
+    assert!(seen.call_ids().is_empty());
+}
+
+#[test]
+fn gateway_failure_log_startup_preserves_duplicate_deployment_clients() {
+    let yaml = "model_list:
+  - model_name: first
+    model_info: {id: /v1/messages}
+    litellm_params: {model: openai/gpt-4o, ssl_verify: true}
+  - model_name: second
+    model_info: {id: /v1/messages}
+    litellm_params: {model: openai/gpt-4o, ssl_verify: false}";
+    let variables = BTreeMap::from([("LITELLM_HTTP2".to_owned(), "true".to_owned())]);
+    let server = state_from(yaml, &variables);
+    let base = &server.executor.client;
+    let variants = &base.deployments[MESSAGES_PATH].deployments;
+    let encoded = stream_client(base);
+    assert!(!ptr::eq(base, encoded));
+    assert!(Arc::ptr_eq(&base.policy, &encoded.policy));
+    assert!(TaskTracker::ptr_eq(&base.tracker, &encoded.tracker));
+    assert_eq!(encoded.limits.read_timeout, base.limits.read_timeout);
+    assert!(!Arc::ptr_eq(
+        &variants["0"].deployments,
+        &variants["1"].deployments
+    ));
+    let mut mocked = base.clone();
+    mocked.network_mock = true;
+    assert!(ptr::eq(stream_client(&mocked), &mocked));
+}
+
+#[test]
+fn gateway_failure_log_network_mock_keeps_the_mock_transport() {
+    let server = state_from(
+        "litellm_settings: {http2: true, network_mock: true}",
+        &BTreeMap::new(),
+    );
+    let base = &server.executor.client;
+    assert!(base.network_mock);
+    assert!(ptr::eq(stream_client(base), base));
+}
+
+#[tokio::test]
+async fn gateway_failure_log_router_prefers_the_supplied_call_client() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let base = format!("http://provider.invalid:{}", address.port());
-    let mut server = stream_server(&base, "", HTTPX);
+    let server = stream_server(&base, "litellm_settings: {http2: true}", None);
+    let transport = &server.executor.client;
+    let builder = base_builder()
+        .resolve("provider.invalid", address)
+        .http2_prior_knowledge()
+        .no_gzip();
+    let supplied = ProxiedClient::build(builder, &transport.policy, transport.limits).unwrap();
+    let mut input = routed_request(&base);
+    let call = input.request.as_mut().unwrap();
+    call.client = Some(supplied);
+    call.stream = true;
+    let first = Notify::new();
+    let request = routed_stream_failure(&server, input, &first);
+    let upstream = async {
+        let (socket, _peer) = listener.accept().await.unwrap();
+        end_after_chunk(socket, &first, &Http2End::ShortGzip).await;
+    };
+    timeout(Duration::from_secs(10), join(request, upstream))
+        .await
+        .unwrap();
+}
+
+async fn routed_stream_failure(
+    server: &Arc<ServerState>,
+    input: MessagesDispatchInput,
+    first: &Notify,
+) {
+    let runtime = shared_runtime(server).unwrap();
+    let seen = record_failures(server);
+    let seam = proxy_seam(server).unwrap();
+    let gateway = GatewayRouterMessages::new(server, &seam).unwrap();
+    let state = Arc::new(Mutex::new(logging_state()));
+    let bound = bind_request(&gateway, &state);
+    let MessagesNativeCallResult::Native(native) = bound.dispatch(input).await.unwrap().result
+    else {
+        panic!("expected native dispatch");
+    };
+    let MessagesEntryResult::Stream(mut body) = *native else {
+        panic!("expected a stream");
+    };
+    assert!(body.next_chunk().await.unwrap().is_some());
+    first.notify_one();
+    while let Ok(next) = body.next_chunk().await {
+        assert!(next.is_some(), "the routed reader missed the failure");
+    }
+    drop(body);
+    runtime.worker.flush().await;
+    drain_tasks(server).await;
+    assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+    assert!(seen.total_tokens()[0] >= 7_i64);
+    let held = state.lock().unwrap();
+    let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
+    let information = &details["standard_logging_object"]["error_information"];
+    assert_eq!(information["error_class"], "InvalidBodyLengthError");
+}
+
+#[rstest]
+#[case::custom_connection(false)]
+#[case::supplied_transport(true)]
+#[tokio::test]
+async fn gateway_failure_log_http2_uses_the_supplied_stream_transport(
+    #[case] replace_transport: bool,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let base = format!("http://provider.invalid:{}", address.port());
+    let settings = if replace_transport {
+        "litellm_settings: {http2: true}"
+    } else {
+        ""
+    };
+    let mut server = stream_server(&base, settings, HTTPX);
     let state = Arc::get_mut(&mut server).unwrap();
-    let client = base_builder()
+    let transport = &mut Arc::get_mut(&mut state.executor).unwrap().client;
+    let builder = base_builder()
         .no_proxy()
         .resolve("provider.invalid", address)
         .http2_prior_knowledge()
-        .no_gzip()
-        .build()
-        .unwrap();
-    Arc::get_mut(&mut state.executor).unwrap().client.client = client;
+        .no_gzip();
+    if replace_transport {
+        assert!(!ptr::eq(stream_client(transport), transport));
+        *transport = ProxiedClient::build(builder, &transport.policy, transport.limits).unwrap();
+    } else {
+        transport.client = builder.build().unwrap();
+    }
+    assert!(ptr::eq(stream_client(transport), transport));
     let first = Notify::new();
     let request = assert_stream_failure(&server, &base, "InvalidBodyLengthError", &first);
     let upstream = async {

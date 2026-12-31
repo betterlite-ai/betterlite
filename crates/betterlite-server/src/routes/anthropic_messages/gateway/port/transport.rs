@@ -11,37 +11,33 @@ use axum::body::Body;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::stream::BodyStream;
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
-use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
 use http::{Request, Response, Version};
 use tower::{ServiceExt as _, service_fn};
 use tower_http::decompression::Decompression;
 
-use super::{NativeRequest, PortError};
+use super::super::bridge::clients::stream_client;
+use super::{Call, NativeRequest};
 
-pub(super) async fn client(
-    request: &NativeRequest,
-    streaming: bool,
-) -> Result<&ProxiedClient, PortError> {
+pub(super) fn client<'request>(
+    request: &'request NativeRequest,
+    call: &'request Call,
+) -> &'request ProxiedClient {
     let base = &request.host.anthropic.client;
-    let Some(services) = &request.streams else {
-        return Ok(base);
-    };
-    let Some(factory) = services.factory.as_ref().filter(|_| streaming) else {
-        return Ok(base);
-    };
-    services
-        .encoded
-        .get_or_try_init(|| async {
-            let build = Arc::clone(factory);
-            base.tracker
-                .spawn_blocking(move || build())
-                .await
-                .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?
-                .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))
-        })
-        .await
+    if let Some(supplied) = &call.client {
+        return supplied;
+    }
+    if call.stream
+        && request
+            .streams
+            .as_ref()
+            .is_some_and(|services| services.httpx)
+    {
+        stream_client(base)
+    } else {
+        base
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
