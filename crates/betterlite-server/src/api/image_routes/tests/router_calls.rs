@@ -640,8 +640,12 @@ async fn bedrock_edit_only_exposes_adapter_headers_on_success() {
 async fn black_forest_labs_ready_poll_keeps_raw_headers_for_failures_only() {
     let ready = r#"{"status":"Ready","result":{"sample":"https://example.com/image.png"}}"#;
     let submit = r#"{"polling_url":"https://api.bfl.ai/poll"}"#;
+    let first = [
+        ("x-request-id", "submission"),
+        ("x-ratelimit-remaining-requests", "8"),
+    ];
     let upstream = serve_each(vec![
-        reply("200 OK", &HEADERS, submit),
+        reply("200 OK", &first, submit),
         reply("200 OK", &HEADERS, ready),
     ])
     .unwrap();
@@ -656,6 +660,9 @@ async fn black_forest_labs_ready_poll_keeps_raw_headers_for_failures_only() {
     };
     let submitted = client.post(request).await.unwrap();
     assert_eq!(submitted.status, 200);
+    let initial = lock(&client.record).headers.clone().unwrap();
+    assert_eq!(initial.get("x-request-id"), Some("submission"));
+    assert_eq!(initial.get("x-ratelimit-remaining-requests"), Some("8"));
     let url = Url::parse(&format!("http://{}/poll", upstream.address)).unwrap();
     let response = client.get(url, HeaderMap::new()).await.unwrap();
     assert_eq!(response.status, 200);
@@ -670,4 +677,123 @@ async fn black_forest_labs_ready_poll_keeps_raw_headers_for_failures_only() {
     assert!(!success.contains_key("llm_provider-x-request-id"));
     assert!(!success.contains_key("x-ratelimit-remaining-requests"));
     upstream.finish().unwrap();
+}
+
+#[rstest]
+#[case::vertex_generation("vertex_ai/gemini-2.5-flash-image", art_generation(), false)]
+#[case::gemini_generation("gemini/gemini-2.5-flash-image", art_generation(), false)]
+#[case::vertex_edit("vertex_ai/gemini-2.5-flash-image", media_edit(), true)]
+#[case::gemini_edit("gemini/gemini-2.5-flash-image", media_edit(), true)]
+#[tokio::test]
+async fn google_image_headers_follow_the_operation(
+    #[case] model: &str,
+    #[case] request: Request<Body>,
+    #[case] is_edit: bool,
+) {
+    let extra = "headers: {x-vendor-id: base-only, x-overlay: old}
+      extra_headers: {x-probe: forwarded, x-overlay: new, X-Goog-Api-Key: custom, Content-Type: application/custom}";
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, GOOGLE_REPLY)]).unwrap();
+    let fixture = fixture(upstream.address, Provider(model, extra));
+    let response = send(&fixture, request).await;
+    assert_eq!(response.status, 200, "{:?}", response.body);
+    let sent = upstream.finish().unwrap();
+    let head = sent[0].head.to_lowercase();
+    assert_eq!(head.contains("x-vendor-id: base-only"), is_edit);
+    assert!(head.contains("x-overlay: new"));
+    assert!(!head.contains("x-overlay: old"));
+    assert!(head.contains("x-probe: forwarded"));
+    if model.starts_with("gemini/") && !is_edit {
+        assert!(head.contains("x-goog-api-key: sk-test-key"));
+        assert!(head.contains("content-type: application/json"));
+        assert!(!head.contains("custom"));
+    } else {
+        assert!(head.contains("x-goog-api-key: custom"));
+        assert!(head.contains("content-type: application/custom"));
+        assert!(!head.contains("x-goog-api-key: sk-test-key"));
+    }
+}
+
+#[rstest]
+#[case("gemini/gemini-2.5-flash-image")]
+#[case("vertex_ai/gemini-2.5-flash-image")]
+#[tokio::test]
+async fn google_generation_omits_dropped_extra_headers(#[case] model: &str) {
+    let extra = "extra_headers: {x-probe: dropped}\n      additional_drop_params: [extra_headers]";
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, GOOGLE_REPLY)]).unwrap();
+    let fixture = fixture(upstream.address, Provider(model, extra));
+    let result = send(&fixture, art_generation()).await;
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    let sent = upstream.finish().unwrap();
+    assert!(!sent[0].head.to_lowercase().contains("x-probe:"));
+}
+
+fn counted_headers(count: usize) -> BTreeMap<String, String> {
+    (0..count)
+        .map(|id| (format!("x-field-{id}"), "v".to_owned()))
+        .collect()
+}
+
+fn byte_headers(bytes: usize) -> BTreeMap<String, String> {
+    let second = bytes.checked_sub(32_770).unwrap();
+    BTreeMap::from([
+        ("x-one".to_owned(), "a".repeat(32_760)),
+        ("x-two".to_owned(), "b".repeat(second)),
+    ])
+}
+
+fn with_headers(fields: &BTreeMap<String, String>) -> Request<Body> {
+    let encoded = serde_json::to_string(fields).unwrap();
+    let body = format!(r#"{{"model":"art","prompt":"paint","extra_headers":{encoded}}}"#);
+    generation_request("/images/generations", &body)
+}
+
+#[rstest]
+#[case::below_count(counted_headers(255))]
+#[case::at_count(counted_headers(256))]
+#[case::below_bytes(byte_headers(65_535))]
+#[case::at_bytes(byte_headers(65_536))]
+#[tokio::test]
+async fn google_generation_accepts_bounded_headers(#[case] fields: BTreeMap<String, String>) {
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, GOOGLE_REPLY)]).unwrap();
+    let fixture = fixture(
+        upstream.address,
+        Provider("gemini/gemini-2.5-flash-image", ""),
+    );
+    let response = send(&fixture, with_headers(&fields)).await;
+    assert_eq!(response.status, 200, "{:?}", response.body);
+    let sent = upstream.finish().unwrap();
+    let head = &sent[0].head;
+    assert!(
+        fields
+            .iter()
+            .all(|(name, value)| head.contains(&format!("{name}: {value}\r\n")))
+    );
+}
+
+#[rstest]
+#[case::above_count(with_headers(&counted_headers(257)), String::new())]
+#[case::above_bytes(with_headers(&byte_headers(65_537)), String::new())]
+#[case::above_http_capacity(with_headers(&counted_headers(32_769)), String::new())]
+#[case::merged_edit(media_edit(), format!("headers: {}\n      extra_headers: {{x-other: one}}", serde_json::to_string(&counted_headers(256)).unwrap()))]
+#[tokio::test]
+async fn excessive_image_headers_fail_before_connecting(
+    #[case] request: Request<Body>,
+    #[case] extra: String,
+) {
+    let denied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fixture = fixture(
+        denied.local_addr().unwrap(),
+        Provider("gemini/gemini-2.5-flash-image", &extra),
+    );
+    let response = timeout(Duration::from_secs(5), send(&fixture, request))
+        .await
+        .unwrap();
+    assert_envelope(&response, (400, "invalid_request_error"));
+    assert!(
+        error_field(&response, "message")
+            .as_str()
+            .unwrap()
+            .contains("extra_headers")
+    );
+    assert!(denied.accept().now_or_never().is_none());
 }
