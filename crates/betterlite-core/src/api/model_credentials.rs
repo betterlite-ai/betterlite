@@ -3,6 +3,7 @@ use std::error::Error;
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_models::controls::call_params::{TRUSTED_CREDENTIALS_KEY, TrustedCredentials};
 use betterlite_models::decisions::Json;
@@ -22,6 +23,8 @@ pub const DEFAULT_OPERATION_CONTEXT: &str = "file operation";
 // The detail the router check answers with; it is an HTTPException and has no error type of its own
 pub const ROUTER_MISSING_DETAIL: &str = "Router not initialized. Cannot use model-based routing.";
 
+pub type MetadataPins = Result<TrustedCredentials, Box<ProxyException>>;
+
 // Router.get_deployment_credentials_with_provider, answered by whichever router the server hands the file and batch routes
 pub trait CredentialSource {
     type Error: Error + Send + Sync + 'static;
@@ -34,6 +37,26 @@ pub trait CredentialSource {
 
     fn provider_secret(&self, _model_id: &str, _team_id: Option<&str>) -> Option<SecretString> {
         None
+    }
+
+    // Metadata can pass private fields to storage. Provider listing copies its credentials into request data.
+    fn for_metadata(&self) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    fn metadata_pins(self) -> Option<MetadataPins>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    // a source built before the router was installed answers as a missing router until one is
+    fn installed(&self) -> bool {
+        true
     }
 }
 
@@ -89,7 +112,7 @@ pub fn get_credentials_for_model<Source>(
 where
     Source: CredentialSource,
 {
-    let Some(router) = source else {
+    let Some(router) = source.filter(|installed| installed.installed()) else {
         return Err(CredentialLookupError::RouterMissing);
     };
     let found = router

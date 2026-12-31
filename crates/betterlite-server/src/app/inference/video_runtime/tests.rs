@@ -140,8 +140,8 @@ pub(crate) fn video_router(config: &Config) -> ProxyRouter {
     }
     let azure = &config.sections.azure_credentials;
     for index in &azure.explicit_token_rows {
-        let row = parts.entries.get_mut(*index).unwrap();
-        let credentials = azure.deployments.get(*index).unwrap();
+        let row = &mut parts.entries[*index];
+        let credentials = &azure.deployments[*index];
         for (name, value) in [
             ("client_id", &credentials.client_id),
             ("tenant_id", &credentials.tenant_id),

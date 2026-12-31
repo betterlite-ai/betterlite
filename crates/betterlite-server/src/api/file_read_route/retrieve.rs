@@ -15,6 +15,7 @@ use betterlite_core::api::file_upload_options::managed;
 use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
 use betterlite_core::api::model_credentials::apply_team_trusted;
 use betterlite_core::api::model_credentials::prepare_data_with_credentials;
+use betterlite_core::api::model_credentials::{CredentialSource, MetadataPins};
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::{
     controls::call_params::TrustedCredentials, model_registration::JsonObject,
@@ -82,8 +83,11 @@ where
     flow.pre_call(RouteType::FileRetrieve).await?;
 
     let hints = request::model_hints(query, &flow.parts.headers, &flow.data);
+    let catalog = flow.state.catalog.as_deref();
+    let private = catalog.and_then(CredentialSource::for_metadata);
+    let source = private.as_ref().or(catalog);
     let routing = handle_model_based_routing(
-        flow.state.catalog.as_deref(),
+        source,
         flow.state.grants.as_ref(),
         &RoutingRequest {
             file_id,
@@ -101,7 +105,7 @@ where
         return model_read(
             flow,
             file_id,
-            credentials,
+            (credentials, private),
             routing.model.unwrap_or_default(),
             routing.original_file_id,
         )
@@ -114,8 +118,9 @@ where
 
     let selected = flow.provider(provider_path, query, Some("openai"))?;
     let provider = selected.as_deref().unwrap_or("openai");
-    let trusted = prepare_team_read(flow, provider)?;
-    flow.finish_retrieve(file_id.to_owned(), provider, trusted, None)
+    let trusted = prepare_team_read(flow, provider, source)?;
+    let pins = private.and_then(CredentialSource::metadata_pins);
+    flow.finish_retrieve(file_id.to_owned(), provider, (trusted, pins), None)
         .await
 }
 
@@ -142,12 +147,12 @@ where
 async fn model_read<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
     file_id: &str,
-    credentials: JsonObject,
+    (credentials, private): (JsonObject, Option<Catalog>),
     model: String,
     original_file_id: Option<String>,
 ) -> Result<Response, Failure>
 where
-    Catalog: Send + Sync,
+    Catalog: CredentialCatalog + Send + Sync,
     Grants: Send + Sync,
 {
     let provider = flow::provider::credentials_provider(&credentials).map_err(Failure::Refused)?;
@@ -165,13 +170,15 @@ where
         requested: file_id,
         original: original_file_id.as_deref(),
     };
-    flow.finish_retrieve(called, &provider, trusted, Some(routed))
+    let pins = private.and_then(CredentialSource::metadata_pins);
+    flow.finish_retrieve(called, &provider, (trusted, pins), Some(routed))
         .await
 }
 
 fn prepare_team_read<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
     custom_llm_provider: &str,
+    catalog: Option<&Catalog>,
 ) -> Result<Option<TrustedCredentials>, Failure>
 where
     Catalog: CredentialCatalog,
@@ -183,7 +190,7 @@ where
     };
     let trusted = apply_team_trusted(
         &mut data,
-        flow.state.catalog.as_deref(),
+        catalog,
         flow.principal,
         custom_llm_provider,
         &team.get(),
@@ -208,9 +215,12 @@ where
         &mut self,
         file_id: String,
         provider: &str,
-        trusted: Option<TrustedCredentials>,
+        (mut trusted, private): (Option<TrustedCredentials>, Option<MetadataPins>),
         routed: Option<RoutedFile<'_>>,
     ) -> Result<Response, Failure> {
+        if let (Some(target), Some(fields)) = (&mut trusted, private) {
+            *target = fields.map_err(|error| Failure::Refused(FileReadFailure::Proxy(error)))?;
+        }
         let mut kwargs = request::read_kwargs(&self.data, provider);
         if let Some(key) = trusted.as_ref().and_then(|pins| pins.values.get("api_key")) {
             kwargs.api_key = Some(key.clone());
