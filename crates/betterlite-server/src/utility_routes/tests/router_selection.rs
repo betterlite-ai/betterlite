@@ -12,7 +12,7 @@ use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::state::ServerState;
 
-pub(super) fn routed(config: &Config) -> Arc<ServerState> {
+pub(crate) fn routed(config: &Config) -> Arc<ServerState> {
     let state = state_for(config);
     assert!(install_router(&state, false));
     router_calls(&state).unwrap();

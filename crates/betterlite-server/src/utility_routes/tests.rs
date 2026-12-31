@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 #[path = "tests/router_selection.rs"]
-mod router_selection;
+pub(super) mod router_selection;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
