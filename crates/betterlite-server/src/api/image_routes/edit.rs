@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use std::mem;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::{Extension, Request};
 use axum::http::header::CONTENT_TYPE;
@@ -22,7 +23,8 @@ use crate::request_form::decode_request_form;
 
 use super::edit_outbound::EditCall;
 use super::success::{
-    Answer, deployment_or_failure, execute_edit, failure_response, optional_fields,
+    Answer, deployment_or_failure, dispatch, failure_response, optional_fields, reported_cost,
+    respond,
 };
 use super::{ImageState, Incoming, error, read};
 
@@ -147,7 +149,10 @@ async fn finish(
         call_id: incoming.call_id.as_str(),
         entry: "image_edit",
     };
-    execute_edit(state, operation, &answer, &calls).await
+    let dispatched = dispatch(state, operation, &answer).await;
+    let headers = mem::take(&mut *calls.headers.lock().unwrap_or_else(PoisonError::into_inner));
+    let result = dispatched.map(|body| (body, reported_cost(&headers)));
+    respond(state, &answer, result, &headers).await
 }
 
 fn upload_field(name: &str) -> Option<&'static str> {

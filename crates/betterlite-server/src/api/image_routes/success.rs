@@ -1,5 +1,3 @@
-use std::mem;
-use std::sync::PoisonError;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -10,7 +8,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
-use betterlite_core::operation::{CallResult, Operation};
+use betterlite_core::operation::{CallResult, Entry, Operation};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -24,7 +22,6 @@ use crate::api::response_tail::header_input;
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
 use crate::routing::simple_shuffle::pick_deployment;
 
-use super::edit_outbound::EditCall;
 use super::{ImageState, Incoming, error};
 
 // B8399 owns the proxy's hook and status services; the route keeps their four effects behind this port
@@ -62,53 +59,43 @@ pub(super) async fn execute(
     operation: Operation,
     answer: &Answer<'_>,
 ) -> Response {
-    let result = dispatch(state, operation).await.and_then(|call| {
-        let CallResult::ImageGeneration(mut generated) = call else {
-            return Err(DispatchError::NotBuilt {
-                entry: answer.entry,
-            });
-        };
-        let headers = provider_headers(&mut generated.body);
-        Ok((generated.body, reported_cost(&headers)))
+    let result = dispatch(state, operation, answer).await.map(|mut body| {
+        let cost = reported_cost(&provider_headers(&mut body));
+        (body, cost)
     });
     // image_generation gives get_custom_headers only the cost, never the provider's additional headers.
     respond(state, answer, result, &AdditionalHeaders::new()).await
 }
 
-pub(super) async fn execute_edit(
+pub(super) async fn dispatch(
     state: &ImageState,
     operation: Operation,
     answer: &Answer<'_>,
-    calls: &EditCall,
-) -> Response {
-    let dispatched = dispatch(state, operation).await;
-    let headers = mem::take(&mut *calls.headers.lock().unwrap_or_else(PoisonError::into_inner));
-    let result = dispatched.and_then(|call| {
-        let CallResult::ImageEdit(mut edited) = call else {
-            return Err(DispatchError::NotBuilt {
-                entry: answer.entry,
-            });
-        };
-        // OpenAI-compatible replies can carry arbitrary fields. Only the edit port can supply headers.
-        if let Json::Object(body) = &mut edited.body {
-            body.shift_remove("_hidden_params");
-        }
-        Ok((edited.body, reported_cost(&headers)))
-    });
-    respond(state, answer, result, &headers).await
-}
-
-async fn dispatch(state: &ImageState, operation: Operation) -> Result<CallResult, DispatchError> {
+) -> Result<Json, DispatchError> {
     let context = CallContext::start(CallInputs {
         now: SystemTime::now,
         id: Uuid::new_v4,
         deadline: None,
         privacy: false,
     });
-    state.dispatch.execute(operation, &context).await
+    let entry = operation.entry();
+    let result = state.dispatch.execute(operation, &context).await?;
+    match (entry, result) {
+        (Entry::ImageGeneration, CallResult::ImageGeneration(generated)) => Ok(generated.body),
+        (Entry::ImageEdit, CallResult::ImageEdit(mut edited)) => {
+            // OpenAI-compatible replies can carry arbitrary fields. Only the edit port can supply headers.
+            if let Json::Object(body) = &mut edited.body {
+                body.shift_remove("_hidden_params");
+            }
+            Ok(edited.body)
+        }
+        _other => Err(DispatchError::NotBuilt {
+            entry: answer.entry,
+        }),
+    }
 }
 
-async fn respond(
+pub(super) async fn respond(
     state: &ImageState,
     answer: &Answer<'_>,
     executed: Result<(Json, Option<JsonValue>), DispatchError>,
@@ -182,7 +169,7 @@ fn provider_headers(reply: &mut Json) -> AdditionalHeaders {
     AdditionalHeaders::new()
 }
 
-fn reported_cost(headers: &AdditionalHeaders) -> Option<JsonValue> {
+pub(super) fn reported_cost(headers: &AdditionalHeaders) -> Option<JsonValue> {
     if let Some(Json::Number(cost)) = headers.get(RESPONSE_COST_HEADER) {
         return Some(JsonValue::Number(cost.clone()));
     }
