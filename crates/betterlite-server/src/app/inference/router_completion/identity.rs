@@ -246,7 +246,7 @@ fn provider_settings(
     (Some(legacy), None)
 }
 
-fn isolated(
+pub(super) fn isolated(
     shared: &ChatCalls,
     client: ProxiedClient,
     mock: MockSettings,

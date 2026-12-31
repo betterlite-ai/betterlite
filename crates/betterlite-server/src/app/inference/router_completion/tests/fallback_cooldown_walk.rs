@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use axum::extract::FromRequestParts as _;
 use axum::http::Request;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as ProviderRequest;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_logging::logging_failure::FailureClock;
 use betterlite_logging::logging_state::events::{LoggingEvent, should_run_logging};
@@ -23,6 +24,7 @@ use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use chrono::{DateTime, FixedOffset};
 use rcgen::generate_simple_self_signed;
@@ -35,6 +37,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::MutexGuard;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
+use tokio_util::task::TaskTracker;
 use tracing::instrument::WithSubscriber as _;
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
@@ -52,6 +55,7 @@ use crate::app::inference::router_completion::assemble_completion;
 use crate::app::inference::router_completion::chat_target::LoggedTarget;
 use crate::app::inference::router_completion::chat_target::tests::target as logged_target;
 use crate::app::inference::router_completion::identity::TLS_INITIALIZATION;
+use crate::server::chat_setup::vertex_embedding::vertex_chat_runtime;
 use crate::state::ServerState;
 
 const SERVER_ERROR: &str = r#"{"error":{"message":"failed","type":"server_error"}}"#;
@@ -80,7 +84,7 @@ fn groups_with_backup(address: SocketAddr, model: &str, params: &str, target: &s
     litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: primary-key}}
   - model_name: backup
     model_info: {{id: dep-backup}}
-    litellm_params: {{model: {model}, {params}}}
+    litellm_params: {{model: '{model}', {params}}}
 router_settings:
   num_retries: 0
   cooldown_time: 30.0
@@ -257,6 +261,7 @@ enum Preparation {
     Ready(&'static str),
     Azure(Arc<RecordingReader>),
     Text(Arc<AtomicBool>),
+    Transport(TaskTracker),
 }
 
 impl Preparation {
@@ -270,6 +275,8 @@ impl Preparation {
                 .iter()
                 .any(|name| name == "AZURE_OPENAI_API_KEY"),
             Self::Text(transformed) => transformed.load(Ordering::SeqCst),
+            // Only a fully prepared request holds the backup client's HTTP lease.
+            Self::Transport(leases) => !leases.is_empty(),
         }
     }
 }
@@ -288,7 +295,7 @@ impl FailureClock for AttemptClock {
             let prepared = self.handle.state.try_lock().unwrap();
             assert_eq!(prepared.custom_llm_provider.as_deref(), Some(provider));
         }
-        // The 80 seconds of preparation elapse only when the actual credential lookup or prompt transform has run.
+        // The simulated 80 seconds elapse only when the provider has finished preparation.
         if seconds == BACKUP_API && !self.preparation.finished() {
             seconds = BACKUP_START;
         }
@@ -861,4 +868,101 @@ async fn fallback_cooldown_keeps_the_text_bridge_answer(#[case] stream: bool) {
     let sent = upstream.finish().unwrap();
     assert_eq!(sent[0].line, "POST /v1/completions HTTP/1.1");
     assert_eq!(json_request(&sent[0].body)["stream"], Json::Bool(stream));
+}
+
+fn backup_transport(state: &mut ServerState) -> TaskTracker {
+    let chat = Arc::get_mut(&mut state.executor).unwrap();
+    let tasks = TaskTracker::new();
+    chat.vertex_chat = vertex_chat_runtime(&state.config, chat, &tasks, &state.shared).unwrap();
+    let backup = &chat.deployments[1].model_id;
+    let clients = Arc::make_mut(&mut chat.client.deployments);
+    let client = clients.get_mut(backup).unwrap();
+    client.tracker = TaskTracker::new();
+    client.tracker.clone()
+}
+
+async fn prepared_backup(
+    model: &str,
+    credentials: &str,
+    secrets: Option<LiveSecrets>,
+) -> ProviderRequest {
+    let upstream = serve_each(vec![
+        reply("500 Internal Server Error", &HEADERS, SERVER_ERROR),
+        reply("408 Request Timeout", &HEADERS, PROVIDER_TIMEOUT),
+    ])
+    .unwrap();
+    let params = format!("api_base: 'http://{}'{credentials}", upstream.address);
+    let groups = groups_with_backup(upstream.address, model, &params, "backup");
+    let mut state = cooldown_state(&format!("{groups}  allowed_fails: 0\n"));
+    let raw = Arc::get_mut(&mut state).unwrap();
+    if let Some(live) = secrets {
+        let runtime = raw.anthropic_runtime.runtime.as_mut().unwrap();
+        Arc::get_mut(runtime).unwrap().secrets = live;
+    }
+    let tracker = backup_transport(raw);
+    assert!(tracker.is_empty());
+    early_timeout_after_preparation(&state, Preparation::Transport(tracker.clone())).await;
+    assert!(tracker.is_empty());
+    let mut sent = upstream.finish().unwrap();
+    assert_eq!(sent.len(), 2);
+    sent.pop().unwrap()
+}
+
+#[tokio::test]
+async fn fallback_cooldown_anthropic_credentials_precede_the_timeout_window() {
+    let reader = Arc::new(RecordingReader::default());
+    reader.answers.lock().unwrap().insert(
+        "ANTHROPIC_API_KEY".to_owned(),
+        "loaded-anthropic-key".to_owned(),
+    );
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let sent = prepared_backup("anthropic/claude-3-haiku-20240307", "", Some(secrets)).await;
+    assert!(
+        reader
+            .reads
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "ANTHROPIC_API_KEY")
+    );
+    assert!(sent.head.contains("loaded-anthropic-key"));
+    assert!(sent.line.starts_with("POST /v1/messages"));
+}
+
+#[tokio::test]
+async fn fallback_cooldown_vertex_gemini_token_precedes_the_timeout_window() {
+    let pem = include_str!(
+        "../../../../utility_routes/provider_counter/vertex/fixtures/service_account_key.pem"
+    );
+    let key = pem.replace('\n', "\\n");
+    let account = format!(
+        r#"{{"type":"service_account","project_id":"oracle-project","private_key_id":"key-id","private_key":"{key}","client_email":"sa@oracle-project.iam.gserviceaccount.com","universe_domain":"oracle.example"}}"#
+    );
+    let credentials = format!(
+        ", vertex_project: oracle-project, vertex_location: us-central1, vertex_credentials: '{account}'"
+    );
+    let sent = prepared_backup("vertex_ai/gemini-2.5-flash", &credentials, None).await;
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer ")
+    );
+    assert!(json_request(&sent.body).contains_key("contents"));
+}
+
+#[tokio::test]
+async fn fallback_cooldown_bedrock_converse_signing_precedes_the_timeout_window() {
+    let credentials = ", aws_access_key_id: test-access, aws_secret_access_key: test-secret, aws_region_name: us-east-1";
+    let sent = prepared_backup(
+        "bedrock/converse/anthropic.claude-3-sonnet-20240229-v1:0",
+        credentials,
+        None,
+    )
+    .await;
+    assert!(sent.line.contains("/converse "));
+    assert!(
+        sent.head
+            .contains("AWS4-HMAC-SHA256 Credential=test-access/")
+    );
+    assert!(json_request(&sent.body).contains_key("messages"));
 }

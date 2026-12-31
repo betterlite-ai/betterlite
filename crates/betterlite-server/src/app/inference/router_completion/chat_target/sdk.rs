@@ -149,12 +149,12 @@ impl ChatTarget {
         let bridge = self.client.bridge();
         // Client initialization is bounded separately. Each provider send gets the selected timeout.
         let deadline = Deadline(deployment.timeout);
-        let provider = Arc::clone(&calls);
+        let (provider, logging) = handoff::attach(calls, &deployment, log);
+        let usage = provider.executor.mock.usage;
         let mut inner = self
             .client
             .target(deployment, &bridge, &deadline, provider)?;
-        inner.mock.usage = calls.executor.mock.usage;
-        let logging = handoff::attach(&mut inner, calls, log);
+        inner.mock.usage = usage;
         let prepared = Prepared(logging);
         inner.ports.logging = &prepared;
         inner.ports.model_metadata = self;

@@ -16,10 +16,10 @@ use tokio_util::task::TaskTracker;
 use crate::error::HttpError;
 use crate::proxy::limits::{ReadError, TransportLimits, check_headers, read_bounded};
 use crate::proxy::outbound::OutboundRequest;
-use crate::proxy::redirect::RedirectCookies;
 use crate::proxy::transport_error::TransportError;
 use crate::tls::{TlsError, apply_policy};
 
+pub mod handoff;
 pub mod limits;
 pub mod mock;
 pub mod model_info;
@@ -47,6 +47,7 @@ pub struct ProxiedClient {
     pub deployments: Arc<BTreeMap<String, Self>>,
     // litellm_settings.network_mock: requests are answered by the OpenAI mock transport and never leave the host
     pub network_mock: bool,
+    pub handoff: Option<Arc<dyn handoff::Handoff>>,
 }
 
 pub fn base_builder() -> ClientBuilder {
@@ -128,6 +129,7 @@ impl ProxiedClient {
             tracker: TaskTracker::new(),
             deployments: Arc::default(),
             network_mock: false,
+            handoff: None,
         })
     }
 
@@ -199,27 +201,6 @@ impl ProxiedClient {
                 _token: token,
             },
         ))
-    }
-
-    async fn exchange(
-        &self,
-        built: Request,
-        lease: stream::Lease,
-        follow: Follow,
-        cookies: Option<RedirectCookies>,
-    ) -> Result<StreamResponse, TransportError> {
-        let response = match (self.network_mock, follow) {
-            (true, _) => mock::respond(&built).map_err(TransportError::Mock)?,
-            // boxed so the hop state machine does not ride inside every caller's future
-            (false, Follow::Redirects) => Box::pin(redirect::follow(self, built, cookies)).await?,
-            (false, Follow::Never) => self
-                .client
-                .execute(built)
-                .await
-                .map_err(TransportError::sending)?,
-        };
-        check_headers(response.headers(), self.limits.header_bytes)?;
-        Ok(StreamResponse { response, lease })
     }
 
     pub async fn send(&self, request: OutboundRequest) -> Result<StreamResponse, TransportError> {
