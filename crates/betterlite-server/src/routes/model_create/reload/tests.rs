@@ -81,6 +81,35 @@ impl ModelEviction for CountingSync {
     }
 }
 
+use betterlite_config::types::Config;
+
+fn repository<'db>(stores: &'db RoutedStores, config: &Config) -> ModelRepository<'db> {
+    ModelRepository::new(
+        Some(stores.client()),
+        redis_config_change_publisher::<TableError>(None),
+        None,
+        codec(&config.general_settings.cipher),
+    )
+}
+
+fn counting_server(config: &Config, evictions: usize, stalls: bool) -> (Shared, Arc<CountingSync>) {
+    let entries = serde_json::from_str(r#"[
+        {"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","quality_router_config":{"available_models":["fast"],"default_model":"fast"}},"model_info":{"id":"marker","db_model":true}},
+        {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"plain","db_model":true}}
+    ]"#).unwrap();
+    let (_executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
+    assert!(shared.router.install(router_over(config, entries)));
+    let sync = Arc::new(CountingSync {
+        gate: shared.model_reconcile_lock.clone(),
+        calls: AtomicUsize::new(0),
+        stalls,
+        expected_evictions: evictions,
+    });
+    shared.model_sync.deployment_sync = Arc::<CountingSync>::clone(&sync);
+    shared.model_sync.eviction = Arc::<CountingSync>::clone(&sync);
+    (shared, sync)
+}
+
 #[rstest]
 #[case::created(0, Duration::ZERO)]
 #[case::patched(1, Duration::ZERO)]
@@ -90,27 +119,9 @@ impl ModelEviction for CountingSync {
 async fn automatic_router_pipeline_behaviors(#[case] evictions: usize, #[case] waited: Duration) {
     let stalls = !waited.is_zero();
     let config = empty_config();
-    let entries = serde_json::from_str(r#"[
-        {"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","quality_router_config":{"available_models":["fast"],"default_model":"fast"}},"model_info":{"id":"marker","db_model":true}},
-        {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"plain","db_model":true}}
-    ]"#).unwrap();
-    let (_executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
-    assert!(shared.router.install(router_over(&config, entries)));
-    let sync = Arc::new(CountingSync {
-        gate: shared.model_reconcile_lock.clone(),
-        calls: AtomicUsize::new(0),
-        stalls,
-        expected_evictions: evictions,
-    });
-    shared.model_sync.deployment_sync = Arc::<CountingSync>::clone(&sync);
-    shared.model_sync.eviction = Arc::<CountingSync>::clone(&sync);
+    let (shared, sync) = counting_server(&config, evictions, stalls);
     let database = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
-    let repo = ModelRepository::new(
-        Some(database.client()),
-        redis_config_change_publisher::<TableError>(None),
-        None,
-        codec(&config.general_settings.cipher),
-    );
+    let repo = repository(&database, &config);
     let (mut reload, before) = SyncReload::prepare(&shared, (evictions == 1).then_some(&repo));
     let ids = live_model_ids_snapshot(before.as_ref());
     assert_eq!(
@@ -143,7 +154,7 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::routing::strategy_registration::catalog::{Admission, release};
 use crate::routing::strategy_registration::{start, strategy_snapshot};
 use crate::state::ServerState;
-use crate::state::shared::StrategiesSlot;
+use crate::state::shared::{Shared, StrategiesSlot};
 use betterlite_prompts::message_content::Message;
 
 // In-memory DB rows behind the write port. The serving handle and tagged registry are the server's.
@@ -267,13 +278,8 @@ async fn patched_preference_changes_the_next_selection() {
     start(&state).await.unwrap();
     assert_eq!(selected(&state), "fast");
     let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
-    let repository = ModelRepository::new(
-        Some(stores.client()),
-        redis_config_change_publisher::<TableError>(None),
-        None,
-        codec(&state.config.general_settings.cipher),
-    );
-    let (mut reload, before) = SyncReload::prepare(&state.shared, Some(&repository));
+    let repo = repository(&stores, &state.config);
+    let (mut reload, before) = SyncReload::prepare(&state.shared, Some(&repo));
     let outcome = reload.reload_after_write().await;
     let previous = live_model_ids_snapshot(before.as_ref());
     assert_eq!(

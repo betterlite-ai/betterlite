@@ -37,7 +37,10 @@ pub async fn bounded_reload<F>(reload: F) -> ReconcileOutcome
 where
     F: Future<Output = ReconcileOutcome>,
 {
-    timeout(RELOAD_DEADLINE, reload).await.inspect_err(|elapsed| {
+    timeout(RELOAD_DEADLINE, reload)
+        .await
+        .inspect_err(|elapsed| {
             tracing::warn!(%elapsed, "the router reload after a model write did not finish in time");
-        }).unwrap_or_default()
+        })
+        .unwrap_or_default()
 }
