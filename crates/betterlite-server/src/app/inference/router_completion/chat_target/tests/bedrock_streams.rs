@@ -14,10 +14,11 @@ use chrono::NaiveDateTime;
 use secrecy::SecretString;
 use tracing::Level;
 
+use super::provenance::named_request;
 use super::selection::assert_bedrock_stream;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::router_completion;
-use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::health_readiness::tests::support::capture_logs;
 
 const EVENTS: &str =
@@ -46,9 +47,17 @@ fn shared_id_rows(address: SocketAddr) -> String {
     )
 }
 
-fn group_request(group: &str) -> RequestMap {
-    let mut request = chat_request();
-    request.insert("model".to_owned(), Json::Text(group.to_owned()));
+// The second group's request, with the caller's own static AWS keys as kwargs.
+fn caller_request(keys: (&str, &str, &str)) -> RequestMap {
+    let mut request = named_request("second");
+    request.extend(
+        [
+            ("aws_access_key_id", keys.0),
+            ("aws_secret_access_key", keys.1),
+            ("aws_session_token", keys.2),
+        ]
+        .map(|(name, value)| (name.to_owned(), Json::Text(value.to_owned()))),
+    );
     request
 }
 
@@ -100,13 +109,12 @@ fn assert_signed_by(sent: &Request, address: SocketAddr, keys: (&str, &str, &str
 // What one attempt left on its logging state, after checking the logging step ran and saw no key by name.
 async fn logged_attempt(router: &RouterCompletion, group: &str) -> String {
     let handle = logging(0.0);
-    assert_bedrock_stream(router, group_request(group), Some(&handle)).await;
+    assert_bedrock_stream(router, named_request(group), Some(&handle)).await;
     let attempt = handle.state.lock().unwrap();
     let Some(Json::Object(info)) = attempt.litellm_params.get("model_info") else {
         panic!("the attempt was not recorded on the logging state");
     };
     assert_eq!(info.get("id"), Some(&Json::Text("shared".to_owned())));
-    // the SDK's optional params are the handoff's passthrough, before the Bedrock request filter runs
     for name in [
         "aws_access_key_id",
         "aws_secret_access_key",
@@ -143,14 +151,16 @@ fn assert_row_private(texts: &[String], sent: &[Request], row: (&str, &str, &str
         assert!(!text.contains(secret), "{secret} leaked");
         assert!(!text.contains(token), "{token} leaked");
     }
-    let heads = sent.iter().map(|request| request.head.as_str());
-    assert!(heads.clone().all(|head| !head.contains(secret)));
+    assert!(sent.iter().all(|request| !request.head.contains(secret)));
+    let credential = format!("Credential={access}/");
     assert!(
-        heads
-            .clone()
-            .any(|head| header(head, "authorization").contains(access))
+        sent.iter()
+            .any(|request| header(&request.head, "authorization").contains(&credential))
     );
-    assert!(heads.any(|head| header(head, "x-amz-security-token") == token));
+    assert!(
+        sent.iter()
+            .any(|request| header(&request.head, "x-amz-security-token") == token)
+    );
 }
 
 #[tokio::test]
@@ -162,8 +172,8 @@ async fn signs_with_selected_row() {
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let [first_row, second_row] = ROWS;
-    assert_bedrock_stream(&router, group_request(first_row.0), None).await;
-    assert_bedrock_stream(&router, group_request(second_row.0), None).await;
+    assert_bedrock_stream(&router, named_request(first_row.0), None).await;
+    assert_bedrock_stream(&router, named_request(second_row.0), None).await;
     let sent = upstream.finish().unwrap();
     let [first, second] = sent.as_slice() else {
         panic!("each group sent one attempt");
@@ -181,22 +191,47 @@ async fn caller_keys_override_the_selected_row() {
     let state = state_from(&shared_id_rows(address), &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let mut request = group_request("second");
     let keys = ("caller-access", "caller-secret", "caller-token");
-    request.extend(
-        [
-            ("aws_access_key_id", keys.0),
-            ("aws_secret_access_key", keys.1),
-            ("aws_session_token", keys.2),
-        ]
-        .map(|(name, value)| (name.to_owned(), Json::Text(value.to_owned()))),
-    );
-    assert_bedrock_stream(&router, request, None).await;
+    assert_bedrock_stream(&router, caller_request(keys), None).await;
     let sent = upstream.finish().unwrap();
     let [only] = sent.as_slice() else {
         panic!("one attempt reached the provider");
     };
     assert_signed_by(only, address, keys);
+}
+
+// converse_handler.py resolves the stream's credentials from the same merged kwargs, through the Converse signer
+#[tokio::test]
+async fn converse_stream_signs_with_caller_keys() {
+    let answer = reply(
+        "400 Bad Request",
+        &[("content-type", "application/json")],
+        "{\"message\":\"rejected\"}",
+    );
+    let upstream = serve_each(vec![answer]).unwrap();
+    let rows = shared_id_rows(upstream.address).replace("chat_completions/test", "converse/test");
+    let state = state_from(&rows, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = caller_request(("caller-access", "caller-secret", "caller-token"));
+    request.insert("stream".to_owned(), Json::Bool(true));
+    // the 400 ends the stream; only the signed request matters here
+    let _rejected = router.acompletion(request, None, None).await;
+    let sent = upstream.finish().unwrap();
+    let [only] = sent.as_slice() else {
+        panic!("one attempt reached the provider");
+    };
+    assert_eq!(only.line, "POST /model/test/converse-stream HTTP/1.1");
+    let authorization = header(&only.head, "authorization");
+    assert!(
+        authorization.contains("Credential=caller-access/"),
+        "{authorization}"
+    );
+    assert_eq!(header(&only.head, "x-amz-security-token"), "caller-token");
+    assert!(
+        !only.head.contains("second-"),
+        "the startup row signed the Converse stream"
+    );
 }
 
 #[tokio::test]
