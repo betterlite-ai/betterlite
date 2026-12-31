@@ -21,9 +21,9 @@ use betterlite_auth::central_auth_checks::input::{EndUserFetch, UserFetch};
 use betterlite_auth::end_user_registry::EndUserRegistry;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -44,7 +44,7 @@ pub(super) struct EndUserRows {
     pub(super) rows: Option<Arc<DatabaseEndUsers>>,
     pub(super) cache: Arc<GatewayCache>,
     pub(super) registry: Arc<EndUserRegistry>,
-    pub(super) store: Option<Arc<PostgresStore>>,
+    pub(super) stores: Option<RoutedStores>,
     pub(super) max_end_user_budget_id: Option<String>,
 }
 
@@ -145,7 +145,7 @@ impl CentralFetches for ProductionFetches {
         let Some(rows) = self.end_users.rows.as_deref() else {
             return Ok(None);
         };
-        let Some(store) = self.end_users.store.as_deref() else {
+        let Some(stores) = self.end_users.stores.as_ref() else {
             return Ok(None);
         };
         let objects = EndUserObjects {
@@ -153,7 +153,7 @@ impl CentralFetches for ProductionFetches {
             budgets: Some(rows),
             cache: self.end_users.cache.as_ref(),
             registry: &self.end_users.registry,
-            store,
+            store: stores.read_target(),
             max_end_user_budget_id: self.end_users.max_end_user_budget_id.as_deref(),
         };
         swallowed(objects.get_end_user_object(&lookup).await)

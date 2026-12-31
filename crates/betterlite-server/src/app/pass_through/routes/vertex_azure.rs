@@ -69,10 +69,10 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
     }
     let front = (router.clone(), Arc::clone(&ps.routes.server));
     // The edge mapper replaces default method fallbacks and would advertise Axum's implicit HEAD.
-    let routes = mounted
+    let pass_through = mounted
         .route_layer(from_fn_with_state(front, family_front))
         .method_not_allowed_fallback(refused);
-    router.merge(routes)
+    router.merge(pass_through)
 }
 
 // FastAPI declares the five methods without HEAD, and axum's GET would answer it

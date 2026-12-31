@@ -1,0 +1,42 @@
+# a streamed Bash call whose arguments arrive in two deltas is assembled, rewritten out, and replayed to the client as a rebuilt stream
+name: guardrails-tool-mcp-http-tool-permission-stream-rewrite
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: tool-permission
+      litellm_params:
+        guardrail: tool_permission
+        mode: post_call
+        default_on: true
+        default_action: allow
+        on_disallowed_action: rewrite
+        rules: [{id: deny-bash, tool_name: Bash, decision: deny}]
+env: {ORACLE_CASE_GROUP: tool-permission-stream-rewrite}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body:
+    model: chat
+    messages: [{role: user, content: List the workspace.}]
+    stream: true
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-tp-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle","choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_bash","type":"function","function":{"name":"Bash","arguments":""}}]},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-tp-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\": "}}]},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-tp-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-tp-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}'
+      - '{"id":"chatcmpl-tp-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-oracle","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":9,"total_tokens":20}}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  # LiteLLM keeps the provider's id on the one rebuilt chunk, so only its clock stamp is left out
+  ignore: [{pointer: /0/created, why: the rebuilt chunk is stamped with each gateway's clock}]

@@ -91,7 +91,9 @@ fn log_stream_post(
         additional_args: AdditionalArgs {
             api_base: None,
             headers: None,
-            complete_input_dict: Some(RawBody::Text(python_json::dumps_object(&plan.body))),
+            complete_input_dict: Some(RawBody::Text(python_json::dumps_object(
+                &plan.recorded_body,
+            ))),
             request_str: None,
             openai_sdk: None,
             passthrough: IndexMap::new(),
@@ -153,7 +155,7 @@ fn finish_buffered(
         env,
         LogInput {
             messages: plan.messages.clone(),
-            data: RawBody::Object(plan.body.clone()),
+            data: RawBody::Object(plan.recorded_body.clone()),
         },
     )
     .map_err(CompatibleChatError::Wire)?;
