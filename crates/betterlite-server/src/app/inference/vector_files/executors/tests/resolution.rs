@@ -95,9 +95,9 @@ async fn named_tokens_stay_out_of_both_logs(#[case] deployment: bool) {
             .to_ascii_lowercase()
             .contains("authorization: bearer sk-files")
     );
-    for secret in ["azure-private", "aws-private", "sk-files"] {
-        assert_private_log(&handle, secret);
-    }
+    assert_private_log(&handle, "azure-private");
+    assert_private_log(&handle, "aws-private");
+    assert_private_log(&handle, "sk-files");
 }
 
 async fn planned_list(

@@ -320,20 +320,13 @@ async fn shared_registry_values_take_precedence(#[case] route: FileRoute) {
         .unwrap();
     let sent = mock.finish().unwrap();
     let log = handle.state.lock().unwrap();
-    let params = serde_json::to_string(&log.litellm_params).unwrap();
-    let details = serde_json::to_string(&log.model_call_details).unwrap();
-    let secrets = [
-        "managed-private",
-        "managed-session",
-        "sk-live",
-        "sk-original",
-        "request-private",
-        "vertex-private",
-    ];
-    for secret in secrets {
-        assert!(!params.contains(secret));
-        assert!(!details.contains(secret));
-    }
+    let logged = serde_json::to_string(&(&log.litellm_params, &log.model_call_details)).unwrap();
+    assert!(!logged.contains("managed-private"));
+    assert!(!logged.contains("managed-session"));
+    assert!(!logged.contains("sk-live"));
+    assert!(!logged.contains("sk-original"));
+    assert!(!logged.contains("request-private"));
+    assert!(!logged.contains("vertex-private"));
     assert!(!log.litellm_params.contains_key("api_key"));
     assert!(
         sent.head
