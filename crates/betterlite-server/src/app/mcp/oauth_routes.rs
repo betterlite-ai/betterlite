@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::Method;
-use axum::middleware::{Next, from_fn_with_state};
+use axum::middleware::Next;
 use axum::response::Response;
 use betterlite_mcp::oauth_resource::challenge::well_known_root_suffix;
 use betterlite_server_mcp::mcp::oauth_protected::ProtectedRoot;
@@ -17,7 +17,6 @@ use self::facts::Discovery;
 use super::oauth_flows::request::take_router;
 use super::state::McpState;
 use crate::auth::failures::stage_failure_response;
-use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authenticate;
 
@@ -45,13 +44,10 @@ pub(super) fn router(mcp: &McpState, state: &Arc<ServerState>) -> Router {
         tracing::error!("MCP OAuth root already mounted for this server");
         byok
     };
-    let public = routes
-        .merge(protected.router())
-        .route_layer(from_fn_with_state(Arc::clone(state), key_for_introspection));
-    with_request_timeout(public)
+    routes.merge(protected.router())
 }
 
-async fn key_for_introspection(
+pub(super) async fn key_for_introspection(
     State(state): State<Arc<ServerState>>,
     mut request: Request,
     next: Next,

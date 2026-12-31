@@ -19,9 +19,11 @@ pub mod user_routes;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::middleware::from_fn_with_state;
 use betterlite_mcp::server_record::MCPServer;
 
 use self::state::McpState;
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
@@ -34,7 +36,10 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    router.merge(oauth_routes::router(&McpState::shared(state), state))
+    let oauth = oauth_routes::router(&McpState::shared(state), state).route_layer(
+        from_fn_with_state(Arc::clone(state), oauth_routes::key_for_introspection),
+    );
+    router.merge(with_request_timeout(oauth))
 }
 
 pub async fn start(state: &Arc<ServerState>) {
