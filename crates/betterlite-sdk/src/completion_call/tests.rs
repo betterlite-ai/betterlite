@@ -13,6 +13,9 @@ mod support;
 mod target_calls;
 mod tokens_counting;
 
+use std::fs;
+use std::path::PathBuf;
+
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
@@ -28,7 +31,7 @@ use rstest::rstest;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::response_headers::ResponseHeaders;
-use crate::completion_call::error::{CompletionCallError, into_call_error};
+use crate::completion_call::error::{CompletionCallError, into_call_error, provider_body};
 use crate::router_completion::types::RouterError;
 
 const USER: &str = r#"{"role":"user","content":"hi"}"#;
@@ -220,6 +223,16 @@ fn a_provider_400_naming_a_rate_limit_classifies_on_the_answer(
     assert_eq!(class.metadata().status_code, status);
     // the class text stays betterlite's own
     assert!(!class_message(&class).contains("Rate limit reached"));
+}
+
+#[rstest]
+fn replays_the_provider_body_corpus(#[files("fuzz/corpus/provider_body/*")] path: PathBuf) {
+    let wrapped = provider_body(include_bytes!("../../fuzz/corpus/provider_body/wrapped"));
+    let param = wrapped.and_then(|body| body.param);
+    assert_eq!(param.as_deref(), Some("temperature"));
+    assert!(provider_body(include_bytes!("../../fuzz/corpus/provider_body/not_json")).is_none());
+    let bytes = fs::read(path).unwrap();
+    let _body = provider_body(&bytes);
 }
 
 #[test]
