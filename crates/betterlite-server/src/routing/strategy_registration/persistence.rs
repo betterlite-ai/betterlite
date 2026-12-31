@@ -9,11 +9,14 @@ use betterlite_router::adaptive_persistence::service::AdaptivePersistence;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, StrategyKey};
 use tokio::time::timeout;
 
-use super::LiveStrategies;
+use super::{AdaptiveObservations, LiveStrategies};
 use crate::app::spend::cli_writer_store;
 use crate::routing::adaptive_persistence::PostgresAdaptiveStore;
 use crate::state::ServerState;
 use crate::state::adaptive_persistence::Installed;
+use betterlite_router::adaptive_feedback::AdaptiveFeedback;
+use betterlite_router::adaptive_selection::StateSnapshot;
+use betterlite_server_ops::root_routes::{FRESH_ROUTER, RouterLive};
 
 // Startup owns the first pass before the slot is published. Later edits need at most one more pass.
 #[derive(Default)]
@@ -34,9 +37,63 @@ pub(super) struct Persistence {
 pub(super) struct Binding {
     instance: Weak<AdaptiveEntry>,
     pub(super) service: Option<Installed>,
+    feedback: Option<Arc<Mutex<AdaptiveFeedback>>>,
 }
 
 impl LiveStrategies {
+    // A replacement may have the same model and tags while the old service is still draining.
+    pub fn observations(
+        &self,
+        key: &StrategyKey,
+        strategy: &Arc<AdaptiveEntry>,
+    ) -> Option<AdaptiveObservations> {
+        let entries = self
+            .persistence
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let binding = entries.get(key)?;
+        if !Weak::ptr_eq(&binding.instance, &Arc::downgrade(strategy)) {
+            return None;
+        }
+        Some(AdaptiveObservations {
+            feedback: Arc::clone(binding.feedback.as_ref()?),
+            service: binding.service.clone(),
+        })
+    }
+
+    pub(crate) async fn observed(&self, now: u64) -> Vec<Vec<(StateSnapshot, RouterLive)>> {
+        let published = self.registration.published.load_full();
+        let mut routers = Vec::new();
+        for (model_name, tagged) in &published.adaptive.entries {
+            let mut rows = Vec::new();
+            for entry in tagged {
+                let Some(snapshot) = entry.strategy.snapshot() else {
+                    continue;
+                };
+                let key = StrategyKey {
+                    model_name: model_name.clone(),
+                    tags: entry.tags.clone(),
+                };
+                let mut live = FRESH_ROUTER;
+                if let Some(source) = self.observations(&key, &entry.strategy) {
+                    if let Some(service) = source.service {
+                        live.queue = service.queue_size().await;
+                    }
+                    let feedback = source
+                        .feedback
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    live.feedback = feedback.counters();
+                    live.feedback_contexts_live = feedback.live_feedback_context_count(now);
+                }
+                rows.push((snapshot, live));
+            }
+            routers.push(rows);
+        }
+        routers
+    }
+
     pub(super) fn schedule_load(self: &Arc<Self>) {
         let mut work = self
             .persistence
@@ -149,6 +206,12 @@ impl LiveStrategies {
         };
         let binding = Binding {
             instance: Arc::downgrade(strategy),
+            feedback: AdaptiveFeedback::new(key.model_name.clone())
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "adaptive feedback unavailable");
+                })
+                .ok()
+                .map(|feedback| Arc::new(Mutex::new(feedback))),
             service,
         };
         self.persistence

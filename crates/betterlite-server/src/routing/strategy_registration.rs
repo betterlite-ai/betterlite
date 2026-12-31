@@ -10,7 +10,9 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use crate::state::adaptive_persistence::Installed;
 use arc_swap::ArcSwap;
+use betterlite_router::adaptive_feedback::AdaptiveFeedback;
 use betterlite_router::bandit_math::sampler::QualitySampler;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::router_predicates::kinds::deployment_tags;
@@ -31,6 +33,12 @@ use crate::app::inference::router_calls::route_embedder::RouterRouteEmbedder;
 use crate::routing::routing_value_store::wall_clock;
 use crate::server::ServerError;
 use crate::state::ServerState;
+
+#[derive(Clone)]
+pub struct AdaptiveObservations {
+    pub feedback: Arc<Mutex<AdaptiveFeedback>>,
+    pub service: Option<Installed>,
+}
 
 // the one router's strategy registries; the state is weak because Shared holds this registration
 pub struct LiveStrategies {

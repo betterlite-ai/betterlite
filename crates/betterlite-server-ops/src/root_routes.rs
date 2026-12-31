@@ -29,8 +29,11 @@ pub const ADAPTIVE_ROUTER_STATE_PATH: &str = "/adaptive_router/state";
 pub trait AdaptiveRouterSnapshots: Send + Sync {
     fn snapshots(&self) -> Vec<Vec<StateSnapshot>>;
 
-    async fn live(&self, _router_name: &str) -> RouterLive {
-        FRESH_ROUTER
+    async fn observed(&self) -> Vec<Vec<(StateSnapshot, RouterLive)>> {
+        self.snapshots()
+            .into_iter()
+            .map(|entries| entries.into_iter().map(|row| (row, FRESH_ROUTER)).collect())
+            .collect()
     }
 }
 
@@ -95,13 +98,12 @@ async fn adaptive_router_state(
     if !principal.is_some_and(caller_has_admin_view) {
         return Err(RootRouteError::AdminViewRequired);
     }
-    let snapshots = state.adaptive_routers.snapshots();
+    let snapshots = state.adaptive_routers.observed().await;
     if snapshots.is_empty() {
         return Err(RootRouteError::NoAdaptiveRouter);
     }
     let mut routers = Vec::new();
-    for snapshot in snapshots.into_iter().flatten() {
-        let live = state.adaptive_routers.live(&snapshot.router_name).await;
+    for (snapshot, live) in snapshots.into_iter().flatten() {
         routers.push(SnapshotWire {
             bandit: BanditWire::from(snapshot),
             live: LiveWire::from(live),

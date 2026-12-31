@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use betterlite_config::loader::ConfigLoader;
+use crate::routes::tests::empty_config;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::model_block::reload::WriteReload as _;
@@ -20,7 +20,7 @@ use rstest::rstest;
 use tokio::time::Instant;
 
 use super::{RELOAD_DEADLINE, SyncReload};
-use crate::proxy_router::tests::router_from_config;
+use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
 
 struct CountingSync {
@@ -64,17 +64,13 @@ impl ModelEviction for CountingSync {
 #[case::stalled(true, RELOAD_DEADLINE)]
 #[tokio::test(start_paused = true)]
 async fn automatic_router_pipeline_behaviors(#[case] stalls: bool, #[case] waited: Duration) {
-    let config = ConfigLoader {lookup:BTreeMap::new()}.load(
-        "model_list:
-  - model_name: smart
-    litellm_params: {model: auto_router/quality_router, quality_router_config: {available_models: [fast], default_model: fast}}
-    model_info: {id: marker, db_model: true}
-  - model_name: fast
-    litellm_params: {model: openai/gpt-4o}
-    model_info: {id: plain, db_model: true}"
-    ).unwrap();
+    let config = empty_config();
+    let entries = serde_json::from_str(r#"[
+        {"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","quality_router_config":{"available_models":["fast"],"default_model":"fast"}},"model_info":{"id":"marker","db_model":true}},
+        {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"plain","db_model":true}}
+    ]"#).unwrap();
     let (_executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
-    assert!(shared.router.install(router_from_config(&config, false)));
+    assert!(shared.router.install(router_over(&config, entries)));
     let sync = Arc::new(CountingSync {
         gate: shared.model_reconcile_lock.clone(),
         calls: AtomicUsize::new(0),

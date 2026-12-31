@@ -54,12 +54,12 @@ impl AdaptiveRouterSnapshots for TwoRouters {
         vec![vec![snapshot("alpha")], vec![snapshot("beta")]]
     }
 
-    async fn live(&self, router_name: &str) -> RouterLive {
-        if router_name == "alpha" {
-            OBSERVED
-        } else {
-            FRESH_ROUTER
-        }
+    async fn observed(&self) -> Vec<Vec<(StateSnapshot, RouterLive)>> {
+        self.snapshots()
+            .into_iter()
+            .zip([OBSERVED, FRESH_ROUTER])
+            .map(|(entries, live)| entries.into_iter().map(|row| (row, live)).collect())
+            .collect()
     }
 }
 
@@ -152,5 +152,53 @@ async fn automatic_router_pipeline_behaviors() {
             ),
             ("beta".to_owned(), [0_u64; 9]),
         ]
+    );
+}
+
+#[tokio::test]
+async fn tagged_feedback_is_isolated_and_expires() {
+    use crate::proxy_router::tests::router_over;
+    use crate::routes::tests::{empty_config, state_for};
+    use crate::routing::strategy_registration::start;
+    use betterlite_router::adaptive_feedback::observation::CallObservation;
+    use betterlite_router::strategy_registration::registry::StrategyKey;
+
+    let state = state_for(&empty_config());
+    let entries = serde_json::from_str(r#"[
+      {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
+      {"model_name":"smart","litellm_params":{"model":"auto_router/adaptive_router","tags":["red"],"adaptive_router_config":{"available_models":["fast"]}}},
+      {"model_name":"smart","litellm_params":{"model":"auto_router/adaptive_router","tags":["blue"],"adaptive_router_config":{"available_models":["fast"]}}}
+    ]"#).unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+    start(&state).await.unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    let registry = live.registration.published.load_full();
+    let tagged = &registry.adaptive.entries["smart"];
+    let key = StrategyKey {
+        model_name: "smart".to_owned(),
+        tags: vec!["blue".to_owned()],
+    };
+    let blue = live.observations(&key, &tagged[1].strategy).unwrap();
+    assert!(live.observations(&key, &tagged[0].strategy).is_none());
+    let observation=CallObservation {
+        litellm_params: Some(serde_json::from_str(r#"{"litellm_session_id":"turn","metadata":{"adaptive_router_chosen_model":"fast"}}"#).unwrap()),
+        messages: Vec::new(), response:None,response_status:Some(500),exception_status:None,
+    };
+    blue.feedback
+        .lock()
+        .unwrap()
+        .record(&observation, 500, 0)
+        .unwrap();
+    let fresh = live.observed(1).await;
+    assert_eq!(fresh[0][0].1, FRESH_ROUTER);
+    assert_eq!(fresh[0][1].1.feedback_contexts_live, 1);
+    assert_eq!(
+        live.observed(u64::MAX).await[0][1].1.feedback_contexts_live,
+        0
     );
 }
