@@ -120,5 +120,5 @@ pitfalls:
   - upsert_deployment has already called released(old) when admit runs, so admit upserts with no previous Release.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1650
   max_new_expects: 0
