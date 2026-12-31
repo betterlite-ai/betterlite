@@ -1,5 +1,17 @@
 task: B9561
-deviations: []
+deviations:
+  - what: >-
+      A routed rerank sends the caching flag the router held when the router calls were built, so a
+      cache that POST /cache/settings or the database's cache settings turn on after startup leaves
+      routed rerank calls with caching false and no lookup. Text completion and transcription read
+      the router's live flag. A cache set in config.yaml is on before the router calls are built, so
+      that setup behaves as in LiteLLM.
+    why: >-
+      LiteLLM's Router._arerank reads self.cache_responses on every call, and
+      switch_on_llm_response_caching sets it on the live router. betterlite's single calls read
+      RouterSettings.cache_responses, which router_completion/settings.rs copies once, and moving
+      that read belongs to betterlite-sdk, outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6011
 kept_bugs:
   - what: >-
       A text completion stream that hits the cache is answered with chat.completion.chunk frames

@@ -124,7 +124,7 @@ async fn rerank_gateway(routed: bool) -> Gateway {
     }
     let (address, sent, serving) = upstream(JSON, RERANK_ANSWER).await;
     let source = format!(
-        "model_list:\n  - model_name: reranker\n    litellm_params:\n      model: hosted_vllm/rerank-model\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\n"
+        "model_list:\n  - model_name: reranker\n    litellm_params:\n      model: hosted_vllm/rerank-model\n      api_key: sk-test\n      api_base: http://{address}\n  - model_name: other-reranker\n    litellm_params:\n      model: hosted_vllm/rerank-model\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\n"
     );
     let lookup = BTreeMap::new();
     let config = ConfigLoader { lookup }.load(&source).unwrap();
@@ -174,9 +174,9 @@ impl Gateway {
     }
 
     // without a router the body names the provider model and its base, with one it names the model group
-    fn rerank(&self, routed: bool, extra: &str) -> Request<Body> {
-        let target = if routed {
-            r#""model":"reranker""#.to_owned()
+    fn rerank(&self, group: Option<&str>, extra: &str) -> Request<Body> {
+        let target = if let Some(name) = group {
+            format!(r#""model":"{name}""#)
         } else {
             let base = format!("http://{}/v1/rerank", self.address);
             format!(r#""model":"hosted_vllm/rerank-model","api_base":"{base}""#)
@@ -263,8 +263,9 @@ async fn rerank_second_call(
     #[case] calls: usize,
 ) {
     let gateway = rerank_gateway(routed).await;
-    let (first, missed) = gateway.send(gateway.rerank(routed, first_extra)).await;
-    let (second, answered) = gateway.send(gateway.rerank(routed, second_extra)).await;
+    let group = routed.then_some("reranker");
+    let (first, missed) = gateway.send(gateway.rerank(group, first_extra)).await;
+    let (second, answered) = gateway.send(gateway.rerank(group, second_extra)).await;
     let sent = gateway.sent_bodies();
     assert_eq!(sent.len(), calls);
     assert!(!first.contains_key(CACHE_KEY));
@@ -274,6 +275,18 @@ async fn rerank_second_call(
     assert_eq!(answered_answer["results"], missed_answer["results"]);
     // the cache controls stay at the gateway
     assert!(!sent.concat().contains(r#""cache""#), "{sent:?}");
+}
+
+// the key reads metadata.model_group, so a second group over the same deployment model is its own entry
+#[tokio::test(flavor = "multi_thread")]
+async fn rerank_groups_key_apart() {
+    let gateway = rerank_gateway(true).await;
+    gateway.send(gateway.rerank(Some("reranker"), "")).await;
+    let (other, _answer) = gateway
+        .send(gateway.rerank(Some("other-reranker"), ""))
+        .await;
+    assert!(!other.contains_key(CACHE_KEY));
+    assert_eq!(gateway.sent_bodies().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
