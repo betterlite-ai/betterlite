@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
@@ -24,15 +24,20 @@ use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_core::genai_setup::params::VertexCredentials as ListCredentials;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve_each;
+use betterlite_http_fixture::request::Request as Captured;
+use betterlite_http_fixture::server::{Serving, serve_each};
 use betterlite_openai::api::batch_records::{BatchIdRequest, WireDecodeLimits};
 use betterlite_openai::batches::records::BatchStatus;
 use betterlite_openai::batches::sdk::Timeout;
+use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
+use jiff::tz::{TimeZone, offset};
 use secrecy::SecretString;
+use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use super::{CANCELLING, DEPLOYED, JOB, PAGE, TUNED, create, support::Fixture};
 use crate::bedrock_dispatch::runtime::user_urls;
-use crate::vertex_service_dispatch::gateway::Gateway;
+use crate::vertex_service_dispatch::gateway::{Gateway, LocalGateway};
 
 fn gateway() -> Gateway {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
@@ -118,6 +123,73 @@ async fn gateway_posts_the_resolved_model_then_reads_with_a_separate_account() {
     assert!(calls[1].body.contains("/models/9"));
     assert!(calls[2].line.contains("/batchPredictionJobs/777 "));
     assert!(calls[2].head.contains("Bearer tok-reader"));
+}
+
+async fn created_in(services: &Gateway, base: &str, hours: i8) -> i64 {
+    let read = VertexBatchReadCall {
+        batch_id: "777".to_owned(),
+        api_base: base.to_owned(),
+        vertex_project: Some("proj-a".to_owned()),
+        vertex_location: Some("us-central1".to_owned()),
+        vertex_credentials: Some(VertexReadCredentials::Path(SecretString::from("reader"))),
+        timeout: Timeout::Seconds(10.0),
+        max_retries: None,
+        is_async: true,
+    };
+    let zoned = LocalGateway {
+        gateway: services,
+        local: LocalTimeContext {
+            zone: TimeZone::fixed(offset(hours)),
+        },
+        display_ids: Uuid::new_v4,
+    };
+    let call = BatchProviderReadCall::VertexAi(Box::new(read));
+    zoned.retrieve(&call).await.unwrap().created_at
+}
+
+// the fixture's finish blocks on a TCP connect and a thread join, so it runs off the async worker
+async fn finished(server: Serving<Vec<Captured>>) -> Vec<Captured> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    tasks.join_next().await.unwrap().unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn batch_local_time() {
+    let answers = [JOB, JOB].map(|body| reply("200 OK", &[], body));
+    let server = serve_each(Vec::from(answers)).unwrap();
+    let base = format!("http://{}/v1", server.address);
+    let services = gateway();
+    // createTime 2024-01-01T00:00:00Z read as a naive local time at UTC+9, then at UTC-5
+    assert_eq!(created_in(&services, &base, 9).await, 1_704_034_800);
+    assert_eq!(created_in(&services, &base, -5).await, 1_704_085_200);
+    assert_eq!(finished(server).await.len(), 2);
+}
+
+#[tokio::test]
+async fn batch_display_ids() {
+    let answers = [DEPLOYED, JOB, DEPLOYED, JOB].map(|body| reply("200 OK", &[], body));
+    let server = serve_each(Vec::from(answers)).unwrap();
+    let base = format!("http://{}/v1", server.address);
+    let first = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
+    let second = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2222);
+    let supplied = Mutex::new(VecDeque::from([first, second]));
+    let services = gateway();
+    let named = LocalGateway {
+        gateway: &services,
+        local: LocalTimeContext {
+            zone: TimeZone::UTC,
+        },
+        display_ids: || supplied.lock().unwrap().pop_front().unwrap(),
+    };
+    named.create(&submission(&base)).await.unwrap();
+    named.create(&submission(&base)).await.unwrap();
+    let calls = finished(server).await;
+    assert_eq!(calls.len(), 4);
+    let first_name = format!(r#""displayName":"litellm-vertex-batch-{first}""#);
+    assert!(calls[1].body.contains(&first_name), "{}", calls[1].body);
+    let second_name = format!(r#""displayName":"litellm-vertex-batch-{second}""#);
+    assert!(calls[3].body.contains(&second_name), "{}", calls[3].body);
 }
 
 #[tokio::test]

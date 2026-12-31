@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
+use betterlite_models::provider_defaults_a::policies::ModelSets;
 use betterlite_models::source::CatalogSnapshot;
 
 use crate::chat::deployment::{ChatDeployment, Provider};
@@ -17,17 +17,11 @@ pub struct CompletionCatalog {
 impl CompletionCatalog {
     #[must_use]
     pub fn new(catalog: &ModelCatalog) -> Self {
-        let mut sets = ProviderModelSets::default();
+        let mut sets = ModelSets::default();
         sets.add_known_models(catalog);
         Self {
-            chat_models: sets
-                .sets
-                .remove(&ProviderModelSet::OpenAiChatCompletion)
-                .unwrap_or_default(),
-            text_models: sets
-                .sets
-                .remove(&ProviderModelSet::OpenAiTextCompletion)
-                .unwrap_or_default(),
+            chat_models: sets.openai_chat,
+            text_models: sets.openai_text_completion,
         }
     }
 
