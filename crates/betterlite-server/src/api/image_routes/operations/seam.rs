@@ -14,6 +14,7 @@ use betterlite_core::api::image_generation_call::operations::{
     Params,
 };
 use betterlite_core::api::image_generation_call::plan::ImageGenerationAnswer;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::operation::image_generation::{ImageGenerationResult, ImageRouteFailure};
 use betterlite_error::dispatch::RawException;
 use betterlite_logging::logging_state::LoggingState;
@@ -21,7 +22,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::edenai_image::ImageReply;
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
-use betterlite_openai::openrouter_image::shared::resolved_key;
+use betterlite_openai::openrouter_image::shared::{ImageHiddenParams, resolved_key};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -37,7 +38,7 @@ pub(super) enum Kept {
     Reply(ImageGenerationReply),
     Eden(ImageReply),
     // the hidden params an arm's reply set beside the ImageResponse B998 answers, such as OpenRouter's reported cost
-    Hidden(Json),
+    Hidden(ImageHiddenParams),
 }
 
 // B998's operations for one route call; the OpenAI arm's own reply and raw body wait here for the route's answer
@@ -80,7 +81,9 @@ impl RouteImageOperations<'_> {
                 answered(image.reply)?,
                 Json::Object(image.hidden_params),
             )),
-            (Ok(planned), Some(Kept::Hidden(params))) => {
+            (Ok(planned), Some(Kept::Hidden(hidden))) => {
+                let params = transcode(&hidden)
+                    .map_err(|source| error::provider_failure(500, source.to_string()))?;
                 Ok(with_hidden_params(generated(planned.response)?, params))
             }
             (Ok(planned), None) => generated(planned.response),

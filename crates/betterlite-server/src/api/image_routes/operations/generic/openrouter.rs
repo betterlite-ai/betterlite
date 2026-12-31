@@ -3,7 +3,9 @@ use std::sync::{Mutex, PoisonError};
 
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
 use betterlite_error::dispatch::RawException;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams, ImageResponse};
+use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::openrouter_chat::error::OpenRouterError;
 use betterlite_openai::openrouter_image::generation::{
     complete_url, request_body, transform_response, validate_environment,
@@ -25,8 +27,6 @@ pub(in crate::api::image_routes::operations) enum OpenRouterCallError {
     Contract(#[from] ImageContractError),
     #[error(transparent)]
     Reply(#[from] OpenRouterError),
-    #[error("the OpenRouter hidden params could not be written as JSON: {0}")]
-    Hidden(#[source] serde_json::Error),
     #[error("the clock's {0} seconds do not fit a timestamp")]
     Clock(u64, #[source] TryFromIntError),
 }
@@ -92,11 +92,22 @@ impl BaseImageGenerationConfig for OpenRouterGeneration<'_> {
         let empty = ImageHiddenParams::default();
         let (response, hidden) =
             transform_response(reply.raw_response, model_response, empty, reply.model)?;
-        let params = serde_json::to_value(&hidden)
-            .and_then(serde_json::from_value)
-            .map_err(OpenRouterCallError::Hidden)?;
-        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept::Hidden(params));
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept::Hidden(hidden));
         Ok(response)
+    }
+}
+
+// Generation exposes only the price, and usage.cost takes precedence over a provider header.
+pub(super) fn keep_price(kept: &Mutex<Option<Kept>>, mut projected: AdditionalHeaders) {
+    let Some(price) = projected.shift_remove(RESPONSE_COST_HEADER) else {
+        return;
+    };
+    if let Some(Kept::Hidden(hidden)) = kept.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+    {
+        hidden
+            .additional_headers
+            .entry(RESPONSE_COST_HEADER.to_owned())
+            .or_insert(price);
     }
 }
 

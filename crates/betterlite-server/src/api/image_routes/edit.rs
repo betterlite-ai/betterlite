@@ -10,6 +10,7 @@ use betterlite_core::operation::Operation;
 use betterlite_core::operation::image_edit::ImageEditRequest as DispatchEditRequest;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
@@ -151,7 +152,14 @@ async fn finish(
     };
     let dispatched = dispatch(state, operation, &answer).await;
     let headers = mem::take(&mut *calls.headers.lock().unwrap_or_else(PoisonError::into_inner));
-    let result = dispatched.map(|body| (body, reported_cost(&headers)));
+    let result = dispatched.map(|body| {
+        // The edit also forwards the original provider header, including its text representation.
+        let price = headers
+            .get(RESPONSE_COST_HEADER)
+            .cloned()
+            .and_then(reported_cost);
+        (body, price)
+    });
     respond(state, &answer, result, &headers).await
 }
 

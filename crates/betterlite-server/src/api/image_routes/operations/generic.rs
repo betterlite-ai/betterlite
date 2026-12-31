@@ -224,6 +224,10 @@ where
     let outcome = send_generation(prepared)
         .await
         .map_err(|failure| raised(&failure, request))?;
+    openrouter::keep_price(
+        &operations.kept,
+        outcome.provider_headers.additional_headers,
+    );
     Ok(BranchAnswer {
         response: outcome.response,
         hidden_model: None,

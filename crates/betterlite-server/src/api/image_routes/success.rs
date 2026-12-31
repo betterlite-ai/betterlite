@@ -201,18 +201,19 @@ fn generation_cost(reply: &mut Json) -> Option<JsonValue> {
     if let Json::Object(body) = reply
         && let Some(Json::Object(mut hidden)) = body.shift_remove("_hidden_params")
         && let Some(Json::Object(mut headers)) = hidden.shift_remove("additional_headers")
-        && let Some(Json::Number(cost)) = headers.shift_remove(RESPONSE_COST_HEADER)
     {
-        return Some(JsonValue::Number(cost));
+        return headers
+            .shift_remove(RESPONSE_COST_HEADER)
+            .and_then(reported_cost);
     }
     None
 }
 
-pub(super) fn reported_cost(headers: &AdditionalHeaders) -> Option<JsonValue> {
-    match headers.get(RESPONSE_COST_HEADER)? {
-        Json::Number(cost) => Some(JsonValue::Number(cost.clone())),
+pub(super) fn reported_cost(value: Json) -> Option<JsonValue> {
+    match value {
+        Json::Number(cost) => Some(JsonValue::Number(cost)),
         Json::Text(text) => {
-            let cost = cost_value(&JsonValue::String(text.clone()))?.normalize();
+            let cost = cost_value(&JsonValue::String(text))?.normalize();
             // LiteLLM converts the gateway cost to a float but preserves the provider header verbatim.
             let number = if cost.is_integer() {
                 format!("{cost}.0")
