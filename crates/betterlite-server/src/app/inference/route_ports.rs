@@ -28,12 +28,11 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
 use crate::api::rerank_routes::RerankRouter as _;
-use crate::api::rerank_routes::cached::{hit_response, store_rerank};
+use crate::api::rerank_routes::cached::{hit_response, stamp_routed_hit, store_rerank};
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
@@ -191,17 +190,7 @@ impl RerankTarget {
             && let Found::Hit { answer, cache_key } = lookup.found().await
             && let Some(mut response) = hit_response(answer, cache_key)
         {
-            let hidden = &mut response.hidden_params;
-            // the replay's read time is no provider call, so the timing takes the cache read instead
-            hidden.remove("_response_ms");
-            if let Some(api_base) = self.api_base.api_base(&args.model, request) {
-                hidden.insert("api_base".to_owned(), Json::Text(api_base));
-            }
-            if let Some(Json::Object(info)) = request.get("model_info")
-                && let Some(Json::Text(id)) = info.get("id")
-            {
-                hidden.insert("model_id".to_owned(), Json::Text(id.clone()));
-            }
+            stamp_routed_hit(&mut response, &self.api_base, &args.model, request);
             return Ok((response, attempt.map(|(_lookup, held)| held)));
         }
         let response = self.direct.arerank(args).await.map_err(|exception| {

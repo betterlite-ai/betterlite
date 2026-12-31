@@ -49,6 +49,7 @@ const KEY_NOT_CACHING: &str = r#","cache_key":"caller-key","caching":false"#;
 const GROUP: Option<&str> = Some("reranker");
 const OTHER_GROUP: Option<&str> = Some("other-reranker");
 const COHERE: Option<&str> = Some("cohere-reranker");
+const API_BASE: &str = "x-litellm-model-api-base";
 
 #[derive(Clone)]
 struct Provider {
@@ -119,9 +120,8 @@ async fn rerank_gateway(routed: bool) -> Gateway {
     let wire = upstream(JSON, RERANK_ANSWER).await;
     let base = format!("http://{}", wire.address);
     let source = format!(
-        "model_list:\n  - model_name: reranker\n    model_info: {{id: reranker-id}}\n    litellm_params: {{model: hosted_vllm/rerank-model, api_key: sk-test, api_base: '{base}'}}\n  - model_name: other-reranker\n    model_info: {{id: other-reranker-id}}\n    litellm_params: {{model: hosted_vllm/rerank-model, api_key: sk-test, api_base: '{base}'}}\n  - model_name: cohere-reranker\n    model_info: {{id: cohere-reranker-id}}\n    litellm_params: {{model: cohere/rerank-english-v3.0, api_key: sk-test, api_base: '{base}'}}\nrouter_settings:\n  num_retries: 0\n"
+        "model_list:\n  - model_name: reranker\n    model_info: {{id: reranker-id}}\n    litellm_params: {{model: hosted_vllm/rerank-model, api_key: sk-test, api_base: '{base}'}}\n  - model_name: other-reranker\n    model_info: {{id: other-reranker-id}}\n    litellm_params: {{model: hosted_vllm/rerank-model, api_key: sk-test, api_base: '{base}'}}\n  - model_name: cohere-reranker\n    model_info: {{id: cohere-reranker-id}}\n    litellm_params: {{model: cohere/rerank-english-v3.0, api_key: sk-test, api_base: '{base}'}}\n  - model_name: deepinfra-reranker\n    model_info: {{id: deepinfra-reranker-id}}\n    litellm_params: {{model: deepinfra/rerank-model, api_key: sk-test}}\nrouter_settings:\n  num_retries: 0\n"
     );
-    // the loader joins a thread of its own, so it runs off the async worker
     let mut loading = JoinSet::new();
     let lookup = BTreeMap::from([("LITELLM_DETAILED_TIMING".to_owned(), "true".to_owned())]);
     let loader = ConfigLoader { lookup };
@@ -191,7 +191,8 @@ impl Gateway {
 }
 
 fn routed_hit(headers: &HeaderMap, group: &str, base: &str) {
-    assert_eq!(headers["x-litellm-model-api-base"], base);
+    let expected = (group != "deepinfra-reranker").then_some(base.as_bytes());
+    assert_eq!(headers.get(API_BASE).map(HeaderValue::as_bytes), expected);
     let id = format!("{group}-id");
     assert_eq!(headers["x-litellm-model-id"], id.as_str());
     assert!(headers.contains_key("x-litellm-overhead-duration-ms"));
@@ -250,7 +251,6 @@ async fn text_stream_replays_as_sse() {
     let (second, replayed) = gateway.text_hit(TEXT_STREAM).await;
     assert_eq!(gateway.sent_bodies().len(), 1);
     assert!(!second[CACHE_KEY].is_empty());
-    // the cache stored the answer assembled from every chunk, replayed as the chat deltas LiteLLM sends
     assert!(replayed.starts_with("data: {"), "{replayed}");
     assert!(replayed.contains(r#""content":"CachedText""#), "{replayed}");
     assert!(replayed.contains("chat.completion.chunk"), "{replayed}");
@@ -271,6 +271,7 @@ async fn text_stream_replays_as_sse() {
 #[case::keyed_not_caching(GROUP, GROUP, [CALLER_KEY, KEY_NOT_CACHING, CALLER_KEY], [1, 2, 2])]
 #[case::other_group(GROUP, OTHER_GROUP, ["", "", ""], [1, 2, 1])]
 #[case::priced_hit(COHERE, COHERE, ["", "", ""], [1, 1, 1])]
+#[case::bare_api_base(GROUP, Some("deepinfra-reranker"), [CALLER_KEY; 3], [1, 1, 1])]
 #[tokio::test(flavor = "multi_thread")]
 async fn rerank_second_call(
     #[case] group: Option<&str>,
@@ -289,7 +290,6 @@ async fn audio_key_follows_the_bytes() {
     let gateway = boot("openai/whisper-1", JSON, TRANSCRIPT).await;
     let (first, _missed) = gateway.send(upload("audio.wav", "RIFF-first")).await;
     let (other, _bytes) = gateway.send(upload("audio.wav", "RIFF-other")).await;
-    // two recordings under one name are two entries, and the first recording under another name hits
     assert!(!first.contains_key(CACHE_KEY) && !other.contains_key(CACHE_KEY));
     assert_eq!(gateway.sent_bodies().len(), 2);
     let (renamed, hit) = gateway.send(upload("renamed.wav", "RIFF-first")).await;

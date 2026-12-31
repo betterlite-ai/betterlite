@@ -4,8 +4,13 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
+use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
@@ -75,6 +80,37 @@ pub(crate) fn hit_response(
             .insert("cache_key".to_owned(), Json::Text(key));
     }
     Some(response)
+}
+
+// set_hidden_params on a routed hit: get_llm_provider strips the provider first, so get_api_base reads the bare model
+pub(crate) fn stamp_routed_hit(
+    response: &mut RerankResponse,
+    lookup: &RuntimeApiBase,
+    model: &str,
+    request: &RequestMap,
+) {
+    let hidden = &mut response.hidden_params;
+    // the replay's read time is no provider call, so the timing takes the cache read instead
+    hidden.remove("_response_ms");
+    let provider = ResolutionRequest {
+        model,
+        custom_llm_provider: request.get("custom_llm_provider").and_then(as_text),
+        api_base: request.get("api_base").and_then(as_text),
+        api_key: None,
+    };
+    let snapshot = lookup.tables.model_cost.load();
+    let bare = resolve(&provider, &lookup.tables.context(&snapshot));
+    if let Some(api_base) = bare
+        .ok()
+        .and_then(|found| lookup.api_base(&found.model, request))
+    {
+        hidden.insert("api_base".to_owned(), Json::Text(api_base));
+    }
+    if let Some(Json::Object(info)) = request.get("model_info")
+        && let Some(Json::Text(id)) = info.get("id")
+    {
+        hidden.insert("model_id".to_owned(), Json::Text(id.clone()));
+    }
 }
 
 // wrapper_async stores the provider's answer after the call
