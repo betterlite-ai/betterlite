@@ -23,7 +23,7 @@ use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as 
 use betterlite_server_passthrough::langfuse_passthrough::{LoggingSettingsPort as _, SecretPort};
 use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use tracing::subscriber::set_default;
 
 use super::super::super::adapters::{CallbackError, CallbackVarsAdapter, LoggingSettings};
@@ -81,7 +81,13 @@ async fn callback_vars_follow_the_authenticated_key(
     let adapter = CallbackVarsAdapter {
         source: FakeLogging(settings),
     };
-    assert_eq!(adapter.callback_vars(&auth(TEAM_KEY)).await, expected);
+    let found = adapter.callback_vars(&auth(TEAM_KEY)).await;
+    let values = found.map(|vars| {
+        vars.into_iter()
+            .map(|(key, value)| (key, value.expose_secret().to_owned()))
+            .collect::<HashMap<_, _>>()
+    });
+    assert_eq!(values, expected);
 }
 
 const TEAMS: &str = "
@@ -127,8 +133,10 @@ async fn callback_source_precedence(#[case] data: &str, #[case] expected: Option
     let vars = adapter.callback_vars(&auth(data)).await;
 
     assert_eq!(
-        vars,
-        expected.map(|value| HashMap::from([("langfuse_public_key".to_owned(), value.to_owned())]))
+        vars.as_ref()
+            .and_then(|values| values.get("langfuse_public_key"))
+            .map(|value| value.expose_secret()),
+        expected
     );
 }
 
@@ -154,7 +162,7 @@ async fn stored_callback_credentials_are_decrypted_with_the_config_cipher() {
     let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secret_adapter()));
 
     assert_eq!(
-        adapter.callback_vars(&key).await.unwrap()["langfuse_secret_key"],
+        adapter.callback_vars(&key).await.unwrap()["langfuse_secret_key"].expose_secret(),
         "sk-stored"
     );
 }
@@ -191,7 +199,7 @@ async fn opaque_span_does_not_hide_team_metadata() {
     let key = assemble(input, &Events, &Events).unwrap();
     let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secret_adapter()));
     assert_eq!(
-        adapter.callback_vars(&key).await.unwrap()["langfuse_secret_key"],
+        adapter.callback_vars(&key).await.unwrap()["langfuse_secret_key"].expose_secret(),
         "sk-blue"
     );
 }
@@ -230,7 +238,7 @@ async fn team_secret_uses_the_configured_manager(
     let vars = adapter.callback_vars(&auth(TEAM_KEY)).await.unwrap();
     assert_eq!(vault.0.load(Ordering::SeqCst), reads);
     let expected = if reads == 0 { value } else { "pk-blue" };
-    assert_eq!(vars["langfuse_secret_key"], expected);
+    assert_eq!(vars["langfuse_secret_key"].expose_secret(), expected);
 }
 
 #[derive(Default)]
@@ -269,11 +277,11 @@ async fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
     let probe = {
         let _traced = set_default(subscriber);
         let vars = adapter.callback_vars(&auth(TEAM_KEY)).await.unwrap();
-        assert_eq!(vars["langfuse_public_key"], "pk-blue");
-        assert_eq!(vars["langfuse_secret_key"], literal);
+        assert_eq!(vars["langfuse_public_key"].expose_secret(), "pk-blue");
+        assert_eq!(vars["langfuse_secret_key"].expose_secret(), literal);
         secrets.get_secret("PROBE").await.unwrap()
     };
-    assert_eq!(probe, None);
+    assert!(probe.is_none());
     let records = fs::read_to_string(log.path()).unwrap();
     assert!(records.contains("key=PROBE"));
     assert!(records.contains("Hashicorp Secret Manager for PROBE"));
@@ -297,7 +305,7 @@ struct FailedLookup {
 
 #[async_trait]
 impl SecretPort for FailedLookup {
-    async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+    async fn get_secret(&self, name: &str) -> Result<Option<SecretString>, SecretLookupError> {
         self.wrong_name
             .fetch_or(name != "BLUE_KEY", Ordering::SeqCst);
         Err(SecretLookupError::EnvironmentVariableMissing {
@@ -313,8 +321,6 @@ async fn failed_team_secret_cannot_be_forwarded_as_a_literal() {
     adapter.source.secrets = Arc::<FailedLookup>::clone(&lookup);
     let vars = adapter.callback_vars(&auth(TEAM_KEY)).await.unwrap();
     assert!(!lookup.wrong_name.load(Ordering::SeqCst));
-    assert_eq!(
-        vars,
-        HashMap::from([("langfuse_host".to_owned(), String::new())])
-    );
+    assert_eq!(vars.len(), 1);
+    assert_eq!(vars["langfuse_host"].expose_secret(), "");
 }

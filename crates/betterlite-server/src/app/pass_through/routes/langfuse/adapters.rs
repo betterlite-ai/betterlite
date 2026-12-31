@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -25,7 +25,7 @@ use betterlite_server_passthrough::langfuse_passthrough::{
 };
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 
 use super::intake::{CredentialBudget, Phases};
 use crate::app::pass_through::ports::vertex::RelayAdapter;
@@ -164,20 +164,12 @@ fn callback_principal(key: &UserAPIKeyAuth) -> PrincipalFacts {
 
 #[async_trait]
 impl<S: LoggingSettings> LoggingSettingsPort for CallbackVarsAdapter<S> {
-    async fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
+    async fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<IndexMap<String, SecretString>> {
         let variables = match self.source.settings(&callback_principal(key)).await {
             Ok(found) => found?.callback_vars,
             Err(error) => incomplete_destination(&error),
         };
-        if variables.is_empty() {
-            return None;
-        }
-        Some(
-            variables
-                .into_iter()
-                .map(|(name, value)| (name, value.expose_secret().to_owned()))
-                .collect(),
-        )
+        (!variables.is_empty()).then_some(variables)
     }
 }
 
@@ -189,7 +181,7 @@ pub struct SecretAdapter {
 
 #[async_trait]
 impl SecretPort for SecretAdapter {
-    async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+    async fn get_secret(&self, name: &str) -> Result<Option<SecretString>, SecretLookupError> {
         if CredentialBudget::expired() {
             // The worker discards the entire expired result before the relay can resume.
             return Ok(None);
@@ -199,9 +191,9 @@ impl SecretPort for SecretAdapter {
             .get_secret(&self.environment, name, None)
             .await?;
         Ok(found.map(|value| match value {
-            SecretValue::Text(text) => text.expose_secret().to_owned(),
+            SecretValue::Text(text) => text,
             // get_secret turns an environment "true" or "false" into a Python bool, which the Basic header f-string prints capitalized
-            SecretValue::Bool(flag) => String::from(if flag { "True" } else { "False" }),
+            SecretValue::Bool(flag) => SecretString::from(if flag { "True" } else { "False" }),
         }))
     }
 }

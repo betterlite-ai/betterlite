@@ -148,7 +148,7 @@ async fn secret_adapter_reads_the_value_the_basic_header_prints(
 ) {
     let found = secret_adapter().get_secret(name).await.unwrap();
 
-    assert_eq!(found.as_deref(), expected);
+    assert_eq!(found.as_ref().map(|value| value.expose_secret()), expected);
 }
 
 #[tokio::test]
@@ -192,7 +192,7 @@ async fn configured_manager_precedes_the_environment() {
     let adapter = secret_adapter();
     install_manager(&adapter.secrets, Arc::new(Vault("LANGFUSE_PUBLIC_KEY")));
     let value = adapter.get_secret("LANGFUSE_PUBLIC_KEY").await.unwrap();
-    assert_eq!(value.as_deref(), Some("pk-managed"));
+    assert_eq!(value.unwrap().expose_secret(), "pk-managed");
 }
 
 #[rstest]

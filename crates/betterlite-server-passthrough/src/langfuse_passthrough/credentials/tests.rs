@@ -7,6 +7,7 @@ use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 
@@ -47,7 +48,7 @@ impl FakeSecrets {
 
 #[async_trait]
 impl SecretPort for FakeSecrets {
-    async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+    async fn get_secret(&self, name: &str) -> Result<Option<SecretString>, SecretLookupError> {
         self.lookups
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -57,7 +58,12 @@ impl SecretPort for FakeSecrets {
                 name: detail.to_owned(),
             });
         }
-        Ok(self.values.get(name).cloned().flatten())
+        Ok(self
+            .values
+            .get(name)
+            .cloned()
+            .flatten()
+            .map(SecretString::from))
     }
 }
 
@@ -100,17 +106,20 @@ fn base_url_defaults_for_an_empty_environment_value() {
 
 #[test]
 fn dynamic_settings_reads_the_three_langfuse_keys() {
-    let variables = HashMap::from([
-        ("langfuse_public_key".to_owned(), "dpk".to_owned()),
-        ("langfuse_secret_key".to_owned(), "dsk".to_owned()),
+    let variables = IndexMap::from([
+        ("langfuse_public_key".to_owned(), SecretString::from("dpk")),
+        ("langfuse_secret_key".to_owned(), SecretString::from("dsk")),
         (
             "langfuse_host".to_owned(),
-            "https://dynamic.langfuse".to_owned(),
+            SecretString::from("https://dynamic.langfuse"),
         ),
-        ("other".to_owned(), "ignored".to_owned()),
+        ("other".to_owned(), SecretString::from("ignored")),
     ]);
     let dynamic = dynamic_settings(Some(&variables));
-    assert_eq!(dynamic.public_key.as_deref(), Some("dpk"));
+    assert_eq!(
+        dynamic.public_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("dpk")
+    );
     assert_eq!(
         dynamic.secret_key.as_ref().map(ExposeSecret::expose_secret),
         Some("dsk")
@@ -130,14 +139,20 @@ fn dynamic_settings_without_vars_reads_nothing() {
 async fn get_credentials_uses_the_dynamic_pair_for_a_dynamic_host() {
     let secrets = FakeSecrets::default();
     let dynamic = DynamicSettings {
-        public_key: Some("dpk".to_owned()),
+        public_key: Some(SecretString::from("dpk")),
         secret_key: Some(SecretString::from("dsk".to_owned())),
         host: Some("https://dynamic.langfuse".to_owned()),
     };
     let credentials = get_credentials(true, &dynamic, &secrets)
         .await
         .expect("the credentials resolve");
-    assert_eq!(credentials.public_key.as_deref(), Some("dpk"));
+    assert_eq!(
+        credentials
+            .public_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("dpk")
+    );
     assert_eq!(
         credentials
             .secret_key
@@ -161,7 +176,7 @@ async fn get_credentials_requires_both_dynamic_keys_for_a_dynamic_host(
 ) {
     let secrets = FakeSecrets::default();
     let dynamic = DynamicSettings {
-        public_key: public_key.map(str::to_owned),
+        public_key: public_key.map(SecretString::from),
         secret_key: secret_key.map(|key| SecretString::from(key.to_owned())),
         host: Some("https://dynamic.langfuse".to_owned()),
     };
@@ -185,7 +200,16 @@ async fn get_credentials_falls_back_to_the_secret_names() {
     let credentials = get_credentials(false, &DynamicSettings::default(), &secrets)
         .await
         .expect("the secrets resolve");
-    assert_eq!(credentials.public_key.as_deref(), Some("pk-secret"));
+    let debug = format!("{credentials:?}");
+    assert!(!debug.contains("pk-secret"));
+    assert!(!debug.contains("sk-secret"));
+    assert_eq!(
+        credentials
+            .public_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("pk-secret")
+    );
     assert_eq!(
         credentials
             .secret_key
@@ -203,14 +227,20 @@ async fn get_credentials_falls_back_to_the_secret_names() {
 async fn get_credentials_prefers_a_non_empty_dynamic_key() {
     let secrets = FakeSecrets::with(SECRET_KEY_SECRET, Some("sk-secret"));
     let dynamic = DynamicSettings {
-        public_key: Some("dpk".to_owned()),
+        public_key: Some(SecretString::from("dpk")),
         secret_key: Some(SecretString::from(String::new())),
         host: None,
     };
     let credentials = get_credentials(false, &dynamic, &secrets)
         .await
         .expect("the credentials resolve");
-    assert_eq!(credentials.public_key.as_deref(), Some("dpk"));
+    assert_eq!(
+        credentials
+            .public_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("dpk")
+    );
     assert_eq!(
         credentials
             .secret_key
@@ -225,14 +255,20 @@ async fn get_credentials_prefers_a_non_empty_dynamic_key() {
 async fn get_credentials_falls_back_for_an_empty_dynamic_public_key() {
     let secrets = FakeSecrets::with(PUBLIC_KEY_SECRET, Some("pk-secret"));
     let dynamic = DynamicSettings {
-        public_key: Some(String::new()),
+        public_key: Some(SecretString::from("")),
         secret_key: None,
         host: None,
     };
     let credentials = get_credentials(false, &dynamic, &secrets)
         .await
         .expect("the credentials resolve");
-    assert_eq!(credentials.public_key.as_deref(), Some("pk-secret"));
+    assert_eq!(
+        credentials
+            .public_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("pk-secret")
+    );
     assert_eq!(
         secrets.lookup_calls(),
         vec![PUBLIC_KEY_SECRET.to_owned(), SECRET_KEY_SECRET.to_owned()]

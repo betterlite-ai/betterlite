@@ -100,8 +100,8 @@ impl LoggingSettings for Setup {
                     .with_subscriber(Dispatch::none())
                     .await
                     .map_err(CallbackError::Secret)?;
-                if let Some(resolved) = secret.filter(|item| !item.is_empty()) {
-                    *value = SecretString::from(resolved);
+                if let Some(resolved) = secret.filter(|item| !item.expose_secret().is_empty()) {
+                    *value = resolved;
                 }
             }
         }

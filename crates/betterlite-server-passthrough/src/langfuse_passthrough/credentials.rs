@@ -1,7 +1,6 @@
-use std::collections::HashMap;
-
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
 
@@ -19,14 +18,14 @@ const HOST_VAR: &str = "langfuse_host";
 // the three callback_vars the route reads; a host that is present at all counts as supplied
 #[derive(Debug, Default)]
 pub struct DynamicSettings {
-    pub public_key: Option<String>,
+    pub public_key: Option<SecretString>,
     pub secret_key: Option<SecretString>,
     pub host: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct LangfuseCredentials {
-    pub public_key: Option<String>,
+    pub public_key: Option<SecretString>,
     pub secret_key: Option<SecretString>,
 }
 
@@ -39,14 +38,18 @@ pub enum CredentialsError {
 }
 
 #[must_use]
-pub(crate) fn dynamic_settings(callback_vars: Option<&HashMap<String, String>>) -> DynamicSettings {
+pub(crate) fn dynamic_settings(
+    callback_vars: Option<&IndexMap<String, SecretString>>,
+) -> DynamicSettings {
     let Some(vars) = callback_vars else {
         return DynamicSettings::default();
     };
     DynamicSettings {
         public_key: vars.get(PUBLIC_KEY_VAR).cloned(),
-        secret_key: vars.get(SECRET_KEY_VAR).cloned().map(SecretString::from),
-        host: vars.get(HOST_VAR).cloned(),
+        secret_key: vars.get(SECRET_KEY_VAR).cloned(),
+        host: vars
+            .get(HOST_VAR)
+            .map(|host| host.expose_secret().to_owned()),
     }
 }
 
@@ -71,8 +74,8 @@ pub async fn get_credentials(
     if dynamic_host_supplied {
         let public_key = dynamic
             .public_key
-            .as_deref()
-            .filter(|key| !key.is_empty())
+            .as_ref()
+            .filter(|key| !key.expose_secret().is_empty())
             .ok_or(CredentialsError::MissingDynamic)?;
         let secret_key = dynamic
             .secret_key
@@ -80,33 +83,28 @@ pub async fn get_credentials(
             .filter(|key| !key.expose_secret().is_empty())
             .ok_or(CredentialsError::MissingDynamic)?;
         return Ok(LangfuseCredentials {
-            public_key: Some(public_key.to_owned()),
+            public_key: Some(public_key.clone()),
             secret_key: Some(secret_key.clone()),
         });
     }
     Ok(LangfuseCredentials {
-        public_key: secret_or_dynamic(dynamic.public_key.as_deref(), PUBLIC_KEY_SECRET, secrets)
+        public_key: secret_or_dynamic(dynamic.public_key.as_ref(), PUBLIC_KEY_SECRET, secrets)
             .await?,
-        secret_key: secret_or_dynamic(
-            dynamic.secret_key.as_ref().map(ExposeSecret::expose_secret),
-            SECRET_KEY_SECRET,
-            secrets,
-        )
-        .await?
-        .map(SecretString::from),
+        secret_key: secret_or_dynamic(dynamic.secret_key.as_ref(), SECRET_KEY_SECRET, secrets)
+            .await?,
     })
 }
 
 // a dynamic key is used when it is non-empty, and a missing secret stays None for the Basic header to write as None
 async fn secret_or_dynamic(
-    dynamic: Option<&str>,
+    dynamic: Option<&SecretString>,
     secret_name: &str,
     secrets: &dyn SecretPort,
-) -> Result<Option<String>, CredentialsError> {
-    let Some(key) = dynamic.filter(|key| !key.is_empty()) else {
+) -> Result<Option<SecretString>, CredentialsError> {
+    let Some(key) = dynamic.filter(|key| !key.expose_secret().is_empty()) else {
         return Ok(secrets.get_secret(secret_name).await?);
     };
-    Ok(Some(key.to_owned()))
+    Ok(Some(key.clone()))
 }
 
 mod tests;

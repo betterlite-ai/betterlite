@@ -127,7 +127,11 @@ async fn target_with_headers(
     .await
     .map_err(|error| LangfuseError::Target(Box::new(error)))?;
     let authorization = target::authorization_header(
-        settings.keys.public_key.as_deref(),
+        settings
+            .keys
+            .public_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         settings
             .keys
             .secret_key
