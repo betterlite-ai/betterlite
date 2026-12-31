@@ -1,4 +1,3 @@
-use super::transport::RecordingClient;
 use crate::api::rerank_routes::direct::environment;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
@@ -22,8 +21,8 @@ use betterlite_openai::text_completion_execution::request::check_size;
 use betterlite_sdk::call_setup::RequestMap;
 use uuid::Uuid;
 
-use super::edit::Uploads;
-use super::{ImageCalls, error};
+use super::error::{dispatch_failure, provider_failure};
+use super::{ImageCalls, edit::Uploads, transport::RecordingClient};
 
 pub(crate) const GENERATE: &str = "aimage_generation";
 pub(crate) const EDIT: &str = "aimage_edit";
@@ -69,11 +68,8 @@ impl ImageProvider {
         match dispatch.execute(operation, &context).await {
             Ok(CallResult::ImageGeneration(result)) => Ok(result.body),
             Ok(CallResult::ImageEdit(result)) => Ok(result.body),
-            Ok(_other) => Err(error::provider_failure(
-                500,
-                "unexpected image result".to_owned(),
-            )),
-            Err(source) => Err(error::dispatch_failure(&source)),
+            Ok(_other) => Err(provider_failure(500, "unexpected image result".to_owned())),
+            Err(source) => Err(dispatch_failure(&source)),
         }
     }
 
@@ -89,7 +85,7 @@ impl ImageProvider {
         let state = self
             .server
             .upgrade()
-            .ok_or_else(|| error::provider_failure(500, "missing image server".to_owned()))?;
+            .ok_or_else(|| provider_failure(500, "missing image server".to_owned()))?;
         let sections = &state.config.sections;
         let images = VertexImages {
             identity: sections
@@ -116,12 +112,10 @@ fn prepare_headers(
         let mut record = client.record.lock().unwrap_or_else(PoisonError::into_inner);
         provider.clone_into(&mut record.provider);
     }
-    let mut input = RequestMap::new();
-    for key in ["headers", "extra_headers"] {
-        if let Some(value) = options.shift_remove(key) {
-            input.insert(key.to_owned(), value);
-        }
-    }
+    let mut input: RequestMap = ["headers", "extra_headers"]
+        .into_iter()
+        .filter_map(|name| options.shift_remove_entry(name))
+        .collect();
     if google && !edit {
         // The generation handler validates only the extra headers in its optional parameters.
         input.shift_remove("headers");
@@ -131,25 +125,27 @@ fn prepare_headers(
             return Ok(());
         }
     }
-    let params = GenericParams::read(&input)
-        .map_err(|source| error::provider_failure(400, source.to_string()))?;
-    let fields = params.merged_headers();
+    let params =
+        GenericParams::read(&input).map_err(|source| provider_failure(400, source.to_string()))?;
+    let mut fields = params.merged_headers();
     let lengths = fields
         .iter()
         .map(|(key, value)| key.len().saturating_add(value.len()));
     check_size("extra_headers", lengths)
-        .map_err(|limit| error::provider_failure(limit.status, limit.message))?;
+        .map_err(|limit| provider_failure(limit.status, limit.message))?;
     if !google {
         options.extend(input);
         return Ok(());
     }
-    client.extra =
-        header_map(&fields).map_err(|source| error::provider_failure(400, source.to_string()))?;
     if !edit && provider == "gemini" {
-        // Gemini validation sets these last. Keep the values from the authenticated request.
-        client.extra.remove("x-goog-api-key");
-        client.extra.remove("content-type");
+        // Gemini replaces these values before HTTP validation. Keep the authenticated request's fields.
+        fields.retain(|name, _| {
+            !name.eq_ignore_ascii_case("x-goog-api-key")
+                && !name.eq_ignore_ascii_case("content-type")
+        });
     }
+    client.extra =
+        header_map(&fields).map_err(|source| provider_failure(400, source.to_string()))?;
     Ok(())
 }
 
