@@ -4,7 +4,6 @@ use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -457,7 +456,7 @@ impl OidcHttp for OnceOidc {
 // a Google OIDC endpoint that reports its first lookup and waits for the test to release it
 pub(super) struct BlockingOidc {
     started: Mutex<Option<oneshot::Sender<()>>>,
-    release: Mutex<Option<Receiver<()>>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl OidcHttp for BlockingOidc {
@@ -477,7 +476,7 @@ impl OidcHttp for BlockingOidc {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
             if let Some(receiver) = release {
-                let _released = receiver.recv();
+                let _released = receiver.await;
             }
             Ok(OidcResponse {
                 status: 200,
@@ -487,9 +486,13 @@ impl OidcHttp for BlockingOidc {
     }
 }
 
-pub(super) fn blocking_oidc() -> (Arc<BlockingOidc>, oneshot::Receiver<()>, SyncSender<()>) {
+pub(super) fn blocking_oidc() -> (
+    Arc<BlockingOidc>,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+) {
     let (started, started_rx) = oneshot::channel();
-    let (release, released) = mpsc::sync_channel(1);
+    let (release, released) = oneshot::channel();
     let oidc = Arc::new(BlockingOidc {
         started: Mutex::new(Some(started)),
         release: Mutex::new(Some(released)),
