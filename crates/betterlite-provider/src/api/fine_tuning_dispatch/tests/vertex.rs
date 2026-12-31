@@ -366,7 +366,7 @@ async fn vertex_prepares_a_nonempty_base_before_posting() {
 #[test]
 fn vertex_headers_decode_all_values_and_mask_secrets() {
     let mut raw = HeaderMap::new();
-    raw.append("x-note", HeaderValue::from_bytes(b"caf\xc3\xa9").unwrap());
+    raw.append("x-note", HeaderValue::from_bytes(b"\xc3\xa9").unwrap());
     raw.append("x-note", HeaderValue::from_static("again"));
     let mut secret = HeaderValue::from_static("sensitive");
     secret.set_sensitive(true);
@@ -383,7 +383,7 @@ fn vertex_headers_decode_all_values_and_mask_secrets() {
     );
     assert_eq!(
         headers.get("x-note").map(String::as_str),
-        Some("caf\u{e9}, again")
+        Some("\u{e9}, again")
     );
     assert_eq!(
         headers.get("x-private").map(String::as_str),
@@ -397,7 +397,7 @@ fn vertex_headers_decode_all_values_and_mask_secrets() {
     let latin = response_headers(&raw);
     assert_eq!(
         latin.get("x-note").map(String::as_str),
-        Some("caf\u{c3}\u{a9}, again, \u{ff}")
+        Some("\u{c3}\u{a9}, again, \u{ff}")
     );
 }
 
