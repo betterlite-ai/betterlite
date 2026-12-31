@@ -98,15 +98,16 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
             Kind::Chatgpt => chatgpt_request(self.subscription, request),
             Kind::GithubCopilot => copilot_request(request),
             Kind::OpenAi | Kind::Json(_) | Kind::Xai | Kind::HostedVllm => {
+                let provider = self.provider();
                 let data = transform_responses_request(
                     request.model,
                     request.input,
                     request.optional_params,
-                    self.provider(),
+                    provider,
                     None,
                 )
                 .map_err(ConfigFailure::new)?;
-                Ok(if self.provider() == ProviderId::Sail {
+                Ok(if provider == ProviderId::Sail {
                     without_service_tier(data)
                 } else {
                     data
@@ -120,15 +121,7 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         &self,
         request: &ExtraBodyRequest<'_>,
     ) -> Result<Object, ConfigFailure> {
-        if self.provider() == ProviderId::Sail {
-            return sail_extra_body(
-                request.extra_body,
-                request.request,
-                request.model,
-                request.params,
-            );
-        }
-        Ok(request.extra_body.clone())
+        extra_body_for(self.provider(), request)
     }
 
     // BaseResponsesAPIConfig.normalize_responses_api_request_dict removes a custom_tool_call namespace
@@ -176,4 +169,19 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
             status_code_is_synthesized: false,
         }
     }
+}
+
+fn extra_body_for(
+    provider: ProviderId,
+    request: &ExtraBodyRequest<'_>,
+) -> Result<Object, ConfigFailure> {
+    if provider == ProviderId::Sail {
+        return sail_extra_body(
+            request.extra_body,
+            request.request,
+            request.model,
+            request.params,
+        );
+    }
+    Ok(request.extra_body.clone())
 }
