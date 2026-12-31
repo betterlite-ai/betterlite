@@ -1,5 +1,5 @@
 use std::mem;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use base64::Engine as _;
@@ -197,12 +197,7 @@ impl BedrockEdits<'_> {
             let message = "the Bedrock image leaf answered another operation";
             return Err(ImageEditError::Raised(String::from(message)));
         };
-        let mut recorded = self
-            .client
-            .record
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        recorded.additional = reply.additional_headers;
+        self.client.set_additional(reply.additional_headers);
         Ok(reply.response)
     }
 }

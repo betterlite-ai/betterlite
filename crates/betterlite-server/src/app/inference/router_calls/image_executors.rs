@@ -99,16 +99,13 @@ pub(super) fn image_executors(
 }
 
 fn provider(state: &Arc<ServerState>, seam: &RouterSeam<'_>) -> ImageProvider {
-    let config = seam.config;
-    let variables = environment(state);
-    let executor = &seam.calls.executor;
     let dispatch = Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog));
     ImageProvider {
         calls: Arc::new(ImageCalls {
-            executor: Arc::clone(executor),
+            executor: Arc::clone(&seam.calls.executor),
             generation: GenerationSetup::new(
-                config,
-                variables,
+                seam.config,
+                environment(state),
                 state.shared.live_secrets.clone(),
                 state.shared.aws_credentials.clone(),
             ),
@@ -162,13 +159,11 @@ impl ImageExecutor {
         let start = self.clock.now();
         let call = provider.send(&deployment, &request.args, files.as_deref(), client);
         let reply = Box::pin(call).await;
+        let end = self.clock.now();
         let attempt = Attempt {
             deployment: &deployment,
             request: &request,
-            times: CallTimes {
-                start,
-                end: self.clock.now(),
-            },
+            times: CallTimes { start, end },
             recorded: mem::take(&mut *record.lock().unwrap_or_else(PoisonError::into_inner)),
         };
         match reply {
@@ -178,13 +173,11 @@ impl ImageExecutor {
     }
 
     async fn failed(&self, attempt: Attempt<'_>, error: ImageRouteFailure) -> GenericError {
+        let recorded = attempt.recorded;
         if let Some(handle) = &attempt.request.logging {
             let mut exception = call_exception(&error.message, Some(error.status), &[]);
-            exception.litellm_response_headers = attempt
-                .recorded
-                .headers
-                .as_ref()
-                .map(|value| value.0.clone());
+            exception.litellm_response_headers =
+                recorded.headers.as_ref().map(|value| value.0.clone());
             let report = FailureReport {
                 exception: Arc::new(exception),
                 traceback: String::new(),
@@ -193,7 +186,6 @@ impl ImageExecutor {
             };
             Box::pin(self.failure.log_call(&handle.state, report)).await;
         }
-        let recorded = attempt.recorded;
         let model = &attempt.deployment.litellm_model;
         let redactor = &self.provider.calls.executor.redactor;
         let class = if let Some(mut raw) = recorded.openai {
@@ -242,10 +234,8 @@ impl ImageExecutor {
             hidden.insert("response_cost".to_owned(), Json::Number(cost.clone()));
         }
         hidden.insert("additional_headers".to_owned(), Json::Object(extra));
-        let duration = times
-            .end
-            .signed_duration_since(times.start)
-            .num_milliseconds();
+        let elapsed = times.end.signed_duration_since(times.start);
+        let duration = elapsed.num_milliseconds();
         hidden.insert(RESPONSE_MS.to_owned(), Json::Number(Number::from(duration)));
         let model_id = Json::Text(deployment.model_id.clone());
         let base = Json::Text(deployment.api_base.clone());

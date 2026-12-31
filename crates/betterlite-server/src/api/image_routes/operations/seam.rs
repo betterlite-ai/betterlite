@@ -65,11 +65,7 @@ impl RouteImageOperations<'_> {
                 if let Some(Json::Object(headers)) =
                     image.hidden_params.shift_remove("additional_headers")
                 {
-                    self.client
-                        .record
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .additional = headers;
+                    self.client.set_additional(headers);
                 }
                 answered(image.reply)
             }

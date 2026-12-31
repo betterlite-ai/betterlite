@@ -22,6 +22,7 @@ use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::image_generation::transport::ImageGenerationTransport;
+use betterlite_openai::request::is_credential_header;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
@@ -54,6 +55,11 @@ impl From<&ImageCalls> for RecordingClient {
 }
 
 impl RecordingClient {
+    pub(super) fn set_additional(&self, headers: AdditionalHeaders) {
+        let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
+        recorded.additional = headers;
+    }
+
     pub(super) fn mapped(&self, class: ErrorClass, message: String) -> ImageRouteFailure {
         let status = class.metadata().status_code;
         let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
@@ -89,8 +95,20 @@ impl RecordingClient {
     }
 }
 
+fn protect_credentials(headers: &mut HeaderMap) {
+    for (name, value) in headers {
+        if is_credential_header(name.as_str()) {
+            value.set_sensitive(true);
+        }
+    }
+}
+
 impl ImageGenerationTransport for RecordingClient {
-    async fn generate(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+    async fn generate(
+        &self,
+        mut request: OutboundRequest,
+    ) -> Result<UpstreamResponse, TransportError> {
+        protect_credentials(&mut request.headers);
         let response = self.inner.generate(request).await?;
         self.openai_generation(&response);
         Ok(response)
@@ -110,7 +128,8 @@ impl WriteTransport for RecordingClient {
         self.inner.default_timeout()
     }
 
-    async fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
+    async fn send(&self, mut request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
+        protect_credentials(&mut request.headers);
         let response = WriteTransport::send(&self.inner, request).await?;
         self.received(&response);
         Ok(response)

@@ -1,5 +1,4 @@
 use std::slice;
-use std::sync::PoisonError;
 
 use betterlite_core::api::image_edit_call::call::ImageEditStep;
 use betterlite_core::api::image_edit_call::error::{ImageEditError, ProviderFailure};
@@ -233,12 +232,7 @@ impl BaseImageEditConfig for StabilityEdit<'_> {
             now_seconds(),
             &self.prices,
         )?;
-        let mut recorded = self
-            .client
-            .record
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        recorded.additional = answer.additional_headers;
+        self.client.set_additional(answer.additional_headers);
         Ok(answer.response)
     }
 

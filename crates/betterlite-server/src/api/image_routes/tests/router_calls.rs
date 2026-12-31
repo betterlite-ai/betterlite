@@ -479,20 +479,29 @@ async fn generation_uses_the_edenai_cost_without_trusting_hidden_json() {
     upstream.finish().unwrap();
 }
 
+#[rstest]
+#[case::openai("openai/gpt-image-1", "", edit())]
+#[case::azure("azure/my-edits", "api_version: '2024-02-01'\n      ", edit())]
+#[case::generation(
+    "openai/dall-e-3",
+    "",
+    generation_request("/images/generations", r#"{"model":"art","prompt":"paint"}"#)
+)]
 #[tokio::test]
-async fn edit_strips_credential_headers_when_redirected_to_another_origin() {
+async fn images_strip_credential_headers_when_redirected_to_another_origin(
+    #[case] model: &str,
+    #[case] version: &str,
+    #[case] request: Request<Body>,
+) {
     let target = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
     let location = format!("http://{}/destination", target.address);
     let redirect = reply("307 Temporary Redirect", &[("location", &location)], "");
     let start = serve_each(vec![redirect]).unwrap();
-    let fixture = fixture(
-        start.address,
-        Provider(
-            "openai/gpt-image-1",
-            "extra_headers: {Authorization: Custom edit-auth, X-Access-Token: edit-token, Ocp-Apim-Subscription-Key: edit-key, X-Trace: kept}",
-        ),
+    let extra = format!(
+        "{version}extra_headers: {{Authorization: Custom edit-auth, X-Access-Token: edit-token, Ocp-Apim-Subscription-Key: edit-key, X-Trace: kept}}"
     );
-    let response = send(&fixture, edit()).await;
+    let fixture = fixture(start.address, Provider(model, &extra));
+    let response = send(&fixture, request).await;
     assert_success(&response, "edited");
     let original = start.finish().unwrap()[0].head.to_lowercase();
     let redirected = target.finish().unwrap()[0].head.to_lowercase();
