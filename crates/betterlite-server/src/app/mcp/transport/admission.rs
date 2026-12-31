@@ -30,10 +30,7 @@ use http::{request::Parts, uri::Authority};
 
 use super::{Ports, ports::ProdPorts};
 
-fn network<'request>(
-    parts: &'request Parts,
-    peer: Option<&'request str>,
-) -> NetworkRequest<'request> {
+fn network<'req>(parts: &'req Parts, peer: Option<&'req str>) -> NetworkRequest<'req> {
     let header = |name: &str| parts.headers.get(name)?.to_str().ok();
     NetworkRequest {
         peer,
@@ -45,16 +42,13 @@ fn network<'request>(
 }
 
 fn peer(parts: &Parts) -> Option<String> {
-    parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.ip().to_string())
+    let info = parts.extensions.get::<ConnectInfo<SocketAddr>>()?;
+    Some(info.0.ip().to_string())
 }
 
 pub(crate) fn client_ip(parts: &Parts, settings: &TrustedNetworkSettings) -> Option<String> {
     let source = peer(parts);
-    let incoming = network(parts, source.as_deref());
-    get_mcp_client_ip(&incoming, settings)
+    get_mcp_client_ip(&network(parts, source.as_deref()), settings)
 }
 
 pub(super) fn facts(parts: &Parts, settings: &TrustedNetworkSettings, root: &str) -> RequestFacts {
@@ -71,15 +65,11 @@ pub(super) fn facts(parts: &Parts, settings: &TrustedNetworkSettings, root: &str
         from_trusted_proxy: is_request_from_trusted_proxy(&incoming, settings),
     };
     let base_url = get_request_base_url(&settings.proxy_base_url, &origin).unwrap_or(base);
-    let original_uri = parts.extensions.get::<OriginalUri>();
+    let original = parts.extensions.get::<OriginalUri>();
+    let path = original.map(|uri| uri.0.path());
     RequestFacts {
         base_url,
-        route_path: route_relative_request_path(
-            original_uri.map(|original| original.0.path()),
-            parts.uri.path(),
-            None,
-            Some(&effective),
-        ),
+        route_path: route_relative_request_path(path, parts.uri.path(), None, Some(&effective)),
         root_path: root.to_owned(),
         effective_root_path: effective,
     }
@@ -90,12 +80,8 @@ pub(super) async fn admit(
     tools: &Ports,
     request: AdmitRequest<'_>,
 ) -> Result<Admitted, Failure> {
-    let callers = tools
-        .mcp
-        .identity
-        .callers
-        .as_ref()
-        .map_err(|error| Failure::Other(error.to_string()))?;
+    let ready = tools.mcp.identity.callers.as_ref();
+    let callers = ready.map_err(|error| Failure::Other(error.to_string()))?;
     let parts = request.parts;
     let input = facts(parts, &runtime.network, &runtime.root);
     let address = client_ip(parts, &runtime.network);
@@ -119,11 +105,8 @@ pub(super) async fn admit(
         admission,
         registry: &tools.mcp.core.registry.servers,
     };
-    callers
-        .admit_mcp_request(call)
-        .boxed()
-        .await
-        .map_err(failure)
+    let admitted = callers.admit_mcp_request(call).boxed().await;
+    admitted.map_err(failure)
 }
 
 fn challenge<'req>(input: &'req RequestFacts, route: &'req str) -> ChallengeContext<'req> {

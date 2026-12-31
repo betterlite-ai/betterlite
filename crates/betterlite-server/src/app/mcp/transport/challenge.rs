@@ -55,13 +55,11 @@ impl ChallengePorts for ProdPorts {
         let servers = tools.mcp.core.registry.servers.read().await;
         Ok(servers.server_by_name(name, client_ip).cloned())
     }
-
     async fn ensure_discovered(&self, server: MCPServer) -> Result<MCPServer, McpHttpError> {
         let slots = Arc::clone(&self.tools()?.mcp.core.registry.slots);
         let discovered = slots.ensure_discovered(&server).boxed().await;
         discovered.map_err(|error| McpHttpError::from(ClientError::Discovery(error).response()))
     }
-
     async fn has_user_oauth_token(
         &self,
         server: &MCPServer,
@@ -74,15 +72,10 @@ impl ChallengePorts for ProdPorts {
             client_ip: None,
             root_path: &self.root,
         };
-        tools
-            .upstream
-            .clients
-            .has_user_oauth_token(server, &caller)
-            .boxed()
-            .await
-            .map_err(|error| McpHttpError::from(error.response()))
+        let check = tools.upstream.clients.has_user_oauth_token(server, &caller);
+        let result = check.boxed().await;
+        result.map_err(|error| McpHttpError::from(error.response()))
     }
-
     async fn preflight_token_exchange(
         &self,
         server: &MCPServer,
@@ -104,15 +97,11 @@ impl ChallengePorts for ProdPorts {
             client_ip: input.scope.client_ip,
             root_path: input.view.effective_root_path,
         };
-        tools
-            .upstream
-            .clients
-            .preflight_token_exchange(server, input.oauth2_headers, &caller)
-            .boxed()
-            .await
-            .map_err(|error| McpHttpError::from(error.response()))
+        let clients = &tools.upstream.clients;
+        let check = clients.preflight_token_exchange(server, input.oauth2_headers, &caller);
+        let result = check.boxed().await;
+        result.map_err(|error| McpHttpError::from(error.response()))
     }
-
     fn token_exchange_challenge(
         &self,
         server: &MCPServer,
@@ -122,7 +111,6 @@ impl ChallengePorts for ProdPorts {
             server, root_path, &self.root, None,
         )))
     }
-
     async fn allowed_servers(
         &self,
         scope: &RequestScope<'_>,
@@ -137,7 +125,6 @@ impl ChallengePorts for ProdPorts {
             }
         })
     }
-
     async fn refuse_empty_initialize(
         &self,
         allowed: &[MCPServer],
@@ -166,7 +153,6 @@ impl ChallengePorts for ProdPorts {
             headers: Vec::new(),
         })
     }
-
     async fn cache_instructions(&self, server: &MCPServer) -> Result<(), McpHttpError> {
         // Box the lookup and probe together to keep the backend type out of join_all.
         async {
@@ -178,7 +164,6 @@ impl ChallengePorts for ProdPorts {
         .boxed()
         .await
     }
-
     fn merge_instructions(
         &self,
         allowed: &[MCPServer],
@@ -189,7 +174,6 @@ impl ChallengePorts for ProdPorts {
         });
         ready(merged)
     }
-
     async fn probe(
         &self,
         url: &str,
@@ -206,15 +190,12 @@ impl ChallengePorts for ProdPorts {
         let Ok(stream) = self.http.send(post).boxed().await else {
             return fallback;
         };
-        let challenge = stream
-            .response
-            .headers()
-            .get(header::WWW_AUTHENTICATE)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
+        let response = &stream.response;
+        let header = response.headers().get(header::WWW_AUTHENTICATE);
+        let challenge = header.and_then(|value| value.to_str().ok());
         ProbeAnswer {
-            status: stream.response.status().as_u16(),
-            www_authenticate: challenge,
+            status: response.status().as_u16(),
+            www_authenticate: challenge.map(str::to_owned),
         }
     }
 }

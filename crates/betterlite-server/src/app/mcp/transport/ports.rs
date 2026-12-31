@@ -1,7 +1,6 @@
 mod tests;
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, PoisonError};
+use std::{collections::BTreeSet, sync::Arc, sync::PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -23,8 +22,7 @@ use betterlite_server_mcp::mcp::ops_gateway::{
     results::GatewayResult,
 };
 use betterlite_server_mcp::mcp::request_admission::Admitted;
-use betterlite_server_mcp::mcp::transport_checks::McpHttpError;
-use betterlite_server_mcp::mcp::transport_checks::gates::allowlist_from_settings;
+use betterlite_server_mcp::mcp::transport_checks::{McpHttpError, gates::allowlist_from_settings};
 use betterlite_server_mcp::mcp::transport_handler::{
     AdmitRequest, TransportPorts, errors::Failure, shared::RequestFacts,
 };
@@ -66,7 +64,6 @@ impl ProdPorts {
             origins: cors.origins,
         }
     }
-
     pub(super) fn tools(&self) -> Result<Arc<Ports>, McpHttpError> {
         mounted_backend(&self.backend).ok_or_else(|| McpHttpError {
             status: 503,
@@ -74,8 +71,11 @@ impl ProdPorts {
             headers: Vec::new(),
         })
     }
-
-    fn read<T>(&self, read: fn(&SettingsStore) -> T) -> T {
+    fn toolset_ports(&self) -> Result<Arc<Ports>, ToolsetScopeError> {
+        self.tools()
+            .map_err(|error| ToolsetScopeError::Port(error.detail.to_string()))
+    }
+    fn read<Value>(&self, read: fn(&SettingsStore) -> Value) -> Value {
         // A config update can own the async lock. Keep enforcing the last committed policy then.
         match self.settings.state.config.try_lock() {
             Ok(live) => read(&live.general_settings),
@@ -106,51 +106,36 @@ impl TransportPorts for ProdPorts {
         let tools = self.tools().map_err(Failure::Http)?;
         admission::admit(self, &tools, request).boxed().await
     }
-
     fn client_ip(&self, parts: &Parts) -> Option<String> {
         admission::client_ip(parts, &self.network)
     }
-
     fn request_facts(&self, parts: &Parts) -> RequestFacts {
         admission::facts(parts, &self.network, &self.root)
     }
-
     async fn apply_toolset_scope(
         &self,
         auth: &UserAPIKeyAuth,
         toolset_id: &str,
     ) -> Result<UserAPIKeyAuth, ToolsetScopeError> {
-        let tools = self
-            .tools()
-            .map_err(|error| ToolsetScopeError::Port(error.detail.to_string()))?;
-        tools
-            .apply_toolset_scope(auth, toolset_id)
-            .boxed()
-            .await
-            .map_err(|error| match error {
-                RestAccessError::Http {
-                    status: 403,
-                    detail,
-                } => ToolsetScopeError::Forbidden(detail.to_string()),
-                RestAccessError::Http { .. } | RestAccessError::Port(_) => {
-                    ToolsetScopeError::Port(error.to_string())
-                }
-            })
+        let tools = self.toolset_ports()?;
+        let scoped = tools.apply_toolset_scope(auth, toolset_id).boxed().await;
+        scoped.map_err(|error| match error {
+            RestAccessError::Http {
+                status: 403,
+                detail,
+            } => ToolsetScopeError::Forbidden(detail.to_string()),
+            RestAccessError::Http { .. } | RestAccessError::Port(_) => {
+                ToolsetScopeError::Port(error.to_string())
+            }
+        })
     }
-
     async fn toolset_server_ids(
         &self,
         toolset_id: &str,
     ) -> Result<BTreeSet<String>, ToolsetScopeError> {
-        let tools = self
-            .tools()
-            .map_err(|error| ToolsetScopeError::Port(error.detail.to_string()))?;
-        let data = tools
-            .sources
-            .snapshot()
-            .boxed()
-            .await
-            .map_err(|error| ToolsetScopeError::Port(error.to_string()))?;
+        let tools = self.toolset_ports()?;
+        let snapshot = tools.sources.snapshot().boxed().await;
+        let data = snapshot.map_err(|error| ToolsetScopeError::Port(error.to_string()))?;
         let models = data.models();
         let view = &data.view(&models);
         let scope = ToolsetScope {
@@ -160,27 +145,20 @@ impl TransportPorts for ProdPorts {
         };
         scope.toolset_server_ids(toolset_id).boxed().await
     }
-
     fn client_allowlist(&self) -> Option<McpClientAllowlist> {
         self.read(allowlist_from_settings)
     }
-
     fn cors_origins(&self) -> Vec<String> {
         self.origins.clone()
     }
     fn configured_versions(&self) -> Vec<SpecVersion> {
         self.read(versions)
     }
-
     fn operations(&self) -> Operations {
+        let slot = &self.backend.0;
+        let backend = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
         Operations {
-            backend: self
-                .backend
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-                .map(Arc::clone),
+            backend,
             versions: self.configured_versions(),
         }
     }
@@ -199,14 +177,12 @@ impl OperationsPort for Operations {
         context: &OperationContext,
         host_progress: Option<Arc<dyn ProgressSink>>,
     ) -> Result<GatewayResult, GatewayError> {
-        let tools = self
-            .backend
-            .as_ref()
-            .and_then(|lookup| lookup())
-            .ok_or_else(|| GatewayError::Other {
+        let Some(tools) = self.backend.as_ref().and_then(|lookup| lookup()) else {
+            return Err(GatewayError::Other {
                 error_type: "MCPError".to_owned(),
                 message: "MCP services unavailable".to_owned(),
-            })?;
+            });
+        };
         let mut operations = GatewayOperations::new(
             tools.as_ref(),
             self.versions.clone(),
