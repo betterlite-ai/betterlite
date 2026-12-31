@@ -1,0 +1,26 @@
+name: mcp-catalog-server-list-admin-config-servers
+config: |
+  general_settings: {master_key: sk-mcp-master, user_mcp_management_mode: view_all}
+  mcp_servers:
+    docs:
+      server_id: docs-id
+      url: http://127.0.0.1:9/docs
+      transport: http
+      allow_all_keys: true
+      access_groups: [support, billing]
+    accounting:
+      server_id: accounts-id
+      url: http://127.0.0.1:9/accounts
+      transport: http
+      allow_all_keys: true
+      access_groups: [billing, finance]
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: "/v1/mcp/server"
+      headers: {authorization: Bearer sk-mcp-master}
+      body: null
+    captures: [{name: observed, source: {body: {pointer: /1/server_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
