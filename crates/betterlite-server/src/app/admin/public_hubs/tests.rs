@@ -1,0 +1,280 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request, StatusCode, header};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
+use betterlite_mcp::server_record::MCPServer;
+use rstest::rstest;
+use tower::ServiceExt as _;
+
+use crate::routes::tests::{router, state_for};
+use crate::state::ServerState;
+use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
+
+const MASTER: &str = "Bearer sk-master";
+const MODEL_LIST: &str = "model_list:\n  - model_name: gpt\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-test\nlitellm_settings:\n  public_model_groups: [gpt]\n";
+
+#[derive(Default)]
+struct CountingAuth(AtomicUsize);
+
+#[async_trait]
+impl CustomAuth for CountingAuth {
+    async fn authenticate(&self, _request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let fields = BTreeMap::from([(
+            String::from("api_key"),
+            JsonData::String(String::from("custom-key")),
+        )]);
+        Ok(JsonData::Object(fields))
+    }
+}
+
+fn state(settings: &str) -> Arc<ServerState> {
+    let environment = BTreeMap::from([
+        (
+            String::from("LITELLM_LOCAL_BLOG_POSTS"),
+            String::from("true"),
+        ),
+        (
+            String::from("LITELLM_LOCAL_AUTOROUTER_PRESETS"),
+            String::from("true"),
+        ),
+    ]);
+    let config = ConfigLoader {
+        lookup: environment,
+    }
+    .load(&format!(
+        "general_settings:\n  master_key: sk-master\n{settings}"
+    ))
+    .unwrap();
+    state_for(&config)
+}
+
+fn application(server: &Arc<ServerState>) -> Router {
+    router(Arc::clone(server), Router::new(), Router::new())
+}
+
+async fn send(app: &Router, method: Method, path: &str, key: Option<&str>) -> (StatusCode, String) {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(value) = key {
+        request = request.header(header::AUTHORIZATION, value);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
+        .await
+        .unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+fn with_custom_auth(mut server: Arc<ServerState>) -> (Arc<ServerState>, Arc<CountingAuth>) {
+    let counter = Arc::new(CountingAuth::default());
+    let shared_counter = Arc::clone(&counter);
+    let port: Arc<dyn CustomAuth> = shared_counter;
+    Arc::get_mut(&mut server)
+        .expect("the state is unshared")
+        .virtual_key_auth
+        .custom = Some(port);
+    (server, counter)
+}
+
+#[rstest]
+#[case::info("/public/model_hub/info", StatusCode::OK)]
+#[case::cost_map("/public/litellm_model_cost_map", StatusCode::OK)]
+#[case::blog("/public/litellm_blog_posts", StatusCode::OK)]
+#[case::presets("/public/autorouter_presets", StatusCode::OK)]
+#[case::scorer("/public/complexity_router/scorer_defaults", StatusCode::OK)]
+#[case::fuse("/public/complexity_router/fuse_presets", StatusCode::OK)]
+#[case::agents("/public/agent_hub", StatusCode::OK)]
+#[case::mcp("/public/mcp_hub", StatusCode::OK)]
+#[case::skills("/public/skill_hub", StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::legacy("/public/model_hub", StatusCode::BAD_REQUEST)]
+#[case::v1_list("/public/v1/model_hub", StatusCode::BAD_REQUEST)]
+#[case::providers("/public/v1/model_hub/providers", StatusCode::BAD_REQUEST)]
+#[case::modes("/public/v1/model_hub/modes", StatusCode::BAD_REQUEST)]
+#[case::features("/public/v1/model_hub/features", StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn every_public_hub_path_answers_without_a_key(
+    #[case] path: &str,
+    #[case] expected: StatusCode,
+) {
+    let app = application(&state(""));
+    let (status, body) = send(&app, Method::GET, path, None).await;
+    assert_eq!(status, expected, "{body}");
+}
+
+#[tokio::test]
+async fn info_answers_the_default_title_and_links() {
+    let app = application(&state(""));
+    let (_, body) = send(&app, Method::GET, "/public/model_hub/info", None).await;
+    let expected = format!(
+        r#"{{"docs_title":"LiteLLM API","custom_docs_description":null,"litellm_version":"{}","useful_links":{{}}}}"#,
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(body, expected);
+}
+
+#[tokio::test]
+async fn cost_map_is_the_finalized_store() {
+    let app = application(&state(""));
+    let (status, body) = send(&app, Method::GET, "/public/litellm_model_cost_map", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.starts_with('{'),
+        "{}",
+        body.get(..80).unwrap_or_default()
+    );
+    assert!(body.contains(r#""sample_spec":"#));
+    assert!(!body.contains(r#""fallback_generalizations":"#));
+}
+
+#[tokio::test]
+async fn custom_auth_runs_once() {
+    let (server, counter) = with_custom_auth(state(""));
+    let app = application(&server);
+    let (status, body) = send(&app, Method::GET, "/public/v1/model_hub", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn legacy_skips_custom_auth() {
+    let (server, counter) = with_custom_auth(state(""));
+    let app = application(&server);
+    let (status, _) = send(&app, Method::GET, "/public/model_hub", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (info, _) = send(&app, Method::GET, "/public/model_hub/info", None).await;
+    assert_eq!(info, StatusCode::OK);
+    assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+}
+
+#[rstest]
+#[case::missing(None)]
+#[case::invalid(Some("Bearer sk-not-a-key"))]
+#[tokio::test]
+async fn v1_list_allows_a_missing_or_invalid_key(#[case] key: Option<&str>) {
+    let app = application(&state(""));
+    let (status, body) = send(&app, Method::GET, "/public/v1/model_hub", key).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("no-llm-router"), "{body}");
+}
+
+#[tokio::test]
+async fn unknown_facet_requires_auth() {
+    let app = application(&state(""));
+    let (anonymous, _) = send(&app, Method::GET, "/public/v1/model_hub/unknown", None).await;
+    assert_eq!(anonymous, StatusCode::UNAUTHORIZED);
+    let (keyed, body) = send(
+        &app,
+        Method::GET,
+        "/public/v1/model_hub/unknown",
+        Some(MASTER),
+    )
+    .await;
+    assert_eq!(keyed, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains(r#""literal_error""#), "{body}");
+}
+
+#[tokio::test]
+async fn late_router_installation() {
+    let server = state(MODEL_LIST);
+    let app = application(&server);
+    let (before, _) = send(&app, Method::GET, "/public/model_hub", None).await;
+    assert_eq!(before, StatusCode::BAD_REQUEST);
+    let installed = server
+        .shared
+        .router
+        .install_from_config(&server.config, false, RouterConstruction::default())
+        .unwrap();
+    assert!(installed);
+    let (after, body) = send(&app, Method::GET, "/public/model_hub", None).await;
+    assert_eq!(after, StatusCode::OK, "{body}");
+    assert!(body.contains(r#""model_group":"gpt""#), "{body}");
+    let (listed, page) = send(&app, Method::GET, "/public/v1/model_hub", None).await;
+    assert_eq!(listed, StatusCode::OK, "{page}");
+}
+
+#[tokio::test]
+async fn public_groups_follow_the_override_store() {
+    let server = state(MODEL_LIST);
+    server
+        .shared
+        .router
+        .install_from_config(&server.config, false, RouterConstruction::default())
+        .unwrap();
+    let app = application(&server);
+    server
+        .shared
+        .config_sync
+        .runtime_overrides
+        .set("public_model_groups", JsonValue::Array(Vec::new()));
+    let (status, body) = send(&app, Method::GET, "/public/model_hub", None).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "[]"));
+}
+
+#[tokio::test]
+async fn shared_registry_updates() {
+    let server = state("");
+    let app = application(&server);
+    let record = r#"{"server_id":"open","name":"Open","transport":"http"}"#;
+    let open: MCPServer = serde_json::from_str(record).unwrap();
+    let settings = RegistrySettings {
+        public_mcp_servers: vec![String::from("open")],
+        public_hub_strict: true,
+        internal_ip_ranges: None,
+    };
+    *server.shared.mcp_registry.servers.write().await =
+        ServerRegistry::new(settings, vec![open], Vec::new());
+    let (status, body) = send(&app, Method::GET, "/public/mcp_hub", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#""server_id":"open""#), "{body}");
+    assert!(body.contains(r#""is_public_explicit":true"#), "{body}");
+}
+
+#[tokio::test]
+async fn useful_links_after_save() {
+    let server = state("litellm_settings:\n  public_model_groups_links:\n    Docs: https://docs\n");
+    let app = application(&server);
+    let (_, configured) = send(&app, Method::GET, "/public/model_hub/info", None).await;
+    assert!(
+        configured.ends_with(r#""useful_links":{"Docs":"https://docs"}}"#),
+        "{configured}"
+    );
+    let saved: JsonValue =
+        serde_json::from_str(r#"{"Wiki":{"url":"https://wiki","index":0},"Docs":"https://new"}"#)
+            .unwrap();
+    // B839's update_useful_links publishes into this cell after its save
+    server
+        .shared
+        .config_sync
+        .runtime_overrides
+        .set("public_model_groups_links", saved);
+    let (_, body) = send(&app, Method::GET, "/public/model_hub/info", None).await;
+    assert!(body.contains(r#""Wiki":{"#), "{body}");
+    assert!(body.contains(r#""Docs":"https://new""#), "{body}");
+}
+
+#[tokio::test]
+async fn no_duplicate_route_or_fallback() {
+    let app = application(&state(""));
+    let (missing, body) = send(&app, Method::GET, "/public/not_a_hub", None).await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    assert_eq!(body, r#"{"detail":"Not Found"}"#);
+    let (posted, _) = send(&app, Method::POST, "/public/model_hub/info", Some(MASTER)).await;
+    assert_eq!(posted, StatusCode::METHOD_NOT_ALLOWED);
+}
