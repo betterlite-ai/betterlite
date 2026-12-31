@@ -187,7 +187,7 @@ impl RerankTarget {
         args: AsyncRerankArgs,
     ) -> Result<(RerankResponse, Option<LoggingHandle>), CallError> {
         let mut attempt = self.cache_attempt(request, logging, &args.model).await;
-        if let Some((lookup, held)) = attempt.as_mut()
+        if let Some((lookup, _)) = attempt.as_mut()
             && let Found::Hit { answer, cache_key } = lookup.found().await
             && let Some(mut response) = hit_response(answer, cache_key)
         {
@@ -202,7 +202,7 @@ impl RerankTarget {
             {
                 hidden.insert("model_id".to_owned(), Json::Text(id.clone()));
             }
-            return Ok((response, Some(held.clone())));
+            return Ok((response, attempt.map(|(_lookup, held)| held)));
         }
         let response = self.direct.arerank(args).await.map_err(|exception| {
             // LiteLLM's router re-raises the SDK's exception object, so its message rides on the class
