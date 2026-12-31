@@ -1,5 +1,7 @@
+use betterlite_models::call_helpers::finish_reason::map_finish_reason;
 use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
 use betterlite_openai::text_completion_stream::without_nulls;
+use betterlite_redact::error::RedactionError;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_usage_assembly::UsageAssemblyError::ServerToolUse;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
@@ -7,9 +9,35 @@ use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::{
     AssemblyError, Request, response::Response, stream_chunk_builder,
 };
+use thiserror::Error;
 
-use super::{Accumulator, ClosingError, JsonObject, StreamRecord, reported_totals};
+use super::{Accumulator, JsonObject, Projected, StreamRecord, reported_totals};
 use crate::openai_dispatch::Report;
+
+#[derive(Debug, Error)]
+pub enum ClosingError {
+    #[error("invalid closing chunk")]
+    Json(#[from] serde_json::Error),
+    #[error("cannot initialize the assembly redactor")]
+    Redaction(#[from] RedactionError),
+    #[error("cannot assemble stream usage")]
+    Assembly(#[from] AssemblyError),
+}
+
+// LiteLLM sends a terminal or a post-stop usage delta as the one default choice of a fresh response.
+pub(super) fn single(projected: &mut Projected, terminal: Option<&str>) {
+    projected.chunk.choices.truncate(1);
+    projected
+        .extensions
+        .truncate(usize::from(terminal.is_none()));
+    for choice in &mut projected.chunk.choices {
+        choice.index = 0;
+        if let Some(received) = terminal {
+            choice.delta = Delta::default();
+            choice.finish_reason = Some(map_finish_reason(received).reason.as_str().to_owned());
+        }
+    }
+}
 
 // A stream that ends before any provider chunk still closes with a fresh id and time.
 pub(super) fn fresh_chunk(state: &Accumulator) -> Option<Chunk> {

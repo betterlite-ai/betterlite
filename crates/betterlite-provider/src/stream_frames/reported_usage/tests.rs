@@ -39,6 +39,9 @@ const EMPTY: &str = r#"[{"index":0,"delta":{}}]"#;
 const STOP: &str = r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#;
 const LENGTH: &str = r#"[{"index":0,"delta":{},"finish_reason":"length"}]"#;
 const COST: &str = r#"{"cost":0.25}"#;
+const SCORES: &str = r#"[{"index":0,"delta":{},"logprobs":{"content":[]}}]"#;
+const SCORED_ROLE: &str = r#"[{"index":0,"delta":{"role":"assistant"},"logprobs":{"content":[]}}]"#;
+const TOOLS: &str = r#"[{"index":0,"delta":{"tool_calls":[]}}]"#;
 const PAIR: &str = r#"[{"index":0,"delta":{"role":"assistant","content":"b"}},{"index":1,"delta":{"content":"c"}}]"#;
 
 fn push(usage: &mut Accumulator, frame: Frame<'_>) -> Option<Outline> {
@@ -366,6 +369,36 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
     Open,
     &[Choices(STOP), Usage]
 )]
+#[case::opening_scores(
+    New,
+    &[Choices(SCORES), Choices(TEXT), Choices(SCORED_ROLE)],
+    &[Some(SCORED_ROLE), Some(TEXT), Some(SCORES)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::open_tools(Open, &[Choices(TOOLS)], &[Some(TOOLS)], Open, &[Choices(STOP)])]
+#[case::late_tools(Stopped("stop"), &[Choices(TOOLS)], &[None], Stopped("stop"), &[])]
+#[case::late_priced_tools(
+    Stopped("stop"),
+    &[Priced(TOOLS)],
+    &[Some(r#"[{"index":0,"delta":{"role":"assistant","tool_calls":[]}}]"#)],
+    Stopped("stop"),
+    &[Usage]
+)]
+#[case::late_secondary_role(
+    Stopped("stop"),
+    &[Priced(r#"[{"index":0,"delta":{}},{"index":1,"delta":{"role":"assistant"}}]"#)],
+    &[None],
+    Stopped("stop"),
+    &[Usage]
+)]
+#[case::late_indexed_scores(
+    Stopped("stop"),
+    &[Priced(r#"[{"index":1,"delta":{},"logprobs":{"content":[]}}]"#)],
+    &[Some(SCORES)],
+    Stopped("stop"),
+    &[Usage]
+)]
 fn chunk_states(
     #[case] before: State,
     #[case] provider: &[Frame<'static>],
@@ -411,12 +444,12 @@ fn configured_empty_stream_closes_with_stop() {
     let provider = Provider::OpenAi {
         model: String::from("gpt-4o"),
     };
-    let mut usage = Accumulator::new(false, &None::<()>, None, limit, Some(provider));
-    usage.now = || StreamInstant {
+    let clock = || StreamInstant {
         seconds: 9,
         timestamp: 9.0_f64,
     };
-    usage.next_id = Uuid::nil;
+    let mut usage = Accumulator::new(false, &None::<()>, None, limit, Some(provider))
+        .with_clock(clock, Uuid::nil);
     let frames = usage.finish(&counter).now_or_never().unwrap().unwrap();
     let terminal: JsonObject = serde_json::from_str(
         r#"{"id":"chatcmpl-00000000-0000-0000-0000-000000000000","object":"chat.completion.chunk","created":9,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
@@ -425,4 +458,22 @@ fn configured_empty_stream_closes_with_stop() {
     assert_eq!(frames, vec![terminal]);
     let again = usage.finish(&counter).now_or_never().unwrap().unwrap();
     assert!(again.is_empty());
+}
+
+#[test]
+fn a_tiered_priced_frame_survives_usage_stripping() {
+    let mut usage = prepared(Open, true);
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","service_tier":"priority","choices":[{"index":0,"delta":{"annotations":[]},"finish_reason":"length"}],"usage":{"cost":0.25}}"#;
+    let (client, _) = usage
+        .push(event.as_bytes(), "up", UsageMode::Typed)
+        .unwrap();
+    let frame = client.unwrap();
+    assert_eq!(frame["service_tier"], Json::Text(String::from("priority")));
+    let annotated = r#"[{"index":0,"delta":{"annotations":[]}}]"#;
+    assert_eq!(outline(&frame), expected(Choices(annotated)));
+    assert_state(&usage, Pending("length"));
+    let counter = CollectedCounter::bundled().unwrap();
+    let frames = usage.finish(&counter).now_or_never().unwrap().unwrap();
+    let finished: Vec<_> = frames.iter().map(outline).collect();
+    assert_eq!(finished, vec![expected(Choices(LENGTH)), expected(Usage)]);
 }

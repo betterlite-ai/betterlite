@@ -4,10 +4,8 @@ use betterlite_bedrock::converse_events::wire::non_empty;
 use betterlite_context::bedrock_model::strip_bedrock_routing_prefix;
 use betterlite_http::{error::HttpError, proxy::limits::TransportLimits};
 use betterlite_logging::fields::usage::{parse::usage_from_mapping, project::usage_json};
-use betterlite_models::call_helpers::finish_reason::map_finish_reason;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::stream::chunk::{Choice, Chunk, ChunkError, Delta};
-use betterlite_redact::error::RedactionError;
 use betterlite_streaming::stream_chunk_shaping::ChunkProgress;
 use betterlite_streaming::stream_chunk_shaping::creation::{StreamInstant, system_instant};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::{
@@ -15,41 +13,28 @@ use betterlite_streaming::stream_chunk_shaping::usage_totals::{
 };
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_streaming::stream_usage_assembly::wire::{Usage, UsageRecord as StreamTokens};
-use betterlite_streaming::streamed_response_assembly::AssemblyError;
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 use serde::{Serialize, de::Error as _};
-use thiserror::Error;
 use uuid::Uuid;
 
-use self::closing::{fresh_chunk, usage_frame};
+use self::closing::{ClosingError, fresh_chunk, single, usage_frame};
 use super::{Json, JsonObject, Projected, StreamRecord, for_log};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, parse_body};
 use crate::openai_dispatch::{Incoming, Report, ReportedCost, ReportedUsage};
 
-mod closing;
+pub mod closing;
 mod tests;
-
-#[derive(Debug, Error)]
-pub enum ClosingError {
-    #[error("invalid closing chunk")]
-    Json(#[from] serde_json::Error),
-    #[error("cannot initialize the assembly redactor")]
-    Redaction(#[from] RedactionError),
-    #[error("cannot assemble stream usage")]
-    Assembly(#[from] AssemblyError),
-}
 
 type ClosingFrames = Result<Vec<JsonObject>, ClosingError>;
 
 // LiteLLM's is_chunk_non_empty shows these fields once they are present, even when empty.
-const PRESENT: [&str; 6] = [
+const PRESENT: [&str; 5] = [
     "annotations",
     "function_call",
     "provider_specific_fields",
     "reasoning_content",
     "reasoning_items",
-    "tool_calls",
 ];
 
 pub struct Accumulator {
@@ -106,6 +91,15 @@ impl Accumulator {
             finish_reason: None,
             now: system_instant,
             next_id: Uuid::new_v4,
+        }
+    }
+
+    #[must_use]
+    pub fn with_clock(self, now: fn() -> StreamInstant, next_id: fn() -> Uuid) -> Self {
+        Self {
+            now,
+            next_id,
+            ..self
         }
     }
 
@@ -174,43 +168,31 @@ impl Accumulator {
         }
         let opened = self.progress.sent_first_chunk;
         let closed = self.progress.sent_last_chunk;
-        let role = first.delta.role.take();
-        let mut found = role.is_some() && !opened;
-        let (mut filled, mut scored, mut others) = (false, false, false);
-        for (choice, extra) in zip(&mut projected.chunk.choices, &projected.extensions) {
-            choice.finish_reason = None;
-            let own = choice.delta.role.take();
-            let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
-            for (key, item) in delta.iter().chain(extra) {
-                filled |= non_empty(item);
-                found |= PRESENT.contains(&key.as_str());
-            }
-            scored |= choice.logprobs.is_some();
-            others |= own.is_some();
-            choice.delta.role = own;
-        }
-        found |= filled;
-        let named = if found { !opened } else { role.is_some() };
+        // OpenAI's tool-call branch names the assistant when the provider leaves the role out.
+        let special = first.delta.tool_calls.is_some();
+        let supplied = special.then(|| String::from("assistant"));
+        let role = first.delta.role.take().or(supplied);
+        let (present, scored) = survey(projected)?;
+        let pending = self.finish_reason.is_some();
+        let found = present || (role.is_some() && !opened);
+        let shaped = found || (special && !closed) || (scored && !pending);
         let assistant = (!opened).then(|| String::from("assistant"));
         if let Some(opening) = projected.chunk.choices.first_mut() {
-            opening.delta.role = if found { assistant } else { role };
+            opening.delta.role = if shaped { assistant } else { role };
         }
-        let pending = self.finish_reason.is_some();
+        let fallback = !shaped && closed && reported;
         // Usage-only reports have a synthetic choice but no corresponding extension map.
-        let terminal = !found && pending && !closed && !projected.extensions.is_empty();
-        if let Some(received) = self.finish_reason.as_deref().filter(|_| terminal) {
-            projected.chunk.choices.truncate(1);
-            projected.extensions.clear();
-            for choice in &mut projected.chunk.choices {
-                (choice.index, choice.delta) = (0, Delta::default());
-                choice.finish_reason = Some(map_finish_reason(received).reason.as_str().to_owned());
-            }
-            self.progress.sent_last_chunk = true;
+        let terminal = !shaped && pending && !closed && !projected.extensions.is_empty();
+        if fallback || terminal {
+            let received = self.finish_reason.as_deref().filter(|_| terminal);
+            single(projected, received);
         }
-        let returned = found || terminal || (closed && reported) || (!pending && scored);
+        self.progress.sent_last_chunk |= terminal;
+        let returned = shaped || fallback || terminal;
         self.progress.sent_first_chunk |= returned;
-        // LiteLLM strips the usage and then skips a frame that has nothing else left to send.
-        Ok(returned && (!reported || terminal || scored || filled || others || named))
+        let tier = projected.chunk.service_tier.as_deref();
+        let tiered = found && tier.is_some_and(|given| !given.is_empty());
+        Ok(returned && (!reported || terminal || tiered || meaningful(projected)?))
     }
 
     #[must_use]
@@ -259,6 +241,31 @@ impl Accumulator {
         frames.push(usage_frame(&finished, chunks, body, counter).await?);
         Ok(frames)
     }
+}
+
+// Strips every reason and reports whether a choice qualifies as content and whether one has logprobs.
+fn survey(projected: &mut Projected) -> Result<(bool, bool), ChunkError> {
+    let (mut present, mut scored) = (false, false);
+    for (choice, extra) in zip(&mut projected.chunk.choices, &projected.extensions) {
+        choice.finish_reason = None;
+        let own = choice.delta.role.take();
+        let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
+        let mut fields = delta.iter().chain(extra);
+        present |= fields.any(|(key, item)| non_empty(item) || PRESENT.contains(&key.as_str()));
+        scored |= choice.logprobs.is_some();
+        choice.delta.role = own;
+    }
+    Ok((present, scored))
+}
+
+// LiteLLM's is_model_response_stream_empty, read once the usage is stripped.
+fn meaningful(projected: &Projected) -> Result<bool, ChunkError> {
+    let mut kept = false;
+    for (choice, extra) in zip(&projected.chunk.choices, &projected.extensions) {
+        let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
+        kept |= choice.logprobs.is_some() || delta.values().chain(extra.values()).any(non_empty);
+    }
+    Ok(kept)
 }
 
 pub fn reported_totals(chunks: &[StreamRecord]) -> serde_json::Result<Usage> {
