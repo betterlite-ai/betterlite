@@ -3,4 +3,7 @@ deviations:
   - what: GET /adaptive_router/state answers zero for feedback_contexts_live, the four feedback totals and every queue field, as a fresh router does, even after traffic.
     why: The live AdaptiveFeedback holder and the per-router update queue are built in routing/strategy_registration (B10634), outside this task's scope, so the snapshot route has no live source to read yet. The fields reuse adaptive_feedback::FeedbackCounters and adaptive_persistence::service::QueueSize, so the route reads the real values once that holder is published.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/adaptive_router.py#L260-L278
+  - what: After add_new_model and patch_model reload the serving router, the route answers success without checking whether the reload kept the written model serving, so raise_if_reload_degraded_serving never fires.
+    why: The deployment sync port answers no ReconcileOutcome, and the write routes pass no catalog to compare against, so the reload reports an empty outcome, as the router-less reload did before.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L3224-L3234
 kept_bugs: []
