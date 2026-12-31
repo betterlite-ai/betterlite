@@ -126,9 +126,17 @@ fn decode_query(raw: &str) -> IndexMap<String, SecretString> {
         .collect()
 }
 
-// the text routes count their collections on the raw bytes, before the reader decodes them
+// the four text completion routes count their collections on the raw bytes, before the reader decodes them
 fn text_collections(path: &str, bytes: &Bytes) -> Result<(), BodyReadError> {
-    if !path.ends_with("/completions") || path.ends_with("/chat/completions") {
+    let segments: Vec<&str> = path.split('/').collect();
+    let text = matches!(
+        segments.as_slice(),
+        ["", "completions"]
+            | ["", "v1", "completions"]
+            | ["", "engines", _, "completions"]
+            | ["", "openai", "deployments", _, "completions"]
+    );
+    if !text {
         return Ok(());
     }
     check_collections(bytes, Layout::Body)

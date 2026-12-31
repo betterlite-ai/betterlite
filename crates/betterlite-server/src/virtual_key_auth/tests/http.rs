@@ -710,12 +710,16 @@ fn body_source_preserves_path_parameters() {
     assert_eq!(source.populate_path_params(body.clone()).unwrap(), body);
 }
 
-// a text route refuses an oversized collection before the reader decodes the body; a chat route reads it
+// a text route refuses an oversized collection before the reader meets the broken tail it decodes; chat reads on
 #[rstest]
 #[case::text_at_limit("/v1/completions", 256, false)]
 #[case::text_over("/v1/completions", 257, true)]
+#[case::bare_over("/completions", 257, true)]
 #[case::engine_over("/engines/m/completions", 257, true)]
+#[case::engine_named_chat("/engines/chat/completions", 257, true)]
+#[case::deployment_named_chat("/openai/deployments/chat/completions", 257, true)]
 #[case::chat_over("/v1/chat/completions", 257, false)]
+#[case::chat_engine_over("/engines/m/chat/completions", 257, false)]
 #[tokio::test]
 async fn text_collections_counted_before_the_body(
     #[case] path: &str,
@@ -724,7 +728,7 @@ async fn text_collections_counted_before_the_body(
 ) {
     let state = state_yaml("");
     let names = vec![r#""x""#; count].join(",");
-    let text = format!(r#"{{"model":"m","prompt":"hi","allowed_openai_params":[{names}]}}"#);
+    let text = format!(r#"{{"model":"m","prompt":"hi","allowed_openai_params":[{names}],"#);
     let incoming = request("POST", path, &[("content-type", "application/json")], &text);
     let (parts, _) = incoming.into_parts();
     let bytes = Bytes::from(text);
@@ -733,19 +737,19 @@ async fn text_collections_counted_before_the_body(
         bytes: &bytes,
         state: &state,
     };
-    match source.read_body().await {
-        Ok(_body) => assert!(!refused, "{path} read {count} names"),
-        Err(BodyReadError::Proxy(exception)) => {
-            assert!(refused, "{path} refused {count} names");
-            let message = "allowed_openai_params exceeds 256 entries or 64 KiB";
-            assert_eq!(exception.message, message);
-            assert_eq!(
-                (exception.code.as_str(), exception.param.as_deref()),
-                ("400", None)
-            );
-            assert_eq!(exception.error_type, "invalid_request_error");
-        }
-        Err(BodyReadError::Unreadable) => panic!("{path} could not read the body"),
+    let Err(BodyReadError::Proxy(exception)) = source.read_body().await else {
+        panic!("{path} read a broken body");
+    };
+    let counted = exception.message == "allowed_openai_params exceeds 256 entries or 64 KiB";
+    assert_eq!(
+        counted, refused,
+        "{path} with {count} names: {}",
+        exception.message
+    );
+    if refused {
+        let fields = (exception.code.as_str(), exception.param.as_deref());
+        assert_eq!(fields, ("400", None));
+        assert_eq!(exception.error_type, "invalid_request_error");
     }
 }
 
