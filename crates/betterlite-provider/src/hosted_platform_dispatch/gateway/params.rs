@@ -22,6 +22,7 @@ use betterlite_openai::together_ai_chat::{OptionMapping, TogetherAiChatConfig};
 use betterlite_prompts::arguments::json::{Json, Object};
 use futures_executor::block_on;
 use http::HeaderMap;
+use indexmap::map::Entry;
 use thiserror::Error;
 
 use crate::operation::OperationError;
@@ -79,6 +80,14 @@ pub(super) fn optional_params(
     let mut provider_fields = listed.provider_fields;
     provider_fields.retain(|name, _value| name != STREAM_ABSENT);
     merge_provider_fields(&mut optional, provider_fields)?;
+    // Only the preprocessed inputs survived named drops, and a provider rewrite takes precedence.
+    for name in listed.allowed_openai_params {
+        if let Some(value) = listed.standard.get(&name)
+            && let Entry::Vacant(slot) = optional.entry(name)
+        {
+            slot.insert(body::convert(value)?);
+        }
+    }
     body::drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
     // the text bridge leaves this key only when its client named no stream; the httpx handler names the flag and a custom OpenAI client pops it
     let absent = !request.stream && request.passthrough.contains_key(STREAM_ABSENT);

@@ -851,6 +851,18 @@ async fn chat_bridge_named_drop_precedes_validation_and_restoration(
 }
 
 #[tokio::test]
+async fn nvidia_preserves_mapped_values_and_omits_unsupplied_names() {
+    let model = "nvidia_nim/meta/llama3-8b-instruct";
+    let extra = "      allowed_openai_params: [max_tokens, verbosity]\n";
+    let body = r#"{"model":"routed","prompt":"hello","max_tokens":5,"max_completion_tokens":9}"#;
+    let (result, _test) = text_exchange("stepped", model, extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["max_tokens"], 9, "{payload}");
+    assert!(payload.get("max_completion_tokens").is_none(), "{payload}");
+    assert!(payload.get("verbosity").is_none(), "{payload}");
+}
+
+#[tokio::test]
 async fn nvidia_restores_allowed_response_format_before_nested_drops() {
     let model = "nvidia_nim/nvidia/nemotron-4-340b-instruct";
     let extra = "      allowed_openai_params: [response_format]\n";

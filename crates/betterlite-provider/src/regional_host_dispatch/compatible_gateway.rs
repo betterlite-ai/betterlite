@@ -86,6 +86,7 @@ pub(super) fn prepare(
 pub(crate) struct StandardParameters {
     pub standard: OpenAiObject,
     pub provider_fields: Object,
+    pub allowed_openai_params: Vec<String>,
     pub additional_drop_params: Vec<String>,
     pub call_drop: bool,
 }
@@ -102,6 +103,7 @@ pub(crate) fn standard_parameters(
     Ok(StandardParameters {
         standard: body::convert(mapping.standard)?,
         provider_fields: body::convert(mapping.provider_fields)?,
+        allowed_openai_params: policy.allowed_openai_params,
         additional_drop_params: policy.additional_drop_params,
         call_drop,
     })
