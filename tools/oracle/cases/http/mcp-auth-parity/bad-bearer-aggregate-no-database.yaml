@@ -1,12 +1,12 @@
-# B7490: an unknown bearer on the aggregate endpoint fails key auth with a 401 and falls back to the aggregate invalid_token challenge
-name: mcp-auth-parity-bad-bearer-aggregate-unknown-key
+# B7490: with no database configured, key auth refuses any key but the master key with 400 No connected db before a lookup,
+# and that 400 is no admission 401, so the aggregate fallback does not run and no challenge is sent
+name: mcp-auth-parity-bad-bearer-aggregate-no-database
 config: |-
   model_list: []
   general_settings: {master_key: oracle-master}
   mcp_servers:
     plain: {server_id: test-plain, transport: http, url: "{{upstream}}/mcp", auth_type: none, available_on_public_internet: true}
-env: {ORACLE_CASE_GROUP: mcp-auth-parity-bad-bearer-aggregate-unknown-key, PROXY_BASE_URL: "https://gateway.example.test"}
-database: {seed: {}}
+env: {ORACLE_CASE_GROUP: mcp-auth-parity-bad-bearer-aggregate-no-database, PROXY_BASE_URL: "https://gateway.example.test"}
 request:
   method: POST
   path: /mcp/
@@ -23,7 +23,7 @@ upstream:
     body: {error: invalid_token}
 compare:
   headers: [content-type, www-authenticate]
-  headers_present: [www-authenticate]
+  headers_present: []
   upstream_headers: [accept, authorization]
   ignore:
     - {pointer: /upstream/0/body/params/_meta, why: rmcp adds progress metadata without a callback as documented in B9653}

@@ -1,5 +1,4 @@
-# B4673: with no database configured, key auth refuses any key but the master key with 400 No connected db before a lookup,
-# and the bridge arm re-raises that 400 instead of its invalid_token challenge
+# B4673: an unknown bearer on a DCR bridge server fails key auth with a 401 and answers "Invalid or expired credential" with the per-server invalid_token challenge
 name: mcp-auth-parity-bridge-bad-bearer
 config: |-
   model_list: []
@@ -16,6 +15,7 @@ config: |-
       token_url: "{{upstream}}/token"
       registration_url: "{{upstream}}/register"
 env: {ORACLE_CASE_GROUP: mcp-auth-parity-bridge-bad-bearer, PROXY_BASE_URL: "https://gateway.example.test"}
+database: {seed: {}}
 request:
   method: POST
   path: /mcp/bridge
@@ -32,7 +32,7 @@ upstream:
     body: {error: invalid_token}
 compare:
   headers: [content-type, www-authenticate]
-  headers_present: []
+  headers_present: [www-authenticate]
   upstream_headers: [accept, authorization]
   ignore:
     - {pointer: /upstream/0/body/params/_meta, why: rmcp adds progress metadata without a callback as documented in B9653}

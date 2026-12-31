@@ -1,5 +1,4 @@
-# B4673: with no database configured, key auth refuses any key but the master key with 400 No connected db before a lookup,
-# so a wrong x-litellm-api-key on the explicit key arm answers that 400
+# B4673: an unknown x-litellm-api-key wins the explicit key arm and answers key auth's own 401 with no challenge
 name: mcp-auth-parity-explicit-key-wrong
 config: |-
   model_list: []
@@ -7,6 +6,7 @@ config: |-
   mcp_servers:
     plain: {server_id: test-plain, transport: http, url: "{{upstream}}/mcp", auth_type: none, available_on_public_internet: true}
 env: {ORACLE_CASE_GROUP: mcp-auth-parity-explicit-key-wrong, PROXY_BASE_URL: "https://gateway.example.test"}
+database: {seed: {}}
 request:
   method: POST
   path: /mcp/
@@ -27,3 +27,4 @@ compare:
   upstream_headers: [accept, authorization]
   ignore:
     - {pointer: /upstream/0/body/params/_meta, why: rmcp adds progress metadata without a callback as documented in B9653}
+    - {pointer: /detail, why: "betterlite writes its own message, and LiteLLM's MCP transport returns the key auth failure as this detail string"}
