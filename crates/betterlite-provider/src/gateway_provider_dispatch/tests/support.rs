@@ -17,11 +17,18 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use chrono::DateTime;
 use secrecy::SecretString;
+use tokio::runtime::{Builder, Runtime};
 
 use crate::gateway_provider_dispatch::call::CompletionCall;
 use crate::gateway_provider_dispatch::handler::{ChatCompletionHandler, HandlerError};
 
 const INIT: &str = r#"{"model":"oracle","call_type":"completion","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
+
+pub(super) fn runtime() -> Runtime {
+    Builder::new_current_thread()
+        .build()
+        .expect("the dispatch test runtime builds")
+}
 
 struct Discard;
 
@@ -165,7 +172,7 @@ impl Fixture {
         }
     }
 
-    pub(super) fn set(&mut self, name: &str, value: &str) {
+    pub(super) fn set(&self, name: &str, value: &str) {
         self.secrets
             .environment
             .try_lock()
