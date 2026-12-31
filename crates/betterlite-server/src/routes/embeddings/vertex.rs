@@ -10,8 +10,8 @@ use betterlite_config::sections::{Section as _, azure_credentials, bedrock_setti
 use betterlite_config::sections::{bedrock_settings::AwsSettings, mock_response::MockResponse};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_provider::provider::Provider;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
-use betterlite_provider::{prepared::deployment::Deployment, provider::Provider};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use tokio::sync::OnceCell;
 
@@ -24,9 +24,10 @@ use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
+use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::operation::embedding::Supported;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
-use betterlite_provider::{azure_dispatch::call::Composition, operation::embedding::RowOptions};
 
 use super::provider_route::embed as provider_embed;
 use super::{EmbeddingState, embedding_port_failure, wildcard};
@@ -34,9 +35,7 @@ use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::{RowSource, provider_embedding_with};
-use crate::server::chat_setup::provider_call::embedding::{
-    Source, checked_mock, embedding_operation,
-};
+use crate::server::chat_setup::provider_call::embedding::{Source, checked_mock};
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
@@ -79,15 +78,15 @@ async fn legacy(
     let answered = if matches!(source, Source::Startup)
         && embedding_mocks_resolve(executor, row, call.request)?
     {
-        let inputs = Deployment::from_chat(row);
-        embedding_operation(row, &inputs, call.request, RowOptions::default())
-            .map_err(embedding_port_failure)?;
+        source.checked(&call).map_err(embedding_port_failure)?;
         let (azure, regional) = (runtimes.azure, runtimes.regional);
         provider_embed(executor, row, call.request, azure, regional).await
     } else if let Some(installed) = vertex
         && matches!(&row.provider, DeploymentProvider::Unsupported { model } if model.starts_with("vertex_ai/"))
     {
-        return installed.embed(call).await;
+        let request = &source.checked(&call).map_err(embedding_port_failure)?;
+        let input = EmbeddingCallInput { request, ..call };
+        return installed.embed(input).await;
     } else {
         provider_embedding_with(executor, row, call.request, runtimes, source).await
     };
@@ -176,7 +175,7 @@ pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Op
     let (config, sections) = (&server.config, &server.config.sections);
     let defaults = sections.deployment_request_params.embeddings.get(index)?;
     let params = &config.model_list.get(index)?.litellm_params;
-    let spread = matches!(Provider::slug(row), "openai" | "azure");
+    let spread = Supported::for_provider(Provider::slug(row), &row.litellm_model).is_some();
     if !spread && Adapter::select(row, &server.executor.model_cost).is_none() {
         return None;
     }
@@ -220,7 +219,7 @@ impl EmbeddingCall for Selected {
             let selected = Source::Catalog {
                 client,
                 configured: settings.configured,
-                row,
+                row: Box::new(row),
             };
             let vertex = state.vertex.as_ref();
             return Box::pin(legacy(chat, vertex, runtimes, call, selected)).await;
@@ -278,7 +277,8 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
         defaults: EmbeddingDefaults::default(),
         row: RowSource::default(),
     };
-    let spread = matches!(Provider::slug(&deployment), "openai" | "azure");
+    let spread =
+        Supported::for_provider(Provider::slug(&deployment), &deployment.litellm_model).is_some();
     if !spread && Adapter::select(&deployment, &inputs.model_cost).is_none() {
         return Ok((deployment, settings));
     }
@@ -293,6 +293,7 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
         params: converted.deployments.pop().unwrap_or_default(),
         api_version: entry.litellm_params.api_version.clone(),
         token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
+        ..serde_json::from_value(serde_json::to_value(params)?)?
     };
     Ok((deployment, settings))
 }

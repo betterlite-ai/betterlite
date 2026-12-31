@@ -1,12 +1,18 @@
 use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::operation::OperationError;
+use crate::operation::embedding::RowOptions;
+use crate::prepared::PreparedRequest;
 use crate::prepared::body::authorization_value;
+use crate::prepared::body::convert;
+use crate::prepared::body::headers::supplied_error;
 use crate::prepared::body::headers::{deployment_source_headers, insert_headers, merged_sources};
 use crate::prepared::deployment::Deployment;
+use betterlite_openai::embedding::EmbeddingRequest;
+use betterlite_openai::request::passthrough_headers;
 
 use super::call::{Composition, Resolved};
 use super::error::OpenAiProviderError;
@@ -105,4 +111,45 @@ pub fn logged_chat_headers(
         );
     }
     Some(logged)
+}
+
+// The azure_ad_token and all header maps travel beside the request, so no Debug print of a request carries a credential.
+#[derive(Default)]
+pub struct Transport {
+    pub token: Option<SecretString>,
+    pub headers: Headers,
+}
+
+impl Transport {
+    pub(crate) fn extract(
+        merged: &mut EmbeddingRequest,
+        row: RowOptions,
+    ) -> Result<Self, OperationError> {
+        let fields = &mut merged.passthrough;
+        let token = fields.shift_remove("azure_ad_token");
+        let given: Option<String> = token.map(convert).transpose()?.flatten();
+        let headers = passthrough_headers(
+            fields,
+            row.default_headers,
+            [row.headers, row.extra_headers],
+        )
+        .map_err(supplied_error)?;
+        for key in ["headers", "extra_headers", "default_headers"] {
+            fields.shift_remove(key);
+        }
+        Ok(Self {
+            token: given.map(SecretString::from).or(row.azure_ad_token),
+            headers,
+        })
+    }
+
+    // main.py hands the OpenAI SDK the headers with extra_headers merged over them, which replace the SDK's own
+    pub fn apply(self, mut prepared: PreparedRequest) -> Result<PreparedRequest, OperationError> {
+        if let PreparedRequest::Embedding(chat) = &mut prepared {
+            insert_headers(&mut chat.http.headers, Some(&self.headers))?;
+        } else if let PreparedRequest::HostedPlatform(hosted) = &mut prepared {
+            insert_headers(&mut hosted.chat.http.headers, Some(&self.headers))?;
+        }
+        Ok(prepared)
+    }
 }

@@ -411,3 +411,98 @@ fn the_row_allowlist_yields_to_an_explicit_empty_call_list() {
     let (overridden, _) = merged_request(&empty, options).unwrap();
     checked_request(&overridden, "openai", &deployment(OLDER)).unwrap_err();
 }
+
+#[rstest]
+#[case::vertex("vertex_ai")]
+#[case::cohere("cohere")]
+#[case::jina("jina_ai")]
+#[case::voyage("voyage")]
+#[case::infinity("infinity")]
+#[case::perplexity("perplexity")]
+fn provider_specific_support_rejects_user_or_drops_only_user(#[case] provider: &str) {
+    let given = request(r#"{"input":"a","dimensions":8,"user":"u"}"#);
+    let mut entry = deployment(NEWER);
+    let Err(OperationError::Parameters {
+        source: ParameterError::Unsupported { names, .. },
+    }) = checked_request(&given, provider, &entry)
+    else {
+        panic!("user must be refused");
+    };
+    assert_eq!(names, ["user"]);
+    entry.global_drop_params = true;
+    let sent = checked_request(&given, provider, &entry).unwrap();
+    assert_eq!(sent.user, None);
+    assert_eq!(sent.dimensions, Some(8));
+}
+
+#[test]
+fn vertex_float_is_a_no_op_and_credentials_still_reach_the_installed_guard() {
+    let given = request(
+        r#"{"input":"a","encoding_format":"float","vertex_credentials":"one","vertex_ai_credentials":"two","additional_drop_params":["vertex_credentials"]}"#,
+    );
+    let sent = checked_request(&given, "vertex_ai", &deployment(NEWER)).unwrap();
+    assert_eq!(sent.encoding_format, None);
+    assert!(sent.passthrough.contains_key("vertex_credentials"));
+    assert!(sent.passthrough.contains_key("vertex_ai_credentials"));
+}
+
+#[rstest]
+#[case::sentinel(" NoNe ")]
+#[case::custom("custom-value")]
+fn explicit_format_text_precedes_even_a_typed_row_default(#[case] text: &str) {
+    let mut given = request(r#"{"input":"a"}"#);
+    given.passthrough.insert(
+        String::from("encoding_format"),
+        serde_json::to_value(text).unwrap(),
+    );
+    let (merged, _transport) = merged_request(&given, row()).unwrap();
+    let sent = checked_request(&merged, "openai", &deployment(NEWER)).unwrap();
+    assert_eq!(sent.encoding_format, None);
+    assert_eq!(
+        sent.passthrough
+            .get("encoding_format")
+            .and_then(|value| value.as_str()),
+        Some(text)
+    );
+}
+
+#[rstest]
+#[case::voyage_context("voyage", "voyage-context-3", Some(8), Some(EncodingFormat::Base64))]
+#[case::voyage_multimodal("voyage", "voyage-multimodal-3", Some(8), None)]
+#[case::nomic("fireworks_ai", "nomic-ai/embed", Some(8), None)]
+#[case::other_fireworks("fireworks_ai", "other", None, None)]
+#[case::ovh("ovhcloud", "embed", None, None)]
+#[case::samba("sambanova", "embed", None, None)]
+#[case::gigachat("gigachat", "embed", None, None)]
+#[case::volcengine("volcengine", "embed", None, Some(EncodingFormat::Base64))]
+fn the_model_support_list_filters_each_optional_parameter(
+    #[case] provider: &str,
+    #[case] model: &str,
+    #[case] dimensions: Option<u32>,
+    #[case] format: Option<EncodingFormat>,
+) {
+    let given =
+        request(r#"{"input":"a","dimensions":8,"encoding_format":"base64","drop_params":true}"#);
+    let sent = checked_request(&given, provider, &deployment(model)).unwrap();
+    assert_eq!(sent.dimensions, dimensions);
+    assert_eq!(sent.encoding_format, format);
+}
+
+#[rstest]
+#[case::nebius("nebius")]
+#[case::wandb("wandb")]
+#[case::cometapi("cometapi")]
+#[case::edenai("edenai")]
+#[case::openrouter("openrouter")]
+#[case::nvidia("nvidia_nim")]
+#[case::dashscope("dashscope")]
+#[case::qwencloud("qwencloud")]
+#[case::qwen_ai_platform("qwen_ai_platform")]
+fn compatible_models_honor_the_call_drop_list(#[case] provider: &str) {
+    let given = request(
+        r#"{"input":"a","user":"u","dimensions":8,"additional_drop_params":["dimensions"]}"#,
+    );
+    let sent = checked_request(&given, provider, &deployment(OLDER)).unwrap();
+    assert_eq!(sent.user.as_deref(), Some("u"));
+    assert_eq!(sent.dimensions, None);
+}

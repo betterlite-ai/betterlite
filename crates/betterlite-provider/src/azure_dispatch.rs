@@ -1,4 +1,4 @@
-use crate::operation::embedding::Transport;
+use crate::openai_dispatch::headers::Transport;
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind,

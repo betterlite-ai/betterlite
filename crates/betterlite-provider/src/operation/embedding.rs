@@ -4,14 +4,22 @@ use betterlite_context::embedding_optional_params::embedding_optional_params;
 use betterlite_context::embedding_optional_params::error::EmbeddingParamsError;
 use betterlite_context::embedding_optional_params::request::EmbeddingRequest as ParamsRequest;
 use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::filters::filter_out_litellm_params;
-use betterlite_context::non_default_params::mapper::DropPolicy;
+use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
 use betterlite_openai::openai_base_config::Headers;
-use betterlite_openai::request::passthrough_headers;
+use betterlite_openai::voyage_embedding::VoyageEmbeddingVariant;
+use betterlite_openai::{
+    cohere_embedding, dashscope_embedding, edenai_embedding, fireworks_ai_embedding,
+    gigachat_embedding, infinity_embedding, jina_embedding, nvidia_nim_embedding,
+    openrouter_embedding, ovhcloud_embedding, perplexity_embedding, sambanova_embedding,
+    volcengine_embedding,
+};
+use betterlite_vertex::vertex_text_embeddings::request as vertex;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::de::Error as _;
@@ -19,8 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Error as JsonError;
 
 use super::OperationError;
-use crate::prepared::PreparedRequest;
-use crate::prepared::body::headers::{insert_headers, supplied_error};
+use crate::openai_dispatch::headers::Transport;
 use crate::prepared::body::{convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
 
@@ -29,19 +36,18 @@ mod tests;
 // main.py's default_params and the three drop controls, which embedding() never hands the provider as kwargs
 const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api_key deployment_id \
     organization base_url default_headers timeout max_retries encoding_format aembedding \
-    extra_headers drop_params additional_drop_params allowed_openai_params";
-// the call options each transport reads itself; any other kwarg reaches the body only through what the mapping returned
-const OPENAI_TRANSPORT: [&str; 3] = ["headers", "extra_headers", "encoding_format"];
-const AZURE_TRANSPORT: [&str; 7] = [
-    "api_base",
-    "api_key",
-    "api_version",
-    "timeout",
-    "max_retries",
-    "headers",
-    "extra_headers",
+    headers extra_headers drop_params additional_drop_params allowed_openai_params";
+const PLAIN: &[&str] = &[
+    "openai",
+    "azure",
+    "litellm_proxy",
+    "together_ai",
+    "nebius",
+    "wandb",
+    "cometapi",
 ];
-// the request's own fields, which no returned kwarg replaces
+const OPENAI_BRANCH: [&str; 4] = ["openai", "together_ai", "nvidia_nim", "litellm_proxy"];
+const OPENAI_TRANSPORT: [&str; 3] = ["headers", "extra_headers", "encoding_format"];
 const TYPED: [&str; 5] = ["model", "input", "dimensions", "user", "encoding_format"];
 
 // The model_list entry's embedding options; router.py spreads them under the call's kwargs, so a key the call sent wins.
@@ -69,25 +75,6 @@ pub struct RowOptions {
     pub azure_ad_token: Option<SecretString>,
 }
 
-// The azure_ad_token and both header maps travel beside the request, so no Debug print of a request carries a credential.
-#[derive(Default)]
-pub struct Transport {
-    pub token: Option<SecretString>,
-    pub headers: Headers,
-}
-
-impl Transport {
-    // main.py hands the OpenAI SDK the headers with extra_headers merged over them, which replace the SDK's own
-    pub fn apply(self, mut prepared: PreparedRequest) -> Result<PreparedRequest, OperationError> {
-        if let PreparedRequest::Embedding(chat) = &mut prepared {
-            insert_headers(&mut chat.http.headers, Some(&self.headers))?;
-        } else if let PreparedRequest::HostedPlatform(hosted) = &mut prepared {
-            insert_headers(&mut hosted.chat.http.headers, Some(&self.headers))?;
-        }
-        Ok(prepared)
-    }
-}
-
 pub fn merged_request(
     request: &EmbeddingRequest,
     row: RowOptions,
@@ -101,21 +88,7 @@ pub fn merged_request(
             fields.insert(name, value);
         }
     }
-    let token = fields.shift_remove("azure_ad_token");
-    let given: Option<String> = token.map(convert).transpose()?.flatten();
-    let headers = passthrough_headers(
-        fields,
-        row.default_headers,
-        [row.headers, row.extra_headers],
-    )
-    .map_err(supplied_error)?;
-    for key in ["headers", "extra_headers", "default_headers"] {
-        fields.shift_remove(key);
-    }
-    let transport = Transport {
-        token: given.map(SecretString::from).or(row.azure_ad_token),
-        headers,
-    };
+    let transport = Transport::extract(&mut merged, row)?;
     Ok((merged, transport))
 }
 
@@ -135,55 +108,111 @@ fn fill_typed(merged: &mut EmbeddingRequest, row: &RowOptions) -> Result<(), Ope
         merged.dimensions = Some(sized);
     }
     merged.user = merged.user.take().or_else(|| row.user.clone());
-    let typed = match row.encoding_format.as_deref() {
-        Some("float") => Some(EncodingFormat::Float),
-        Some("base64") => Some(EncodingFormat::Base64),
-        Some(_) | None => None,
-    };
     if merged.encoding_format.is_none()
-        && typed.is_none()
-        && let Some(text) = &row.encoding_format
+        && !merged.passthrough.contains_key("encoding_format")
+        && let Some(text) = row.encoding_format.as_deref()
     {
-        let wire =
-            serde_json::to_value(text).map_err(|source| OperationError::Encode { source })?;
-        merged
-            .passthrough
-            .insert(String::from("encoding_format"), wire);
+        merged.encoding_format = match text {
+            "float" => Some(EncodingFormat::Float),
+            "base64" => Some(EncodingFormat::Base64),
+            other => {
+                merged
+                    .passthrough
+                    .insert(String::from("encoding_format"), convert(other)?);
+                None
+            }
+        };
     }
-    merged.encoding_format = merged.encoding_format.or(typed);
     Ok(())
 }
 
-// get_optional_params_embeddings' named arguments, which locals() adds over the kwargs
-#[derive(Serialize)]
-struct NamedArguments<'request> {
-    model: &'request str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    user: Option<&'request str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dimensions: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    encoding_format: Option<EncodingFormat>,
+// Keep the supported names in OpenAI form until the provider adapter maps them to its wire format.
+pub struct Supported(&'static [&'static str]);
+
+impl Supported {
+    #[must_use]
+    pub fn for_provider(provider: &str, model: &str) -> Option<Self> {
+        Some(Self(match provider {
+            slug if PLAIN.contains(&slug) => &[],
+            "ovhcloud" => &ovhcloud_embedding::request::SUPPORTED_OPENAI_PARAMS,
+            "cohere" => &cohere_embedding::SUPPORTED_OPENAI_PARAMS,
+            "infinity" => &infinity_embedding::SUPPORTED_OPENAI_PARAMS,
+            "jina_ai" => &jina_embedding::SUPPORTED_OPENAI_PARAMS,
+            "vertex_ai" => &vertex::SUPPORTED_OPENAI_PARAMS,
+            "nvidia_nim" => &nvidia_nim_embedding::SUPPORTED_OPENAI_PARAMS,
+            "perplexity" => &perplexity_embedding::SUPPORTED_OPENAI_PARAMS,
+            "volcengine" => &volcengine_embedding::params::SUPPORTED_OPENAI_PARAMS,
+            "gigachat" => &gigachat_embedding::SUPPORTED_OPENAI_PARAMS,
+            "dashscope" | "qwencloud" | "qwen_ai_platform" => {
+                &dashscope_embedding::SUPPORTED_OPENAI_PARAMS
+            }
+            "fireworks_ai" => fireworks_ai_embedding::supported_openai_params(model),
+            "sambanova" => &sambanova_embedding::SUPPORTED_OPENAI_PARAMS,
+            "openrouter" => &openrouter_embedding::SUPPORTED_OPENAI_PARAMS,
+            "edenai" => &edenai_embedding::SUPPORTED_PARAMS,
+            "voyage" => match VoyageEmbeddingVariant::for_model(model) {
+                VoyageEmbeddingVariant::Multimodal => &["dimensions"],
+                VoyageEmbeddingVariant::Text | VoyageEmbeddingVariant::Contextual => {
+                    &["dimensions", "encoding_format"]
+                }
+            },
+            _ => return None,
+        }))
+    }
 }
 
-// get_optional_params_embeddings for the resolved provider and upstream model, before anything is sent
+impl OptionalParamsMapper for Supported {
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        self.0.iter().map(|name| (*name).to_owned()).collect()
+    }
+    fn map_openai_params(
+        &self,
+        non_default_params: &Params,
+        mut optional_params: Params,
+        _model: &str,
+        _drop_params: bool,
+    ) -> Result<Params, MapperError> {
+        for (name, value) in non_default_params {
+            if self.0.contains(&name.as_str()) {
+                optional_params.insert(name.clone(), value.clone());
+            }
+        }
+        Ok(optional_params)
+    }
+}
+
+fn arguments(
+    request: &EmbeddingRequest,
+    fields: IndexMap<String, JsonValue>,
+) -> Result<(Params, Params), OperationError> {
+    let mut passed: Params = fields.into_iter().collect();
+    let excluded: Vec<&str> = EXCLUDED.split_whitespace().collect();
+    let special = filter_out_litellm_params(&passed, &excluded);
+    passed.retain(|name, _value| name == "encoding_format");
+    if let Some(user) = &request.user {
+        passed.insert(String::from("user"), JsonValue::Text(user.clone()));
+    }
+    if let Some(size) = request.dimensions {
+        passed.insert(String::from("dimensions"), convert(size)?);
+    }
+    if let Some(format) = request.encoding_format {
+        passed.insert(String::from("encoding_format"), convert(format)?);
+    }
+    Ok((passed, special))
+}
+
 pub fn checked_request(
     request: &EmbeddingRequest,
     provider: &str,
     deployment: &Deployment,
 ) -> Result<EmbeddingRequest, OperationError> {
-    let fields: IndexMap<String, JsonValue> = convert(&request.passthrough)?;
-    // the router spreads the deployment's drop controls under the call's own
+    let fields = convert(&request.passthrough)?;
     let (policy, call_drop) = parameter_policy(&fields, deployment)?;
-    let kwargs: Params = convert(&fields)?;
-    let excluded: Vec<&str> = EXCLUDED.split_whitespace().collect();
-    let special = filter_out_litellm_params(&kwargs, &excluded);
-    let passed: Params = convert(NamedArguments {
-        model: &deployment.model,
-        user: request.user.as_deref(),
-        dimensions: request.dimensions,
-        encoding_format: request.encoding_format,
-    })?;
+    let (passed, special) = arguments(request, fields)?;
+    let support = Supported::for_provider(provider, &deployment.model).unwrap_or(Supported(&[]));
+    let native =
+        PLAIN.contains(&provider) || matches!(provider, "vertex_ai" | "voyage" | "infinity");
+    let names = native.then(|| support.supported_openai_params(&deployment.model));
     let returned = embedding_optional_params(&ParamsRequest {
         model: &deployment.model,
         custom_llm_provider: provider,
@@ -195,91 +224,67 @@ pub fn checked_request(
             drop_params: Some(call_drop),
             litellm_drop_params: deployment.global_drop_params,
         },
-        provider_config: None,
-        mapper: None,
-        supported: None,
+        provider_config: if native { None } else { Some(&support) },
+        mapper: Some(&support),
+        supported: names.as_deref(),
     })
-    .map_err(|error| params_error(error, &deployment.model))?;
-    let mut sent = sent_request(request, provider, returned)?;
-    if provider == "openai" {
-        configured_format(&mut sent, deployment)?;
-    }
-    Ok(sent)
-}
-
-// LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT as read at startup, which only main.py's OpenAI branch reads, after the request's own format
-fn configured_format(
-    sent: &mut EmbeddingRequest,
-    deployment: &Deployment,
-) -> Result<(), OperationError> {
-    let carried = sent
-        .passthrough
-        .get("encoding_format")
-        .and_then(|value| value.as_str())
-        .is_some_and(|text| !text.is_empty());
+    .map_err(params_error)?;
     let configured = deployment
         .regional
-        .as_deref()
+        .as_ref()
         .and_then(|runtime| runtime.hosted.embedding_format.as_deref());
-    if !carried
-        && sent.encoding_format.is_none()
-        && let Some(text) = configured
-    {
-        let wire =
-            serde_json::to_value(text).map_err(|source| OperationError::Encode { source })?;
-        sent.passthrough
-            .insert(String::from("encoding_format"), wire);
-    }
-    Ok(())
+    sent_request(request, provider, returned, configured)
 }
 
-// The body takes the values the mapping returned; extra_body travels on for the SDK-style merge over the finished body.
 fn sent_request(
     request: &EmbeddingRequest,
     provider: &str,
     returned: Params,
+    configured: Option<&str>,
 ) -> Result<EmbeddingRequest, OperationError> {
-    let transport: &[&str] = if provider == "azure" {
-        &AZURE_TRANSPORT
-    } else {
-        &OPENAI_TRANSPORT
-    };
+    let openai = OPENAI_BRANCH.contains(&provider);
     let mut sent = request.clone();
-    sent.passthrough
-        .retain(|name, _value| transport.contains(&name.as_str()));
-    sent.dimensions = request
+    sent.passthrough.retain(|name, _value| match name.as_str() {
+        "api_base" | "api_key" | "api_version" | "timeout" | "max_retries" => provider == "azure",
+        "vertex_credentials" | "vertex_ai_credentials" => provider == "vertex_ai",
+        key => openai && OPENAI_TRANSPORT.contains(&key),
+    });
+    sent.dimensions = sent
         .dimensions
         .filter(|_| returned.contains_key("dimensions"));
-    sent.user = request
-        .user
-        .clone()
-        .filter(|_| returned.contains_key("user"));
-    // main.py's OpenAI branch reads the named encoding_format again, so only the other arms lose a dropped one
-    if provider != "openai" {
-        sent.encoding_format = request
-            .encoding_format
-            .filter(|_| returned.contains_key("encoding_format"));
+    sent.user = sent.user.filter(|_| returned.contains_key("user"));
+    if !openai && !returned.contains_key("encoding_format") {
+        sent.encoding_format = None;
     }
-    // extra_body stays whole, so each transport merges it into the body only after it resolved the destination
     for (name, value) in returned {
-        if !TYPED.contains(&name.as_str()) && !transport.contains(&name.as_str()) {
-            let wire =
-                serde_json::to_value(value).map_err(|source| OperationError::Encode { source })?;
-            sent.passthrough.insert(name, wire);
+        if !TYPED.contains(&name.as_str()) {
+            sent.passthrough.insert(name, convert(value)?);
         }
+    }
+    if openai
+        && sent.encoding_format.is_none()
+        && sent
+            .passthrough
+            .get("encoding_format")
+            .and_then(|value| value.as_str())
+            .is_none_or(str::is_empty)
+        && let Some(text) = configured
+    {
+        sent.passthrough
+            .insert(String::from("encoding_format"), convert(text)?);
     }
     Ok(sent)
 }
 
 // UnsupportedParamsError is a 400 naming the parameter; the other failures keep their cause.
-fn params_error(error: EmbeddingParamsError, model: &str) -> OperationError {
+fn params_error(error: EmbeddingParamsError) -> OperationError {
     let source = match error {
-        EmbeddingParamsError::Unsupported { param, .. } => ParameterError::Unsupported {
-            model: model.to_owned(),
+        EmbeddingParamsError::Unsupported { param, model, .. } => ParameterError::Unsupported {
+            model,
             names: vec![param],
         },
-        EmbeddingParamsError::DimensionsUnsupported { .. } => ParameterError::Unsupported {
-            model: model.to_owned(),
+        EmbeddingParamsError::DimensionsUnsupported { model } => ParameterError::Unsupported {
+            model,
             names: vec![String::from("dimensions")],
         },
         EmbeddingParamsError::WrongType(name, _) => ParameterError::NotAnObject {

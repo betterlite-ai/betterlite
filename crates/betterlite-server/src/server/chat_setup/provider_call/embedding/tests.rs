@@ -5,11 +5,15 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Extension;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::operation::embedding::{
+    EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
+};
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
@@ -29,7 +33,7 @@ use tower::ServiceExt as _;
 
 use crate::proxy_router::tests::router_over;
 use crate::routes::embeddings::embedding_routes;
-use crate::routes::tests::{executor_and_shared, state_for};
+use crate::routes::tests::{executor_and_shared, state_for, state_in};
 use crate::server::chat_setup::chat_executor;
 use crate::state::ServerState;
 
@@ -152,7 +156,8 @@ fn operation(
 ) -> Result<OperationRequest, CallError<EmbeddingError>> {
     let request: EmbeddingRequest = serde_json::from_str(body).unwrap();
     let row = RowOptions::default();
-    embedding_operation(&executor.deployments[0], inputs, &request, row).map(|(sent, _)| sent)
+    embedding_operation(&executor.deployments[0], inputs, &request, row)
+        .map(|(sent, _)| OperationRequest::Embedding(Box::new(sent)))
 }
 
 fn sent(result: Result<OperationRequest, CallError<EmbeddingError>>) -> EmbeddingRequest {
@@ -242,7 +247,11 @@ fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_bod
     let printed = format!("{checked:?}");
     assert!(!printed.contains("caller-secret"), "{printed}");
     let prepared = Provider::OpenAi(OpenAi)
-        .prepare(&checked, &inputs, &executor.catalog)
+        .prepare(
+            &OperationRequest::Embedding(Box::new(checked)),
+            &inputs,
+            &executor.catalog,
+        )
         .and_then(|sent| transport.apply(sent))
         .unwrap();
     let PreparedRequest::Embedding(embedding) = prepared else {
@@ -276,8 +285,9 @@ async fn posted_with(settings: &str, list: &str, routed: bool, body: &str) -> Re
     let loader = ConfigLoader {
         lookup: BTreeMap::new(),
     };
+    let startup = if routed { "  []" } else { list };
     let config = loader
-        .load(&format!("{settings}model_list:\n{list}"))
+        .load(&format!("{settings}model_list:\n{startup}"))
         .unwrap();
     let state = if routed {
         let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
@@ -287,9 +297,17 @@ async fn posted_with(settings: &str, list: &str, routed: bool, body: &str) -> Re
     } else {
         state_for(&config)
     };
+    post_to(state, None, body).await
+}
+
+async fn post_to(
+    state: Arc<ServerState>,
+    vertex: Option<Arc<dyn EmbeddingCall>>,
+    body: &str,
+) -> Response {
     let chat = Arc::clone(&state.executor);
     let routes =
-        embedding_routes(chat, None, None, state.embedding_runtimes()).layer(Extension(state));
+        embedding_routes(chat, vertex, None, state.embedding_runtimes()).layer(Extension(state));
     let request = Request::post("/v1/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
@@ -311,11 +329,16 @@ async fn a_token_only_azure_row_embeds_with_its_own_version_token_and_headers(
         AZURE_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
+    let defaults = if routed {
+        ", default_headers: {x-default: '1'}"
+    } else {
+        ""
+    };
     let list = format!(
-        "- model_name: emb\n  litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: row-token, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
+        "- model_name: emb\n  litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: row-token{defaults}, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
         upstream.address
     );
-    let body = r#"{"model":"emb","input":"hello","default_headers":{"x-default":"1"}}"#;
+    let body = r#"{"model":"emb","input":"hello"}"#;
     let response = posted(&list, routed, body).await;
     assert_eq!(response.status(), StatusCode::OK);
     let sent = upstream.finish().unwrap();
@@ -324,7 +347,7 @@ async fn a_token_only_azure_row_embeds_with_its_own_version_token_and_headers(
         head.starts_with("post /openai/deployments/embed-up/embeddings?api-version=2024-02-01 "),
         "{head}"
     );
-    assert!(!head.contains("x-default"), "{head}");
+    assert_eq!(head.contains("x-default: 1"), routed, "{head}");
     assert!(head.contains("authorization: bearer row-token"), "{head}");
     assert!(head.contains("x-row: 1"), "{head}");
     assert!(head.contains("x-base: 1"), "{head}");
@@ -568,4 +591,165 @@ fn studio_embeddings_keep_the_explicit_key_and_prefer_the_settings_base() {
         Some("deployed-key")
     );
     assert_eq!(inputs.api_base, "https://settings.example");
+}
+
+#[tokio::test]
+async fn catalog_dimensions_permission_yields_to_an_explicit_empty_call_list() {
+    let upstream = serve(reply("200 OK", &[], AZURE_ANSWER), Duration::ZERO).unwrap();
+    let list = older_row(upstream.address, ", allowed_openai_params: [dimensions]");
+    let denied = r#"{"model":"emb","input":"hello","dimensions":8,"allowed_openai_params":[]}"#;
+    assert_eq!(
+        posted(&list, true, denied).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let allowed = r#"{"model":"emb","input":"hello","dimensions":8}"#;
+    assert_eq!(posted(&list, true, allowed).await.status(), StatusCode::OK);
+    let body = upstream.finish().unwrap().body;
+    assert!(body.contains(r#""dimensions":8"#), "{body}");
+    assert!(!body.contains("allowed_openai_params"), "{body}");
+}
+
+const COHERE_ANSWER: &str =
+    r#"{"embeddings":{"float":[[0.1,0.2]]},"meta":{"billed_units":{"input_tokens":2}}}"#;
+
+fn cohere_row(address: SocketAddr, extra: &str) -> String {
+    format!(
+        "- model_name: emb\n  litellm_params: {{model: cohere/embed-v4.0, api_base: 'http://{address}', api_key: own{extra}}}\n"
+    )
+}
+
+#[rstest]
+#[case::live("")]
+#[case::mock(", mock_response: [0.1]")]
+#[tokio::test]
+async fn cohere_refuses_user_before_sending_or_returning_a_mock(
+    #[case] mock: &str,
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = serve(reply("200 OK", &[], COHERE_ANSWER), Duration::ZERO).unwrap();
+    let list = cohere_row(upstream.address, mock);
+    let response = posted(
+        &list,
+        routed,
+        r#"{"model":"emb","input":"hello","user":"u"}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let text = to_bytes(response.into_body(), 4096).await.unwrap();
+    let refusal: Refusal = serde_json::from_slice(&text).unwrap();
+    assert_eq!(refusal.error.kind, "invalid_request_error");
+    assert_eq!(refusal.error.code, "400");
+    assert!(String::from_utf8_lossy(&text).contains("user"));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::drop_unsupported(r#""drop_params":true"#, true)]
+#[case::remove_user(r#""additional_drop_params":["user"]"#, true)]
+#[case::remove_both(r#""additional_drop_params":["user","dimensions"]"#, false)]
+#[tokio::test]
+async fn cohere_maps_only_the_remaining_params(
+    #[case] policy: &str,
+    #[case] kept: bool,
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            COHERE_ANSWER,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let list = cohere_row(upstream.address, "");
+    let body = format!(r#"{{"model":"emb","input":"hello","user":"u","dimensions":8,{policy}}}"#);
+    assert_eq!(posted(&list, routed, &body).await.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap().body;
+    assert_eq!(sent.contains(r#""output_dimension":8"#), kept, "{sent}");
+    assert!(!sent.contains("user"), "{sent}");
+    assert!(!sent.contains("drop_params"), "{sent}");
+}
+
+#[rstest]
+#[case::together("together_ai")]
+#[case::nvidia("nvidia_nim")]
+#[case::proxy("litellm_proxy")]
+#[tokio::test]
+async fn compatible_embeddings_share_the_header_and_format_policy(#[case] slug: &str) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        BASE64_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n- model_name: emb\n  litellm_params: {{model: {slug}/embed-up, api_key: own, api_base: 'http://{}/v1', headers: {{x-row: row, x-shared: row}}}}\n",
+        upstream.address
+    );
+    let env = BTreeMap::from([(
+        String::from("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT"),
+        String::from("base64"),
+    )]);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = state_in(&config, env);
+    let body = r#"{"model":"emb","input":"hello","input_type":"query","extra_headers":{"x-call":"call","x-shared":"extra"}}"#;
+    assert_eq!(post_to(state, None, body).await.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("x-call: call"), "{head}");
+    assert!(head.contains("x-row: row"), "{head}");
+    assert!(head.contains("x-shared: extra"), "{head}");
+    assert!(!sent.body.contains("headers"), "{}", sent.body);
+    let fields: BTreeMap<String, String> = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(
+        fields.get("encoding_format").map(String::as_str),
+        Some("base64")
+    );
+    assert_eq!(fields.get("input_type").map(String::as_str), Some("query"));
+}
+
+struct InspectVertex;
+
+#[async_trait]
+impl EmbeddingCall for InspectVertex {
+    async fn embed(
+        &self,
+        call: EmbeddingCallInput<'_>,
+    ) -> Result<EmbeddingResult, EmbeddingFailure> {
+        assert_eq!(call.request.user, None);
+        assert_eq!(call.request.dimensions, None);
+        assert!(!call.request.passthrough.contains_key("drop_params"));
+        Ok(EmbeddingResult {
+            response: serde_json::from_str(AZURE_ANSWER).unwrap(),
+            upstream_headers: HeaderMap::new(),
+            upstream_time: Duration::ZERO,
+        })
+    }
+}
+
+#[rstest]
+#[case::reject(false, StatusCode::BAD_REQUEST)]
+#[case::drop(true, StatusCode::OK)]
+#[tokio::test]
+async fn installed_vertex_receives_the_checked_parameters(
+    #[case] drop_user: bool,
+    #[case] expected: StatusCode,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(
+        "model_list:\n- model_name: emb\n  litellm_params: {model: vertex_ai/text-embedding-004}\n",
+    )
+    .unwrap();
+    let body = format!(
+        r#"{{"model":"emb","input":"hello","user":"u","dimensions":8,"drop_params":{drop_user},"additional_drop_params":["dimensions"]}}"#
+    );
+    let response = post_to(state_for(&config), Some(Arc::new(InspectVertex)), &body).await;
+    assert_eq!(response.status(), expected);
 }

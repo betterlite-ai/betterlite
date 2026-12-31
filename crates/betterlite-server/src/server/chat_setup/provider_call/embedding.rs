@@ -7,17 +7,21 @@ use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
 use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_config::types::Config;
 use betterlite_config::vertex::VertexDispatchSettings;
+use betterlite_core::operation::embedding::EmbeddingCallInput;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::azure_dispatch::prepare_with_deployment;
+use betterlite_provider::legacy_dispatch::Legacy;
+use betterlite_provider::openai_dispatch::{OpenAi, headers::Transport};
 use betterlite_provider::operation::embedding::{
-    RowOptions, Transport, checked_request, merged_request,
+    RowOptions, Supported, checked_request, merged_request,
 };
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
@@ -26,6 +30,7 @@ use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use secrecy::SecretString;
+use serde::Deserialize;
 
 use super::{CallError, Runtimes};
 use crate::server::chat_setup::legacy_providers::{Configured, handler};
@@ -103,12 +108,24 @@ pub(crate) enum Source<'client> {
     Catalog {
         client: &'client ProxiedClient,
         configured: Configured,
-        // the row's own embedding options, which the startup composition does not hold
-        row: RowOptions,
+        row: Box<RowOptions>,
     },
 }
 
 impl<'client> Source<'client> {
+    pub(crate) fn checked(
+        self,
+        call: &EmbeddingCallInput<'_>,
+    ) -> Result<EmbeddingRequest, CallError<EmbeddingError>> {
+        let row = match self {
+            Self::Startup => RowOptions::default(),
+            Self::Catalog { row, .. } => *row,
+        };
+        let inputs = Deployment::from_chat(&call.deployment);
+        embedding_operation(&call.deployment, &inputs, call.request, row)
+            .map(|(sent, _)| sent.request)
+    }
+
     fn inputs(
         self,
         base: &'client ProxiedClient,
@@ -129,7 +146,7 @@ impl<'client> Source<'client> {
                 let legacy = runtimes.legacy.take();
                 let mut inputs = runtimes.inputs(deployment);
                 inputs.legacy = legacy.map(|all| all.inputs_for(configured));
-                (client, inputs, row)
+                (client, inputs, *row)
             }
         }
     }
@@ -144,13 +161,15 @@ pub(crate) async fn provider_embedding_with(
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
     let (client, mut inputs, row) = source.inputs(&executor.client, deployment, runtimes);
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
+        Ok(Provider::Legacy(Legacy::LitellmProxy)) => Provider::OpenAi(OpenAi),
         Ok(provider) => provider,
         Err(missing) => return handler::embed(runtimes.legacy, missing, inputs, request).await,
     };
     if matches!(&provider, Provider::Gemini(_)) {
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     }
-    let (operation, transport) = embedding_operation(deployment, &inputs, request, row)?;
+    let (checked, transport) = embedding_operation(deployment, &inputs, request, row)?;
+    let operation = OperationRequest::Embedding(Box::new(checked));
     let prepared = if let Provider::Azure(adapter) = &provider {
         prepare_with_deployment(adapter, &operation, &inputs, transport).await
     } else {
@@ -177,27 +196,25 @@ pub(crate) async fn provider_embedding_with(
     Ok((*response, upstream_headers, upstream_time))
 }
 
-pub(crate) type Checked = (OperationRequest, Transport);
-
-// The openai and azure arms take the row's options under the call, then get_optional_params_embeddings; the other adapters map their own options and headers once.
-pub(crate) fn embedding_operation(
+// Self-hosted and Studio calls already validate in their own adapters.
+fn embedding_operation(
     deployment: &ChatDeployment,
     inputs: &Deployment,
     request: &EmbeddingRequest,
     row: RowOptions,
-) -> Result<Checked, CallError<EmbeddingError>> {
+) -> Result<(EmbeddingOperation, Transport), CallError<EmbeddingError>> {
     let slug = Provider::slug(deployment);
-    let (sent, transport) = if matches!(slug, "openai" | "azure") {
+    let (sent, transport) = if Supported::for_provider(slug, &inputs.model).is_some() {
         let (merged, beside) = merged_request(request, row).map_err(embedding_error)?;
         let checked = checked_request(&merged, slug, inputs).map_err(embedding_error)?;
         (checked, beside)
     } else {
         (request.clone(), Transport::default())
     };
-    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+    let operation = EmbeddingOperation {
         model: inputs.model.clone(),
         request: sent,
-    }));
+    };
     Ok((operation, transport))
 }
 
@@ -217,31 +234,29 @@ pub(crate) fn checked_mock(
         .map_err(|error| CallError::Route(EmbeddingError::from(error)))
 }
 
-// What a row's options are read from at call time, so a value that does not convert fails that call by name.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Deserialize)]
 pub(crate) struct RowSource {
+    #[serde(skip)]
     pub params: DeploymentRequestParams,
+    #[serde(skip)]
     pub api_version: Option<String>,
+    #[serde(skip)]
     pub token: Option<SecretString>,
+    pub default_headers: Option<Headers>,
+    pub allowed_openai_params: Option<Vec<String>>,
 }
 
 impl RowSource {
     pub(crate) fn startup(config: &Config, index: usize) -> Option<Self> {
         let sections = &config.sections;
         let azure = sections.azure_credentials.deployments.get(index)?;
+        let params = &config.model_list.get(index)?.litellm_params;
+        let requests = &sections.deployment_request_params.deployments;
         Some(Self {
-            params: sections
-                .deployment_request_params
-                .deployments
-                .get(index)?
-                .clone(),
-            api_version: config
-                .model_list
-                .get(index)?
-                .litellm_params
-                .api_version
-                .clone(),
+            params: requests.get(index)?.clone(),
+            api_version: params.api_version.clone(),
             token: azure.azure_ad_token.clone(),
+            ..Self::default()
         })
     }
 
@@ -256,6 +271,9 @@ impl RowSource {
         row.extra_body.clone_from(&self.params.extra_body);
         row.api_version.clone_from(&self.api_version);
         row.azure_ad_token.clone_from(&self.token);
+        row.default_headers.clone_from(&self.default_headers);
+        row.allowed_openai_params
+            .clone_from(&self.allowed_openai_params);
         Ok(row)
     }
 }
