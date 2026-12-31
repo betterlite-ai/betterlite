@@ -2,7 +2,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_records::sync::sync_log_target;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamCompletion};
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
@@ -16,6 +19,7 @@ use crate::app::inference::chat_stream::logging::{
 };
 use crate::app::inference::success_logging::deferred::StreamSuccess;
 use crate::app::inference::success_logging::write_back::write_back_edits;
+use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
 use crate::guardrails::proxy_stream_wrapper::env::SharedRequestData;
 use crate::passthrough_runtime::cost::slot_costs::SlotCosts;
 use crate::pre_call::route_type::RouteType;
@@ -82,7 +86,7 @@ impl NativeLog {
         tokens: &Arc<Counter>,
         parking: Arc<RequestParking>,
     ) -> ArmedStream {
-        let before = metadata(&parking.request_data);
+        let before = Arc::new(metadata(&parking.request_data, false));
         let mut state = parking.state.lock().unwrap_or_else(PoisonError::into_inner);
         let call_id = state.litellm_call_id.clone();
         if let Some(inner) = state.parked.on_complete.take() {
@@ -111,22 +115,27 @@ impl NativeLog {
 }
 
 // The native completion skips chat's second guardrail pass, but its log still shares the iterator's metadata edits.
+#[derive(Clone)]
 struct WithGuardrailEdits {
     inner: Arc<dyn StreamCompletion>,
-    before: JsonMap,
+    before: Arc<JsonMap>,
     data: SharedRequestData,
     state: Arc<Mutex<LoggingState>>,
 }
 
 impl StreamCompletion for WithGuardrailEdits {
     fn complete(&self, args: ParkedArgs) -> StreamWork {
-        let after = metadata(&self.data);
-        write_back_edits(&self.state, &self.before, &after);
-        self.inner.complete(args)
+        // The wrapper takes the job before dropping a failing stage. Read its edits when the job runs.
+        let edits = self.clone();
+        Box::pin(async move {
+            let after = metadata(&edits.data, true);
+            write_back_edits(&edits.state, &edits.before, &after);
+            edits.inner.complete(args).await;
+        })
     }
 }
 
-fn metadata(data: &SharedRequestData) -> JsonMap {
+fn metadata(data: &SharedRequestData, sync_records: bool) -> JsonMap {
     let current = data.0.lock().unwrap_or_else(PoisonError::into_inner);
     let mut buckets = RequestData::new();
     for key in ["metadata", "litellm_metadata"] {
@@ -134,8 +143,19 @@ fn metadata(data: &SharedRequestData) -> JsonMap {
             buckets.insert(key.to_owned(), value.clone());
         }
     }
+    // Exclude the records from the baseline so both logging maps get even those written before arming.
+    if let Some(GuardrailValue::Object(fields)) = buckets.get_mut("metadata") {
+        fields.remove(RECORDS_KEY);
+    }
+    let mut target = GuardrailLogTarget {
+        litellm_params: Some(buckets),
+        model_call_params: None,
+    };
+    if sync_records {
+        sync_log_target(&current, &mut target);
+    }
     drop(current);
-    convert(&buckets).unwrap_or_else(|error| {
+    convert(&target.litellm_params).unwrap_or_else(|error| {
         tracing::warn!(%error, "the native stream's guardrail metadata could not be read");
         JsonMap::new()
     })

@@ -6,6 +6,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream as _;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -20,7 +21,9 @@ use super::{
     stream_reply,
 };
 use crate::app::inference::shared_stream_ports::ProxyMessagesStreams;
-use crate::app::inference::stream_generator::native::tests::{GUARD, recording_stream};
+use crate::app::inference::stream_generator::native::tests::{
+    assert_guardrail, install_guard, recording_stream,
+};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::app::inference::success_logging::tests::recording::SeenSuccesses;
 use crate::messages_call::MessagesCallError;
@@ -93,13 +96,37 @@ async fn stream_deferred_success_at_eof(#[case] guarded: bool) {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].call_id, CALL_ID);
     if guarded {
-        assert_eq!(rows[0].guardrails, [GUARD]);
+        assert_guardrail(&rows[0]);
         assert_eq!(runtime.messages_worker.stats().accepted, 0);
         assert_eq!(runtime.worker.stats().accepted, 1);
     } else {
         assert!(rows[0].guardrails.is_empty());
         assert_eq!(runtime.messages_worker.stats().accepted, 1);
     }
+}
+
+#[tokio::test]
+async fn stream_deferred_guardrail_error_keeps_record() {
+    let mut fixture = fixture();
+    let dispatch = Arc::new(gateway(&fixture.server));
+    let (runtime, seen) = streaming(&mut fixture, false, dispatch);
+    let failure = GuardrailFailure::Http {
+        status: 403,
+        detail: "blocked at EOF".to_owned(),
+    };
+    install_guard(&fixture.server, &runtime, &seen, Some(failure));
+    let response = native(&fixture).await;
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body = str::from_utf8(&bytes).unwrap();
+    assert!(body.contains("message_stop"), "{body}");
+    assert!(body.contains("blocked at EOF"), "{body}");
+    drain_tasks(&fixture.server).await;
+    runtime.stop_workers().await;
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
+    assert_eq!(runtime.worker.stats().accepted, 1);
+    let rows = seen.logged();
+    assert_eq!(rows.len(), 1);
+    assert_guardrail(&rows[0]);
 }
 
 #[rstest]
@@ -206,7 +233,7 @@ async fn stream_deferred_cached_replay() {
     assert_eq!(runtime.worker.stats().accepted, 1);
     let rows = seen.logged();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].guardrails, [GUARD]);
+    assert_guardrail(&rows[0]);
     assert_eq!(rows[0].cache_hit, Some(true));
 }
 
@@ -223,6 +250,6 @@ async fn stream_deferred_bridge_arms_before_first_poll() {
     let rows = seen.logged();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].call_id, CALL_ID);
-    assert_eq!(rows[0].guardrails, [GUARD]);
+    assert_guardrail(&rows[0]);
     assert_eq!(rows[0].cache_hit, Some(true));
 }
