@@ -129,28 +129,26 @@ impl SecretSnapshot {
     where
         Resolver: SecretResolver,
     {
+        let fields = client.and_then(|auth| {
+            Some([
+                auth.tenant_id.as_deref()?,
+                auth.client_id.as_deref()?,
+                auth.client_secret.as_ref()?.expose_secret(),
+            ])
+        });
+        let references = fields
+            .filter(|parts| !parts.contains(&""))
+            .into_iter()
+            .flatten()
+            .filter(|name| name.starts_with(OS_ENVIRON_PREFIX));
+        let assertion = token
+            .map(SecretString::expose_secret)
+            .filter(|name| name.starts_with("oidc/"));
         let mut values = Self::default();
-        if let Some(auth) = client
-            && let (Some(tenant), Some(id), Some(secret)) =
-                (&auth.tenant_id, &auth.client_id, &auth.client_secret)
-        {
-            let fields = [tenant.as_str(), id.as_str(), secret.expose_secret()];
-            if fields.iter().all(|field| !field.is_empty()) {
-                for name in fields
-                    .into_iter()
-                    .filter(|name| name.starts_with(OS_ENVIRON_PREFIX))
-                {
-                    let Some(value) = resolver.get_secret_str(name).await else {
-                        return values;
-                    };
-                    values.0.insert(name.to_owned(), value);
-                }
-            }
-        }
-        if let Some(name) = token.map(|value| value.expose_secret())
-            && name.starts_with("oidc/")
-            && let Some(value) = resolver.get_secret_str(name).await
-        {
+        for name in references.chain(assertion) {
+            let Some(value) = resolver.get_secret_str(name).await else {
+                break;
+            };
             values.0.insert(name.to_owned(), value);
         }
         values

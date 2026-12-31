@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::mem::discriminant;
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::azure_client_secret::Settings;
 use betterlite_openai::error::{ErrorRequest, ErrorResponse, ProviderError, ProviderErrorParts};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::yield_now;
 
 use super::fixture::{
     CLIENT, Fixture, FixtureResolver, FixtureTransport, HOST, NOW, Reply, SECRET, TENANT,
@@ -18,8 +21,7 @@ use crate::azure_client_secret::{
     ClientSecretError, ClientSecretInput, DEFAULT_SCOPE, PROVIDER_CACHE_CAPACITY, SecretResolver,
     SecretSnapshot, SecretValues as _, resolve_client_secret,
 };
-use crate::azure_urls::{AuthParams, resolve_auth_environment};
-use std::collections::BTreeMap;
+use crate::azure_urls::{AuthEnvironment, AuthParams, resolve_auth_environment};
 
 const TOKEN_BODY: &str = r#"{"access_token":"tok","expires_in":3600}"#;
 const FIXTURE_SECRET: &str = "fixture-client-secret";
@@ -930,7 +932,7 @@ struct Deferred(Mutex<Vec<String>>);
 
 impl SecretResolver for Deferred {
     async fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.0.lock().unwrap().push(reference.to_owned());
         match reference {
             "os.environ/ID" => Some(SecretString::from("client")),
@@ -941,17 +943,37 @@ impl SecretResolver for Deferred {
     }
 }
 
-#[tokio::test]
-async fn the_sdk_receives_resolved_client_and_assertion_values() {
+fn client_auth(tenant: Option<&str>) -> AuthEnvironment {
     let params = AuthParams {
-        tenant_id: Some(TENANT.to_owned()),
+        tenant_id: tenant.map(str::to_owned),
         client_id: Some("os.environ/ID".to_owned()),
         client_secret: Some(SecretString::from("os.environ/KEY")),
         azure_username: None,
         azure_password: None,
         azure_scope: None,
     };
-    let env = resolve_auth_environment(params, &BTreeMap::<String, String>::new());
+    resolve_auth_environment(params, &BTreeMap::<String, String>::new())
+}
+
+#[rstest]
+#[case::absent(None, "oidc/env/TOKEN")]
+#[case::empty(Some(""), "oidc/env/TOKEN")]
+#[case::unresolved(Some("os.environ/MISSING"), "os.environ/MISSING")]
+#[tokio::test]
+async fn incomplete_client_credentials_limit_secret_reads(
+    #[case] tenant: Option<&str>,
+    #[case] expected: &str,
+) {
+    let env = client_auth(tenant);
+    let token = SecretString::from("oidc/env/TOKEN");
+    let resolver = Deferred(Mutex::new(Vec::new()));
+    SecretSnapshot::prepare(&resolver, Some(&env), Some(&token)).await;
+    assert_eq!(resolver.0.into_inner().unwrap(), [expected]);
+}
+
+#[tokio::test]
+async fn the_sdk_receives_resolved_client_and_assertion_values() {
+    let env = client_auth(Some(TENANT));
     let token = SecretString::from("oidc/env/TOKEN");
     let resolver = Deferred(Mutex::new(Vec::new()));
     let values = SecretSnapshot::prepare(&resolver, Some(&env), Some(&token)).await;
