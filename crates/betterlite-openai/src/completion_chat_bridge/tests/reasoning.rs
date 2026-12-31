@@ -1,9 +1,27 @@
+use std::sync::Arc;
+
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::model_capability_predicates::CapabilityRequest;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use rstest::rstest;
 
-use crate::completion_chat_bridge::reasoning::Reasoning;
+use crate::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
 use crate::reasoning_models::{ProviderResolution as _, ReasoningCapabilities as _};
+
+fn azure<'catalog>(
+    model: &'catalog str,
+    catalog: &'catalog ModelCatalog,
+    source: &'catalog ModelCostMap,
+) -> Option<Reasoning<'catalog>> {
+    Reasoning::azure(
+        model,
+        Capabilities {
+            catalog,
+            source,
+            index: Arc::default(),
+        },
+    )
+}
 
 const CATALOG: &[u8] = br#"{
     "azure/gpt-5.1": {
@@ -34,8 +52,9 @@ async fn catalog_flags_distinguish_absent_and_disabled(
     #[case] key: &str,
     #[case] expected: Option<bool>,
 ) {
+    let source = ModelCostMap::parse(CATALOG).unwrap();
     let catalog = ModelCatalog::parse(CATALOG, UnknownFields::Reject).unwrap();
-    let mut flags = Reasoning::azure("gpt-5.1", &catalog).unwrap().flags;
+    let mut flags = &azure("gpt-5.1", &catalog, &source).unwrap().flags;
     let query = CapabilityRequest {
         model: "azure/gpt-5.1",
         custom_llm_provider: None,
@@ -56,8 +75,9 @@ async fn catalog_flags_distinguish_absent_and_disabled(
 #[case::mixed_alias("azure/Chat-Up")]
 #[tokio::test]
 async fn reasoning_defaults_and_schemas_follow_the_selected_model(#[case] model: &str) {
+    let source = ModelCostMap::parse(CATALOG).unwrap();
     let catalog = ModelCatalog::parse(CATALOG, UnknownFields::Reject).unwrap();
-    let mut flags = Reasoning::azure("gpt-5.1", &catalog).unwrap().flags;
+    let mut flags = &azure("gpt-5.1", &catalog, &source).unwrap().flags;
     let mut query = CapabilityRequest {
         model,
         custom_llm_provider: None,
@@ -78,32 +98,38 @@ async fn reasoning_defaults_and_schemas_follow_the_selected_model(#[case] model:
     assert_eq!(flags.resolve_provider("unknown"), None);
 }
 
+#[rstest]
+#[case::exact("azure/gpt-5-PRO", true)]
+#[case::last("azure/gpt-5-Pro", false)]
 #[tokio::test]
-async fn exact_keys_and_explicit_provider_flags_win() {
+async fn exact_keys_and_explicit_provider_flags_win(#[case] model: &str, #[case] disabled: bool) {
     let data = br#"{
         "azure/gpt-5-PRO": {"litellm_provider":"azure","supports_xhigh_reasoning_effort":false},
         "azure/gpt-5-pro": {"litellm_provider":"azure","supports_xhigh_reasoning_effort":true},
         "gpt-5-pro": {"litellm_provider":"openai","supports_xhigh_reasoning_effort":true}
     }"#;
+    let source = ModelCostMap::parse(data).unwrap();
     let catalog = ModelCatalog::parse(data, UnknownFields::Reject).unwrap();
-    let mut flags = Reasoning::azure("gpt-5-PRO", &catalog).unwrap().flags;
+    let mut flags = &azure("gpt-5-PRO", &catalog, &source).unwrap().flags;
     let query = CapabilityRequest {
-        model: "azure/gpt-5-PRO",
+        model,
         custom_llm_provider: None,
     };
-    assert!(
-        flags
-            .is_explicitly_disabled_factory(&query, "supports_xhigh_reasoning_effort")
-            .await
+    let key = "supports_xhigh_reasoning_effort";
+    assert_eq!(
+        flags.is_explicitly_disabled_factory(&query, key).await,
+        disabled
     );
+    assert_eq!(flags.supports_factory(&query, key).await, !disabled);
 }
 
 #[test]
 fn ordinary_deployments_skip_reasoning_mapping() {
+    let source = ModelCostMap::parse(b"{}").unwrap();
     let catalog = ModelCatalog::parse(b"{}", UnknownFields::Reject).unwrap();
-    assert!(Reasoning::azure("chat-up", &catalog).is_none());
-    assert!(Reasoning::azure("gpt-5-chat", &catalog).is_none());
-    let mut flags = Reasoning::azure("o3-mini", &catalog).unwrap().flags;
+    assert!(azure("chat-up", &catalog, &source).is_none());
+    assert!(azure("gpt-5-chat", &catalog, &source).is_none());
+    let mut flags = &azure("o3-mini", &catalog, &source).unwrap().flags;
     assert!(!flags.catalogue_declares_default());
     assert_eq!(flags.resolve_provider("o3-mini"), None);
 }

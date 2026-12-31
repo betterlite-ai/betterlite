@@ -183,9 +183,11 @@ fn set_stream(params: &mut Map<String, Value>, request: &ChatRequest) {
 
 // The client's text prompt rebuilt as chat messages, one per string; typed messages cannot carry the token branch
 pub fn chat_request(request: &CompletionRequest) -> Result<ChatRequest, CompletionFailure> {
+    let messages = prompt_messages(request)?;
+    let passthrough = passthrough_params(request)?;
     Ok(ChatRequest {
         model: request.model.clone(),
-        messages: prompt_messages(request)?,
+        messages,
         stream: request.stream == Some(true),
         stream_options: request.stream_options.clone(),
         temperature: request.temperature.clone(),
@@ -214,7 +216,7 @@ pub fn chat_request(request: &CompletionRequest) -> Result<ChatRequest, Completi
         content_policy_fallbacks: None,
         disable_fallbacks: None,
         retain_stream_usage: false,
-        passthrough: passthrough_params(request)?,
+        passthrough,
     })
 }
 
@@ -250,8 +252,11 @@ fn passthrough_params(
     request: &CompletionRequest,
 ) -> Result<IndexMap<String, Value>, CompletionFailure> {
     let mut params = request.optional_params().map_err(|source| {
-        let message = format!("the text request could not be read as its fields: {source}");
-        failure(500, Some(INTERNAL_ERROR), &message)
+        failure(
+            500,
+            Some(INTERNAL_ERROR),
+            &format!("the text request could not be read as its fields: {source}"),
+        )
     })?;
     overrides::merge_body(request, &mut params);
     let mut passthrough = IndexMap::new();

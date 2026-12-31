@@ -22,7 +22,7 @@ use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::xai_mistral::fim;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
+use betterlite_openai::completion_chat_bridge::{CompletionEndpoint, reasoning::KeyCache};
 use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
@@ -36,7 +36,7 @@ use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::step_port::PreCall;
 use crate::routes::chat::call_hooks::failure::{exception, exception_response};
-use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call};
+use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
 use crate::state::ServerState;
 
 use self::answer::completion_answer;
@@ -72,8 +72,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 
 fn completion_state(state: &Arc<ServerState>) -> CompletionState {
     let executor = Arc::clone(&state.executor);
+    let errors = &state.config.sections.error_body_call_id;
     CompletionState {
         state: Arc::clone(state),
+        azure_keys: Arc::default(),
         execution: Arc::new(CompletionExecutor::new(
             executor.client.clone(),
             Arc::clone(&executor.model_cost),
@@ -83,13 +85,8 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
             Arc::new(NoRules),
             Arc::new(TracingCallLog),
         )),
-        include_call_id: state
-            .config
-            .sections
-            .error_body_call_id
-            .include_call_id_in_error_body,
+        include_call_id: errors.include_call_id_in_error_body,
         counter: None,
-        anthropic: state.anthropic_runtime.runtime.clone(),
         step: pre_call_step(state),
         cache: Arc::new(OnceCell::new()),
         failure: Arc::new(OnceCell::new()),
@@ -100,12 +97,11 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
 struct CompletionState {
     state: Arc<ServerState>,
     execution: Arc<CompletionExecutor>,
+    azure_keys: Arc<KeyCache>,
     dispatch: Arc<Dispatch>,
     include_call_id: bool,
     // the token counter the application shares with the chat route, so an output-limit reply counts as it does
     counter: Option<Arc<Counter>>,
-    // the one runtime the application built; a configuration it cannot load fails at startup, so the route builds none
-    anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     cache: CacheStepSlot,
     // the failure exit compiles its redaction patterns, so the route builds it once, on its first stepped request
@@ -116,6 +112,7 @@ struct CompletionState {
 struct CompletionCalls {
     state: Arc<ServerState>,
     execution: Arc<CompletionExecutor>,
+    azure_keys: Arc<KeyCache>,
     counter: Option<Arc<Counter>>,
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
     // a logged stream's chat chunks, which its end of stream assembles, and the steps a broken stream runs
@@ -194,8 +191,15 @@ async fn completions(
         let raised = exception(error.to_string(), 400);
         return exception_response(&raised, Some(&call_id), state.include_call_id);
     }
-    let step = StepRequest::parse(&caller, &parts, path_model.as_deref(), &body, started);
-    if let Some(request) = step {
+    if caller.server.is_some()
+        && let Some(data) = request_data(&body)
+    {
+        let request = StepRequest {
+            parts: &parts,
+            path_model,
+            data,
+            started,
+        };
         return Box::pin(stepped_completion(&state, request, &caller)).await;
     }
     let request = match CompletionRequest::parse(&body) {
@@ -274,8 +278,9 @@ fn dispatch_operation(
     let calls = Arc::new(CompletionCalls {
         state: Arc::clone(&state.state),
         execution: Arc::clone(&state.execution),
+        azure_keys: Arc::clone(&state.azure_keys),
         counter: state.counter.clone(),
-        anthropic: state.anthropic.clone(),
+        anthropic: state.state.anthropic_runtime.runtime.clone(),
         exits,
     });
     let streaming = request.stream == Some(true);

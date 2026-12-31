@@ -5,16 +5,18 @@ use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::text_completion::{ChatCallAnswer, TextCompletionFailure};
+use betterlite_core::operation::text_completion::{
+    ChatCallAnswer, TextCompletionCallInput, TextCompletionFailure,
+};
 use betterlite_core::xai_mistral::NativeError;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
-use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::RequestError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::stream::SseParser;
-use betterlite_openai::text_completion_request::{CompletionRequest, CompletionRequestError};
+use betterlite_openai::text_completion_request::CompletionRequestError;
+use betterlite_provider::operation::OperationResult;
 use betterlite_provider::provider::Provider;
 use futures_util::{StreamExt as _, stream};
 
@@ -26,8 +28,9 @@ use crate::server::chat_setup::provider_call::CallError;
 use crate::server::{ErrorBody, ErrorObject};
 
 use super::CompletionCalls;
-use super::bridge::MISMATCHED;
-use super::streaming::chunks::{ChatChunks, ChunkUsage, frames_answer};
+use super::bridge::{MISMATCHED, text_result};
+use super::streaming::buffered;
+use super::streaming::chunks::{ChatChunks, ChunkUsage, Origin, frames_answer};
 
 pub(super) struct FailureAnswer {
     pub(super) status: u16,
@@ -189,31 +192,41 @@ pub(super) fn chat_call_failure(
     }
 }
 
-pub(super) async fn recover_limit(
+pub(super) async fn chat_reply(
     calls: &CompletionCalls,
-    request: &CompletionRequest,
-    sent: &JsonValue,
+    call: &TextCompletionCallInput<'_>,
+    result: OperationResult,
     headers: HeaderMap,
     time: Duration,
 ) -> Result<ChatCallAnswer, TextCompletionFailure> {
-    let Some(counter) = &calls.counter else {
-        return Err(TextCompletionFailure::internal(MISMATCHED));
-    };
     let executor = &calls.state.executor;
-    let (frames, recovered) = recovered_frames(executor, counter, sent, headers)
-        .await
-        .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
+    let request = call.request;
+    let (bytes, upstream, usage) = if let OperationResult::Stream(response) = result {
+        let options = request.stream_options.as_ref();
+        let include = options.is_some_and(|choice| choice.include_usage == Some(true));
+        let direct = ChunkUsage::Direct(include, Origin::from(&call.deployment));
+        (response.body_stream(), headers, direct)
+    } else if request.stream == Some(true)
+        && let OperationResult::OutputLimit { sent } = &result
+    {
+        let Some(counter) = &calls.counter else {
+            return Err(TextCompletionFailure::internal(MISMATCHED));
+        };
+        let (frames, recovered) = recovered_frames(executor, counter, sent, headers)
+            .await
+            .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
+        let local = stream::iter(frames.into_iter().map(Ok)).boxed();
+        (local, recovered, ChunkUsage::Chat(false))
+    } else {
+        let answer = buffered(calls, request, (result, headers, time)).await?;
+        return Ok(ChatCallAnswer::Buffered(text_result(answer)));
+    };
     let chunks = ChatChunks {
-        bytes: stream::iter(frames.into_iter().map(Ok)).boxed(),
+        bytes,
         parser: SseParser::default(),
         model: request.model.clone().unwrap_or_default(),
-        // The two locally recovered frames never include provider usage.
-        usage: ChunkUsage::Chat(false),
+        usage,
     };
-    Ok(ChatCallAnswer::Streamed(frames_answer(
-        chunks,
-        recovered,
-        time,
-        Arc::clone(executor),
-    )))
+    let answer = frames_answer(chunks, upstream, time, Arc::clone(executor));
+    Ok(ChatCallAnswer::Streamed(answer))
 }

@@ -359,7 +359,12 @@ fn typed_body_overrides_join_the_openai_chat() {
     assert_eq!(chat.passthrough["extra_body"], fixture("{}"));
     let staged = request.passthrough.shift_remove(OPENAI_OVERRIDES).unwrap();
     let mut body = br#"{"temperature":0.5,"n":1}"#.to_vec();
-    apply_openai(&mut body, serde_json::from_value(staged).unwrap()).unwrap();
+    apply_openai(
+        &mut body,
+        request.logprobs,
+        serde_json::from_value(staged).unwrap(),
+    )
+    .unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
     assert!(!chat.stream);
     assert!(!chat.passthrough.contains_key("stream"));

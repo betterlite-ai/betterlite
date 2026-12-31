@@ -1,7 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{reply::reply, server::serve as serve_http};
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
 
@@ -493,4 +496,74 @@ async fn azure_mixed_case_effort_capabilities(#[case] base: &str) {
     let payload = sent_json(result);
     assert_eq!(payload["reasoning_effort"], "xhigh");
     assert!(payload.get("base_model").is_none());
+}
+
+#[rstest]
+#[case::deployment("", "2024-05-01-preview")]
+#[case::caller(r#","api_version":"2024-07-01""#, "2024-07-01")]
+#[tokio::test]
+async fn foundry_text_api_version(
+    #[case] caller: &str,
+    #[case] version: &str,
+    #[values("bare", "stepped")] route: &str,
+) {
+    let extra = "      api_version: '2024-05-01-preview'\n";
+    let body = format!(r#"{{"model":"routed","prompt":"hello"{caller}}}"#);
+    let (result, _test) = text_exchange(
+        route,
+        "azure_ai/mistral-large",
+        extra,
+        &body,
+        HOSTED_CHAT_REPLY,
+    )
+    .await;
+    let line = &result.as_ref().unwrap().line;
+    assert!(
+        line.starts_with(&format!("POST /v1/chat/completions?api-version={version} ")),
+        "{line}"
+    );
+    assert!(sent_json(result).get("api_version").is_none());
+}
+
+#[rstest]
+#[case::provider("azure/", "gpt-5-Adapter", false)]
+#[case::bare("", "gpt-5-Adapter", false)]
+#[case::exact("azure/", "gpt-5-adapter", true)]
+#[case::unicode_alias("azure/", "gpt-5-\u{e9}TuDe", true)]
+#[tokio::test]
+async fn azure_effort_catalog_order(
+    #[case] prefix: &str,
+    #[case] model: &str,
+    #[case] enabled: bool,
+) {
+    let source = format!(
+        r#"{{
+            "{prefix}gpt-5-adapter":{{"litellm_provider":"azure","supports_xhigh_reasoning_effort":true,
+                "aliases":["azure/gpt-5-\u00c9tude"]}},
+            "{prefix}gpt-5-ADAPTER":{{"litellm_provider":"azure","supports_xhigh_reasoning_effort":false}}
+        }}"#
+    );
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_CHAT_REPLY,
+    );
+    let served = serve_http(response, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app("azure/chat-up", served.address, AZURE_SETTINGS).await;
+    let snapshot = CatalogSnapshot::bundled(
+        &mut BundledCatalog {
+            asset: || Ok(source.as_bytes().to_vec()),
+            cached: None,
+        },
+        CatalogProvenance::default(),
+    );
+    state.executor.model_cost.store(Arc::new(snapshot));
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hi","base_model":"{model}","reasoning_effort":"xhigh","drop_params":true}}"#
+    );
+    let payload = sent_json(exchange(app, posted("/v1/completions", &body), served).await);
+    assert_eq!(
+        payload.get("reasoning_effort"),
+        enabled.then(|| JsonValue::from("xhigh")).as_ref()
+    );
 }

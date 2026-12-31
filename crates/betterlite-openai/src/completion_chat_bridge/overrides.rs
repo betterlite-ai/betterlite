@@ -163,11 +163,19 @@ pub fn drop_paths(
     }
 }
 
-pub fn apply_openai(body: &mut Vec<u8>, fields: JsonValue) -> Result<(), serde_json::Error> {
+pub fn apply_openai(
+    body: &mut Vec<u8>,
+    depth: Option<i64>,
+    fields: Option<JsonValue>,
+) -> Result<(), serde_json::Error> {
     let mut mapped: Params = serde_json::from_slice(body)?;
+    // Only restore the text depth if the chat policy kept the validation flag.
+    if let (Some(count), Some(flag)) = (depth, mapped.get_mut("logprobs")) {
+        *flag = Value::from(count);
+    }
     if let Value::Object(extra) = serde_json::to_value(fields)? {
         mapped.extend(extra);
-        *body = serde_json::to_vec(&mapped)?;
     }
+    *body = serde_json::to_vec(&mapped)?;
     Ok(())
 }

@@ -13,7 +13,8 @@ use betterlite_azure::chat_params::{error::ChatParamsError, gpt5, o_series};
 use betterlite_context::chat_config_selection::azure::is_o_series_model;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::params::{ParameterError, ParameterPolicy};
-use betterlite_openai::completion_chat_bridge::{overrides, reasoning::Reasoning};
+use betterlite_openai::completion_chat_bridge::overrides;
+use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::reasoning_models::DropParams;
 use betterlite_prompts::arguments::json::{Json, Object};
@@ -22,6 +23,7 @@ use futures_executor::block_on;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
+use std::sync::Arc;
 pub mod call;
 pub mod call_environment;
 pub mod compose;
@@ -88,16 +90,15 @@ impl Adapter for Azure {
     }
 }
 impl TransformOnUnprocessable for Azure {}
-fn prepared(
+pub fn prepared(
     composition: &call::Composition,
     mut request: call::Request,
 ) -> Result<PreparedRequest, OperationError> {
     if let call::Request::Chat(chat) = &mut request {
         map_base(composition, chat)?;
     }
-    compose::prepare(composition, request)
-        .map(compose::prepared_request)
-        .map_err(OperationError::from)
+    let built = compose::prepare(composition, request)?;
+    Ok(compose::prepared_request(built))
 }
 fn map_base(
     composition: &call::Composition,
@@ -136,9 +137,14 @@ fn call_request(
     request: &OperationRequest,
     deployment: &Deployment,
 ) -> Result<call::Request, OperationError> {
+    let catalog = deployment.anthropic.as_ref().map(|runtime| Capabilities {
+        catalog: &runtime.catalog,
+        source: &runtime.map,
+        index: Arc::default(),
+    });
     match request.kind() {
-        RequestKind::Chat(chat) => chat_call(chat, deployment, false),
-        RequestKind::Stream(chat) => chat_call(chat, deployment, true),
+        RequestKind::Chat(chat) => chat_call(chat, deployment, false, catalog),
+        RequestKind::Stream(chat) => chat_call(chat, deployment, true, catalog),
         RequestKind::Embedding(embedding) => Ok(call::Request::Embedding(Box::new(
             embedding_call(embedding, deployment)?,
         ))),
@@ -146,7 +152,7 @@ fn call_request(
     }
 }
 fn supported(config: &Reasoning<'_>, model: &str) -> Vec<&'static str> {
-    let mut flags = config.flags;
+    let mut flags = &config.flags;
     let catalog = &config.catalog;
     if is_o_series_model(config.model) {
         block_on(o_series::supported_params(&mut flags, model, catalog))
@@ -162,13 +168,14 @@ fn unsupported(model: &str, error: &ChatParamsError) -> OperationError {
         },
     }
 }
-fn chat_call(
+pub fn chat_call(
     chat: &ChatOperation,
     deployment: &Deployment,
     stream: bool,
+    flags: Option<Capabilities<'_>>,
 ) -> Result<call::Request, OperationError> {
     let mut fields = body::chat_request_fields(&chat.request)?;
-    let (optional, credentials) = chat_options(&mut fields, deployment, &chat.model)?;
+    let (optional, credentials) = chat_options(&mut fields, deployment, &chat.model, flags)?;
     Ok(call::Request::Chat(Box::new(call::ChatCall {
         model: chat.model.clone(),
         client_model: chat.request.model.clone(),
@@ -184,6 +191,7 @@ fn chat_options(
     fields: &mut body::ChatRequestFields,
     deployment: &Deployment,
     target: &str,
+    flags: Option<Capabilities<'_>>,
 ) -> Result<(Object, call::Credentials), OperationError> {
     let hint: Option<String> = body::convert(fields.params.shift_remove("base_model"))?;
     let base = hint.filter(|name| !name.is_empty());
@@ -191,10 +199,7 @@ fn chat_options(
     overrides::validation_fields(&mut fields.params);
     let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
     let model = base.as_deref().unwrap_or(target);
-    let reasoning = deployment
-        .anthropic
-        .as_ref()
-        .and_then(|runtime| Reasoning::azure(model, &runtime.catalog));
+    let reasoning = flags.and_then(|catalog| Reasoning::azure(model, catalog));
     let names = reasoning.as_ref().map_or_else(
         || SUPPORTED_OPENAI_PARAMS.to_vec(),
         |config| supported(config, model),
@@ -235,13 +240,11 @@ fn map_reasoning(
     let result = if is_o_series_model(model) {
         block_on(config.map_o_series(&mut params, drops, names)).map_err(ChatParamsError::from)
     } else {
-        let mut flags = config.flags;
-        config.map_gpt(
-            &model_map_lookup_name(model),
-            &mut params,
-            drops,
-            |mapping| block_on(gpt5::map_params(&mut flags, mapping)),
-        )
+        let mut flags = &config.flags;
+        let lookup = model_map_lookup_name(model);
+        config.map_gpt(&lookup, &mut params, drops, |mapping| {
+            block_on(gpt5::map_params(&mut flags, mapping))
+        })
     };
     let mut mapped = body::convert(result.map_err(|error| unsupported(model, &error))?)?;
     overrides::restore(&mut mapped, body::convert(params)?, policy);

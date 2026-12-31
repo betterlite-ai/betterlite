@@ -1,8 +1,14 @@
 use std::future::ready;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_context::chat_config_selection::azure::is_o_series_model;
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::model_capability_predicates::CapabilityRequest;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::derived::CatalogDerived;
+use indexmap::IndexMap;
+use serde::Deserialize;
 
 use crate::openai_base_config::{CatalogCapabilities, ModelFamily, Object, azure_model_family};
 use crate::reasoning_effort_capability::declared::effort_wire_name;
@@ -12,8 +18,24 @@ use crate::reasoning_models::{
 };
 use crate::text_completion_execution::catalog::CompletionCatalog;
 
-#[derive(Clone, Copy)]
-pub struct Capabilities<'catalog>(&'catalog ModelCatalog);
+pub struct Capabilities<'catalog> {
+    pub catalog: &'catalog ModelCatalog,
+    pub source: &'catalog ModelCostMap,
+    pub index: Arc<Mutex<Option<OrderedKeys>>>,
+}
+
+pub type KeyCache = CatalogDerived<Mutex<Option<OrderedKeys>>>;
+
+pub struct OrderedKeys {
+    names: IndexMap<String, ()>,
+    keys: ModelCostKeys,
+}
+
+#[derive(Deserialize)]
+struct Aliases {
+    #[serde(default)]
+    aliases: Vec<String>,
+}
 
 pub struct Reasoning<'call> {
     pub model: &'call str,
@@ -23,14 +45,14 @@ pub struct Reasoning<'call> {
 
 impl<'call> Reasoning<'call> {
     #[must_use]
-    pub fn azure(model: &'call str, catalog: &'call ModelCatalog) -> Option<Self> {
+    pub fn azure(model: &'call str, flags: Capabilities<'call>) -> Option<Self> {
         if !is_o_series_model(model) && azure_model_family(model) != ModelFamily::GptReasoning {
             return None;
         }
-        let sets = CompletionCatalog::new(catalog);
+        let sets = CompletionCatalog::new(flags.catalog);
         Some(Self {
             model,
-            flags: Capabilities(catalog),
+            flags,
             catalog: CatalogCapabilities {
                 chat_models: sets.chat_models,
                 text_models: sets.text_models,
@@ -85,7 +107,7 @@ impl<'call> Reasoning<'call> {
             non_default_params,
             optional_params: &mut optional_params,
         };
-        let mut flags = self.flags;
+        let mut flags = &self.flags;
         let mut resolver = flags;
         o_series::map_params(&mut flags, &mut resolver, &mut mapping).await?;
         // Azure uses its own supported names for the final copy, including tools on custom deployments.
@@ -96,21 +118,36 @@ impl<'call> Reasoning<'call> {
 }
 
 impl<'catalog> Capabilities<'catalog> {
-    fn entry(self, name: &str) -> Option<&'catalog CatalogEntry> {
-        let keys = &self.0.lookup;
-        // Check the common lowercase spelling before scanning for mixed-case aliases.
-        let canonical = keys.get(name).or_else(|| {
-            let folded = name.to_lowercase();
-            keys.get(&folded).or_else(|| {
-                keys.iter()
-                    .find(|(key, _)| key.eq_ignore_ascii_case(name))
-                    .map(|(_, target)| target)
-            })
-        })?;
-        self.0.entries.get(canonical.as_ref())
+    fn ordered(&self) -> OrderedKeys {
+        // LiteLLM appends aliases after the canonical rows, preserving declaration order in both.
+        let rows = &self.source.entries;
+        let mut names: IndexMap<_, _> = rows.keys().map(|name| (name.clone(), ())).collect();
+        for row in rows.values() {
+            if let Ok(Aliases { aliases }) = serde_json::from_str(row.get()) {
+                names.extend(aliases.into_iter().map(|alias| (alias, ())));
+            }
+        }
+        if rows.is_empty() {
+            names.extend(self.catalog.lookup.keys().map(|name| (name.clone(), ())));
+        }
+        OrderedKeys {
+            names,
+            keys: ModelCostKeys::default(),
+        }
     }
 
-    fn declared<Value, Read>(self, model: &str, read: Read) -> Option<Value>
+    fn entry(&self, name: &str) -> Option<&'catalog CatalogEntry> {
+        let lookup = &self.catalog.lookup;
+        let canonical = lookup.get(name).or_else(|| {
+            let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+            let ordered = index.get_or_insert_with(|| self.ordered());
+            let found = ordered.keys.get_model_cost_key(&ordered.names, name)?;
+            lookup.get(&found)
+        })?;
+        self.catalog.entries.get(canonical.as_ref())
+    }
+
+    fn declared<Value, Read>(&self, model: &str, read: Read) -> Option<Value>
     where
         Read: Fn(&CatalogEntry) -> Option<Value>,
     {
@@ -119,7 +156,7 @@ impl<'catalog> Capabilities<'catalog> {
             .or_else(|| self.entry(model.strip_prefix("azure/")?).and_then(read))
     }
 
-    fn flag(self, model: &str, key: &str) -> Option<bool> {
+    fn flag(&self, model: &str, key: &str) -> Option<bool> {
         self.declared(model, |entry| {
             let flags = &entry.fields.capabilities;
             match key {
@@ -140,7 +177,7 @@ impl<'catalog> Capabilities<'catalog> {
     }
 }
 
-impl ProviderResolution for Capabilities<'_> {
+impl ProviderResolution for &Capabilities<'_> {
     fn resolve_provider(&mut self, model: &str) -> Option<ResolvedModel> {
         let found = self.entry(model)?;
         Some(ResolvedModel {
@@ -150,7 +187,7 @@ impl ProviderResolution for Capabilities<'_> {
     }
 }
 
-impl ReasoningCapabilities for Capabilities<'_> {
+impl ReasoningCapabilities for &Capabilities<'_> {
     fn supports_factory(
         &mut self,
         request: &CapabilityRequest<'_>,
@@ -190,7 +227,7 @@ impl ReasoningCapabilities for Capabilities<'_> {
     }
 
     fn catalogue_declares_default(&mut self) -> bool {
-        self.0
+        self.catalog
             .entries
             .values()
             .any(|entry| entry.fields.metadata.default_reasoning_effort.is_some())

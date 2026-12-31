@@ -226,3 +226,30 @@ async fn chat_body_temperature_without_standard_input(
     assert!(payload.get("extra_body").is_none());
     assert!(payload.get("_text_openai_overrides").is_none());
 }
+
+#[rstest]
+#[case::override_depth(r#"{"logprobs":true}"#, JsonValue::Bool(true))]
+#[case::override_flag(r#"{"logprobs":false}"#, JsonValue::Bool(false))]
+#[case::keep_depth(r#"{"temperature":1}"#, JsonValue::from(3_i64))]
+#[case::plain("{}", JsonValue::from(3_i64))]
+#[tokio::test]
+async fn openai_text_logprobs_overrides(
+    #[case] extra: &str,
+    #[case] expected: JsonValue,
+    #[values(false, true)] stream: bool,
+    #[values("bare", "stepped")] route: &str,
+) {
+    let reply = if stream {
+        HOSTED_CHAT_STREAM
+    } else {
+        HOSTED_CHAT_REPLY
+    };
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","stream":{stream},"logprobs":3,"extra_body":{extra}}}"#
+    );
+    let (result, _test) = text_exchange(route, "openai/gpt-4o", "", &body, reply).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["logprobs"], expected);
+    assert!(payload.get("extra_body").is_none());
+    assert!(payload.get("_text_openai_overrides").is_none());
+}

@@ -44,7 +44,7 @@ impl TextDefaults {
     // router.py spreads the deployment's litellm_params beneath the caller's kwargs, so a caller value wins, false and [] included
     pub fn fill(&self, kwargs: &mut IndexMap<String, JsonValue>, provider: &str) {
         let version = match provider {
-            "azure" | "azure_text" => self.api_version.clone().map(JsonValue::from),
+            "azure" | "azure_ai" | "azure_text" => self.api_version.clone().map(JsonValue::from),
             _ => None,
         };
         let allowed = self.allowed_openai_params.clone().map(JsonValue::from);
