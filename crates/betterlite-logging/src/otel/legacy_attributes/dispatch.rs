@@ -77,6 +77,19 @@ where
         });
         return Ok(());
     }
+    write_generic_attributes(span, context, kwargs, response, redact)
+}
+
+fn write_generic_attributes<S>(
+    span: &mut S,
+    context: &AttributeContext<'_>,
+    kwargs: &MetadataMap,
+    response: Option<&OtelModelValue>,
+    redact: bool,
+) -> Result<(), LegacyAttributesError>
+where
+    S: Span,
+{
     let empty = MetadataMap::new();
     let payload = kwargs
         .get("standard_logging_object")
@@ -121,6 +134,16 @@ where
     if let Some(OtelModelValue::Object(options)) = request.get_mut("optional_params") {
         options.remove("messages");
     }
+    if let Some(OtelModelValue::Object(payload)) = request.get_mut("standard_logging_object") {
+        if let Some(OtelModelValue::Object(params)) = payload.get_mut("model_parameters") {
+            params.remove("instructions");
+        }
+        if let Some(OtelModelValue::Object(metadata)) = payload.get_mut("metadata")
+            && let Some(OtelModelValue::Object(tool)) = metadata.get_mut("mcp_tool_call_metadata")
+        {
+            tool.remove("arguments");
+        }
+    }
     let reply = response
         .map(|value| private_response(kwargs, value))
         .transpose()?;
@@ -139,8 +162,9 @@ fn write_vendor_attributes<S>(
 ) where
     S: Span,
 {
+    let reply = response.unwrap_or(&OtelModelValue::Null(()));
     match name {
-        "langtrace" => match response.and_then(OtelModelValue::as_object) {
+        "langtrace" => match reply.as_object() {
             Some(response_obj) => {
                 LangtraceAttributes::set_langtrace_attributes(span, kwargs, response_obj);
             }
@@ -150,29 +174,16 @@ fn write_vendor_attributes<S>(
         "langfuse_otel" => {
             let environment: BTreeMap<String, String> = BTreeMap::new();
             // LiteLLM runs the shared Arize attribute writer first, with the Langfuse message layout
-            set_arize_attributes::<LangfuseLLMObsOTELAttributes, S>(
-                span,
-                kwargs,
-                response.unwrap_or(&OtelModelValue::Null(())),
-                redact,
-            );
+            set_arize_attributes::<LangfuseLLMObsOTELAttributes, S>(span, kwargs, reply, redact);
             set_langfuse_otel_attributes(span, kwargs, response, &environment, redact);
         }
         "weave_otel" => {
-            set_weave_otel_attributes(
-                span,
-                kwargs,
-                response.unwrap_or(&OtelModelValue::Null(())),
-                redact,
-            );
+            set_weave_otel_attributes(span, kwargs, reply, redact);
         }
         // ArizeLogger.set_attributes routes both Arize callbacks to _utils.set_attributes
-        "arize" | "arize_phoenix" => set_arize_attributes::<ArizeOtelAttributes, S>(
-            span,
-            kwargs,
-            response.unwrap_or(&OtelModelValue::Null(())),
-            redact,
-        ),
+        "arize" | "arize_phoenix" => {
+            set_arize_attributes::<ArizeOtelAttributes, S>(span, kwargs, reply, redact);
+        }
         _ => {}
     }
 }

@@ -71,6 +71,12 @@ fn scrub_choice(choice: &mut Fields) {
             continue;
         };
         clear(message, &["reasoning_items", "images", "refusal"]);
+        if let Some(Json::Object(provider)) = message.get_mut("provider_specific_fields") {
+            clear(
+                provider,
+                &["refusal", "reasoning_content", "thinking_blocks"],
+            );
+        }
         if let Some(Json::List(calls)) = message.get_mut("tool_calls") {
             scrub_custom_inputs(calls);
         }
@@ -90,6 +96,13 @@ fn scrub_output(response: &mut Fields) {
         return;
     };
     for fields in objects(items) {
+        if let Some(Json::Text(kind)) = fields.get("type") {
+            match kind.as_str() {
+                "image_generation_call" => clear(fields, &["result"]),
+                "code_interpreter_call" => clear(fields, &["code", "outputs"]),
+                _ => {}
+            }
+        }
         let Some(Json::List(content)) = fields.get_mut("content") else {
             continue;
         };

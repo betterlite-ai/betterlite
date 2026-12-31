@@ -1,6 +1,30 @@
 task: B10328
 deviations:
-  - what: Redacted legacy OTel vendor responses clear log probabilities, reasoning items, images, refusals, custom tool inputs and echoed instructions.
-    why: Weave serializes the whole reply. These fields can disclose prompts or reconstruct generated content even after the primary message text has been masked.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L300-L322
+  - what: With message logging off, legacy OTel vendor spans omit instructions from model_parameters.
+    why: Arize and Weave serialize the invocation parameters, which can include the Responses API system prompt.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/arize/_utils.py#L460-L461
+  - what: Private vendor spans omit arguments from metadata.mcp_tool_call_metadata and keep the tool name.
+    why: Arize and Weave serialize metadata separately, so suppressing the input attribute alone still exposes MCP inputs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/arize/_utils.py#L436-L437
+  - what: Private vendor responses clear logprobs on choices and Responses API content parts.
+    why: Weave serializes the whole reply into output.value. Token text and bytes can reconstruct the generated message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/weave/weave_otel.py#L98-L106
+  - what: Private vendor responses clear reasoning_items, images and refusals on chat messages and deltas.
+    why: These fields can carry generated summaries, images or text after the main content has been masked.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L226-L250
+  - what: Private vendor responses clear custom tool inputs on chat messages and deltas.
+    why: Masking function arguments leaves the freeform input of a custom tool call visible in Weave.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L213-L223
+  - what: Private vendor responses clear echoed instructions and top-level reasoning in Responses API replies.
+    why: Redacting output items alone leaves the system prompt and reasoning visible in the serialized reply.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L311-L319
+  - what: Private vendor responses clear refusal, reasoning_content and thinking_blocks in provider_specific_fields on messages and deltas.
+    why: Normalization can retain generated content in provider fields even after the direct message fields are masked.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/convert_dict_to_response.py#L667-L680
+  - what: Private Responses API image_generation_call items retain their ID and status but clear result.
+    why: The generated image is stored outside the content array and would reach Weave as base64 data.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/responses/main.py#L74-L80
+  - what: Private Responses API code_interpreter_call items retain their ID and status but clear code and outputs.
+    why: Generated code and execution logs sit outside the content array and can disclose private data in Weave.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/responses/main.py#L83-L98
 kept_bugs: []

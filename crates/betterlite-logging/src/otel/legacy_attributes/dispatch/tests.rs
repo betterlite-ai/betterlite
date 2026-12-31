@@ -63,12 +63,14 @@ fn run(
     response: Option<&OtelModelValue>,
 ) -> (BTreeMap<String, Value>, Result<(), LegacyAttributesError>) {
     let (data, result) = export(context, kwargs, response);
-    let attributes = data
-        .attributes
+    (span_attributes(&data), result)
+}
+
+fn span_attributes(data: &SpanData) -> BTreeMap<String, Value> {
+    data.attributes
         .iter()
         .map(|pair| (pair.key.to_string(), pair.value.clone()))
-        .collect();
-    (attributes, result)
+        .collect()
 }
 
 fn event_names(context: &AttributeContext<'_>, kwargs: &MetadataMap) -> Vec<String> {
@@ -352,30 +354,40 @@ fn private_chat_keeps_choice_metadata(#[case] vendor: &str) {
 }
 
 #[test]
-fn private_weave_masks_side_fields() {
-    let config = OpenTelemetryConfig::default();
-    let kwargs = map(r#"{
-        "standard_logging_object":{"call_type":"acompletion"},
-        "standard_callback_dynamic_params":{"turn_off_message_logging":true}
-    }"#);
+fn private_choice_logprobs() {
     let response = value(
-        r#"{"choices":[{"index":0,"finish_reason":"tool_calls",
-        "logprobs":{"content":[{"token":"private token","bytes":[112,114],"logprob":-1}]},
-        "message":{"role":"assistant","content":null,
-            "reasoning_items":[{"type":"reasoning","summary":[{"text":"private reasoning"}]}],
-            "tool_calls":[{"id":"call-1","type":"custom","custom":{"name":"lookup","input":"private input"}}]}},
-        {"index":1,"delta":{"role":"assistant","images":[{"image_url":{"url":"private image"}}],"refusal":"private refusal",
+        r#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant"},
+        "logprobs":{"content":[{"token":"private token","bytes":[112,114],"logprob":-1}]}}]}"#,
+    );
+    let output = private_weave_output("acompletion", &response);
+    assert!(!output.contains("[112,114]"));
+    assert!(output.contains(r#""finish_reason":"stop""#));
+}
+
+#[test]
+fn private_weave_masks_side_fields() {
+    let response = value(
+        r#"{"choices":[{"index":0,"message":{"role":"assistant",
+            "reasoning_items":[{"type":"reasoning","summary":[{"text":"private reasoning"}]}]}},
+        {"index":1,"delta":{"role":"assistant","images":[{"image_url":{"url":"private image"}}],
+            "refusal":"private refusal",
             "reasoning_items":[{"type":"reasoning","summary":[{"text":"private delta"}]}]}}]}"#,
     );
-    let (attributes, result) = run(
-        &context(&config, Some("weave_otel")),
-        &kwargs,
-        Some(&response),
-    );
-    result.unwrap();
-    let output = attributes.get("output.value").unwrap().to_string();
-    assert!(!format!("{attributes:?}").contains("private"));
-    assert!(!output.contains("[112,114]"));
+    let output = private_weave_output("acompletion", &response);
+    assert!(output.contains(r#""index":0"#));
+    assert!(output.contains(r#""index":1"#));
+}
+
+#[rstest]
+#[case::message("message")]
+#[case::delta("delta")]
+fn private_custom_input(#[case] field: &str) {
+    let response = value(&format!(
+        r#"{{"choices":[{{"index":0,"finish_reason":"tool_calls","{field}":{{"role":"assistant",
+            "tool_calls":[{{"id":"call-1","type":"custom",
+            "custom":{{"name":"lookup","input":"private input"}}}}]}}}}]}}"#
+    ));
+    let output = private_weave_output("acompletion", &response);
     assert!(output.contains(r#""finish_reason":"tool_calls""#));
     assert!(output.contains(r#""name":"lookup""#));
     assert!(output.contains(r#""id":"call-1""#));
@@ -498,30 +510,127 @@ fn request_redaction_overrides_span_capture() {
     assert!(!attributes.contains_key("gen_ai.output.messages"));
 }
 
+fn vendor_attributes(
+    vendor: &str,
+    kwargs: &MetadataMap,
+    response: Option<&OtelModelValue>,
+    global: bool,
+) -> BTreeMap<String, Value> {
+    let config = OpenTelemetryConfig::default();
+    let context = context(&config, Some(vendor));
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let mut span = provider.tracer("privacy").start("vendor");
+    set_event_attributes(&mut span, &context, kwargs, response, global).unwrap();
+    span.end();
+    let spans = exporter.get_finished_spans().unwrap();
+    span_attributes(spans.first().unwrap())
+}
+
 #[rstest]
 #[case::off(false)]
 #[case::on(true)]
 fn global_turn_off_redacts(#[case] global: bool) {
-    let config = OpenTelemetryConfig::default();
-    let context = context(&config, Some("arize"));
     let kwargs = map(r#"{
         "litellm_params":{"custom_llm_provider":"anthropic"},
         "additional_args":{"complete_input_dict":{"messages":[{"role":"user","content":"private input"}]}},
         "standard_logging_object":{"call_type":"anthropic_passthrough"}
     }"#);
     let response = value(r#"{"content":[{"type":"text","text":"private output"}]}"#);
-    let exporter = InMemorySpanExporter::default();
-    let provider = SdkTracerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
-    let mut span = provider.tracer("privacy").start("passthrough");
-    set_event_attributes(&mut span, &context, &kwargs, Some(&response), global).unwrap();
-    span.end();
-    let spans = exporter.get_finished_spans().unwrap();
-    let attributes = format!("{:?}", spans[0].attributes);
+    let exported = vendor_attributes("arize", &kwargs, Some(&response), global);
+    let attributes = format!("{exported:?}");
     assert!(attributes.contains("openinference.span.kind"));
     assert_eq!(attributes.contains("private input"), !global);
     assert_eq!(attributes.contains("private output"), !global);
+}
+
+fn redacted_attributes(
+    vendor: &str,
+    kwargs: &MetadataMap,
+    response: Option<&OtelModelValue>,
+    key: &str,
+) -> BTreeMap<String, Value> {
+    let visible = vendor_attributes(vendor, kwargs, response, false);
+    let original = visible.get(key).unwrap().to_string();
+    assert!(original.contains("private"));
+    let hidden = vendor_attributes(vendor, kwargs, response, true);
+    assert!(
+        hidden
+            .values()
+            .all(|value| !value.to_string().contains("private"))
+    );
+    hidden
+}
+
+#[rstest]
+#[case::arize("arize")]
+#[case::weave("weave_otel")]
+fn private_model_parameters(#[case] vendor: &str) {
+    let kwargs = map(r#"{"standard_logging_object":{"call_type":"aresponses",
+        "model_parameters":{"instructions":"private prompt","max_output_tokens":32}}}"#);
+    let key = "llm.invocation_parameters";
+    let hidden = redacted_attributes(vendor, &kwargs, None, key);
+    assert_eq!(
+        hidden.get(key),
+        Some(&Value::from(r#"{"max_output_tokens":32}"#))
+    );
+}
+
+#[rstest]
+#[case::arize("arize")]
+#[case::weave("weave_otel")]
+fn private_mcp_arguments(#[case] vendor: &str) {
+    let kwargs = map(r#"{"standard_logging_object":{"call_type":"call_mcp_tool",
+        "metadata":{"trace_name":"demo","mcp_tool_call_metadata":{
+            "name":"lookup","arguments":{"query":"private input"}}}}}"#);
+    let hidden = redacted_attributes(vendor, &kwargs, None, "metadata");
+    let metadata = hidden.get("metadata").unwrap().to_string();
+    assert!(metadata.contains(r#""trace_name":"demo""#));
+    assert!(metadata.contains(r#""name":"lookup""#));
+    assert_eq!(hidden.get("tool.name"), Some(&Value::from("lookup")));
+}
+
+fn private_weave_output(call_type: &str, response: &OtelModelValue) -> String {
+    let kwargs = map(&format!(
+        r#"{{"standard_logging_object":{{"call_type":"{call_type}"}}}}"#
+    ));
+    let hidden = redacted_attributes("weave_otel", &kwargs, Some(response), "output.value");
+    hidden.get("output.value").unwrap().to_string()
+}
+
+#[rstest]
+#[case::message("message")]
+#[case::delta("delta")]
+fn private_provider_fields(#[case] field: &str) {
+    let response = value(&format!(
+        r#"{{"choices":[{{"{field}":{{"role":"assistant","provider_specific_fields":{{
+            "refusal":"private refusal","reasoning_content":"private reasoning",
+            "thinking_blocks":[{{"type":"thinking","thinking":"private thought"}}],
+            "request_id":"req-1"}}}}}}]}}"#
+    ));
+    let output = private_weave_output("acompletion", &response);
+    assert!(output.contains(r#""request_id":"req-1""#));
+}
+
+#[rstest]
+#[case::image(r#"{"type":"image_generation_call","id":"img-1","status":"completed","result":"private image"}"#, "img-1")]
+#[case::interpreter(
+    r#"{"type":"code_interpreter_call","id":"code-1","status":"completed",
+    "code":"private code","outputs":[{"type":"logs","logs":"private log"}]}"#,
+    "code-1"
+)]
+#[case::custom(
+    r#"{"type":"custom_tool_call","id":"custom-1","status":"completed",
+    "call_id":"call-1","name":"lookup","input":"private input"}"#,
+    "custom-1"
+)]
+fn private_response_tools(#[case] item: &str, #[case] id: &str) {
+    let response = value(&format!(r#"{{"output":[{item}]}}"#));
+    let output = private_weave_output("aresponses", &response);
+    assert!(output.contains(id));
+    assert!(output.contains(r#""status":"completed""#));
 }
 
 #[test]
