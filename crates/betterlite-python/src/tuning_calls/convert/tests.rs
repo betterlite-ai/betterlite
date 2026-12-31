@@ -288,6 +288,16 @@ fn oracle_packages() -> PathBuf {
 
 #[pyfunction]
 fn fail(status: u16, data: &[u8]) -> PyResult<()> {
+    let failure = provider_failure(status, data);
+    let cause = if status == 429 {
+        TuningFailure::Read(FineTuningReadError::Dispatch(failure))
+    } else {
+        TuningFailure::Create(FineTuningCreateError::Dispatch(failure))
+    };
+    Err(Raised::from(cause).into_pyerr())
+}
+
+fn provider_failure(status: u16, data: &[u8]) -> FineTuningDispatchError {
     let mut headers = HeaderMap::new();
     let cookie = HeaderValue::from_static("session=private-cookie");
     headers.insert("set-cookie", cookie);
@@ -315,12 +325,7 @@ fn fail(status: u16, data: &[u8]) -> PyResult<()> {
     let (origin, wire) = outbound(status);
     let failure = provider_error(&response, origin, wire);
     assert!(!format!("{failure:?}").contains("private-value"));
-    let cause = if status == 429 {
-        TuningFailure::Read(FineTuningReadError::Dispatch(failure))
-    } else {
-        TuningFailure::Create(FineTuningCreateError::Dispatch(failure))
-    };
-    Err(Raised::from(cause).into_pyerr())
+    failure
 }
 
 fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
