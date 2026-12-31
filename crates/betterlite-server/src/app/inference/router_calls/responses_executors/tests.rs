@@ -2,8 +2,11 @@
 
 use super::{EMBED_CONFIG, answering_upstream, installed, json_request, object, router_calls};
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_calls::responses_executors::responses_executors;
+use crate::app::inference::router_completion::proxy_seam;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use chrono::{DateTime, Utc};
 
 #[tokio::test]
 async fn responses_executors_register_the_async_create_name() {
@@ -22,8 +25,10 @@ async fn responses_executors_use_the_startup_row_by_id() {
         "model_list:\n  - model_name: main\n    model_info: {{id: startup}}\n    litellm_params: {{model: openai/gpt-4o, api_base: http://{}/v1, api_key: sk-startup}}\n",
         upstream.address
     ));
-    let calls = router_calls(&state).unwrap();
-    let executor = calls.call_types.executors.executor("aresponses").unwrap();
+    let seam = proxy_seam(&state).unwrap();
+    let mut list = responses_executors(&state, &seam, || DateTime::<Utc>::UNIX_EPOCH).unwrap();
+    let (name, executor) = list.pop().unwrap();
+    assert_eq!(name, "aresponses");
     let request = GenericRequest {
         call_type: "aresponses".to_owned(),
         args: json_request(
@@ -48,7 +53,10 @@ async fn responses_executors_use_the_startup_row_by_id() {
         hidden.get("api_base"),
         Some(&Json::Text(format!("http://{}/v1", upstream.address)))
     );
-    assert!(hidden.contains_key("_response_ms"));
+    assert_eq!(
+        hidden["_response_ms"],
+        serde_json::from_str::<Json>("0.0").unwrap()
+    );
     assert!(hidden.contains_key("additional_headers"));
     assert!(
         upstream

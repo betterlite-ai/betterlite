@@ -9,7 +9,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::{Answer as Outcome, Executor, Responses};
 use betterlite_sdk::router_completion::types::AttemptScope;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use opentelemetry::Context;
 
 use super::{CallExecutors, RouterCallsError};
@@ -42,11 +42,13 @@ struct Create {
     server: Weak<ServerState>,
     target: ChatTarget,
     metadata: AttemptMetadata,
+    clock: fn() -> DateTime<Utc>,
 }
 
 pub(super) fn responses_executors(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
+    clock: fn() -> DateTime<Utc>,
 ) -> Result<CallExecutors, RouterCallsError> {
     let rows = RowInputs::new(
         seam.config,
@@ -62,6 +64,7 @@ pub(super) fn responses_executors(
             leg: Leg::Async,
         },
         metadata: router_metadata(state)?,
+        clock,
     };
     Ok(vec![(CALL_TYPE.to_owned(), Arc::new(executor))])
 }
@@ -69,7 +72,7 @@ pub(super) fn responses_executors(
 #[async_trait]
 impl GenericCallExecutor for Create {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let start = Utc::now().fixed_offset();
+        let start = (self.clock)().fixed_offset();
         let server = self
             .server
             .upgrade()
@@ -90,7 +93,7 @@ impl GenericCallExecutor for Create {
             request: &request.args,
             times: CallTimes {
                 start,
-                end: Utc::now().fixed_offset(),
+                end: (self.clock)().fixed_offset(),
             },
             answer: match &reply.answer {
                 Answer::Body(body) => Some(body),

@@ -1,22 +1,24 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::error::class_message;
 use betterlite_logging::logging_failure::FailureReport;
+use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use chrono::Utc;
 
 use super::handler::CreateState;
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
-    FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception,
+    FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
 use crate::api::responses_read_routes::error::{failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
-use crate::app::inference::failure_logging::{FailureExit, call_exception, route_exit};
+use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
 use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::PreCallError;
@@ -59,11 +61,14 @@ impl CreateExit {
     // _handle_llm_api_exception over the request data, with the request's state as the failure hook's logging object when it has one
     async fn route_step(&self, failure: LlmApiFailure, failed: FailedCreate<'_>) -> Response {
         let server = &self.server;
+        let model_id = failed.logging.and_then(|state| {
+            logged_model_id(&state.lock().unwrap_or_else(PoisonError::into_inner))
+        });
         let call = FailureCall {
             key: failed.key,
             data: failed.data.clone(),
             call_id: Some(failed.call_id),
-            model_id: None,
+            model_id: model_id.as_deref(),
             version: None,
             redactor: &server.executor.redactor,
             notices: &server.proxy_diagnostics.notices,
@@ -116,8 +121,15 @@ pub(super) async fn attempt_failed(
 ) {
     let class = error.class();
     let status = class.metadata().status_code;
+    let mut facts = failure_facts(class_name(&class), class_message(&class), Some(status));
+    if let GenericError::Failed(failure) = error {
+        facts.response_headers = failure
+            .response_headers
+            .as_ref()
+            .map(|headers| headers.0.clone());
+    }
     let report = FailureReport {
-        exception: Arc::new(call_exception(&class_message(&class), Some(status), &[])),
+        exception: Arc::new(facts),
         traceback: String::new(),
         start_time: None,
         end_time: Some(Utc::now().fixed_offset()),

@@ -80,17 +80,17 @@ fn steps(
         .executors
         .executor(CALL_TYPE)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
-    let routing = shared
-        .router_views
-        .current()
-        .map(|_| responses_routing(Arc::clone(&shared.router), table, scope.clone()));
+    let read_through = server.model_read_through.read_through.clone();
+    let direct = hooked.data.contains_key("api_key") || hooked.data.contains_key("api_base");
+    let routing = (shared.router_views.current().is_some() || read_through.is_some() && !direct)
+        .then(|| responses_routing(Arc::clone(&shared.router), table, scope.clone()));
     let parts = MessagesCallParts {
         dispatch: Arc::new(Direct {
             executor,
             scope: scope.clone(),
         }),
         routing,
-        read_through: server.model_read_through.read_through.clone(),
+        read_through,
         mock: server.config.sections.mock_testing_params,
         user_model: None,
     };

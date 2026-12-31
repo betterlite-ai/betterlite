@@ -26,6 +26,7 @@ use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCal
 use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
+use chrono::Utc;
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -124,7 +125,7 @@ pub(crate) fn calls_over(
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
-    executors.extend(responses_executors(state, seam)?);
+    executors.extend(responses_executors(state, seam, Utc::now)?);
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);

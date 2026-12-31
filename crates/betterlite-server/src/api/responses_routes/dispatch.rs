@@ -12,6 +12,7 @@ use betterlite_core::dispatch::{
 use betterlite_core::operation::responses::{
     ResponsesCall, ResponsesFailure, ResponsesRequest, ResponsesResult,
 };
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::{
     context::LogContext,
     env::{DebugSettings, GlobalFlags, PrePostEnv, TracingSink},
@@ -31,7 +32,7 @@ struct Pipeline {
     provider: Provider,
     logging: Mutex<Option<LoggingState>>,
     shared: Option<Arc<Mutex<LoggingState>>>,
-    headers: OnceLock<ResponseHeaders>,
+    rejection: OnceLock<(ErrorClass, ResponseHeaders)>,
 }
 
 // one create through the core dispatch, and the request's logging state the pipeline hands back after it
@@ -51,7 +52,7 @@ impl Dispatched {
             provider,
             logging: Mutex::new(Some(logging)),
             shared,
-            headers: OnceLock::new(),
+            rejection: OnceLock::new(),
         });
         Self { pipeline, call_id }
     }
@@ -81,20 +82,17 @@ impl Dispatched {
     }
 
     pub(super) fn raised(&self, error: &DispatchError) -> GenericError {
-        let class = if let DispatchError::Rejected {
+        if let Some((class, headers)) = self.pipeline.rejection.get() {
+            return GenericError::from(class.clone()).with_response_headers(headers.clone());
+        }
+        if let DispatchError::Rejected {
             status, message, ..
         } = error
+            && let Some(class) = status_class(*status, message)
         {
-            status_class(*status, message)
-        } else {
-            None
-        };
-        let mut failure =
-            GenericError::from(class.unwrap_or_else(|| plain_error(&error.to_string())));
-        if let Some(headers) = self.pipeline.headers.get() {
-            failure = failure.with_response_headers(headers.clone());
+            return GenericError::from(class);
         }
-        failure
+        GenericError::from(plain_error(&error.to_string()))
     }
 }
 
@@ -167,7 +165,7 @@ impl Pipeline {
     }
 
     fn error(&self, error: &AsyncCreateError) -> ResponsesFailure {
-        self.keep_headers(error);
+        self.keep_rejection(error);
         let projected = error.sdk_failure(&self.provider.server.executor.redactor);
         let not_built = if let AsyncCreateCause::Create(CreateError::Interception(cause)) =
             error.cause.as_ref()
@@ -196,9 +194,10 @@ impl Pipeline {
         }
     }
 
-    fn keep_headers(&self, error: &AsyncCreateError) {
-        if let AsyncCreateCause::Create(CreateError::Request(HttpError::Provider(failure))) =
-            error.cause.as_ref()
+    fn keep_rejection(&self, error: &AsyncCreateError) {
+        if let AsyncCreateCause::Create(
+            cause @ CreateError::Request(HttpError::Provider(failure)),
+        ) = error.cause.as_ref()
         {
             let headers = failure.headers.iter().filter_map(|(name, value)| {
                 if let Json::Text(text) = value {
@@ -207,7 +206,12 @@ impl Pipeline {
                     None
                 }
             });
-            let _previous = self.headers.set(ResponseHeaders(headers.collect()));
+            let class = cause.error_class(
+                &error.provider,
+                &error.model,
+                &self.provider.server.executor.redactor,
+            );
+            let _previous = self.rejection.set((class, headers.collect()));
         }
     }
 }
