@@ -421,14 +421,10 @@ async fn notify_failure(state: &Arc<ServerState>, status: u16, response_status: 
         FailureEntry, StateRun, dispatch_on_state,
     };
     use crate::proxy_logging::failure_ports::runtime::failure_runtime;
-    use crate::routing::automatic_router_pipeline::feedback::Feedback;
     use betterlite_logging::logging_failure::FailureReport;
     use betterlite_logging::logging_metadata::exception::failure_facts;
 
-    let mut runtime = failure_runtime(state).unwrap();
-    runtime
-        .listeners
-        .push(Arc::new(Feedback(Arc::clone(&state.shared.strategies))));
+    let runtime = failure_runtime(state).unwrap();
     let log = routed_adaptive_event(state).await;
     let run = StateRun {
         runtime: Arc::new(runtime),

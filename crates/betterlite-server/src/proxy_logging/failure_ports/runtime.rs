@@ -10,6 +10,7 @@ use betterlite_logging::payload::builder::PayloadBuilder;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_redact::secret::Redactor;
 
+use crate::routing::automatic_router_pipeline::feedback::Feedback;
 use crate::routing::cooldown_policy::listener::RouterFailures;
 use crate::server::logging_start::{SuccessInputsError, success_inputs};
 use crate::state::ServerState;
@@ -39,6 +40,7 @@ pub fn failure_runtime(state: &ServerState) -> Result<FailureRuntime, SuccessInp
     if let Some(failures) = RouterFailures::of_server(state) {
         listeners.push(Arc::new(failures));
     }
+    listeners.push(Arc::new(Feedback(Arc::clone(&state.shared.strategies))));
     Ok(FailureRuntime {
         registry: Arc::clone(&state.shared.callbacks),
         payloads: PayloadBuilder::new(inputs.payload),
