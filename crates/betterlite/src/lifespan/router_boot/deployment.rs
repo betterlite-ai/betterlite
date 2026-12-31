@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::pin::Pin;
 
 use betterlite_env::number;
 use betterlite_models::decisions::Json;
@@ -143,43 +142,40 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    // resolve and resolve_object recurse through each other, so this level is boxed
-    fn resolve<'call>(
-        &'call self,
-        value: &'call ConfigValue,
+    async fn resolve(
+        &self,
+        value: &ConfigValue,
         context: Context,
-    ) -> ValueFuture<'call> {
-        Box::pin(async move {
-            match value {
-                ConfigValue::Null => Ok(ResolvedValue::Null),
-                ConfigValue::Bool(flag) => Ok(ResolvedValue::Bool(*flag)),
-                ConfigValue::Number(number) => Ok(ResolvedValue::Number(number.clone())),
-                ConfigValue::Text(text) => {
-                    let sensitive = matches!(context, Context::Secret);
-                    raw::resolve_text(text, sensitive, self.secrets, self.references).await
-                }
-                // LiteLLM leaves non-mapping list members untouched, including os.environ/ strings.
-                ConfigValue::List(items) => {
-                    let mut output = Vec::with_capacity(items.len());
-                    let sensitive = matches!(context, Context::Secret);
-                    for item in items {
-                        let member = match item {
-                            ConfigValue::Object(entries) => {
-                                self.resolve_object(entries, context).await?
-                            }
-                            ConfigValue::Null
-                            | ConfigValue::Bool(_)
-                            | ConfigValue::Number(_)
-                            | ConfigValue::Text(_)
-                            | ConfigValue::List(_) => raw::config_to_resolved(item, sensitive),
-                        };
-                        output.push(member);
-                    }
-                    Ok(ResolvedValue::List(output))
-                }
-                ConfigValue::Object(entries) => self.resolve_object(entries, context).await,
+    ) -> Result<ResolvedValue, RouterBootError> {
+        match value {
+            ConfigValue::Null => Ok(ResolvedValue::Null),
+            ConfigValue::Bool(flag) => Ok(ResolvedValue::Bool(*flag)),
+            ConfigValue::Number(number) => Ok(ResolvedValue::Number(number.clone())),
+            ConfigValue::Text(text) => {
+                let sensitive = matches!(context, Context::Secret);
+                raw::resolve_text(text, sensitive, self.secrets, self.references).await
             }
-        })
+            // LiteLLM leaves non-mapping list members untouched, including os.environ/ strings.
+            ConfigValue::List(items) => {
+                let mut output = Vec::with_capacity(items.len());
+                let sensitive = matches!(context, Context::Secret);
+                for item in items {
+                    let member = match item {
+                        ConfigValue::Object(entries) => {
+                            self.resolve_object(entries, context).await?
+                        }
+                        ConfigValue::Null
+                        | ConfigValue::Bool(_)
+                        | ConfigValue::Number(_)
+                        | ConfigValue::Text(_)
+                        | ConfigValue::List(_) => raw::config_to_resolved(item, sensitive),
+                    };
+                    output.push(member);
+                }
+                Ok(ResolvedValue::List(output))
+            }
+            ConfigValue::Object(entries) => self.resolve_object(entries, context).await,
+        }
     }
 
     pub(super) async fn resolve_object(
@@ -189,9 +185,8 @@ impl Resolver<'_> {
     ) -> Result<ResolvedValue, RouterBootError> {
         let mut output = Vec::with_capacity(entries.len());
         for (key, value) in entries {
-            let child = self
-                .resolve(value, self.child_context(context, key))
-                .await?;
+            // resolve enters resolve_object again for nested mappings.
+            let child = Box::pin(self.resolve(value, self.child_context(context, key))).await?;
             output.push((key.clone(), child));
         }
         Ok(ResolvedValue::Object(output))
@@ -218,9 +213,6 @@ impl Resolver<'_> {
         }
     }
 }
-
-type ValueFuture<'call> =
-    Pin<Box<dyn Future<Output = Result<ResolvedValue, RouterBootError>> + Send + 'call>>;
 
 #[derive(Clone, Copy)]
 enum NumberKind {
