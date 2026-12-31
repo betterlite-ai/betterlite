@@ -48,6 +48,16 @@ description: |-
   Assert EOF with no later delta, [DONE] or private provider text.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/completions/success_log.rs"
+    - "crates/betterlite-server/src/routes/completions/streaming.rs"
+    - "crates/betterlite-server/src/routes/completions/streaming/frames.rs"
+    - "crates/betterlite-server/src/routes/completions/cached.rs"
+    - "crates/betterlite-server/src/app/mcp/llm_tools/chat/tests.rs"
+    - "crates/betterlite-server/src/app/mcp/llm_tools/chat.rs"
+    - "crates/betterlite-core/src/xai_mistral.rs"
+    - "crates/betterlite-core/src/message_utilities/response_streams/text_completion.rs"
+    - "crates/betterlite-core/src/dispatch/text_stream/tests.rs"
+    - "crates/betterlite-core/src/dispatch/text_stream.rs"
     - "crates/betterlite-core/src/operation/text_stream.rs"
     - "crates/betterlite-server/src/routes/chat/streaming.rs"
     - "crates/betterlite-server/src/app/management/invitations/stream.rs"
