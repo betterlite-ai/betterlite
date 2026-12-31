@@ -19,12 +19,15 @@ mod virtual_tools;
 use self::pre_call::RestPreCall;
 use super::McpState;
 use crate::api::mcp_rest_tool_execution::{self, ToolCallState};
+use crate::api::mcp_rest_tools::facts::CallerFacts;
 use crate::api::mcp_rest_tools::{self, ScanSettings, ToolListState};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::mcp::{
     identity::access::{LiveAccessibleSources, Snapshot},
+    llm_tools::listing::ListingError,
     upstream::McpUpstream,
 };
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
 use crate::state::ServerState;
 use axum::body::to_bytes;
@@ -32,39 +35,117 @@ use axum::http::{StatusCode, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse as _, Response};
 use axum::{Json, Router};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
 use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
+use betterlite_server_mcp::mcp::{
+    catalog_guard::{guard::CallerContext, types::MCPTool},
+    ops_execution::{
+        guardrails::PostCallGuardrails as _,
+        managed::{ManagedCall, ManagedError, ManagedTools as _},
+        types::RequestData,
+    },
+    ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog},
+    tool_precheck::records::RequestLogger,
+};
 use betterlite_server_mcp::{
     agent_endpoints::search::index::AgentSearchIndex,
     mcp::upstream_discovery::{Discovery, Lists, client::LiveClients},
 };
-use std::sync::Arc;
+use secrecy::ExposeSecret as _;
+use std::sync::{Arc, PoisonError};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio_util::task::LocalPoolHandle;
 
-pub(super) struct Ports {
+pub(in crate::app::mcp) struct Ports {
     index: Mutex<SemanticTextIndex>,
     agent_index: AgentSearchIndex,
     skill_index: SkillSearchIndex,
-    discovery: Discovery<LiveClients>,
-    state: Arc<ServerState>,
-    mcp: Arc<McpState>,
-    upstream: Arc<McpUpstream>,
+    pub(in crate::app::mcp) discovery: Arc<Discovery<LiveClients>>,
+    pub(in crate::app::mcp) state: Arc<ServerState>,
+    pub(in crate::app::mcp) mcp: Arc<McpState>,
+    pub(in crate::app::mcp) upstream: Arc<McpUpstream>,
     sources: Arc<LiveAccessibleSources>,
     scan: ScanSettings,
-    alerts: CatalogAlerts,
-    hooks: Arc<ProxyLoggingHooks>,
-    limits: CallLimits,
+    alerts: Arc<CatalogAlerts>,
+    pub(in crate::app::mcp) hooks: Arc<ProxyLoggingHooks>,
+    limits: Arc<CallLimits>,
 }
 impl Ports {
+    pub(in crate::app::mcp) async fn model_call(
+        &self,
+        request: ManagedCall<'_>,
+        logger: Option<Arc<dyn RequestLogger>>,
+    ) -> Result<ToolCallResult, ManagedError> {
+        let hooks = Arc::new(guard::CallHooks {
+            proxy: Arc::clone(&self.hooks),
+            logger,
+        });
+        let managed = execution::Managed {
+            ports: self,
+            hooks: &hooks,
+        };
+        managed.call(request).await
+    }
+    pub(in crate::app::mcp) async fn model_tools<L>(
+        &self,
+        request: &Request<'_>,
+        log: L,
+    ) -> Result<Vec<MCPTool>, ListingError>
+    where
+        L: ListingLog,
+    {
+        let key = request.headers.auth;
+        let hook = guard::Guard(Arc::clone(&self.hooks), key);
+        let raw = request.headers.raw;
+        let headers = raw
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+            .collect();
+        let scan = self.scan().await;
+        let facts = key.map(CallerFacts::read).transpose()?;
+        let caller = facts.map(|identity| CallerContext {
+            user_id: identity.user_id,
+            team_id: identity.team_id,
+            end_user_id: identity.end_user_id,
+            api_key_hash: identity.api_key_hash,
+        });
+        let mut logging = guard::catalog_log(self, &hook, &headers, &scan);
+        logging.caller = caller.as_ref();
+        let store = tokens::rows(self).map_err(OperationsError::Service)?;
+        let cipher = &self.mcp.core.registry.parts.cipher;
+        let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
+        let catalog = catalog::catalog(self, db.as_ref(), Some(&logging), request.root_path);
+        let operations = Operations {
+            source: catalog.source,
+            credentials: catalog.credentials,
+            access: catalog.access,
+            log,
+            prefixes: catalog.prefixes,
+            timeout: catalog.timeout,
+        };
+        Ok(Box::pin(operations.get_tools(request)).await?.tools)
+    }
+    pub(in crate::app::mcp) async fn model_post_call(
+        &self,
+        response: CallToolResult,
+        data: &RequestData,
+        key: Option<&UserAPIKeyAuth>,
+        logger: &dyn RequestLogger,
+    ) -> Result<CallToolResult, ProxyHookError> {
+        guard::Post(self, Some(logger))
+            .post_mcp_call(response, data, key)
+            .await
+    }
     async fn access_snapshot(&self) -> Result<Snapshot<'_>, RestAccessError> {
         self.sources
             .snapshot()
@@ -81,13 +162,17 @@ impl Ports {
             .collect();
         scan
     }
-    pub(super) fn build(
-        mcp: &Arc<McpState>,
-        state: &Arc<ServerState>,
-        upstream: &Arc<McpUpstream>,
-    ) -> Option<Self> {
-        let callers = mcp.identity.callers.as_ref().ok()?;
-        let sections = &state.config.sections;
+    fn shared_discovery(
+        mcp: &McpState,
+        state: &ServerState,
+        upstream: &McpUpstream,
+    ) -> Option<Arc<Discovery<LiveClients>>> {
+        // The REST mount and model calls must share one local worker and discovery cache.
+        let mut slot = mcp.discovery.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(active) = slot.as_ref() {
+            return Some(Arc::clone(active));
+        }
+        let lists = Lists::new(&state.config.sections.mcp_discovery, Arc::new(TokioClock)).ok()?;
         let registry = &mcp.core.registry;
         let clients = LiveClients {
             upstream: Arc::clone(&upstream.clients),
@@ -99,22 +184,30 @@ impl Ports {
             },
             local: LocalPoolHandle::new(1),
         };
+        Some(Arc::clone(slot.insert(Arc::new(Discovery {
+            clients,
+            lists,
+            prefixes: registry.prefixes.clone(),
+        }))))
+    }
+    pub(in crate::app::mcp) fn build(
+        mcp: &Arc<McpState>,
+        state: &Arc<ServerState>,
+        upstream: &Arc<McpUpstream>,
+    ) -> Option<Self> {
+        let callers = mcp.identity.callers.as_ref().ok()?;
         Some(Self {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),
             skill_index: SkillSearchIndex::default(),
-            discovery: Discovery {
-                clients,
-                lists: Lists::new(&sections.mcp_discovery, Arc::new(TokioClock)).ok()?,
-                prefixes: registry.prefixes.clone(),
-            },
+            discovery: Self::shared_discovery(mcp, state, upstream)?,
             state: Arc::clone(state),
             mcp: Arc::clone(mcp),
             upstream: Arc::clone(upstream),
             sources: Arc::clone(&callers.sources),
             scan: scan_settings(state),
-            alerts: CatalogAlerts::default(),
-            limits: CallLimits::default(),
+            alerts: Arc::clone(&mcp.alerts),
+            limits: Arc::clone(&mcp.limits),
             hooks: Arc::new(ProxyLoggingHooks {
                 logging: Arc::clone(&state.shared.proxy_logging),
                 policies: Arc::clone(&state.shared.policies.policies),
@@ -123,7 +216,7 @@ impl Ports {
         })
     }
 }
-fn scan_settings(state: &ServerState) -> ScanSettings {
+pub(in crate::app::mcp) fn scan_settings(state: &ServerState) -> ScanSettings {
     let sections = &state.config.sections;
     let headers = &sections.request_headers;
     let mapped = headers
