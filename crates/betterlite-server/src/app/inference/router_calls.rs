@@ -10,6 +10,7 @@ pub mod decisions;
 pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
+pub mod jev_log;
 mod ports;
 pub mod route_embedder;
 pub(crate) mod slot;
