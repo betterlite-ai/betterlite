@@ -1,14 +1,17 @@
-#[tokio::test]
-async fn manager_reads_a_text_value_through_the_client() {
+fn install_custom_reader(lookup: &SecretLookup) -> Arc<FakeManager> {
     let manager = Arc::new(FakeManager::with(ManagerReply::Text("manager-value")));
-    let lookup = base_lookup();
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
+    let state = manager_state(
         custom_client_with(&manager),
         Some(SecretManagerSettings::default()),
-    )));
+    );
+    *lookup.manager.write().unwrap() = Some(Arc::new(state));
+    manager
+}
+
+#[tokio::test]
+async fn manager_reads_a_text_value_through_the_client() {
+    let lookup = base_lookup();
+    let manager = install_custom_reader(&lookup);
     let value = lookup
         .get_secret(&BTreeMap::new(), "db-password", None)
         .await

@@ -7,14 +7,7 @@ async fn secret_lookup_clone_keeps_the_manager_and_the_tokens() {
         answer("third-token"),
     ];
     let (lookup, http) = scripted_lookup(replies, &clock);
-    let manager = Arc::new(FakeManager::with(ManagerReply::Text("manager-value")));
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
-        custom_client_with(&manager),
-        Some(SecretManagerSettings::default()),
-    )));
+    let manager = install_custom_reader(&lookup);
     let fetched = lookup
         .get_secret(&BTreeMap::new(), "oidc/google/first", None)
         .await
@@ -72,14 +65,7 @@ async fn shared_lookup_publishes_new_tokens_without_copying_the_cache() {
 async fn a_clone_reads_a_manager_installed_after_it() {
     let original = base_lookup();
     let mirror = original.clone();
-    let manager = Arc::new(FakeManager::with(ManagerReply::Text("manager-value")));
-    *original
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
-        custom_client_with(&manager),
-        Some(SecretManagerSettings::default()),
-    )));
+    let manager = install_custom_reader(&original);
     let resolved = mirror
         .get_secret(&BTreeMap::new(), "db-password", None)
         .await

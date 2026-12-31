@@ -154,6 +154,18 @@ impl AzureFake {
             .unwrap_or_else(PoisonError::into_inner)
             .push(secret_name.to_owned());
     }
+
+    fn answer(&self, secret_name: &str) -> Result<AzureSecret, AzureKeyVaultError> {
+        self.record(secret_name);
+        if self.fail {
+            return Err(AzureKeyVaultError::Transport(io::Error::other(
+                "azure transport failed",
+            )));
+        }
+        Ok(AzureSecret {
+            value: self.value.clone(),
+        })
+    }
 }
 
 pub(super) fn azure_fake(value: Option<&str>) -> Arc<AzureFake> {
@@ -170,20 +182,6 @@ pub(super) fn azure_failing_fake() -> Arc<AzureFake> {
         fail: true,
         names: Mutex::new(Vec::new()),
     })
-}
-
-impl AzureFake {
-    fn answer(&self, secret_name: &str) -> Result<AzureSecret, AzureKeyVaultError> {
-        self.record(secret_name);
-        if self.fail {
-            return Err(AzureKeyVaultError::Transport(io::Error::other(
-                "azure transport failed",
-            )));
-        }
-        Ok(AzureSecret {
-            value: self.value.clone(),
-        })
-    }
 }
 
 impl AzureKeyVaultClient for AzureFake {
@@ -249,16 +247,7 @@ impl AwsKmsFake {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-}
 
-pub(super) fn aws_kms_fake(plaintext: Option<&[u8]>) -> Arc<AwsKmsFake> {
-    Arc::new(AwsKmsFake {
-        plaintext: plaintext.map(<[u8]>::to_vec),
-        blobs: Mutex::new(Vec::new()),
-    })
-}
-
-impl AwsKmsFake {
     fn answer(&self, ciphertext_blob: &[u8]) -> Result<Vec<u8>, AwsKmsError> {
         self.blobs
             .lock()
@@ -266,6 +255,13 @@ impl AwsKmsFake {
             .push(ciphertext_blob.to_vec());
         self.plaintext.clone().ok_or(AwsKmsError::ClientState)
     }
+}
+
+pub(super) fn aws_kms_fake(plaintext: Option<&[u8]>) -> Arc<AwsKmsFake> {
+    Arc::new(AwsKmsFake {
+        plaintext: plaintext.map(<[u8]>::to_vec),
+        blobs: Mutex::new(Vec::new()),
+    })
 }
 
 impl AwsKmsClient for AwsKmsFake {
@@ -348,6 +344,20 @@ impl GoogleSecretsFake {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    fn answer(&self, secret_name: &str) -> Result<Option<SecretString>, GoogleSecretManagerError> {
+        self.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
+        if self.fail {
+            return Err(GoogleSecretManagerError::Status {
+                secret_name: secret_name.to_owned(),
+                status: 500,
+            });
+        }
+        Ok(self.value.clone())
+    }
 }
 
 pub(super) fn google_secrets_fake(value: Option<&str>) -> Arc<GoogleSecretsFake> {
@@ -364,22 +374,6 @@ pub(super) fn google_secrets_failing_fake() -> Arc<GoogleSecretsFake> {
         fail: true,
         names: Mutex::new(Vec::new()),
     })
-}
-
-impl GoogleSecretsFake {
-    fn answer(&self, secret_name: &str) -> Result<Option<SecretString>, GoogleSecretManagerError> {
-        self.names
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(secret_name.to_owned());
-        if self.fail {
-            return Err(GoogleSecretManagerError::Status {
-                secret_name: secret_name.to_owned(),
-                status: 500,
-            });
-        }
-        Ok(self.value.clone())
-    }
 }
 
 impl GoogleSecretManagerClient for GoogleSecretsFake {
@@ -520,6 +514,21 @@ impl InfisicalFake {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    fn answer(&self, secret_name: &str) -> Result<InfisicalSecret, InfisicalError> {
+        self.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
+        self.failure.map_or_else(
+            || {
+                Ok(InfisicalSecret {
+                    secret_value: self.value.clone(),
+                })
+            },
+            |message| Err(InfisicalError::Transport(io::Error::other(message))),
+        )
+    }
 }
 
 pub(super) fn infisical_fake(value: Option<&str>) -> Arc<InfisicalFake> {
@@ -536,23 +545,6 @@ pub(super) fn infisical_failing_fake() -> Arc<InfisicalFake> {
         failure: Some("infisical transport failed"),
         names: Mutex::new(Vec::new()),
     })
-}
-
-impl InfisicalFake {
-    fn answer(&self, secret_name: &str) -> Result<InfisicalSecret, InfisicalError> {
-        self.names
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(secret_name.to_owned());
-        self.failure.map_or_else(
-            || {
-                Ok(InfisicalSecret {
-                    secret_value: self.value.clone(),
-                })
-            },
-            |message| Err(InfisicalError::Transport(io::Error::other(message))),
-        )
-    }
 }
 
 impl InfisicalClient for InfisicalFake {

@@ -95,11 +95,13 @@ async fn custom_client_failure_propagates() {
     assert!(matches!(result, Err(SecretDispatchError::Custom(_))));
 }
 
-struct PanickingManager;
+struct CallbackManager {
+    on_read: fn(),
+}
 
-impl CustomSecretManager for PanickingManager {
+impl CustomSecretManager for CallbackManager {
     fn secret_manager_name(&self) -> &'static str {
-        "panicking"
+        "callback"
     }
 
     fn async_read_secret<'borrowed>(
@@ -115,13 +117,16 @@ impl CustomSecretManager for PanickingManager {
         _secret_name: &str,
         _optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
-        panic!("the user's sync_read_secret panicked");
+        (self.on_read)();
+        Ok(None)
     }
 }
 
 #[tokio::test]
 async fn custom_read_task_failure_is_an_error() {
-    let client = custom_client(&Arc::new(PanickingManager));
+    let client = custom_client(&Arc::new(CallbackManager {
+        on_read: || panic!("the user's sync_read_secret panicked"),
+    }));
     let result = get_secret_from_manager(
         &client,
         Some(KeyManagementSystem::Custom),
@@ -137,5 +142,5 @@ async fn custom_read_task_failure_is_an_error() {
         error.to_string(),
         "the custom secret manager read task failed"
     );
-    assert!(matches!(error, SecretDispatchError::CustomTask(_)));
+    assert!(matches!(error, SecretDispatchError::CustomTask(source) if source.is_panic()));
 }

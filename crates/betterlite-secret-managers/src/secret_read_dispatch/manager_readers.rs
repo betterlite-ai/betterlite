@@ -12,18 +12,16 @@ use crate::secret_contracts::options::SecretOptions;
 use crate::vault::HashicorpSecretManager;
 use crate::vault::transport::VaultTransport;
 
-// Both managers own the cached read, the namespace handling and the failure log LiteLLM performs; a failed read answers None
-fn base_read<'borrowed, M: BaseSecretManager>(
-    manager: &'borrowed M,
-    secret_name: &'borrowed str,
-) -> ReaderFuture<'borrowed> {
-    Box::pin(async move {
-        manager
-            .async_read_secret(secret_name, SecretOptions::default())
-            .await
-            .ok()
-            .flatten()
-    })
+// Both managers own the cached read, the namespace handling and the failure log LiteLLM performs
+async fn base_read<M>(manager: &M, name: &str) -> Option<SecretString>
+where
+    M: BaseSecretManager,
+{
+    manager
+        .async_read_secret(name, SecretOptions::default())
+        .await
+        .ok()
+        .flatten()
 }
 
 impl<T: VaultTransport + 'static> ManagerSecretReader for HashicorpSecretManager<T> {
@@ -32,7 +30,7 @@ impl<T: VaultTransport + 'static> ManagerSecretReader for HashicorpSecretManager
     }
 
     fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
-        base_read(self, secret_name)
+        Box::pin(base_read(self, secret_name))
     }
 }
 
@@ -42,16 +40,19 @@ impl<T: ConjurTransport + 'static> ManagerSecretReader for CyberArkSecretManager
     }
 
     fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
-        base_read(self, secret_name)
+        Box::pin(base_read(self, secret_name))
     }
 }
 
 // Only callers outside Tokio use the synchronous manager contract.
-pub(crate) fn sync_read<M: BaseSecretManager>(
+pub(crate) fn sync_read<M>(
     manager: &M,
     name: &str,
     options: SecretOptions<'_, M::Params>,
-) -> Result<Option<SecretString>, M::Error> {
+) -> Result<Option<SecretString>, M::Error>
+where
+    M: BaseSecretManager,
+{
     if Handle::try_current().is_ok() {
         tracing::error!("a synchronous secret read cannot run inside Tokio");
         return Ok(None);
