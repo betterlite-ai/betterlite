@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::fmt::Display;
-use std::sync::PoisonError;
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag as Tag;
 use betterlite_core::api::image_generation_call::error::provider_failure;
@@ -10,8 +10,9 @@ use betterlite_error::dispatch::RawException;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::utf8_text::decode_replacing_invalid;
-use betterlite_openai::api::image_contracts::records::ImageResponse;
+use betterlite_openai::api::image_contracts::records::{ImageParams, ImageResponse};
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::edenai_common::{EdenAiEnv, RESPONSE_COST_HEADER as COST_HEADER};
 use betterlite_openai::edenai_image::media::{MediaPlan, PlanInput, embedded_error_status};
@@ -193,7 +194,6 @@ async fn send_regional(
     }
 }
 
-// B2450's prepare and send over a config whose key and base reads the call already answered
 async fn generated<Config>(
     operations: &RouteImageOperations<'_>,
     request: &GenericRequest<'_>,
@@ -218,7 +218,6 @@ where
         extra_body: None,
         fake_stream: false,
         litellm_metadata: None,
-        // the call's own key already went into the config's key check
         api_key: None,
         timeout: request.timeout,
     };
@@ -232,23 +231,24 @@ where
     let outcome = send_generation(prepared)
         .await
         .map_err(|failure| raised(&failure, request))?;
-    let mut kept = operations
-        .kept
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some(Kept::Hidden(metadata)) = kept.as_mut() {
-        let mut projected = outcome.provider_headers.additional_headers;
-        if let Some(price) = projected.shift_remove(COST_HEADER) {
-            let headers = &mut metadata.hidden.additional_headers;
-            headers.entry(COST_HEADER.to_owned()).or_insert(price);
-        }
-        metadata.optional_params.clone_from(request.optional_params);
-        metadata.optional_params.shift_remove("extra_headers");
-    }
+    let headers = outcome.provider_headers.additional_headers;
+    keep_price(&operations.kept, request.optional_params, headers);
     Ok(BranchAnswer {
         response: outcome.response,
         hidden_model: None,
     })
+}
+
+fn keep_price(slot: &Mutex<Option<Kept>>, params: &ImageParams, mut headers: AdditionalHeaders) {
+    let mut kept = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(Kept::Hidden(metadata)) = kept.as_mut() {
+        if let Some(price) = headers.shift_remove(COST_HEADER) {
+            let hidden = &mut metadata.hidden.additional_headers;
+            hidden.entry(COST_HEADER.to_owned()).or_insert(price);
+        }
+        metadata.optional_params.clone_from(params);
+        metadata.optional_params.shift_remove("extra_headers");
+    }
 }
 
 // the route's one outbound client; no call passes its own, so ssl_verify is the client's own setting

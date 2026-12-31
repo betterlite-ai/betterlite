@@ -177,14 +177,7 @@ impl OptionalParamsMapper for RouteMapper<'_> {
             Self::OpenRouter => merged(non_default_params, optional, |given, mapped| {
                 openrouter_config(model).map_params(given, mapped, drop_params)
             }),
-            Self::Bedrock => match select_family(Some(model)) {
-                Family::Titan => merged(non_default_params, optional, titan::map_openai_params),
-                Family::Nova => merged(non_default_params, optional, nova::map_openai_params),
-                Family::Stability1 => {
-                    merged(non_default_params, optional, stability1::map_openai_params)
-                }
-                Family::Stability3 => Ok(optional_params),
-            },
+            Self::Bedrock => bedrock_params(non_default_params, optional_params, model),
         }
     }
 }
@@ -211,6 +204,15 @@ impl FalMapper<'_> {
             };
             self.profile.map_openai_params(given, mapped, context)
         })
+    }
+}
+
+fn bedrock_params(given: &Params, optional: Params, model: &str) -> Result<Params, MapperError> {
+    match select_family(Some(model)) {
+        Family::Titan => merged(given, &optional, titan::map_openai_params),
+        Family::Nova => merged(given, &optional, nova::map_openai_params),
+        Family::Stability1 => merged(given, &optional, stability1::map_openai_params),
+        Family::Stability3 => Ok(optional),
     }
 }
 
