@@ -44,8 +44,7 @@ use betterlite_sdk::router_generic::ports::{
     ActiveStream, MessagesCall, MessagesCallAnswer, MessagesLog,
 };
 use chrono::{DateTime, FixedOffset, Utc};
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
@@ -73,6 +72,7 @@ use crate::routes::anthropic_messages::messages_routing;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
+mod deferred;
 mod refusal;
 
 const MODEL: &str = "claude-haiku-4-5-20251001";
