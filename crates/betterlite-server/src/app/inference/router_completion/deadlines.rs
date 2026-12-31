@@ -16,8 +16,8 @@ use betterlite_router::routing_timeouts::seconds::Seconds;
 use betterlite_router_ports::completion_ports::clients::ClientsAdapter;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_setup::function_setup::environment::SetupEnvironment;
 use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::completion_request::error::CompletionRequestError;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
@@ -167,12 +167,22 @@ fn selected_destination(mut client: Json, deployment: &Deployment) -> Json {
 }
 
 // Intake strips the body flag and sets it only for caller deadlines.
-pub(super) fn record_deadline(environment: &mut SetupEnvironment, request: &RequestMap) {
+pub(super) fn record_deadline(
+    handle: &LoggingHandle,
+    request: &RequestMap,
+) -> Result<(), CallError> {
+    let mut state = handle
+        .state
+        .lock()
+        .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
+    state.model_call_details.shift_remove("api_call_start_time");
     let caller = matches!(request.get("client_side_timeout"), Some(Json::Bool(true)));
-    let params = &mut environment.litellm_params;
+    // The attempt stamp copies these parameters into model_call_details before dispatch.
+    let params = &mut state.litellm_params;
     params.insert("client_side_timeout".to_owned(), Json::Bool(caller));
     let limit = request.get("timeout").cloned().unwrap_or(Json::Null);
     params.insert("timeout".to_owned(), limit);
+    Ok(())
 }
 
 pub(super) async fn bounded_calls(

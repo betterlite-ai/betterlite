@@ -235,10 +235,8 @@ async fn fallback_cooldown_override_uses_the_backup_tls_policy(#[case] verify: b
     assert_override(&state, &handle, "backup");
 }
 
-const PRIMARY_START: i64 = 1_800_000_000;
-const PRIMARY_API: i64 = PRIMARY_START + 1;
-const PRIMARY_END: i64 = PRIMARY_API + 1;
-const BACKUP_START: i64 = PRIMARY_END + 1;
+const PRIMARY_API: i64 = 1_800_000_000;
+const BACKUP_START: i64 = PRIMARY_API + 2;
 const BACKUP_API: i64 = BACKUP_START + 80;
 const EARLY_TIMEOUT: i64 = BACKUP_API + 30;
 const DEADLINE: i64 = BACKUP_API + 100;
@@ -299,7 +297,7 @@ fn timed_attempts(
     backup: &[i64],
     preparation: Preparation,
 ) -> TimedAttempts {
-    let mut times = vec![PRIMARY_START, PRIMARY_API, PRIMARY_END, BACKUP_START];
+    let mut times = vec![PRIMARY_API];
     times.extend_from_slice(backup);
     TimedAttempts {
         inner: logged_target(state),
@@ -493,11 +491,10 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
     );
     let state = cooldown_state(&source);
     let handle = logging(0.0_f64);
-    let end = if elapsed { DEADLINE } else { EARLY_TIMEOUT };
     let attempts = Arc::new(timed_attempts(
         &state,
         &handle,
-        &[BACKUP_API, end],
+        &[BACKUP_API],
         Preparation::OpenAi,
     ));
     let completion = timed_router(&state, Arc::clone(&attempts), elapsed);
@@ -531,11 +528,10 @@ async fn fallback_cooldown_transformed_resend_gets_its_own_timeout_window() {
     let state = cooldown_state(&source);
     let handle = logging(0.0_f64);
     // The 422 takes 80 seconds and the resend takes 30, each inside the caller's 100 seconds.
-    let backup = [BACKUP_START, BACKUP_API, EARLY_TIMEOUT];
     let attempts = Arc::new(timed_attempts(
         &state,
         &handle,
-        &backup,
+        &[BACKUP_START, BACKUP_API],
         Preparation::OpenAi,
     ));
     let completion = timed_router(&state, Arc::clone(&attempts), false);
@@ -740,12 +736,7 @@ impl<Inner: Subscriber> Layer<Inner> for PromptReady {
 
 async fn early_timeout_after_preparation(state: &Arc<ServerState>, preparation: Preparation) {
     let handle = logging(0.0_f64);
-    let attempts = Arc::new(timed_attempts(
-        state,
-        &handle,
-        &[BACKUP_API, EARLY_TIMEOUT],
-        preparation,
-    ));
+    let attempts = Arc::new(timed_attempts(state, &handle, &[BACKUP_API], preparation));
     let completion = timed_router(state, Arc::clone(&attempts), false);
     let request = intake_request(state, Some("100")).await;
     let error = completion

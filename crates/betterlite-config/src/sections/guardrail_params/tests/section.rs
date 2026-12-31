@@ -102,6 +102,24 @@ const EVERY_KEY: &str = r#"guardrails:
       sticky_session_routing: false
       run_in_parallel: true
       scan_raw_request: true
+  - guardrail_name: tools
+    litellm_params:
+      guardrail: tool_permission
+      mode: post_call
+      rules:
+        - id: read-workspace
+          tool_name: Read
+          decision: allow
+          allowed_param_patterns: {path: "/workspace/.*"}
+      default_action: ALLOW
+      on_disallowed_action: Rewrite
+  - guardrail_name: signer
+    litellm_params:
+      guardrail: mcp_jwt_signer
+      mode: pre_mcp_call
+      access_token_discovery_uri: os.environ/DISCOVERY_URI
+      token_introspection_endpoint: https://idp.test/introspect
+      required_claims: [email, sub]
 "#;
 
 // the grayswan and ibm_guardrails sections read these two keys as mappings, so a list fails the whole load
@@ -141,6 +159,37 @@ fn section_load_every_declared_key() {
     );
     assert!(!held.base.handling_flags.sticky_session_routing);
     assert!(matches!(held.checks, Some(GuardrailChecks::Decision(_))));
+}
+
+#[test]
+fn section_load_keeps_initializer_options() {
+    let settings = load(EVERY_KEY, &[("DISCOVERY_URI", "https://idp.test/config")]);
+    assert!(settings.rejected.is_empty(), "{:?}", settings.rejected);
+    let tools = &settings.guardrails[1].litellm_params.base.extra;
+    let expected = opaque(
+        r#"{
+            "rules": [{
+                "id": "read-workspace", "tool_name": "Read", "decision": "allow",
+                "allowed_param_patterns": {"path": "/workspace/.*"}
+            }],
+            "default_action": "allow",
+            "on_disallowed_action": "rewrite"
+        }"#,
+    );
+    assert_eq!(tools.0, expected.0);
+    let signer = &settings.guardrails[2].litellm_params.base.extra.0;
+    assert_eq!(
+        signer["access_token_discovery_uri"],
+        text("https://idp.test/config")
+    );
+    assert_eq!(
+        signer["token_introspection_endpoint"],
+        text("https://idp.test/introspect")
+    );
+    assert_eq!(
+        signer["required_claims"],
+        GuardrailValue::Array(vec![text("email"), text("sub")])
+    );
 }
 
 #[test]

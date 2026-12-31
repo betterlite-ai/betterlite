@@ -13,6 +13,7 @@ description: >-
   Oracle cases. Take over B3623's 7 cases and B3624's 11 cases at their paths; do not move or rename the files. The Vertex Live socket has no HTTP case; B3629's helper cases stay with B3629.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/route_match.rs"
     - crates/betterlite-server/src/app/pass_through/routes/vertex_azure.rs
     - crates/betterlite-server/src/app/pass_through/routes/vertex_azure/**
     - tools/oracle/cases/server/vertex-passthrough-routes/**

@@ -16,6 +16,7 @@ use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::{ChatRequest, RequestError, client_mock};
 use betterlite_openai::completion_chat_bridge::ChatEndpoint;
+use betterlite_openai::small_chat_hosts::json_is_truthy;
 use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::openai_dispatch::transport::{ClientAnswer, ProviderAnswer as _};
 use betterlite_provider::operation::{ChatOperation, OperationError, OperationRequest};
@@ -87,7 +88,11 @@ impl TimedProvider {
             azure: &calls.azure,
             logging: call.logging,
             legacy: Some(&calls.legacy),
-            system_messages_first: calls.system_messages_first,
+            system_messages_first: calls
+                .overrides
+                .get("openai_system_messages_first")
+                .as_ref()
+                .map_or(calls.system_first, json_is_truthy),
         };
         runtimes.inputs(&call.deployment)
     }
@@ -152,8 +157,7 @@ impl TimedProvider {
             .map_err(chat_failure)?;
         let root = &executor.client;
         let client = root.deployments.get(&deployment.model_id).unwrap_or(root);
-        let logging = call.logging;
-        let failed = |error| chat_failure(posted_error(&prepared, error, logging));
+        let failed = |error| chat_failure(posted_error(&prepared, error, call.logging));
         let started = self.timer.monotonic();
         let upstream = self
             .execute(&provider, client, &prepared, &inputs)
@@ -161,9 +165,8 @@ impl TimedProvider {
             .map_err(failed)?;
         let elapsed = self.timer.monotonic().saturating_sub(started);
         let headers = upstream.headers().clone();
-        let result = provider.decode(&prepared, upstream).map_err(failed)?;
         Ok(Some(Reply {
-            result,
+            result: provider.decode(&prepared, upstream).map_err(failed)?,
             headers,
             elapsed,
         }))

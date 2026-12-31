@@ -1,0 +1,27 @@
+name: mcp-oauth-root-revoke-unknown-client
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    docs:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      oauth2_flow: authorization_code
+      client_id: oracle-client
+      authorization_url: https://idp.example.test/authorize
+      token_url: https://idp.example.test/token
+      scopes: [read, write]
+env: {}
+request:
+  method: POST
+  path: /revoke
+  headers: {host: proxy.example.test, content-type: application/x-www-form-urlencoded}
+  body: "&client_id=unknown&token=opaque&"
+upstream: []
+compare:
+  headers: [content-type, cache-control, pragma]
+  headers_present: [cache-control, pragma]
+  upstream_headers: []
+  ignore: []

@@ -255,12 +255,11 @@ fn isolated(
 ) -> ChatCalls {
     let source = &shared.executor;
     let rng = &source.random;
-    let random = rng.lock().unwrap_or_else(PoisonError::into_inner).fork();
     let executor = ChatExecutor {
         client: client.clone(),
         mock,
         deployments: Vec::new(),
-        random: Mutex::new(random),
+        random: Mutex::new(rng.lock().unwrap_or_else(PoisonError::into_inner).fork()),
         model_cost: Arc::clone(&source.model_cost),
         catalog: source.catalog.clone(),
         redactor: Redactor::clone(&source.redactor),
@@ -283,6 +282,7 @@ fn isolated(
         subscription: Arc::clone(&shared.subscription),
         azure: Arc::clone(&shared.azure),
         legacy: legacy.map_or_else(|| Arc::clone(&shared.legacy), Arc::new),
-        system_messages_first: shared.system_messages_first,
+        system_first: shared.system_first,
+        overrides: Arc::clone(&shared.overrides),
     }
 }
