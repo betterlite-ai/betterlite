@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
@@ -21,7 +22,6 @@ use crate::operation::text_completion::{
 };
 use crate::operation::text_stream::{TextStreamAnswer, TextStreamFailure};
 use crate::operation::{CallResult, Operation};
-use betterlite_http::error::{HttpError, StreamReadError};
 
 const FIRST_CHUNK: &str = r#"{"id":"cmpl-1","object":"chat.completion.chunk","created":1,"model":"client","choices":[{"index":0,"delta":{"content":"hi"}}]}"#;
 
@@ -41,7 +41,11 @@ impl TextCompletionCall for NeverCalled {
     }
 }
 
-struct Streams;
+enum Streams {
+    Complete,
+    Fails,
+    Pending,
+}
 
 #[async_trait]
 impl TextCompletionCall for Streams {
@@ -56,7 +60,24 @@ impl TextCompletionCall for Streams {
         &self,
         call: TextCompletionCallInput<'_>,
     ) -> Result<TextStreamAnswer, TextCompletionFailure> {
-        Ok(streamed_request(&call))
+        // A string prompt reaches the text endpoint as one message.
+        assert!(call.request.prompt.messages().is_some());
+        let first = stream::iter([Ok(chunk(FIRST_CHUNK))]);
+        let body = match self {
+            Self::Complete => first.chain(stream::iter([Ok(chunk(LAST_CHUNK))])).boxed(),
+            Self::Fails => {
+                let error = StreamReadError::Transport(HttpError::TooLarge { limit: 47 });
+                first
+                    .chain(stream::iter([Err(TextStreamFailure::Read(error))]))
+                    .boxed()
+            }
+            Self::Pending => first.chain(stream::pending()).boxed(),
+        };
+        Ok(TextStreamAnswer {
+            body,
+            upstream_headers: HeaderMap::new(),
+            upstream_time: Duration::ZERO,
+        })
     }
 }
 
@@ -88,46 +109,11 @@ impl TextCompletionCall for Routed {
         _call: TextCompletionCallInput<'_>,
         _mode: ChatCallMode,
     ) -> Result<ChatCallAnswer, TextCompletionFailure> {
-        Ok(ChatCallAnswer::Streamed(answer(vec![Ok(chunk(
-            ROUTED_CHUNK,
-        ))])))
-    }
-}
-
-struct Fails;
-
-#[async_trait]
-impl TextCompletionCall for Fails {
-    async fn complete(
-        &self,
-        _call: TextCompletionCallInput<'_>,
-    ) -> Result<TextCompletionResult, TextCompletionFailure> {
-        Err(unused())
-    }
-
-    async fn stream(
-        &self,
-        _call: TextCompletionCallInput<'_>,
-    ) -> Result<TextStreamAnswer, TextCompletionFailure> {
-        let error = StreamReadError::Transport(HttpError::TooLarge { limit: 47 });
-        Ok(answer(vec![
-            Ok(chunk(FIRST_CHUNK)),
-            Err(TextStreamFailure::Read(error)),
-        ]))
-    }
-}
-
-// only a string prompt reaches the text endpoint, so the port sees one message
-fn streamed_request(call: &TextCompletionCallInput<'_>) -> TextStreamAnswer {
-    assert!(call.request.prompt.messages().is_some());
-    answer(vec![Ok(chunk(FIRST_CHUNK)), Ok(chunk(LAST_CHUNK))])
-}
-
-fn answer(items: Vec<Result<Json, TextStreamFailure>>) -> TextStreamAnswer {
-    TextStreamAnswer {
-        body: stream::iter(items).boxed(),
-        upstream_headers: HeaderMap::new(),
-        upstream_time: Duration::ZERO,
+        Ok(ChatCallAnswer::Streamed(TextStreamAnswer {
+            body: stream::iter([Ok(chunk(ROUTED_CHUNK))]).boxed(),
+            upstream_headers: HeaderMap::new(),
+            upstream_time: Duration::ZERO,
+        }))
     }
 }
 
@@ -203,7 +189,7 @@ async fn a_port_without_a_stream_answers_with_its_own_failure() {
 #[tokio::test]
 async fn the_stream_is_wrapped_as_text_chunks_with_the_client_usage_choice() {
     let body = collected(
-        Arc::new(Streams),
+        Arc::new(Streams::Complete),
         r#"{"model":"g","prompt":"hello","stream":true,"stream_options":{"include_usage":true}}"#,
     )
     .await;
@@ -244,7 +230,7 @@ async fn the_stream_is_wrapped_as_text_chunks_with_the_client_usage_choice() {
 async fn without_a_usage_choice_the_wrapper_writes_the_empty_usage() {
     // no stream_options leaves include_usage off, so the wrapper writes EMPTY_USAGE instead of the chunk's counters
     let body = collected(
-        Arc::new(Streams),
+        Arc::new(Streams::Complete),
         r#"{"model":"g","prompt":"hello","stream":true}"#,
     )
     .await;
@@ -295,7 +281,7 @@ async fn a_chat_deployment_streams_through_the_chat_branch() {
 #[tokio::test]
 async fn text_keeps_the_read_error() {
     let body = collected(
-        Arc::new(Fails),
+        Arc::new(Streams::Fails),
         r#"{"model":"g","prompt":"hello","stream":true}"#,
     )
     .await;
@@ -310,33 +296,6 @@ async fn text_keeps_the_read_error() {
             HttpError::TooLarge { limit: 47 }
         )))
     ));
-}
-
-// the provider holds its stream open after the first chunk, so the client leaves it unfinished
-struct Pending;
-
-#[async_trait]
-impl TextCompletionCall for Pending {
-    async fn complete(
-        &self,
-        _call: TextCompletionCallInput<'_>,
-    ) -> Result<TextCompletionResult, TextCompletionFailure> {
-        Err(unused())
-    }
-
-    async fn stream(
-        &self,
-        _call: TextCompletionCallInput<'_>,
-    ) -> Result<TextStreamAnswer, TextCompletionFailure> {
-        // the first chunk is ready and the provider keeps the stream open after it
-        let first = stream::iter([Ok(chunk(FIRST_CHUNK))]);
-        let body = first.chain(stream::pending()).boxed();
-        Ok(TextStreamAnswer {
-            body,
-            upstream_headers: HeaderMap::new(),
-            upstream_time: Duration::ZERO,
-        })
-    }
 }
 
 #[tokio::test]
@@ -355,7 +314,7 @@ async fn a_dropped_text_stream_records_cancellation_once() {
                 .expect("completion request"),
         ),
         dispatch: Arc::clone(&dispatch),
-        calls: Arc::new(Pending),
+        calls: Arc::new(Streams::Pending),
         logging: None,
     };
     let result = dispatch
