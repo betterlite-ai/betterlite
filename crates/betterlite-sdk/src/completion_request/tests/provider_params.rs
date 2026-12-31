@@ -129,7 +129,10 @@ async fn prepared_options_debug_hides_credentials() {
     let call = call_of(run(&prepared("bedrock", kwargs)).await.unwrap());
     assert!(call.options.params.contains_key("aws_secret_access_key"));
     assert!(call.kwargs.contains_key("aws_secret_access_key"));
-    let printed = format!("{:?} {call:?}", call.options);
-    assert!(!printed.contains("s3cr3t"), "{printed}");
-    assert!(printed.contains("aws_secret_access_key"), "{printed}");
+    let options = format!("{:?}", call.options);
+    assert!(!options.contains("s3cr3t"), "{options}");
+    assert!(options.contains("aws_secret_access_key"), "{options}");
+    let whole = format!("{call:?}");
+    assert!(!whole.contains("s3cr3t"), "{whole}");
+    assert!(whole.contains("kwargs"), "{whole}");
 }
