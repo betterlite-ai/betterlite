@@ -6,7 +6,7 @@ deviations:
   - what: 'An Azure embedding authenticates with the azure_ad_token the call or its model_list row gives, as a bearer header, and the token never reaches the JSON body.'
     why: 'For Azure, get_optional_params_embeddings moves the token kwarg into extra_body, and main.py''s embedding branch pops only the top-level key, so LiteLLM sends the token in the request body and authenticates with AZURE_AD_TOKEN alone. That leaks a credential into the body and any body log; the chat branch already pops it from extra_body.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6462
-  - what: 'An Azure row encoding_format other than float or base64 is not sent; LiteLLM passes the text to Azure as given.'
+  - what: 'An encoding_format other than float or base64, from the call or the row, is not sent to Azure or another provider outside the OpenAI branch; LiteLLM passes the text on as given.'
     why: 'The embedding request types its format as float or base64, and only the OpenAI branch resolves a free text format (main.py L6529-L6537), so betterlite carries the text there alone. The embeddings API Azure follows accepts only float and base64, so no working setup relies on another value.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6396-L6418
   - what: 'An embedding whose merged headers and extra_headers, the row''s and the call''s together, hold more than 1024 entries or more than 61440 bytes answers 400 before any provider call.'
