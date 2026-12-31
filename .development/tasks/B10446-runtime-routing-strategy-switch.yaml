@@ -64,6 +64,9 @@ description: >-
   and a selection over two deployments whose latency samples were seeded picks the faster one.
 scope:
   paths:
+    - "crates/betterlite-router/src/strategy/latency_routing.rs"
+    - "crates/betterlite-router/src/routing_groups/index.rs"
+    - "crates/betterlite-router/src/router_core/services.rs"
     - crates/betterlite-router/src/strategy_dispatch.rs
     - crates/betterlite-router/src/strategy_dispatch/accepted.rs
     - crates/betterlite-router/src/strategy_dispatch/error.rs
