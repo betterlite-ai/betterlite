@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::message_content::Message;
 
@@ -6,6 +7,7 @@ use crate::cache_cost_routing::PreRoutingResponse;
 use crate::pre_routing_registry::attempt::{record, stamp};
 use crate::pre_routing_registry::bindings::Bindings;
 use crate::pre_routing_registry::{Request, Snapshot, Strategy};
+use crate::router_core::pipeline::pre_routing::PreRoutingHook;
 use crate::router_predicates::JsonMap;
 use crate::semantic_router::service::RouteEmbedder;
 use crate::tag_routing::request::CONSUMED_REQUEST_TAGS_KEY;
@@ -114,6 +116,21 @@ where
             found.messages = call.messages.map(<[Message]>::to_vec);
         }
         Ok(routed)
+    }
+}
+
+// the selection's seam over this service, so RouterCompletion's async pick runs it before the group resolves
+#[async_trait]
+impl<E> PreRoutingHook for PreRouting<'_, E>
+where
+    E: RouteEmbedder + 'static,
+{
+    async fn pre_route(
+        &self,
+        call: HookCall<'_>,
+        arm: Option<&dyn CompactionArm>,
+    ) -> Result<Option<PreRoutingResponse>, HookError> {
+        self.hook(call, arm).await
     }
 }
 
