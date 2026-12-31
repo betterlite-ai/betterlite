@@ -14,16 +14,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::anthropic_dispatch::gateway::runtime::raw_catalog;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_anthropic::params::DEFAULT_MAX_TOKENS;
 use betterlite_anthropic::request::{AnthropicRequest, BillingHeader};
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
-use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -32,26 +31,28 @@ use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::{ModelCostMap, NameNormalizers};
+use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use uuid::Uuid;
 
-use super::super::HandlerCall;
+use super::super::{HandlerCall, ProductionHandlers};
 
 pub(super) async fn prepare(
     client: &ProxiedClient,
     call: &HandlerCall,
+    handlers: &ProductionHandlers,
 ) -> Result<PreparedRequest, VertexAiError> {
-    let runtime = Runtime::new()?;
+    let runtime = Runtime::new(&call.snapshot, handlers);
     let mut keys = ModelCostKeys::default();
     let resolution = runtime.resolution();
     let mut capabilities = runtime.capabilities(&mut keys, &resolution);
     let catalogs = CatalogSources {
-        patterns: &runtime.patterns,
+        patterns: &handlers.patterns,
         runtime: &runtime.source,
         packaged: &runtime.source,
     };
@@ -70,7 +71,7 @@ pub(super) async fn prepare(
         new_id: &new_id,
     };
     let defaults = OptionDefaults::default();
-    let request = request(call, &runtime.catalog, &defaults)?;
+    let request = request(call, &defaults)?;
     vertex_prepare(request, &mut capabilities, &catalogs, &prompts)
         .await
         .map_err(|error| VertexAiError {
@@ -80,21 +81,19 @@ pub(super) async fn prepare(
         })
 }
 
-struct Runtime {
-    catalog: ModelCatalog,
-    model_cost: ModelCostMap,
-    patterns: CandidatePatterns,
-    source: RawCatalog,
+struct Runtime<'call> {
+    snapshot: &'call CatalogSnapshot,
+    source: Arc<RawCatalog>,
     provider_catalog: Catalog,
     empty_names: BTreeSet<String>,
     empty_environment: BTreeMap<String, String>,
     hf: HfConfigClient<NoHfConfig>,
 }
 
-impl Runtime {
+impl<'call> Runtime<'call> {
     fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
-            catalog: &self.catalog,
+            catalog: &self.snapshot.catalog,
             known_model_names: &self.empty_names,
             custom_providers: &self.empty_names,
             environment: &self.empty_environment,
@@ -111,9 +110,9 @@ impl Runtime {
     ) -> CapabilityEnvironment<'stack, NoDynamicMetadata, NoHfConfig> {
         CapabilityEnvironment {
             metadata: MetadataEnvironment {
-                model_cost: &self.model_cost.entries,
-                vertex: &self.model_cost.vertex,
-                generalizations: &self.catalog.generalizations,
+                model_cost: &self.snapshot.cost_map.entries,
+                vertex: &self.snapshot.cost_map.vertex,
+                generalizations: &self.snapshot.catalog.generalizations,
                 resolution,
                 normalizers: NameNormalizers {
                     bedrock_base_model: get_bedrock_base_model,
@@ -129,13 +128,11 @@ impl Runtime {
         }
     }
 
-    fn new() -> Result<Self, VertexAiError> {
-        let bytes = (BundledCatalog::default().asset)().map_err(internal_error)?;
-        Ok(Self {
-            catalog: ModelCatalog::parse(&bytes, UnknownFields::Warn).map_err(internal_error)?,
-            model_cost: ModelCostMap::parse(&bytes).map_err(internal_error)?,
-            patterns: CandidatePatterns::new().map_err(internal_error)?,
-            source: serde_json::from_slice(&bytes).map_err(internal_error)?,
+    fn new(snapshot: &'call Arc<CatalogSnapshot>, handlers: &ProductionHandlers) -> Self {
+        let source = raw_catalog(&handlers.raw, snapshot);
+        Self {
+            snapshot,
+            source,
             provider_catalog: Catalog::new(),
             empty_names: BTreeSet::new(),
             empty_environment: BTreeMap::new(),
@@ -143,13 +140,12 @@ impl Runtime {
                 client: NoHfConfig,
                 base_url: HF_CONFIG_BASE_URL.to_owned(),
             },
-        })
+        }
     }
 }
 
 fn request<'call>(
     call: &'call HandlerCall,
-    catalog: &'call ModelCatalog,
     defaults: &'call OptionDefaults,
 ) -> Result<AnthropicRequest<'call>, VertexAiError> {
     let messages = serde_json::to_value(&call.messages)
@@ -167,7 +163,7 @@ fn request<'call>(
             values: call.headers.clone().into_iter().collect(),
         },
         defaults,
-        catalog,
+        catalog: &call.snapshot.catalog,
         default_chat_max_tokens: DEFAULT_MAX_TOKENS,
         billing_header: BillingHeader::Strip,
         modify_params: false,

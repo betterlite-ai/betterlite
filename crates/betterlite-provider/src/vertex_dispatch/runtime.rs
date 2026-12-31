@@ -12,6 +12,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Extra;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
     VertexChatRequest, VertexEntry, VertexRejection,
@@ -64,6 +65,7 @@ impl ModelCapabilityLookup for CatalogLookup {
 
 // Everything the vertex_ai chat composition reaches, built once at startup beside the credential state.
 pub struct VertexChatRuntime<Fetch> {
+    pub model_cost: Arc<CatalogStore>,
     pub catalog: Arc<ModelCatalog>,
     pub capabilities: CatalogLookup,
     pub llm: VertexLlm,

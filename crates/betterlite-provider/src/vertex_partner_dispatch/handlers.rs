@@ -7,15 +7,29 @@ use super::{
 use crate::compatible_chat_call::send::CompatibleChatOutcome;
 use crate::model_garden_call::ModelGardenCall;
 use crate::model_garden_call::completion as garden_completion;
+use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
+use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::derived::CatalogDerived;
 use betterlite_openai::compatible_wire::system_clock;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::partner_openai::gpt_oss::GptOssConfig;
 use betterlite_vertex::partner_openai::llama::Llama3Config;
+use betterlite_vertex::token_cache::CredentialCache;
 use std::collections::BTreeSet;
 use uuid::Uuid;
+
+impl ProductionHandlers {
+    pub fn new(credentials: CredentialCache) -> Result<Self, CatalogLookupError> {
+        Ok(Self {
+            patterns: CandidatePatterns::new()?,
+            raw: CatalogDerived::default(),
+            credentials,
+        })
+    }
+}
 
 impl VertexPartnerHandlers for ProductionHandlers {
     async fn codestral_fim(
@@ -31,7 +45,7 @@ impl VertexPartnerHandlers for ProductionHandlers {
         client: &ProxiedClient,
         call: &HandlerCall,
     ) -> Result<VertexPartnerResult, VertexAiError> {
-        claude::execute(client, call).await
+        claude::execute(client, call, self).await
     }
 
     async fn openai_like(

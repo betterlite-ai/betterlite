@@ -11,6 +11,7 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as EmbeddingSettings;
 use betterlite_config::types::Config;
+use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatchError};
@@ -49,6 +50,7 @@ use pins::pinned_deployments;
 #[derive(Debug, Error)]
 #[rustfmt::skip]
 pub enum VertexEmbeddingSetupError {
+    #[error("the Claude candidate patterns are invalid")] Patterns(#[from] CatalogLookupError),
     #[error("model_list entry {model_name} pins a Vertex option that cannot be read: {source}")] Pinned { model_name: String, #[source] source: VertexEmbeddingDispatchError },
     #[error("the token counter limits are invalid: {source}")] Limits { #[source] source: CountError },
     #[error("the image fetcher could not be built: {source}")] Fetch { #[source] source: CacheError },
@@ -114,10 +116,11 @@ fn chat_composition(
     let hooks = silent_hooks().map_err(|source| VertexEmbeddingSetupError::Redactor { source })?;
     #[rustfmt::skip]
     let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
+        model_cost: Arc::clone(&chat.model_cost),
         catalog: Arc::clone(&mesh.catalog), capabilities: CatalogLookup { catalog: Arc::clone(&mesh.catalog) },
         llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
         transport: chat.client.clone(), fetcher: super::chat_fetcher(config, &chat.client, shared)?, counter: Arc::new(mesh.counter),
-        hooks, partner: ProductionHandlers { credentials: CredentialCache::new(mesh.clock, mesh.executor) },
+        hooks, partner: ProductionHandlers::new(CredentialCache::new(mesh.clock, mesh.executor))?,
         legacy: LegacyState::new(mesh.catalog.as_ref()).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
         secrets: shared.live_secrets.clone(),
     });

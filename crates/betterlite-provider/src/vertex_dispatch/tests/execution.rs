@@ -56,6 +56,7 @@ use crate::vertex_dispatch::execution::{
 };
 use crate::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
 use crate::vertex_partner_dispatch::ProductionHandlers;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 
 use super::{CountingExecutor, client, model_catalog};
 
@@ -302,10 +303,12 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
         cache: Arc::clone(&cache),
         refresh: Arc::new(CredentialRefresh::new(cache, TaskTracker::new())),
     };
-    let partner = ProductionHandlers {
-        credentials: CredentialCache::new(Arc::new(SystemClock), Arc::new(CountingExecutor::new())),
-    };
+    let credentials =
+        CredentialCache::new(Arc::new(SystemClock), Arc::new(CountingExecutor::new()));
+    let partner = ProductionHandlers::new(credentials).unwrap();
+    let snapshot = CatalogSnapshot::from(Arc::clone(&catalog));
     VertexChatRuntime {
+        model_cost: Arc::new(CatalogStore::from(Arc::new(snapshot))),
         catalog: Arc::clone(&catalog),
         capabilities: CatalogLookup {
             catalog: Arc::clone(&catalog),
