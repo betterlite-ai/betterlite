@@ -256,7 +256,8 @@ impl RowSource {
             params: requests.get(index)?.clone(),
             api_version: params.api_version.clone(),
             token: azure.azure_ad_token.clone(),
-            ..Self::default()
+            default_headers: None,
+            allowed_openai_params: None,
         })
     }
 

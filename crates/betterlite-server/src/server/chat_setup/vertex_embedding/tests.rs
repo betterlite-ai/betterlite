@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -241,9 +241,12 @@ fn two_vertex_rows_without_ids_fill_two_pin_entries() {
     let embedding = &config.sections.vertex_embedding_dispatch;
     let pinned = super::pinned_deployments(&chat.deployments, embedding).unwrap();
     assert_eq!(pinned.len(), 2);
-    for deployment in &chat.deployments {
-        assert!(pinned.contains_key(&deployment.model_id));
-    }
+    let ids: BTreeSet<&String> = chat
+        .deployments
+        .iter()
+        .map(|deployment| &deployment.model_id)
+        .collect();
+    assert_eq!(pinned.keys().collect::<BTreeSet<_>>(), ids);
 }
 
 #[test]
