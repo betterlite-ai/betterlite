@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, VecDeque};
 use std::slice::from_mut;
 use std::time::Instant;
 
@@ -122,6 +123,8 @@ type Names = IndexMap<String, IgnoredAny>;
 
 #[derive(Deserialize)]
 struct Scope {
+    #[serde(default)]
+    custom_llm_provider: String,
     extra_headers: Option<Names>,
 }
 
@@ -165,16 +168,30 @@ fn encode_fields(body: &[u8], mut fields: JsonMap) -> Result<Vec<u8>, serde_json
         } else {
             from_mut(&mut scopes)
         };
-        for (entry, original) in entries.iter_mut().zip(order.provider_specific_header) {
-            if let Json::Object(map) = entry
-                && let Some(headers) = map.get_mut("extra_headers")
-            {
-                restore_order(headers, original.extra_headers.as_ref());
-            }
-        }
+        restore_scopes(entries, order.provider_specific_header);
         ordered.insert(key, scopes);
     }
     serde_json::to_vec(&OrderedInput { fields, ordered })
+}
+
+fn restore_scopes(entries: &mut [Json], originals: Vec<Scope>) {
+    let mut by_provider: BTreeMap<String, VecDeque<Option<Names>>> = BTreeMap::new();
+    for original in originals {
+        by_provider
+            .entry(original.custom_llm_provider)
+            .or_default()
+            .push_back(original.extra_headers);
+    }
+    for entry in entries {
+        if let Json::Object(map) = entry
+            && let Some(Json::Text(provider)) = map.get("custom_llm_provider")
+            && let Some(scopes) = by_provider.get_mut(provider)
+            && let Some(names) = scopes.pop_front()
+            && let Some(headers) = map.get_mut("extra_headers")
+        {
+            restore_order(headers, names.as_ref());
+        }
+    }
 }
 
 fn restore_order(value: &mut Json, names: Option<&Names>) {

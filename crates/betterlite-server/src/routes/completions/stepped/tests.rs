@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+use rstest::rstest;
+use std::fs;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::encode_fields;
@@ -51,4 +54,44 @@ fn edits_keep_only_surviving_names_in_their_original_positions() {
     assert!(body.contains(r#""headers":{"x-id":"1","X-Id":"2","added":"3"}"#));
     assert!(body.contains(r#""extra_headers":{"x-scope":"3","X-Scope":"4"}"#));
     assert!(!body.contains("discard"));
+}
+
+#[rstest]
+#[case::removed(
+    r#"[{"custom_llm_provider":"openai","extra_headers":{"X-Scope":"second","x-scope":"first"}}]"#
+)]
+#[case::inserted(r#"[{"custom_llm_provider":"azure","extra_headers":{"x-scope":"new"}},{"custom_llm_provider":"mistral","extra_headers":{"x-scope":"b","X-Scope":"a"}},{"custom_llm_provider":"openai","extra_headers":{"X-Scope":"second","x-scope":"first"}}]"#)]
+#[case::reordered(r#"[{"custom_llm_provider":"openai","extra_headers":{"X-Scope":"second","x-scope":"first"}},{"custom_llm_provider":"mistral","extra_headers":{"x-scope":"b","X-Scope":"a"}}]"#)]
+fn surviving_scope_keeps_its_header_order(#[case] edited: &str) {
+    let source = include_bytes!("../../../../fuzz/corpus/completion_header_order/scopes");
+    let raw = format!(r#"{{"provider_specific_header":{edited}}}"#);
+    let fields = serde_json::from_str(&raw).unwrap();
+    let encoded = encode_fields(source, fields).unwrap();
+    let body = String::from_utf8(encoded).unwrap();
+    assert!(
+        body.contains(r#""extra_headers":{"x-scope":"first","X-Scope":"second"}"#),
+        "{body}"
+    );
+    assert_eq!(
+        body.contains(r#""extra_headers":{"X-Scope":"a","x-scope":"b"}"#),
+        edited.contains("mistral")
+    );
+    assert_eq!(
+        body.contains(r#""x-scope":"new""#),
+        edited.contains("azure")
+    );
+}
+
+#[rstest]
+fn replays_the_completion_header_order_corpus(
+    #[files("fuzz/corpus/completion_header_order/*")] path: PathBuf,
+) {
+    let bytes = fs::read(path).unwrap();
+    let fields = serde_json::from_slice(&bytes).unwrap_or_default();
+    let encoded = encode_fields(&bytes, fields).unwrap();
+    assert!(
+        serde_json::from_slice::<JsonValue>(&encoded)
+            .unwrap()
+            .is_object()
+    );
 }
