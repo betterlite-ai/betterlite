@@ -179,7 +179,7 @@ async fn image_route_aliases(#[case] prefix: &str) {
 }
 
 #[tokio::test]
-async fn edit_provider_failure_keeps_only_its_status() {
+async fn edit_provider_failure_keeps_its_type_and_uses_the_http_status_as_code() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let base = format!("http://{}", listener.local_addr().expect("the address"));
     let config = load(&config_source(&base));
@@ -205,7 +205,7 @@ async fn edit_provider_failure_keeps_only_its_status() {
     );
     let answered = answer(response.expect("the route answers")).await;
     assert_eq!(answered.status, 400);
-    assert_eq!(error_field(&answered, "type"), "invalid_request_error");
+    assert_eq!(error_field(&answered, "type"), "provider_type");
     assert_eq!(error_field(&answered, "param"), JsonValue::Null);
     assert_eq!(error_field(&answered, "code"), "400");
     assert!(served.is_some());

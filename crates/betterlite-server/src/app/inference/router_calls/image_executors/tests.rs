@@ -19,6 +19,7 @@ use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
+use rstest::rstest;
 use std::sync::{Arc, Mutex};
 
 #[tokio::test]
@@ -115,49 +116,50 @@ impl GenericCallExecutor for ObserveGeneration {
     }
 }
 
+#[rstest]
+#[case::retry("num_retries: 1", "x-litellm-attempted-retries")]
+#[case::fallback(
+    "num_retries: 0\n  fallbacks: [{primary: [backup]}]",
+    "x-litellm-attempted-fallbacks"
+)]
 #[tokio::test]
-async fn generation_attempts_retain_the_caller_without_logging_and_count_router_hops() {
-    for (settings, header) in [
-        ("num_retries: 1", "x-litellm-attempted-retries"),
-        (
-            "num_retries: 0\n  fallbacks: [{primary: [backup]}]",
-            "x-litellm-attempted-fallbacks",
+async fn generation_attempts_retain_the_caller_without_logging_and_count_router_hops(
+    #[case] settings: &str,
+    #[case] header: &str,
+) {
+    let headers = [("content-type", "application/json")];
+    let upstream = serve_each(vec![
+        reply(
+            "500 Failed",
+            &headers,
+            r#"{"error":{"message":"failed","type":"server_error"}}"#,
         ),
-    ] {
-        let headers = [("content-type", "application/json")];
-        let upstream = serve_each(vec![
-            reply(
-                "500 Failed",
-                &headers,
-                r#"{"error":{"message":"failed","type":"server_error"}}"#,
-            ),
-            reply(
-                "200 OK",
-                &headers,
-                r#"{"created":1,"data":[{"url":"answer"}]}"#,
-            ),
-        ])
-        .unwrap();
-        let config = fallback_config(
-            ["openai/dall-e-3", "openai/dall-e-2"],
-            upstream.address,
-            upstream.address,
-        );
-        let (models, _) = config.split_once("router_settings:").unwrap();
-        let state = installed(&format!(
-            "{models}router_settings:\n  retry_after: 0\n  {settings}\n"
-        ));
-        let (route, observer) = observed_generation(&state);
-        let args = json_map(r#"{"model":"primary","prompt":"paint","litellm_call_id":"caller"}"#);
-        let MessagesOutcome::Message { hidden, .. } =
-            route.route_call(args, false, None).await.unwrap()
-        else {
-            panic!("expected a generated image")
-        };
-        assert_eq!(hidden["additional_headers"][header], 1_i64);
-        assert_eq!(*observer.observed.lock().unwrap(), [(false, true); 2]);
-        assert_eq!(upstream.finish().unwrap().len(), 2);
-    }
+        reply(
+            "200 OK",
+            &headers,
+            r#"{"created":1,"data":[{"url":"answer"}]}"#,
+        ),
+    ])
+    .unwrap();
+    let config = fallback_config(
+        ["openai/dall-e-3", "openai/dall-e-2"],
+        upstream.address,
+        upstream.address,
+    );
+    let (models, _) = config.split_once("router_settings:").unwrap();
+    let state = installed(&format!(
+        "{models}router_settings:\n  retry_after: 0\n  {settings}\n"
+    ));
+    let (route, observer) = observed_generation(&state);
+    let args = json_map(r#"{"model":"primary","prompt":"paint","litellm_call_id":"caller"}"#);
+    let MessagesOutcome::Message { hidden, .. } =
+        route.route_call(args, false, None).await.unwrap()
+    else {
+        panic!("expected a generated image")
+    };
+    assert_eq!(hidden["additional_headers"][header], 1_i64);
+    assert_eq!(*observer.observed.lock().unwrap(), [(false, true); 2]);
+    assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
 fn observed_generation(
