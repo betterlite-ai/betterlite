@@ -6,7 +6,6 @@ use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
 use crate::resolve::{parse_float, resolve_number, resolve_string};
 use crate::sections::Section;
-use crate::sections::settings::JsonValue;
 
 mod tests;
 
@@ -22,7 +21,15 @@ pub struct Raw {
 struct RawGeneral {
     pass_through_request_timeout: Option<RawNumber>,
     #[serde(default, rename = "disable_bedrock_agent_runtime_passthrough")]
-    agent_runtime_off: JsonValue,
+    agent_runtime_off: Option<AgentRuntimeFlag>,
+}
+
+// the two shapes LiteLLM's check reads; a null reads as absent
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum AgentRuntimeFlag {
+    Flag(bool),
+    Text(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,26 +70,22 @@ impl Section for Raw {
     }
 }
 
-// LiteLLM reads only a bool or a string here, so another type is a load error; text goes through the shared env flag parser
-fn agent_runtime_disabled<L>(value: JsonValue, lookup: &L) -> Result<bool, ConfigError>
+fn agent_runtime_disabled<L>(
+    value: Option<AgentRuntimeFlag>,
+    lookup: &L,
+) -> Result<bool, ConfigError>
 where
     L: EnvironmentLookup,
 {
     let text = match value {
-        JsonValue::Null => return Ok(false),
-        JsonValue::Bool(flag) => return Ok(flag),
-        JsonValue::String(raw) => raw,
-        JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
-            return Err(ConfigError::InvalidScalar {
-                path: AGENT_RUNTIME_PATH.to_owned(),
-                value: false,
-            });
-        }
+        None => return Ok(false),
+        Some(AgentRuntimeFlag::Flag(flag)) => return Ok(flag),
+        Some(AgentRuntimeFlag::Text(raw)) => raw,
     };
-    let name = text
-        .strip_prefix("os.environ/")
-        .unwrap_or(AGENT_RUNTIME_PATH)
-        .to_owned();
+    let Some(name) = text.strip_prefix("os.environ/").map(str::to_owned) else {
+        // LiteLLM's string branch is str_to_bool, which counts only a trimmed "true" in any case, as B3620 compares it
+        return Ok(text.trim().to_lowercase() == "true");
+    };
     let resolved = resolve_string(text, AGENT_RUNTIME_PATH, lookup)?;
     Ok(betterlite_env::flag(&name, &resolved)?.unwrap_or(false))
 }

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::response::{IntoResponse, Response};
@@ -8,9 +9,10 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_passthrough::passthrough_processor::{PassthroughCall, PassthroughProcessor};
 use secrecy::ExposeSecret as _;
+use tokio::time::timeout;
 
 use crate::api::llm_api_exception::LlmApiAnswer;
 use crate::api::proxy_endpoint_support::ModelNameCatalog;
@@ -91,20 +93,48 @@ impl RouterModels for RouterCatalog {
     }
 }
 
-// get_secret_str over the server's lookup, so a key management system answers the region before the environment
-pub struct SecretEnvironment {
-    pub secrets: Arc<SecretLookup>,
-    pub environment: Arc<BTreeMap<String, String>>,
+// the three names B3621's routes read, in _resolve_aws_passthrough_region's order
+const REGION_NAMES: [&str; 3] = ["AWS_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION"];
+// a secret manager read runs on the blocking pool, and a stuck one must not hold the request
+const REGION_WAIT: Duration = Duration::from_secs(10);
+
+// get_secret_str over the live lookup and environment, read before each request so a reload is seen at once
+pub struct LiveRegions {
+    pub secrets: LiveSecrets,
+    pub resolved: RwLock<BTreeMap<String, String>>,
 }
 
-impl EnvironmentLookup for SecretEnvironment {
-    fn lookup(&self, name: &str) -> Option<String> {
-        match self.secrets.get_secret_str(&self.environment, name, None) {
-            Ok(found) => found.map(|value| value.expose_secret().to_owned()),
-            Err(error) => {
-                tracing::warn!(%error, secret = name, "the AWS region could not be read");
-                None
+impl LiveRegions {
+    pub async fn refresh(&self) {
+        let mut resolved = BTreeMap::new();
+        for name in REGION_NAMES {
+            match timeout(REGION_WAIT, self.secrets.secret_str(name)).await {
+                Ok(Ok(Some(value))) => {
+                    resolved.insert(name.to_owned(), value.expose_secret().to_owned());
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, secret = name, "the AWS region could not be read");
+                }
+                Err(_elapsed) => {
+                    tracing::warn!(secret = name, "the AWS region lookup timed out");
+                }
             }
         }
+        // concurrent requests each write what they read; any of them is the live value LiteLLM would read
+        *self
+            .resolved
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = resolved;
+    }
+}
+
+impl EnvironmentLookup for LiveRegions {
+    fn lookup(&self, name: &str) -> Option<String> {
+        self.resolved
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .cloned()
     }
 }

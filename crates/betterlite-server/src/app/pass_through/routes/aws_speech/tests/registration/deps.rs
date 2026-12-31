@@ -40,8 +40,13 @@ const FILTERED: &str = "general_settings:
       target: http://127.0.0.1:9/declared
       headers:
         litellm_user_api_key: x-endpoint-key
+        Authorization: Bearer sk-endpoint-upstream-secret
     - path: /registration-bare
       target: http://127.0.0.1:9/bare
+    - path: /registration-secret-only
+      target: http://127.0.0.1:9/secret
+      headers:
+        Authorization: Bearer sk-endpoint-upstream-secret
 ";
 
 struct AnyCaller;
@@ -79,6 +84,7 @@ async fn caller_filters_carry_every_secret_the_proxy_knows() {
         "litellm_user_api_key".to_owned(),
         Json::Text("x-endpoint-key".to_owned()),
     )]);
+    // the filter reads only the caller-key name, so a declared upstream secret is never copied
     assert_eq!(filters.endpoint_headers, vec![declared]);
 }
 
