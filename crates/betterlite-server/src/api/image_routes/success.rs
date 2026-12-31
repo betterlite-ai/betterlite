@@ -161,11 +161,11 @@ pub(super) async fn failure_response(
 // Generation still carries its metadata in the body. Remove it before the hooks and public reply.
 fn generation_cost(reply: &mut Json) -> Option<JsonValue> {
     if let Json::Object(body) = reply
-        && let Some(Json::Object(hidden)) = body.shift_remove("_hidden_params")
-        && let Some(Json::Object(headers)) = hidden.get("additional_headers")
-        && let Some(Json::Number(cost)) = headers.get(RESPONSE_COST_HEADER)
+        && let Some(Json::Object(mut hidden)) = body.shift_remove("_hidden_params")
+        && let Some(Json::Object(mut headers)) = hidden.shift_remove("additional_headers")
+        && let Some(Json::Number(cost)) = headers.shift_remove(RESPONSE_COST_HEADER)
     {
-        return Some(JsonValue::Number(cost.clone()));
+        return Some(JsonValue::Number(cost));
     }
     None
 }
