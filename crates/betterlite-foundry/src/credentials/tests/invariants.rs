@@ -11,8 +11,7 @@ use crate::credentials::host::ApiKeyHeader;
 use crate::credentials::params::EntraParams;
 
 use super::builders::{
-    accessors, agent_headers, agent_request, agent_token, auth_request, environment, headers,
-    object,
+    accessors, agent_token, assert_agent_header, auth_request, environment, headers, object,
 };
 use super::support::{FixtureSources, Outcome, secrets};
 
@@ -60,22 +59,12 @@ async fn agent_identities() {
     first_sources.client_secret = Ok(Outcome::Token("token-first".to_owned()));
     let mut second_sources = FixtureSources::new();
     second_sources.client_secret = Ok(Outcome::Token("token-second".to_owned()));
-    let first = agent_token(&agent_request(
-        &first_params,
-        &environment,
-        &secrets,
-        &first_sources,
-    ))
-    .await
-    .unwrap();
-    let second = agent_token(&agent_request(
-        &second_params,
-        &environment,
-        &secrets,
-        &second_sources,
-    ))
-    .await
-    .unwrap();
+    let first = agent_token(&first_params, &environment, &secrets, &first_sources)
+        .await
+        .unwrap();
+    let second = agent_token(&second_params, &environment, &secrets, &second_sources)
+        .await
+        .unwrap();
     assert_eq!(first.expose_secret(), "token-first");
     assert_eq!(second.expose_secret(), "token-second");
     let first_calls = first_sources.calls();
@@ -97,10 +86,14 @@ async fn agent_header_identity() {
     let params = identity("tenant-first", "client-first", "secret-first");
     let mut sources = FixtureSources::new();
     sources.client_secret = Ok(Outcome::Token("token-first".to_owned()));
-    let header = agent_headers(&agent_request(&params, &environment, &secrets, &sources))
-        .await
-        .unwrap();
-    assert_eq!(header, headers(&[("Authorization", "Bearer token-first")]));
+    assert_agent_header(
+        &params,
+        &environment,
+        &secrets,
+        &sources,
+        "Bearer token-first",
+    )
+    .await;
 }
 
 fn identity(tenant: &str, client: &str, secret: &str) -> Object {
@@ -154,7 +147,7 @@ async fn unresolved_hides_secret() {
     let secrets = secrets();
     let sources = FixtureSources::new();
     let params = object([("client_secret", Json::Text(SENTINEL.to_owned()))]);
-    let error = agent_token(&agent_request(&params, &environment, &secrets, &sources))
+    let error = agent_token(&params, &environment, &secrets, &sources)
         .await
         .unwrap_err();
     assert_hidden(&error);
@@ -170,7 +163,7 @@ async fn provider_failure_hides_secret() {
         message: "provider refused".to_owned(),
     });
     let params = identity("tenant", "client", SENTINEL);
-    let error = agent_token(&agent_request(&params, &environment, &secrets, &sources))
+    let error = agent_token(&params, &environment, &secrets, &sources)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("provider refused"));

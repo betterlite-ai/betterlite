@@ -54,7 +54,7 @@ pub(super) fn auth_request<'data>(
     }
 }
 
-pub(super) fn agent_request<'data>(
+fn agent_request<'data>(
     params: &'data Object,
     environment: &'data BTreeMap<String, String>,
     secrets: &'data SecretLookup,
@@ -68,21 +68,32 @@ pub(super) fn agent_request<'data>(
     }
 }
 
-// the two steps the async caller runs in order: resolve the config secrets, then read the token
+// Keep the concrete fixture across the await. Only the synchronous token step
+// needs the request that borrows a dyn CredentialSources.
 pub(super) async fn agent_token(
-    request: &AgentTokenRequest<'_>,
+    params: &Object,
+    environment: &BTreeMap<String, String>,
+    secrets: &SecretLookup,
+    sources: &FixtureSources,
 ) -> Result<SecretString, CredentialsError> {
-    let resolved =
-        AgentSecrets::resolve(request.params, request.environment, request.secrets).await?;
-    get_azure_ai_agent_entra_token(request, &resolved)
+    let resolved = AgentSecrets::resolve(params, environment, secrets).await?;
+    let request = agent_request(params, environment, secrets, sources);
+    get_azure_ai_agent_entra_token(&request, &resolved)
 }
 
-pub(super) async fn agent_headers(
-    request: &AgentTokenRequest<'_>,
-) -> Result<BTreeMap<String, String>, CredentialsError> {
-    let resolved =
-        AgentSecrets::resolve(request.params, request.environment, request.secrets).await?;
-    resolve_agent_auth_header(request, &resolved)
+pub(super) async fn assert_agent_header(
+    params: &Object,
+    environment: &BTreeMap<String, String>,
+    secrets: &SecretLookup,
+    sources: &FixtureSources,
+    expected: &str,
+) {
+    let resolved = AgentSecrets::resolve(params, environment, secrets)
+        .await
+        .unwrap();
+    let request = agent_request(params, environment, secrets, sources);
+    let actual = resolve_agent_auth_header(&request, &resolved).unwrap();
+    assert_eq!(actual, headers(&[("Authorization", expected)]));
 }
 
 pub(super) fn accessors<'data>(
