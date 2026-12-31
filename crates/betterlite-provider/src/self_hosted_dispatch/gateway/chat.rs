@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use betterlite_openai::request::HeaderEntries;
 use std::collections::BTreeMap;
 
@@ -69,8 +70,8 @@ pub(super) fn prepare(
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let request = &operation.request;
-    let caller_headers = request.supplied_headers().map_err(supplied_error)?;
-    let ordered = request.supplied_header_entries().map_err(supplied_error)?;
+    let caller_headers = request.caller_headers().map_err(supplied_error)?;
+    let ordered = request.caller_entries().map_err(supplied_error)?;
     let resolved = prepare.resolved(&optional, &messages, caller_headers.as_ref())?;
     if member.is_native() {
         return Ok(native_request(prepare, operation, messages, resolved));

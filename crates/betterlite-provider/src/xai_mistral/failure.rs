@@ -1,5 +1,6 @@
 use super::{ChatOperation, OperationError, convert};
 use crate::anthropic_dispatch::gateway::logging::{TracingSink, env};
+use crate::prepared::TextHeaders;
 use betterlite_logging::logging_pre_post::{
     args::AdditionalArgs,
     post_call::{PostCall, post_call},
@@ -27,8 +28,13 @@ impl fmt::Debug for Failure {
 
 impl Failure {
     pub(super) fn new(chat: &ChatOperation) -> Result<Self, OperationError> {
-        let mut supplied = super::target::supplied_headers(chat)?;
-        supplied.retain(|name, _| !is_credential_header(&name.to_ascii_lowercase()));
+        let supplied = if let Some(text) = TextHeaders::current() {
+            TextHeaders::public_values(&text.merged)
+        } else {
+            let mut caller = super::target::supplied_headers(chat)?;
+            caller.retain(|name, _| !is_credential_header(&name.to_ascii_lowercase()));
+            caller
+        };
         Ok(Self {
             input: convert(&chat.request.messages)?,
             args: AdditionalArgs {

@@ -901,3 +901,20 @@ fn proxy_and_custom_send_the_extra_headers() {
     };
     assert!(!custom_fields.contains_key("headers") && !custom_fields.contains_key("extra_headers"));
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    let request = fixture::chat("client-alias");
+    fixture::supplied(&request)
+        .scope(async {
+            let provider = deployment("gpt-4o", "https://proxy.example", Some("deployment-key"));
+            let sent = proxy::prepare(&request, &provider, &catalog()).unwrap();
+            fixture::wire(&sent.headers, &sent.body);
+            let custom_target = deployment("custom-model", "http://10.0.0.1:8080/generate", None);
+            let custom_call = custom::prepare(&request, &custom_target).unwrap();
+            fixture::wire(&custom_call.headers, &custom_call.body);
+        })
+        .await;
+}

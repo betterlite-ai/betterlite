@@ -925,3 +925,20 @@ fn xai_preserves_refusals_and_service_tiers() {
     let tiered: Object = convert(client_completion(result, false).unwrap()).unwrap();
     assert_eq!(tiered["service_tier"], "priority");
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    for slug in ["mistral", "xai"] {
+        let target = listed(&format!("{slug}/org/model"));
+        let request = fixture::chat(&target.model);
+        let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(sent)) =
+            fixture::prepare(slug, target, &request).await
+        else {
+            panic!("expected xAI/Mistral")
+        };
+        fixture::http(&sent.chat.http);
+        assert_eq!(sent.chat.http.headers["authorization"], "Bearer secret");
+    }
+}

@@ -403,3 +403,24 @@ fn legacy_body_filters_credentials() {
     assert_eq!(plan.http.headers["authorization"], "Bearer provider-key");
     assert_eq!(plan.http.headers.len(), 2);
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    let request = fixture::chat("gpt-4o");
+    let target = deployment("https://host", Some("provider-key"));
+    let PreparedRequest::Chat(sent) = fixture::prepare("aiohttp_openai", target, &request).await
+    else {
+        panic!("expected aiohttp")
+    };
+    fixture::clean(&sent.http.body);
+    let JsonValue::Object(fields) = serde_json::from_slice(&sent.http.body).unwrap() else {
+        panic!("expected request body")
+    };
+    let expected = serde_json::from_str::<JsonValue>(r#"{"x-trace":"visible"}"#).unwrap();
+    assert_eq!(fields.get("extra_headers"), Some(&expected));
+    assert_eq!(sent.http.headers.len(), 2);
+    assert_eq!(sent.http.headers["authorization"], "Bearer provider-key");
+    assert!(sent.http.headers.contains_key("content-type"));
+}

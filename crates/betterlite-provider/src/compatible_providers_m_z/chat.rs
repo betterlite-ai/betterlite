@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use betterlite_config::sections::compatible_providers_m_z::Settings;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::chat::ChatMessage;
@@ -91,7 +92,7 @@ pub(super) fn prepare<'chat>(
     };
     let explicit = match supplied {
         Some(headers) => Some(headers),
-        None => chat.request.supplied_headers().map_err(supplied_error)?,
+        None => chat.request.caller_headers().map_err(supplied_error)?,
     };
     let headers = context_headers(&context, explicit);
     let request = build(&context, headers.clone(), stream)?;

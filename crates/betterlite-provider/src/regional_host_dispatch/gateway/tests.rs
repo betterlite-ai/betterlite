@@ -365,3 +365,44 @@ fn a_minimax_choice_keeps_the_empty_provider_specific_fields() {
         r#"{"id":"chat-1","object":"chat.completion","created":7,"model":"g","choices":[{"index":0,"message":{"role":"assistant","content":"hi","annotations":[{"type":"url_citation"}],"audio":{"id":"audio-1"},"provider_specific_fields":{"refusal":"no"}},"finish_reason":"stop","provider_specific_fields":{}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}"#
     );
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use super::{Call, RegionalRequest};
+    let mut target = deployment();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    };
+    target.regional = Some(Arc::new(
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            secrets,
+        )
+        .unwrap(),
+    ));
+    target.model_id = Some(String::from("dep-regional"));
+    let operation = chat();
+    let prepared = fixture::supplied(&operation)
+        .scope(async {
+            Provider::Regional(Regional::Dashscope)
+                .prepare(&operation, &target, &catalog())
+                .unwrap()
+        })
+        .await;
+    let PreparedRequest::Regional(plan) = prepared else {
+        panic!("expected regional call")
+    };
+    let Call::Compatible(sent) = plan.call else {
+        panic!("expected compatible chat")
+    };
+    fixture::http(&sent.chat.http);
+    let RegionalRequest::Chat(copy) = plan.request else {
+        panic!("expected retained chat")
+    };
+    fixture::private(&copy);
+}

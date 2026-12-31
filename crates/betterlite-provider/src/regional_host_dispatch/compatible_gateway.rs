@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use betterlite_openai::request::HeaderEntries;
 use std::collections::BTreeMap;
 
@@ -51,7 +52,7 @@ pub(super) fn prepare(
     let body = compatible_body(regional, &operation.request, deployment, catalog, stream)?;
     let url = complete_url(regional, deployment)?;
     let request = &operation.request;
-    let entries = request.supplied_header_entries().map_err(supplied_error)?;
+    let entries = request.caller_entries().map_err(supplied_error)?;
     let headers = authorization(deployment, &entries)?;
     let parsed = Url::parse(&url).map_err(|source| {
         failure(format!(
