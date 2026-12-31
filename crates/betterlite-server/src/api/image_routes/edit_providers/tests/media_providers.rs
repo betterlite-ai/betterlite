@@ -15,6 +15,7 @@ use betterlite_openai::openrouter_chat::error::OpenRouterError;
 use betterlite_openai::openrouter_image::shared::{ImageConfigError, ImageHiddenParams};
 use betterlite_provider::api::image_contracts::edit::BaseImageEditConfig as _;
 use betterlite_provider::api::image_contracts::error::ImageContractError;
+use betterlite_provider::api::image_contracts::shared::base_exception;
 use betterlite_provider::api::image_edit_http::error::{ImageEditHttpError, RequestError};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 
@@ -115,6 +116,15 @@ async fn edit_handler_error_sources() {
         calls: &route,
         outcome: Mutex::new(Ok(ImageHiddenParams::default())),
     };
+    let mut transport = base_exception("client closed", 500, &ImageHeaders::new());
+    transport.status_code_is_synthesized = true;
+    let failure = ImageEditHttpError::Provider(Box::new(transport));
+    let ImageEditError::Provider(mapped) = provider.handler_failure(failure) else {
+        panic!("the handler supplied a transport status");
+    };
+    assert_eq!(mapped.status_code, 500);
+    assert_eq!(mapped.message, "client closed");
+    assert!(mapped.status_code_is_synthesized);
     let log = ImageEditHttpError::Logging(PrePostError::RawRequestCaptured);
     assert!(matches!(
         provider.handler_failure(log),
@@ -146,7 +156,7 @@ async fn openrouter_keeps_typed_causes() {
     let source = SecretLookupError::EnvironmentVariableMissing {
         name: String::from("OPENROUTER_API_KEY"),
     };
-    let _mapped = provider.failed(EditFailure::Secret(source));
+    let _mapped = provider.handler_failure(ImageEditHttpError::Config(EditFailure::Secret(source)));
     assert!(matches!(
         provider.outcome.lock().unwrap().as_ref(),
         Err(EditFailure::Secret(SecretLookupError::EnvironmentVariableMissing { name })) if name == "OPENROUTER_API_KEY"
@@ -163,7 +173,8 @@ async fn openrouter_keeps_typed_causes() {
         calls: &route,
         outcome: Mutex::new(Ok(ImageHiddenParams::default())),
     };
-    let _error = missing.failed(EditFailure::Config(ImageConfigError::MissingApiKey));
+    let cause = EditFailure::Config(ImageConfigError::MissingApiKey);
+    let _error = missing.handler_failure(ImageEditHttpError::Config(cause));
     assert!(matches!(
         missing.outcome.lock().unwrap().as_ref(),
         Err(EditFailure::Config(ImageConfigError::MissingApiKey))

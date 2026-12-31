@@ -40,6 +40,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::super::operations::seam::openrouter_secrets;
 use super::super::{ImageCalls, error};
 use super::handler::{OwnedEdit, duration};
+use super::openai::upstream;
 
 pub(super) struct OpenRouterEdits<'call> {
     pub(super) calls: &'call ImageCalls,
@@ -78,7 +79,7 @@ impl ImageEditProvider for OpenRouterEdits<'_> {
             &mut images,
             request.optional_params,
         )
-        .map_err(|source| self.failed(EditFailure::Config(source)))?;
+        .map_err(|source| self.handler_failure(HttpError::Config(EditFailure::from(source))))?;
         Ok(ImageEditStep::Pending(Box::pin(self.submit(edit, body))))
     }
 }
@@ -92,7 +93,7 @@ impl OpenRouterEdits<'_> {
         let (auth, url) = self
             .environment(&edit)
             .await
-            .map_err(|source| self.failed(source))?;
+            .map_err(|source| self.handler_failure(HttpError::Config(source)))?;
         let config = OpenRouterEdit {
             body,
             auth,
@@ -130,6 +131,7 @@ impl OpenRouterEdits<'_> {
         Ok(answer.response)
     }
 
+    // The SDK classifies the status while the route keeps the typed cause for the public error.
     pub(super) fn handler_failure(&self, failure: HttpError<EditFailure>) -> ImageEditError {
         let cause = match failure {
             HttpError::Config(source) => source,
@@ -144,21 +146,13 @@ impl OpenRouterEdits<'_> {
                 });
             }
         };
-        self.failed(cause)
-    }
-
-    // The SDK classifies the status while the route keeps the typed cause for the public error.
-    pub(super) fn failed(&self, source: EditFailure) -> ImageEditError {
-        let error = if let EditFailure::Reply(reply) = &source {
-            ImageEditError::Provider(ProviderFailure {
-                status_code: u16::try_from(reply.status_code).unwrap_or(500),
-                message: reply.message.clone(),
-                status_code_is_synthesized: false,
-            })
+        let error = if let EditFailure::Reply(reply) = &cause {
+            let status = u16::try_from(reply.status_code).unwrap_or(500);
+            upstream(status, reply.message.clone())
         } else {
             ImageEditError::Raised(String::from("OpenRouter image edit failed"))
         };
-        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Err(source);
+        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Err(cause);
         error
     }
 
@@ -213,7 +207,7 @@ impl ImageEditProviderConfig for OpenRouterEdits<'_> {
         let given: ImageParams = serde_json::to_value(options).and_then(serde_json::from_value)?;
         config
             .map_params(&given)
-            .map_err(|source| self.failed(EditFailure::Config(source)))
+            .map_err(|source| self.handler_failure(HttpError::Config(EditFailure::from(source))))
     }
 }
 
