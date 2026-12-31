@@ -29,14 +29,9 @@ impl GatewayStreamSeams {
         if let (Some(Logged::Parked), Some(request)) = (billed, parking)
             && let Some((callback, args)) = self.slots.take_pending()
         {
-            let future = callback(args);
             request.park(StreamLoggingJob {
                 kind: StreamJobKind::Success,
-                work: Box::pin(async move {
-                    if let Err(error) = future.await {
-                        tracing::warn!(%error, "the deferred messages stream log failed");
-                    }
-                }),
+                work: Box::pin(run_deferred_log(callback(args))),
             });
         }
     }
@@ -49,6 +44,12 @@ impl GatewayStreamSeams {
         state.parked.on_complete.as_ref()?;
         drop(state);
         Some(request)
+    }
+}
+
+async fn run_deferred_log(future: LoggingFuture) {
+    if let Err(error) = future.await {
+        tracing::warn!(%error, "the deferred messages stream log failed");
     }
 }
 
