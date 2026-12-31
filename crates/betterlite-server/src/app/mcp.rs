@@ -35,6 +35,7 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         .merge(server_admin::routes(&state.shared, &mcp))
         .merge(rest::router(&mcp, state))
         .merge(toolsets::routes(state))
+        .merge(user_routes::routes(&mcp, state))
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
@@ -67,6 +68,7 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 pub async fn start(state: &Arc<ServerState>) {
+    user_routes::invalidation::watch_tokens(state);
     let mcp = McpState::shared(state);
     mcp.transport.start();
     let registry = &mcp.core.registry;
