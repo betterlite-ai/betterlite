@@ -29,10 +29,13 @@ impl CallableTokenProvider for Issued {
         Ok(TokenReply::Text(self.0.clone()))
     }
 }
-fn unavailable<Error: Into<UsernamePasswordError>>(error: Error) -> SourceFailure {
+fn unavailable<Error>(error: Error) -> SourceFailure
+where
+    UsernamePasswordError: From<Error>,
+{
     SourceFailure {
         class: "ClientAuthenticationError".to_owned(),
-        status: error.into().wire_status(),
+        status: UsernamePasswordError::from(error).wire_status(),
         message: "agent token unavailable".to_owned(),
     }
 }

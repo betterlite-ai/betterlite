@@ -72,15 +72,12 @@ impl GatewayContinuation {
         let Ok(CallOutcome::Response(body)) = result else {
             return result;
         };
-        let converted_from_mock = fake.0.load(Ordering::Relaxed);
-        if converted_from_mock {
-            self.sync_stream(true);
+        let success = success_deployment_hook(hooks, request, &body, CALL);
+        if !fake.0.load(Ordering::Relaxed) {
+            return Ok(CallOutcome::Response(success.await?));
         }
-        let answer = success_deployment_hook(hooks, request, &body, CALL).await?;
-        if !converted_from_mock {
-            return Ok(CallOutcome::Response(answer));
-        }
-        let events = replay(&answer, &self.deployment).await;
+        self.sync_stream(true);
+        let events = replay(&success.await?, &self.deployment).await;
         let frames = events.map_err(|error| plain_error(&error.to_string()))?;
         Ok(chunks(frames, true))
     }

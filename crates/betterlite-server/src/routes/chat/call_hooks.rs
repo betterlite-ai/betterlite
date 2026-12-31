@@ -101,7 +101,7 @@ pub(super) async fn dispatch_with(
                     (Ok(CallResult::Chat(ChatResult::Completion(body))), Some(attempt)) => {
                         let settled = attempt.answer(body).await;
                         *sdk = None;
-                        settled.map(CallResult::Chat).map_err(Into::into)
+                        settled.map(CallResult::Chat).map_err(DispatchError::from)
                     }
                     (sent, _) => sent,
                 };
