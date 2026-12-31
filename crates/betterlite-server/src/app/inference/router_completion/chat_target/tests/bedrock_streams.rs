@@ -1,0 +1,198 @@
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::time::SystemTime;
+
+use betterlite_bedrock::aws_settings::sources::Credentials;
+use betterlite_bedrock::signing::json_post::{JsonPost, sign_aws_json_post};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::server::serve_each;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
+use chrono::NaiveDateTime;
+use secrecy::SecretString;
+use tracing::Level;
+
+use super::selection::assert_bedrock_stream;
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::health_readiness::tests::support::capture_logs;
+
+const EVENTS: &str =
+    "data: {\"choices\":[{\"delta\":{\"content\":\"bedrock-stream\"}}]}\n\ndata: [DONE]\n\n";
+// group, access key ID, secret access key, session token
+const ROWS: [(&str, &str, &str, &str); 2] = [
+    ("first", "first-access", "first-secret", "first-token"),
+    ("second", "second-access", "second-secret", "second-token"),
+];
+
+// Both groups share model_info.id, the provider model and the region, so only their keys tell them apart.
+fn shared_id_rows(address: SocketAddr) -> String {
+    let rows: Vec<String> = ROWS
+        .iter()
+        .map(|(group, access, secret, token)| {
+            format!(
+                "  - model_name: {group}
+    model_info: {{id: shared}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{address}', aws_region_name: us-east-1, aws_access_key_id: {access}, aws_secret_access_key: {secret}, aws_session_token: {token}}}\n"
+            )
+        })
+        .collect();
+    format!(
+        "model_list:\n{}router_settings: {{num_retries: 0}}\n",
+        rows.concat()
+    )
+}
+
+fn group_request(group: &str) -> RequestMap {
+    let mut request = chat_request();
+    request.insert("model".to_owned(), Json::Text(group.to_owned()));
+    request
+}
+
+fn header<'head>(head: &'head str, name: &str) -> &'head str {
+    head.lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then_some(value.trim())
+        })
+        .unwrap()
+}
+
+// The signature over the captured bytes at the captured time, with only this row's keys.
+fn expected_authorization(sent: &Request, address: SocketAddr, keys: (&str, &str, &str)) -> String {
+    let (access, secret, token) = keys;
+    let stamp = NaiveDateTime::parse_from_str(header(&sent.head, "x-amz-date"), "%Y%m%dT%H%M%SZ");
+    let credentials = Credentials {
+        access_key_id: SecretString::from(access),
+        secret_access_key: SecretString::from(secret),
+        session_token: Some(SecretString::from(token)),
+    };
+    let url = format!("http://{address}/openai/v1/chat/completions");
+    let headers = [("Content-Type".to_owned(), "application/json".to_owned())];
+    let signed = sign_aws_json_post(JsonPost {
+        service_name: "bedrock",
+        region: Some("us-east-1"),
+        url: &url,
+        body: &sent.body,
+        headers: &headers,
+        credentials: &credentials,
+        now: SystemTime::from(stamp.unwrap().and_utc()),
+    })
+    .unwrap();
+    let (_, value) = signed
+        .headers
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .unwrap();
+    value
+}
+
+#[tokio::test]
+async fn signs_with_selected_row() {
+    let answers = vec![reply("200 OK", &[("content-type", "text/event-stream")], EVENTS); 2];
+    let upstream = serve_each(answers).unwrap();
+    let address = upstream.address;
+    let state = state_from(&shared_id_rows(address), &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    for (group, _, _, _) in ROWS {
+        assert_bedrock_stream(&router, group_request(group), None).await;
+    }
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.len(), 2);
+    for (request, (_, access, secret, token)) in sent.iter().zip(ROWS) {
+        assert_eq!(request.line, "POST /openai/v1/chat/completions HTTP/1.1");
+        let expected = expected_authorization(request, address, (access, secret, token));
+        assert_eq!(header(&request.head, "authorization"), expected);
+        assert_eq!(header(&request.head, "x-amz-security-token"), token);
+    }
+}
+
+// router.py merges the caller's kwargs over the row's litellm_params, so the caller's keys sign the attempt
+#[tokio::test]
+async fn caller_keys_override_the_selected_row() {
+    let answer = reply("200 OK", &[("content-type", "text/event-stream")], EVENTS);
+    let upstream = serve_each(vec![answer]).unwrap();
+    let address = upstream.address;
+    let state = state_from(&shared_id_rows(address), &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = group_request("second");
+    let keys = ("caller-access", "caller-secret", "caller-token");
+    for (name, value) in [
+        ("aws_access_key_id", keys.0),
+        ("aws_secret_access_key", keys.1),
+        ("aws_session_token", keys.2),
+    ] {
+        request.insert(name.to_owned(), Json::Text(value.to_owned()));
+    }
+    assert_bedrock_stream(&router, request, None).await;
+    let sent = upstream.finish().unwrap();
+    let [only] = sent.as_slice() else {
+        panic!("one attempt reached the provider");
+    };
+    let expected = expected_authorization(only, address, keys);
+    assert_eq!(header(&only.head, "authorization"), expected);
+    assert_eq!(header(&only.head, "x-amz-security-token"), keys.2);
+}
+
+#[tokio::test]
+async fn keeps_credentials_private() {
+    let answers = vec![reply("200 OK", &[("content-type", "text/event-stream")], EVENTS); 2];
+    let upstream = serve_each(answers).unwrap();
+    let state = state_from(&shared_id_rows(upstream.address), &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let (logs, _guard) = capture_logs(Level::DEBUG);
+    let mut recorded = Vec::new();
+    for (group, _, _, _) in ROWS {
+        let handle = logging(0.0);
+        assert_bedrock_stream(&router, group_request(group), Some(&handle)).await;
+        let attempt = handle.state.lock().unwrap();
+        let Some(Json::Object(info)) = attempt.litellm_params.get("model_info") else {
+            panic!("the attempt was not recorded on the logging state");
+        };
+        assert_eq!(info.get("id"), Some(&Json::Text("shared".to_owned())));
+        // the SDK's optional params are the handoff's passthrough, before the Bedrock request filter runs
+        for name in [
+            "aws_access_key_id",
+            "aws_secret_access_key",
+            "aws_session_token",
+        ] {
+            assert!(!attempt.optional_params.contains_key(name), "{name}");
+            assert!(!attempt.litellm_params.contains_key(name), "{name}");
+        }
+        let parts = (&attempt.litellm_params, &attempt.optional_params);
+        let details = (&attempt.model_call_details, &attempt.messages);
+        recorded.push(serde_json::to_string(&(parts, details)).unwrap());
+    }
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.len(), 2);
+    recorded.push(logs.contents());
+    for request in &sent {
+        recorded.push(request.body.clone());
+        let unsigned = request.head.lines().filter(|line| {
+            let name = line.split_once(':').map_or("", |(key, _)| key);
+            !name.eq_ignore_ascii_case("authorization")
+                && !name.eq_ignore_ascii_case("x-amz-security-token")
+        });
+        recorded.push(unsigned.collect::<Vec<_>>().join("\n"));
+    }
+    for (_, access, secret, token) in ROWS {
+        for text in &recorded {
+            assert!(!text.contains(access), "{access} leaked");
+            assert!(!text.contains(secret), "{secret} leaked");
+            assert!(!text.contains(token), "{token} leaked");
+        }
+        let heads = sent.iter().map(|request| request.head.as_str());
+        assert!(heads.clone().all(|head| !head.contains(secret)));
+        assert!(
+            heads
+                .clone()
+                .any(|head| header(head, "authorization").contains(access))
+        );
+        assert!(heads.any(|head| header(head, "x-amz-security-token") == token));
+    }
+}

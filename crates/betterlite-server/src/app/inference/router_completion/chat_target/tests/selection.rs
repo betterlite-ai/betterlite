@@ -15,6 +15,7 @@ use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_completion::types::Deployment;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rstest::rstest;
@@ -672,10 +673,13 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity(
     assert_eq!(settings.region_name.as_deref(), Some(region));
 }
 
-async fn assert_bedrock_stream(router: &RouterCompletion) {
-    let mut request = chat_request();
+pub(super) async fn assert_bedrock_stream(
+    router: &RouterCompletion,
+    mut request: RequestMap,
+    logging: Option<&LoggingHandle>,
+) {
     request.insert("stream".to_owned(), Json::Bool(true));
-    let AsyncAnswer::Stream(mut stream) = router.acompletion(request, None, None).await.unwrap()
+    let AsyncAnswer::Stream(mut stream) = router.acompletion(request, logging, None).await.unwrap()
     else {
         panic!("expected a streamed Bedrock answer")
     };
@@ -715,7 +719,7 @@ router_settings: {{num_retries: 0}}",
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    assert_bedrock_stream(&router).await;
+    assert_bedrock_stream(&router, chat_request(), None).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
     let headers = sent.head.to_ascii_lowercase();
