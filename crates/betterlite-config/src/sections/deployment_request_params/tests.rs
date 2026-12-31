@@ -15,6 +15,7 @@ use serde_json::Number;
 
 use crate::loader::{ConfigError, ConfigLoader, parse_view};
 use crate::sections::Section as _;
+use crate::sections::deployment_request_params::text_params::TextDefaults;
 use crate::sections::deployment_request_params::{DeploymentRequestParams, Settings};
 use crate::sections::settings::JsonValue;
 
@@ -66,6 +67,7 @@ fn effort(value: &str) -> DeploymentRequestParams {
         reasoning: None,
         output_config: None,
         extra_body: None,
+        text: TextDefaults::default(),
     }
 }
 
@@ -200,6 +202,7 @@ fn full_params() -> DeploymentRequestParams {
             ("budget_tokens", Json::Number(number("1024"))),
         ])),
         extra_body: Some(object(&[("vendor_flag", Json::Bool(true))])),
+        text: TextDefaults::default(),
     }
 }
 
@@ -443,6 +446,7 @@ model_list:
             reasoning: None,
             output_config: None,
             extra_body: None,
+            text: TextDefaults::default(),
         }]
     );
 }
@@ -592,6 +596,7 @@ fn an_empty_string_is_kept_as_configured() {
             reasoning: None,
             output_config: None,
             extra_body: None,
+            text: TextDefaults::default(),
         }]
     );
 }
@@ -685,6 +690,10 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::nova_decimal("embeddingDimension", "256.0")]
 #[case::nova_unsupported("embeddingDimension", "512")]
 #[case::nova_alias("embedding_dimension", "255")]
+#[case::best_of_fraction("best_of", "1.5")]
+#[case::best_of_flag("best_of", "true")]
+#[case::echo_number("echo", "1")]
+#[case::allowlist_text("allowed_openai_params", "temperature")]
 fn a_wrong_type_names_its_path(#[case] key: &str, #[case] value: &str) {
     let source = format!(
         "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      {key}: {value}\n"
@@ -808,6 +817,39 @@ model_list:
     }
 }
 
+// the text options load onto their own row from YAML or the environment, and a misspelled neighbour stays unknown
+#[rstest]
+#[case::literal("2", "true", &[])]
+#[case::environment("os.environ/BEST_OF", "os.environ/ECHO", &[("BEST_OF", "2"), ("ECHO", "yes")])]
+fn text_deployment_params(
+    #[case] best_of: &str,
+    #[case] echo: &str,
+    #[case] variables: &[(&str, &str)],
+) {
+    let source = format!(
+        "model_list:\n  - model_name: plain\n    litellm_params:\n      model: openai/plain\n  - model_name: text\n    litellm_params:\n      model: text-completion-openai/gpt-3.5-turbo-instruct\n      best_of: {best_of}\n      echo: {echo}\n      allowed_openai_params: [temperature]\n"
+    );
+    let loaded = settings(&source, variables).unwrap();
+    let configured = TextDefaults {
+        best_of: Some(2),
+        echo: Some(true),
+        allowed_openai_params: Some(vec!["temperature".to_owned()]),
+    };
+    let rows: Vec<_> = loaded
+        .deployments
+        .iter()
+        .map(|row| row.text.clone())
+        .collect();
+    assert_eq!(rows, [TextDefaults::default(), configured]);
+    let misspelled = source.replace("      best_of:", "      best_off: 3\n      best_of:");
+    match settings(&misspelled, variables) {
+        Err(ConfigError::Unsupported { paths }) => {
+            assert_eq!(paths, &["model_list.1.litellm_params.best_off".to_owned()]);
+        }
+        other => panic!("a misspelled text param should stay unsupported, got {other:?}"),
+    }
+}
+
 // this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
 #[rstest]
 fn replays_the_config_yaml_corpus(
@@ -880,6 +922,7 @@ fn replays_the_config_yaml_corpus(
                         reasoning: None,
                         output_config: None,
                         extra_body: None,
+                        text: TextDefaults::default(),
                     },
                     DeploymentRequestParams {
                         reasoning_effort: None,
@@ -918,6 +961,7 @@ fn replays_the_config_yaml_corpus(
                         reasoning: None,
                         output_config: None,
                         extra_body: None,
+                        text: TextDefaults::default(),
                     },
                 ]
             );

@@ -1,0 +1,108 @@
+#![cfg(test)]
+
+use std::fs::{read, read_dir};
+use std::io::Error;
+
+use rstest::rstest;
+
+use crate::sections::deployment_request_params::collection_limits::{
+    CollectionError, Layout, check_collections,
+};
+
+// a body whose field holds count copies of item, each already JSON text
+fn listed(field: &str, item: &str, count: usize) -> String {
+    let items = vec![item; count].join(",");
+    format!(r#"{{"model":"m","prompt":"hi","{field}":[{items}],"stream":"later"}}"#)
+}
+
+fn text(width: usize) -> String {
+    format!("\"{}\"", "x".repeat(width))
+}
+
+// one scope for provider p with one header n whose value has width bytes, so it charges width + 2
+fn scope(width: usize) -> String {
+    format!(
+        r#"{{"custom_llm_provider":"p","extra_headers":{{"n":{}}}}}"#,
+        text(width)
+    )
+}
+
+fn envelope(arguments: &str) -> String {
+    format!(r#"{{"arguments":{arguments},"settings":{{}}}}"#)
+}
+
+const DROPS: &str = "additional_drop_params";
+const ALLOWED: &str = "allowed_openai_params";
+const SCOPES: &str = "provider_specific_header";
+
+#[rstest]
+#[case::drop_entries(listed(DROPS, "\"x\"", 256), None)]
+#[case::too_many_drops(listed(DROPS, "\"x\"", 257), Some(DROPS))]
+#[case::drop_bytes(listed(DROPS, &text(65_536), 1), None)]
+#[case::too_large_drops(listed(DROPS, &text(65_537), 1), Some(DROPS))]
+#[case::allowed_entries(listed(ALLOWED, "\"x\"", 256), None)]
+#[case::too_many_allowed(listed(ALLOWED, "\"x\"", 257), Some(ALLOWED))]
+#[case::allowed_bytes(listed(ALLOWED, &text(32_768), 2), None)]
+#[case::too_large_allowed(listed(ALLOWED, &text(32_769), 2), Some(ALLOWED))]
+#[case::decoded_bytes(listed(DROPS, &format!("\"{}\"", "\\u00e9".repeat(32_768)), 1), None)]
+#[case::too_many_decoded(listed(DROPS, &format!("\"{}\"", "\\u00e9".repeat(32_769)), 1), Some(DROPS))]
+#[case::odd_items_counted(listed(DROPS, "[1,{\"a\":true},null,2.5]", 257), Some(DROPS))]
+#[case::scope_entries(listed(SCOPES, &scope(1), 256), None)]
+#[case::too_many_scopes(listed(SCOPES, &scope(1), 257), Some(SCOPES))]
+#[case::scope_bytes(listed(SCOPES, &scope(65_534), 1), None)]
+#[case::too_large_scope(listed(SCOPES, &scope(65_535), 1), Some(SCOPES))]
+#[case::repeated_names(listed(SCOPES, &scope(32_766), 2), None)]
+#[case::too_large_repeats(listed(SCOPES, &scope(32_767), 2), Some(SCOPES))]
+#[case::single_scope(format!(r#"{{"{SCOPES}":{}}}"#, scope(65_534)), None)]
+#[case::too_large_single(format!(r#"{{"{SCOPES}":{}}}"#, scope(65_535)), Some(SCOPES))]
+#[case::header_names(
+    format!(r#"{{"{SCOPES}":{{"extra_headers":{{{}:"",{}:""}}}}}}"#, text(32_768), text(32_769)),
+    Some(SCOPES)
+)]
+#[case::other_scope_fields(
+    format!(r#"{{"{SCOPES}":{{"custom_llm_provider":"p","other":{}}}}}"#, text(70_000)),
+    None
+)]
+#[case::after_a_wrong_shape(
+    format!(r#"{{"{ALLOWED}":5,"{SCOPES}":"p","{DROPS}":[{}]}}"#, vec![text(1); 257].join(",")),
+    Some(DROPS)
+)]
+#[case::unknown_key(listed("stop", "\"x\"", 300), None)]
+#[case::null_list(format!(r#"{{"{DROPS}":null}}"#), None)]
+#[case::not_an_object("[1,2]".to_owned(), None)]
+#[case::not_json("{\"additional_drop_params\":[".to_owned(), None)]
+#[case::empty(String::new(), None)]
+#[case::arguments_are_a_body_field(envelope(&listed(DROPS, "\"x\"", 257)), None)]
+fn body_collections(#[case] body: String, #[case] rejected: Option<&str>) {
+    let outcome = check_collections(body.as_bytes(), Layout::Body);
+    let field = outcome
+        .err()
+        .map(|CollectionError::Oversized { field }| field);
+    assert_eq!(field, rejected);
+}
+
+#[rstest]
+#[case::arguments_at_limit(envelope(&listed(DROPS, "\"x\"", 256)), None)]
+#[case::arguments_over(envelope(&listed(SCOPES, &scope(1), 257)), Some(SCOPES))]
+#[case::arguments_not_an_object(envelope("[1]"), None)]
+fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
+    let outcome = check_collections(call.as_bytes(), Layout::Envelope);
+    let field = outcome
+        .err()
+        .map(|CollectionError::Oversized { field }| field);
+    assert_eq!(field, rejected);
+}
+
+#[test]
+fn replays_the_text_collections_corpus() {
+    read_dir("fuzz/corpus/text_collections")
+        .unwrap()
+        .try_for_each(|entry_result| {
+            let entry = entry_result?;
+            let bytes = read(entry.path())?;
+            let _body = check_collections(&bytes, Layout::Body);
+            let _envelope = check_collections(&bytes, Layout::Envelope);
+            Ok::<(), Error>(())
+        })
+        .unwrap();
+}
