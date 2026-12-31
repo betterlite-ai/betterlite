@@ -35,7 +35,7 @@ use betterlite_openai::thread_runs::records::RunEvent;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::error::{class_name, plain_error};
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -343,11 +343,7 @@ fn embedding_failure(run: EmbedRun) -> EmbedError {
 async fn router_calls_builds_from_the_startup_router() {
     let state = installed(EMBED_CONFIG);
     let calls: RouterCalls = router_calls(&state).unwrap();
-    let held = state
-        .shared
-        .router_completion
-        .get()
-        .expect("the chat calls are kept");
+    let held = state.shared.router_completion.get().unwrap();
     assert!(Arc::ptr_eq(&calls.completion.parts, &held.completion.parts));
     let shared = completion_parts(&state).unwrap().completion;
     assert!(Arc::ptr_eq(&calls.completion.counters, &shared.counters));
@@ -890,7 +886,6 @@ use betterlite_error::error::details::{ApiDetails, RateLimitDetails, ResponseDet
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_openai::assistants::error::AssistantsError;
-use betterlite_sdk::call_wrapper::error::class_name;
 
 fn bare() -> ErrorContext {
     ErrorContext {
@@ -997,4 +992,14 @@ async fn call_types_assistants_rejected_provider() {
     };
     assert_eq!(class_name(&class), "BadRequestError");
     assert_eq!(class.metadata().status_code, 400);
+}
+
+#[rstest]
+#[case::calls("arealtime_calls")]
+#[case::secret("acreate_realtime_client_secret")]
+#[case::transcription("acreate_realtime_transcription_session")]
+#[tokio::test]
+async fn realtime_executors_registered(#[case] name: &str) {
+    let calls = router_calls(&installed(EMBED_CONFIG)).unwrap();
+    calls.call_types.executors.executor(name).unwrap();
 }

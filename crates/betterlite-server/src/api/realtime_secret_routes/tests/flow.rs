@@ -21,6 +21,7 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use crate::api::request_intake::IntakeCaller;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::app::pass_through::configured::answers::exception_response;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
@@ -251,6 +252,9 @@ pub(super) async fn exchange_on(
 ) -> Exchange {
     let (reply_status, reply_body) = reply;
     let Served { server, listener } = served;
+    if server.shared.router.get().is_none() {
+        assert!(install_router(server, false));
+    }
     let auth = caller(auth_fields);
     let route_state = Arc::new(RouteState::new(server, Arc::new(PassThroughHooks)));
     let mut incoming = Request::post(path)

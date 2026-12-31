@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod router_selection;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;

@@ -3,8 +3,20 @@
 mod flow;
 mod live_secrets;
 
+use super::call::Chosen;
+use crate::app::inference::router_calls::realtime_executors::tests::{
+    add_live, configured, retry_upstream,
+};
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::install_router;
+use crate::state::ServerState;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::types::Selection;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -251,39 +263,106 @@ async fn secret_authorized_models() {
     unrouted.authorize_model("speech-realtime").await.unwrap();
 }
 
-// B014's pick over the configured groups and the route_request model-not-found answer
+async fn selected(server: &Arc<ServerState>, model: &str) -> Chosen {
+    let calls = router_calls(server).unwrap();
+    let row = calls
+        .completion
+        .parts
+        .routing
+        .select(&Selection(
+            model,
+            &Json::Null,
+            None,
+            &RequestMap::new(),
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    Chosen::try_from(&row.litellm_params).unwrap()
+}
+
 #[tokio::test]
 async fn routing_picks_the_configured_deployment() {
-    let state = RouteState::new(&state_for(&models()), Arc::new(PassThroughHooks));
-    let chosen =
-        super::call::choose(&state, "gpt-realtime", "acreate_realtime_client_secret").unwrap();
+    let server = state_for(&models());
+    assert!(install_router(&server, false));
+    let chosen = selected(&server, "gpt-realtime").await;
     assert_eq!(chosen.litellm_model, "openai/gpt-realtime");
     assert_eq!(chosen.api_base.as_deref(), Some("http://127.0.0.1:9"));
     assert_eq!(chosen.api_version.as_deref(), Some("right-version"));
-    let transcription = super::call::choose(
-        &state,
-        "speech-realtime",
-        "acreate_realtime_transcription_session",
+    let transcription = selected(&server, "speech-realtime").await;
+    assert_eq!(transcription.litellm_model, "openai/gpt-4o-transcribe");
+    let plain_state = state_for(&config(NO_BASE_MODELS));
+    assert!(install_router(&plain_state, false));
+    let plain = selected(&plain_state, "empty-base").await;
+    assert!(plain.api_base.is_none());
+    let missing = request_secret(&server, "no-such-model").await;
+    let (status, body) = read_json(missing).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        text(at(&body, &["error", "message"]))
+            .unwrap()
+            .contains("no-such-model")
+    );
+}
+
+async fn request_secret(server: &Arc<ServerState>, model: &str) -> Response {
+    let request = Request::post(super::CLIENT_SECRETS_PATH)
+        .header("content-type", "application/json")
+        .extension(Arc::clone(server))
+        .extension(caller(r#"{"user_id":"caller"}"#))
+        .body(Body::from(format!(r#"{{"model":"{model}"}}"#)))
+        .unwrap();
+    super::mount_with_hooks(server, Arc::new(PassThroughHooks))
+        .oneshot(request)
+        .await
+        .unwrap()
+}
+
+const SECRET_REPLY: &str = r#"{"value":"temporary","expires_at":1234}"#;
+
+#[tokio::test]
+async fn router_retries_client_secret() {
+    let upstream = retry_upstream("application/json", SECRET_REPLY);
+    let server = configured(upstream.address);
+    let (status, body) = read_json(request_secret(&server, "voice").await).await;
+    assert_eq!(status, StatusCode::OK);
+    let cipher = stored_cipher(server.config.general_settings.cipher.clone());
+    let payload = open_token(&cipher, text(at(&body, &["value"])).unwrap());
+    assert_eq!(text(at(&payload, &["model_id"])), Some("voice"));
+    assert_eq!(text(at(&payload, &["ephemeral_key"])), Some("temporary"));
+    let requests = upstream.finish().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.head.contains("Bearer configured-key")
+                && request.body.contains("gpt-4o-realtime-preview"))
+    );
+}
+
+#[tokio::test]
+async fn router_client_secret_uses_live_credentials() {
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            SECRET_REPLY,
+        ),
+        Duration::ZERO,
     )
     .unwrap();
-    assert_eq!(transcription.litellm_model, "openai/gpt-4o-transcribe");
-    let plain_state = RouteState::new(
-        &state_for(&config(NO_BASE_MODELS)),
-        Arc::new(PassThroughHooks),
-    );
-    let plain =
-        super::call::choose(&plain_state, "empty-base", "acreate_realtime_client_secret").unwrap();
-    assert_eq!(plain.api_base.as_deref(), Some("https://api.openai.com/v1"));
-    let Err(absent) =
-        super::call::choose(&state, "no-such-model", "acreate_realtime_client_secret")
-    else {
-        panic!("a missing deployment is the route_request answer");
-    };
-    let Raised::Other { message, status } = absent else {
-        panic!("a missing deployment is the route_request answer");
-    };
-    assert!(message.contains("Invalid model name passed in model=no-such-model"));
-    assert_eq!(status, Some(400_u16));
+    let server = configured("127.0.0.1:1".parse().unwrap());
+    add_live(&server, upstream.address, "openai/gpt-realtime");
+    let (status, body) = read_json(request_secret(&server, "fresh").await).await;
+    assert_eq!(status, StatusCode::OK);
+    let cipher = stored_cipher(server.config.general_settings.cipher.clone());
+    let payload = open_token(&cipher, text(at(&body, &["value"])).unwrap());
+    assert_eq!(text(at(&payload, &["model_id"])), Some("fresh"));
+    let request = upstream.finish().unwrap();
+    assert!(request.head.contains("Bearer live-key"));
+    assert!(request.line.contains("/v1/realtime/client_secrets"));
+    assert!(request.body.contains("gpt-realtime"));
 }
 
 // The client-secrets handler's data defaults: no session without a root model, null expiry fields dropped

@@ -1,0 +1,85 @@
+#![cfg(test)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use axum::response::Response;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_secrets::secret_codec::StoredValue;
+use secrecy::{ExposeSecret as _, SecretString};
+use tower::ServiceExt as _;
+
+use crate::app::inference::router_calls::realtime_executors::tests::{
+    add_live, configured, retry_upstream,
+};
+use crate::cache_settings_read::route::stored_cipher;
+use crate::state::ServerState;
+
+async fn offer(state: &Arc<ServerState>, model: &str) -> Response {
+    let cipher = stored_cipher(state.config.general_settings.cipher.clone());
+    let plain = StoredValue::<()>::Text(SecretString::from("ephemeral".to_owned()));
+    let StoredValue::Text(token) = cipher.encrypt_value(plain, None).unwrap() else {
+        panic!("the encrypted token is text");
+    };
+    let request = Request::post(format!("/v1/realtime/calls?model={model}"))
+        .header("authorization", format!("Bearer {}", token.expose_secret()))
+        .header("content-type", "application/sdp")
+        .body(Body::from("v=0\r\n"))
+        .unwrap();
+    super::routes(state).oneshot(request).await.unwrap()
+}
+
+#[tokio::test]
+async fn router_retries_webrtc() {
+    let upstream = retry_upstream("application/sdp", "answer");
+    let state = configured(upstream.address);
+    let response = offer(&state, "voice").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "application/sdp");
+    assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), "answer");
+    let requests = upstream.finish().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.head.contains("Bearer ephemeral")
+                && request.body.contains("gpt-4o-realtime-preview")
+                && request.body.contains("v=0"))
+    );
+}
+
+#[tokio::test]
+async fn router_webrtc_live_deployment() {
+    let upstream = serve(
+        reply(
+            "201 Created",
+            &[("content-type", "application/custom")],
+            "created",
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = configured("127.0.0.1:1".parse().unwrap());
+    add_live(&state, upstream.address, "openai/gpt-realtime");
+    let response = offer(&state, "fresh").await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.headers()["content-type"], "application/custom");
+    let request = upstream.finish().unwrap();
+    assert!(request.line.contains("/v1/realtime/calls"));
+    assert!(request.body.contains("gpt-realtime"));
+    assert!(request.head.contains("Bearer ephemeral"));
+}
+
+#[tokio::test]
+async fn router_unknown_webrtc_model() {
+    let state = configured("127.0.0.1:1".parse().unwrap());
+    let response = offer(&state, "unknown").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body = str::from_utf8(&bytes).unwrap();
+    assert!(body.contains("invalid_request_error"), "{body}");
+    assert!(body.contains("unknown"), "{body}");
+}
