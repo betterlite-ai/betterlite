@@ -157,3 +157,17 @@ fn replays_the_spend_diagnostics_corpus(#[files("fuzz/corpus/spend_diagnostics/*
     let again = decode_spend_diagnostics(&bytes).expect("the seed names a decoder");
     assert_eq!(decoded, again);
 }
+
+#[tokio::test]
+async fn connector_task_retains_invalid_database_options() {
+    use crate::spend::runtime::canceller::{ConnectorError, connection_options};
+    use betterlite_db::database_tls::options::ConnectionOptionsError;
+    use secrecy::SecretString;
+
+    let url = SecretString::from("postgresql://localhost/db?pgbouncer=invalid");
+    let error = connection_options(url).await.unwrap_err();
+    assert!(matches!(
+        error,
+        ConnectorError::Options(ConnectionOptionsError::PgbouncerFlag { .. })
+    ));
+}
