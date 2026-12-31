@@ -80,60 +80,18 @@ enum CounterLookup {
     Unlisted,
 }
 
-// A live update can reuse a deployment ID with different provider settings.
-pub(super) trait CounterParams: Copy {
-    fn custom<'row>(&'row self, state: &'row ServerState) -> Option<&'row str>;
-    fn vertex(self, state: &ServerState) -> VertexCounter;
-}
-
-impl CounterParams for usize {
-    fn custom<'row>(&'row self, state: &'row ServerState) -> Option<&'row str> {
-        state
-            .config
-            .sections
-            .provider_resolution
-            .deployments
-            .get(*self)?
-            .as_deref()
-    }
-
-    fn vertex(self, state: &ServerState) -> VertexCounter {
-        VertexCounter::from_deployment(state, self)
-    }
-}
-
+// ModelDeployment carries the shared fields. Provider-specific options stay in the selected map.
 pub(super) struct SelectedDeployment<'row> {
     pub(super) row: ModelDeployment,
     pub(super) params: &'row JsonObject,
 }
 
-impl CounterParams for &SelectedDeployment<'_> {
-    fn custom<'row>(&'row self, _state: &'row ServerState) -> Option<&'row str> {
-        text(self.params, "custom_llm_provider")
-    }
-
-    fn vertex(self, state: &ServerState) -> VertexCounter {
-        // Start with an unpinned counter. Only this call's settings receive the live pins.
-        let mut vertex = VertexCounter::from_deployment(state, state.executor.deployments.len());
-        let settings = &mut vertex.counter.settings;
-        let field = |key| text(self.params, key).filter(|value| !value.is_empty());
-        if let Some(project) = field("vertex_project").or_else(|| field("vertex_ai_project")) {
-            settings.project = Some(project.to_owned());
-        }
-        if let Some(location) = field("vertex_location").or_else(|| field("vertex_ai_location")) {
-            settings.location = Some(location.to_owned());
-        }
-        vertex
-    }
-}
-
 // _get_provider_token_counter: the resolver names the provider, whose model info names its counter
-pub(super) fn provider_token_counter<Source: CounterParams>(
+pub(super) fn provider_token_counter(
     state: &ServerState,
-    deployment: &ModelDeployment,
-    source: Source,
+    deployment: &SelectedDeployment<'_>,
 ) -> ProviderChoice {
-    let params = &deployment.litellm_params;
+    let params = &deployment.row.litellm_params;
     let full = params.model.as_deref().unwrap_or_default();
     let metadata = MetadataState::build(
         &state.config,
@@ -143,9 +101,9 @@ pub(super) fn provider_token_counter<Source: CounterParams>(
     let resolution = metadata.resolution();
     let request = ResolutionRequest {
         model: full,
-        custom_llm_provider: source.custom(state),
-        api_base: deployment.litellm_params.api_base.as_deref(),
-        api_key: deployment.litellm_params.api_key.as_ref(),
+        custom_llm_provider: text(deployment.params, "custom_llm_provider"),
+        api_base: params.api_base.as_deref(),
+        api_key: params.api_key.as_ref(),
     };
     let Ok(resolved) = resolve(&request, &resolution) else {
         return anthropic_fallback(state, full, None);
@@ -154,7 +112,7 @@ pub(super) fn provider_token_counter<Source: CounterParams>(
     // an LlmProviders member outside the counter list has no model info, so no fallback runs
     let no_fallback =
         matches!(&resolved.provider, ProviderIdentity::Known(_)) && !REGISTRY_ONLY.contains(&slug);
-    let counter = match counter_for(state, &metadata, slug, source) {
+    let counter = match counter_for(state, &metadata, slug) {
         CounterLookup::Counter(counter) => Some(*counter),
         CounterLookup::WithoutCounter => None,
         CounterLookup::Unlisted if no_fallback => return ProviderChoice::default(),
@@ -168,12 +126,7 @@ pub(super) fn provider_token_counter<Source: CounterParams>(
 }
 
 // ProviderConfigManager.get_provider_model_info: only these providers answer a model info object
-fn counter_for<Source: CounterParams>(
-    state: &ServerState,
-    metadata: &MetadataState,
-    slug: &str,
-    source: Source,
-) -> CounterLookup {
+fn counter_for(state: &ServerState, metadata: &MetadataState, slug: &str) -> CounterLookup {
     match slug {
         "openai" => CounterLookup::Counter(Box::new(ProviderCounter::OpenAi(OpenAiTokenCounter {
             handler: OpenAiHandler {
@@ -201,7 +154,9 @@ fn counter_for<Source: CounterParams>(
             settings: state.config.sections.studio_identity.clone(),
         }))),
         "vertex_ai" => {
-            CounterLookup::Counter(Box::new(ProviderCounter::Vertex(source.vertex(state))))
+            // An index past the startup rows leaves the counter unpinned for the live selection.
+            let vertex = VertexCounter::from_deployment(state, state.executor.deployments.len());
+            CounterLookup::Counter(Box::new(ProviderCounter::Vertex(vertex)))
         }
         _ if WITHOUT_COUNTER.contains(&slug) => CounterLookup::WithoutCounter,
         _ => CounterLookup::Unlisted,

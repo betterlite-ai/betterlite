@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::loader::parse_deployment;
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json as ModelJson;
@@ -160,18 +161,10 @@ impl Picked {
             row,
             params: &self.litellm_params,
         };
-        let mut choice = provider_token_counter(state, &selected.row, &selected);
+        let mut choice = provider_token_counter(state, &selected);
         let partner = choice.model.as_deref().is_some_and(is_vertex_partner_model);
         if let Some(settings) = choice.vertex_settings() {
-            if let Some(credentials) = self.vertex_credentials()? {
-                settings.credentials = Some(credentials);
-            }
-            if partner
-                && let Some(location) = text(selected.params, "vertex_count_tokens_location")
-                && !location.is_empty()
-            {
-                settings.location = Some(location.to_owned());
-            }
+            self.apply_vertex(settings, partner)?;
         }
         if choice.provider.as_deref() == Some("gemini")
             && selected.row.litellm_params.api_key.is_none()
@@ -180,6 +173,28 @@ impl Picked {
                 text(selected.params, "gemini_api_key").map(SecretString::from);
         }
         Ok((selected, choice))
+    }
+
+    fn apply_vertex(
+        &self,
+        settings: &mut VertexSettings,
+        partner: bool,
+    ) -> Result<(), UtilityRouteError> {
+        let field = |key| text(&self.litellm_params, key).filter(|value| !value.is_empty());
+        if let Some(project) = field("vertex_project").or_else(|| field("vertex_ai_project")) {
+            settings.project = Some(project.to_owned());
+        }
+        let location = field("vertex_count_tokens_location")
+            .filter(|_| partner)
+            .or_else(|| field("vertex_location"))
+            .or_else(|| field("vertex_ai_location"));
+        if let Some(region) = location {
+            settings.location = Some(region.to_owned());
+        }
+        if let Some(credentials) = self.vertex_credentials()? {
+            settings.credentials = Some(credentials);
+        }
+        Ok(())
     }
 
     fn vertex_credentials(&self) -> Result<Option<ConfiguredCredentials>, UtilityRouteError> {
