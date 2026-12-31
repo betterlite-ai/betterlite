@@ -116,7 +116,7 @@ async fn streamed_events_keep_the_provider_omission() {
 }
 
 #[tokio::test]
-async fn known_error_events_keep_the_coalesced_code() {
+async fn invalid_request_events_raise_a_mapped_failure() {
     let stream = "data: {\"type\":\"error\",\"sequence_number\":0,\"error\":{\"type\":\"invalid_request_error\",\"message\":\"boom\"}}\n\ndata: [DONE]\n\n";
     let upstream = serve(
         reply("200 OK", &[("content-type", "text/event-stream")], stream),
@@ -131,12 +131,16 @@ async fn known_error_events_keep_the_coalesced_code() {
     let Some(Json::Object(event)) = events.first() else {
         panic!("expected an error event")
     };
-    let Some(Json::Object(error)) = event.get("error") else {
+    assert_eq!(event["type"], Json::Text("response.failed".to_owned()));
+    let Json::Object(failed) = &event["response"] else {
+        panic!("expected a failed response")
+    };
+    let Some(Json::Object(error)) = failed.get("error") else {
         panic!("expected an error object")
     };
     assert_eq!(
         error.get("code"),
-        Some(&Json::Text(String::from("unknown_error")))
+        Some(&Json::Text(String::from("invalid_request_error")))
     );
     upstream.finish().unwrap();
 }

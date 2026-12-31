@@ -11,7 +11,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -170,13 +170,17 @@ async fn stream_preserves_provider_headers_and_unset_event_fields() {
     let headers = [
         SSE,
         ("x-request-id", "live-call"),
+        ("x-request-id", "other"),
         ("x-ratelimit-remaining-requests", "14"),
     ];
     let item = r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_a","type":"message","role":"assistant","status":"completed","content":[]}}"#;
     let events = estimate_stream("response.completed", Some(item), RESPONSE);
     let upstream = serve(reply("200 OK", &headers, &events), Duration::ZERO).unwrap();
     let response = streamed(routed_server(upstream.address, None)).await;
-    assert_eq!(response.headers()["llm_provider-x-request-id"], "live-call");
+    assert_eq!(
+        response.headers()["llm_provider-x-request-id"],
+        "live-call, other"
+    );
     assert_eq!(response.headers()["x-ratelimit-remaining-requests"], "14");
     let events_out = parse_events(&content(response).await);
     let Json::Object(done) = &events_out[1] else {
@@ -198,6 +202,11 @@ const CUT: &str = r#"{"type":"response.created","response":{"id":"discarded"}}"#
 #[case::early_limit("", LIMIT)]
 #[case::late_limit(TEXT_DELTA, LIMIT)]
 #[case::server("", FAILED)]
+#[case::absent("", r#"{"type":"response.failed","response":{"status":"failed"}}"#)]
+#[case::null(
+    "",
+    r#"{"type":"response.failed","response":{"status":"failed","error":null}}"#
+)]
 #[case::early_end("", CUT)]
 #[tokio::test]
 async fn stream_recovers_and_logs_the_failed_attempt_once(
@@ -299,7 +308,14 @@ async fn stream_forwards_a_complete_backup_response(#[case] event: &str, #[case]
     assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
     assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
     let body = content(response).await;
-    assert!(body.contains("response.completed"), "{body}");
+    let frames = parse_events(&body);
+    let [Json::Object(full)] = frames.as_slice() else {
+        panic!("{body}")
+    };
+    assert_eq!(full.get("object"), Some(&Json::Text("response".to_owned())));
+    assert!(full.contains_key("output"));
+    assert!(!full.contains_key("response"));
+    assert!(!full.contains_key("type"));
     assert!(body.contains("hello"));
     assert!(!body.contains("_hidden_params"));
     primary.finish().unwrap();
@@ -349,7 +365,7 @@ model_list:
   - model_name: last
     model_info: {{id: last-id}}
     litellm_params: {{model: openai/gpt-4o, api_base: http://{}/v1, api_key: sk-last}}
-router_settings: {{num_retries: 0, max_fallbacks: 2, content_policy_fallbacks: [{{primary: [backup]}}, {{backup: [last]}}]}}",
+router_settings: {{num_retries: 0, max_fallbacks: 2, content_policy_fallbacks: [{{primary: [backup]}}, {{backup: [primary, last]}}]}}",
         primary.address, backup.address, final_host.address
     )).unwrap();
     let response = streamed(state_for(&config)).await;
@@ -376,4 +392,126 @@ async fn exhausted_policy_chain_releases_held_events_and_logs_once() {
     primary.finish().unwrap();
     drain_tasks(&server).await;
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+}
+
+#[tokio::test]
+async fn stream_retry_exposes_the_router_counts() {
+    let events = estimate_stream("response.completed", None, RESPONSE);
+    let upstream = serve_each(vec![
+        reply("500 Internal Server Error", &JSON_TYPE, super::FAILURE),
+        reply("200 OK", &[SSE], &events),
+    ])
+    .unwrap();
+    let response = streamed(routed_server(upstream.address, None)).await;
+    assert_eq!(response.headers()["x-litellm-attempted-retries"], "1");
+    assert_eq!(response.headers()["x-litellm-max-retries"], "1");
+    assert!(content(response).await.contains("response.completed"));
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+#[rstest]
+#[case::rate_limit(LIMIT, "rate_limit_exceeded")]
+#[case::invalid_prompt(
+    r#"{"type":"error","code":"invalid_prompt","message":"bad input"}"#,
+    "invalid_prompt"
+)]
+#[tokio::test]
+async fn failed_first_frame_keeps_provider_metadata_and_code(
+    #[case] event: &str,
+    #[case] code: &str,
+) {
+    let data = format!("data: {event}\n\n");
+    let headers = [
+        SSE,
+        ("x-request-id", "failed-call"),
+        ("x-ratelimit-remaining-requests", "0"),
+    ];
+    let primary = serve(reply("200 OK", &headers, &data), Duration::ZERO).unwrap();
+    let backup = serve(
+        reply(
+            "200 OK",
+            &[SSE],
+            &estimate_stream("response.completed", None, RESPONSE),
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let settings = if code == "invalid_prompt" {
+        "num_retries: 0, fallbacks: [{primary: [backup]}]"
+    } else {
+        "num_retries: 0"
+    };
+    let config = router_config(primary.address, Some(backup.address), settings);
+    let (server, _, seen) = recorded_state(&config);
+    install(&server);
+    let response = streamed(Arc::clone(&server)).await;
+    assert_eq!(response.headers()["x-litellm-model-id"], "primary-id");
+    assert_eq!(
+        response.headers()["llm_provider-x-request-id"],
+        "failed-call"
+    );
+    assert_eq!(response.headers()["x-ratelimit-remaining-requests"], "0");
+    let body = content(response).await;
+    let frames = parse_events(&body);
+    let [Json::Object(frame)] = frames.as_slice() else {
+        panic!("{body}")
+    };
+    assert_eq!(frame["type"], Json::Text("response.failed".to_owned()));
+    let Json::Object(failure) = &frame["response"] else {
+        panic!("{body}")
+    };
+    let Json::Object(error) = &failure["error"] else {
+        panic!("{body}")
+    };
+    assert_eq!(error["code"], Json::Text(code.to_owned()));
+    drain_tasks(&server).await;
+    assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+    primary.finish().unwrap();
+    assert!(backup.finish().is_err());
+}
+
+#[tokio::test]
+async fn empty_backup_replays_the_primary_lifecycle_before_failure() {
+    let data = format!("data: {CUT}\n\ndata: [DONE]\n\n");
+    let primary = serve(reply("200 OK", &[SSE], &data), Duration::ZERO).unwrap();
+    let backup = serve(reply("200 OK", &[SSE], "data: [DONE]\n\n"), Duration::ZERO).unwrap();
+    let response = streamed(routed_server(primary.address, Some(backup.address))).await;
+    let body = content(response).await;
+    let frames = parse_events(&body);
+    let [Json::Object(created), Json::Object(failed)] = frames.as_slice() else {
+        panic!("{body}")
+    };
+    assert_eq!(created["type"], Json::Text("response.created".to_owned()));
+    assert!(body.contains("discarded"));
+    assert_eq!(failed["type"], Json::Text("response.failed".to_owned()));
+    assert!(!body.contains("response.completed"));
+    primary.finish().unwrap();
+    backup.finish().unwrap();
+}
+
+#[tokio::test]
+async fn failed_response_usage_is_added_to_the_backup_terminal_event() {
+    let failed = FAILED.replace(
+        r#""output":[]"#,
+        r#""output":[],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}"#,
+    );
+    let primary = serve(
+        reply("200 OK", &[SSE], &format!("data: {failed}\n\n")),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let events = estimate_stream("response.completed", None, RESPONSE);
+    let backup = serve(reply("200 OK", &[SSE], &events), Duration::ZERO).unwrap();
+    let response = streamed(routed_server(primary.address, Some(backup.address))).await;
+    let frames = parse_events(&content(response).await);
+    let usage = super::terminal_usage(&frames);
+    for (name, value) in [
+        ("input_tokens", 4_i64),
+        ("output_tokens", 4),
+        ("total_tokens", 8),
+    ] {
+        assert_eq!(usage[name], Json::Number(serde_json::Number::from(value)));
+    }
+    primary.finish().unwrap();
+    backup.finish().unwrap();
 }
