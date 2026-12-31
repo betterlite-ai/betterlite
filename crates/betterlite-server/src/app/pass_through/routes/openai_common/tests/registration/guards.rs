@@ -1,23 +1,19 @@
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
-use std::net::{SocketAddr, TcpListener};
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{Request, State};
+use axum::extract::Request;
 use axum::http::header::{ALLOW, AUTHORIZATION};
 use axum::http::{HeaderValue, Method, Request as HttpRequest, StatusCode};
 use axum::middleware::{from_fn, from_fn_with_state};
-use axum::response::Response;
-use axum::routing::{any, get, post};
+use axum::routing::{any, post};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_server_passthrough::passthrough_common_routes::ports::KeyAuthPort as _;
-use betterlite_server_passthrough::passthrough_openai_routes::socket::{
-    RouteSocket, SocketAuth, SocketRoute, SocketServePort as _,
-};
 use futures_util::FutureExt as _;
 use futures_util::stream::pending;
 use rstest::rstest;
@@ -26,11 +22,12 @@ use serde::Deserialize;
 use tokio::net::TcpListener as AsyncListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use super::super::{MASTER_KEY, MISSING_OPENAI_KEY, built, error_message, master_state, send};
 use super::{BAD_BASE, BAD_BASE_MESSAGE};
+use crate::app::pass_through;
 use crate::app::pass_through::IntakeDone;
 use crate::app::pass_through::ports::vertex::KeyAuthAdapter;
 use crate::app::pass_through::routes::deps::PassThroughState;
@@ -39,8 +36,10 @@ use crate::app::pass_through::routes::openai_common::guards::{
     bounded_intake, end_intake, public_identity,
 };
 use crate::app::pass_through::routes::openai_common::mount;
-use crate::app::pass_through::routes::sockets::SocketPorts;
 use crate::app::pass_through::sockets::tests::support::RawClient;
+use crate::passthrough::route_registration::{
+    PassThroughEndpoint, initialize_pass_through_endpoints,
+};
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::router;
 
@@ -50,6 +49,7 @@ const ALLOWED_IPS: &str = "  allowed_ips: [10.0.0.1]\n  use_x_forwarded_for: tru
 const CUSTOM_HEADER: &str = "  litellm_key_header_name: x-litellm-api-key\n";
 const AUTHORIZATION_HEADER: &str = "  litellm_key_header_name: Authorization\n";
 const FIVE: &str = "GET, POST, PUT, DELETE, PATCH";
+const STALLED_ENDPOINT: &str = r#"{"path": "/openai-common-stalled", "target": "http://127.0.0.1:9/stalled", "methods": ["POST"]}"#;
 const UPGRADE: [(&str, &str); 2] = [("connection", "upgrade"), ("upgrade", "websocket")];
 
 #[derive(Deserialize)]
@@ -215,6 +215,7 @@ async fn a_public_route_keeps_the_request_checks(#[case] caller: &str, #[case] s
 #[case::keyed_native_upload("", "/cohere/v1/files", true)]
 #[case::keyed_gemini_upload("", "/gemini/v1/files", true)]
 #[case::keyed_encoded_prefix("", "/%6Fpenai/v1/files", true)]
+#[case::keyed_shared_template("", "/openai/v1/responses/resp-1", true)]
 #[tokio::test(start_paused = true)]
 async fn a_body_that_never_ends_times_out(
     #[case] settings: &str,
@@ -472,53 +473,53 @@ fn a_configured_authorization_header_stays_as_sent(
     assert!(found.is_none_or(HeaderValue::is_sensitive));
 }
 
-async fn hold_session(socket: Arc<dyn RouteSocket>) -> Response {
-    socket.accept().await.unwrap();
-    socket.send_text("held").await.unwrap();
-    let _closed = socket.receive().await;
-    Response::new(Body::empty())
-}
-
-async fn held(State(ports): State<Arc<SocketPorts>>, request: Request) -> Response {
-    let route: SocketRoute = Box::new(|socket, _key| Box::pin(hold_session(socket)));
-    ports.serve(request, SocketAuth::Route, route).await
-}
-
-async fn listening(app: Router, serving: &mut JoinSet<()>) -> SocketAddr {
-    let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    serving.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    address
-}
-
-// every socket of the mounted family takes its session from the one socket port of the PassThroughState mount reads, so a held session leaves no room for an upgrade on the alias or a files path until it ends, and then the files upgrade reaches the WebSocket route
+// every socket of the mounted family takes its session from the one socket port of the PassThroughState mount reads, so with its one session taken neither the alias nor a files path upgrades, and once it is free the files upgrade reaches the WebSocket route
 #[tokio::test]
 async fn the_files_upgrade_and_the_alias_share_one_socket_capacity() {
     let state = master_state("  max_in_flight_requests_per_worker: 1\n", &[]);
     let ps = PassThroughState::new(&state).unwrap();
+    let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
+    let mounted = listener.local_addr().unwrap();
+    let app = with_key_auth(mount(Router::new(), &ps), &state);
     let mut serving = JoinSet::new();
-    let holder = Router::new()
-        .route("/held", get(held))
-        .with_state(Arc::clone(&ps.sockets));
-    let held_at = listening(holder, &mut serving).await;
-    let mounted = listening(
-        with_key_auth(mount(Router::new(), &ps), &state),
-        &mut serving,
-    )
-    .await;
+    serving.spawn(async move { axum::serve(listener, app).await.unwrap() });
     let bearer = format!("Bearer {MASTER_KEY}");
     let key = [("authorization", bearer.as_str())];
-    let (mut session, first) = RawClient::upgrade(held_at, "/held", &[]).await;
-    assert_eq!(first.status, 101);
-    assert_eq!(session.read_data().await.1, b"held");
+    let session = Arc::clone(&ps.sockets.capacity)
+        .try_acquire_owned()
+        .unwrap();
     let (_files, refused) = RawClient::upgrade(mounted, "/openai/v1/files", &key).await;
     assert_eq!(refused.status, 503);
     let alias_path = "/openai_passthrough/v1/realtime";
     let (_alias, alias) = RawClient::upgrade(mounted, alias_path, &key).await;
     assert_eq!(alias.status, 503);
     drop(session);
-    let freed = timeout(Duration::from_secs(3), ps.sockets.capacity.acquire()).await;
-    drop(freed.unwrap().unwrap());
     let (_next, served) = RawClient::upgrade(mounted, "/openai/v1/batches/batch-1", &key).await;
     assert_eq!(served.status, 101);
+}
+
+// a configured endpoint has no route of this family to end an intake deadline, so the pass-through mount reads its whole body within the 90 seconds itself
+#[tokio::test(start_paused = true)]
+async fn a_configured_endpoint_reads_its_body_within_the_intake() {
+    let state = master_state("", &[]);
+    let endpoint: PassThroughEndpoint = serde_json::from_str(STALLED_ENDPOINT).unwrap();
+    let shared = &state.shared;
+    initialize_pass_through_endpoints(
+        &shared.config_sync.pass_through.routes,
+        &[endpoint],
+        None,
+        &shared.secrets,
+        &shared.environment,
+    )
+    .unwrap();
+    let app = pass_through::mount(Router::new(), &state);
+    let unending = pending::<Result<Bytes, io::Error>>();
+    let request = HttpRequest::builder()
+        .method(Method::POST)
+        .uri("/openai-common-stalled")
+        .body(Body::from_stream(unending))
+        .unwrap();
+    let reply = send(app, request).await;
+    assert_eq!(reply.status, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(error_message(&reply), "request timed out");
 }
