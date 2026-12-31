@@ -42,8 +42,8 @@ use tracing_subscriber::registry;
 
 use super::cooldown_selection::cooldown_state;
 use super::{
-    ANSWER_JSON, AsyncAnswer, Inputs, chunk_content, json, json_request, model_of, object_fields,
-    proxy_seam, router_completion,
+    ANSWER_JSON, AsyncAnswer, Inputs, RouterStream, chunk_content, json, json_request, model_of,
+    object_fields, proxy_seam, router_completion,
 };
 use crate::api::request_intake::{self, IntakeCaller};
 use crate::app::inference::attempt_metadata::tests::logging;
@@ -599,7 +599,33 @@ fn first_choice(body: &Json) -> Option<&RequestMap> {
     choices.first().map(object_fields)
 }
 
-async fn assert_success(result: AsyncAnswer, streamed: bool) {
+async fn assert_stream(mut stream: Box<dyn RouterStream>) {
+    let mut content = String::new();
+    let mut reasons = Vec::new();
+    while let Some(chunk) = stream.next_chunk().await.unwrap() {
+        if let Some(part) = chunk_content(&chunk) {
+            content.push_str(&part);
+        }
+        if let Some(Json::Text(reason)) =
+            first_choice(&chunk).and_then(|choice| choice.get("finish_reason"))
+        {
+            reasons.push(reason.clone());
+        }
+    }
+    stream.close().await;
+    assert_eq!(content, "hi");
+    assert_eq!(reasons, ["stop"]);
+}
+
+async fn check_success(state: &Arc<ServerState>, streamed: bool, mut request: RequestMap) {
+    let completion = router_completion(state).unwrap().completion;
+    let handle = logging(0.0_f64);
+    handle.state.lock().unwrap().stream = Some(streamed);
+    request.insert("stream".to_owned(), Json::Bool(streamed));
+    let result = completion
+        .acompletion(request, Some(&handle), None)
+        .await
+        .unwrap();
     match result {
         AsyncAnswer::Response(body) => {
             assert!(!streamed);
@@ -609,35 +635,32 @@ async fn assert_success(result: AsyncAnswer, streamed: bool) {
             assert_eq!(message["content"], json(r#""hello""#));
             assert_eq!(choice["finish_reason"], json(r#""stop""#));
         }
-        AsyncAnswer::Stream(mut stream) => {
+        AsyncAnswer::Stream(stream) => {
             assert!(streamed);
-            let mut content = String::new();
-            let mut reasons = Vec::new();
-            while let Some(chunk) = stream.next_chunk().await.unwrap() {
-                if let Some(part) = chunk_content(&chunk) {
-                    content.push_str(&part);
-                }
-                if let Some(Json::Text(reason)) =
-                    first_choice(&chunk).and_then(|choice| choice.get("finish_reason"))
-                {
-                    reasons.push(reason.clone());
-                }
-            }
-            stream.close().await;
-            assert_eq!(content, "hi");
-            assert_eq!(reasons, ["stop"]);
+            assert_stream(stream).await;
         }
     }
+    let runtime = state.token_limits.as_ref().unwrap();
+    assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 0);
 }
 
+const FOUNDRY_REJECTED: &str = r#"{"error":{"message":"Extra parameters ['temperature'] are not allowed. Set extra-parameters to 'pass-through'","type":"invalid_request_error"}}"#;
+
 #[rstest]
-#[case::buffered(false)]
-#[case::streamed(true)]
+#[case::buffered(false, "openai/gpt-4o-mini", REJECTED)]
+#[case::streamed(true, "openai/gpt-4o-mini", REJECTED)]
+#[case::foundry(false, "azure_ai/gpt-4o-mini", FOUNDRY_REJECTED)]
 #[tokio::test]
-async fn fallback_cooldown_returns_the_successful_resend(#[case] stream: bool) {
+async fn fallback_cooldown_returns_the_successful_resend(
+    #[case] stream: bool,
+    #[case] model: &str,
+    #[case] rejection: &str,
+) {
     let success = if stream {
         let events = concat!(
-            r#"data: {"id":"c","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#,
+            r#"data: {"id":"c","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}"#,
+            "\n\n",
+            r#"data: {"id":"c","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
             "\n\ndata: [DONE]\n\n"
         );
         reply("200 OK", &[("content-type", "text/event-stream")], events)
@@ -645,30 +668,24 @@ async fn fallback_cooldown_returns_the_successful_resend(#[case] stream: bool) {
         reply("200 OK", &HEADERS, ANSWER_JSON)
     };
     let upstream = serve_each(vec![
-        reply("422 Unprocessable Entity", &HEADERS, REJECTED),
+        reply("422 Unprocessable Entity", &HEADERS, rejection),
         success,
     ])
     .unwrap();
-    let groups = config(upstream.address);
+    let params = format!(
+        "api_base: 'http://{}/v1', api_key: backup-key",
+        upstream.address
+    );
+    let groups = groups_with_backup(upstream.address, model, &params, "backup");
     let state = cooldown_state(&format!(
         "{groups}litellm_settings: {{drop_params: true}}\n"
     ));
-    let completion = router_completion(&state).unwrap().completion;
-    let handle = logging(0.0_f64);
-    handle.state.lock().unwrap().stream = Some(stream);
     let mut request = json_request(BACKUP);
-    request.insert("stream".to_owned(), Json::Bool(stream));
     request.insert("temperature".to_owned(), json("0.5"));
-    let result = completion
-        .acompletion(request, Some(&handle), None)
-        .await
-        .unwrap();
-    assert_success(result, stream).await;
+    check_success(&state, stream, request).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(json_request(&sent[0].body)["temperature"], json("0.5"));
     assert!(!json_request(&sent[1].body).contains_key("temperature"));
-    let runtime = state.token_limits.as_ref().unwrap();
-    assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 0);
 }
 
 #[rstest]
@@ -809,7 +826,9 @@ async fn fallback_cooldown_text_prompt_conversion_precedes_the_timeout_window() 
 async fn fallback_cooldown_keeps_the_text_bridge_answer(#[case] stream: bool) {
     let answer = if stream {
         let events = concat!(
-            r#"data: {"id":"cmpl-1","object":"text_completion","created":7,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","logprobs":null,"finish_reason":"stop"}]}"#,
+            r#"data: {"id":"cmpl-1","object":"text_completion","created":7,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","logprobs":null,"finish_reason":null}]}"#,
+            "\n\n",
+            r#"data: {"id":"cmpl-1","object":"text_completion","created":7,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"","logprobs":null,"finish_reason":"stop"}]}"#,
             "\n\ndata: [DONE]\n\n"
         );
         reply("200 OK", &[("content-type", "text/event-stream")], events)
@@ -819,16 +838,7 @@ async fn fallback_cooldown_keeps_the_text_bridge_answer(#[case] stream: bool) {
     };
     let upstream = serve_each(vec![answer]).unwrap();
     let state = text_state(upstream.address);
-    let completion = router_completion(&state).unwrap().completion;
-    let handle = logging(0.0_f64);
-    handle.state.lock().unwrap().stream = Some(stream);
-    let mut request = json_request(BACKUP);
-    request.insert("stream".to_owned(), Json::Bool(stream));
-    let result = completion
-        .acompletion(request, Some(&handle), None)
-        .await
-        .unwrap();
-    assert_success(result, stream).await;
+    check_success(&state, stream, json_request(BACKUP)).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent[0].line, "POST /v1/completions HTTP/1.1");
     assert_eq!(json_request(&sent[0].body)["stream"], Json::Bool(stream));
