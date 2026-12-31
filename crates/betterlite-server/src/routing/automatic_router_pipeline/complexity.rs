@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::cache_cost_routing::{Config, Raw};
-use betterlite_config::sections::complexity_turn_overrides::KeywordMatching;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::datadog_llm_obs::values::mapping_field;
@@ -15,9 +14,7 @@ use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::complexity_pipeline::turn::{PendingCompaction, Semantic};
 use betterlite_router::complexity_pipeline::{Observations, PipelineError};
 use betterlite_router::complexity_placement_gates::vision::CatalogVision;
-use betterlite_router::complexity_scoring::decision::SavingsBaseline;
 use betterlite_router::complexity_sessions::ports::SessionRequest;
-use betterlite_router::complexity_turn_overrides::semantic::SemanticKeywordIndex;
 use betterlite_router::context_placement::ContextPlacement;
 use betterlite_router::context_placement::facts::CatalogModelInfo;
 use betterlite_router::context_placement::request::OutOfBand;
@@ -28,10 +25,7 @@ use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
-use super::{
-    Attempt, RouterRouteEmbedder, ServerHook, Surface, baseline, caller_request, failure, internal,
-    messages,
-};
+use super::{Attempt, ServerHook, Surface, caller_request, failure, internal, messages, resources};
 use crate::routing::cache_alternatives::CacheAlternatives;
 use crate::routing::cache_alternatives::config::CacheRoutingConfig;
 use crate::routing::cache_cost_routing::CacheCostRoutingService;
@@ -73,37 +67,20 @@ pub(super) async fn route(
         .as_ref()
         .map(|host| CacheCostRoutingService::new(&config, &tier.tiers.labels, &tier, host));
     let routing = cache.as_ref().map(CacheCostRoutingService::routing);
-    let savings = baseline::resolve(attempt, strategy, marker).await;
-    let semantic = keywords(attempt, strategy);
+    let derived = resources::registered(attempt, strategy)?;
     let ports = ComplexityPorts {
         placement: &tier,
         vision: &CatalogVision { catalog },
         eligibility: service.eligibility,
         pins: shared.cache.as_ref(),
-        semantic: semantic.as_ref().map(|index| -> &dyn Semantic { index }),
+        semantic: derived
+            .keywords
+            .as_ref()
+            .map(|index| -> &dyn Semantic { index }),
         cache_cost: routing.as_ref(),
-        savings_baseline: savings.as_ref().map(|value| SavingsBaseline {
-            model: &value.model,
-            deployment_id: value.deployment_id.as_deref(),
-        }),
+        savings_baseline: derived.baseline(attempt, strategy).await,
     };
     attempt.classify(call, strategy, &ports).await
-}
-
-fn keywords(
-    attempt: &Attempt<'_>,
-    strategy: &ComplexityStrategy,
-) -> Option<SemanticKeywordIndex<RouterRouteEmbedder>> {
-    if strategy.turns.keyword_matching != KeywordMatching::Semantic {
-        return None;
-    }
-    SemanticKeywordIndex::new(
-        &strategy.turns,
-        &strategy.resolved.tiers,
-        Arc::clone(&attempt.live.registration.ports.embedder),
-    )
-    .inspect_err(|error| tracing::warn!(%error, "semantic keywords unavailable"))
-    .ok()
 }
 
 fn alternatives<'frame>(

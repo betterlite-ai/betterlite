@@ -20,6 +20,7 @@ use betterlite_router::router_predicates::JsonMap;
 use chrono::{DateTime, Utc};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
+use tokio::task::spawn_blocking;
 use tokio::time::{Instant, timeout};
 
 use crate::proxy_router::tests::router_over;
@@ -246,4 +247,48 @@ async fn only_current_encrypted_task_goes_native(#[case] current: bool) {
     .unwrap();
     assert_eq!(answer.model, "fast");
     assert_eq!(*judge.0.lock().unwrap(), [current.then_some(encrypted)]);
+}
+
+#[tokio::test]
+async fn keyword_indexes_follow_tagged_instances() {
+    use crate::routing::automatic_router_pipeline::resources::slot;
+    use crate::routing::strategy_registration::catalog::{Admission, release};
+
+    let state = state_for(&empty_config());
+    let entries = serde_json::from_str(r#"[
+        {"model_name":"smart","model_info":{"id":"a"},"litellm_params":{"model":"auto_router/complexity_router","tags":["red"],
+            "complexity_router_config":{"tiers":{"SIMPLE":"fast","MEDIUM":"big"},"semantic_keyword_matching":true,
+                "embedding_model":"openai/text-embedding-3-small","keyword_tier_rules":[{"keywords":["bill"],"tier":"SIMPLE"}]}}},
+        {"model_name":"smart","model_info":{"id":"b"},"litellm_params":{"model":"auto_router/complexity_router","tags":["blue"],
+            "complexity_router_config":{"tiers":{"SIMPLE":"fast","MEDIUM":"big"},"semantic_keyword_matching":true,
+                "embedding_model":"openai/text-embedding-3-small","keyword_tier_rules":[{"keywords":["code"],"tier":"MEDIUM"}]}}},
+        {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
+        {"model_name":"big","litellm_params":{"model":"openai/gpt-4o"}}
+    ]"#).unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+    start(&state).await.unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    let snapshot = live.registration.published.load_full();
+    let tagged = &snapshot.complexity.entries["smart"];
+    let left = Arc::clone(live);
+    let red = Arc::clone(&tagged[0].strategy);
+    let pending_slot = spawn_blocking(move || slot(&left, &red));
+    let first = slot(live, &tagged[0].strategy);
+    assert!(first.keywords.is_some());
+    assert!(Arc::ptr_eq(&first, &pending_slot.await.unwrap()));
+    let sibling = slot(live, &tagged[1].strategy);
+    assert!(!Arc::ptr_eq(&first, &sibling));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let marker = &catalog.models[catalog.id_index["a"]];
+    release(live, marker);
+    Admission::default().admit(live, &catalog, marker).unwrap();
+    let replacement = live.registration.published.load_full();
+    let refreshed = &replacement.complexity.entries["smart"];
+    assert!(Arc::ptr_eq(&sibling, &slot(live, &refreshed[0].strategy)));
+    assert!(!Arc::ptr_eq(&first, &slot(live, &refreshed[1].strategy)));
 }
