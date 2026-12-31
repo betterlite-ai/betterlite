@@ -201,23 +201,24 @@ async fn live_bedrock_selection_keeps_the_endpoint_region_and_signing_credential
 }
 
 #[rstest]
-#[case::key(
-    r#""gemini_api_key":"studio-key""#,
-    "x-goog-api-key: studio-key",
-    false
-)]
+#[case::key(r#""gemini_api_key":"studio-key""#, Some("studio-key"), &[])]
 #[case::headers(
     r#""gemini_api_key":{"Authorization":"Bearer studio-map","X-Tenant":"tenant-a"}"#,
-    "authorization: bearer studio-map",
-    true
+    None,
+    &["tenant-a"]
 )]
-#[case::explicit(r#""api_key":"explicit","gemini_api_key":{"Authorization":"Bearer studio-map","X-Tenant":"tenant-a"}"#, "x-goog-api-key: explicit", false)]
-#[case::environment(r#""gemini_api_key":null"#, "x-goog-api-key: environment", false)]
+#[case::repeated_headers(
+    r#""gemini_api_key":{"Authorization":"Bearer studio-map","X-Tenant":"tenant-a","x-tenant":"tenant-b"}"#,
+    None,
+    &["tenant-a", "tenant-b"]
+)]
+#[case::explicit(r#""api_key":"explicit","gemini_api_key":{"Authorization":"Bearer studio-map","X-Tenant":"tenant-a"}"#, Some("explicit"), &[])]
+#[case::environment(r#""gemini_api_key":null"#, Some("environment"), &[])]
 #[tokio::test]
 async fn live_gemini_selection_uses_the_deployment_gemini_api_key(
     #[case] auth: &str,
-    #[case] expected: &str,
-    #[case] uses_map: bool,
+    #[case] key: Option<&str>,
+    #[case] tenants: &[&str],
 ) {
     let upstream = serve(
         reply(
@@ -246,16 +247,17 @@ async fn live_gemini_selection_uses_the_deployment_gemini_api_key(
     let received = upstream.finish().unwrap();
     assert!(received.line.contains("/gemini-2.0-flash:countTokens"));
     let headers = received.head.to_ascii_lowercase();
-    assert!(headers.contains(expected));
-    assert_eq!(headers.contains("x-tenant: tenant-a"), uses_map);
+    let values = |prefix: &str| {
+        headers
+            .lines()
+            .filter_map(|line| line.strip_prefix(prefix))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("x-tenant: "), tenants);
+    assert_eq!(values("x-goog-api-key: "), key.as_slice());
     assert_eq!(
         headers.contains("authorization: bearer studio-map"),
-        uses_map
-    );
-    assert_eq!(headers.contains("x-goog-api-key:"), !uses_map);
-    assert_eq!(
-        headers.contains("x-goog-api-key: environment"),
-        expected.ends_with("environment")
+        key.is_none()
     );
 }
 
