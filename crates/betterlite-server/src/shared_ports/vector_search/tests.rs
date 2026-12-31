@@ -3,12 +3,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_context::resource_config_selection::vector_stores::VectorStoresConfigTag;
 use betterlite_core::api::vector_search_execution::config::Params;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_core::api::vector_store_search::service::VectorStoreConfigs as _;
 use betterlite_openai::vector_stores::Headers;
+use chrono::Utc;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
@@ -59,7 +61,8 @@ async fn vector_search_registry_copy() {
     assert!(search.registry("vs_a").is_none());
     let live = VectorStoreRegistry {
         stores: serde_json::from_str(r#"[{"vector_store_id":"vs_a"},{"vector_store_id":"vs_b"},{"vector_store_id":"vs_a","litellm_credential_name":"notes"}]"#).unwrap(),
-        ..VectorStoreRegistry::default()
+        credentials: Arc::new(CredentialSnapshot::default()),
+        clock: Arc::new(Utc::now),
     };
     let clock = Arc::clone(&live.clock);
     let credentials = Arc::clone(&live.credentials);

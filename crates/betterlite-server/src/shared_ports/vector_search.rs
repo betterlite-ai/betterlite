@@ -29,9 +29,9 @@ pub struct ServerVectorSearch<'state> {
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
     #[error("invalid vector store search settings")]
-    Settings(#[from] SettingsError),
+    Settings(#[source] Box<SettingsError>),
     #[error("vector store search failed")]
-    Search(#[from] VectorStoreSearchError),
+    Search(#[source] Box<VectorStoreSearchError>),
 }
 
 impl ClientSource for ServerVectorSearch<'_> {
@@ -79,9 +79,12 @@ impl<'state> ServerVectorSearch<'state> {
             registry: registry.as_ref(),
             source: self,
             supplied: None,
-            settings: Settings::load(self.environment)?,
+            settings: Settings::load(self.environment)
+                .map_err(|source| SearchError::Settings(Box::new(source)))?,
         };
-        search(&deps, call, log).await.map_err(SearchError::from)
+        search(&deps, call, log)
+            .await
+            .map_err(|source| SearchError::Search(Box::new(source)))
     }
 
     // A later matching record may hold the credential name. Release the read lock before I/O.
