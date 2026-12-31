@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{MatchedPath, Path, Request};
-use axum::http::{Method, Request as HttpRequest, StatusCode};
+use axum::http::{Method, Request as HttpRequest, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::any;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -263,8 +263,15 @@ async fn the_served_key_authenticates_the_deepgram_socket(
     assert_eq!(matches!(answer, ModelAuth::Key(_)), authenticated);
 }
 
-async fn native_echo(matched: MatchedPath, Path(params): Path<BTreeMap<String, String>>) -> String {
-    format!("{} {params:?}", matched.as_str())
+async fn native_echo(
+    matched: MatchedPath,
+    uri: Uri,
+    Path(params): Path<BTreeMap<String, String>>,
+) -> String {
+    let query = uri
+        .query()
+        .map_or_else(String::new, |value| format!("?{value}"));
+    format!("{}{query} {params:?}", matched.as_str())
 }
 
 fn echo_router() -> Router {
@@ -429,8 +436,8 @@ async fn other_methods_on_the_native_paths_reach_the_pass_through(
 )]
 #[case::query(
     Method::GET,
-    "/mistral/v1/%62atches?limit=2",
-    "/{provider}/v1/batches "
+    "/mistral/v1/%62atches?limit=2&after=a%2Fb",
+    "/{provider}/v1/batches?limit=2&after=a%2Fb "
 )]
 #[case::nvidia_item(
     Method::GET,

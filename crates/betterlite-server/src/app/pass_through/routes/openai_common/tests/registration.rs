@@ -122,6 +122,8 @@ async fn provider_routes_answer_through_the_merged_app(#[case] method: Method, #
 #[case::openai_delete(Method::DELETE, "/openai/v1/assistants/a-1")]
 #[case::openai_patch(Method::PATCH, "/openai/v1/assistants/a-1")]
 #[case::alias_get(Method::GET, "/openai_passthrough/v1/models")]
+#[case::alias_list_files(Method::GET, "/openai_passthrough/v1/files")]
+#[case::alias_create_batch(Method::POST, "/openai_passthrough/v1/batches")]
 #[case::alias_post(Method::POST, "/openai_passthrough/v1/responses")]
 #[case::alias_put(Method::PUT, "/openai_passthrough/v1/files")]
 #[case::alias_delete(Method::DELETE, "/openai_passthrough/v1/responses/resp-1")]
