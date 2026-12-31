@@ -1,0 +1,118 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::response::Response;
+use betterlite_config::sections::assistant_keepalive;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_body::JsonObject;
+use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
+use betterlite_server_passthrough::passthrough_azure_milvus::{AzureRelayCall, AzureRouterPort};
+
+use crate::api::proxy_endpoint_support::{ModelNameCatalog, is_known_model};
+use crate::app::pass_through::llm_pipeline::router_hop::RouterHop;
+use crate::first_byte_sse::{ProducedResponse, StreamedResponse, open_sse_before_first_byte};
+use crate::pass_through_lifecycle::handler::keepalive::CommentPingKeepalive;
+use crate::passthrough_route_helpers::models::models_served_by_group;
+use crate::passthrough_route_helpers::router_relay::{
+    RouterRelayCall, RouterRelayDeps, relay_router_model,
+};
+use crate::passthrough_route_helpers::streaming::is_streaming_body;
+use crate::router_views::RouterViews;
+use crate::saml_entrypoints::error::internal_error;
+use crate::sse_error_frames::SseFailure;
+
+const SSE_MEDIA_TYPE: &str = "text/event-stream";
+
+// llm_router for the Azure routes: the router installed at the call answers the catalog questions, and B8640's hop relays
+pub struct AzureRouter {
+    pub hop: Arc<RouterHop>,
+    pub views: Arc<RouterViews>,
+    pub keepalive: assistant_keepalive::Settings,
+}
+
+impl AzureRouter {
+    fn with_lookup<Read, Answer>(&self, read: Read) -> Option<Answer>
+    where
+        Read: for<'lookup> FnOnce(&CatalogLookup<'lookup>) -> Answer,
+    {
+        let view = self.views.current()?;
+        let snapshot = view.router.catalog_snapshot();
+        let indexes = view.router.indexes_snapshot();
+        let queries = view.router.catalog_queries(&snapshot, &indexes);
+        Some(read(&queries.lookup))
+    }
+}
+
+#[async_trait]
+impl AzureRouterPort for AzureRouter {
+    // is_passthrough_request_using_router_model: a failed lookup answers False
+    fn uses_router_model(&self, model: &str) -> bool {
+        let known = self.with_lookup(|lookup| {
+            let catalog: &dyn ModelNameCatalog = lookup;
+            is_known_model(Some(model), Some(catalog))
+        });
+        matches!(known, Some(Ok(true)))
+    }
+
+    fn is_streaming(&self, body: &JsonObject) -> bool {
+        is_streaming_body(&JsonValue::Object(body.clone().into_iter().collect()))
+    }
+
+    fn models_served_by_group(&self, model: &str) -> Vec<String> {
+        match self.with_lookup(|lookup| models_served_by_group(lookup, model)) {
+            Some(Ok(served)) => served.into_iter().collect(),
+            Some(Err(error)) => {
+                tracing::warn!(%error, "the Azure router-model group lookup failed");
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    // open_sse_before_first_byte(_relay_azure_router_model(...)); the route passes no ping interval for a buffered call
+    async fn relay(&self, call: AzureRelayCall) -> Response {
+        let AzureRelayCall {
+            model,
+            endpoint,
+            request,
+            body,
+            streaming,
+            ping_interval_seconds,
+            key,
+        } = call;
+        let hop = Arc::clone(&self.hop);
+        let settings = self.keepalive.clone();
+        let produced = async move {
+            let deps = RouterRelayDeps {
+                router: hop.as_ref(),
+                keepalive: &CommentPingKeepalive,
+                settings: &settings,
+            };
+            let relay = RouterRelayCall {
+                model: &model,
+                endpoint: &endpoint,
+                request,
+                body: &body,
+                streaming,
+                auth: &key,
+            };
+            let answer = relay_router_model(&deps, relay).await;
+            // a plain answer is buffered once the keepalive has opened the stream, so the relay stays a stream
+            Ok::<ProducedResponse, SseFailure>(ProducedResponse::Streaming(
+                StreamedResponse::relayed(answer, "Azure pass-through"),
+            ))
+        };
+        match open_sse_before_first_byte(produced, ping_interval_seconds, SSE_MEDIA_TYPE, None)
+            .await
+        {
+            Ok(response) => response,
+            Err(failure) => {
+                tracing::error!(
+                    ?failure,
+                    "the Azure router-model relay could not open its stream"
+                );
+                internal_error()
+            }
+        }
+    }
+}

@@ -1,0 +1,292 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::body::{Body, to_bytes};
+use axum::extract::Request;
+use axum::http::header::CONTENT_LENGTH;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::assistant_keepalive;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::request_body::Settings as RequestBodySettings;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_body::{JsonObject, RequestBodyError, RequestBodyInput};
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json;
+use betterlite_server_passthrough::passthrough_azure_milvus::{
+    AzureRelayCall, AzureRouterPort as _, BodyError, RequestBodyPort as _,
+};
+use betterlite_server_passthrough::passthrough_openai_routes::ports::{
+    PassThroughRoutePort as _, RouteCall, RouteParams,
+};
+use indexmap::IndexMap;
+use rstest::rstest;
+use serde_json::json;
+
+use super::loaded;
+use crate::app::pass_through::routes::deps::PassThroughState;
+use crate::app::pass_through::routes::vertex_azure::azure_deps::{HandlerRoute, StoredBody};
+use crate::app::pass_through::routes::vertex_azure::azure_router::AzureRouter;
+use crate::app::pass_through::routes::vertex_azure::vertex_deps::endpoint_headers;
+use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
+use crate::passthrough_route_helpers::routes::PassThroughRoutes;
+use crate::routes::tests::state_for;
+
+const ANSWER: &str = r#"{"id":"chatcmpl-b8608","object":"chat.completion","choices":[]}"#;
+
+fn key() -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
+}
+
+fn object(value: JsonValue) -> JsonObject {
+    serde_json::from_value(value).unwrap()
+}
+
+fn posted(body: &str) -> Request {
+    Request::builder()
+        .method("POST")
+        .uri("/milvus/v2/vectordb/entities/search")
+        .header("content-type", "application/json")
+        .header(CONTENT_LENGTH, body.len())
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+fn buffered(body: &str) -> RequestBodyInput {
+    RequestBodyInput {
+        method: "POST".to_owned(),
+        route_path: "/milvus/v2/vectordb/entities/search".to_owned(),
+        headers: BTreeMap::from([("content-type".to_owned(), "application/json".to_owned())]),
+        query_params: BTreeMap::new(),
+        body: body.as_bytes().to_vec(),
+        client_requested_model: None,
+        cached_body: None,
+        form_fields: None,
+    }
+}
+
+fn stored() -> StoredBody {
+    StoredBody {
+        settings: RequestBodySettings::default(),
+    }
+}
+
+fn failure(error: &RequestBodyError) -> BodyError {
+    BodyError {
+        message: error.to_string(),
+        facts: Some(error.facts()),
+    }
+}
+
+#[test]
+fn endpoint_headers_keep_each_configured_headers_map() {
+    let config = loaded(
+        "general_settings:\n  pass_through_endpoints:\n    - path: /first\n      target: http://127.0.0.1:9/first\n      headers:\n        litellm_user_api_key: x-first-key\n    - path: /second\n      target: http://127.0.0.1:9/second\n",
+    );
+    let expected = IndexMap::from([(
+        "litellm_user_api_key".to_owned(),
+        Json::Text("x-first-key".to_owned()),
+    )]);
+    assert_eq!(
+        endpoint_headers(&config.sections.auth_headers),
+        vec![expected]
+    );
+}
+
+#[derive(Default)]
+struct Refusing {
+    seen: Mutex<Vec<(String, String, Option<bool>, Option<String>)>>,
+}
+
+#[async_trait]
+impl PassThroughRoutes for Refusing {
+    async fn call_route(
+        &self,
+        params: PassThroughRouteParams,
+        _call: EndpointCall<'_>,
+    ) -> Result<Response, Box<ProxyException>> {
+        self.seen.lock().unwrap().push((
+            params.endpoint,
+            params.target,
+            params.is_streaming_request,
+            params.custom_llm_provider,
+        ));
+        Err(Box::new(ProxyException::new(ProxyExceptionInit {
+            message: "slow down".to_owned(),
+            error_type: "rate_limit_error".to_owned(),
+            param: None,
+            code: ExceptionCode::Status(429),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        })))
+    }
+}
+
+#[tokio::test]
+async fn handler_route_calls_the_factory_and_answers_what_it_raises() {
+    let routes = Arc::new(Refusing::default());
+    let handler = HandlerRoute {
+        routes: Arc::<Refusing>::clone(&routes),
+    };
+    let params = RouteParams {
+        endpoint: "openai/v1/chat".to_owned(),
+        target: "https://oracle.example/openai/v1/chat".to_owned(),
+        custom_headers: HeaderMap::new(),
+        is_streaming_request: true,
+        custom_llm_provider: Some("azure".to_owned()),
+    };
+    let mut request = posted("{}");
+    let call = RouteCall {
+        request: &mut request,
+        response: Response::new(Body::empty()),
+        key: &key(),
+    };
+    let response = handler.call_route(params, call).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let seen = routes.seen.lock().unwrap().clone();
+    let expected = (
+        "openai/v1/chat".to_owned(),
+        "https://oracle.example/openai/v1/chat".to_owned(),
+        Some(true),
+        Some("azure".to_owned()),
+    );
+    assert_eq!(seen, vec![expected]);
+}
+
+#[rstest]
+#[case::empty("", Ok(JsonObject::new()))]
+#[case::object(r#"{"collectionName": "a"}"#, Ok(object(json!({"collectionName": "a"}))))]
+#[case::list("[1]", Err(failure(&RequestBodyError::NotAnObject)))]
+#[case::invalid("{bad", Err(failure(&RequestBodyError::InvalidJson)))]
+#[tokio::test]
+async fn stored_body_reads_a_body_the_auth_stage_left_unbuffered(
+    #[case] body: &str,
+    #[case] expected: Result<JsonObject, BodyError>,
+) {
+    let mut request = posted(body);
+    assert_eq!(stored().request_body(&mut request).await, expected);
+    let left = to_bytes(request.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(left, body.as_bytes());
+}
+
+#[tokio::test]
+async fn stored_body_reads_the_body_the_auth_stage_buffered() {
+    let mut request = posted("");
+    request
+        .extensions_mut()
+        .insert(buffered(r#"{"model": "oracle-group"}"#));
+    let read = stored().request_body(&mut request).await;
+    assert_eq!(read, Ok(object(json!({"model": "oracle-group"}))));
+}
+
+#[rstest]
+#[case::buffered(true)]
+#[case::unbuffered(false)]
+#[tokio::test]
+async fn stored_body_puts_the_rewritten_body_where_the_handler_reads_it(#[case] auth_read: bool) {
+    let original = r#"{"collectionName": "oracle-index"}"#;
+    let mut request = posted(original);
+    if auth_read {
+        request.extensions_mut().insert(buffered(original));
+    }
+    let rewritten = object(json!({"collectionName": "provider-index"}));
+    stored().set_parsed_body(&mut request, &rewritten);
+    let expected = br#"{"collectionName":"provider-index"}"#;
+    assert!(request.headers().get(CONTENT_LENGTH).is_none());
+    if auth_read {
+        let input = request.extensions().get::<RequestBodyInput>().unwrap();
+        assert_eq!(input.body, expected);
+        assert!(input.cached_body.is_some());
+    }
+    let sent = to_bytes(request.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(sent, expected.as_slice());
+}
+
+fn installed(api_base: &str) -> PassThroughState {
+    let config = loaded(&format!(
+        "model_list:\n  - model_name: oracle-group\n    litellm_params:\n      model: azure/oracle-azure-dep\n      api_base: {api_base}\n      api_key: oracle-b8608-deployment-key\n      api_version: \"2024-10-21\"\n"
+    ));
+    let state = state_for(&config);
+    let construction = RouterConstruction::default();
+    let swapped = state
+        .shared
+        .router
+        .install_from_config(&state.config, false, construction)
+        .unwrap();
+    assert!(swapped);
+    PassThroughState::new(&state).unwrap()
+}
+
+fn adapter(ps: &PassThroughState) -> AzureRouter {
+    AzureRouter {
+        hop: Arc::clone(ps.pipeline.router_hop.as_ref().unwrap()),
+        views: Arc::clone(&ps.pipeline.processor.processor.views.views),
+        keepalive: assistant_keepalive::Settings::default(),
+    }
+}
+
+#[rstest]
+#[case::group("oracle-group", true)]
+#[case::deployment("oracle-azure-dep", false)]
+#[case::unknown("gpt-4o", false)]
+fn azure_router_knows_only_its_model_groups(#[case] model: &str, #[case] known: bool) {
+    let router = adapter(&installed("http://127.0.0.1:9"));
+    assert_eq!(router.uses_router_model(model), known);
+}
+
+#[test]
+fn azure_router_lists_the_models_a_group_serves() {
+    let router = adapter(&installed("http://127.0.0.1:9"));
+    let served = router.models_served_by_group("oracle-group");
+    assert_eq!(served, vec!["oracle-azure-dep".to_owned()]);
+}
+
+#[rstest]
+#[case::streaming(json!({"stream": true}), true)]
+#[case::buffered(json!({"stream": false}), false)]
+#[case::absent(json!({"messages": []}), false)]
+fn azure_router_streams_only_on_a_true_stream_flag(
+    #[case] body: JsonValue,
+    #[case] streaming: bool,
+) {
+    let router = adapter(&installed("http://127.0.0.1:9"));
+    assert_eq!(router.is_streaming(&object(body)), streaming);
+}
+
+#[tokio::test]
+async fn azure_router_relays_through_the_router_hop() {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], ANSWER),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let router = adapter(&installed(&format!("http://{}", upstream.address)));
+    let body = r#"{"messages": [{"role": "user", "content": "Say hello."}]}"#;
+    let request = Request::builder()
+        .method("POST")
+        .uri("/azure/openai/deployments/oracle-group/chat/completions?api-version=2024-10-21")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let call = AzureRelayCall {
+        model: "oracle-group".to_owned(),
+        endpoint: "openai/deployments/oracle-group/chat/completions".to_owned(),
+        request,
+        body: object(json!({"messages": [{"role": "user", "content": "Say hello."}]})),
+        streaming: false,
+        ping_interval_seconds: None,
+        key: key(),
+    };
+    let response = router.relay(call).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let relayed = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(relayed, ANSWER.as_bytes());
+    let sent = upstream.finish().unwrap();
+    assert!(sent.line.contains("chat/completions"), "{}", sent.line);
+}
