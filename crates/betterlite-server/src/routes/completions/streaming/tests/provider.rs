@@ -104,22 +104,25 @@ async fn completion_provider_failure(
         r#"{{"error":{{"message":"{STREAM_FAILURE_MESSAGE}","type":"{expected}","param":"{param}","code":"{status}"}}}}"#
     );
     let terminal: Json = serde_json::from_str(&error).unwrap();
-    for upstream in [typed, in_band] {
-        let (answered, content_type, text) = streamed(upstream).await;
-        assert_eq!(answered, StatusCode::OK, "{text}");
-        assert!(
-            content_type.starts_with("text/event-stream"),
-            "{content_type}"
-        );
-        let written: Vec<Json> = frames(&text)
-            .into_iter()
-            .map(|frame| serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap())
-            .collect();
-        assert_eq!(written.len(), 2, "{text}");
-        assert_eq!(first_text(&written[0]), Some("good"), "{text}");
-        assert_eq!(written[1], terminal, "{text}");
-        assert!(!text.contains("bye"), "{text}");
-        assert!(!text.contains("[DONE]"), "{text}");
-        assert!(!text.contains(PRIVATE), "{text}");
-    }
+    assert_terminal(streamed(typed).await, &terminal);
+    assert_terminal(streamed(in_band).await, &terminal);
+}
+
+// the first text chunk, then the one mapped error frame and nothing after it
+fn assert_terminal((answered, content_type, text): (StatusCode, String, String), terminal: &Json) {
+    assert_eq!(answered, StatusCode::OK, "{text}");
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    let written: Vec<Json> = frames(&text)
+        .into_iter()
+        .map(|frame| serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap())
+        .collect();
+    assert_eq!(written.len(), 2, "{text}");
+    assert_eq!(first_text(&written[0]), Some("good"), "{text}");
+    assert_eq!(&written[1], terminal, "{text}");
+    assert!(!text.contains("bye"), "{text}");
+    assert!(!text.contains("[DONE]"), "{text}");
+    assert!(!text.contains(PRIVATE), "{text}");
 }
