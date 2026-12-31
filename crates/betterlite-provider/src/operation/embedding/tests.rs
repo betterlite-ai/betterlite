@@ -449,6 +449,41 @@ fn row_dimensions_at_the_u32_bounds_are_kept() {
     assert_eq!(merged.dimensions, Some(u32::MAX));
 }
 
+// main.py hands the merged map as extra_headers to some branches, keeps it for the HTTP headers in others and drops it elsewhere
+#[rstest]
+#[case::gemini("gemini", true, true)]
+#[case::vertex("vertex_ai", true, true)]
+#[case::vllm("hosted_vllm", true, true)]
+#[case::oci("oci", true, true)]
+#[case::bedrock("bedrock", true, true)]
+#[case::openai_like("openai_like", true, true)]
+#[case::lm_studio("lm_studio", true, true)]
+#[case::openai("openai", false, true)]
+#[case::mistral("mistral", false, false)]
+#[case::fireworks("fireworks_ai", false, false)]
+fn the_merged_map_reaches_only_the_branches_main_py_gives_it(
+    #[case] slug: &str,
+    #[case] as_extra_headers: bool,
+    #[case] kept: bool,
+) {
+    let body = r#"{"input":"a","headers":{"x-shared":"base"},"extra_headers":{"x-shared":"extra","x-call":"1"}}"#;
+    let (mut merged, mut transport) =
+        merged_request(&request(body), EmbeddingRow::default()).unwrap();
+    assert!(!merged.passthrough.contains_key("extra_headers"));
+    transport.route(slug, &mut merged).unwrap();
+    let sent = merged.passthrough.get("extra_headers");
+    let expected = Headers::from([
+        (String::from("x-shared"), String::from("extra")),
+        (String::from("x-call"), String::from("1")),
+    ]);
+    let encoded = serde_json::to_value(expected).unwrap();
+    assert_eq!(
+        sent.map(|map| serde_json::to_value(map).unwrap()),
+        as_extra_headers.then_some(encoded)
+    );
+    assert_eq!(transport.headers.is_empty(), !kept);
+}
+
 #[test]
 fn a_token_that_is_not_text_is_refused() {
     let given = request(r#"{"input":"a","azure_ad_token":1}"#);
