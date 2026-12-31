@@ -1,0 +1,31 @@
+# The admin publishes two of three groups, and the public page's unauthenticated reads (Content-Type only) of GET /public/model_hub and the list's default query show only those two.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/public_model_hub.tsx#L100-L145
+name: ui-model-hub-model-publish-then-public-lists
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: hub-chat
+      litellm_params: {model: openai/gpt-4o, api_key: oracle-key}
+      model_info: {id: hub-chat-id, mode: chat, max_input_tokens: 64000, max_output_tokens: 4096}
+    - model_name: hub-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_key: oracle-key}
+      model_info: {id: hub-embed-id, mode: embedding, max_input_tokens: 4096}
+    - model_name: hub-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_key: oracle-key}
+env: {STORE_MODEL_IN_DB: "True"}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /model_group/make_public
+      headers: {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body: {model_groups: [hub-chat, hub-embed]}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /public/model_hub, headers: &public {content-type: application/json}, body: null}
+    compare: *same
+  - request: {method: GET, path: "/public/v1/model_hub?page=1&page_size=50&sort=model_group", headers: *public, body: null}
+    compare: *same
