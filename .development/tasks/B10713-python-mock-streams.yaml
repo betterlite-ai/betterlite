@@ -273,5 +273,5 @@ pitfalls:
   - Keep pricing state independent of the client and environment snapshot. Isolate registrations in tests so later catalog assertions stay deterministic.
 review_level: standard
 budget:
-  max_changed_lines: 1100
+  max_changed_lines: 1250
   max_new_expects: 0
