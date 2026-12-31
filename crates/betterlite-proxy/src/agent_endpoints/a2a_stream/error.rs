@@ -17,10 +17,10 @@ pub enum MessageError<Bridge> {
 
 // Transport errors can retain a URL with credentials. Keep the cause available only through the typed source.
 impl<Bridge> Debug for MessageError<Bridge> {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Agent(_) => formatter.write_str("MessageError::Agent"),
-            Self::Bridge(_) => formatter.write_str("MessageError::Bridge"),
+            Self::Agent(_) => f.write_str("MessageError::Agent"),
+            Self::Bridge(_) => f.write_str("MessageError::Bridge"),
         }
     }
 }

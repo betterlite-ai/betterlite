@@ -45,22 +45,23 @@ impl A2aRuntime {
         });
     }
 
-    pub(super) fn log_reply(&self, logging: &mut LoggingState, response: Json) {
+    pub(super) fn log_reply(
+        &self,
+        logging: &mut LoggingState,
+        response: Json,
+    ) -> Result<(), LoggingStateError> {
         let reply = FullReply {
             result: SuccessResult::Typed(response),
             answered_at: logging
                 .completion_start_time
                 .unwrap_or_else(|| self.success.handler.clock.now()),
         };
-        match self.take_logging(logging) {
-            Ok(state) => {
-                self.success.log_full_reply(&state, reply);
-                if let Some(setup) = Context::current().get::<Arc<Setup>>() {
-                    let _queued = setup.deferred.set(());
-                }
-            }
-            Err(error) => tracing::warn!(%error, "the agent success log was not queued"),
+        let state = self.take_logging(logging)?;
+        self.success.log_full_reply(&state, reply);
+        if let Some(setup) = Context::current().get::<Arc<Setup>>() {
+            let _queued = setup.deferred.set(());
         }
+        Ok(())
     }
 
     // Both A2A ports lend the log at the end of the call. The tracked callback needs to own it after the request returns.

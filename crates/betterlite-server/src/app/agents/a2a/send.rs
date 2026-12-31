@@ -74,7 +74,9 @@ impl AgentSend for A2aSend {
         let Some(reply) = logging.parked.assembled.take() else {
             return;
         };
-        self.runtime.log_reply(logging, reply.response);
+        if let Err(error) = self.runtime.log_reply(logging, reply.response) {
+            tracing::warn!(%error, "the agent success log was not queued");
+        }
     }
 }
 
