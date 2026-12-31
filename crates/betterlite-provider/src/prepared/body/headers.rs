@@ -1,5 +1,5 @@
 pub(crate) mod sources;
-mod wire;
+pub(crate) mod wire;
 pub(crate) use self::sources::{
     HeaderSource, OrderedHeaders, insert_headers, insert_ordered_secret_defaults, insert_sources,
     mark_sensitive, merge_header_entries, merged_sources, supplied_error,
@@ -42,26 +42,16 @@ fn configured(headers: &Headers, params: &Params) -> Result<Protected, Completio
     let affinity = serde_json::to_vec(params)
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .map_err(|error| invalid(error.to_string()))?;
-    let names = headers
-        .keys()
-        .map(|name| (name.clone(), String::new()))
-        .collect();
-    let updated = add_provider_affinity_header(&names, &affinity)
+    let names = headers.keys().map(|name| (name.clone(), String::new()));
+    let updated = add_provider_affinity_header(&names.collect(), &affinity)
         .map_err(|error| invalid(error.to_string()))?;
-    let merged: Protected = updated
+    Ok(updated
         .into_iter()
         .map(|(key, generated)| {
             let value = headers.get(&key).unwrap_or(&generated);
             (key, HeaderSecret(SecretString::from(value.as_str())))
         })
-        .collect();
-    check_size(
-        "extra_headers",
-        merged
-            .iter()
-            .map(|(key, value)| key.len().saturating_add(value.0.expose_secret().len())),
-    )?;
-    Ok(merged)
+        .collect())
 }
 
 impl TextHeaders {
@@ -97,15 +87,14 @@ impl TextHeaders {
         } else {
             request.scoped_headers.prepare(provided, params, provider)?
         };
-        // The text reader limits the count to 256. The chat transport also budgets 60 KiB.
-        let left = merged
+        let mut lengths = merged
             .iter()
-            .try_fold(0x0000_F000_usize, |bytes, (key, value)| {
-                bytes
-                    .checked_sub(key.len())?
-                    .checked_sub(value.0.expose_secret().len())
-            });
-        if left.is_none() {
+            .map(|(name, value)| name.len().saturating_add(value.0.expose_secret().len()));
+        check_size("extra_headers", lengths.clone())?;
+        if lengths
+            .try_fold(0x0000_F000_usize, usize::checked_sub)
+            .is_none()
+        {
             return Err(CompletionFailure {
                 status: 400,
                 error_type: Some(String::from("invalid_request_error")),

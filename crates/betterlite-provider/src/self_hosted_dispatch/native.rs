@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::OrderedHeaders;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Error as IoError;
@@ -50,7 +51,7 @@ pub struct ChatCall {
     // the route asked for a stream, so a buffered upstream still becomes frames
     pub(super) stream: bool,
     pub(super) api_base: Option<String>,
-    pub(super) headers: Option<BTreeMap<String, String>>,
+    pub(super) headers: OrderedHeaders<'static>,
     pub(super) optional_params: Object,
     pub(super) messages: Vec<Message>,
     pub(super) timeout: Duration,

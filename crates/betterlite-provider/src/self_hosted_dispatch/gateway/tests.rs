@@ -982,19 +982,4 @@ async fn serve_reply(listener: TcpListener, content_type: &str, reply: &str) -> 
     request
 }
 
-#[tokio::test]
-async fn text_headers() {
-    use crate::prepared::tests::text_headers as fixture;
-    let runtime = server_runtime(NO_SETTINGS, &[]);
-    let built = deployment("http://host:8000/v1", Some("sk-own"), Some(&runtime));
-    let operation = chat(Some("g"), false);
-    let prepared = fixture::supplied(&operation)
-        .scope(async {
-            Provider::SelfHosted(SelfHosted::HostedVllm)
-                .prepare(&operation, &built, &catalog())
-                .unwrap()
-        })
-        .await;
-    let sent = http_of(&prepared);
-    fixture::wire(&sent.headers, &sent.body);
-}
+mod text_headers;

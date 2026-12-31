@@ -157,7 +157,7 @@ fn self_hosted_finish(
     Ok(())
 }
 
-fn sources_map(sources: OrderedHeaders<'_>) -> Result<HeaderMap, OperationError> {
+pub(crate) fn sources_map(sources: OrderedHeaders<'_>) -> Result<HeaderMap, OperationError> {
     let mut headers = HeaderMap::new();
     insert_sources(&mut headers, sources)?;
     Ok(headers)

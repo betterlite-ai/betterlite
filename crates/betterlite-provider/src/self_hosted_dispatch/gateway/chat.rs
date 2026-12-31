@@ -1,4 +1,5 @@
-use crate::prepared::body::headers::CallerHeaders as _;
+use crate::prepared::TextHeaders;
+use crate::prepared::body::headers::{CallerHeaders as _, sources::generated_sources};
 use betterlite_openai::request::HeaderEntries;
 use std::collections::BTreeMap;
 
@@ -70,12 +71,17 @@ pub(super) fn prepare(
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let request = &operation.request;
-    let caller_headers = request.caller_headers().map_err(supplied_error)?;
-    let ordered = request.caller_entries().map_err(supplied_error)?;
+    let caller_headers = if member.is_native() {
+        request.supplied_headers()
+    } else {
+        request.caller_headers()
+    }
+    .map_err(supplied_error)?;
     let resolved = prepare.resolved(&optional, &messages, caller_headers.as_ref())?;
     if member.is_native() {
         return Ok(native_request(prepare, operation, messages, resolved));
     }
+    let ordered = request.caller_entries().map_err(supplied_error)?;
     let (url, headers) = prepare.wire(
         resolved.api_base.as_deref(),
         resolved.api_key.as_ref(),
@@ -100,13 +106,19 @@ fn native_request(
     messages: Vec<Message>,
     resolved: Resolved,
 ) -> PreparedRequest {
+    let mut headers = TextHeaders::current()
+        .map(|text| text.sources())
+        .unwrap_or_default();
+    for (name, value) in generated_sources(resolved.headers.unwrap_or_default()) {
+        headers.entry(name).or_insert(value);
+    }
     let call = ChatCall {
         member: prepare.member,
         model: prepare.deployment.model.clone(),
         client_model: operation.request.model.clone(),
         stream: prepare.stream,
         api_base: resolved.api_base,
-        headers: resolved.headers,
+        headers,
         optional_params: resolved.optional_params,
         messages,
         timeout: prepare.deployment.timeout,
