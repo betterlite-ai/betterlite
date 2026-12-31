@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -9,6 +10,7 @@ use axum::extract::{Extension, State};
 use axum::http::header::{CONTENT_TYPE, HOST};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::auth_context::testing::master_caller;
@@ -21,6 +23,8 @@ use crate::api::rerank_routes::routes as rerank_routes;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
+use crate::routes::rerank::routes as routed_rerank;
+use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 const CACHE_KEY: &str = "x-litellm-cache-key";
@@ -41,6 +45,8 @@ const TEXT_EVENTS: &str = concat!(
 const RERANK_ANSWER: &str = r#"{"id":"provider-id","results":[{"index":1,"relevance_score":0.2,"document":{"text":"b"}},{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":5}}"#;
 const TRANSCRIPT: &str = r#"{"text":"Cached hello."}"#;
 const BOUNDARY: &str = "cache-family-boundary";
+const NO_CACHE: &str = r#","cache":{"no-cache":true}"#;
+const NO_STORE: &str = r#","cache":{"no-store":true}"#;
 
 // a provider that answers every request with one reply and keeps each request body
 #[derive(Clone)]
@@ -64,7 +70,10 @@ struct Gateway {
     _provider: JoinSet<()>,
 }
 
-async fn boot(model: &str, content_type: &'static str, reply: &'static str) -> Gateway {
+async fn upstream(
+    content_type: &'static str,
+    reply: &'static str,
+) -> (SocketAddr, Arc<Mutex<Vec<Bytes>>>, JoinSet<()>) {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let provider = Provider {
         content_type,
@@ -74,12 +83,15 @@ async fn boot(model: &str, content_type: &'static str, reply: &'static str) -> G
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut serving = JoinSet::new();
-    let upstream = Router::new().fallback(recorded).with_state(provider);
-    serving.spawn(async move { axum::serve(listener, upstream).await.unwrap() });
-    let (app, state, _logging) = hooked_app(model, address, "").await;
+    let recording = Router::new().fallback(recorded).with_state(provider);
+    serving.spawn(async move { axum::serve(listener, recording).await.unwrap() });
+    (address, sent, serving)
+}
+
+// litellm.cache set to a local cache, then the router boot that turns cache_responses on once it is set
+fn cache_on(state: &ServerState) {
     let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
     state.shared.cache_reinit.init_cache(&params).unwrap();
-    // the router boot turns cache_responses on once litellm.cache is set
     let construction = RouterConstruction::default();
     let router = &state.shared.router;
     assert!(
@@ -87,6 +99,38 @@ async fn boot(model: &str, content_type: &'static str, reply: &'static str) -> G
             .install_from_config(&state.config, true, construction)
             .unwrap()
     );
+}
+
+async fn boot(model: &str, content_type: &'static str, reply: &'static str) -> Gateway {
+    let (address, sent, serving) = upstream(content_type, reply).await;
+    let (app, state, _logging) = hooked_app(model, address, "").await;
+    cache_on(&state);
+    Gateway {
+        app,
+        state,
+        address,
+        sent,
+        _provider: serving,
+    }
+}
+
+// the no-router branch over the booted gateway, or the production routes mounted after the router boot, as the lifespan orders them
+async fn rerank_gateway(routed: bool) -> Gateway {
+    if !routed {
+        let mut gateway = boot(TEXT_MODEL, JSON, RERANK_ANSWER).await;
+        let routes = rerank_routes(&gateway.state, None);
+        gateway.app = routes.layer(Extension(master_caller()));
+        return gateway;
+    }
+    let (address, sent, serving) = upstream(JSON, RERANK_ANSWER).await;
+    let source = format!(
+        "model_list:\n  - model_name: reranker\n    litellm_params:\n      model: hosted_vllm/rerank-model\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\n"
+    );
+    let lookup = BTreeMap::new();
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let state = state_for(&config);
+    cache_on(&state);
+    let app = routed_rerank(&state).layer(Extension(master_caller()));
     Gateway {
         app,
         state,
@@ -129,11 +173,15 @@ impl Gateway {
         bodies.map(Result::unwrap).collect()
     }
 
-    fn rerank(&self, extra: &str) -> Request<Body> {
-        let base = format!("http://{}/v1/rerank", self.address);
-        let body = format!(
-            r#"{{"model":"hosted_vllm/rerank-model","query":"q","documents":["a","b"],"api_base":"{base}"{extra}}}"#
-        );
+    // without a router the body names the provider model and its base, with one it names the model group
+    fn rerank(&self, routed: bool, extra: &str) -> Request<Body> {
+        let target = if routed {
+            r#""model":"reranker""#.to_owned()
+        } else {
+            let base = format!("http://{}/v1/rerank", self.address);
+            format!(r#""model":"hosted_vllm/rerank-model","api_base":"{base}""#)
+        };
+        let body = format!(r#"{{{target},"query":"q","documents":["a","b"]{extra}}}"#);
         let mut request = posted("/v1/rerank", &body);
         let host = HeaderValue::from_static("proxy.local");
         request.headers_mut().insert(HOST, host);
@@ -201,15 +249,22 @@ async fn text_stream_replays_as_sse() {
 }
 
 #[rstest]
-#[case::repeat("", 1)]
-#[case::no_cache(r#","cache":{"no-cache":true}"#, 2)]
+#[case::repeat(false, "", "", 1)]
+#[case::no_cache(false, "", NO_CACHE, 2)]
+#[case::no_store(false, NO_STORE, "", 2)]
+#[case::routed_repeat(true, "", "", 1)]
+#[case::routed_no_cache(true, "", NO_CACHE, 2)]
+#[case::routed_no_store(true, NO_STORE, "", 2)]
 #[tokio::test(flavor = "multi_thread")]
-async fn rerank_second_call(#[case] extra: &str, #[case] calls: usize) {
-    let mut gateway = boot(TEXT_MODEL, JSON, RERANK_ANSWER).await;
-    let routes = rerank_routes(&gateway.state, None);
-    gateway.app = routes.layer(Extension(master_caller()));
-    let (first, missed) = gateway.send(gateway.rerank("")).await;
-    let (second, answered) = gateway.send(gateway.rerank(extra)).await;
+async fn rerank_second_call(
+    #[case] routed: bool,
+    #[case] first_extra: &str,
+    #[case] second_extra: &str,
+    #[case] calls: usize,
+) {
+    let gateway = rerank_gateway(routed).await;
+    let (first, missed) = gateway.send(gateway.rerank(routed, first_extra)).await;
+    let (second, answered) = gateway.send(gateway.rerank(routed, second_extra)).await;
     let sent = gateway.sent_bodies();
     assert_eq!(sent.len(), calls);
     assert!(!first.contains_key(CACHE_KEY));
@@ -217,7 +272,8 @@ async fn rerank_second_call(#[case] extra: &str, #[case] calls: usize) {
     let answered_answer: JsonValue = serde_json::from_str(&answered).unwrap();
     let missed_answer: JsonValue = serde_json::from_str(&missed).unwrap();
     assert_eq!(answered_answer["results"], missed_answer["results"]);
-    assert!(!sent.concat().contains("no-cache"), "{sent:?}");
+    // the cache controls stay at the gateway
+    assert!(!sent.concat().contains(r#""cache""#), "{sent:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

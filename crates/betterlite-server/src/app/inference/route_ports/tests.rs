@@ -39,6 +39,7 @@ use opentelemetry::Context;
 use rstest::rstest;
 use serde::Deserialize;
 use tokio::net::TcpListener;
+use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
@@ -697,6 +698,8 @@ async fn rerank_retry_requires_query() {
         clock: Arc::new(SdkRuntime {
             start: Instant::now(),
         }),
+        cache: Arc::new(OnceCell::new()),
+        server: Arc::downgrade(&state),
     };
     let request =
         serde_json::from_str(r#"{"model":"hosted_vllm/primary-rerank","documents":["a"]}"#)

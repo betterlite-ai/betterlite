@@ -1,43 +1,42 @@
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use serde::Serialize;
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step};
 
-use super::{RerankCache, RerankRouteState};
+use super::{RerankCache, RerankRouter};
 
 // litellm.arerank(**data) under the client decorator: a hit answers without the provider, a miss stores its answer
-pub(super) async fn direct_rerank(
-    state: &RerankRouteState,
+pub(crate) async fn direct_rerank<Data: Serialize + Sync>(
+    cache: Option<&RerankCache>,
+    sdk: &dyn RerankRouter,
     args: AsyncRerankArgs,
-    hooked: &RequestData,
+    hooked: &Data,
 ) -> Result<RerankResponse, RerankException> {
-    let mut attempt = rerank_attempt(state.cache.as_ref(), hooked, &args.model).await;
-    if let Some(cache) = attempt.as_mut()
-        && let Found::Hit { answer, cache_key } = cache.found().await
+    let mut attempt = rerank_attempt(cache, hooked, &args.model).await;
+    if let Some(lookup) = attempt.as_mut()
+        && let Found::Hit { answer, cache_key } = lookup.found().await
         && let Some(response) = hit_response(answer, cache_key)
     {
         return Ok(response);
     }
-    let response = state.sdk.arerank(args).await?;
-    if let Some(cache) = attempt.as_deref() {
-        store_rerank(cache, &response);
-    }
+    let response = sdk.arerank(args).await?;
+    store_rerank(attempt.as_deref(), &response);
     Ok(response)
 }
 
 // without a router the kwargs are the request alone, so the lookup runs whenever a cache exists
-async fn rerank_attempt(
+async fn rerank_attempt<Data: Serialize + Sync>(
     cache: Option<&RerankCache>,
-    hooked: &RequestData,
+    hooked: &Data,
     model: &str,
 ) -> Option<Box<CacheAttempt>> {
     let route = cache?;
@@ -54,7 +53,10 @@ async fn rerank_attempt(
 }
 
 // B4302's RerankResponse, with the key the handler stamped on its hidden params for the cache key header
-fn hit_response(answer: CachedAnswer, cache_key: Option<String>) -> Option<RerankResponse> {
+pub(crate) fn hit_response(
+    answer: CachedAnswer,
+    cache_key: Option<String>,
+) -> Option<RerankResponse> {
     let AnswerShape::Body(body) = answer.shape else {
         return None;
     };
@@ -76,7 +78,11 @@ fn hit_response(answer: CachedAnswer, cache_key: Option<String>) -> Option<Reran
     Some(response)
 }
 
-fn store_rerank(cache: &CacheAttempt, response: &RerankResponse) {
+// wrapper_async stores the provider's answer after the call
+pub(crate) fn store_rerank(attempt: Option<&CacheAttempt>, response: &RerankResponse) {
+    let Some(cache) = attempt else {
+        return;
+    };
     match serde_json::to_value(response).and_then(serde_json::from_value::<Json>) {
         Ok(body) => cache.store(&CacheableResult::Rerank(body)),
         Err(error) => tracing::warn!(%error, "the answer was not stored in the response cache"),

@@ -3,10 +3,11 @@ pub(crate) mod router_rerank;
 mod tests;
 pub(crate) mod vector_store;
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::message::set_class_message;
@@ -25,11 +26,16 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use betterlite_tokenizer::count::runtime::runtime_counter;
+use tokio::sync::OnceCell;
 
 use crate::api::rerank_routes::RerankRouter as _;
+use crate::api::rerank_routes::cached::{hit_response, store_rerank};
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
+use crate::app::inference::response_cache::step::FormedCall;
+use crate::app::inference::response_cache::{CacheStepSlot, Found, cache_step};
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
@@ -50,6 +56,9 @@ struct RerankTarget {
     direct: DirectRerank,
     metadata: AttemptMetadata,
     clock: Arc<dyn WrapperClock>,
+    cache: CacheStepSlot,
+    // held weakly, as the router's access and budget checks hold it, so the router keeps no cycle
+    server: Weak<ServerState>,
 }
 
 pub(crate) fn rerank_executor(
@@ -64,6 +73,8 @@ pub(crate) fn rerank_executor(
             direct: DirectRerank::from_server(state),
             metadata: router_metadata(state)?,
             clock: Arc::clone(&clock),
+            cache: Arc::new(OnceCell::new()),
+            server: Arc::downgrade(state),
         }),
         source: Arc::<RouterHandle>::clone(&seam.router),
         cooldowns: Arc::clone(&runtime.cooldowns),
@@ -125,6 +136,14 @@ impl CallTarget for RerankTarget {
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
         let start = self.clock.now();
+        let mut attempt = self.cache_attempt(&request, logging).await;
+        if let Some(lookup) = attempt.as_mut()
+            && let Found::Hit { answer, cache_key } = lookup.found().await
+            && let Some(response) = hit_response(answer, cache_key)
+        {
+            // wrapper_async returns a hit before update_response_metadata
+            return answer_body(&response).map(CallOutcome::Response);
+        }
         let args = rerank_args(&request)
             .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
         let model = args.model.clone();
@@ -134,6 +153,7 @@ impl CallTarget for RerankTarget {
             set_class_message(&mut class, exception.message);
             CallError::from(class)
         })?;
+        store_rerank(attempt.as_deref(), &response);
         let mut body = answer_body(&response)?;
         let update = MetadataUpdate {
             logging,
@@ -156,6 +176,23 @@ impl CallTarget for RerankTarget {
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
         self.call(request, logging).await
+    }
+}
+
+impl RerankTarget {
+    // the client decorator around the litellm.arerank Router._arerank calls keys it on the kwargs the router formed
+    async fn cache_attempt(
+        &self,
+        request: &RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Option<Box<CacheAttempt>> {
+        let server = self.server.upgrade()?;
+        let step = cache_step(&self.cache, &server).await?;
+        step.begin_formed(FormedCall {
+            call_type: CachingSupportedCallType::Arerank,
+            args: request,
+            logging: logging.map(|log| Arc::clone(&log.state)),
+        })
     }
 }
 
