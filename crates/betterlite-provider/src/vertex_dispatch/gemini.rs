@@ -6,6 +6,7 @@ use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::vertex_completion_dispatch::Resolution;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexRejection,
 };
@@ -51,11 +52,10 @@ where
     let non_default: Object =
         serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
     let (model, capability_provider) = studio_capability(&request.model, request.entry);
-    let snapshot = runtime.capabilities.catalog.load();
     let lookup = CatalogLookup {
-        catalog: Arc::clone(&snapshot.catalog),
+        catalog: runtime.capabilities.catalog.load(),
     };
-    let optional_params = mapped_options(&non_default, model, settings, &lookup.catalog)?;
+    let optional_params = mapped_options(&non_default, model, settings, &lookup.catalog.catalog)?;
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     litellm_params.insert(String::from("model"), Json::Text(model.to_owned()));
@@ -86,7 +86,7 @@ async fn run_call<Fetch>(
     client: &ProxiedClient,
     request: &VertexChatRequest,
     call: &GeminiCall<'_>,
-    lookup: &CatalogLookup,
+    lookup: &CatalogLookup<CatalogSnapshot>,
 ) -> Result<VertexChatAnswer, VertexChatFailure>
 where
     Fetch: RemoteMediaFetcher + Sync,
@@ -101,7 +101,7 @@ where
         pooled: Arc::clone(&runtime.clients.pooled),
     };
     let deps = CallDeps {
-        catalog: &lookup.catalog,
+        catalog: &lookup.catalog.catalog,
         llm: &runtime.llm,
         clients: &clients,
         capabilities: lookup,

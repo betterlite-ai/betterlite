@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::vertex::VertexDispatchSettings;
@@ -13,8 +12,11 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Extra;
-use betterlite_models::reload::CatalogInput;
-use betterlite_models::source::CatalogStore;
+use betterlite_models::model_capability_predicates::{
+    CapabilityPredicates as _, CapabilityRequest, NamedCapability,
+};
+use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
     VertexChatRequest, VertexEntry, VertexRejection,
@@ -28,68 +30,70 @@ use betterlite_vertex::legacy_prediction::google::GooglePredictionClient;
 use betterlite_vertex::model_policy::capabilities::{
     CapabilityKind, CapabilityLookupError, ModelCapabilityLookup,
 };
+use futures_util::FutureExt as _;
 
 use crate::adapters::vertex_agent_stream::transport::StreamTransport;
 use crate::vertex_partner_dispatch::ProductionHandlers;
+use crate::vertex_partner_dispatch::claude::request::Runtime;
 
 use super::convert;
 use super::error::warn_rejection;
 use super::execution::LegacyState;
 use super::{execution, gemini, live_reads, partner, route};
 
-// The typed index and the raw Claude flags share this order; a known model without the flag is false.
-pub fn provider_capability<T, Flag>(
-    entries: &BTreeMap<String, T>,
-    model: &str,
-    provider: &str,
-    flag: Flag,
-) -> Option<bool>
-where
-    Flag: Fn(&str, &T) -> Option<bool>,
-{
-    let prefix = format!("{provider}/");
-    let bare = model.strip_prefix(&prefix).unwrap_or(model);
-    let qualified = format!("{prefix}{bare}");
-    let mut known = false;
-    for name in [qualified.as_str(), bare] {
-        let found = entries.get_key_value(name).or_else(|| {
-            let folded = name.to_lowercase();
-            entries.iter().find(|(key, _)| key.to_lowercase() == folded)
-        });
-        if let Some((key, record)) = found {
-            known = true;
-            if let Some(value) = flag(key, record) {
-                return Some(value);
-            }
-        }
-    }
-    known.then_some(false)
-}
-
 // The model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
 pub struct CatalogLookup<Source = ModelCatalog> {
     pub catalog: Arc<Source>,
 }
 
-impl<Source: CatalogInput> ModelCapabilityLookup for CatalogLookup<Source> {
+impl ModelCapabilityLookup for CatalogLookup {
     fn supports(
         &self,
         kind: CapabilityKind,
         model: &str,
         provider: &str,
     ) -> Result<bool, CapabilityLookupError> {
-        let catalog = Arc::clone(&self.catalog).current_catalog();
-        provider_capability(&catalog.lookup, model, provider, |_key, canonical| {
-            let entry = catalog.entries.get(canonical.as_ref())?;
-            let tooling = &entry.fields.capabilities.tooling;
-            match kind {
-                CapabilityKind::SystemMessages => tooling.supports_system_messages,
-                CapabilityKind::ResponseSchema => tooling.supports_response_schema,
-            }
+        let qualified = format!("{provider}/{model}");
+        let entry = [qualified.as_str(), model]
+            .into_iter()
+            .find_map(|name| self.catalog.lookup.get(name))
+            .and_then(|canonical| self.catalog.entries.get(canonical.as_ref()))
+            .ok_or_else(|| CapabilityLookupError {
+                message: format!("the model catalog has no entry for {qualified}"),
+            })?;
+        let tooling = &entry.fields.capabilities.tooling;
+        Ok(match kind {
+            CapabilityKind::SystemMessages => tooling.supports_system_messages.unwrap_or(false),
+            CapabilityKind::ResponseSchema => tooling.supports_response_schema.unwrap_or(false),
         })
-        .ok_or_else(|| CapabilityLookupError {
-            message: format!("the model catalog has no entry for {provider}/{model}"),
-        })
+    }
+}
+
+// supports_system_messages and supports_response_schema over one call's snapshot, through B2221's _supports_factory port
+impl ModelCapabilityLookup for CatalogLookup<CatalogSnapshot> {
+    fn supports(
+        &self,
+        kind: CapabilityKind,
+        model: &str,
+        provider: &str,
+    ) -> Result<bool, CapabilityLookupError> {
+        let tables = Runtime::new(&self.catalog);
+        let (resolution, mut keys) = (tables.resolution(), ModelCostKeys::default());
+        let mut capabilities = tables.capabilities(&mut keys, &resolution);
+        let request = CapabilityRequest {
+            model,
+            custom_llm_provider: Some(provider),
+        };
+        // Without live metadata or HF reads the lookup finishes on its first poll.
+        let answer = match kind {
+            CapabilityKind::SystemMessages => capabilities
+                .supports_factory(&request, NamedCapability::SystemMessages.key())
+                .now_or_never(),
+            CapabilityKind::ResponseSchema => capabilities
+                .supports_response_schema(&request)
+                .now_or_never(),
+        };
+        Ok(answer.unwrap_or(false))
     }
 }
 

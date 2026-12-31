@@ -27,7 +27,7 @@ use self::selection::{
 use crate::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 
-mod claude;
+pub(crate) mod claude;
 mod compatible;
 mod count;
 mod entry;

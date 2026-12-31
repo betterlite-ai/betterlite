@@ -16,7 +16,7 @@ use rstest::rstest;
 use serde_json::json;
 
 use super::super::GatewayRouterMessages;
-use super::super::cache::GatewayCache;
+use super::super::host::GatewayHost;
 use super::{
     GatewayMessagesDispatch, MESSAGE, answer_of, answering, anthropic_config, clock, error_of,
     load, no_interceptors, object, raw_snapshot, text_of,
@@ -42,12 +42,10 @@ async fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() 
     let on = GatewayMessagesDispatch::new(&state_in(&config, enabled), no_interceptors(), clock());
     let off = GatewayMessagesDispatch::new(&state_for(&load("")), no_interceptors(), clock());
     assert!(
-        cache_control_marks(&on.parts.host.as_ref().unwrap().current().cache)
-            .contains("cache_control")
+        cache_control_marks(&on.parts.host.as_ref().unwrap().current()).contains("cache_control")
     );
     assert!(
-        !cache_control_marks(&off.parts.host.as_ref().unwrap().current().cache)
-            .contains("cache_control")
+        !cache_control_marks(&off.parts.host.as_ref().unwrap().current()).contains("cache_control")
     );
 }
 
@@ -59,7 +57,7 @@ async fn db_override_enable_anthropic_prompt_caching() {
     let state = state_for(&config);
     let overrides = &state.shared.config_sync.runtime_overrides;
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let cache = &dispatch.parts.host.as_ref().unwrap().current().cache;
+    let cache = &dispatch.parts.host.as_ref().unwrap().current();
     assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
     overrides.set(ENABLED, json!(false));
     assert!(!cache_control_marks(cache).contains("cache_control"));
@@ -85,7 +83,7 @@ async fn db_override_anthropic_prompt_caching_ttl() {
     let state = state_in(&config, environment);
     let overrides = &state.shared.config_sync.runtime_overrides;
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let cache = &dispatch.parts.host.as_ref().unwrap().current().cache;
+    let cache = &dispatch.parts.host.as_ref().unwrap().current();
     assert!(!cache_control_marks(cache).contains("cache_control"));
     overrides.set(ENABLED, json!(true));
     assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
@@ -110,7 +108,7 @@ async fn db_override_anthropic_prompt_caching_ttl_router() {
     ));
     let seam = proxy_seam(&state).unwrap();
     let router = GatewayRouterMessages::new(&state, &seam).unwrap();
-    let cache = &router.parts.host.as_ref().unwrap().current().cache;
+    let cache = &router.parts.host.as_ref().unwrap().current();
     assert!(!cache_control_marks(cache).contains("ttl"));
     let overrides = &state.shared.config_sync.runtime_overrides;
     overrides.set(TTL, json!("1h"));
@@ -157,7 +155,7 @@ async fn the_map_selects_the_breakpoint_dialect_for_a_bare_model(
         provenance: CatalogProvenance::default(),
     }));
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let cache = &dispatch.parts.host.as_ref().unwrap().current().cache;
+    let cache = &dispatch.parts.host.as_ref().unwrap().current();
     let messages: Vec<Json> = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
     let mut kwargs = serde_json::from_str(
         r#"{"cache_control_injection_points":[{"location":"message","role":"user","index":null,"control":null}]}"#,
@@ -189,7 +187,6 @@ async fn qualified_cache_policy_follows_a_swapped_cost_map() {
         let mut kwargs = IndexMap::new();
         let outcome = hosts
             .current()
-            .cache
             .maybe_inject_cache_control(CacheControlRequest {
                 messages: &messages,
                 system: None,
@@ -215,11 +212,11 @@ async fn qualified_cache_policy_follows_a_swapped_cost_map() {
     assert!(!marked());
 }
 
-pub(super) fn cache_control_marks(cache: &GatewayCache) -> String {
+pub(super) fn cache_control_marks(host: &GatewayHost) -> String {
     let messages: Vec<Json> =
         serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
     let mut kwargs = IndexMap::new();
-    let outcome = cache
+    let outcome = host
         .maybe_inject_cache_control(CacheControlRequest {
             messages: &messages,
             system: None,
@@ -245,7 +242,6 @@ async fn messages_reuses_the_runtime_catalog_and_pins_cache_facts_during_a_call(
     let snapshot = runtime.model_cost.load();
     let raw = runtime.catalogs.current(&snapshot);
     assert!(Arc::ptr_eq(&before.anthropic.source, &raw));
-    assert!(Arc::ptr_eq(&before.cache.raw, &raw));
     assert!(Arc::ptr_eq(&before.anthropic.map, &snapshot.cost_map));
     assert!(Arc::ptr_eq(&before.anthropic.catalog, &snapshot.catalog));
     state.shared.model_cost.store(Arc::default());
@@ -254,7 +250,10 @@ async fn messages_reuses_the_runtime_catalog_and_pins_cache_facts_during_a_call(
         &before.anthropic.patterns,
         &after.anthropic.patterns
     ));
-    assert!(!Arc::ptr_eq(&before.cache.raw, &after.cache.raw));
+    assert!(!Arc::ptr_eq(
+        &before.anthropic.source,
+        &after.anthropic.source
+    ));
     assert!(Arc::ptr_eq(
         &before.anthropic.packaged,
         &after.anthropic.packaged
@@ -269,8 +268,8 @@ async fn messages_reuses_the_runtime_catalog_and_pins_cache_facts_during_a_call(
         ),
         Some(false)
     );
-    assert!(cache_control_marks(&before.cache).contains("cache_control"));
-    assert!(!cache_control_marks(&after.cache).contains("cache_control"));
+    assert!(cache_control_marks(&before).contains("cache_control"));
+    assert!(!cache_control_marks(&after).contains("cache_control"));
 }
 
 #[tokio::test]

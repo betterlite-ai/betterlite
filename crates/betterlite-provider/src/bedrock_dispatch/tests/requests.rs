@@ -816,3 +816,26 @@ async fn the_live_lookup_names_the_matched_cost_map_key() {
     let missing = lookup.bedrock_model_info("unknown").await.unwrap();
     assert!(missing.fields.is_empty());
 }
+
+// a reloaded entry without the strict flag reads the packaged one under the key the live lookup matched
+#[rstest]
+#[case::packaged_off("anthropic.claude-opus-4-7", false)]
+#[case::unknown_default("anthropic.claude-unlisted", true)]
+#[tokio::test]
+async fn reloaded_strict_tools(#[case] model: &str, #[case] strict: bool) {
+    let mut inputs = deployment();
+    inputs.model = format!("converse/{model}");
+    let shared = inputs.anthropic.as_ref().unwrap();
+    let source =
+        format!(r#"{{"{model}":{{"litellm_provider":"bedrock_converse","mode":"chat"}}}}"#);
+    shared.model_cost.store(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+        catalog: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    }));
+    let tools = r#""tools":[{"type":"function","function":{"name":"lookup","strict":true,"parameters":{"type":"object","properties":{}}}}]"#;
+    let prepared = with_params(&inputs, tools, BedrockChat::Runtime, false);
+    let (_, _, body) = signed_call(&inputs, prepared).await;
+    let sent = serde_json::to_string(&body).unwrap();
+    assert_eq!(sent.contains(r#""strict":true"#), strict);
+}

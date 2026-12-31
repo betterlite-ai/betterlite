@@ -989,9 +989,9 @@ async fn gateway_cache_follows_a_swapped_cost_map() {
     store.store(Arc::default());
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let hosts = dispatch.parts.host.as_ref().unwrap();
-    assert!(!cache_tests::cache_control_marks(&hosts.current().cache).contains("cache_control"));
+    assert!(!cache_tests::cache_control_marks(&hosts.current()).contains("cache_control"));
     store.store(raw_snapshot(
         br#"{"claude-sonnet-4-5":{"supports_prompt_caching":true}}"#,
     ));
-    assert!(cache_tests::cache_control_marks(&hosts.current().cache).contains("cache_control"));
+    assert!(cache_tests::cache_control_marks(&hosts.current()).contains("cache_control"));
 }

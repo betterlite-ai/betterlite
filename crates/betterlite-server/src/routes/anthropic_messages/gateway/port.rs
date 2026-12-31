@@ -107,7 +107,7 @@ impl NativeRequest {
             selector: &parts.selector,
             provider: &host.anthropic,
             bridge: &bridge,
-            cache: &host.cache,
+            cache: &**host,
             mcp,
             catalogs: &catalogs,
         };

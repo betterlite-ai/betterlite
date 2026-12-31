@@ -58,7 +58,7 @@ pub(super) async fn dispatch_with(
         .current();
     let request = projection::entry_request(data, parts.settings.default_max_tokens)?;
     let seams = MessagesEntrySeams {
-        cache: &host.cache,
+        cache: &*host,
         provider_resolution: &host.anthropic,
         pre_request_hooks: &hooks.sdk.pre_request,
         search_short_circuits: &hooks.sdk.search,

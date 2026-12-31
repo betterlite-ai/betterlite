@@ -2,7 +2,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use chrono::{DateTime, Utc};
 
-use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog};
+use crate::catalog::{BundledCatalog, CatalogEntry, CatalogError, ModelCatalog};
 use crate::model_metadata_resolution::names::ModelCostMap;
 use crate::provider_defaults_a::policies::ModelSets;
 use crate::provider_model_sets::ProviderModelSets;
@@ -142,6 +142,7 @@ impl CatalogStore {
         self.sets.get(snapshot, |loaded, previous| {
             let mut sets = previous.cloned().unwrap_or_default();
             sets.add_known_models(&loaded.catalog);
+            sets.add_known_models(&alias_rows(&loaded.catalog));
             sets
         })
     }
@@ -151,9 +152,28 @@ impl CatalogStore {
         let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
         // LiteLLM folds every adopted map, even when another reload precedes the next lookup.
         drop(self.model_sets(&snapshot));
-        Arc::make_mut(&mut current.publishers).add_known_models(&snapshot.catalog);
+        let publishers = Arc::make_mut(&mut current.publishers);
+        publishers.add_known_models(&snapshot.catalog);
+        publishers.add_known_models(&alias_rows(&snapshot.catalog));
         current.snapshot = snapshot;
     }
+}
+
+// LiteLLM expands each alias into a key of its own, so the model sets name an alias beside its canonical entry
+fn alias_rows(catalog: &ModelCatalog) -> ModelCatalog {
+    let mut aliases = ModelCatalog::default();
+    for (alias, canonical) in &catalog.lookup {
+        if alias.as_str() != canonical.as_ref()
+            && let Some(entry) = catalog.entries.get(canonical.as_ref())
+        {
+            let row = CatalogEntry {
+                name: alias.clone(),
+                ..entry.clone()
+            };
+            aliases.entries.insert(alias.clone(), row);
+        }
+    }
+    aliases
 }
 
 mod tests;

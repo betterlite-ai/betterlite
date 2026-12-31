@@ -19,7 +19,6 @@ use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_anthropic::params::DEFAULT_MAX_TOKENS;
 use betterlite_anthropic::request::{AnthropicRequest, BillingHeader};
-use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::decisions::Json;
@@ -46,13 +45,14 @@ pub(super) async fn prepare(
     call: &HandlerCall,
     handlers: &ProductionHandlers,
 ) -> Result<PreparedRequest, VertexAiError> {
-    let runtime = Runtime::new(&call.snapshot, handlers);
+    let runtime = Runtime::new(&call.snapshot);
+    let source = handlers.catalogs.current(&call.snapshot);
     let mut keys = ModelCostKeys::default();
     let resolution = runtime.resolution();
     let mut capabilities = runtime.capabilities(&mut keys, &resolution);
     let catalogs = CatalogSources {
         patterns: &handlers.patterns,
-        runtime: &runtime.source,
+        runtime: &source,
         packaged: &handlers.catalogs.packaged,
     };
     let fetcher = fetcher(client)?;
@@ -80,9 +80,9 @@ pub(super) async fn prepare(
         })
 }
 
-struct Runtime<'call> {
+// The tables a capability check reads beside one snapshot, with no configured names, live metadata or HF reads
+pub(crate) struct Runtime<'call> {
     snapshot: &'call CatalogSnapshot,
-    source: Arc<RawCatalog>,
     provider_catalog: Catalog,
     empty_names: BTreeSet<String>,
     empty_environment: BTreeMap<String, String>,
@@ -90,7 +90,7 @@ struct Runtime<'call> {
 }
 
 impl<'call> Runtime<'call> {
-    fn resolution(&self) -> ResolutionContext<'_> {
+    pub(crate) fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: &self.snapshot.catalog,
             known_model_names: &self.empty_names,
@@ -102,7 +102,7 @@ impl<'call> Runtime<'call> {
         }
     }
 
-    fn capabilities<'stack>(
+    pub(crate) fn capabilities<'stack>(
         &'stack self,
         keys: &'stack mut ModelCostKeys,
         resolution: &'stack ResolutionContext<'stack>,
@@ -127,11 +127,9 @@ impl<'call> Runtime<'call> {
         }
     }
 
-    fn new(snapshot: &'call Arc<CatalogSnapshot>, handlers: &ProductionHandlers) -> Self {
-        let source = handlers.catalogs.current(snapshot);
+    pub(crate) fn new(snapshot: &'call CatalogSnapshot) -> Self {
         Self {
             snapshot,
-            source,
             provider_catalog: Catalog::new(),
             empty_names: BTreeSet::new(),
             empty_environment: BTreeMap::new(),

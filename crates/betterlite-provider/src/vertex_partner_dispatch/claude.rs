@@ -40,7 +40,7 @@ use uuid::Uuid;
 use super::logging::PartnerLogging;
 use super::{HandlerCall, ProductionHandlers, VertexPartnerResult};
 
-mod request;
+pub(crate) mod request;
 mod tests;
 
 pub(super) async fn execute(

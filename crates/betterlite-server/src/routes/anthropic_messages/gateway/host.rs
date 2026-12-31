@@ -80,12 +80,10 @@ impl GatewayHosts {
     // All stages of one dispatch keep this host, even if a reload races an upstream call.
     pub(super) fn current(&self) -> Arc<GatewayHost> {
         let snapshot = self.model_cost.load();
-        self.current.get(&snapshot, |loaded, _previous| {
+        self.current.get(&snapshot, |_loaded, _previous| {
             let anthropic = self.provider(&snapshot);
             GatewayHost {
                 cache: GatewayCache {
-                    map: Arc::clone(&loaded.cost_map),
-                    raw: Arc::clone(&anthropic.source),
                     startup: self.startup,
                     overrides: Arc::clone(&self.overrides),
                     environment: self.environment.clone(),

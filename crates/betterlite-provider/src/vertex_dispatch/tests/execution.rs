@@ -521,9 +521,8 @@ async fn a_legacy_buffered_call_answers_a_model_response() {
     assert_eq!(completed.usage.total, 12);
 }
 
-// LiteLLM maps a publisher model's options with VertexGeminiConfig before the non-Gemini handler builds its predict call
-#[tokio::test]
-async fn legacy_publisher_dispatch_follows_a_swapped_cost_map() {
+// The options a legacy stream of the model sends once the store held the source and then an empty map
+async fn legacy_stream_options(source: &str, model: &str) -> Extra {
     let predictions = FakePredictions::new("hello");
     let mut optional_params = Extra::new();
     optional_params.insert(
@@ -533,17 +532,14 @@ async fn legacy_publisher_dispatch_follows_a_swapped_cost_map() {
     optional_params.insert(String::from("stream"), Json::Bool(true));
     optional_params.insert(String::from("stream_options"), Json::Object(Extra::new()));
     let runtime = composed();
-    let publisher = model_catalog(
-        r#"{"chat-live":{"litellm_provider":"vertex_ai-chat-models","mode":"chat"}}"#,
-    );
     runtime
         .capabilities
         .catalog
-        .store(Arc::new(CatalogSnapshot::from(publisher)));
+        .store(Arc::new(CatalogSnapshot::from(model_catalog(source))));
     runtime.capabilities.catalog.store(Arc::default());
     let answer = legacy_with(
         &runtime,
-        &request("chat-live", true),
+        &request(model, true),
         &resolution_with_options(Route::Legacy, optional_params),
         &predictions,
         &dispatch_settings(),
@@ -554,16 +550,37 @@ async fn legacy_publisher_dispatch_follows_a_swapped_cost_map() {
         panic!("a chat stream answers with frames");
     };
     let _published = all_frames(&mut frames).await;
-    let seen = predictions.seen();
+    predictions.seen().swap_remove(0).options
+}
+
+// LiteLLM maps a publisher model's options with VertexGeminiConfig before the non-Gemini handler builds its predict call
+#[tokio::test]
+async fn legacy_publisher_dispatch_follows_a_swapped_cost_map() {
+    let options = legacy_stream_options(
+        r#"{"chat-live":{"litellm_provider":"vertex_ai-chat-models","mode":"chat"}}"#,
+        "chat-live",
+    )
+    .await;
     assert!(matches!(
-        seen[0].options.get("max_output_tokens"),
+        options.get("max_output_tokens"),
         Some(Json::Number(number)) if number.as_i64() == Some(5)
     ));
-    assert_eq!(seen[0].options.get("max_tokens"), None);
-    assert_eq!(seen[0].options.get("stream_options"), None);
-    assert_eq!(seen[0].options.get("stream"), None);
-    chat_streaming_body("hi", &seen[0].options)
-        .expect("the mapped options fit the prediction binder");
+    assert_eq!(options.get("max_tokens"), None);
+    assert_eq!(options.get("stream_options"), None);
+    assert_eq!(options.get("stream"), None);
+    chat_streaming_body("hi", &options).expect("the mapped options fit the prediction binder");
+}
+
+// LiteLLM's add_known_models walks the expanded map, so an alias joins its entry's publisher set
+#[tokio::test]
+async fn a_publisher_alias_maps_its_options() {
+    let options = legacy_stream_options(
+        r#"{"chat-canonical":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","aliases":["chat-alias"]}}"#,
+        "chat-alias",
+    )
+    .await;
+    assert_eq!(options.get("max_tokens"), None);
+    assert!(options.contains_key("max_output_tokens"));
 }
 
 // a model outside the publisher sets copies the caller's OpenAI names into its custom endpoint instance
