@@ -8,6 +8,7 @@ use crate::keepalive_interval::DeploymentLookup;
 use crate::shared_stream::call::SharedSource;
 
 use super::MessagesCallError;
+use super::agents::{AgentBridge, AgentRoute};
 
 pub enum MessagesOutcome {
     Message {
@@ -66,6 +67,19 @@ pub trait MessagesRouting: DeploymentLookup + Send + Sync {
         specific_deployment: bool,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError>;
+
+    async fn route_agent(
+        &self,
+        data: JsonMap,
+        route: Option<&AgentRoute>,
+        is_proxy_admin: bool,
+        bridge: AgentBridge<'_>,
+    ) -> Option<Result<MessagesOutcome, MessagesCallError>> {
+        match route {
+            Some(agents) => agents.invoke(data, is_proxy_admin, bridge).await,
+            None => self.a2a_agent(data).await,
+        }
+    }
 
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>>;
 }

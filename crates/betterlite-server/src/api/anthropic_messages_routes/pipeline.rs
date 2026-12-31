@@ -13,10 +13,12 @@ use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
+use crate::app::agents::services::AgentServices;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
+use crate::messages_call::agents::AgentRoute;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
@@ -40,6 +42,7 @@ pub(crate) struct MessagesPipeline {
     pub(crate) success: SuccessExit,
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) streams: Arc<dyn MessagesStreams>,
+    pub(crate) agents: Arc<AgentServices>,
     pub(crate) calls: MessagesCallParts,
     pub(crate) router_slot: Option<Arc<RouterViews>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
@@ -79,7 +82,7 @@ impl MessagesPipeline {
                     .map(str::to_owned)
             });
         let request_value = JsonValue::Object(data.clone());
-        let (routing, steps) = self.call_steps();
+        let (routing, steps) = self.call_steps(&key);
         let keepalive = self.settings.keepalive.as_ref();
         let interval = routing
             .as_deref()
@@ -172,7 +175,10 @@ impl MessagesPipeline {
     }
 
     // route_request reads llm_router on every call, so a router installed after startup reaches the next request
-    fn call_steps(&self) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
+    fn call_steps(
+        &self,
+        key: &MessagesKey,
+    ) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
         let installed = self
             .router_slot
             .as_ref()
@@ -189,7 +195,12 @@ impl MessagesPipeline {
             mock: self.calls.mock,
             user_model: self.calls.user_model.clone(),
         };
-        (routing, MessagesCallSteps::new(ROUTE_TYPE, parts))
+        let mut steps = MessagesCallSteps::new(ROUTE_TYPE, parts);
+        steps.agents = Some(AgentRoute {
+            services: Arc::clone(&self.agents),
+            caller: Arc::new(key.auth.clone()),
+        });
+        (routing, steps)
     }
 }
 

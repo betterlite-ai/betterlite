@@ -21,6 +21,7 @@ use crate::api::anthropic_messages_routes::handler;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
+use crate::app::agents::services::AgentServices;
 
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::route_pre_call::MessagesStep;
@@ -62,6 +63,7 @@ fn messages_router(state: &Arc<ServerState>, success: SuccessExit) -> Router {
         user_model: None,
     };
     let parts = MessagesRouteParts {
+        agents: Arc::new(AgentServices::new(&state.config, &state.shared)),
         success,
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
         streams: Arc::new(ProxyMessagesStreams {
