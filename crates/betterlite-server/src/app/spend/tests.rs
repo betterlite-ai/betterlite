@@ -22,6 +22,8 @@ use betterlite_auth::spend_reseed::cache::ReseedCache as _;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::spend_storage::{ENV_MAX_PROMPT_LENGTH, ENV_STORE_PROMPTS, SpendUpdates};
 use betterlite_config::types::Config;
+use betterlite_db::database_refresh::handle::PoolProvider as _;
+use betterlite_db::database_refresh::native::NativePoolProvider;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::redis_spend::log_row::SpendLogValue;
@@ -66,7 +68,9 @@ use crate::budget_services::tests::support::counter;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::proxy_router::tests::{router_from_config, router_over};
-use crate::routes::tests::{ReplicaPair, empty_config, router, state_for, state_over};
+use crate::routes::tests::{
+    ReplicaPair, ServingDatabase, empty_config, router, state_for, state_over,
+};
 use crate::routing::prompt_affinity::tests::{event as success_event, payload};
 use crate::routing::routing_budgets::tests::{install_local, shutdown};
 use crate::spend::callbacks::logger::CALLBACK_NAME;
@@ -645,7 +649,12 @@ async fn reports_failures_resolve_key_and_team_from_auth_stores() {
     "#,
     )
     .await;
-    let state = state_over(&empty_config(), Some(db.stores.clone()));
+    let config = empty_config();
+    let url = &db.writer.options.url;
+    let pool = NativePoolProvider.build(url, None).unwrap();
+    let mut database = ServingDatabase::new(&config, Arc::new(pool), url);
+    database.stores.reader = Arc::clone(&db.stores.reader);
+    let state = state_over(&config, database);
     let settings = SpendRuntimeSettings::from_policy(
         &state.config.sections.spend_storage,
         &state.shared.environment,
