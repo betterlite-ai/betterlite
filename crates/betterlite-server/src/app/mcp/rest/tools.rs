@@ -45,6 +45,7 @@ use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_semantic::SemanticTextIndex;
+use betterlite_server_mcp::mcp::catalog_guard::guard::GuardrailHook;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
 use betterlite_server_mcp::mcp::ops_listing::{backend::Backend, credentials::Credentials};
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
@@ -157,7 +158,7 @@ impl Ports {
             .await
             .map_err(|error| RestAccessError::Port(error.to_string()))
     }
-    async fn scan(&self) -> ScanSettings {
+    pub(in crate::app::mcp) async fn scan(&self) -> ScanSettings {
         let mut scan = self.scan.clone();
         let live = self.mcp.core.registry.servers.read().await;
         let servers = live.get_registry();
@@ -265,7 +266,6 @@ pub(super) fn router(services: Ports) -> Router {
     if Handle::try_current().is_ok() {
         startup::install(registry, &ports.upstream.listing);
     }
-    let network = state.trusted_network.settings.as_ref().clone();
     let calls = ToolCallState {
         ports: Arc::clone(&ports),
         logs: Arc::clone(&ports),
@@ -274,21 +274,29 @@ pub(super) fn router(services: Ports) -> Router {
             step: pre_call_step(state),
         }),
         registry: Arc::clone(&registry.servers),
-        network: network.clone(),
+        network: state.trusted_network.settings.as_ref().clone(),
     };
-    mcp_rest_tools::mount(ToolListState {
-        ports: Arc::clone(&ports),
-        hook: Arc::new(guard::Guard(Arc::clone(&ports.hooks), None)),
+    mcp_rest_tools::mount(list_state(ports, None))
+        .merge(mcp_rest_tool_execution::mount(calls).route_layer(map_response(tool_reply)))
+}
+
+pub(in crate::app::mcp) fn list_state(
+    ports: Arc<Ports>,
+    caller: Option<&UserAPIKeyAuth>,
+) -> ToolListState<Ports, impl GuardrailHook + Send + Sync + '_> {
+    let registry = &ports.state.shared.mcp_registry;
+    ToolListState {
+        hook: Arc::new(guard::Guard(Arc::clone(&ports.hooks), caller)),
         registry: Arc::clone(&registry.servers),
-        network,
+        network: ports.state.trusted_network.settings.as_ref().clone(),
         server_prefix: registry.prefixes.clone(),
         catalog_prefix: PrefixPolicy {
             separator: registry.prefixes.separator.clone(),
             short_prefix_enabled: registry.prefixes.short_prefix_enabled,
         },
         scan: ports.scan.clone(),
-    })
-    .merge(mcp_rest_tool_execution::mount(calls).route_layer(map_response(tool_reply)))
+        ports,
+    }
 }
 
 async fn tool_reply(response: Response) -> Response {

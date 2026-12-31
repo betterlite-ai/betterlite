@@ -15,7 +15,7 @@ use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_guardrails::guardrail_metadata::{
     RequestData as GuardrailData, logging_caching_headers,
 };
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::Json;
@@ -91,7 +91,7 @@ pub(crate) struct StreamCaller {
 pub(crate) struct DeploymentSlot(pub(crate) usize);
 
 pub(crate) struct ChatStreamInput<'input> {
-    pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, StreamReadError>>,
     pub(crate) upstream_headers: &'input HeaderMap,
     pub(crate) caller: StreamCaller,
     pub(crate) deployment: &'input ChatDeployment,

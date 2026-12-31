@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::operation::text_completion::{ChatCallAnswer, TextCompletionFailure};
-use betterlite_core::operation::text_stream::TextStreamAnswer;
+use betterlite_core::operation::text_completion::ChatCallAnswer;
+use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamFailure};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -30,7 +30,7 @@ pub(super) struct StreamExits {
 
 impl StreamExits {
     // _log_stream_failure_and_raise bills the chunks seen so far and logs the failure, then the generator awaits post_call_failure_hook
-    async fn observe(&self, item: &Result<Json, TextCompletionFailure>) {
+    async fn observe(&self, item: &Result<Json, TextStreamFailure>) {
         let Some(failure) = self.kept_or_raised(item) else {
             return;
         };
@@ -47,13 +47,13 @@ impl StreamExits {
     }
 
     // a chat chunk joins the log the end of stream assembles; a broken read and the provider's error event raise instead
-    fn kept_or_raised(&self, item: &Result<Json, TextCompletionFailure>) -> Option<StreamFailure> {
+    fn kept_or_raised(&self, item: &Result<Json, TextStreamFailure>) -> Option<StreamFailure> {
         let chunk = match item {
             Ok(Json::Object(chunk)) => chunk,
             Ok(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
                 return None;
             }
-            Err(failed) => return Some(relay_failure(&failed.message)),
+            Err(failed) => return Some(relay_failure(failed)),
         };
         let reported = chunk.get("error");
         if matches!(reported, None | Some(Json::Null)) {
