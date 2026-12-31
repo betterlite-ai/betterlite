@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::str::from_utf8;
 
@@ -77,8 +78,18 @@ fn credential_names() -> SensitiveDataMasker {
 fn sensitive(name: &str, classifier: &SensitiveDataMasker) -> bool {
     let clean = name.replace(['\t', '\r', '\n'], "");
     let decoded = percent_decode_str(&clean).decode_utf8_lossy();
-    classifier.is_sensitive_key(&decoded, &[])
-        || classifier.is_sensitive_key(&camel_to_snake(&decoded), &[])
+    let normalized = camel_to_snake(&decoded).replace('-', "_");
+    // Usage counters and challenge endpoints describe the request and do not carry a credential.
+    if matches!(
+        normalized.as_str(),
+        "token_count" | "authorization_uri" | "authorization_url" | "authorization_endpoint"
+    ) {
+        return false;
+    }
+    if let Some(prefix) = normalized.strip_suffix("_token_count") {
+        return classifier.is_sensitive_key(prefix, &[]);
+    }
+    classifier.is_sensitive_key(&decoded, &[]) || classifier.is_sensitive_key(&normalized, &[])
 }
 
 // A field can hold a nested URL. Preserve the original spelling up to the credential value.
@@ -88,8 +99,15 @@ fn credential_prefix<'text>(
 ) -> Option<&'text str> {
     let mut rest = field;
     while let Some((before, value)) = rest.split_once('=') {
-        let name = before.rsplit(['?', '#', ';', ' ']).next()?;
-        if sensitive(name, classifier) {
+        let name = before.rsplit(['?', '#', ';', '&']).next()?.trim();
+        // In prose or a challenge, distinguish a credential suffix from attributes such as authorization_uri.
+        let candidate = match name.rsplit_once(char::is_whitespace) {
+            Some((_, attribute)) => attribute.rsplit(['_', '-']).next()?,
+            None => name,
+        };
+        if sensitive(candidate, classifier)
+            || (name.contains(['\t', '\r', '\n']) && sensitive(name, classifier))
+        {
             return field.get(..field.len().checked_sub(value.len())?);
         }
         rest = value;
@@ -97,17 +115,47 @@ fn credential_prefix<'text>(
     None
 }
 
+// Decode only for inspection. Bound repeated encoding work and withhold deeper nesting.
+fn encoded_credentials(value: &str, classifier: &SensitiveDataMasker) -> bool {
+    let mut current = Cow::Borrowed(value);
+    for _ in 0..4_u8 {
+        let Cow::Owned(decoded) = percent_decode_str(&current).decode_utf8_lossy() else {
+            return false;
+        };
+        if credential_prefix(&decoded, classifier).is_some() {
+            return true;
+        }
+        current = Cow::Owned(decoded);
+    }
+    current.contains('%')
+}
+
 fn mask_keys(text: &str, classifier: &SensitiveDataMasker) -> String {
-    let base = mask_api_base(text);
-    if !base.contains('=') {
-        return base;
+    // Use the URL masker for user information. Query classification also accounts for usage metadata.
+    let (location, query) = text.split_at(text.find('?').unwrap_or(text.len()));
+    let base = if location.contains('@') {
+        let mut stripped = mask_api_base(location);
+        stripped.push_str(query);
+        Cow::Owned(stripped)
+    } else {
+        Cow::Borrowed(text)
+    };
+    if !base.contains(['=', '%']) {
+        return base.into_owned();
     }
     let mut output = String::with_capacity(base.len());
     for (index, field) in base.split('&').enumerate() {
         if index != 0 {
             output.push('&');
         }
-        if let Some(prefix) = credential_prefix(field, classifier) {
+        let (name, value) = field.split_once('=').unwrap_or((field, ""));
+        if encoded_credentials(name, classifier) {
+            output.push_str("*****");
+            continue;
+        }
+        if encoded_credentials(value, classifier) {
+            output.push_str(&mask_sensitive_info(&format!("{name}=*****")));
+        } else if let Some(prefix) = credential_prefix(field, classifier) {
             output.push_str(&mask_sensitive_info(&format!("{prefix}*****")));
         } else {
             output.push_str(&mask_sensitive_info(field));

@@ -198,10 +198,10 @@ with (
     patch.dict(sys.modules, {'betterlite._native': native}),
     patch.object(sys, 'path', [*paths, *sys.path]),
 ):
-    from betterlite.exceptions import APIError, BadRequestError, InternalServerError, RateLimitError
+    from betterlite.exceptions import APIError, AuthenticationError, BadRequestError, InternalServerError, RateLimitError
     check = TestCase()
     status, text = reply
-    expected = {503: APIError, 400: BadRequestError, 502: InternalServerError, 429: RateLimitError}
+    expected = {503: APIError, 400: BadRequestError, 401: AuthenticationError, 502: InternalServerError, 429: RateLimitError}
     with check.assertRaises(expected[status]) as raised:
         fail(status, text)
     error = raised.exception
@@ -213,11 +213,14 @@ with (
     check.assertEqual(error.response.status_code, status)
     check.assertEqual(error.response.headers['x-request-id'], 'vertex-42')
     check.assertEqual(error.response.headers['set-cookie'], 'REDACTED')
-    check.assertEqual(error.response.headers['location'], '/errors?accessToken=*****&bearer%54%6F%6B%65%6E=*****&retry=1')
+    check.assertEqual(error.response.headers['location'], '/errors?accessToken=*****&bearer%54%6F%6B%65%6E=*****&next=*****&retry=1')
+    if status == 401:
+        challenge = 'Bearer authorization_uri=\"https://login.example/tenant\", scope=\"fine_tuning\"'
+        check.assertEqual(error.response.headers['www-authenticate'], challenge)
     check.assertIs(error.request, error.response.request)
     check.assertEqual(error.request.method, 'GET' if status == 429 else 'POST')
     content = text.replace('\"private-value\"', 'private-value').replace('private-value', '[REDACTED_API_KEY]')
-    if 'api_key' in text or 'idToken' in text or 'bearerToken' in text:
+    if 'api_key' in text or 'idToken' in text or 'bearerToken' in text or 'accessToken' in text:
         content = text.replace('private-value', 'REDACTED')
     if status == 503 and text.startswith('{') and 'invalid key=' in text:
         masked = {'error': {'message': 'invalid key=[REDACTED_API_KEY]&retry=1'}}
@@ -277,9 +280,14 @@ fn fail(status: u16, text: &str) -> PyResult<()> {
     headers.insert(
         "location",
         HeaderValue::from_static(
-            "/errors?accessToken=private-value&bearer%54%6F%6B%65%6E=private-value&retry=1",
+            "/errors?accessToken=private-value&bearer%54%6F%6B%65%6E=private-value&next=%2Fcallback%3FaccessToken%3Dprivate-value&retry=1",
         ),
     );
+    if status == 401 {
+        let challenge =
+            r#"Bearer authorization_uri="https://login.example/tenant", scope="fine_tuning""#;
+        headers.insert("www-authenticate", HeaderValue::from_static(challenge));
+    }
     headers.insert("content-length", HeaderValue::from(text.len()));
     headers.insert("content-encoding", HeaderValue::from_static("gzip"));
     let response = UpstreamResponse {
@@ -332,6 +340,8 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
 #[case::vertex_member(503, r#"{"?key=private-value":"denied"}"#)]
 #[case::vertex_repeated(503, r#"{"message":"key=private-value","message":"denied"}"#)]
 #[case::vertex_identity(503, r#"{"error":{"idToken":"private-value"}}"#)]
+#[case::openai_challenge(401, "unauthorized")]
+#[case::vertex_diagnostics(503, r#"{"promptTokenCount":17,"accessToken":"private-value"}"#)]
 #[case::vertex_bearer(503, r#"{"error":{"bearerToken":"private-value"}}"#)]
 #[case::vertex_credentials(503, r#"{"error":{"api_key":"private-value","message":"denied"}}"#)]
 #[case::vertex_duplicate_credentials(

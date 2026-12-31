@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod cookies;
+mod redaction;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -661,6 +662,14 @@ async fn vertex_shared_transport_strips_signed_urls_from_failed_hops() {
 }
 
 #[rstest]
+#[case::counts(
+    r#"{"promptTokenCount":17,"totalTokenCount":19,"tokenCount":3,"accessToken":"private-value"}"#,
+    r#"{"promptTokenCount":17,"totalTokenCount":19,"tokenCount":3,"accessToken":"REDACTED"}"#
+)]
+#[case::snake_counts(
+    r#"{"prompt_token_count":17,"token_count":3,"session_token":"private-value"}"#,
+    r#"{"prompt_token_count":17,"token_count":3,"session_token":"REDACTED"}"#
+)]
 #[case::identity(
     r#"{"error":{"idToken":"private-value"}}"#,
     r#"{"error":{"idToken":"REDACTED"}}"#
