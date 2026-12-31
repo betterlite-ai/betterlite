@@ -1,0 +1,12 @@
+task: B10418
+deviations:
+  - what: The chat route reads the response cache once before route_request, keyed on the first startup row of the requested model group, and skips the lookup when no startup row serves the group (a group only the live router knows). LiteLLM's client decorator runs around litellm.acompletion inside each router attempt, so its key holds the deployment the router picked.
+    why: The routed chat call runs through RouterCompletion, whose chat target has no cache step, and the response cache step is outside this task's scope. A group whose rows share their litellm model and params keys the same either way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1976-L2040
+  - what: A routed stream is priced and framed with the startup row whose model id the router's hidden params name; a deployment added to the live router after startup is resolved from its litellm model name with the cost map's default prices, without its own per-deployment prices.
+    why: B8633's generator takes a ChatDeployment and a startup slot, and a live router row has neither until the generator reads router rows, which is outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9830-L9900
+  - what: The chat route without a server on the request (the bare test router) and the prompt execution path keep serving a request from a startup row of its model group, since neither has a router; every request with the server goes through route_request.
+    why: LiteLLM has no route without route_request. The two paths carry no hooked request data or logging state for MessagesCallSteps to run on, and porting them onto it is outside this task's budget.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
+kept_bugs: []
