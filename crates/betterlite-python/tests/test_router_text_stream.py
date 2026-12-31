@@ -3,7 +3,7 @@ import json
 from contextlib import closing
 from http import HTTPStatus
 from threading import Event
-from typing import Final
+from typing import ClassVar, Final
 
 import pytest
 import test_text_completion as text
@@ -377,31 +377,28 @@ async def check_late_usage(server: LateUsageServer) -> None:
 
 class OpeningErrorServer(text.TextServer):
     def __init__(self, code: JsonValue) -> None:
-        self.code = code
         super().__init__()
         self.RequestHandlerClass = OpeningErrorHandler
+        sent = {"error": {"message": "provider rejected request", "code": code}}
+        OpeningErrorHandler.rejection = json.dumps(sent).encode()
 
 
 class OpeningErrorHandler(text.TextHandler):
+    rejection: ClassVar[bytes]
+
     @override
     def reply(self, status: int, encoded: bytes) -> None:
         rejected = self.headers.get("Authorization")
         if rejected is None or not rejected.startswith("Bearer sk-rejected-"):
             super().reply(status, encoded)
             return
-        match self.owner:
-            case OpeningErrorServer(code=code):
-                sent = {"error": {"message": "provider rejected request", "code": code}}
-                body = json.dumps(sent).encode()
-                self.send_response(int(rejected.rsplit("-", 1)[1]))
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Retry-After", "7")
-                self.send_header("X-Vendor", "vendor")
-                self.end_headers()
-                self.wfile.write(body)
-            case text.TextServer():
-                raise AssertionError("expected an opening error server")
+        self.send_response(int(rejected.rsplit("-", 1)[1]))
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(self.rejection)))
+        self.send_header("Retry-After", "7")
+        self.send_header("X-Vendor", "vendor")
+        self.end_headers()
+        self.wfile.write(self.rejection)
 
 
 class ErrorHeaders(BaseModel):
