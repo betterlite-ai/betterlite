@@ -13,81 +13,26 @@ use crate::watsonx_rerank::WatsonxRerankConfig;
 use super::context::{ChatContext, ReplacedCall, handler_call};
 use super::error::EnterpriseError;
 
+#[rustfmt::skip]
 const NAMES: [&str; 20] = [
-    names::WATSONX_IAM_URL,
-    names::WX_API_KEY,
-    names::WATSONX_API_KEY,
-    names::WATSONX_APIKEY,
-    names::WATSONX_ZENAPIKEY,
-    names::WATSONX_TOKEN,
-    names::WATSONX_API_BASE,
-    names::WATSONX_URL,
-    names::WX_URL,
-    names::WML_URL,
-    names::WATSONX_PROJECT_ID,
-    names::WX_PROJECT_ID,
-    names::PROJECT_ID,
-    names::WATSONX_REGION,
-    names::WX_REGION,
-    names::REGION,
-    names::WATSONX_DEPLOYMENT_SPACE_ID,
-    names::WATSONX_SPACE_ID,
-    names::WX_SPACE_ID,
-    names::SPACE_ID,
+    names::WATSONX_IAM_URL, names::WX_API_KEY, names::WATSONX_API_KEY, names::WATSONX_APIKEY,
+    names::WATSONX_ZENAPIKEY, names::WATSONX_TOKEN, names::WATSONX_API_BASE, names::WATSONX_URL,
+    names::WX_URL, names::WML_URL, names::WATSONX_PROJECT_ID, names::WX_PROJECT_ID,
+    names::PROJECT_ID, names::WATSONX_REGION, names::WX_REGION, names::REGION,
+    names::WATSONX_DEPLOYMENT_SPACE_ID, names::WATSONX_SPACE_ID, names::WX_SPACE_ID, names::SPACE_ID,
 ];
 
 // every name B5970's WatsonxEnvironment carries, read when the call runs
 pub async fn environment(
     source: &EnvironmentSource<'_>,
 ) -> Result<WatsonxEnvironment, EnterpriseError> {
-    let mut found = BTreeMap::new();
+    let mut values = BTreeMap::new();
     for name in NAMES {
-        if let Some(value) = source.secret(name).await? {
-            found.insert(name, value);
+        if let Some(value) = source.text(name).await? {
+            values.insert(name.to_owned(), value);
         }
     }
-    let mut text = |name: &str| {
-        found
-            .remove(name)
-            .map(|value| value.expose_secret().to_owned())
-    };
-    let watsonx_iam_url = text(names::WATSONX_IAM_URL);
-    let watsonx_api_base = text(names::WATSONX_API_BASE);
-    let watsonx_url = text(names::WATSONX_URL);
-    let wx_url = text(names::WX_URL);
-    let wml_url = text(names::WML_URL);
-    let watsonx_project_id = text(names::WATSONX_PROJECT_ID);
-    let wx_project_id = text(names::WX_PROJECT_ID);
-    let project_id = text(names::PROJECT_ID);
-    let watsonx_region = text(names::WATSONX_REGION);
-    let wx_region = text(names::WX_REGION);
-    let region = text(names::REGION);
-    let watsonx_deployment_space_id = text(names::WATSONX_DEPLOYMENT_SPACE_ID);
-    let watsonx_space_id = text(names::WATSONX_SPACE_ID);
-    let wx_space_id = text(names::WX_SPACE_ID);
-    let space_id = text(names::SPACE_ID);
-    Ok(WatsonxEnvironment {
-        watsonx_iam_url,
-        wx_api_key: found.remove(names::WX_API_KEY),
-        watsonx_api_key: found.remove(names::WATSONX_API_KEY),
-        watsonx_apikey: found.remove(names::WATSONX_APIKEY),
-        watsonx_zenapikey: found.remove(names::WATSONX_ZENAPIKEY),
-        watsonx_token: found.remove(names::WATSONX_TOKEN),
-        watsonx_api_base,
-        watsonx_url,
-        wx_url,
-        wml_url,
-        watsonx_project_id,
-        wx_project_id,
-        project_id,
-        watsonx_region,
-        wx_region,
-        region,
-        watsonx_deployment_space_id,
-        watsonx_space_id,
-        wx_space_id,
-        space_id,
-    })
+    Ok(WatsonxEnvironment::from_lookup(&values))
 }
 
 // an absent or null value takes the next default, and an explicit text is used as given, empty included
