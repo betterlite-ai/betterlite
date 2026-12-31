@@ -1,0 +1,245 @@
+name: mcp-management-storage-submission-review
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-review
+env:
+  PROXY_BASE_URL: https://gateway.example.test
+  LITELLM_ENABLE_MCP_STDIO: "true"
+upstream: []
+database:
+  seed:
+    teams: [{team_id: storage-team}]
+    users:
+      - {user_id: storage-member}
+      - {user_id: storage-loner}
+    memberships:
+      - {user_id: storage-member, team_id: storage-team}
+    keys:
+      - {token: sk-storage-member, user_id: storage-member, team_id: storage-team, role: internal_user}
+      - {token: sk-storage-loner, user_id: storage-loner, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/register
+      headers: &admin_json {authorization: Bearer sk-mcp-review, content-type: application/json}
+      body: &submission
+        server_id: storage-sub
+        server_name: storage_sub
+        transport: http
+        url: http://127.0.0.1:9/mcp
+        auth_type: none
+    captures:
+      - {name: admin_refused, source: {body: {pointer: /detail/error}}}
+    compare: &full
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+
+  - request:
+      method: POST
+      path: /v1/mcp/server/register
+      headers: {authorization: Bearer sk-storage-loner, content-type: application/json}
+      body: *submission
+    captures:
+      - {name: team_required, source: {body: {pointer: /detail/error}}}
+    compare: *full
+
+  # Enabling stdio lets this valid request reach the registration handler's own refusal.
+  - request:
+      method: POST
+      path: /v1/mcp/server/register
+      headers: &member_json {authorization: Bearer sk-storage-member, content-type: application/json}
+      body:
+        server_id: storage-sub
+        server_name: storage_sub
+        transport: stdio
+        command: npx
+        args: [-y, storage-mcp]
+    captures:
+      - {name: stdio_refused, source: {body: {pointer: /detail/error}}}
+    compare: *full
+
+  - request:
+      method: POST
+      path: /v1/mcp/server/register
+      headers: *member_json
+      body: *submission
+    captures:
+      - {name: submitter, source: {body: {pointer: /submitted_by}}}
+      - {name: submitted, source: {body: {pointer: /approval_status}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Each database timestamps its own insert}
+        - {pointer: /updated_at, why: Each database timestamps its own write}
+        - {pointer: /submitted_at, why: Each proxy timestamps registration on arrival}
+
+  # Prime the submitter's cache without an admin detail read that would load the pending row.
+  - request:
+      method: GET
+      path: /v1/mcp/server
+      headers: &member {authorization: Bearer sk-storage-member}
+      body: null
+    compare: *full
+
+  - request:
+      method: POST
+      path: /v1/mcp/server/storage-sub/pin
+      headers: *member
+      body: null
+    captures:
+      - {name: member_pin, source: {body: {pointer: /detail/error}}}
+    compare: *full
+
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin_json
+      body: &conflict
+        server_id: storage-other
+        server_name: storage_sub
+        transport: http
+        url: http://127.0.0.1:9/mcp
+        auth_type: none
+    captures:
+      - {name: pending_conflict, source: {body: {pointer: /detail/error}}}
+    compare: *full
+
+  - request:
+      method: POST
+      path: /v1/mcp/server/storage-sub/pin
+      headers: &admin {authorization: Bearer sk-mcp-review}
+      body: null
+    captures:
+      - {name: pending_pin, source: {body: {pointer: /detail/error}}}
+    compare: *full
+
+  - request:
+      method: GET
+      path: /v1/mcp/server/submissions
+      headers: *admin
+      body: null
+    captures:
+      - {name: pending, source: {body: {pointer: /items/0/approval_status}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /items/0/created_at, why: The queue carries the local insert time}
+        - {pointer: /items/0/updated_at, why: The queue carries the local write time}
+        - {pointer: /items/0/submitted_at, why: The proxy stamped the submission on arrival}
+
+  - request:
+      method: PUT
+      path: /v1/mcp/server/storage-unknown/approve
+      headers: *admin
+      body: null
+    captures:
+      - {name: missing, source: {body: {pointer: /detail/error}}}
+    compare: *full
+
+  - request:
+      method: PUT
+      path: /v1/mcp/server/storage-sub/approve
+      headers: *admin
+      body: null
+    captures:
+      - {name: approved, source: {body: {pointer: /approval_status}}}
+    compare: &reviewed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: The row carries the local insert time}
+        - {pointer: /updated_at, why: Each database timestamps its own review update}
+        - {pointer: /submitted_at, why: The proxy stamped the submission on arrival}
+        - {pointer: /reviewed_at, why: Each proxy records the time of its own decision}
+
+  - request:
+      method: PUT
+      path: /v1/mcp/server/storage-sub/approve
+      headers: *admin
+      body: null
+    captures:
+      - {name: already_active, source: {body: {pointer: /detail/error}}}
+    compare: *full
+
+  - request:
+      method: GET
+      path: /v1/mcp/server
+      headers: *member
+      body: null
+    captures:
+      - {name: member_visible, source: {body: {pointer: /0/server_id}}}
+    compare: &listed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: The registry carries the local insert time}
+        - {pointer: /0/updated_at, why: The registry carries the local approval time}
+
+  - request:
+      method: GET
+      path: /v1/mcp/server
+      headers: *admin
+      body: null
+    captures:
+      - {name: admin_url, source: {body: {pointer: /0/url}}}
+    compare: *listed
+
+  - request:
+      method: PUT
+      path: /v1/mcp/server/storage-sub/reject
+      headers: *admin_json
+      body: &review {review_notes: Limit access to the storage team}
+    captures:
+      - {name: rejected, source: {body: {pointer: /review_notes}}}
+    compare: *reviewed
+
+  - request:
+      method: PUT
+      path: /v1/mcp/server/storage-sub/reject
+      headers: *admin_json
+      body: *review
+    captures:
+      - {name: already_rejected, source: {body: {pointer: /detail/error}}}
+    compare: *full
+
+  - request:
+      method: GET
+      path: /v1/mcp/server
+      headers: *member
+      body: null
+    compare: *full
+
+  - request:
+      method: GET
+      path: /v1/mcp/server/submissions
+      headers: *admin
+      body: null
+    captures:
+      - {name: stored_notes, source: {body: {pointer: /items/0/review_notes}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /items/0/created_at, why: The queue carries the local insert time}
+        - {pointer: /items/0/updated_at, why: Each database timestamps its own rejection}
+        - {pointer: /items/0/submitted_at, why: The proxy stamped the submission on arrival}
+        - {pointer: /items/0/reviewed_at, why: Each proxy records the time of its own decision}
+
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin_json
+      body: *conflict
+    captures:
+      - {name: rejected_conflict, source: {body: {pointer: /detail/error}}}
+    compare: *full
