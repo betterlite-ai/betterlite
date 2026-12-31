@@ -8,7 +8,10 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
-use super::{budget_config, execute_rows, key_with_object_permission, seed_collaborator_rows};
+use super::{
+    assert_permission_rows, budget_config, execute_rows, key_with_object_permission,
+    seed_collaborator_rows,
+};
 use crate::routes::tests::{ReplicaPair, state_for, state_over};
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::jwt_provisioning::build::{Built, build};
@@ -133,37 +136,60 @@ async fn assert_budget_spend(ports: &CentralPorts, tag: Decimal, group: Decimal)
 }
 
 #[tokio::test]
-async fn budget_rows_and_vector_permissions_follow_the_shared_reader_flag() {
+async fn revoked_vector_grant_is_denied() {
     let pair = ReplicaPair::open().await;
     let writer = pair.stores.writer.pool.as_ref().unwrap();
+    let reader = pair.stores.reader.pool.as_ref().unwrap();
     seed_collaborator_rows(writer).await;
-    seed_collaborator_rows(pair.stores.reader.pool.as_ref().unwrap()).await;
+    seed_collaborator_rows(reader).await;
     execute_rows(
         writer,
         r#"
         UPDATE "LiteLLM_TagTable" SET spend = 4;
         UPDATE "LiteLLM_ModelAccessGroupBudgetTable" SET spend = 6;
-        UPDATE "LiteLLM_ObjectPermissionTable" SET vector_stores = ARRAY['vs-2'];
     "#,
     )
     .await;
+    execute_rows(
+        reader,
+        r#"UPDATE "LiteLLM_ObjectPermissionTable" SET vector_stores = ARRAY['vs-1', 'vs-2']"#,
+    )
+    .await;
     let ports = install(&pair);
-    let token = key_with_object_permission("perm-1");
-    let body: JsonObject =
-        serde_json::from_str(r#"{"retrieval_config":{"vector_store_id":"vs-1"}}"#).unwrap();
-    let resources = &ports.collaborators.resources;
     assert_budget_spend(&ports, Decimal::new(15, 1), Decimal::new(35, 1)).await;
-    resources
-        .check_vector_stores(&body, Some(&token), None)
-        .await
-        .unwrap();
+    assert_permission_rows(&ports).await;
     pair.degrade();
     assert_budget_spend(&ports, Decimal::new(4, 0), Decimal::new(6, 0)).await;
+    assert_permission_rows(&ports).await;
+    pair.close().await;
+}
+
+#[rstest]
+#[case::key("missing", "key_vector_store_access_denied")]
+#[case::team("allowed", "team_vector_store_access_denied")]
+#[tokio::test]
+async fn missing_vector_grant_is_denied(#[case] permission_id: &str, #[case] error_type: &str) {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, vector_stores)
+           VALUES ('allowed', ARRAY['vs-1'])"#,
+    )
+    .await;
+    let ports = install(&pair);
+    let key = key_with_object_permission(permission_id);
+    let team =
+        serde_json::from_str(r#"{"team_id":"team-a","object_permission_id":"missing"}"#).unwrap();
+    let body: JsonObject =
+        serde_json::from_str(r#"{"retrieval_config":{"vector_store_id":"vs-1"}}"#).unwrap();
+    let result = ports
+        .collaborators
+        .resources
+        .check_vector_stores(&body, Some(&key), Some(&team))
+        .await;
     assert!(matches!(
-        resources
-            .check_vector_stores(&body, Some(&token), None)
-            .await,
-        Err(VectorStoreCheckError::Denied(_))
+        result,
+        Err(VectorStoreCheckError::Denied(denial))
+            if denial.code == "401" && denial.error_type == error_type
     ));
     pair.close().await;
 }

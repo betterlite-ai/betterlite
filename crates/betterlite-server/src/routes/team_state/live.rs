@@ -174,7 +174,7 @@ impl BlockStore for LiveDeps {
         let Some(stores) = self.stores.as_ref() else {
             return Err(ReadError::Unavailable);
         };
-        let text = read_team_text(stores.read_target(), RECORD_SQL, team_id).await?;
+        let text = read_team_text(&stores.writer, RECORD_SQL, team_id).await?;
         text.map(|body| decode_team(&body)).transpose()
     }
 
