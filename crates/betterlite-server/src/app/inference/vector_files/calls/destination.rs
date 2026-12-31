@@ -8,6 +8,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
 use secrecy::SecretString;
 
+use super::FileRoute;
 use super::arguments::bad_request;
 use super::catalog::{ModelHint, Resolution, SELECTION};
 use crate::api::vector_file_resolution::StoreDeps;
@@ -43,7 +44,10 @@ fn overlay(scope: &Resolution, args: &RequestMap) -> Result<RequestMap, GenericE
     Ok(fields)
 }
 
-pub(crate) fn resolve(args: &RequestMap) -> Result<Option<ModelHint>, GenericError> {
+pub(crate) fn resolve(
+    route: FileRoute,
+    args: &RequestMap,
+) -> Result<Option<ModelHint>, GenericError> {
     if args.contains_key("base_url") {
         return Err(bad_request("the request cannot set base_url".to_owned()));
     }
@@ -59,17 +63,16 @@ pub(crate) fn resolve(args: &RequestMap) -> Result<Option<ModelHint>, GenericErr
         let mut hint = resolution
             .and_then(|scope| scope.take_applied(token))
             .ok_or_else(invalid)?;
-        let model = text(args, "model");
-        if model != hint.concrete_model.as_deref() {
-            hint.target = text(&store, "model")
-                .filter(|name| Some(*name) == model)
-                .ok_or_else(invalid)?
-                .to_owned();
+        // List resolves its hint after the store overlay. Other routes apply the store last.
+        let target = text(&store, "model").filter(|_| route != FileRoute::List);
+        if let Some(model) = target {
+            model.clone_into(&mut hint.target);
             hint.concrete_model = None;
         }
         hint.base = base.map(str::to_owned).or(hint.base);
         let key = text(&store, "api_key").map(SecretString::from);
-        if text(args, "api_base") != hint.base.as_deref()
+        if text(args, "model") != target.or(hint.concrete_model.as_deref())
+            || text(args, "api_base") != hint.base.as_deref()
             || (key.is_none() && args.contains_key("api_key"))
         {
             return Err(invalid());

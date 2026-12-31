@@ -279,6 +279,9 @@ fn store_server(
   - model_name: store-group
     model_info: {{id: vs-store}}
     litellm_params: {{model: openai/other, api_base: 'http://{deployment}', api_key: sk-other}}
+  - model_name: openai/embedding
+    model_info: {{id: vs-matching-group}}
+    litellm_params: {{model: openai/other, api_base: 'http://{deployment}', api_key: sk-other}}
 litellm_settings: {{api_base: 'http://{global}', api_key: sk-global}}
 router_settings: {{num_retries: 0}}
 {registry}"
@@ -377,6 +380,7 @@ async fn unified_store_args(state: &ServerState, id: &str) -> RequestMap {
 #[rstest]
 #[case::deployment("model_id,vs-store;target_model_names,vs-group", "vs-store")]
 #[case::first_target("target_model_names,store-group,vs-group", "store-group")]
+#[case::same_model("target_model_names,openai/embedding", "openai/embedding")]
 #[tokio::test]
 async fn unified_store_routes_after_file_resolution(#[case] fields: &str, #[case] model: &str) {
     let file = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
@@ -408,6 +412,7 @@ async fn unified_store_routes_after_file_resolution(#[case] fields: &str, #[case
 
 #[rstest]
 #[case::model("model", "vs-file")]
+#[case::file_model("model", "openai/embedding")]
 #[case::store("vector_store_id", "vs_b")]
 #[tokio::test]
 async fn unified_store_rejects_mismatched_overlay(#[case] field: &str, #[case] value: &str) {
@@ -428,8 +433,11 @@ async fn unified_store_rejects_mismatched_overlay(#[case] field: &str, #[case] v
     assert!(matches!(mock.finish(), Err(FixtureError::NoRequest)));
 }
 
+#[rstest]
+#[case::list_resolves_store_first(LIST, "GET")]
+#[case::create_resolves_file_first(CREATE, "POST")]
 #[tokio::test]
-async fn model_only_store_keeps_deployment_credentials() {
+async fn model_only_store_keeps_deployment_credentials(#[case] route: &str, #[case] method: &str) {
     let global = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let deployed = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let registry = "vector_store_registry:
@@ -437,17 +445,27 @@ async fn model_only_store_keeps_deployment_credentials() {
     litellm_params: {vector_store_id: vs_a, custom_llm_provider: openai, model: store-group}";
     let state = store_server(global.address, deployed.address, "", registry);
     with_resolution(&state, "vs_a", async {
-        let mut args = resolve_file(&state, "vs_a").await;
-        apply_configured_store(&state, true, &mut args);
-        assert_eq!(args["model"], Json::Text("store-group".to_owned()));
-        assert!(!args.contains_key("api_key"));
-        assert!(!args.contains_key("api_base"));
+        let args = if route == LIST {
+            let resolved = hint_overlay(&state, "store-group").await;
+            assert_eq!(resolved["model"], Json::Text("openai/other".to_owned()));
+            resolved
+        } else {
+            let mut file = resolve_file(&state, "vs_a").await;
+            apply_configured_store(&state, true, &mut file);
+            assert_eq!(file["model"], Json::Text("store-group".to_owned()));
+            assert!(!file.contains_key("api_key"));
+            assert!(!file.contains_key("api_base"));
+            file
+        };
         let calls = router_calls(&state).unwrap();
-        returned(calls.call_types.call(CREATE, args).await.unwrap());
+        returned(calls.call_types.call(route, args).await.unwrap());
     })
     .await;
     let sent = deployed.finish().unwrap();
-    assert_eq!(sent.line, "POST /vector_stores/vs_a/files HTTP/1.1");
+    assert_eq!(
+        sent.line,
+        format!("{method} /vector_stores/vs_a/files HTTP/1.1")
+    );
     assert!(
         sent.head
             .to_ascii_lowercase()

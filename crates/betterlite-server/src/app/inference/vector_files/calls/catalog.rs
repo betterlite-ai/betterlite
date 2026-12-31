@@ -42,27 +42,20 @@ pub(super) struct Resolution {
 
 impl Resolution {
     pub(super) fn take_applied(&self, token: &str) -> Option<ModelHint> {
-        let (candidate, hint) = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()?;
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let (candidate, hint) = pending.take()?;
         (candidate == token).then_some(hint)
     }
 }
 
 // Scope the entire file route, from its authorized catalog lookup through dispatch.
-pub async fn with_resolution<Work>(
-    state: &Arc<ServerState>,
-    store_id: &str,
-    work: Work,
-) -> Work::Output
+pub async fn with_resolution<Work>(state: &Arc<ServerState>, id: &str, work: Work) -> Work::Output
 where
     Work: Future,
 {
     let scope = Resolution {
         state: Arc::clone(state),
-        store_id: store_id.to_owned(),
+        store_id: id.to_owned(),
         pending: Mutex::default(),
     };
     work.with_context(Context::current_with_value(scope)).await

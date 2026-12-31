@@ -44,10 +44,10 @@ impl Engine for FileRouting {
         executor: RoutedExecutor,
         blocking: bool,
     ) -> Answer {
-        if request.call_type.parse::<FileRoute>().is_err() {
+        let Ok(route) = request.call_type.parse::<FileRoute>() else {
             return self.engine.routed(request, executor, blocking).await;
-        }
-        let hint = destination::resolve(&request.args)?;
+        };
+        let hint = destination::resolve(route, &request.args)?;
         if let Some(selected) = &hint {
             request.args.shift_remove("specific_deployment");
             request.args.shift_remove("api_key");

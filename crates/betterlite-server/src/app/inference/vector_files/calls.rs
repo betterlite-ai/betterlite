@@ -123,7 +123,7 @@ impl VectorFileCalls {
         let hint = if let Some(checked) = context.get::<CheckedDestination>() {
             checked.0.as_ref()
         } else {
-            direct = destination::resolve(args)?;
+            direct = destination::resolve(route, args)?;
             direct.as_ref()
         };
         arguments::parse(route, args, &self.credentials, hint)
