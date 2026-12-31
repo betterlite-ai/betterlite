@@ -2,6 +2,7 @@
 
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -11,16 +12,25 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_http_fixture::{reply::reply as http_reply, server::serve_each};
+use betterlite_http_fixture::{
+    reply::reply as http_reply,
+    request::Request as RecordedRequest,
+    server::{Serving, serve_each},
+};
 use betterlite_mcp::oauth_metadata_cache::{CacheFill, CacheKey, TTL_SECONDS};
+use betterlite_server_mcp::mcp::oauth_protected::{
+    GetFailure, ProtectedRoot, UpstreamGet, UpstreamReply,
+};
 use futures_util::{FutureExt as _, stream};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
-use tokio::time::{Instant, timeout};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt as _;
 
 use crate::app::mcp::mount_public;
+use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, router, state_for, state_over};
 use crate::server::listener::RequestScheme;
 use crate::shared_ports::tests::support::{AgentDatabase, refused_port};
@@ -145,7 +155,7 @@ async fn proxy_overrides_tls_origin(#[case] proxy: Option<&str>, #[case] expecte
     );
 }
 
-async fn passthrough(state: &Arc<ServerState>, url: &str) -> Router {
+async fn load_passthrough(state: &ServerState, url: &str) {
     let servers: JsonValue = serde_json::from_str(&format!(
         r#"{{"docs":{{"server_id":"d1","url":"{url}","transport":"http",
         "auth_type":"true_passthrough","dcr_bridge":false}}}}"#
@@ -157,10 +167,21 @@ async fn passthrough(state: &Arc<ServerState>, url: &str) -> Router {
         .load_servers_from_config(&servers, None)
         .await
         .unwrap();
-    mount_public(Router::new(), state)
 }
 
 const DISCOVERY: &str = "/.well-known/oauth-protected-resource/mcp/docs";
+
+async fn metadata_server(answers: Vec<Vec<u8>>) -> Serving<Vec<RecordedRequest>> {
+    let mut setup = JoinSet::new();
+    setup.spawn_blocking(move || serve_each(answers).unwrap());
+    setup.join_next().await.unwrap().unwrap()
+}
+
+async fn finish(server: Serving<Vec<RecordedRequest>>) -> Vec<RecordedRequest> {
+    let mut teardown = JoinSet::new();
+    teardown.spawn_blocking(move || server.finish().unwrap());
+    teardown.join_next().await.unwrap().unwrap()
+}
 
 #[rstest]
 #[case::truncated(b"HTTP/1.1 200 OK\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{")]
@@ -169,9 +190,11 @@ const DISCOVERY: &str = "/.well-known/oauth-protected-resource/mcp/docs";
 async fn truncated_metadata_retries(#[case] interrupted: &[u8]) {
     let metadata = r#"{"resource":"https://upstream.test/mcp"}"#;
     let success = http_reply("200 OK", &[("content-type", "application/json")], metadata);
-    let server = serve_each(vec![interrupted.to_vec(), interrupted.to_vec(), success]).unwrap();
+    let server = metadata_server(vec![interrupted.to_vec(), interrupted.to_vec(), success]).await;
     let url = format!("http://{}/mcp", server.address);
-    let routes = passthrough(&state_for(&configured()), &url).await;
+    let state = state_for(&configured());
+    load_passthrough(&state, &url).await;
+    let routes = mount_public(Router::new(), &state);
     assert_eq!(
         get(&routes, DISCOVERY).await.status(),
         StatusCode::BAD_GATEWAY
@@ -179,7 +202,7 @@ async fn truncated_metadata_retries(#[case] interrupted: &[u8]) {
     let retried = get(&routes, DISCOVERY).await;
     assert_eq!(retried.status(), StatusCode::OK);
     assert_eq!(text(retried).await, metadata);
-    let requests = server.finish().unwrap();
+    let requests = finish(server).await;
     assert_eq!(requests.len(), 3);
     assert!(
         requests
@@ -190,11 +213,103 @@ async fn truncated_metadata_retries(#[case] interrupted: &[u8]) {
     );
 }
 
+#[tokio::test]
+async fn malformed_gzip_is_cached() {
+    let invalid = http_reply(
+        "200 OK",
+        &[("content-encoding", "gzip")],
+        "invalid gzip header",
+    );
+    let server = metadata_server(vec![invalid.clone(), invalid]).await;
+    let url = format!("http://{}/mcp", server.address);
+    let state = state_for(&configured());
+    load_passthrough(&state, &url).await;
+    let routes = mount_public(Router::new(), &state);
+    let before = Instant::now();
+    let response = get(&routes, DISCOVERY).await;
+    let after = Instant::now();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(text(response).await.contains("metadata unavailable"));
+    let key = CacheKey {
+        server_id: "d1".to_owned(),
+        resource_url: url,
+    };
+    let cache = &state.shared.mcp_registry.oauth_metadata;
+    let live = before.checked_add(Duration::from_secs(59)).unwrap();
+    let expired = after.checked_add(Duration::from_secs(60)).unwrap();
+    assert_eq!(cache.lookup(&key, live), Some(None));
+    assert!(cache.lookup(&key, expired).is_none());
+    assert_eq!(finish(server).await.len(), 2);
+    let cached = get(&routes, DISCOVERY).await;
+    assert_eq!(cached.status(), StatusCode::BAD_GATEWAY);
+    assert!(text(cached).await.contains("metadata unavailable"));
+}
+
+#[derive(Default)]
+struct SlowMetadata(AtomicUsize);
+
+impl UpstreamGet for SlowMetadata {
+    async fn get(&self, url: &str, _accept: &str) -> Result<UpstreamReply, GetFailure> {
+        let call = self.0.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(url.ends_with("/mcp"), call == 1);
+        if call < 2 {
+            sleep(Duration::from_secs(60)).await;
+            return Err(GetFailure::Transport("timeout".to_owned()));
+        }
+        assert_eq!(call, 2);
+        sleep(Duration::from_secs(45)).await;
+        Ok(UpstreamReply {
+            status: 200,
+            body: br#"{"resource":"https://upstream.test/mcp"}"#.to_vec(),
+        })
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn slow_fallback_gets_full_budget() {
+async fn retry_after_two_timeouts() {
+    use axum::middleware::from_fn_with_state;
+    use futures_util::future::join;
+
+    let state = state_for(&configured());
+    load_passthrough(&state, "https://upstream.test/mcp").await;
+    let mcp = McpState::shared(&state);
+    let facts = super::Discovery {
+        server: state,
+        settings: Arc::clone(&mcp.core.settings),
+    };
+    let root = ProtectedRoot {
+        registry: Arc::clone(&mcp.core.registry.servers),
+        cache: mcp.core.oauth_metadata.clone(),
+        upstream: super::Metadata(SlowMetadata::default()),
+        request: facts.clone(),
+        gateway: facts,
+        well_known_suffix: String::new(),
+        clock: Instant::now,
+    };
+    let deadline = Duration::from_secs(60);
+    let routes = root
+        .router()
+        .route_layer(from_fn_with_state(deadline, super::serve));
+    let start = Instant::now();
+    let mut first = std::pin::pin!(get(&routes, DISCOVERY));
+    assert!(first.as_mut().now_or_never().is_none());
+    let (failed, retried) = join(first, get(&routes, DISCOVERY)).await;
+    assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(retried.status(), StatusCode::OK);
+    assert_eq!(start.elapsed(), Duration::from_secs(165));
+    assert_eq!(
+        text(retried).await,
+        r#"{"resource":"https://upstream.test/mcp"}"#
+    );
+}
+
+#[rstest]
+#[case::slot("/.well-known/oauth-protected-resource/mcp/stuck")]
+#[case::other("/stuck")]
+#[tokio::test(start_paused = true)]
+async fn slow_fallback_gets_full_budget(#[case] stalled: &str) {
     use axum::middleware::from_fn_with_state;
     use axum::routing::get as get_route;
-    use tokio::time::sleep;
 
     let deadline = Duration::from_secs(32);
     let attempt = Duration::from_secs(31);
@@ -207,11 +322,11 @@ async fn slow_fallback_gets_full_budget() {
                 StatusCode::OK
             }),
         )
-        .route("/stuck", get_route(std::future::pending::<StatusCode>))
+        .route(stalled, get_route(std::future::pending::<StatusCode>))
         .route_layer(from_fn_with_state(deadline, super::serve));
     assert_eq!(get(&server, DISCOVERY).await.status(), StatusCode::OK);
     let start = Instant::now();
-    let expired = timeout(Duration::from_secs(95), get(&server, "/stuck"))
+    let expired = timeout(Duration::from_secs(95), get(&server, stalled))
         .await
         .unwrap();
     assert_eq!(expired.status(), StatusCode::REQUEST_TIMEOUT);
@@ -247,7 +362,8 @@ async fn passthrough_uses_shared_cache() {
     let state = state_for(&config);
     let refused = refused_port();
     let url = format!("http://{}/mcp", refused.address);
-    let routes = passthrough(&state, &url).await;
+    load_passthrough(&state, &url).await;
+    let routes = mount_public(Router::new(), &state);
     let key = CacheKey {
         server_id: "d1".to_owned(),
         resource_url: url.clone(),

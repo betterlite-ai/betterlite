@@ -1,5 +1,7 @@
 mod tests;
 
+use std::error::Error;
+use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -171,10 +173,32 @@ fn fetch_error(error: &TransportError) -> GetFailure {
             | TransportError::ConnectTimeout(_)
             | TransportError::Deadline(_)
             | TransportError::Request(_)
-            | TransportError::Body(_)
-    ) {
+    ) || matches!(error, TransportError::Body(source) if interrupted_read(source))
+    {
         GetFailure::Transport(error.to_string())
     } else {
         GetFailure::Other(error.to_string())
     }
+}
+
+// Reqwest wraps both Hyper read errors and content decoder errors in a body error.
+fn interrupted_read(error: &(dyn Error + 'static)) -> bool {
+    let mut cause = error.source();
+    while let Some(source) = cause {
+        if source.is::<hyper::Error>() {
+            return true;
+        }
+        if let Some(failure) = source.downcast_ref::<io::Error>() {
+            return matches!(
+                failure.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::Interrupted
+                    | io::ErrorKind::TimedOut
+            );
+        }
+        cause = source.source();
+    }
+    false
 }

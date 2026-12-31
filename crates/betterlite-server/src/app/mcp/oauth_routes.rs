@@ -12,7 +12,12 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_mcp::oauth_resource::challenge::well_known_root_suffix;
-use betterlite_server_mcp::mcp::oauth_protected::ProtectedRoot;
+use betterlite_server_mcp::mcp::oauth_protected::{
+    GetFailure, ProtectedRoot, UpstreamGet, UpstreamReply,
+};
+use futures_util::future::{Either, select};
+use opentelemetry::{Context, context::FutureExt as _};
+use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 
 use self::facts::Discovery;
@@ -34,11 +39,12 @@ pub(super) fn router(mcp: &McpState, state: &Arc<ServerState>) -> Router {
         server: Arc::clone(state),
         settings: Arc::clone(&mcp.core.settings),
     };
-    let byok = byok::router(mcp, &facts, suffix);
+    let sink = byok::Credentials::from_state(mcp, state);
+    let byok = byok::router(&facts, suffix, sink);
     let protected = ProtectedRoot {
         registry: Arc::clone(&mcp.core.registry.servers),
         cache: mcp.core.oauth_metadata.clone(),
-        upstream: mcp.oauth.flows.0.auth.form.clone(),
+        upstream: Metadata(mcp.oauth.flows.0.auth.form.clone()),
         request: facts.clone(),
         gateway: facts,
         well_known_suffix: suffix.to_owned(),
@@ -54,17 +60,49 @@ pub(super) fn router(mcp: &McpState, state: &Arc<ServerState>) -> Router {
     routes.merge(protected.router())
 }
 
+struct FetchStart(Notify);
+
+struct Metadata<U>(U);
+
+impl<U: UpstreamGet> UpstreamGet for Metadata<U> {
+    async fn get(&self, url: &str, accept: &str) -> Result<UpstreamReply, GetFailure> {
+        // The first GET means ProtectedRoot has acquired the slot and found no cached document.
+        Context::map_current(|context| {
+            if let Some(start) = context.get::<Arc<FetchStart>>() {
+                start.0.notify_one();
+            }
+        });
+        self.0.get(url, accept).await
+    }
+}
+
 pub(super) async fn serve(
     State(deadline): State<Duration>,
     mut request: Request,
     next: Next,
 ) -> Response {
     facts::restore_scheme(&mut request);
-    // Discovery tries the host and then the resource path. Leave room for both and the inbound read.
+    // The slot wait and the caller's own host and path attempts each get a bounded window.
     let budget = deadline.saturating_mul(2).saturating_add(READ_TIMEOUT);
-    timeout(budget, next.run(request))
-        .await
-        .unwrap_or_else(|_elapsed| StatusCode::REQUEST_TIMEOUT.into_response())
+    let expired = |_elapsed| StatusCode::REQUEST_TIMEOUT.into_response();
+    if !request
+        .uri()
+        .path()
+        .starts_with("/.well-known/oauth-protected-resource/")
+    {
+        return timeout(budget, next.run(request))
+            .await
+            .unwrap_or_else(expired);
+    }
+    let start = Arc::new(FetchStart(Notify::new()));
+    let context = Context::current_with_value(Arc::clone(&start));
+    let handler = Box::pin(next.run(request).with_context(context));
+    let waiting = select(Box::pin(start.0.notified()), handler);
+    match timeout(budget, waiting).await {
+        Ok(Either::Left(((), fetching))) => timeout(budget, fetching).await.unwrap_or_else(expired),
+        Ok(Either::Right((reply, _))) => reply,
+        Err(elapsed) => expired(elapsed),
+    }
 }
 
 pub(super) async fn key_for_introspection(
