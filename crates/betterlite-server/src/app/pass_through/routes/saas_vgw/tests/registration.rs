@@ -639,11 +639,12 @@ async fn merges_beside_the_other_families() {
     let application = app(&plain());
     let tinyfish = call(
         application.clone(),
-        request("HEAD", "/tinyfish/v1/runs/run-1"),
+        request("PUT", "/tinyfish/v1/automation/run"),
     )
     .await;
     assert_eq!(tinyfish.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(tinyfish.allow.as_deref(), Some(TINYFISH_LISTED));
+    assert_eq!(detail(&tinyfish), "Method Not Allowed");
     let identity = call(
         application.clone(),
         request("HEAD", "/v1/agents/identity/providers"),

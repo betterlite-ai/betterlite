@@ -146,6 +146,8 @@ fn saas_routes(saas: Arc<SaasMount>) -> Router {
         .route("/eu.assemblyai/{*endpoint}", assembly)
         .route(TINYFISH_ROOT, tinyfish.clone())
         .route("/tinyfish/{*endpoint}", tinyfish)
+        // The edge replaces default fallbacks after auth, bypassing method_error and advertising HEAD.
+        .method_not_allowed_fallback(StatusCode::METHOD_NOT_ALLOWED)
         .with_state(saas)
 }
 
