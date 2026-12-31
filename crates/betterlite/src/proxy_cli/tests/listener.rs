@@ -11,6 +11,52 @@ use super::support::{positions, run, serving_parts};
 use crate::proxy_cli::deps::ports::NativeBackend;
 
 #[test]
+fn default_launch_keeps_reload_off_and_passes_server_defaults() {
+    let recorder = Recorder::default();
+    let outcome = run(&[], &[], &serving_parts(&recorder));
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.stderr);
+    assert!(
+        !outcome
+            .environment
+            .contains_key("LITELLM_DEV_ENV_HOT_RELOAD")
+    );
+    assert_eq!(recorder.listeners(), [ListenerOptions::default()]);
+}
+
+#[test]
+fn gunicorn_passes_the_full_request_limit_to_the_native_server() {
+    let recorder = Recorder::default();
+    let mut parts = serving_parts(&recorder);
+    parts.backends = Some(Arc::new(NativeBackend));
+    let outcome = run(
+        &[
+            "--run_gunicorn",
+            "--max_requests_before_restart",
+            "4294967296",
+        ],
+        &[
+            ("MAX_REQUESTS_BEFORE_RESTART_JITTER", "5"),
+            ("LIMIT_CONCURRENCY", "3"),
+        ],
+        &parts,
+    );
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.stderr);
+    assert_eq!(
+        recorder.listeners(),
+        [ListenerOptions {
+            keep_alive_seconds: 2,
+            limit_concurrency: None,
+            max_requests: Some(RequestLimit {
+                limit: 4_294_967_296,
+                jitter: 5,
+            }),
+            tls: None,
+        }]
+    );
+    assert!(!outcome.output.contains("has no effect"));
+}
+
+#[test]
 fn cli_overrides_environment_before_the_server_handoff() {
     let recorder = Recorder::default();
     let outcome = run(
@@ -48,6 +94,21 @@ fn cli_overrides_environment_before_the_server_handoff() {
             }),
         }]
     );
+}
+
+#[rstest]
+#[case::granian(&["--run_granian", "--max_requests_before_restart", "-1"], "is not supported by Granian")]
+#[case::gunicorn(&["--run_gunicorn", "--max_requests_before_restart_jitter", "-1"], "has no effect without --max_requests_before_restart")]
+fn unused_signed_flags_still_trigger_the_launch_plan_warning(
+    #[case] args: &[&str],
+    #[case] warning: &str,
+) {
+    let recorder = Recorder::default();
+    let mut parts = serving_parts(&recorder);
+    parts.backends = Some(Arc::new(NativeBackend));
+    let outcome = run(args, &[], &parts);
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.stderr);
+    assert_eq!(outcome.output.matches(warning).count(), 1);
 }
 
 #[rstest]
