@@ -980,3 +980,12 @@ fn unlisted_webhook_entry_counts() {
     let lists = first_sync_in(&settings, [&[], &[]], names, registry);
     assert_eq!(lists, [false, true]);
 }
+
+// Only strings and webhooks follow the asynchronous openmeter route, so a built openmeter logger counts where the registry lists it
+#[test]
+fn built_openmeter_counts_in_its_list() {
+    let mut registry = CallbackRegistry::new(100);
+    register_logger(&mut registry, "openmeter", RegistryList::Success);
+    let names = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(admitted_at(5, names, registry), [false, true]);
+}
