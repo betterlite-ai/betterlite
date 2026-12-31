@@ -15,6 +15,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::{RESPONSE_COST_HEADER, cost_value};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
+use serde_json::Number;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -67,9 +68,43 @@ pub(super) async fn execute(
     respond(state, answer, result, &AdditionalHeaders::new()).await
 }
 
+// The router merges deployment defaults under request values before either SDK validates options.
+fn openrouter_defaults(operation: &mut Operation, deployment: &ChatDeployment) {
+    let options = if let Operation::ImageGeneration(call) = operation {
+        &mut call.optional_params
+    } else if let Operation::ImageEdit(call) = operation {
+        &mut call.options
+    } else {
+        return;
+    };
+    let defaults = &deployment.request_params;
+    if let Some(count) = defaults.choice_count {
+        fill(options, "n", || Json::Number(Number::from(count)));
+    }
+    if let Some(user) = &defaults.user {
+        fill(options, "user", || Json::Text(user.clone()));
+    }
+    let policy = &deployment.drop_policy;
+    if let Some(drop) = policy.drop_params {
+        fill(options, "drop_params", || Json::Bool(drop));
+    }
+    let names = &policy.additional_drop_params;
+    if !names.is_empty() {
+        fill(options, "additional_drop_params", || {
+            Json::List(names.iter().cloned().map(Json::Text).collect())
+        });
+    }
+}
+
+fn fill(options: &mut IndexMap<String, Json>, name: &str, default: impl FnOnce() -> Json) {
+    if matches!(options.get(name), None | Some(Json::Null)) {
+        options.insert(name.to_owned(), default());
+    }
+}
+
 pub(super) async fn dispatch(
     state: &ImageState,
-    operation: Operation,
+    mut operation: Operation,
     answer: &Answer<'_>,
 ) -> Result<Json, DispatchError> {
     let context = CallContext::start(CallInputs {
@@ -78,6 +113,9 @@ pub(super) async fn dispatch(
         deadline: None,
         privacy: false,
     });
+    if answer.deployment.litellm_model.starts_with("openrouter/") {
+        openrouter_defaults(&mut operation, answer.deployment);
+    }
     let entry = operation.entry();
     let result = state.dispatch.execute(operation, &context).await?;
     match (entry, result) {
@@ -209,6 +247,21 @@ fn route_headers(
     );
     let key = KeyHeaderView::from_key(&answer.incoming.auth).unwrap_or_default();
     let mut input = header_input(key, Some(answer.call_id), &hidden, &answer.data, cost);
+    if answer.entry == "image_edit" {
+        // This route sends one attempt directly to the selected deployment.
+        let deployment = answer.deployment;
+        let router = [
+            ("x-litellm-model-name", deployment.litellm_model.as_str()),
+            ("x-litellm-model-group", deployment.model_group.as_str()),
+            ("x-litellm-attempted-retries", "0"),
+            ("x-litellm-attempted-fallbacks", "0"),
+        ];
+        input.extra.extend(
+            router
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), JsonValue::from(value))),
+        );
+    }
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
     Ok(custom_headers(&input, state.detailed_timing))
 }
