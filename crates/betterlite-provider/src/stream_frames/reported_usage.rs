@@ -156,7 +156,8 @@ impl Accumulator {
         {
             let reason = choice.finish_reason.take();
             if position == 0 && reason.is_some() {
-                self.finish_reason = reason;
+                // The projection already puts the MCP terminal's reason back on its frame, so it isn't pending.
+                self.finish_reason = reason.filter(|_| projected.identity.finish_reason.is_none());
             }
             if self.sent_first_chunk {
                 choice.delta.role = None;

@@ -3,6 +3,8 @@
 use super::{UsageMode, parse_body};
 use crate::stream_frames::reported_usage::Accumulator;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use futures_util::FutureExt as _;
 use rstest::rstest;
 
 const CHECKED: [&str; 9] = [
@@ -243,4 +245,44 @@ fn mcp_terminal_keeps_its_finish_reason(#[case] fields: &str, #[case] finished: 
     assert!(frame.contains(&format!(
         r#""delta":{{"provider_specific_fields":{fields}}}"#
     )));
+}
+
+#[test]
+fn mcp_follow_up_round_sends_each_finish_reason_once() {
+    let mut accumulator = Accumulator::default();
+    let results = r#"{"provider_specific_fields":{"mcp_tool_calls":[{"id":"c"}],"mcp_call_results":[{"tool_call_id":"c"}]}},"finish_reason":"tool_calls""#;
+    let deltas = [
+        r#"{"content":"hi"}"#,
+        results,
+        r#"{"role":"assistant","content":""}"#,
+        r#"{"content":"done"}"#,
+        r#"{},"finish_reason":"stop""#,
+    ];
+    let mut frames = Vec::new();
+    for delta in deltas {
+        let event = relay_event(delta);
+        let (shown, _) = accumulator
+            .push(event.as_bytes(), "", UsageMode::Typed)
+            .unwrap();
+        frames.extend(shown);
+    }
+    let counter = CollectedCounter::bundled().unwrap();
+    frames.extend(
+        accumulator
+            .finish(&counter)
+            .now_or_never()
+            .unwrap()
+            .unwrap(),
+    );
+    let text = serde_json::to_string(&frames).unwrap();
+    assert_eq!(
+        text.matches(r#""finish_reason":"tool_calls""#).count(),
+        1,
+        "{text}"
+    );
+    assert_eq!(
+        text.matches(r#""finish_reason":"stop""#).count(),
+        1,
+        "{text}"
+    );
 }

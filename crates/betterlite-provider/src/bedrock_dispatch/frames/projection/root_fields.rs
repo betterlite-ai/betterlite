@@ -29,7 +29,7 @@ pub(crate) struct StreamIdentity {
     id: Option<String>,
     created: Option<u64>,
     fingerprint: Option<String>,
-    finish_reason: Option<String>,
+    pub(crate) finish_reason: Option<String>,
 }
 
 impl StreamIdentity {
