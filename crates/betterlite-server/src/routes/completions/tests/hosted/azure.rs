@@ -60,21 +60,27 @@ async fn azure_drops_text_extras_before_merging_the_body() {
 }
 
 #[rstest]
-#[case::configured("gpt-5", "")]
-#[case::caller_overrides("o3-mini", r#","base_model":"gpt-5""#)]
+#[case::configured("stepped", "gpt-5", "")]
+#[case::caller_overrides("stepped", "o3-mini", r#","base_model":"gpt-5""#)]
+#[case::bare_model_info("bare", "null", r#","model_info":{"base_model":"gpt-5"}"#)]
 #[tokio::test]
-async fn azure_base_model_selects_capabilities(#[case] base: &str, #[case] supplied: &str) {
+async fn azure_base_model_selects_capabilities(
+    #[case] route: &str,
+    #[case] base: &str,
+    #[case] supplied: &str,
+) {
     let extra = format!("      base_model: {base}\n{AZURE_SETTINGS}");
     let body = format!(
         r#"{{"model":"routed","prompt":"hello","verbosity":"low","allowed_openai_params":[]{supplied}}}"#
     );
     let (result, _test) =
-        text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
+        text_exchange(route, "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
     let sent = result.unwrap();
     assert!(sent.line.contains("/deployments/chat-up/"), "{}", sent.line);
     let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(payload["verbosity"], "low");
     assert!(payload.get("base_model").is_none(), "{payload}");
+    assert!(payload.get("model_info").is_none(), "{payload}");
 }
 
 #[tokio::test]
@@ -97,11 +103,16 @@ async fn azure_extra_body_preserves_provider_overrides() {
 }
 
 #[rstest]
-#[case::merged("[]", Some(true))]
-#[case::nested(r#"["extra_body.echo"]"#, None)]
-#[case::flat(r#"["echo"]"#, None)]
+#[case::merged("[]", Some(2), Some(true))]
+#[case::nested(r#"["extra_body.echo"]"#, Some(2), None)]
+#[case::flat(r#"["echo"]"#, Some(2), None)]
+#[case::whole(r#"["extra_body"]"#, None, None)]
 #[tokio::test]
-async fn azure_merges_text_extras_before_drops(#[case] drops: &str, #[case] echo: Option<bool>) {
+async fn azure_merges_text_extras_before_drops(
+    #[case] drops: &str,
+    #[case] best_of: Option<i64>,
+    #[case] echo: Option<bool>,
+) {
     let extra = format!(
         "      best_of: 2\n      echo: true\n      extra_body: {{best_of: 5, echo: false}}\n{AZURE_SETTINGS}"
     );
@@ -109,7 +120,7 @@ async fn azure_merges_text_extras_before_drops(#[case] drops: &str, #[case] echo
     let (result, _test) =
         text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
     let payload = sent_json(result);
-    assert_eq!(payload["best_of"], 2_i64);
+    assert_eq!(payload.get("best_of").and_then(JsonValue::as_i64), best_of);
     assert_eq!(payload.get("echo"), echo.map(JsonValue::Bool).as_ref());
     assert!(payload.get("additional_drop_params").is_none(), "{payload}");
 }
