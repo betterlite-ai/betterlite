@@ -1,21 +1,31 @@
 #![cfg(test)]
 
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::vec::IntoIter;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_error::error::{ErrorClass, class_message};
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_contract::{
+    GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
+};
+use rstest::rstest;
 
 use super::{
-    EMBED_CONFIG, EMBEDDINGS, RouterCalls, assemble, completion_parts, installed, json_request,
-    proxy_seam, sdk_call,
+    EMBED_CONFIG, EMBEDDINGS, RouterCalls, assemble, completion_parts, fallback_config, installed,
+    json_request, proxy_seam, sdk_call,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::chat_target::tests::{Delivery, delivery};
+use crate::state::ServerState;
 
 const EMBEDDING: &str = "aembedding";
 
@@ -218,4 +228,138 @@ async fn a_stamp_that_fails_never_reaches_the_executor() {
     assert!(stand_in.seen.lock().unwrap().is_empty());
     assert_eq!(logged(&seen), (0, 0));
     assert_eq!(handle.state.lock().unwrap().model, "gpt-4o");
+}
+
+const PARTIAL: &[u8] = br#"{"type":"partial"}"#;
+const RESUMED: &[u8] = br#"{"type":"resumed"}"#;
+
+struct ResponseEvents(IntoIter<Result<Vec<u8>, GenericError>>);
+
+#[async_trait]
+impl GenericStream for ResponseEvents {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        self.0.next().transpose()
+    }
+
+    async fn close(&mut self) {}
+
+    fn hidden_params(&self) -> HiddenParams {
+        HiddenParams::new()
+    }
+
+    fn has_buffered_provider_output(&self) -> bool {
+        false
+    }
+
+    fn chunks(&self) -> Option<Vec<Json>> {
+        None
+    }
+
+    fn messages(&self) -> Option<Vec<Json>> {
+        None
+    }
+
+    fn model(&self) -> Option<String> {
+        None
+    }
+}
+
+#[derive(Default)]
+struct ResponseAttempts(Mutex<Vec<String>>);
+
+#[async_trait]
+impl GenericCallExecutor for ResponseAttempts {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let id = model_info_id(&request.args).unwrap();
+        self.0.lock().unwrap().push(id.to_owned());
+        let events = match id {
+            "primary-one" => {
+                let failure = mid_stream_failure(
+                    plain_error("interrupted"),
+                    "partial".to_owned(),
+                    false,
+                    "primary",
+                    Some("openai"),
+                );
+                vec![Ok(PARTIAL.to_vec()), Err(GenericError::from(failure.class))]
+            }
+            "backup-one" => {
+                assert!(matches!(request.args.get("input"), Some(Json::List(_))));
+                vec![Ok(RESUMED.to_vec())]
+            }
+            other => panic!("unexpected deployment {other}"),
+        };
+        Ok(GenericOutcome::Stream(Box::new(ResponseEvents(
+            events.into_iter(),
+        ))))
+    }
+}
+
+fn stream_request(key: &str) -> GenericRequest {
+    let fields = serde_json::from_str(key).unwrap();
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    GenericRequest {
+        call_type: "aresponses".to_owned(),
+        args: json_request(r#"{"model":"primary","input":"hello","stream":true}"#),
+        logging: Some(logging(0.0)),
+        caller: Some(Arc::new(caller)),
+    }
+}
+
+fn response_calls(state: &Arc<ServerState>) -> (RouterCalls, Arc<ResponseAttempts>) {
+    let attempts = Arc::new(ResponseAttempts::default());
+    let executor: Arc<dyn GenericCallExecutor> = Arc::<ResponseAttempts>::clone(&attempts);
+    let calls = assemble(
+        state,
+        &proxy_seam(state).unwrap(),
+        completion_parts(state).unwrap(),
+        vec![("aresponses".to_owned(), executor)],
+        sdk_call(state),
+    )
+    .unwrap();
+    (calls, attempts)
+}
+
+#[rstest]
+#[case::denied(r#"{"token":"narrow","models":["primary"]}"#, false)]
+#[case::over_budget(
+    r#"{"token":"spent","models":["primary","backup"],"max_budget":1,"spend":2}"#,
+    false
+)]
+#[case::allowed(r#"{"token":"wide","models":["primary","backup"]}"#, true)]
+#[tokio::test]
+async fn responses_stream_recovery_checks_the_authenticated_caller(
+    #[case] key: &str,
+    #[case] allowed: bool,
+) {
+    let address = SocketAddr::from(([127, 0, 0, 1], 1));
+    let mut config = fallback_config(["openai/gpt-4o", "openai/gpt-4o-mini"], address, address);
+    config.push_str(
+        "general_settings: {enforce_fallback_model_access: true, enforce_fallback_budget: true}\n",
+    );
+    let state = installed(&config);
+    let (calls, attempts) = response_calls(&state);
+    let outcome = calls
+        .call_types
+        .call_with(stream_request(key))
+        .await
+        .unwrap();
+    let GenericOutcome::Stream(mut stream) = outcome else {
+        panic!("expected a Responses stream");
+    };
+    assert_eq!(stream.next_chunk().await.unwrap().as_deref(), Some(PARTIAL));
+    assert_eq!(attempts.0.lock().unwrap().as_slice(), ["primary-one"]);
+    let next = stream.next_chunk().await;
+    if allowed {
+        assert_eq!(next.unwrap().as_deref(), Some(RESUMED));
+        assert_eq!(
+            attempts.0.lock().unwrap().as_slice(),
+            ["primary-one", "backup-one"]
+        );
+    } else {
+        let error = next.unwrap_err();
+        assert!(class_message(&error.class()).contains("interrupted"));
+        assert_eq!(attempts.0.lock().unwrap().as_slice(), ["primary-one"]);
+    }
+    stream.close().await;
 }
