@@ -466,6 +466,7 @@ def test_chat_rate_limit_cause(parts: list[str], *, first: bool) -> None:
     with closing(ChatFailureServer([*frames, failure])) as server:
         error = asyncio.run(read_chat_failure(server, parts))
     assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert error.response is not None
     assert error.response.status_code == HTTPStatus.TOO_MANY_REQUESTS
     assert (error.generated_content, error.is_pre_first_chunk) == ("".join(parts), first)
     match error.original_exception:

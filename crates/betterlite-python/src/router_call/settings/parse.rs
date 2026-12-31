@@ -10,6 +10,7 @@ use betterlite_router::fallback_attempts::targets::validate_fallbacks;
 use betterlite_router::strategy_dispatch::accepted::accepted;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::router_completion::RouterSettings;
+use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::super::convert::{
@@ -137,7 +138,7 @@ pub(super) fn cost_settings(fields: &JsonObject) -> Result<SettingsWire, Convert
     Ok(SettingsWire {
         cost_discount_config: adjustments(fields, "cost_discount_config")?,
         cost_margin_config: adjustments(fields, "cost_margin_config")?,
-        ..SettingsWire::default()
+        model_cost: IndexMap::new(),
     })
 }
 

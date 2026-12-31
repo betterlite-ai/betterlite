@@ -104,8 +104,7 @@ class RouterOptions(TypedDict, closed=True):
     deployment_affinity_ttl_seconds: int  # ast-grep-ignore: no-long-names
     model_group_affinity_config: dict[str, list[str]] | None
     enable_health_check_routing: bool
-    # ast-grep-ignore: no-long-names
-    health_check_ignore_transient_errors: bool
+    health_check_ignore_transient_errors: bool  # ast-grep-ignore: no-long-names
     background_health_check_model_groups: Sequence[str] | None  # ast-grep-ignore: no-long-names
     provider_budget_config: dict[str, JsonValue] | None
     alerting_config: models.AlertingConfig | None
@@ -242,14 +241,12 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
         raise ValueError(f"Unsupported default_litellm_params.{key}") from error
     return fields
 
-
 def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
     match strategy:
         case RoutingStrategy():
             return strategy.value
         case str() | None:
             return strategy
-
 
 def _model_value(value: _Setting | ModelResponse) -> JsonValue:
     match value:
@@ -260,7 +257,6 @@ def _model_value(value: _Setting | ModelResponse) -> JsonValue:
             return value.model_dump(exclude_none=True)
         case object():
             raise TypeError("Unsupported router setting")
-
 
 def settings_text(
     signature: inspect.Signature, *, model_list: Sequence[Mapping[str, CallValue]] | None = None,
