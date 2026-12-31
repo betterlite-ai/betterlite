@@ -30,7 +30,7 @@ struct Front {
     provider: Router,
 }
 
-// router already holds the /{provider}/v1 batch and file routes these catch-alls would shadow
+// router already holds the /{provider}/v1 batch and file routes the catch-all routes would shadow
 pub fn mount(router: Router, ps: &PassThroughState) -> Router {
     let provider = router.clone();
     let families = vertex_router(ps)
