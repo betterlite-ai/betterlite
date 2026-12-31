@@ -69,18 +69,18 @@ pub(super) fn optional_params(
 ) -> Result<Object, OperationError> {
     let model = context.deployment.model.as_str();
     let supported = supported(platform, model, context.catalog, &context.hosted.catalog)?;
-    let listed = standard_parameters(request, context.deployment, &supported)?;
+    let mut listed = standard_parameters(request, context.deployment, &supported)?;
     let mut optional: Object = mapped(
         platform,
         model,
-        &listed.standard,
+        &mut listed.standard,
         &context,
         listed.call_drop,
     )?;
     let mut provider_fields = listed.provider_fields;
     provider_fields.retain(|name, _value| name != STREAM_ABSENT);
     merge_provider_fields(&mut optional, provider_fields)?;
-    // Only the preprocessed inputs survived named drops, and a provider rewrite takes precedence.
+    // A provider can consume a parameter or rewrite its value before the allowlist is applied.
     for name in listed.allowed_openai_params {
         if let Some(value) = listed.standard.get(&name)
             && let Entry::Vacant(slot) = optional.entry(name)
@@ -137,7 +137,7 @@ pub(crate) fn supported(
 fn mapped(
     platform: HostedPlatform,
     model: &str,
-    standard: &OpenAiObject,
+    standard: &mut OpenAiObject,
     context: &Context<'_>,
     call_drop: bool,
 ) -> Result<Object, OperationError> {
@@ -148,7 +148,7 @@ fn mapped(
             optional = NvidiaNimConfig::map_params(model, standard, OpenAiObject::new());
         }
         HostedPlatform::Groq => {
-            optional = groq_map(&MapParams {
+            let groq = groq_map(&MapParams {
                 model,
                 non_default: standard,
                 optional_params: &optional,
@@ -157,8 +157,9 @@ fn mapped(
                 capabilities: &*context.hosted.catalog,
                 drop_params: call_drop,
             })
-            .map_err(|error| map_error(&MapError::Groq(error)))?
-            .optional_params;
+            .map_err(|error| map_error(&MapError::Groq(error)))?;
+            *standard = groq.non_default;
+            optional = groq.optional_params;
         }
         HostedPlatform::TogetherAi => {
             context.map_together(standard, &mut optional, call_drop)?;
