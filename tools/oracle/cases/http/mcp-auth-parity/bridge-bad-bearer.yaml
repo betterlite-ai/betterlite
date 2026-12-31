@@ -1,0 +1,28 @@
+# B4673: a bearer that is no key on a DCR bridge server answers 401 "Invalid or expired credential" with the per-server invalid_token challenge
+name: mcp-auth-parity-bridge-bad-bearer
+config: |-
+  model_list: []
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    bridge:
+      server_id: test-bridge
+      transport: http
+      url: "https://test.invalid/mcp"
+      available_on_public_internet: true
+      auth_type: oauth_delegate
+      dcr_bridge: true
+      authorization_url: "{{upstream}}/authorize"
+      token_url: "{{upstream}}/token"
+      registration_url: "{{upstream}}/register"
+env: {ORACLE_CASE_GROUP: mcp-auth-parity-bridge-bad-bearer, PROXY_BASE_URL: "https://gateway.example.test"}
+request:
+  method: POST
+  path: /mcp/bridge
+  headers:
+    authorization: Bearer sk-not-a-key
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+    mcp-protocol-version: "2025-03-26"
+  body: {jsonrpc: "2.0", id: 1, method: initialize, params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: oracle-client, version: "1"}}}
+upstream: []
+compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [], ignore: []}

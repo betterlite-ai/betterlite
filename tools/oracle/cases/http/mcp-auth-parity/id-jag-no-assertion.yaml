@@ -1,0 +1,28 @@
+# B4665: an ID-JAG server with no database has no stored SSO assertion to exchange, so the pre-flight answers raise_public's status
+name: mcp-auth-parity-id-jag-no-assertion
+config: |-
+  model_list: []
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    jag:
+      server_id: test-jag
+      transport: http
+      url: "https://test.invalid/mcp"
+      available_on_public_internet: true
+      auth_type: oauth2_id_jag
+      token_exchange_endpoint: "{{upstream}}/org-token"
+      id_jag_resource_token_endpoint: "{{upstream}}/resource-token"
+      client_id: jag-client
+      client_secret: jag-secret
+env: {ORACLE_CASE_GROUP: mcp-auth-parity-id-jag-no-assertion, PROXY_BASE_URL: "https://gateway.example.test"}
+request:
+  method: POST
+  path: /mcp/jag
+  headers:
+    x-litellm-api-key: oracle-master
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+    mcp-protocol-version: "2025-03-26"
+  body: {jsonrpc: "2.0", id: 1, method: initialize, params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: oracle-client, version: "1"}}}
+upstream: []
+compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [], ignore: []}

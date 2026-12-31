@@ -1,0 +1,34 @@
+# B4669: a key whose object permission names one server lists that server's tools and no other
+kind: http_scenario
+name: mcp-auth-parity-key-server-grant-list
+config: |-
+  model_list: []
+  general_settings: {master_key: oracle-master, database_url: "{{postgres}}", user_url_validation: false}
+  mcp_servers:
+    alpha: {server_id: test-alpha, url: "{{upstream}}", auth_type: none, spec_path: "{{upstream}}/openapi.json", access_groups: [group-a]}
+    beta: {server_id: test-beta, url: "{{upstream}}", auth_type: none, spec_path: "{{upstream}}/openapi.json"}
+env: {}
+steps:
+  # both gateways fetch each server's spec, fixtures/openapi.json, from the mock at startup
+  - name: generate-key
+    request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {object_permission: {mcp_servers: [test-alpha]}}
+    upstream:
+      - &spec
+        status: 200
+        headers: {content-type: application/json}
+        body:
+          openapi: "3.0.3"
+          info: {title: oracle tools, version: "1.0.0"}
+          paths:
+            /echo: {post: {operationId: echo, summary: Echo the text, requestBody: &text {required: true, content: {application/json: {schema: {type: object, properties: {text: {type: string}}, required: [text]}}}}, responses: {"200": {description: The echoed text}}}}
+            /other: {post: {operationId: other, summary: Another text tool, requestBody: *text, responses: {"200": {description: The other text}}}}
+      - *spec
+    capture: [{name: key, pointer: /body/key}]
+    compare: {headers: [content-type]}
+  - name: list-tools
+    request: {method: GET, path: /mcp-rest/tools/list, headers: {authorization: "Bearer ${capture.key}"}}
+    compare: {body: whole, headers: [content-type]}

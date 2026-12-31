@@ -1,0 +1,25 @@
+# B4666: a forged bridge refresh envelope at the bridge server's own token route answers as LiteLLM does, with no upstream call
+name: mcp-auth-parity-bridge-refresh-envelope-forged
+config: |-
+  model_list: []
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    bridge:
+      server_id: test-bridge
+      transport: http
+      url: "https://test.invalid/mcp"
+      available_on_public_internet: true
+      auth_type: oauth_delegate
+      dcr_bridge: true
+      authorization_url: "{{upstream}}/authorize"
+      token_url: "{{upstream}}/token"
+      registration_url: "{{upstream}}/register"
+env: {ORACLE_CASE_GROUP: mcp-auth-parity-bridge-refresh-envelope-forged, PROXY_BASE_URL: "https://gateway.example.test"}
+# the leading and trailing & keep the JSON string's quotes out of the form fields
+request:
+  method: POST
+  path: /bridge/token
+  headers: {content-type: application/x-www-form-urlencoded}
+  body: "&grant_type=refresh_token&client_id=bridge&refresh_token=llm_refresh_forged&"
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
