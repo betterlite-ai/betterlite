@@ -115,7 +115,7 @@ pub(super) fn config_failures(
         // Later conversions can still report unsupported keys. Keep every row at its original index.
         result = Deferred::default()
             .load(&probe.iter().collect::<Vec<_>>())
-            .map_err(|error| relabel(error, origin));
+            .map_err(|load_error| relabel(load_error, origin));
     }
     Ok(failures)
 }
