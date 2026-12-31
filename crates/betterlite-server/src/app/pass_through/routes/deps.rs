@@ -218,14 +218,15 @@ impl http_body::Body for HeldBody {
 
 impl Drop for HeldReservation {
     fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            let releaser = Arc::clone(&self.releaser);
-            let release = async move {
-                if let Err(error) = releaser.release(&handle).await {
-                    tracing::error!(%error, "releasing the pass-through budget reservation failed");
-                }
-            };
-            drop(self.tasks.spawn(release));
-        }
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        let releaser = Arc::clone(&self.releaser);
+        let release = async move {
+            if let Err(error) = releaser.release(&handle).await {
+                tracing::error!(%error, "releasing the pass-through budget reservation failed");
+            }
+        };
+        drop(self.tasks.spawn(release));
     }
 }
