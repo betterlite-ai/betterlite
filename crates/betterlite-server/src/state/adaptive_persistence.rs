@@ -31,6 +31,13 @@ impl Slot {
         }
     }
 
+    // the service already installed for this router name, which the state route reads its queue from
+    #[must_use]
+    pub fn installed(&self, router_name: &str) -> Option<Installed> {
+        let services = self.services.lock().unwrap_or_else(PoisonError::into_inner);
+        services.get(router_name).map(Arc::clone)
+    }
+
     // proxy_server.py's boot: load the persisted deltas over the router's own priors and start the 10-second flusher
     pub async fn service(
         &self,
