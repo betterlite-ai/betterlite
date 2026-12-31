@@ -154,15 +154,6 @@ async fn route_call(
     (route, prepared, data): (RouteType, &Object, Object),
     user_config: Option<JsonValue>,
 ) -> Result<Option<Result<Field, GenericError>>, Box<Response>> {
-    if let Some(config) = user_config {
-        let router = user_vector_stores(&reply.state.server, config)
-            .await
-            .map_err(|refusal| refused(reply, request, refusal))?;
-        return Ok(Box::pin(routed(router.as_ref(), route, data, None)).await);
-    }
-    let Some(router) = reply.state.router.as_deref() else {
-        return Ok(None);
-    };
     // Route on the original overrides and caller credentials, before filling named credentials.
     let input = route_input(
         <&str>::from(route),
@@ -170,14 +161,23 @@ async fn route_call(
         auth_is_proxy_admin(reply.key),
         None,
     );
-    Ok(Box::pin(routed(router, route, data, Some(&input))).await)
+    if let Some(config) = user_config {
+        let router = user_vector_stores(&reply.state.server, config)
+            .await
+            .map_err(|refusal| refused(reply, request, refusal))?;
+        return Ok(Box::pin(routed(router.as_ref(), route, data, &input)).await);
+    }
+    let Some(router) = reply.state.router.as_deref() else {
+        return Ok(None);
+    };
+    Ok(Box::pin(routed(router, route, data, &input)).await)
 }
 
 async fn routed(
     router: &dyn VectorStoreRouter,
     route: RouteType,
     data: Object,
-    input: Option<&MessagesRouteInput>,
+    input: &MessagesRouteInput,
 ) -> Option<Result<Field, GenericError>> {
     if route == RouteType::VectorStoreCreate {
         return router.create(data, input).await;

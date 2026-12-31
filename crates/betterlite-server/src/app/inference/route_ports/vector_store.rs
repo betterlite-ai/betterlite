@@ -33,6 +33,8 @@ struct RouterVectorStores {
     calls: Result<VectorCalls, Arc<RouterCallsError>>,
     // The database sync can install a router after the routes are built.
     router: Arc<RouterHandle>,
+    // false for a user_config router: LiteLLM hands it the data with no team mapping, block check or specific_deployment
+    plans: bool,
 }
 
 struct VectorCalls {
@@ -67,6 +69,7 @@ pub(crate) async fn user_vector_stores(
     Ok(Arc::new(RouterVectorStores {
         calls: Ok(calls),
         router: user.router,
+        plans: false,
     }))
 }
 
@@ -82,6 +85,7 @@ pub(crate) fn vector_store_router(state: &Arc<ServerState>) -> Arc<dyn VectorSto
     Arc::new(RouterVectorStores {
         calls,
         router: Arc::clone(&state.shared.router),
+        plans: true,
     })
 }
 
@@ -90,58 +94,50 @@ impl VectorStoreRouter for RouterVectorStores {
     async fn search(
         &self,
         data: Object,
-        input: Option<&MessagesRouteInput>,
+        input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        Some(self.searched(data, input).await)
+        let (calls, args) = match self.prepare(SEARCH, data, input) {
+            Ok(prepared) => prepared,
+            Err(error) => return Some(Err(error)),
+        };
+        // The table installs the embedding executor even when the SDK handles a model-less search.
+        let result = Box::pin(calls.call_types.call(SEARCH, args)).await;
+        Some(result.and_then(json_answer))
     }
 
     async fn create(
         &self,
         data: Object,
-        input: Option<&MessagesRouteInput>,
+        input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        Some(self.created(data, input).await)
-    }
-}
-
-impl RouterVectorStores {
-    async fn searched(
-        &self,
-        data: Object,
-        input: Option<&MessagesRouteInput>,
-    ) -> Result<Json, GenericError> {
-        let (calls, args) = self.prepare(SEARCH, data, input)?;
-        // The table installs the embedding executor even when the SDK handles a model-less search.
-        json_answer(Box::pin(calls.call_types.call(SEARCH, args)).await?)
-    }
-
-    async fn created(
-        &self,
-        data: Object,
-        input: Option<&MessagesRouteInput>,
-    ) -> Result<Json, GenericError> {
-        let (calls, mut args) = self.prepare(CREATE, data, input)?;
+        let (calls, mut args) = match self.prepare(CREATE, data, input) {
+            Ok(prepared) => prepared,
+            Err(error) => return Some(Err(error)),
+        };
         // Bind the group separately so it cannot overwrite the deployment model in the SDK kwargs.
         let model = match args.shift_remove(MODEL) {
             None | Some(Json::Null) => None,
             Some(Json::Text(name)) => Some(name),
             Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-                return Err(GenericError::from(FailureCause::Argument {
+                return Some(Err(GenericError::from(FailureCause::Argument {
                     key: String::from(MODEL),
                     expected: "a string",
-                }));
+                })));
             }
         };
-        json_answer(Box::pin(calls.batch.avector_store_create(model.as_deref(), args)).await?)
+        let result = Box::pin(calls.batch.avector_store_create(model.as_deref(), args)).await;
+        Some(result.and_then(json_answer))
     }
+}
 
+impl RouterVectorStores {
     fn prepare(
         &self,
         route: &str,
         data: Object,
-        input: Option<&MessagesRouteInput>,
+        input: &MessagesRouteInput,
     ) -> Result<(&VectorCalls, RequestMap), GenericError> {
         let calls = self
             .calls
@@ -149,9 +145,9 @@ impl RouterVectorStores {
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
         let routing = calls.routing.as_ref();
         let mut args: RequestMap = converted(data)?;
-        let Some(input) = input else {
+        if !self.plans {
             return Ok((calls, args));
-        };
+        }
         match plan_messages_route(input, Some(routing)) {
             MessagesRoute::Blocked => {
                 return Err(GenericError::from(blocked_model(input.model.as_deref())));

@@ -37,18 +37,18 @@ pub(crate) const CREATE: &str = "avector_store_create";
 
 type NamedExecutor = (String, Arc<dyn GenericCallExecutor>);
 
-// Router.avector_store_search and avector_store_create, None while the proxy's router slot is empty; a user_config router takes no plan input
+// Router.avector_store_search and Router.avector_store_create; None while the proxy's router slot is empty, so the route calls the SDK itself
 #[async_trait]
 pub(crate) trait VectorStoreRouter: Send + Sync {
     async fn search(
         &self,
         data: Object,
-        input: Option<&MessagesRouteInput>,
+        input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>>;
     async fn create(
         &self,
         data: Object,
-        input: Option<&MessagesRouteInput>,
+        input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>>;
 }
 
