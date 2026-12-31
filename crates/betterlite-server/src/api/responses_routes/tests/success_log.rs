@@ -15,6 +15,7 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_models::decisions::Json;
 use betterlite_vertex::gemini_response::logging::transform;
+use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::task::yield_now;
@@ -218,6 +219,8 @@ async fn responses_success_log_chat_deployment_logs_the_chat_response_once(
 }
 
 const STREAM_BODY: &str = r#"{"model":"gpt-4o","input":"hello","stream":true}"#;
+const CHAT_BODY: &str =
+    r#"{"model":"gpt-4o","input":"hello","stream":true,"use_chat_completions_api":true}"#;
 
 fn terminal_server() -> (Serving, Arc<ServerState>) {
     let events = format!(
@@ -294,9 +297,7 @@ async fn responses_deferred_log_disconnect_after_terminal() {
 async fn responses_deferred_log_bridged_chat() {
     let (upstream, state) = serving(("200 OK", "text/event-stream", CHAT_STREAM));
     let (runtime, seen) = recording_stream(&state, true);
-    let request =
-        r#"{"model":"gpt-4o","input":"hello","stream":true,"use_chat_completions_api":true}"#;
-    let response = post(&state, request).await;
+    let response = post(&state, CHAT_BODY).await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     assert!(str::from_utf8(&bytes).unwrap().contains("output_text"));
@@ -311,4 +312,37 @@ async fn responses_deferred_log_bridged_chat() {
         Some(&Json::Text("chatcmpl-log".to_owned()))
     );
     assert_guardrail(&logged[0]);
+}
+
+#[tokio::test]
+async fn responses_deferred_log_disconnect_after_text() {
+    let (upstream, state) = serving(("200 OK", "text/event-stream", CHAT_STREAM));
+    let (runtime, seen) = recording_stream(&state, true);
+    let response = post(&state, CHAT_BODY).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut frames = response.into_body().into_data_stream();
+    loop {
+        let frame = frames.next().await.unwrap().unwrap();
+        let text = str::from_utf8(&frame).unwrap();
+        assert!(!text.contains("response.completed"), "{text}");
+        if text.contains("response.output_text.done") {
+            break;
+        }
+    }
+    assert!(seen.logged().is_empty());
+    drop(frames);
+    drain_tasks(&state).await;
+    runtime.stop_workers().await;
+    upstream.finish().unwrap();
+    let logged = seen.logged();
+    let fields = logged_response(&logged);
+    assert_eq!(
+        fields.get("id"),
+        Some(&Json::Text("chatcmpl-log".to_owned()))
+    );
+    assert_eq!(
+        fields.get("object"),
+        Some(&Json::Text("chat.completion".to_owned()))
+    );
+    assert!(logged[0].guardrails.is_empty());
 }

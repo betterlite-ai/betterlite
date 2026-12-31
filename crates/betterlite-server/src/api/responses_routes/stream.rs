@@ -177,6 +177,8 @@ fn events(
         let mut terminal = false;
         let mut broken = None;
         while let Some(payload) = source.next_payload().await {
+            // The chat iterator assembles at EOF, before the bridge yields its first done event.
+            state.completed_response_logged |= log.parking.is_some() && log.request.log_bridged();
             let bytes = match payload {
                 Ok(bytes) => bytes,
                 // the iterator stops cleanly on a read or protocol error once a terminal event came in

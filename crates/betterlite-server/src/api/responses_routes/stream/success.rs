@@ -93,7 +93,7 @@ pub(super) async fn log_terminal(
     redactor: &Redactor,
 ) {
     // The chat bridge emits response.completed for the caller. Only its inner chat call owns a cache write.
-    if log.request.log_bridged() {
+    if state.completed_response_logged || log.request.log_bridged() {
         state.completed_response_logged = true;
         return;
     }
