@@ -13,8 +13,6 @@ use betterlite_models::decisions::Json;
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use http::{HeaderMap as HttpHeaders, Method};
 use indexmap::IndexMap;
-use mime_guess::Mime;
-use mime_guess::mime::BOUNDARY;
 use serde_json::Number;
 use url::Url;
 
@@ -108,18 +106,23 @@ fn request_body(
     let RequestBody::Multipart { boundary, parts } = body else {
         return Ok(body);
     };
-    let parsed = media
-        .to_str()
-        .ok()
-        .and_then(|value| value.parse::<Mime>().ok())
-        .filter(|value| value.essence_str() == "multipart/form-data");
-    let separator = parsed
-        .as_ref()
-        .and_then(|value| value.get_param(BOUNDARY))
-        .map_or(boundary.as_str(), |name| name.as_str());
+    let separator = declared_boundary(media).unwrap_or(boundary.as_str());
     Ok(RequestBody::Bytes {
         content_type: media.clone(),
         data: encode(separator, &parts)?,
+    })
+}
+
+// HTTPX reads the boundary from the sections of a Content-Type that starts with multipart/form-data.
+fn declared_boundary(media: &HeaderValue) -> Option<&str> {
+    let text = media.to_str().ok()?;
+    if !text.starts_with("multipart/form-data") {
+        return None;
+    }
+    text.split(';').find_map(|section| {
+        let (name, value) = section.trim().split_at_checked("boundary=".len())?;
+        name.eq_ignore_ascii_case("boundary=")
+            .then(|| value.trim_matches('"'))
     })
 }
 

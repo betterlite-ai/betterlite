@@ -111,6 +111,8 @@ async fn router_unknown_webrtc_model(#[case] offer_bytes: &'static [u8]) {
     "multipart/form-data; boundary=TestBoundary; charset=utf-8",
     Some("TestBoundary")
 )]
+#[case::space_before_semicolon("multipart/form-data ; boundary=TestBoundary", Some("TestBoundary"))]
+#[case::quoted("multipart/form-data; boundary=\"Quoted\"", Some("Quoted"))]
 #[case::generated("multipart/form-data", None)]
 #[case::other_media("application/custom; boundary=Unrelated", None)]
 #[tokio::test]
