@@ -15,6 +15,8 @@ use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::lookup::resolve::split_model;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
@@ -260,6 +262,43 @@ const MODEL_COSTS: &str = r#"{
 }"#;
 
 // litellm.supports_reasoning: the cost map's MiniMax-M2 record reasons, and a minimax record without the flag does not.
+#[test]
+fn regional_runtime_follows_a_swapped_cost_map() {
+    let snapshot = |bytes: &[u8]| {
+        let catalog = ModelCatalog::parse(bytes, UnknownFields::Reject).unwrap();
+        Arc::new(CatalogSnapshot::from(Arc::new(catalog)))
+    };
+    let store = Arc::new(CatalogStore::from(snapshot(
+        br#"{"bare":{"litellm_provider":"minimax","mode":"chat"}}"#,
+    )));
+    let runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::clone(&store),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+    )
+    .unwrap();
+    let resolve = || split_model(&runtime.model_cost.load().catalog, "bare").provider;
+    assert_eq!(resolve().as_deref(), Some("minimax"));
+    assert!(
+        !runtime
+            .reasoning_flags("bare", "minimax")
+            .supports_reasoning
+    );
+    store.store(snapshot(
+        br#"{"bare":{"litellm_provider":"tencent","mode":"chat","supports_reasoning":true}}"#,
+    ));
+    assert_eq!(resolve().as_deref(), Some("tencent"));
+    assert!(
+        runtime
+            .reasoning_flags("bare", "tencent")
+            .supports_reasoning
+    );
+}
+
 #[test]
 fn the_cost_map_answers_supports_reasoning() {
     let catalog = ModelCatalog::parse(MODEL_COSTS.as_bytes(), UnknownFields::Reject)

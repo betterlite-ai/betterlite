@@ -11,9 +11,10 @@ use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::SystemResolver;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::lookup::info::ModelQuery;
 use betterlite_models::lookup::resolve::find_info;
+use betterlite_models::reload::CatalogInput;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::gigachat_chat::config::{GigachatBearer, GigachatImageUploader};
 use betterlite_openai::gigachat_chat::error::GigaChatError;
 use betterlite_openai::gigachat_files::GigachatFileUploader;
@@ -126,8 +127,7 @@ pub struct RegionalRuntime {
     pub(crate) keys: RegionalKeys,
     pub(super) urls: UserUrlFetcher<SystemResolver>,
     pub(super) client: ProxiedClient,
-    // the one bundled model cost map, for the capability answers a provider config asks the catalog
-    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) model_cost: Arc<CatalogStore>,
     pub(crate) redactor: Redactor,
     pub(crate) tokens: Arc<dyn GigachatTokens>,
     pub(super) uploaders: Mutex<IndexMap<Identity, Uploader<'static>>>,
@@ -149,10 +149,10 @@ impl fmt::Debug for RegionalRuntime {
 }
 
 impl RegionalRuntime {
-    pub fn new(
+    pub fn new<Source: CatalogInput>(
         config: &Config,
         media_source: &dyn MediaSource,
-        catalog: Arc<ModelCatalog>,
+        catalog: Arc<Source>,
         secrets: LiveSecrets,
     ) -> Result<Self, RegionalRuntimeError> {
         let media = media_source.media_client(config);
@@ -162,17 +162,18 @@ impl RegionalRuntime {
             client.client.clone(),
             SystemRuntime,
         ));
+        let model_cost = catalog.into_store();
         let hosted = HostedSettings {
             keys: config.sections.hosted_platform_keys.clone(),
             experimental_handler: config.sections.openai_provider.experimental_handler,
-            catalog: Arc::clone(&catalog),
+            catalog: Arc::clone(&model_cost.load().catalog),
             embedding_format: config.sections.openai_provider.embedding_format.clone(),
         };
         Ok(Self {
             keys: config.sections.regional_host_keys.clone(),
             urls: media.urls,
             client,
-            catalog,
+            model_cost,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             tokens,
             uploaders: Mutex::default(),
@@ -193,7 +194,8 @@ impl RegionalRuntime {
             model,
             provider: Some(provider),
         };
-        let Ok(Some(info)) = find_info(&self.catalog, &BEDROCK_NAMES, &query) else {
+        let Ok(Some(info)) = find_info(&self.model_cost.load().catalog, &BEDROCK_NAMES, &query)
+        else {
             return ReasoningFlags::default();
         };
         ReasoningFlags {
