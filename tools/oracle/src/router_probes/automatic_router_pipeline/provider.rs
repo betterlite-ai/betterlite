@@ -3,6 +3,8 @@ use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatMessage;
+use betterlite_router::classifier_verdict::response_format::TierClassificationFormat;
 use betterlite_router::llm_classifier::call::{
     ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
 };
@@ -13,6 +15,9 @@ use tokio::sync::Notify;
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct Recorded {
     model: String,
+    messages: Vec<ChatMessage>,
+    response_format: TierClassificationFormat,
+    timeout: f64,
     metadata: JsonMap,
     proxy_server_request: Json,
     turn_off_message_logging: Option<bool>,
@@ -36,6 +41,9 @@ impl ClassifierCompletion for Provider {
             let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
             sent.push(Recorded {
                 model: call.model.clone(),
+                messages: call.messages.clone(),
+                response_format: call.response_format.clone(),
+                timeout: call.timeout.as_secs_f64(),
                 metadata: call.metadata.clone(),
                 proxy_server_request: call.proxy_server_request.clone(),
                 turn_off_message_logging: call.turn_off_message_logging,

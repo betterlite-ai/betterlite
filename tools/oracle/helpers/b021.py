@@ -45,6 +45,9 @@ class Outcome(TypedDict):
 
 class Recorded(TypedDict):
     model: str
+    messages: list[dict[str, JsonValue]]
+    response_format: JsonValue
+    timeout: JsonValue
     metadata: JsonValue
     proxy_server_request: JsonValue
     turn_off_message_logging: JsonValue
@@ -81,7 +84,7 @@ class RecordingRouter(Router):
 
     @overload
     async def acompletion(
-        self, model: str, messages: Sized, stream: Literal[False] = False,
+        self, model: str, messages: Sized, stream: Literal[True, False] = False,
         **kwargs: JsonValue,
     ) -> ModelResponse: ...
 
@@ -96,6 +99,9 @@ class RecordingRouter(Router):
         self.sent.append(
             Recorded(
                 model=model,
+                messages=TypeAdapter(list[dict[str, JsonValue]]).validate_python(messages),
+                response_format=kwargs["response_format"],
+                timeout=kwargs["timeout"],
                 metadata=kwargs["metadata"],
                 proxy_server_request=kwargs["proxy_server_request"],
                 turn_off_message_logging=kwargs["turn_off_message_logging"],
