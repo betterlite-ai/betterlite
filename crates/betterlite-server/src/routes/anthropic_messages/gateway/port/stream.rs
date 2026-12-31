@@ -28,7 +28,7 @@ impl HostSseStream {
         if let Some(log) = self.log.take()
             && !log.superseded.load(Ordering::Acquire)
         {
-            let _billed = log.logging.bill_collected_chunks(log.chunks, teardown);
+            log.seams.bill(&log.logging, log.chunks, teardown);
         }
     }
 }
