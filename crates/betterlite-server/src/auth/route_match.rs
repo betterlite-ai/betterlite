@@ -92,7 +92,7 @@ fn method_error(route: &str, request: &Request) -> Option<Response> {
         .or_else(|| vgw::method_error(route, request))
 }
 
-pub(crate) async fn stage(mut request: Request, next: Next) -> Response {
+pub(crate) async fn stage(request: Request, next: Next) -> Response {
     let Some(route) = decoded_route_path(request.uri().path()) else {
         return RouteMatchError::Unrecognized.into_response();
     };
@@ -103,21 +103,13 @@ pub(crate) async fn stage(mut request: Request, next: Next) -> Response {
         return response;
     }
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
-    let template = request.extensions().get::<MatchedPath>();
-    if let Some(endpoint) = template.and_then(|path| video::endpoint(path.as_str())) {
+    let matched = request.extensions().get::<MatchedPath>();
+    if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
     if let Some(admission) = pass_through_admission(&request) {
         return Box::pin(admit_pass_through(admission, request, next, &route)).await;
     }
-    let raw = request.uri().path();
-    if template.is_some_and(|native| native_intake(native.as_str(), raw)) {
-        request = match pass_through::read_within_intake(request).await {
-            Ok(read) => read,
-            Err(refusal) => return refusal,
-        };
-    }
-    let matched = request.extensions().get::<MatchedPath>();
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
     }
@@ -132,6 +124,9 @@ pub(crate) async fn stage(mut request: Request, next: Next) -> Response {
     if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
     }
+    if matched.is_some_and(|path| native_intake(path.as_str(), request.uri().path())) {
+        return Box::pin(admit_pass_through(Intake::Native, request, next, &route)).await;
+    }
     let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
         server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
     });
@@ -140,6 +135,7 @@ pub(crate) async fn stage(mut request: Request, next: Next) -> Response {
 
 enum Intake {
     Accepted,
+    Native,
     WrongMethod(String),
 }
 
@@ -184,19 +180,29 @@ async fn admit_pass_through(
         return ([(ALLOW, allow)], refusal).into_response();
     }
     let method = request.method().as_str().to_owned();
-    // a mount's own intake deadline already runs, and its route ends that one
-    if request
+    // A mount that already started intake must receive the completion signal itself.
+    let needs_deadline = request
         .extensions()
         .get::<pass_through::IntakeDone>()
-        .is_some()
-    {
-        return dispatch_admitted(request, next, route, &method, false).await;
+        .is_none();
+    let done = needs_deadline.then(|| {
+        let signal = Arc::new(Notify::new());
+        let mark = pass_through::IntakeDone(Arc::clone(&signal));
+        request.extensions_mut().insert(mark);
+        signal
+    });
+    let serving = async {
+        if matches!(admission, Intake::Native)
+            && let Err(refusal) = pass_through::buffer_request(&mut request).await
+        {
+            return refusal;
+        }
+        dispatch_admitted(request, next, route, &method, false).await
+    };
+    match done {
+        Some(signal) => pass_through::within_intake(serving, &signal).await,
+        None => serving.await,
     }
-    let done = Arc::new(Notify::new());
-    let mark = pass_through::IntakeDone(Arc::clone(&done));
-    request.extensions_mut().insert(mark);
-    let serving = dispatch_admitted(request, next, route, &method, false);
-    pass_through::within_intake(serving, &done).await
 }
 
 async fn dispatch_admitted(

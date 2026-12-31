@@ -107,10 +107,11 @@ async fn dispatch_configured(
     table: SharedPassThroughRoutes,
 ) -> Response {
     if read_body {
-        request = match read_within_intake(request).await {
-            Ok(read) => read,
-            Err(refusal) => return refusal,
-        };
+        match timeout(CONFIGURED_INTAKE, buffer_request(&mut request)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(refusal)) => return refusal,
+            Err(_elapsed) => return intake_timeout(),
+        }
         if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
             done.notify_one();
         }
@@ -124,16 +125,13 @@ async fn dispatch_configured(
     held.attach(configured_fallback(State(dispatch), request).await)
 }
 
-// a route that ends no intake deadline gets its whole body within it, so the key auth stage that reads the body next never waits on a client that stops sending
-pub(crate) async fn read_within_intake(mut request: Request) -> Result<Request, Response> {
-    match timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await {
-        Ok(Ok(body)) => {
-            *request.body_mut() = Body::from(body);
-            Ok(request)
-        }
-        Ok(Err(failure)) => Err(exception_response(&failure)),
-        Err(_elapsed) => Err(intake_timeout()),
-    }
+// Public routes can skip key auth, so intake must still cover the whole upload.
+pub(crate) async fn buffer_request(request: &mut Request) -> Result<(), Response> {
+    let body = read_request_body(request)
+        .await
+        .map_err(|failure| exception_response(&failure))?;
+    *request.body_mut() = Body::from(body);
+    Ok(())
 }
 
 // uvicorn hands Starlette the decoded path while axum matches the raw one, so an escape of an unreserved character (RFC 3986 section 2.3) is written plain; a reserved one such as / or % stays as sent, and a path with a malformed escape stays whole, so no new escape forms

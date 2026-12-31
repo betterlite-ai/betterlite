@@ -8,6 +8,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::{MethodFilter, any, get, on};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::route_match::canonical::decoded_route_path;
 use betterlite_models::source::CatalogStore;
 use betterlite_server_passthrough::passthrough_common_routes::alias::openai_alias_route;
 use betterlite_server_passthrough::passthrough_common_routes::router::CommonRoutesDeps;
@@ -24,7 +25,8 @@ use betterlite_server_passthrough::passthrough_openai_routes::websocket::{
 };
 use percent_encoding::percent_decode_str;
 
-use super::native::{ROUTE_METHODS, forward};
+use super::native::ROUTE_METHODS;
+use crate::api::realtime_websocket_route::PATHS as REALTIME_PATHS;
 use crate::error_body::json_error;
 
 const MISSING_AUTHENTICATION: &str = "the request was not authenticated";
@@ -72,11 +74,7 @@ const RELAY_PATHS: [&str; 9] = [
     "/openai/{*endpoint}",
     "/nvidia_nim/{*endpoint}",
 ];
-// the application answers GET on these, and only an upgrade belongs to the OpenAI WebSocket route
-const READ_ITEMS: [&str; 2] = [
-    "/openai/v1/responses/{response_id}",
-    "/openai/v1/responses/{response_id}/input_items",
-];
+const OPENAI_PREFIXES: [&str; 2] = ["/openai_passthrough/", "/openai/"];
 const LISTEN_PATHS: [&str; 2] = ["/deepgram/listen", "/deepgram/v1/listen"];
 const LISTEN_METHODS: [&str; 1] = ["GET"];
 
@@ -92,7 +90,7 @@ pub(crate) fn relay_methods(path: &MatchedPath) -> Option<&'static [&'static str
     None
 }
 
-// the application's own handlers take the other methods of these templates, so only the methods this router serves start the intake deadline there
+// Only the methods missing from native templates use the relay's admission path.
 pub(crate) fn shares_intake(template: &str, method: &Method) -> bool {
     let Ok(asked) = MethodFilter::try_from(method.clone()) else {
         return false;
@@ -102,7 +100,7 @@ pub(crate) fn shares_intake(template: &str, method: &Method) -> bool {
         .any(|(path, methods)| *path == template && methods.or(asked) == *methods)
 }
 
-// route_match asks after the shared methods took their own deadline: the application's handler of a native template, or of a generic provider template whose provider segment still holds an escape after the path was written plain, ends no intake deadline, so the body is read within one ahead of key auth
+// Native methods and escaped provider templates need the same upload and key lookup deadline as the relay.
 pub(crate) fn native_intake(template: &str, path: &str) -> bool {
     let provider = path.split('/').nth(1).unwrap_or_default();
     NATIVE_PATHS
@@ -111,18 +109,22 @@ pub(crate) fn native_intake(template: &str, path: &str) -> bool {
         || (template.starts_with("/{provider}/") && provider.contains('%'))
 }
 
-// LiteLLM's HTTP routes never match a WebSocket scope, so an upgrade on a response item goes to the OpenAI WebSocket route, while /openai/v1/realtime keeps its own
+// Match the path WebSocket auth saw, even when an escaped slash left axum on a generic HTTP template.
 pub(super) async fn upgrade_first(
-    State(openai): State<Arc<Router>>,
+    State(deps): State<Arc<SocketRoutes>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let item = request
-        .extensions()
-        .get::<MatchedPath>()
-        .is_some_and(|path| READ_ITEMS.contains(&path.as_str()));
-    if item && request.method() == Method::GET && is_websocket_upgrade(&request) {
-        return forward(State(openai), request).await;
+    let raw = request.uri().path();
+    if request.method() == Method::GET
+        && !REALTIME_PATHS.contains(&raw)
+        && is_websocket_upgrade(&request)
+        && let Some(path) = decoded_route_path(raw)
+        && let Some(endpoint) = OPENAI_PREFIXES
+            .iter()
+            .find_map(|prefix| path.strip_prefix(prefix))
+    {
+        return serve_upgrade(deps, request, endpoint.to_owned()).await;
     }
     next.run(request).await
 }
@@ -168,13 +170,20 @@ async fn openai_endpoint(
     _params: RawPathParams,
     request: Request,
 ) -> Response {
-    let endpoint = decoded_endpoint(&request, &["/openai_passthrough/", "/openai/"]);
+    let endpoint = decoded_endpoint(&request, &OPENAI_PREFIXES);
+    if request.method() == Method::GET && is_websocket_upgrade(&request) {
+        return serve_upgrade(deps, request, endpoint).await;
+    }
+    match request.extensions().get::<UserAPIKeyAuth>().cloned() {
+        Some(key) => openai_alias_route(&deps.common, &endpoint, request, &key).await,
+        None => unauthenticated(),
+    }
+}
+
+async fn serve_upgrade(deps: Arc<SocketRoutes>, request: Request, endpoint: String) -> Response {
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return unauthenticated();
     };
-    if request.method() != Method::GET || !is_websocket_upgrade(&request) {
-        return openai_alias_route(&deps.common, &endpoint, request, &key).await;
-    }
     let sockets = Arc::clone(&deps.openai.sockets);
     let route: SocketRoute = Box::new(move |socket, served| {
         Box::pin(async move { openai_socket(&deps.openai, &endpoint, socket, served).await })

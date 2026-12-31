@@ -33,10 +33,11 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
         .merge(openai_router(openai_deps(ps, &common)))
         .merge(nvidia_nim_router(Arc::clone(&nvidia)));
     let application = Arc::new(router.clone());
-    let upgrades = Arc::new(openai_fallthrough(Arc::clone(&sockets)));
     // route_layer panics on a router without routes
     let native = if router.has_routes() {
-        router.route_layer(from_fn_with_state(upgrades, upgrade_first))
+        router
+            .route_layer(from_fn_with_state(Arc::clone(&sockets), upgrade_first))
+            .route_layer(from_fn(end_intake))
     } else {
         router
     };

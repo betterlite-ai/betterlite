@@ -246,7 +246,7 @@ async fn the_intake_list_names_the_mounted_templates_and_their_methods(
     assert_eq!(String::from_utf8(reply.body).unwrap(), expected);
 }
 
-// on a native /openai template the application also serves, only the methods the socket router takes start the intake deadline
+// Native methods need the application's route admission before their intake starts.
 #[rstest]
 #[case::socket_read("/openai/v1/responses", Method::GET, true)]
 #[case::native_create("/openai/v1/responses", Method::POST, false)]
@@ -254,7 +254,7 @@ async fn the_intake_list_names_the_mounted_templates_and_their_methods(
 #[case::deployment_put("/openai/deployments/{model}/{*rest}", Method::PUT, true)]
 #[case::realtime_get("/openai/v1/realtime", Method::GET, false)]
 #[case::relay("/openai/{*endpoint}", Method::GET, false)]
-fn only_the_socket_methods_of_a_shared_template_start_the_intake(
+fn shared_templates_distinguish_relay_methods_from_native_methods(
     #[case] template: &str,
     #[case] method: Method,
     #[case] shared: bool,
