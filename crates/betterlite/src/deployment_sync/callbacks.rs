@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::sync::Arc;
 
-use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 
 use super::error::DeploymentSyncError;
 use crate::background_jobs::bodies::finops::setup::VantageRegistration;
+use crate::background_jobs::bodies::finops::setup::admission::{Marks, Pending, pointfive_key};
 use crate::lifespan::ports::Env;
 
 // _DB_CONFIG_CALLBACK_EVENT_TYPES: the three litellm_settings keys and the events each one feeds
@@ -60,6 +62,22 @@ pub enum CallbackEvent {
     Failure,
 }
 
+impl CallbackEvent {
+    #[must_use]
+    pub const fn lists(self) -> [CallbackList; 2] {
+        match self {
+            Self::Success => [
+                CallbackList::SuccessCallback,
+                CallbackList::AsyncSuccessCallback,
+            ],
+            Self::Failure => [
+                CallbackList::FailureCallback,
+                CallbackList::AsyncFailureCallback,
+            ],
+        }
+    }
+}
+
 // _CALLBACK_LIST_NAMES: the five module-level lists a database callback can land in
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CallbackList {
@@ -75,6 +93,16 @@ pub enum CallbackList {
 pub enum CallbackEntry {
     Name(String),
     Logger(CallbackIdentity),
+}
+
+impl CallbackEntry {
+    #[must_use]
+    pub fn class(&self) -> &str {
+        match self {
+            Self::Name(name) => name,
+            Self::Logger(identity) => &identity.class_name,
+        }
+    }
 }
 
 // LiteLLM's module-level callback lists plus the logging_callback_manager operations the sync calls
@@ -95,15 +123,18 @@ pub trait CallbackLists: Send + Sync {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Registration {
-    added: Vec<(CallbackList, CallbackEntry)>,
-    displaced: Vec<(CallbackList, CallbackEntry)>,
+pub(crate) struct DatabaseRegistration {
+    pub(crate) added: Vec<(CallbackList, CallbackEntry)>,
+    pub(crate) displaced: Vec<(CallbackList, CallbackEntry)>,
+    pub(crate) marks: Marks,
 }
 
 pub struct CallbackState {
     lists: Arc<dyn CallbackLists>,
     pub(crate) vantage: Option<VantageRegistration>,
-    registrations: BTreeMap<(CallbackSetting, String), Registration>,
+    // Unregistering a setting restores list entries but leaves the constructed logger in memory.
+    initialized: BTreeSet<String>,
+    registrations: BTreeMap<(CallbackSetting, String), DatabaseRegistration>,
 }
 
 impl CallbackState {
@@ -112,6 +143,7 @@ impl CallbackState {
         Self {
             lists,
             vantage: None,
+            initialized: BTreeSet::new(),
             registrations: BTreeMap::new(),
         }
     }
@@ -121,18 +153,9 @@ impl CallbackState {
         litellm_settings: Option<&JsonValue>,
         environment: &Env,
     ) -> Result<(), DeploymentSyncError> {
-        let mut configured = configured_callbacks(litellm_settings)?;
-        if let Some(vantage) = &mut self.vantage {
-            let events = configured
-                .iter()
-                .filter(|(_, name)| name == VANTAGE_CALLBACK)
-                .flat_map(|(setting, _)| setting.events().iter().copied())
-                .collect();
-            if !vantage.sync(&events, environment) {
-                configured.retain(|(_, name)| name != VANTAGE_CALLBACK);
-            }
-        }
-        self.sync_registry(configured);
+        let configured = configured_callbacks(litellm_settings)?;
+        let key = pointfive_key(litellm_settings, environment);
+        self.sync_registry(configured, environment, key);
         Ok(())
     }
 
@@ -141,77 +164,87 @@ impl CallbackState {
         litellm_settings: Option<&JsonValue>,
     ) -> Result<(), DeploymentSyncError> {
         let configured = configured_callbacks(litellm_settings)?;
-        self.sync_registry(configured);
+        let env = Env::new();
+        self.sync_registry(configured, &env, pointfive_key(litellm_settings, &env));
         Ok(())
     }
 
-    // _add_callbacks_from_db_config: stale entries are undone first, then every configured callback is registered again
-    fn sync_registry(&mut self, configured: Vec<(CallbackSetting, String)>) {
-        let still_configured: BTreeSet<(CallbackSetting, String)> =
-            configured.iter().cloned().collect();
-        let stale: Vec<(CallbackSetting, String)> = self
-            .registrations
-            .keys()
-            .filter(|key| !still_configured.contains(*key))
-            .cloned()
-            .collect();
-        for key in stale {
-            if let Some(registration) = self.registrations.remove(&key) {
-                unregister(self.lists.as_ref(), &registration);
+    // _add_callbacks_from_db_config: stale entries are undone first
+    fn unregister_stale(&mut self, configured: &[(CallbackSetting, String)]) {
+        let lists = self.lists.as_ref();
+        self.registrations.retain(|key, registration| {
+            let kept = configured.contains(key);
+            if !kept {
+                unregister(lists, registration);
             }
-        }
+            kept
+        });
+    }
+
+    // then every configured callback registers again in database order, against the room each list has left
+    fn sync_registry(
+        &mut self,
+        configured: Vec<(CallbackSetting, String)>,
+        environment: &Env,
+        pointfive_key: bool,
+    ) {
+        self.unregister_stale(&configured);
+        let mut pending = Pending::kept(environment, pointfive_key, &self.registrations);
+        pending.initialized = mem::take(&mut self.initialized);
         let mut next = BTreeMap::new();
-        let mut seen = BTreeSet::new();
+        let mut vantage_events = BTreeSet::new();
         for key in configured {
-            if !seen.insert(key.clone()) {
+            if next.contains_key(&key) {
                 continue;
             }
-            let previous = self.registrations.get(&key).cloned().unwrap_or_default();
-            let registration = self.register(&key, previous);
+            let mut registration = self.registrations.get(&key).cloned().unwrap_or_default();
+            if let (true, Some(vantage)) = (key.1 == VANTAGE_CALLBACK, &mut self.vantage) {
+                for &event in key.0.events() {
+                    let lists = self.lists.as_ref();
+                    vantage.register_event(event, lists, &mut pending, &mut registration);
+                }
+                vantage_events.extend(key.0.events().iter().copied());
+            } else {
+                self.register(&key, &mut registration, &mut pending);
+            }
             next.insert(key, registration);
         }
+        if let Some(vantage) = &mut self.vantage {
+            vantage.retain(&vantage_events);
+        }
+        self.initialized = pending.initialized;
         self.registrations = next;
     }
 
+    // Compatible names build a logger for each event, and every other name stays a string in its own list.
     fn register(
         &self,
         (setting, callback): &(CallbackSetting, String),
-        mut previous: Registration,
-    ) -> Registration {
-        let name = CallbackName::from_name(callback);
-        if let (Some(CallbackName::Vantage), Some(vantage)) = (name, &self.vantage) {
-            // Name-based snapshots can mistake a same-name webhook for a displaced callback.
-            for &event in setting.events() {
-                let Some(identity) = vantage.publish(event) else {
-                    continue;
-                };
-                let list = match event {
-                    CallbackEvent::Success => CallbackList::SuccessCallback,
-                    CallbackEvent::Failure => CallbackList::FailureCallback,
-                };
-                previous.added.push((list, CallbackEntry::Logger(identity)));
-            }
-            return previous;
-        }
+        registration: &mut DatabaseRegistration,
+        pending: &mut Pending<'_>,
+    ) {
         let before = self.lists.entries();
-        if name.is_some() {
-            for event in setting.events() {
-                self.lists.add_custom_logger(callback, *event);
+        if KNOWN_CALLBACKS.contains(&callback.as_str()) {
+            for &event in setting.events() {
+                let marks = &mut registration.marks;
+                let vantage = self.vantage.as_ref();
+                let named = (callback.as_str(), event);
+                pending.attempt(vantage, self.lists.as_ref(), named, marks);
             }
         } else {
             self.lists.add_name(setting.existing_list(), callback);
         }
         let after = self.lists.entries();
-        let mut added = previous.added;
-        added.extend(missing_from(&after, &before));
-        let mut displaced = previous.displaced;
-        displaced.extend(missing_from(&before, &after));
-        Registration { added, displaced }
+        // A name this registration added on an earlier sync and has since built is not a displaced entry
+        let mut displaced = missing_from(&before, &after);
+        displaced.retain(|entry| !registration.added.contains(entry));
+        registration.added.extend(missing_from(&after, &before));
+        registration.displaced.extend(displaced);
     }
 }
 
 // _entries_missing_from: (list, entry) pairs of `entries` whose identity is not in `others`
-fn missing_from(
+pub(crate) fn missing_from(
     entries: &[(CallbackList, CallbackEntry)],
     others: &[(CallbackList, CallbackEntry)],
 ) -> Vec<(CallbackList, CallbackEntry)> {
@@ -223,7 +256,7 @@ fn missing_from(
 }
 
 // _unregister_db_callback: the entries the registration added go, the entries it displaced come back
-fn unregister(lists: &dyn CallbackLists, registration: &Registration) {
+fn unregister(lists: &dyn CallbackLists, registration: &DatabaseRegistration) {
     for (list, entry) in &registration.added {
         lists.remove_entry(*list, entry);
     }
@@ -236,12 +269,9 @@ fn unregister(lists: &dyn CallbackLists, registration: &Registration) {
 fn configured_callbacks(
     litellm_settings: Option<&JsonValue>,
 ) -> Result<Vec<(CallbackSetting, String)>, DeploymentSyncError> {
-    let Some(value) = litellm_settings else {
+    let Some(value) = litellm_settings.filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
-    if value.is_null() {
-        return Ok(Vec::new());
-    }
     let JsonValue::Object(settings) = value else {
         return Err(DeploymentSyncError::NotAMapping {
             field: "litellm_settings",
