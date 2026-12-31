@@ -147,8 +147,8 @@ async fn the_upload_client_takes_its_retries_from_the_params() {
     assert_eq!(client.max_retries, 5);
 }
 
-#[tokio::test]
-async fn the_secret_reader_carries_no_oidc_provider() {
+#[test]
+fn the_secret_reader_carries_no_oidc_provider() {
     let http = FakeHttp::default();
     let service = service(&http, environment(&[]));
     assert!(
@@ -156,7 +156,6 @@ async fn the_secret_reader_carries_no_oidc_provider() {
             .secrets
             .azure_tokens
             .token("api://pointfive")
-            .await
             .expect("the azure provider reads nothing")
             .is_none()
     );
@@ -169,7 +168,6 @@ async fn the_secret_reader_carries_no_oidc_provider() {
             headers: Vec::new(),
             timeouts: OidcHttpTimeouts::DEFAULT,
         })
-        .await
         .err()
         .expect("there is no oidc transport");
     assert!(
