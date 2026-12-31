@@ -1,3 +1,4 @@
+pub(super) mod baseline;
 pub mod cache_host;
 mod complexity;
 mod compression;
@@ -21,6 +22,7 @@ use betterlite_router::automatic_router_pipeline::error::HookError;
 use betterlite_router::automatic_router_pipeline::seams::{CompactionArm, HookPorts};
 use betterlite_router::automatic_router_pipeline::{HookCall, PreRouting};
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
+use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::complexity_placement_gates::eligibility::GroupEligibility;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::pre_routing_registry::Snapshot;
@@ -42,13 +44,6 @@ use crate::routing::semantic_router::decide;
 use crate::routing::strategy_registration::LiveStrategies;
 use crate::state::ServerState;
 
-#[derive(Clone, Copy, Debug)]
-pub enum Surface {
-    Chat,
-    Responses,
-    Messages,
-}
-
 // One attempt borrows its authenticated context and the same compaction handle selection will use.
 pub struct ServerHook<'call> {
     pub state: &'call Arc<ServerState>,
@@ -67,6 +62,17 @@ struct Attempt<'call> {
     privacy: PrivacyContext,
 }
 
+impl LiveStrategies {
+    fn session_bindings(&self) -> Result<Bindings<'_>, ErrorClass> {
+        let local = self.bindings.as_ref().map_err(internal)?;
+        Ok(self
+            .claims
+            .as_ref()
+            .and_then(|claims| claims.shared.as_ref())
+            .map_or(Bindings::Local(local), Bindings::Redis))
+    }
+}
+
 impl ServerHook<'_> {
     pub async fn hook(
         &self,
@@ -74,9 +80,10 @@ impl ServerHook<'_> {
         arm: Option<&dyn CompactionArm>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
         let shared = &self.state.shared;
-        let Some(live) = shared.strategies.get() else {
-            return Ok(None);
-        };
+        let live = shared
+            .strategies
+            .get()
+            .ok_or_else(|| internal("strategy registration missing"))?;
         let sections = &self.state.config.sections;
         let snapshot = Snapshot {
             strategies: live.registration.published.load_full(),
@@ -84,12 +91,7 @@ impl ServerHook<'_> {
             aliases: self.router.indexes_snapshot().aliases.clone(),
             settings: sections.tag_routing.clone(),
         };
-        let local = live.bindings.as_ref().map_err(internal)?;
-        let bindings = live
-            .claims
-            .as_ref()
-            .and_then(|claims| claims.shared.as_ref())
-            .map_or(Bindings::Local(local), Bindings::Redis);
+        let bindings = live.session_bindings()?;
         let disabled = shared.config_sync.runtime_overrides.current(
             "turn_off_message_logging",
             &sections.logging_privacy.turn_off_message_logging,

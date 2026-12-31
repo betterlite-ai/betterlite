@@ -28,6 +28,7 @@ use tracing::dispatcher;
 
 use self::catalog::CatalogError;
 use self::persistence::Persistence;
+use super::automatic_router_pipeline::baseline::Baselines;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
 use crate::app::inference::router_calls::route_embedder::RouterRouteEmbedder;
 use crate::routing::deployment_affinity::router_inputs;
@@ -52,6 +53,7 @@ pub struct LiveStrategies {
     runtime: Handle,
     tasks: TaskTracker,
     persistence: Persistence,
+    pub(super) baselines: Mutex<Baselines>,
     pub(crate) bindings: Result<RoutingValueStore, StoreError>,
     pub(crate) claims: Option<AffinityClaims>,
 }
@@ -91,6 +93,7 @@ fn live_strategies(
         runtime: Handle::current(),
         tasks,
         persistence: Persistence::default(),
+        baselines: Mutex::default(),
         bindings: local_store(&state.config.sections.local_ttl_cache, wall_clock()),
         claims: router_inputs(&state.config).map(|inputs| inputs.claims),
     }
@@ -103,7 +106,12 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
             state: Arc::downgrade(state),
         }),
     });
-    start_with_classifier(state, classifier.clone(), Some(classifier)).await
+    start_with_classifier(
+        state,
+        Arc::<RouterClassifier>::clone(&classifier),
+        Some(classifier),
+    )
+    .await
 }
 
 pub async fn start_with_classifier(

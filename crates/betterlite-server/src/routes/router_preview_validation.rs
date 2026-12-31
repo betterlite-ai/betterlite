@@ -244,7 +244,7 @@ pub(crate) async fn check(state: &Arc<ServerState>, check: Check<'_>) -> Result<
             Box::pin(authorize_member(config, None, key, team, &services)).await?;
         }
         Check::Inference(marker, kwargs) => {
-            Box::pin(authorize_member_router(Some(marker), kwargs, &services)).await?
+            Box::pin(authorize_member_router(Some(marker), kwargs, &services)).await?;
         }
     }
     Ok(())

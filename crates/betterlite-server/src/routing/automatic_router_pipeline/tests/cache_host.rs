@@ -1,4 +1,3 @@
-use crate::routing::automatic_router_pipeline::{ServerHook, Surface};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -8,11 +7,15 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
+use betterlite_prompts::message_content::Message;
+use betterlite_router::automatic_router_pipeline::HookCall;
+use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
 use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_plugins::error::PluginCallError;
 use betterlite_router::routing_plugins::{RoutingContext, RoutingPlugin};
@@ -25,13 +28,15 @@ use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::proxy_logging::testing::proxy_logging_with_limiter;
-use crate::proxy_router::tests::router_from_config;
-use crate::routes::tests::executor_and_shared;
+use crate::proxy_router::tests::{router_from_config, router_over};
+use crate::routes::tests::{empty_config, executor_and_shared, state_for};
+use crate::routing::automatic_router_pipeline::ServerHook;
 use crate::routing::automatic_router_pipeline::cache_host::{
     CacheRoutingSources, CallContext, ProxyCacheHost,
 };
 use crate::routing::cache_alternatives::config::CacheRoutingConfig;
 use crate::routing::cache_alternatives::host::CacheRoutingHost as _;
+use crate::routing::strategy_registration::start;
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::tests::entry;
 
@@ -265,33 +270,17 @@ async fn automatic_router_pipeline_boundaries(
 #[case::messages(Surface::Messages)]
 #[tokio::test]
 async fn live_hook_routes_each_surface(#[case] surface: Surface) {
-    use crate::routes::tests::state_for;
-    use crate::routing::strategy_registration::start;
-    use betterlite_prompts::message_content::Message;
-    use betterlite_router::automatic_router_pipeline::HookCall;
-    use betterlite_router::pre_routing_registry::Request;
-
-    let yaml = "model_list:
-  - model_name: smart
-    litellm_params:
-      model: auto_router/complexity_router
-      complexity_router_config: {tiers: {SIMPLE: fast, MEDIUM: big}, max_tokens_from_tier_model: false}
-  - model_name: fast
-    litellm_params: {model: openai/gpt-4o-mini}
-  - model_name: big
-    litellm_params: {model: openai/gpt-4o}
-";
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(yaml)
-    .unwrap();
-    let state = state_for(&config);
+    let state = state_for(&empty_config());
+    let entries = serde_json::from_str(r#"[
+      {"model_name":"smart","litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"fast","MEDIUM":"big"}}}},
+      {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
+      {"model_name":"big","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"strong"}}
+    ]"#).unwrap();
     assert!(
         state
             .shared
             .router
-            .install(router_from_config(&config, false))
+            .install(router_over(&state.config, entries))
     );
     start(&state).await.unwrap();
     let router = state.shared.router.get().unwrap();
@@ -320,9 +309,15 @@ async fn live_hook_routes_each_surface(#[case] surface: Surface) {
     };
     let selected = hook.hook(call, None).await.unwrap().unwrap();
     assert_eq!(selected.model, "fast");
+    let decision = selected.routing_decision.unwrap();
     assert_eq!(
-        selected.routing_decision.unwrap()["tier"],
-        Json::Text("SIMPLE".to_owned())
+        decision["savings_baseline_model"],
+        Json::Text("openai/gpt-4o".to_owned())
     );
+    assert_eq!(
+        decision["savings_baseline_deployment_id"],
+        Json::Text("strong".to_owned())
+    );
+    assert_eq!(decision["tier"], Json::Text("SIMPLE".to_owned()));
     assert_eq!(selected.messages, (!responses).then_some(messages));
 }

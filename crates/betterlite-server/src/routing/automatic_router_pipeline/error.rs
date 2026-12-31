@@ -1,7 +1,7 @@
-use betterlite_error::error::details::{ApiDetails, ResponseDetails};
-use betterlite_error::error::{ErrorClass, ErrorContext};
 use std::fmt::Display;
 
+use betterlite_error::error::details::{ApiDetails, ResponseDetails};
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_exception::ProxyException;
 
 // why a call's cache-aware routing sources could not be gathered, so the classified model stands
@@ -14,7 +14,7 @@ pub enum CacheHostError {
 }
 
 pub(super) fn internal<E: Display>(error: E) -> ErrorClass {
-    tracing::warn!(%error,"automatic routing failed");
+    tracing::warn!(%error, "automatic routing failed");
     failure(500, "automatic routing failed".to_owned())
 }
 

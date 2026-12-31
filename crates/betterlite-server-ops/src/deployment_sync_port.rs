@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::future::{Future, ready};
 use std::pin::Pin;
 
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
@@ -12,7 +12,7 @@ pub trait DeploymentSyncPort: Send + Sync {
 
     // clear_cache already holds MODEL_RECONCILE_LOCK, so the public wrapper would deadlock.
     fn add_deployment_locked(&self) -> Pin<Box<dyn Future<Output = ReconcileOutcome> + Send + '_>> {
-        Box::pin(std::future::ready(ReconcileOutcome::default()))
+        Box::pin(ready(ReconcileOutcome::default()))
     }
 
     // A standalone router has no deployment sync publishing its full settings.
