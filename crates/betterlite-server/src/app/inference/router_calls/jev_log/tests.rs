@@ -173,7 +173,7 @@ async fn jev_log_queues_one_pass_through_success() {
         panic!("one success must be logged, got {}", calls.len());
     };
     assert_eq!(event.payload.call_type, "pass_through_endpoint");
-    assert_eq!(event.payload.trace_id, "trace-1");
+    assert_eq!(event.payload.model, "typesafe/jev-latest");
     assert_eq!(
         event.payload.custom_llm_provider.as_deref(),
         Some("typesafe")
@@ -202,7 +202,7 @@ async fn jev_log_sends_the_params_as_litellm_params() {
     let logs = logged();
     logs.observer.observe(&record()).unwrap();
     logs.runtime.stop_workers().await;
-    let (event, call) = logs.successes.all().remove(0);
+    let (_event, call) = logs.successes.all().remove(0);
     let Some(Json::Object(params)) = call.call_details.get("litellm_params") else {
         panic!("the logged call has no litellm_params");
     };
@@ -211,7 +211,19 @@ async fn jev_log_sends_the_params_as_litellm_params() {
         params.get("turn_off_message_logging"),
         Some(&Json::Bool(false))
     );
-    assert_eq!(text(event.litellm_metadata.get("team")), Some("blue"));
+    let Some(Json::Object(metadata)) = params.get("metadata") else {
+        panic!("the logged litellm_params carry no metadata");
+    };
+    assert_eq!(text(metadata.get("team")), Some("blue"));
+    // only Logging(kwargs=params) fills the standard callback params from the flag
+    let Some(Json::Object(dynamic)) = call.call_details.get("standard_callback_dynamic_params")
+    else {
+        panic!("the logged call has no standard_callback_dynamic_params");
+    };
+    assert_eq!(
+        dynamic.get("turn_off_message_logging"),
+        Some(&Json::Bool(false))
+    );
 }
 
 #[tokio::test]
@@ -219,12 +231,15 @@ async fn jev_log_without_a_parent_trace_keeps_its_own() {
     let logs = logged();
     let mut untraced = record();
     untraced.trace_id = None;
+    untraced.session_id = None;
     untraced.user = None;
     logs.observer.observe(&untraced).unwrap();
     logs.runtime.stop_workers().await;
     let (event, call) = logs.successes.all().remove(0);
-    assert!(!event.payload.trace_id.is_empty());
-    assert_ne!(event.payload.trace_id, "trace-1");
+    let own = text(call.call_details.get("litellm_trace_id")).unwrap();
+    assert!(!own.is_empty());
+    assert_ne!(own, "trace-1");
+    assert_eq!(event.payload.trace_id, own);
     assert_eq!(call.call_details.get("user"), Some(&Json::Null));
 }
 
@@ -240,6 +255,7 @@ async fn jev_log_a_body_without_usage_still_logs() {
         panic!("one success must be logged, got {}", calls.len());
     };
     assert_eq!(event.payload.call_type, "pass_through_endpoint");
+    assert_eq!(event.payload.model, "typesafe/jev-latest");
 }
 
 #[tokio::test]
