@@ -24,7 +24,8 @@ use crate::proxy_router::router::ProxyRouter;
 // stands in for B021's service: it records each model it saw, arms the call when told to, and answers or refuses
 struct TierHook {
     answer: Option<PreRoutingResponse>,
-    arms: bool,
+    // None arms nothing; Some carries the name the hook arms with, as B021 arms with the strategy's registered name
+    arms: Option<Option<&'static str>>,
     refuses: bool,
     models: Mutex<Vec<String>>,
 }
@@ -44,10 +45,8 @@ impl PreRoutingHook for TierHook {
                 details,
             ))));
         }
-        if self.arms
-            && let Some(handle) = arm
-        {
-            handle.arm(None, call.messages).await?;
+        if let (Some(name), Some(handle)) = (self.arms, arm) {
+            handle.arm(name, call.messages).await?;
         }
         Ok(self.answer.clone())
     }
@@ -92,7 +91,7 @@ impl CallCompaction for Arms {
     }
 }
 
-fn tier_hook(params: Option<&str>, arms: bool) -> Arc<TierHook> {
+fn tier_hook(params: Option<&str>, arms: Option<Option<&'static str>>) -> Arc<TierHook> {
     Arc::new(TierHook {
         answer: Some(PreRoutingResponse {
             model: String::from("tier"),
@@ -116,13 +115,9 @@ fn tiers() -> Arc<ProxyRouter> {
     Arc::new(ProxyRouter::build(parts(entries)).unwrap())
 }
 
-fn picked_id(deployment: &Deployment) -> Option<&Json> {
-    deployment.model_info.get("id")
-}
-
 #[tokio::test]
 async fn the_hooked_pick_routes_the_replaced_group_and_hands_back_its_writes() {
-    let hook = tier_hook(Some(r#"{"max_tokens": 64}"#), false);
+    let hook = tier_hook(Some(r#"{"max_tokens": 64}"#), None);
     let routing = routed(tiers(), Hooked(Arc::clone(&hook)));
     let mut request = chat_request("chat");
     request.insert(
@@ -134,7 +129,10 @@ async fn the_hooked_pick_routes_the_replaced_group_and_hands_back_its_writes() {
     let selection = Selection("chat", &messages, None, &request, None, None);
     let picked = routing.select_editing(&selection).await.unwrap();
     assert_eq!(*lock(&hook.models), vec![String::from("chat")]);
-    assert_eq!(picked_id(&picked.deployment), Some(&text("dep-tier")));
+    assert_eq!(
+        picked.deployment.model_info.get("id"),
+        Some(&text("dep-tier"))
+    );
     assert_eq!(picked.removed, vec![String::from("max_completion_tokens")]);
     let edits: RequestMap = from_str(
         r#"{"metadata": {"pre_routing_selected_model": "tier", "_client_output_ceiling": {"max_completion_tokens": 900}}, "max_tokens": 64}"#,
@@ -152,29 +150,31 @@ async fn the_hooked_pick_routes_the_replaced_group_and_hands_back_its_writes() {
 
 #[tokio::test]
 async fn the_sync_pick_never_runs_the_hook() {
-    let hook = tier_hook(None, false);
+    let hook = tier_hook(None, None);
     let routing = routed(tiers(), Hooked(Arc::clone(&hook)));
     let request = chat_request("chat");
     let messages = request.get("messages").cloned().unwrap();
     let selection = Selection("chat", &messages, None, &request, None, None);
     let deployment = routing.select_sync(&selection).await.unwrap();
-    assert_eq!(picked_id(&deployment), Some(&text("dep-marker")));
+    assert_eq!(deployment.model_info.get("id"), Some(&text("dep-marker")));
     assert!(lock(&hook.models).is_empty());
 }
 
 // the hook arms the call by its own pick, the arming table only arms a router with no hook, and either way once
 #[rstest]
-#[case::arming_hook(Some(true), &["chat"])]
-#[case::silent_hook(Some(false), &[])]
-#[case::no_hook(None, &["chat"])]
+#[case::hook_arming_by_the_requested_group(true, Some(None), &["chat"])]
+#[case::hook_arming_by_its_router_name(true, Some(Some("router-name")), &["router-name"])]
+#[case::silent_hook(true, None, &[])]
+#[case::no_hook(false, None, &["chat"])]
 #[tokio::test]
 async fn the_call_is_armed_once_by_the_hook_or_else_by_the_table(
-    #[case] hook_arms: Option<bool>,
+    #[case] registered: bool,
+    #[case] arms: Option<Option<&'static str>>,
     #[case] expected: &[&str],
 ) {
     let request = chat_request("chat");
     let messages = request.get("messages").cloned().unwrap();
-    let hook = hook_arms.map(|arms| tier_hook(None, arms));
+    let hook = registered.then(|| tier_hook(None, arms));
     let routing = match &hook {
         Some(found) => routed(tiers(), Hooked(Arc::clone(found))),
         None => routed(tiers(), Services),
@@ -185,14 +185,14 @@ async fn the_call_is_armed_once_by_the_hook_or_else_by_the_table(
     assert_eq!(*lock(&handle.0), expected);
     assert_eq!(picked.removed, Vec::<String>::new());
     let seen = hook.as_ref().map(|found| lock(&found.models).len());
-    assert_eq!(seen, hook_arms.map(|_| 1_usize));
+    assert_eq!(seen, registered.then_some(1_usize));
 }
 
 #[tokio::test]
 async fn a_refusing_hook_answers_its_class_and_picks_nothing() {
     let hook = Arc::new(TierHook {
         answer: None,
-        arms: false,
+        arms: None,
         refuses: true,
         models: Mutex::new(Vec::new()),
     });

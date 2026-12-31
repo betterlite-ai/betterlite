@@ -59,12 +59,6 @@ fn hook(answer: Option<PreRoutingResponse>) -> FakeHook {
     }
 }
 
-impl FakeHook {
-    fn calls(&self) -> Vec<(String, bool)> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
 #[async_trait]
 impl PreRoutingHook for FakeHook {
     async fn pre_route(
@@ -221,10 +215,6 @@ fn answer(model: &str, messages: Option<&str>, params: Option<&str>) -> PreRouti
     }
 }
 
-fn kwargs(text: &str) -> JsonMap {
-    from_str(text).unwrap()
-}
-
 // one async selection of "smart" over the router, with the caller's turn or the responses input
 async fn run(
     hooked: Hooked<'_>,
@@ -255,21 +245,24 @@ fn hooked_by(hook: &FakeHook) -> Hooked<'_> {
 async fn replaced_model_resolves_its_own_group_and_strategy() {
     let fake = hook(Some(answer("tier", Some(TIER_TURN), None)));
     let router = router();
-    let mut request = kwargs(r#"{"metadata": {}}"#);
+    let mut request = from_str::<JsonMap>(r#"{"metadata": {}}"#).unwrap();
     let result = run(hooked_by(&fake), &mut request, &router, None)
         .await
         .unwrap();
     assert_eq!(result.group, "tier");
     assert_eq!(picked(&result), "small");
     assert_eq!(result.strategy, Some(Strategy::LeastBusy));
-    assert_eq!(fake.calls(), vec![(String::from("smart"), false)]);
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec![(String::from("smart"), false)]
+    );
     assert_eq!(
         *router.seen.lock().unwrap(),
         vec![(String::from("tier"), Some(Some(1)))]
     );
     assert_eq!(
         request,
-        kwargs(r#"{"metadata": {"pre_routing_selected_model": "tier"}}"#)
+        from_str::<JsonMap>(r#"{"metadata": {"pre_routing_selected_model": "tier"}}"#).unwrap()
     );
 }
 
@@ -277,14 +270,14 @@ async fn replaced_model_resolves_its_own_group_and_strategy() {
 async fn no_answer_keeps_the_group_and_the_router_strategy() {
     let fake = hook(None);
     let router = router();
-    let mut request = kwargs(r#"{"metadata": {"tags": ["a"]}}"#);
+    let mut request = from_str::<JsonMap>(r#"{"metadata": {"tags": ["a"]}}"#).unwrap();
     let before = request.clone();
     let result = run(hooked_by(&fake), &mut request, &router, None)
         .await
         .unwrap();
     assert_eq!(result.group, "smart");
     assert_eq!(result.strategy, Some(Strategy::SimpleShuffle));
-    assert_eq!(fake.calls().len(), 1);
+    assert_eq!(fake.calls.lock().unwrap().len(), 1);
     assert_eq!(
         *router.seen.lock().unwrap(),
         vec![(String::from("smart"), None)]
@@ -295,7 +288,7 @@ async fn no_answer_keeps_the_group_and_the_router_strategy() {
 #[tokio::test]
 async fn no_hook_leaves_the_request_and_the_group_alone() {
     let router = router();
-    let mut request = kwargs(r#"{"metadata": {}, "max_tokens": 10}"#);
+    let mut request = from_str::<JsonMap>(r#"{"metadata": {}, "max_tokens": 10}"#).unwrap();
     let before = request.clone();
     let unhooked = Hooked {
         hook: None,
@@ -326,12 +319,13 @@ async fn tier_params_are_pinned_on_the_request() {
     let params = r#"{"max_tokens": 64, "temperature": 0.2}"#;
     let fake = hook(Some(answer("tier", None, Some(params))));
     let router = router();
-    let mut request = kwargs(r#"{"metadata": {}, "max_completion_tokens": 900}"#);
+    let mut request =
+        from_str::<JsonMap>(r#"{"metadata": {}, "max_completion_tokens": 900}"#).unwrap();
     run(hooked_by(&fake), &mut request, &router, None)
         .await
         .unwrap();
     let expected = r#"{"metadata": {"pre_routing_selected_model": "tier", "_client_output_ceiling": {"max_completion_tokens": 900}}, "max_tokens": 64, "temperature": 0.2}"#;
-    assert_eq!(request, kwargs(expected));
+    assert_eq!(request, from_str::<JsonMap>(expected).unwrap());
 }
 
 #[tokio::test]
@@ -345,7 +339,10 @@ async fn a_responses_call_pins_the_ceiling_as_max_output_tokens() {
         .unwrap();
     assert_eq!(
         request,
-        kwargs(r#"{"metadata": {"_client_output_ceiling": {}}, "max_output_tokens": 64}"#)
+        from_str::<JsonMap>(
+            r#"{"metadata": {"_client_output_ceiling": {}}, "max_output_tokens": 64}"#
+        )
+        .unwrap()
     );
 }
 
@@ -358,9 +355,10 @@ async fn a_responses_call_pins_the_ceiling_as_max_output_tokens() {
 async fn no_pinned_ceiling_restores_the_callers(#[case] answered: Option<PreRoutingResponse>) {
     let fake = hook(answered);
     let router = router();
-    let mut request = kwargs(
+    let mut request = from_str::<JsonMap>(
         r#"{"metadata": {"_client_output_ceiling": {"max_tokens": 500}}, "max_tokens": 64}"#,
-    );
+    )
+    .unwrap();
     run(hooked_by(&fake), &mut request, &router, None)
         .await
         .unwrap();
@@ -373,9 +371,10 @@ async fn no_pinned_ceiling_restores_the_callers(#[case] answered: Option<PreRout
 #[tokio::test]
 async fn the_restore_runs_without_a_hook() {
     let router = router();
-    let mut request = kwargs(
+    let mut request = from_str::<JsonMap>(
         r#"{"metadata": {"_client_output_ceiling": {"max_tokens": 500}}, "max_tokens": 64}"#,
-    );
+    )
+    .unwrap();
     let unhooked = Hooked {
         hook: None,
         arm: None,
@@ -398,7 +397,10 @@ async fn the_arm_handed_to_select_reaches_the_hook() {
         arm: Some(&arm),
     };
     run(hooked, &mut request, &router, None).await.unwrap();
-    assert_eq!(fake.calls(), vec![(String::from("smart"), true)]);
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec![(String::from("smart"), true)]
+    );
     assert_eq!(
         *arm.groups.lock().unwrap(),
         vec![Some(String::from("smart"))]
@@ -442,6 +444,6 @@ async fn the_sync_facade_never_calls_the_hook() {
     .await
     .unwrap();
     assert_eq!(result.group, "smart");
-    assert!(services.0.calls().is_empty());
+    assert!(services.0.calls.lock().unwrap().is_empty());
     assert!(services.pre_routing().is_some());
 }

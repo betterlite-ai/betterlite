@@ -53,12 +53,6 @@ fn tier_hook(params: Option<&str>, arms: bool) -> Arc<TierHook> {
     })
 }
 
-impl TierHook {
-    fn models(&self) -> Vec<String> {
-        self.models.lock().unwrap().clone()
-    }
-}
-
 #[async_trait]
 impl PreRoutingHook for TierHook {
     async fn pre_route(
@@ -125,10 +119,6 @@ fn hooked_completion(
     completion
 }
 
-fn number(value: u32) -> Json {
-    Json::Number(Number::from(value))
-}
-
 fn selected_model(request: &RequestMap) -> Option<&Json> {
     let Some(Json::Object(metadata)) = request.get("metadata") else {
         panic!("the attempt carries no metadata");
@@ -143,7 +133,10 @@ async fn pre_routing_sends_the_call_to_the_tier_with_its_pinned_params() {
     let hook = tier_hook(Some(r#"{"max_tokens": 64, "temperature": 0.2}"#), false);
     let completion = hooked_completion(&state, &target, &hook);
     let mut request = short_request("auto-compact");
-    request.insert(String::from("max_tokens"), number(500));
+    request.insert(
+        String::from("max_tokens"),
+        Json::Number(Number::from(500_u32)),
+    );
     // record_pre_routing_selection stamps only a metadata bucket the caller sent
     request.insert(String::from("metadata"), Json::Object(RequestMap::new()));
     let body = response_body(completion.acompletion(request, None, None).await.unwrap());
@@ -151,11 +144,17 @@ async fn pre_routing_sends_the_call_to_the_tier_with_its_pinned_params() {
         object_fields(&body).get("id"),
         Some(&Json::Text(String::from("answer")))
     );
-    assert_eq!(hook.models(), vec![String::from("auto-compact")]);
+    assert_eq!(
+        *hook.models.lock().unwrap(),
+        vec![String::from("auto-compact")]
+    );
     let seen = target.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(model_of(&seen[0]), TIER);
-    assert_eq!(seen[0].get("max_tokens"), Some(&number(64)));
+    assert_eq!(
+        seen[0].get("max_tokens"),
+        Some(&Json::Number(Number::from(64_u32)))
+    );
     assert_eq!(seen[0].get("temperature"), Some(&from_str("0.2").unwrap()));
     assert_eq!(
         selected_model(&seen[0]),
@@ -178,11 +177,17 @@ async fn pre_routing_without_an_answer_keeps_the_group_and_restores_the_callers_
         r#"{"model": "tier-model", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 64, "metadata": {"_client_output_ceiling": {"max_tokens": 500}}}"#,
     );
     response_body(completion.acompletion(request, None, None).await.unwrap());
-    assert_eq!(hook.models(), vec![String::from("tier-model")]);
+    assert_eq!(
+        *hook.models.lock().unwrap(),
+        vec![String::from("tier-model")]
+    );
     let seen = target.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(model_of(&seen[0]), TIER);
-    assert_eq!(seen[0].get("max_tokens"), Some(&number(500)));
+    assert_eq!(
+        seen[0].get("max_tokens"),
+        Some(&Json::Number(Number::from(500_u32)))
+    );
     assert_eq!(selected_model(&seen[0]), None);
 }
 
@@ -200,7 +205,7 @@ async fn pre_routing_arms_once() {
     );
     // each attempt selects again, so the hook runs twice and the second arm finds the call already compacted
     assert_eq!(
-        hook.models(),
+        *hook.models.lock().unwrap(),
         vec![String::from("auto-compact"), String::from("auto-compact")]
     );
     assert_eq!(target.children().len(), 1);
@@ -248,6 +253,6 @@ async fn pre_routing_rejection_reaches_the_caller() {
         panic!("the call answered although the hook refused it");
     };
     assert!(matches!(error.class, ErrorClass::PermissionDenied(_)));
-    assert!(!hook.models().is_empty());
+    assert!(!hook.models.lock().unwrap().is_empty());
     assert!(target.seen().is_empty());
 }
