@@ -48,7 +48,7 @@ struct Deferred {
 // None skips the adaptive pass, so vacant slots stay unresolved and Prepared holds no failure.
 pub(super) fn prepare<'spec, Specs>(
     specs: Specs,
-    active: Option<&Registry<AdaptiveEntry>>,
+    adaptive: Option<&Registry<AdaptiveEntry>>,
 ) -> Result<Prepared, CatalogError>
 where
     Specs: IntoIterator<Item = &'spec DeploymentSpec>,
@@ -60,7 +60,7 @@ where
     let settings = mem::take(&mut loaded.sections.adaptive_classification);
     let mut declared = declarations(&loaded)?;
     let mut failures = BTreeMap::new();
-    let Some(active) = active else {
+    let Some(active) = adaptive else {
         return Ok(Prepared { declared, failures });
     };
     let mut occupied = BTreeSet::new();

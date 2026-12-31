@@ -900,10 +900,10 @@ async fn unsupported_paths(rows: &[&str]) -> Vec<String> {
     paths
 }
 
-fn duplicate_router(config: &str) -> String {
+fn duplicate_router(object: &str) -> String {
     format!(
         r#"{{"model_name":"choice","model_info":{{"id":"duplicate","db_model":true}},
-          "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{config}}}}}"#
+          "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{object}}}}}"#
     )
 }
 
