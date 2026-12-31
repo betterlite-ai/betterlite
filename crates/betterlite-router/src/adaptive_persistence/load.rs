@@ -152,7 +152,10 @@ pub fn cells_snapshot<S>(service: &AdaptivePersistence<S>) -> Vec<SnapshotCell>
 where
     S: AdaptiveStore,
 {
-    snapshot_from_map(&service.cells.read().unwrap_or_else(PoisonError::into_inner))
+    let cells = service.cells.read().unwrap_or_else(PoisonError::into_inner);
+    let snapshot = snapshot_from_map(&cells);
+    drop(cells);
+    snapshot
 }
 
 fn snapshot_from_map(cells: &Cells) -> Vec<SnapshotCell> {
