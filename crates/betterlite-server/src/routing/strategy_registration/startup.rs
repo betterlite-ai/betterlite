@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
 use betterlite_config::loader::ConfigError;
+use betterlite_config::sections::custom_dimensions::LoadError;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -13,7 +14,7 @@ use betterlite_router::strategy_registration::declarations::{
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 
-use super::adaptive::prepare;
+use super::adaptive::{malformed_strategy_row, prepare};
 use super::catalog::{CatalogError, strategy_model};
 use super::pending_classifier::pending_classifier;
 
@@ -55,16 +56,23 @@ where
     }
 }
 
-// Section conversion runs after the loader checks for unsupported paths.
 fn failed_config_row<'row>(models: &'row [DeploymentSpec], error: &CatalogError) -> Row<'row> {
-    let CatalogError::Config(
-        ConfigError::InvalidScalar { path, .. }
-        | ConfigError::InvalidFloat { path, .. }
-        | ConfigError::InvalidInteger { path, .. }
-        | ConfigError::MissingEnvironment { path, .. },
-    ) = error
-    else {
-        return None;
+    let path = match error {
+        CatalogError::Config(
+            ConfigError::InvalidScalar { path, .. }
+            | ConfigError::InvalidFloat { path, .. }
+            | ConfigError::InvalidInteger { path, .. }
+            | ConfigError::MissingEnvironment { path, .. }
+            | ConfigError::CustomDimensions(LoadError::Dimension { path, .. }),
+        ) => path,
+        CatalogError::Config(ConfigError::Yaml { .. }) => return malformed_strategy_row(models),
+        CatalogError::Worker(_)
+        | CatalogError::Registration(_)
+        | CatalogError::Config(
+            ConfigError::Environment { .. }
+            | ConfigError::LoadThread { .. }
+            | ConfigError::Unsupported { .. },
+        ) => return None,
     };
     let (row, _) = path.strip_prefix("model_list.")?.split_once('.')?;
     let index = row.parse::<usize>().ok()?;

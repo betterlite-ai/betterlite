@@ -29,7 +29,7 @@ use rust_decimal::Decimal;
 use tracing::Level;
 use tracing::instrument::WithSubscriber as _;
 
-use super::catalog::CatalogError;
+use super::catalog::{CatalogError, catalog_config};
 use super::pending_classifier::pending_classifier;
 use super::start;
 use crate::app::inference::evals::tests::capture;
@@ -95,23 +95,11 @@ fn with_catalog(entries: &str) -> Arc<ServerState> {
 #[case::unknown_path(true, r#","unknown_penalty_option":true"#)]
 #[tokio::test]
 async fn catalog_start_invalid_complexity_penalty(#[case] database: bool, #[case] extra: &str) {
-    let state = with_catalog(&format!(
-        r#"[{{"model_name":"good","model_info":{{"id":"a","db_model":true}},
-              "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{{"available_models":["small"]}}}}}},
-            {{"model_name":"broken","model_info":{{"id":"b","db_model":{database}}},
-              "litellm_params":{{"model":"auto_router/complexity_router",
-                "complexity_router_config":{{"tiers":{{"SIMPLE":"small"}},"tier_distance_penalty":-1.0{extra}}}}}}}]"#
-    ));
+    let state = with_complexity_catalog(database, extra, r#","tier_distance_penalty":-1.0"#);
     let result = start(&state).await;
     if database && extra.is_empty() {
         result.unwrap();
-        let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-        assert_eq!(catalog.models.len(), 1);
-        assert_eq!(catalog.id_index.get("a"), Some(&0));
-        assert!(!catalog.id_index.contains_key("b"));
-        let live = state.shared.strategies.get().unwrap();
-        let held = live.registration.published.load().adaptive_snapshots();
-        assert_eq!(held[0][0].router_name, "good");
+        assert_surviving_strategy(&state);
     } else {
         let ServerError::SharedState(SharedStateError::StrategyConfig(source)) =
             result.unwrap_err()
@@ -130,13 +118,108 @@ async fn catalog_start_invalid_complexity_penalty(#[case] database: bool, #[case
             let CatalogError::Config(ConfigError::Unsupported { paths }) = *source else {
                 panic!("expected an unsupported configuration key");
             };
-            assert_eq!(
-                paths,
-                ["model_list.1.litellm_params.complexity_router_config.unknown_penalty_option"]
-            );
+            assert_eq!(paths, ["model_list.1.model_info.unknown_penalty_option"]);
         }
         assert!(state.shared.strategies.get().is_none());
     }
+}
+
+fn with_complexity_catalog(database: bool, info: &str, settings: &str) -> Arc<ServerState> {
+    with_catalog(&format!(
+        r#"[{{"model_name":"good","model_info":{{"id":"a","db_model":true}},
+              "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{{"available_models":["small"]}}}}}},
+            {{"model_name":"complexity","model_info":{{"id":"b","db_model":{database}{info}}},
+              "litellm_params":{{"model":"auto_router/complexity_router",
+                "complexity_router_config":{{"tiers":{{"SIMPLE":"small","MEDIUM":"middle"}}{settings}}}}}}}]"#
+    ))
+}
+
+fn assert_surviving_strategy(state: &ServerState) {
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 1);
+    assert_eq!(catalog.id_index.get("a"), Some(&0));
+    assert!(!catalog.id_index.contains_key("b"));
+    let live = state.shared.strategies.get().unwrap();
+    let held = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(held[0][0].router_name, "good");
+}
+
+#[rstest]
+#[case::custom_dimension(
+    r#","custom_dimensions":[{"name":"domain","weight":0.0,"keywords":["domain"]}]"#
+)]
+#[case::missing_base_threshold(r#","capability_classifier_config":{}"#)]
+#[tokio::test]
+async fn catalog_start_isolates_malformed_complexity(#[case] settings: &str) {
+    let state = with_complexity_catalog(true, "", settings);
+    start(&state).await.unwrap();
+    assert_surviving_strategy(&state);
+}
+
+#[tokio::test]
+async fn catalog_start_keeps_strict_deserialization() {
+    let state = with_complexity_catalog(false, "", r#","capability_classifier_config":{}"#);
+    let ServerError::SharedState(SharedStateError::StrategyConfig(source)) =
+        start(&state).await.unwrap_err()
+    else {
+        panic!("expected the loader error");
+    };
+    assert!(matches!(
+        *source,
+        CatalogError::Config(ConfigError::Yaml { .. })
+    ));
+    assert!(state.shared.strategies.get().is_none());
+}
+
+#[tokio::test]
+async fn catalog_start_rechecks_unsupported_paths_after_deserialization() {
+    let state = with_catalog(
+        r#"[{"model_name":"good","model_info":{"id":"a","db_model":true,"unknown_catalog_key":true},
+          "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}},
+          {"model_name":"broken","model_info":{"id":"b","db_model":true},
+           "litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"capability_classifier_config":{}}}}]"#,
+    );
+    let ServerError::SharedState(SharedStateError::StrategyConfig(source)) =
+        start(&state).await.unwrap_err()
+    else {
+        panic!("expected the loader error");
+    };
+    let CatalogError::Config(ConfigError::Unsupported { paths }) = *source else {
+        panic!("expected an unsupported configuration key");
+    };
+    assert_eq!(paths, ["model_list.0.model_info.unknown_catalog_key"]);
+}
+
+#[tokio::test]
+async fn catalog_start_accepts_complexity_extras() {
+    let state = with_complexity_catalog(true, "", r#","custom_marker":true"#);
+    start(&state).await.unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    assert_eq!(
+        live.registration.published.load().complexity.entries["complexity"].len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn catalog_start_preserves_literal_database_id() {
+    let state = with_catalog(
+        r#"[{"model_name":"good","model_info":{"id":"os.environ/UNSET_DB_ID","db_model":true},
+          "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.id_index.get("os.environ/UNSET_DB_ID"), Some(&0));
+    let decoded = catalog_config(&catalog.models).unwrap();
+    assert_eq!(
+        decoded.model_list[0].model_info.id.as_deref(),
+        Some("os.environ/UNSET_DB_ID")
+    );
+    let live = state.shared.strategies.get().unwrap();
+    assert_eq!(
+        live.registration.published.load().adaptive.entries["good"].len(),
+        1
+    );
 }
 
 #[tokio::test]

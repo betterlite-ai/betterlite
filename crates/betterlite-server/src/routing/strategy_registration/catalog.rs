@@ -63,7 +63,7 @@ struct Document<Rows> {
 struct Row<'spec> {
     model_name: Cow<'spec, str>,
     litellm_params: Cow<'spec, JsonObject>,
-    model_info: &'spec JsonObject,
+    model_info: Cow<'spec, JsonObject>,
 }
 
 fn literal<'name>(name: &'name str, lookup: &mut BTreeMap<String, String>) -> Cow<'name, str> {
@@ -98,6 +98,23 @@ fn parameters<'spec>(
         }
     }
     Cow::Owned(stored)
+}
+
+// A database ID already names a deployed row and must survive the loader's environment resolution.
+fn model_info<'spec>(
+    spec: &'spec DeploymentSpec,
+    lookup: &mut BTreeMap<String, String>,
+) -> Cow<'spec, JsonObject> {
+    let info = &spec.model_info;
+    if info.get("db_model") == Some(&Json::Bool(true))
+        && let Some(Json::Text(id)) = info.get("id")
+        && let Cow::Owned(reference) = literal(id, lookup)
+    {
+        let mut stored = info.clone();
+        stored.insert("id".to_owned(), Json::Text(reference));
+        return Cow::Owned(stored);
+    }
+    Cow::Borrowed(info)
 }
 
 // These sections resolve mapping values only. Custom dimension matchers resolve every list item.
@@ -150,7 +167,7 @@ where
         .map(|spec| Row {
             model_name: literal(&spec.model_name, &mut lookup),
             litellm_params: parameters(spec, &mut lookup),
-            model_info: &spec.model_info,
+            model_info: model_info(spec, &mut lookup),
         })
         .collect();
     let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
@@ -174,7 +191,7 @@ pub(super) fn adaptive_error(
     let model_list = [Row {
         model_name: Cow::Borrowed(spec.model_name.as_str()),
         litellm_params,
-        model_info,
+        model_info: Cow::Borrowed(model_info),
     }];
     let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
     Ok(Raw::parse(&text)

@@ -77,6 +77,18 @@ where
     Ok(Prepared { declared, failures })
 }
 
+// A row probe uses the same adaptive deferral so it can distinguish YAML errors that block startup.
+pub(super) fn malformed_strategy_row(specs: &[DeploymentSpec]) -> Option<(usize, &DeploymentSpec)> {
+    specs.iter().enumerate().find(|(_, spec)| {
+        spec.model_info.get("db_model") == Some(&Json::Bool(true))
+            && strategy_model(spec).is_some()
+            && matches!(
+                Deferred::default().load(&[*spec]),
+                Err(CatalogError::Config(ConfigError::Yaml { .. }))
+            )
+    })
+}
+
 impl Deferred {
     fn load(&mut self, specs: &[&DeploymentSpec]) -> Result<Config, CatalogError> {
         let original = match catalog_config(specs.iter().copied()) {
