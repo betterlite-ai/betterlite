@@ -28,6 +28,7 @@ use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::passthrough_runtime::PassThroughRuntime;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::shared_stream::call::SharedSource;
+use crate::sse_data_generator::types::ItemStream;
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
@@ -126,35 +127,58 @@ async fn stream_deferred_disconnect_bills_immediately(#[case] guarded: bool) {
     assert!(rows[0].guardrails.is_empty());
 }
 
-struct Cached(Arc<ServerState>);
+enum StreamReply {
+    Cached(Arc<ServerState>),
+    Bridge,
+}
+
+fn cached_items(
+    server: &ServerState,
+    data: JsonMap,
+    state: Arc<Mutex<LoggingState>>,
+) -> ItemStream {
+    let replay = GenericRequest {
+        call_type: ANTHROPIC_MESSAGES.to_owned(),
+        args: converted(data).unwrap(),
+        logging: Some(LoggingHandle {
+            state,
+            correlation: Arc::default(),
+            deferred: Arc::default(),
+        }),
+        caller: None,
+    };
+    let events = vec![HEAD.to_owned(), TAIL.to_owned()];
+    let mut cached = from_events(server, replay, events);
+    Box::pin(async_stream::stream! {
+        while let Some(bytes) = cached.next_chunk().await.unwrap() {
+            yield Ok(StreamItem::Bytes(Bytes::from(bytes)));
+        }
+    })
+}
 
 #[async_trait]
-impl MessagesDispatch for Cached {
+impl MessagesDispatch for StreamReply {
     async fn dispatch(
         &self,
         data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let replay = GenericRequest {
-            call_type: ANTHROPIC_MESSAGES.to_owned(),
-            args: converted(data).unwrap(),
-            logging: Some(LoggingHandle {
-                state: logging.unwrap(),
-                correlation: Arc::default(),
-                deferred: Arc::default(),
+        let state = logging.unwrap();
+        let items = match self {
+            Self::Cached(server) => cached_items(server, data, state),
+            Self::Bridge => Box::pin(async_stream::stream! {
+                assert!(state.lock().unwrap().parked.on_complete.is_some());
+                yield Ok(StreamItem::Bytes(Bytes::from_static(HEAD.as_bytes())));
+                let chat: Json = serde_json::from_str(
+                    r#"{"id":"chatcmpl-bridge","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hello world"},"finish_reason":"stop"}]}"#
+                ).unwrap();
+                assert!(state.lock().unwrap().park_assembled(chat, Some(true)));
+                yield Ok(StreamItem::Bytes(Bytes::from_static(TAIL.as_bytes())));
             }),
-            caller: None,
-        };
-        let events = vec![HEAD.to_owned(), TAIL.to_owned()];
-        let mut cached = from_events(&self.0, replay, events);
-        let items = async_stream::stream! {
-            while let Some(bytes) = cached.next_chunk().await.unwrap() {
-                yield Ok(StreamItem::Bytes(Bytes::from(bytes)));
-            }
         };
         Ok(MessagesOutcome::Stream {
             source: SharedSource {
-                items: Box::pin(items),
+                items,
                 snapshot: None,
                 buffered: None,
             },
@@ -166,7 +190,7 @@ impl MessagesDispatch for Cached {
 #[tokio::test]
 async fn stream_deferred_cached_replay() {
     let mut fixture = fixture();
-    let dispatch = Arc::new(Cached(Arc::clone(&fixture.server)));
+    let dispatch = Arc::new(StreamReply::Cached(Arc::clone(&fixture.server)));
     let (runtime, seen) = streaming(&mut fixture, true, dispatch);
     let mut data = messages_body(Some(true));
     data.insert(
@@ -186,40 +210,10 @@ async fn stream_deferred_cached_replay() {
     assert_eq!(rows[0].cache_hit, Some(true));
 }
 
-struct Bridge;
-
-#[async_trait]
-impl MessagesDispatch for Bridge {
-    async fn dispatch(
-        &self,
-        _data: JsonMap,
-        logging: Option<Arc<Mutex<LoggingState>>>,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
-        let state = logging.unwrap();
-        let items = async_stream::stream! {
-            assert!(state.lock().unwrap().parked.on_complete.is_some());
-            yield Ok(StreamItem::Bytes(Bytes::from_static(HEAD.as_bytes())));
-            let chat: Json = serde_json::from_str(
-                r#"{"id":"chatcmpl-bridge","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hello world"},"finish_reason":"stop"}]}"#
-            ).unwrap();
-            assert!(state.lock().unwrap().park_assembled(chat, Some(true)));
-            yield Ok(StreamItem::Bytes(Bytes::from_static(TAIL.as_bytes())));
-        };
-        Ok(MessagesOutcome::Stream {
-            source: SharedSource {
-                items: Box::pin(items),
-                snapshot: None,
-                buffered: None,
-            },
-            hidden: JsonMap::new(),
-        })
-    }
-}
-
 #[tokio::test]
 async fn stream_deferred_bridge_arms_before_first_poll() {
     let mut fixture = fixture();
-    let (runtime, seen) = streaming(&mut fixture, true, Arc::new(Bridge));
+    let (runtime, seen) = streaming(&mut fixture, true, Arc::new(StreamReply::Bridge));
     let response = open(&fixture, &messages_body(Some(true))).await;
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     assert!(str::from_utf8(&bytes).unwrap().contains("hello world"));
