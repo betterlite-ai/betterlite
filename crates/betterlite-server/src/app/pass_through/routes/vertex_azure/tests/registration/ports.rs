@@ -18,6 +18,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::{
     ErrorFacts, JsonObject, ParsedBody, RequestBodyError, RequestBodyInput,
 };
+use betterlite_core::api::request_form::values::{PartValue, UploadFile};
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -37,6 +38,7 @@ use super::{MASTER_KEY, answered, loaded};
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::app::pass_through::routes::vertex_azure::azure_deps::{HandlerRoute, StoredBody};
 use crate::app::pass_through::routes::vertex_azure::azure_router::AzureRouter;
+use crate::app::pass_through::routes::vertex_azure::rewrite::Authorized;
 use crate::app::pass_through::routes::vertex_azure::vertex_deps::endpoint_headers;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
@@ -323,27 +325,28 @@ async fn milvus_rewrites_only_the_collection_in_a_multipart_upload(#[case] buffe
     parsed.insert("collectionName".to_owned(), json!("physical"));
     stored().set_parsed_body(&mut request, &parsed);
     assert_eq!(stored().request_body(&mut request).await.unwrap(), parsed);
-    let content_type = request
-        .headers()
-        .get(CONTENT_TYPE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
-    assert!(content_type.starts_with("multipart/form-data; boundary="));
     assert!(!request.headers().contains_key(CONTENT_LENGTH));
-    let cached = request.extensions().get::<RequestBodyInput>().cloned();
-    let bytes = to_bytes(request.into_body(), 4096).await.unwrap();
     if buffered {
-        let input = cached.unwrap();
-        assert_eq!(input.body, bytes.as_ref());
-        assert_eq!(input.headers.get("content-type"), Some(&content_type));
+        let input = request.extensions().get::<RequestBodyInput>().unwrap();
+        assert_eq!(input.cached_body.as_ref().unwrap().visible(), parsed);
+        assert!(input.body.is_empty());
     }
-    let encoded = String::from_utf8(bytes.to_vec()).unwrap();
-    assert!(encoded.contains(
-        "filename=\"file.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nlogical\r\n"
-    ));
-    assert!(encoded.contains("name=\"collectionName\"\r\n\r\nphysical\r\n"));
+    let authorized = request.extensions_mut().remove::<Authorized>().unwrap();
+    let parts = authorized.form.unwrap().items;
+    assert_eq!(parts.len(), 2);
+    let collection = parts.first().unwrap();
+    assert_eq!(collection.name, "collectionName");
+    assert_eq!(collection.value, PartValue::Text("physical".to_owned()));
+    let file = parts.last().unwrap();
+    assert_eq!(file.name, "data");
+    let upload = UploadFile {
+        filename: "file.bin".to_owned(),
+        content_type: Some("application/octet-stream".to_owned()),
+        content: b"logical".to_vec(),
+        size: Some(7),
+    };
+    assert_eq!(file.value, PartValue::Upload(upload));
+    assert!(to_bytes(request.into_body(), 0).await.unwrap().is_empty());
 }
 
 #[rstest]
@@ -364,7 +367,6 @@ async fn stored_body_puts_the_rewritten_body_where_the_handler_reads_it(
     let mut request = body_request("POST", media, original, auth_read.then_some(original));
     let rewritten = object(json!({"collectionName": "provider-index"}));
     stored().set_parsed_body(&mut request, &rewritten);
-    let expected = br#"{"collectionName":"provider-index"}"#;
     assert!(request.headers().get(CONTENT_LENGTH).is_none());
     assert_eq!(
         request.headers().get(CONTENT_TYPE).unwrap(),
@@ -372,8 +374,7 @@ async fn stored_body_puts_the_rewritten_body_where_the_handler_reads_it(
     );
     if auth_read {
         let input = request.extensions().get::<RequestBodyInput>().unwrap();
-        assert_eq!(input.body, expected);
-        assert!(input.cached_body.is_some());
+        assert_eq!(input.cached_body.as_ref().unwrap().visible(), rewritten);
         assert_eq!(
             input.headers.get("content-type").unwrap(),
             "application/json"
@@ -383,8 +384,9 @@ async fn stored_body_puts_the_rewritten_body_where_the_handler_reads_it(
         stored().request_body(&mut request).await.unwrap(),
         rewritten
     );
-    let sent = to_bytes(request.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(sent, expected.as_slice());
+    let authorized = request.extensions_mut().remove::<Authorized>().unwrap();
+    assert!(authorized.form.is_none());
+    assert_eq!(authorized.parsed, rewritten);
 }
 
 fn routed_state(api_base: &str) -> Arc<ServerState> {

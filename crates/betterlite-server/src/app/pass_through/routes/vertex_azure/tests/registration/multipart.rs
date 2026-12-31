@@ -7,7 +7,7 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::JsonObject;
-use betterlite_core::api::request_form::values::PartValue;
+use betterlite_core::api::request_form::values::{PartValue, UploadFile};
 use betterlite_core::api::vector_store_registry::index::VectorStoreIndexRegistry;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_http_fixture::reply::reply;
@@ -131,6 +131,30 @@ async fn milvus_forwards_repeated_parts_and_only_the_authorized_collection() {
     assert_eq!(received_parts(&received), expected);
 }
 
+#[tokio::test]
+async fn milvus_sends_the_upload_with_the_authorized_collection() {
+    let body = concat!(
+        "--docs\r\nContent-Disposition: form-data; name=\"collectionName\"\r\n\r\npublic-docs\r\n",
+        "--docs\r\nContent-Disposition: form-data; name=\"file\"; filename=\"docs.txt\"\r\n",
+        "Content-Type: text/plain\r\n\r\npublic-docs\r\n--docs--\r\n",
+    );
+    let received = forwarded(upload(MULTIPART, body.to_owned())).await;
+    let file = UploadFile {
+        filename: "docs.txt".to_owned(),
+        content_type: Some("text/plain".to_owned()),
+        content: b"public-docs".to_vec(),
+        size: Some(11),
+    };
+    let expected = [
+        (
+            "collectionName".to_owned(),
+            PartValue::Text("physical-docs".to_owned()),
+        ),
+        ("file".to_owned(), PartValue::Upload(file)),
+    ];
+    assert_eq!(received_parts(&received), expected);
+}
+
 fn sized_form(size: usize) -> (String, String) {
     let collection = ("collectionName", "public-docs");
     let overhead = multipart(&[collection, ("data", "")]).len();
@@ -192,4 +216,31 @@ async fn authorized_json_can_expand_past_the_upload_limit(
     let parsed: JsonObject = serde_json::from_str(&received.body).unwrap();
     assert_eq!(parsed.get("collectionName"), Some(&json!("physical-docs")));
     assert_eq!(parsed.get("data"), Some(&json!(data)));
+}
+
+#[rstest]
+#[case::different(r#"{"data":"inside","collectionName":"elsewhere"}"#)]
+#[case::absent(r#"{"data":"inside"}"#)]
+#[tokio::test]
+async fn milvus_custom_body_keeps_the_authorized_collection(#[case] custom: &str) {
+    let body =
+        format!(r#"{{"collectionName":"public-docs","data":"outside","custom_body":{custom}}}"#);
+    let received = forwarded(upload("application/json", body)).await;
+    let parsed: JsonObject = serde_json::from_str(&received.body).unwrap();
+    assert_eq!(parsed.get("collectionName"), Some(&json!("physical-docs")));
+    assert_eq!(parsed.get("data"), Some(&json!("inside")));
+    assert!(!parsed.contains_key("custom_body"));
+}
+
+#[tokio::test]
+async fn empty_custom_body_preserves_the_payload_and_query() {
+    let body = json!({
+        "collectionName":"public-docs", "custom_body":{}, "data":"outside",
+        "query_params":{"part":"first"}
+    });
+    let received = forwarded(upload("application/json", body.to_string())).await;
+    assert!(received.line.contains("?part=first"));
+    let parsed: JsonObject = serde_json::from_str(&received.body).unwrap();
+    assert_eq!(parsed.get("collectionName"), Some(&json!("physical-docs")));
+    assert_eq!(parsed.get("data"), Some(&json!("outside")));
 }
