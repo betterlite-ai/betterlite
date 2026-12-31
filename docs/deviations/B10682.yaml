@@ -9,4 +9,7 @@ deviations:
   - what: A native text stream error whose SDK error carries an explicit null status is classified under 500, the same as one with no status. LiteLLM's handler passes getattr(e, "status_code", 500), so an explicit None stays None.
     why: ProviderFailure carries a status the mapper always reads; a null status only comes from an HTTP status error that has no code, which a stream that already answered 200 does not raise.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L314-L321
+  - what: A credential in the error frame's type or param text is replaced by the redactor's mask before the frame is written, for a raw failure the mapper classified and for one a mapper had already classified. LiteLLM's ProxyException.to_dict writes type and param as the exception holds them.
+    why: The stream already drops the provider's message; a key echoed into type or param would otherwise reach the client, so this is a leak fix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4361-L4371
 kept_bugs: []
