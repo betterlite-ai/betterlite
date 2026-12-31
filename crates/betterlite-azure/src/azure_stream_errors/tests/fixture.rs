@@ -255,7 +255,7 @@ struct FixedResolver {
 
 impl SecretValues for FixedResolver {
     // LiteLLM's get_secret_str resolves an oidc/env/<name> reference through os.getenv(<name>)
-    fn value(&self, reference: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
         let name = reference.strip_prefix("oidc/env/")?;
         self.environment.get(name).cloned()
     }

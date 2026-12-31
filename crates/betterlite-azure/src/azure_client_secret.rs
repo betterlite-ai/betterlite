@@ -158,13 +158,13 @@ impl SecretSnapshot {
 }
 
 impl SecretValues for SecretSnapshot {
-    fn value(&self, reference: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
         self.0.get(reference).cloned()
     }
 }
 
 pub trait SecretValues {
-    fn value(&self, reference: &str) -> Option<SecretString>;
+    fn get_secret_str(&self, reference: &str) -> Option<SecretString>;
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -208,7 +208,7 @@ pub fn resolve_client_secret(
 fn resolve_text(value: &str, resolver: &dyn SecretValues) -> Option<String> {
     if value.starts_with(OS_ENVIRON_PREFIX) {
         resolver
-            .value(value)
+            .get_secret_str(value)
             .map(|secret| secret.expose_secret().to_owned())
     } else {
         Some(value.to_owned())
@@ -217,7 +217,7 @@ fn resolve_text(value: &str, resolver: &dyn SecretValues) -> Option<String> {
 
 fn resolve_secret(value: &SecretString, resolver: &dyn SecretValues) -> Option<SecretString> {
     if value.expose_secret().starts_with(OS_ENVIRON_PREFIX) {
-        resolver.value(value.expose_secret())
+        resolver.get_secret_str(value.expose_secret())
     } else {
         Some(value.clone())
     }

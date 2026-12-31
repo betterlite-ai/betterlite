@@ -100,7 +100,7 @@ pub(super) struct FixtureResolver {
 
 // the fixture models B8500's get_secret_str only as far as an os.environ/ reference reads the map
 impl SecretValues for FixtureResolver {
-    fn value(&self, reference: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
         let name = reference.strip_prefix("os.environ/")?;
         self.environment
             .get(name)

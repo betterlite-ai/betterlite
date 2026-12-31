@@ -33,7 +33,7 @@ use workload::WorkloadGrant;
 pub struct ResolvedValues;
 
 impl SecretValues for ResolvedValues {
-    fn value(&self, _reference: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, _reference: &str) -> Option<SecretString> {
         None
     }
 }

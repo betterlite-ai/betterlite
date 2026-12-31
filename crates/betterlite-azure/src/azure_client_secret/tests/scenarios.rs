@@ -965,7 +965,10 @@ async fn the_sdk_receives_resolved_client_and_assertion_values() {
     assert_eq!(credentials.client_id, "client");
     assert_eq!(credentials.client_secret.expose_secret(), "resolved");
     assert_eq!(
-        values.value("oidc/env/TOKEN").unwrap().expose_secret(),
+        values
+            .get_secret_str("oidc/env/TOKEN")
+            .unwrap()
+            .expose_secret(),
         "assertion"
     );
 }

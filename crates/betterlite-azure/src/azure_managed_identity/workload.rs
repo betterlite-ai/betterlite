@@ -11,7 +11,7 @@ use super::selection::WorkloadSelection;
 struct FileAssertion(SecretString);
 
 impl SecretValues for FileAssertion {
-    fn value(&self, _reference: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, _reference: &str) -> Option<SecretString> {
         Some(self.0.clone())
     }
 }

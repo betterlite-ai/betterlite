@@ -163,7 +163,7 @@ impl AzureOidcExchange {
             .ok_or(OidcExchangeError::MissingClientTenant)?;
         let scope = input.scope.as_deref().unwrap_or(DEFAULT_SCOPE);
         let oidc_token = resolver
-            .value(input.azure_ad_token.expose_secret())
+            .get_secret_str(input.azure_ad_token.expose_secret())
             .ok_or(OidcExchangeError::UnresolvedOidcToken)?;
         let cache_key = cache_key(
             &self.settings.azure_authority_host,

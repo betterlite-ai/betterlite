@@ -134,7 +134,7 @@ struct FixtureResolver {
 }
 
 impl SecretValues for FixtureResolver {
-    fn value(&self, reference: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
         let name = reference.strip_prefix("os.environ/")?;
         self.environment
             .get(name)

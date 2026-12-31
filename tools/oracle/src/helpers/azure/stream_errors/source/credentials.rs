@@ -56,7 +56,7 @@ struct FixedResolver {
 }
 
 impl SecretValues for FixedResolver {
-    fn value(&self, _reference: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, _reference: &str) -> Option<SecretString> {
         if self.assertion.expose_secret().is_empty() {
             return None;
         }

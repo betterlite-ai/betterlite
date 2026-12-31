@@ -130,7 +130,7 @@ impl Clock for FixedClock {
 struct FixedResolver;
 
 impl SecretValues for FixedResolver {
-    fn value(&self, _reference: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, _reference: &str) -> Option<SecretString> {
         Some(SecretString::from("assertion"))
     }
 }

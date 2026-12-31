@@ -101,7 +101,7 @@ impl From<&super::steps::Step> for FixtureResolver {
 
 // the B8500 read a resolved reference gets: an os.environ/ name reads the map, and true/false read back as unset
 impl SecretValues for FixtureResolver {
-    fn value(&self, reference: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
         let name = reference.replace("os.environ/", "");
         let text = self.environment.get(&name)?;
         let lowered = text.trim().to_lowercase();
