@@ -255,13 +255,6 @@ pub(super) struct Observed<'call, T>(
     pub(super) Mutex<Option<ResponseHeaders>>,
 );
 
-impl<T> Observed<'_, T> {
-    fn record(&self, headers: &HeaderMap) {
-        let mut latest = self.2.lock().unwrap_or_else(PoisonError::into_inner);
-        *latest = Some(ResponseHeaders::from(headers));
-    }
-}
-
 impl<T> Drop for Observed<'_, T> {
     fn drop(&mut self) {
         let latest = self.2.get_mut().unwrap_or_else(PoisonError::into_inner);
@@ -274,7 +267,8 @@ impl<T> Drop for Observed<'_, T> {
 impl<T: SpeechTransport> SpeechTransport for Observed<'_, T> {
     async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
         let reply = self.0.send(request).await?;
-        self.record(&reply.headers);
+        let mut latest = self.2.lock().unwrap_or_else(PoisonError::into_inner);
+        *latest = Some(ResponseHeaders::from(&reply.headers));
         Ok(reply)
     }
 }
@@ -282,7 +276,8 @@ impl<T: SpeechTransport> SpeechTransport for Observed<'_, T> {
 impl<T: TaskTransport + Sync> TaskTransport for Observed<'_, T> {
     async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
         let reply = self.0.get(url, headers).await?;
-        self.record(&reply.headers);
+        let mut latest = self.2.lock().unwrap_or_else(PoisonError::into_inner);
+        *latest = Some(ResponseHeaders::from(&reply.headers));
         Ok(reply)
     }
 }
@@ -294,7 +289,8 @@ impl<T: ArtifactTransport> ArtifactTransport for Observed<'_, T> {
         limit: usize,
     ) -> Result<UpstreamResponse, TransportError> {
         let reply = self.0.fetch(request, limit).await?;
-        self.record(&reply.headers);
+        let mut latest = self.2.lock().unwrap_or_else(PoisonError::into_inner);
+        *latest = Some(ResponseHeaders::from(&reply.headers));
         Ok(reply)
     }
 }
