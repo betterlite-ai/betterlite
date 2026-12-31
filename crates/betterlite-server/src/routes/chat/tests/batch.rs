@@ -13,9 +13,6 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::read_request;
 use betterlite_http_fixture::server::{serve, serve_each};
 use rstest::rstest;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -31,12 +28,6 @@ const BAD_REQUEST: &str =
     r#"{"error":{"message":"bad input","type":"invalid_request_error","param":null,"code":null}}"#;
 const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit reached for requests","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#;
 const PATH: &str = "/v1/chat/completions";
-// one chunk and no end, so the stream stays open until the gateway drops it
-const OPEN_STREAM: &str = concat!(
-    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n",
-    r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"oracle-model","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}"#,
-    "\n\n"
-);
 
 struct Answered {
     status: StatusCode,
@@ -372,29 +363,16 @@ async fn without_a_router_a_comma_model_takes_the_rest_of_route_request() {
     assert!(message.contains("alpha,beta"), "{message}");
 }
 
-// each upstream stream answers one chunk, then ends once the gateway hangs up
-async fn held_stream(mut connection: TcpStream) {
-    connection.write_all(OPEN_STREAM.as_bytes()).await.unwrap();
-    let mut buffer = [0_u8; 4096];
-    loop {
-        match connection.read(&mut buffer).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-    }
-}
-
+// B5656 buffers every router stream to its end, so each upstream answers a complete stream
 #[tokio::test]
-async fn a_streamed_list_answers_the_500_and_closes_every_upstream_stream() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (app, _state) = routed_app(listener.local_addr().unwrap(), true).await;
-    let upstream = tokio::spawn(async move {
-        let (first, _) = listener.accept().await.unwrap();
-        let held = tokio::spawn(held_stream(first));
-        let (second, _) = listener.accept().await.unwrap();
-        held_stream(second).await;
-        held.await.unwrap();
-    });
+async fn a_streamed_list_answers_the_500_frame() {
+    let stream = concat!(
+        r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"oracle-model","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    let sse = reply("200 OK", &[("content-type", "text/event-stream")], stream);
+    let upstream = serve_each(vec![sse.clone(), sse]).unwrap();
+    let (app, _state) = routed_app(upstream.address, true).await;
     let got = answered(app, &chat("alpha,beta", r#","stream":true"#)).await;
     assert_eq!(
         got.status,
@@ -406,8 +384,5 @@ async fn a_streamed_list_answers_the_500_and_closes_every_upstream_stream() {
     assert_eq!(error["type"], "None");
     assert_eq!(error["param"], "None");
     assert_eq!(error["code"], "500");
-    timeout(Duration::from_secs(5), upstream)
-        .await
-        .expect("both upstream streams should close")
-        .unwrap();
+    assert_eq!(upstream.finish().unwrap().len(), 2);
 }

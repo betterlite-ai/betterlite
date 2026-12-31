@@ -281,7 +281,8 @@ const OPENAI_COMPATIBLE_PROVIDERS: &[&str] = &[
 ];
 
 // custom_llm_provider == "openai"/"text-completion-openai"/"custom_openai"/"mistral"/"runwayml", or litellm.openai_compatible_providers
-fn is_openai_family(custom_llm_provider: &str) -> bool {
+#[must_use]
+pub fn is_openai_family(custom_llm_provider: &str) -> bool {
     match custom_llm_provider {
         "openai" | "text-completion-openai" | "custom_openai" | "mistral" | "runwayml" => true,
         other => OPENAI_COMPATIBLE_PROVIDERS.contains(&other),

@@ -23,7 +23,8 @@ pub struct CallError {
     pub kind: CallErrorKind,
     // LiteLLM stamps these on the exception in the async wrapper only
     pub num_retries: Option<i64>,
-    pub timeout: Option<Json>,
+    // boxed with sent_body, since CallError travels in Result under result_large_err's 128-byte limit
+    pub timeout: Option<Box<Json>>,
     // only a provider answer sets these; boxed, since RouterError carries them under result_large_err's limit
     pub response_headers: Option<Box<ResponseHeaders>>,
     // the openai SDK's e.body, which only a provider answer sets

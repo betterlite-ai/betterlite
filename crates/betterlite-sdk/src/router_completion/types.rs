@@ -84,7 +84,7 @@ impl From<CallError> for RouterError {
             class: error.class,
             kind: error.kind,
             num_retries: error.num_retries,
-            timeout: error.timeout.map(Box::new),
+            timeout: error.timeout,
             routing_timeout: None,
             failed_deployment_id: None,
             original: None,

@@ -225,6 +225,27 @@ fn a_provider_answer_keeps_the_body_the_openai_sdk_reads(
     assert_eq!(mapped(&CompletionCallError::NoMcpLoop).sent_body, None);
 }
 
+// LiteLLM's anthropic mapping raises without a body, so only the openai SDK path keeps the answer's
+#[rstest]
+#[case::openai("openai", true)]
+#[case::anthropic("anthropic", false)]
+fn only_an_openai_family_error_keeps_the_answers_body(#[case] provider: &str, #[case] kept: bool) {
+    let routed = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(ChatError::Provider {
+            response: Box::new(UpstreamResponse {
+                status: 400,
+                headers: HeaderMap::new(),
+                body: BAD_TEMPERATURE.as_bytes().to_vec(),
+            }),
+        }),
+    });
+    let redactor = Redactor::new(16).unwrap();
+    let error = into_call_error(&routed, "gpt-4o", provider, &redactor);
+    assert_eq!(error.sent_body.is_some(), kept);
+    // the answer's headers stay on every family's error
+    assert!(error.response_headers.is_some());
+}
+
 const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit reached for requests","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#;
 
 // an openai SDK error's message is the provider's answer, which exception_type() classifies on; other families read their own message
@@ -262,14 +283,14 @@ fn replays_the_provider_body_corpus(#[files("fuzz/corpus/provider_body/*")] path
     let _sent = sent_body(&bytes);
     let array: Json = serde_json::from_str(r#"[{"error":"kept whole"}]"#).unwrap();
     let kept = sent_body(include_bytes!("../../fuzz/corpus/provider_body/array"));
-    assert_eq!(kept, array);
+    assert_eq!(kept, Some(array));
     let scalar: Json = serde_json::from_str("7").unwrap();
     let number = sent_body(include_bytes!("../../fuzz/corpus/provider_body/scalar"));
-    assert_eq!(number, scalar);
-    let lossy = sent_body(include_bytes!(
+    assert_eq!(number, Some(scalar));
+    let refused = sent_body(include_bytes!(
         "../../fuzz/corpus/provider_body/invalid_utf8"
     ));
-    assert_eq!(lossy, Json::Text("\u{fffd}\u{fffd}down".to_owned()));
+    assert_eq!(refused, None);
 }
 
 #[test]

@@ -9,7 +9,9 @@ use betterlite_core::api::chat_mcp_plans::ChatMcpPlanError;
 use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
-use betterlite_error::dispatch::{RawException, RawExceptionBody, dispatch_answered};
+use betterlite_error::dispatch::{
+    RawException, RawExceptionBody, dispatch_answered, is_openai_family,
+};
 use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::billed_tokens::BilledTokenError;
@@ -99,6 +101,8 @@ pub fn into_call_error(
         (status_of(error), error.to_string())
     };
     let response = provider_response(error);
+    // only an openai SDK error holds the answer's body and text; other families raise without them
+    let sdk_response = response.filter(|_| is_openai_family(provider));
     let raw = RawException {
         model: model.to_owned(),
         custom_llm_provider: provider.to_owned(),
@@ -106,30 +110,32 @@ pub fn into_call_error(
         status_code: status,
         status_code_is_synthesized: status.is_none(),
         message: Some(message),
-        body: response.and_then(|answer| provider_body(&answer.body)),
+        body: sdk_response.and_then(|answer| provider_body(&answer.body)),
         exception_type: String::new(),
     };
     // exception_type() classifies an openai SDK error on its message, which holds the provider's whole answer
-    let text = response.map(|answer| String::from_utf8_lossy(&answer.body));
-    let class = dispatch_answered(&raw, text.as_deref(), redactor);
+    let text = sdk_response.and_then(|answer| std::str::from_utf8(&answer.body).ok());
+    let class = dispatch_answered(&raw, text, redactor);
     let mut call_error = CallError::from(class);
     // exception_type's litellm_response_headers
     call_error.response_headers =
         response.map(|answer| Box::new(ResponseHeaders::from(&answer.headers)));
-    call_error.sent_body = response.map(|answer| Box::new(sent_body(&answer.body)));
+    call_error.sent_body = sdk_response
+        .and_then(|answer| sent_body(&answer.body))
+        .map(Box::new);
     call_error
 }
 // openai's _make_status_error: the error object of a JSON mapping, the whole decoded body without one, and the answer's text when it is no JSON
 #[must_use]
-pub fn sent_body(bytes: &[u8]) -> Json {
-    match serde_json::from_slice(bytes) {
-        Ok(Json::Object(mut fields)) => match fields.shift_remove("error") {
-            Some(error) => error,
-            None => Json::Object(fields),
-        },
+pub fn sent_body(bytes: &[u8]) -> Option<Json> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    Some(match serde_json::from_str(text) {
+        Ok(Json::Object(mut fields)) => fields
+            .shift_remove("error")
+            .unwrap_or_else(|| Json::Object(fields)),
         Ok(other) => other,
-        Err(_) => Json::Text(String::from_utf8_lossy(bytes).trim().to_owned()),
-    }
+        Err(_) => Json::Text(text.trim().to_owned()),
+    })
 }
 // the openai SDK's e.body: the error object, or the whole body without one
 #[derive(serde::Deserialize)]

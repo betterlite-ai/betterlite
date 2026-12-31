@@ -92,12 +92,12 @@ async fn retry_stamps_the_calls_timeout_on_its_last_error(
         .await
         .unwrap_err();
     assert_eq!(target.call_map().len(), 2);
-    let timeout = error.timeout.as_ref().and_then(|value| match value {
+    let timeout = error.timeout.as_deref().and_then(|value| match value {
         Json::Number(number) => number.as_f64(),
         Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
     });
     assert_eq!(timeout, stamped);
-    assert!(!matches!(error.timeout, Some(Json::Null)));
+    assert!(!matches!(error.timeout.as_deref(), Some(Json::Null)));
 }
 
 #[test]

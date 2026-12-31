@@ -74,7 +74,8 @@ pub async fn with_retries(
 pub(super) fn timed(mut error: CallError, timeout: Option<&Json>) -> CallError {
     error.timeout = timeout
         .filter(|value| !matches!(value, Json::Null))
-        .cloned();
+        .cloned()
+        .map(Box::new);
     error
 }
 fn retry_count(request: &RequestMap) -> Result<i64, CallError> {

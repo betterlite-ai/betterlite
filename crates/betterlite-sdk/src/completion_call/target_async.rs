@@ -133,9 +133,8 @@ impl AsyncCompletionTarget<'_> {
     ) -> Result<CallOutcome, CallError> {
         request::validate_mock(&request, self.inner.stream_bytes)
             .map_err(|error| self.async_error(&error, "", None))?;
-        let encoded = serde_json::to_value(&request)
-            .map_err(|error| self.async_error(&CompletionCallError::from(error), "", None))?;
-        let args: CompletionArgs = serde_json::from_value(encoded)
+        let args: CompletionArgs = serde_json::to_value(&request)
+            .and_then(serde_json::from_value)
             .map_err(|error| self.async_error(&CompletionCallError::from(error), "", None))?;
         let model = args.model.clone().unwrap_or_default();
         let preparing = prepare_acompletion(&args, &self.inner.settings, &self.inner.ports);
