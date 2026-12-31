@@ -3,26 +3,19 @@ use std::error::Error;
 use std::sync::{Arc, Mutex};
 
 use crate::api::ocr_wiring::azure::{Sources, TokenGrant};
-use crate::redis_cloud_auth::azure_production::{KeptProvider, SdkAzureGrants, TokenCache};
-use crate::redis_cloud_auth::{
-    azure_http::AzureHttp,
-    azure_runtime::{ProductionClock, ProductionHost, ThreadScheduler},
-};
+use crate::redis_cloud_auth::azure_http::AzureIo;
 use crate::state::{ServerState, shared::Shared};
-use betterlite_azure::azure_certificate::{assertion::RandomIds, credential::StdFiles};
 use betterlite_azure::azure_client_secret::{
-    ClientSecretInput,
-    provider::ProviderCache,
-    transport::{Clock, Transport},
+    ClientSecretInput, provider::ProviderCache, transport::Clock,
 };
-use betterlite_azure::azure_default_chain::environment::ChainEnvironment;
-use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
-use betterlite_azure::azure_managed_identity::{
-    environment::ManagedIdentityEnvironment, runtime::FsTokenFiles,
+use betterlite_azure::azure_default_chain::{
+    chain::{Chain, Link, LinkInner},
+    error::DefaultChainError as ChainError,
+    grant::{ChainToken, ClientSecretRecord, Grant, LinkError, UsernamePasswordRecord},
+    provider::ProviderInner,
 };
 use betterlite_azure::azure_username_password::{
     UsernamePasswordInput, provider::UsernamePasswordProvider,
-    transport::Transport as PasswordTransport,
 };
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, SourceFailure,
@@ -32,7 +25,6 @@ use betterlite_azure::oidc_exchange::{
 };
 use betterlite_config::sections::azure_default_chain::AzureCredentialType::DefaultAzureCredential;
 use secrecy::SecretString;
-use tokio::runtime::Handle;
 use tokio::sync::{OnceCell, Semaphore};
 
 use betterlite_config::sections::foundry_credentials::{
@@ -101,80 +93,48 @@ impl Slot {
 
 pub(crate) struct EmbeddingGrants {
     clients: Mutex<ProviderCache>,
-    sdk: Arc<SdkAzureGrants<AzureHttp>>,
-    passwords: Arc<dyn PasswordTransport>,
-    clock: Arc<dyn Clock>,
+    pub(crate) exchange: AzureOidcExchange,
+    pub(crate) http: Arc<dyn AzureIo>,
+    pub(crate) clock: Arc<dyn Clock>,
     authority: String,
 }
 
 impl EmbeddingGrants {
-    pub(crate) fn new<Http, Time>(
+    pub(crate) fn new<Time: Clock + oidc::Clock + 'static>(
         server: &ServerState,
-        http: Arc<Http>,
+        http: Arc<dyn AzureIo>,
         clock: Arc<Time>,
-    ) -> Result<Self, OidcExchangeError>
-    where
-        Http: Transport + PasswordTransport + oidc::Transport + 'static,
-        Time: Clock + oidc::Clock + 'static,
-    {
+    ) -> Result<Self, OidcExchangeError> {
         let sections = &server.config.sections;
-        let environment = &server.shared.environment;
-        let settings = sections.azure_oidc_exchange.clone();
-        let authority = settings.azure_authority_host.clone();
+        let settings = &sections.azure_oidc_exchange;
         let exchange = AzureOidcExchange::new(
-            settings,
-            environment.clone(),
-            Arc::<Http>::clone(&http),
+            settings.clone(),
+            server.shared.environment.clone(),
+            Arc::<dyn AzureIo>::clone(&http),
             Arc::<Time>::clone(&clock),
         )?;
         let cache = ProviderCache::new(
-            Arc::<Http>::clone(&http),
+            Arc::<dyn AzureIo>::clone(&http),
             Arc::<Time>::clone(&clock),
             sections.azure_client_secret.clone(),
         );
-        let runtime = Handle::current();
-        let sdk_http = AzureHttp {
-            runtime: runtime.clone(),
-            client: server.shared.client.clone(),
-        };
-        let chain_environment =
-            ChainEnvironment::from_settings(&sections.azure_default_chain, environment);
-        let sdk = SdkAzureGrants {
-            http: Arc::new(sdk_http),
-            clock: Arc::new(ProductionClock),
-            exchange,
-            authority_host: environment.get("AZURE_AUTHORITY_HOST").cloned(),
-            client_secrets: KeptProvider::default(),
-            client_secret_settings: sections.azure_client_secret.clone(),
-            chain_environment,
-            environment: ManagedIdentityEnvironment::from_lookup(environment),
-            host: ProductionHost {
-                environment: environment.clone(),
-            },
-            redactor: server.redactor.as_ref().clone(),
-            scheduler: Box::new(ThreadScheduler { runtime }),
-            token_files: FsTokenFiles,
-            files: StdFiles,
-            ids: Arc::new(RandomIds),
-            default_tokens: TokenCache::default(),
-            managed_identity_tokens: TokenCache::default(),
-        };
         Ok(Self {
             clients: Mutex::new(cache),
-            sdk: Arc::new(sdk),
-            passwords: http,
+            exchange,
+            http,
             clock,
-            authority,
+            authority: settings.azure_authority_host.clone(),
         })
     }
 }
 
-pub(crate) struct EmbeddingSources<'call> {
-    pub(crate) resolver: &'call Sources,
-    pub(crate) grants: &'call EmbeddingGrants,
+pub(crate) struct EmbeddingSources {
+    pub(crate) resolver: Sources,
+    pub(crate) grants: Arc<EmbeddingGrants>,
 }
 
 type Provider<'call> = Arc<dyn CallableTokenProvider + 'call>;
+type Built<'call> = Result<Provider<'call>, SourceFailure>;
 
 fn credential<T, E: Error>(result: Result<T, E>) -> Result<T, SourceFailure> {
     result.map_err(|_error| SourceFailure {
@@ -184,8 +144,8 @@ fn credential<T, E: Error>(result: Result<T, E>) -> Result<T, SourceFailure> {
     })
 }
 
-impl CredentialSources for EmbeddingSources<'_> {
-    fn client_secret(&self, record: &ClientSecretRecord) -> Result<Provider<'_>, SourceFailure> {
+impl CredentialSources for EmbeddingSources {
+    fn client_secret(&self, record: &ClientSecretRecord) -> Built<'_> {
         let input = ClientSecretInput {
             tenant_id: record.tenant_id.clone(),
             client_id: record.client_id.clone(),
@@ -194,16 +154,13 @@ impl CredentialSources for EmbeddingSources<'_> {
         };
         let host = Some(self.grants.authority.as_str());
         let mut clients = credential(self.grants.clients.lock())?;
-        let client = credential(clients.provider(&input, self.resolver, host))?;
+        let client = credential(clients.provider(&input, &self.resolver, host))?;
         drop(clients);
-        let fetch = move || client.token().ok().map(|reply| reply.token);
-        Ok(Arc::new(TokenGrant(fetch)))
+        let provider = TokenGrant(move || client.token().ok().map(|reply| reply.token));
+        Ok(Arc::new(provider))
     }
 
-    fn username_password(
-        &self,
-        record: &UsernamePasswordRecord,
-    ) -> Result<Provider<'_>, SourceFailure> {
+    fn username_password(&self, record: &UsernamePasswordRecord) -> Built<'_> {
         let input = UsernamePasswordInput {
             client_id: record.client_id.clone(),
             username: record.username.clone(),
@@ -213,18 +170,17 @@ impl CredentialSources for EmbeddingSources<'_> {
         let user = credential(UsernamePasswordProvider::new(
             &input,
             Some(&self.grants.authority),
-            Arc::clone(&self.grants.passwords),
+            Arc::<dyn AzureIo>::clone(&self.grants.http),
             Arc::clone(&self.grants.clock),
         ))?;
-        let fetch = move || user.token().ok().map(|reply| reply.token);
-        Ok(Arc::new(TokenGrant(fetch)))
+        let provider = TokenGrant(move || user.token().ok().map(|reply| reply.token));
+        Ok(Arc::new(provider))
     }
 
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
         self.grants
-            .sdk
             .exchange
-            .token(input, self.resolver)
+            .token(input, &self.resolver)
             .map_err(|error| SourceFailure {
                 class: "AzureOpenAIError".to_owned(),
                 status: error.status_code(),
@@ -232,17 +188,64 @@ impl CredentialSources for EmbeddingSources<'_> {
             })
     }
 
-    fn sdk_refresh(&self, scope: &str) -> Result<Provider<'_>, SourceFailure> {
-        self.resolver.refresh(&self.grants.sdk, scope, None)
+    fn sdk_refresh(&self, scope: &str) -> Built<'_> {
+        self.resolver.refresh(&self.grants, scope, None)
     }
 
-    fn default_credential<'source>(
-        &'source self,
-        scope: &'source str,
-    ) -> Option<Provider<'source>> {
-        self.resolver
-            .refresh(&self.grants.sdk, scope, Some(DefaultAzureCredential))
-            .ok()
+    fn default_credential<'call>(&'call self, scope: &'call str) -> Option<Provider<'call>> {
+        let default = Some(DefaultAzureCredential);
+        self.resolver.refresh(&self.grants, scope, default).ok()
+    }
+}
+
+// Chain::token logs each failed link. Discard endpoint text before it reaches that boundary.
+struct SafeGrant<G>(G);
+impl<G: Grant> Grant for SafeGrant<G> {
+    fn token(&self) -> Result<ChainToken, LinkError> {
+        self.0.token().map_err(|mut failure| {
+            let (LinkError::Unavailable(text) | LinkError::Authentication(text)) = &mut failure;
+            text.clear();
+            failure
+        })
+    }
+}
+
+pub(crate) fn sdk_token<G: Grant>(provider: ProviderInner<G>) -> Option<SecretString> {
+    let protect = |inner| match inner {
+        LinkInner::Ready(grant) => LinkInner::Ready(SafeGrant(grant)),
+        LinkInner::Unavailable(message) => LinkInner::Unavailable(message),
+    };
+    let chain = match provider {
+        ProviderInner::Single(grant) => return Some(grant.token().ok()?.token),
+        ProviderInner::Chain(chain) => chain,
+    };
+    let links = chain.links.into_iter().map(|link| match link {
+        Link::Environment(inner) => Link::Environment(protect(inner)),
+        Link::Workload(inner) => Link::Workload(protect(inner)),
+        Link::ManagedIdentity(grant) => Link::ManagedIdentity(SafeGrant(grant)),
+    });
+    let safe = Chain {
+        name: chain.name,
+        links: links.collect(),
+        warnings: chain.warnings,
+    };
+    Some(safe.token().ok()?.token)
+}
+
+pub(crate) fn construction(error: &ChainError, io_failure: bool) -> SourceFailure {
+    let class = match error {
+        ChainError::Construction { .. } if io_failure => "OSError",
+        ChainError::InvalidFilter { .. } | ChainError::Construction { .. } => "ValueError",
+        ChainError::MissingEnvironment { .. } => "KeyError",
+        ChainError::MissingArguments { .. } => "TypeError",
+        ChainError::UnsupportedFilter { .. }
+        | ChainError::Credential { .. }
+        | ChainError::Exhausted { .. } => "RuntimeError",
+    };
+    SourceFailure {
+        class: class.to_owned(),
+        status: None,
+        message: "Cannot construct Azure credential".to_owned(),
     }
 }
 

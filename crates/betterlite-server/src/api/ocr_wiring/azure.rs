@@ -1,11 +1,25 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{io, sync::Mutex};
 
 use async_trait::async_trait;
+use betterlite_azure::azure_certificate::{
+    assertion::RandomIds,
+    credential::{FileReader, StdFiles},
+};
 use betterlite_azure::azure_client_secret::SecretResolver;
+use betterlite_azure::azure_client_secret::provider::ProviderCache;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::azure_default_chain::{
-    environment::ChainEnvironment, error::DefaultChainError as ChainError,
+    environment::ChainEnvironment,
+    native::NativeGrants,
+    provider::{ProviderRequest, get_azure_ad_token_provider},
+};
+use betterlite_azure::azure_hosted_identity::request::HostedIo;
+use betterlite_azure::azure_managed_identity::{
+    environment::ManagedIdentityEnvironment,
+    runtime::{FsTokenFiles, ImdsIo},
 };
 use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
 use betterlite_azure::credentials::source::{
@@ -13,26 +27,24 @@ use betterlite_azure::credentials::source::{
 };
 use betterlite_azure::oidc_exchange::{AzureOidcExchange, OidcExchangeInput};
 use betterlite_config::sections::azure_default_chain::AzureCredentialType;
-use betterlite_db::database_tokens::provider::{
-    AzureProviderFactory as _, AzureTokenProvider as _,
-};
 use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_ocr::ocr_auth::AzureTokenSource;
 use betterlite_ocr::ocr_config::PreparedOcrRequest;
 use betterlite_ocr::ocr_config::connection::{OcrInputSource, OcrSourced};
 use betterlite_ocr::ocr_error::{OcrAuthError, OcrError};
 use betterlite_secret_managers::secret_lookup::ports::AzureOidcTokens as _;
-use betterlite_server_ops::database_startup::tokens::SdkAzureTokens;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 
 use super::auth_failure;
 use crate::redis_cloud_auth::azure_http::AzureHttp;
-use crate::redis_cloud_auth::azure_production::SdkAzureGrants;
+use crate::redis_cloud_auth::azure_http::AzureIo;
 use crate::redis_cloud_auth::azure_runtime::ProductionClock;
+use crate::redis_cloud_auth::azure_runtime::{ProductionHost, ThreadScheduler};
 use crate::shared_ports::secrets::azure::ProductionAzureTokens;
 use crate::state::ServerState;
+use crate::state::azure_runtime::{EmbeddingGrants, construction, sdk_token};
 
 pub(super) struct Azure {
     pub(super) server: Arc<ServerState>,
@@ -158,20 +170,60 @@ impl Sources {
 
     pub(crate) fn refresh(
         &self,
-        grants: &Arc<SdkAzureGrants<AzureHttp>>,
+        grants: &EmbeddingGrants,
         scope: &str,
         credential: Option<AzureCredentialType>,
     ) -> Result<Arc<dyn CallableTokenProvider>, SourceFailure> {
         let sections = &self.server.config.sections;
-        let mut environment =
+        let environment =
             ChainEnvironment::from_settings(&sections.azure_default_chain, &self.environment);
-        environment.credential = credential.or(environment.credential);
-        let factory = SdkAzureTokens {
-            grants: Some(Arc::clone(grants)),
-            environment,
+        let files = CertificateFiles::default();
+        let http = &*grants.http;
+        let clock = &*grants.clock;
+        let native = NativeGrants {
+            transport: Arc::<dyn AzureIo>::clone(&grants.http),
+            clock: Arc::clone(&grants.clock),
+            client_secrets: Mutex::new(ProviderCache::new(
+                Arc::<dyn AzureIo>::clone(&grants.http),
+                Arc::clone(&grants.clock),
+                sections.azure_client_secret.clone(),
+            )),
+            files: &files,
+            ids: Arc::new(RandomIds),
+            token_files: &FsTokenFiles,
+            exchange: &grants.exchange,
+            managed_environment: &ManagedIdentityEnvironment::from_lookup(&self.environment),
+            host: &ProductionHost {
+                environment: self.environment.clone(),
+            },
+            hosted: HostedIo {
+                transport: http,
+                clock,
+                redactor: &self.server.redactor,
+            },
+            arc: http,
+            imds: ImdsIo {
+                transport: http,
+                scheduler: &ThreadScheduler {
+                    runtime: Handle::current(),
+                },
+                ids: &RandomIds,
+                clock,
+            },
+            password_transport: http,
+            authority_host: environment.authority_host.clone(),
         };
-        let provider = factory.build(scope).map_err(construction)?;
-        Ok(Arc::new(TokenGrant(move || provider.token().ok())))
+        let request = ProviderRequest {
+            scope: Some(scope),
+            credential,
+            environment: &environment,
+            grants: &native,
+        };
+        let provider = get_azure_ad_token_provider(&request)
+            .map_err(|error| construction(&error, files.0.load(Ordering::Relaxed)))?;
+        // The provider borrows these transports. Only construction errors may trigger fallback.
+        let token = sdk_token(provider.inner);
+        Ok(Arc::new(TokenGrant(move || token.clone())))
     }
 }
 
@@ -236,18 +288,13 @@ impl<F: Fn() -> Option<SecretString> + Send + Sync> CallableTokenProvider for To
     }
 }
 
-fn construction(error: ChainError) -> SourceFailure {
-    let class = match error {
-        ChainError::InvalidFilter { .. } | ChainError::Construction { .. } => "ValueError",
-        ChainError::MissingEnvironment { .. } => "KeyError",
-        ChainError::MissingArguments { .. } => "TypeError",
-        ChainError::UnsupportedFilter { .. }
-        | ChainError::Credential { .. }
-        | ChainError::Exhausted { .. } => "RuntimeError",
-    };
-    SourceFailure {
-        class: class.to_owned(),
-        status: None,
-        message: "Cannot construct Azure credential".to_owned(),
+// The native chain flattens certificate errors, so record I/O failures at the read boundary.
+#[derive(Default)]
+struct CertificateFiles(AtomicBool);
+impl FileReader for CertificateFiles {
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        StdFiles
+            .read(path)
+            .inspect_err(|_error| self.0.store(true, Ordering::Relaxed))
     }
 }
