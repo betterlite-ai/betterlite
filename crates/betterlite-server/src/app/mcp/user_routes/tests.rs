@@ -19,14 +19,14 @@ use crate::app::mcp::state::McpState;
 use crate::routes::tests::{router, state_for, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
 
-pub(super) const MASTER_KEY: &str = "sk-user-routes-master";
+const MASTER_KEY: &str = "sk-user-routes-master";
 // the key's user id when the master key authenticates, LiteLLM's litellm_proxy_admin_name
 pub(super) const ADMIN_USER: &str = "default_user_id";
 const RESPONSE_LIMIT: usize = 0x0001_0000;
 const NO_DATABASE: &[u8] =
     br#"{"detail":{"error":"Database not connected. Connect a database to your proxy"}}"#;
 
-pub(super) fn config() -> Config {
+fn config() -> Config {
     ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -58,7 +58,7 @@ pub(super) async fn send(
 pub(super) struct Mounted {
     pub(super) app: Router,
     pub(super) mcp: Arc<McpState>,
-    database: AgentDatabase,
+    pub(super) database: AgentDatabase,
 }
 
 impl Mounted {
