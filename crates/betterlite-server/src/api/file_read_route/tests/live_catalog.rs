@@ -11,6 +11,10 @@ use axum::routing::get;
 use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as Captured;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
@@ -20,6 +24,8 @@ use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use serde::Deserialize;
+use std::time::Duration;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::super::production::catalog::{ConfigCatalog, ConfigGrants};
@@ -155,12 +161,12 @@ fn mount(source: &str) -> Mounted {
     }
 }
 
-// the router CONFIG's model list builds, installed on the running server
-fn install(server: &ServerState) -> Arc<ProxyRouter> {
+// the router a config's model list builds, installed on the running server
+fn install(server: &ServerState, source: &str) -> Arc<ProxyRouter> {
     let live = &server.shared;
     let construction = RouterConstruction::read(&live.live_secrets.lookup, &live.environment);
     let mut parts = RouterParts::from_config(&server.config, false, construction);
-    parts.entries = parse_view::<Deployments>(CONFIG).unwrap().0.model_list;
+    parts.entries = parse_view::<Deployments>(source).unwrap().0.model_list;
     assert!(live.router.install(ProxyRouter::build(parts).unwrap()));
     live.router.get().unwrap()
 }
@@ -172,7 +178,7 @@ async fn live_file_metadata() {
         routes,
         asked,
     } = mount(CONFIG);
-    let router = install(&server);
+    let router = install(&server, CONFIG);
     point(&router, "new");
     let (_, mismatch) = metadata(
         &routes,
@@ -213,7 +219,7 @@ async fn live_file_late_router() {
     let (absent, refused) = metadata(&routes, NEW_FILE).await;
     assert_eq!(absent, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
     assert!(refused.contains("Router not initialized"), "{refused}");
-    point(&install(&server), "new");
+    point(&install(&server, CONFIG), "new");
     let (_, minted) = metadata(&routes, NEW_FILE).await;
     let signed = vec![(Some("new.json".to_owned()), Some("new-project".to_owned()))];
     assert_eq!(*asked.lock().unwrap(), signed, "{minted}");
@@ -226,7 +232,7 @@ async fn live_file_twin_id() {
         routes,
         asked,
     } = mount(CONFIG);
-    let router = install(&server);
+    let router = install(&server, CONFIG);
     // another group holds the same explicit id before and after it, so neither the id map nor the first id match names its row
     let live = router.catalog_snapshot();
     let mut twin = live.models[live.id_index["1"]].clone();
@@ -242,4 +248,73 @@ async fn live_file_twin_id() {
     let (_, minted) = metadata(&routes, old).await;
     let signed = vec![(Some("old.json".to_owned()), Some("old-project".to_owned()))];
     assert_eq!(*asked.lock().unwrap(), signed, "{minted}");
+}
+
+#[tokio::test]
+async fn live_file_twin_row() {
+    let Mounted {
+        server,
+        routes,
+        asked,
+    } = mount(CONFIG);
+    let router = install(&server, CONFIG);
+    // a second row of the same group and id is pushed last, so the explicit id names it and not the first match
+    let live = router.catalog_snapshot();
+    let mut twin = live.models[live.id_index["1"]].clone();
+    let name = Json::Text("new".to_owned());
+    twin.litellm_params
+        .insert("litellm_credential_name".to_owned(), name);
+    let mut catalog = live.as_ref().clone();
+    catalog.push(twin);
+    *router.catalog.write().unwrap() = Arc::new(catalog);
+    let (_, minted) = metadata(&routes, "gs://new-bucket/litellm-vertex-files/f?model=1").await;
+    let signed = vec![(Some("new.json".to_owned()), Some("new-project".to_owned()))];
+    assert_eq!(*asked.lock().unwrap(), signed, "{minted}");
+}
+
+#[tokio::test]
+async fn live_file_router_handle() {
+    let Mounted { server, routes, .. } = mount(CONFIG);
+    // a startup model list with no installed router still answers as a missing router
+    let (absent, refused) = metadata(&routes, "file-abc?model=south").await;
+    assert_eq!(absent, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+    assert!(refused.contains("Router not initialized"), "{refused}");
+    install(&server, CONFIG);
+    let (missing, unknown) = metadata(&routes, "file-abc?model=nowhere").await;
+    assert_eq!(missing, StatusCode::BAD_REQUEST, "{unknown}");
+}
+
+// the fixture's finish blocks on a TCP connect and a thread join, so it runs off the async worker
+async fn finish(server: Serving) -> Result<Captured, FixtureError> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    tasks.join_next().await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn live_file_active_openai() {
+    let file = r#"{"id":"file-abc","object":"file","bytes":1,"created_at":1,"filename":"a.jsonl","purpose":"batch"}"#;
+    let inactive = serve(reply("200 OK", &[], file), Duration::ZERO).unwrap();
+    let active = serve(reply("200 OK", &[], file), Duration::ZERO).unwrap();
+    // an inactive OpenAI row of the same name sits before the active one, so only the selected row's id picks the transport
+    let rows = format!(
+        "  - {{model_name: east, litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-east-dev}}, model_info: {{supported_environments: [development]}}}}\n  - {{model_name: east, litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-east}}}}\n",
+        inactive.address, active.address
+    );
+    let source = format!("{CONFIG}{rows}");
+    let Mounted { server, routes, .. } = mount(&source);
+    install(&server, &source);
+    let (_, body) = metadata(&routes, "file-abc?model=east").await;
+    let seen = finish(active).await.unwrap();
+    assert!(
+        seen.line.starts_with("GET /v1/files/file-abc"),
+        "{}",
+        seen.line
+    );
+    assert!(seen.head.contains("Bearer sk-east"), "{body}");
+    assert!(!seen.head.contains("sk-east-dev"), "{body}");
+    assert!(matches!(
+        finish(inactive).await,
+        Err(FixtureError::NoRequest)
+    ));
 }

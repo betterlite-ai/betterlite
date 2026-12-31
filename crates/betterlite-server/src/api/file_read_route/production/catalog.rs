@@ -11,14 +11,22 @@ use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_
 use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
-use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_core::api::model_credentials::{CredentialSource, ROW_SLOT};
+use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_credentials::resolve::selected_credentials;
+use betterlite_router::deployment_credentials::selection::{
+    SelectedDeployment, credential_deployment,
+};
+use betterlite_router::deployment_identity::stable_id::generated_ids;
+use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
-use std::ptr;
 
-use crate::api::file_content_route::catalog::ConfigCatalog as RouterCatalog;
+use crate::api::file_content_route::catalog::{NO_CREDENTIALS, failed};
+use crate::api::proxy_endpoint_support::CREDENTIAL_FIELDS;
 use crate::state::shared::Shared;
 
 pub(crate) struct ConfigCatalog {
@@ -91,36 +99,65 @@ impl CredentialSource for ConfigCatalog {
         model_id: &str,
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, ProxyException> {
-        let vertex = |fields: &JsonObject| matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name == "vertex_ai");
-        let live = match self.shared.router.get() {
-            Some(router) => {
-                match (RouterCatalog { router }).credentials_with_provider(model_id, team_id)? {
-                    None => return Ok(None),
-                    found @ Some(_) => found,
-                }
-            }
-            None => None,
+        // get_credentials_for_model answers a missing router before it asks, so only a direct caller sees this
+        let Some(router) = self.shared.router.get() else {
+            return Ok(None);
         };
-        if live.as_ref().is_some_and(vertex) {
-            return Ok(live);
+        let snapshot = router.catalog_snapshot();
+        let selected = credential_deployment(&snapshot, model_id, team_id);
+        let Some(live) = selected.map_err(|error| failed(&error))? else {
+            return Ok(None);
+        };
+        let metadata = pinned_metadata(&snapshot, model_id, &live)?;
+        let provider = metadata.get("custom_llm_provider");
+        if matches!(provider, Some(Json::Text(name)) if name == "vertex_ai") {
+            return Ok(Some(metadata));
         }
-        let rows = &self.config.model_list;
+        // the startup transport row of exactly the selected deployment: its declared or generated id and its provider
+        let ids = generated_ids(&self.config);
         let providers = &self.config.sections.provider_resolution.deployments;
-        // a Vertex row resolves only through the live router, never through its startup position
-        Ok(self.deployment(model_id).and_then(|row| {
-            let index = rows.iter().position(|item| ptr::addr_eq(item, row))?;
+        let mut rows = self.config.model_list.iter().enumerate();
+        Ok(rows.find_map(|(index, row)| {
             let mut fields = credentials(row);
             if let Some(Some(name)) = providers.get(index) {
                 fields.insert("custom_llm_provider".to_owned(), Json::Text(name.clone()));
             }
-            (!vertex(&fields)).then_some(fields)
+            let generated = ids.get(index).and_then(Option::as_deref);
+            let id = row.model_info.id.as_deref().or(generated);
+            let same = id == live.deployment.id() && fields.get("custom_llm_provider") == provider;
+            same.then_some(fields)
         }))
     }
 
-    // LiteLLM leaves llm_router None for an empty model list, and a router installed later serves the routes from then on
+    // LiteLLM leaves llm_router None for an empty model list, and only a router installed later serves the routes
     fn installed(&self) -> bool {
-        !self.config.model_list.is_empty() || self.shared.router.get().is_some()
+        self.shared.router.get().is_some()
     }
+}
+
+// the selected row's fields without credentials; a Vertex row pins its id and catalog position for the live re-read
+pub(crate) fn pinned_metadata(
+    catalog: &DeploymentCatalog,
+    model_id: &str,
+    selected: &SelectedDeployment,
+) -> Result<JsonObject, ProxyException> {
+    let resolved =
+        selected_credentials(selected, &NO_CREDENTIALS).map_err(|error| failed(&error))?;
+    let mut fields = resolved.fields;
+    for field in CREDENTIAL_FIELDS {
+        fields.shift_remove(field);
+    }
+    if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name=="vertex_ai")
+        && let Some(id) = selected.deployment.id()
+    {
+        fields.insert(SLOT.to_owned(), Json::Text(id.to_owned()));
+        let mut models = catalog.models.iter();
+        let held = models.position(|row| *row == selected.deployment);
+        if let Some(index) = catalog.id_index.get(model_id).copied().or(held) {
+            fields.insert(ROW_SLOT.to_owned(), Json::Text(index.to_string()));
+        }
+    }
+    Ok(fields)
 }
 
 impl CredentialCatalog for ConfigCatalog {
@@ -135,10 +172,8 @@ impl CredentialCatalog for ConfigCatalog {
     }
 
     #[cfg_attr(test, mutants::skip)]
-    fn model_access_groups(
-        &self,
-    ) -> Result<indexmap::IndexMap<String, Vec<String>>, ProxyException> {
-        Ok(indexmap::IndexMap::new())
+    fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {
+        Ok(IndexMap::new())
     }
 
     #[cfg_attr(test, mutants::skip)]

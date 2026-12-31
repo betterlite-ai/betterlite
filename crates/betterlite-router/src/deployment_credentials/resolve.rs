@@ -47,7 +47,7 @@ pub fn deployment_credentials(
     CredentialParams::project(&selected.deployment.litellm_params).map(Some)
 }
 
-// Router.get_deployment_credentials_with_provider: the selection, then the credentials of exactly that row.
+// Router.get_deployment_credentials_with_provider: the selection, the projection, the named overlay, then the restored model and provider.
 pub fn credentials_with_provider(
     catalog: &DeploymentCatalog,
     model_id: &str,

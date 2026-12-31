@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-use std::fmt::Display;
-use std::sync::Arc;
+use std::{collections::BTreeMap, fmt::Display, sync::Arc};
 
 use super::ports::{OpenCall, OpenFailure};
 use crate::state::{request_setup, shared::Shared};
@@ -14,7 +12,7 @@ use betterlite_auth::key_context::model_access::ModelAccessError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
-use betterlite_core::api::model_credentials::{CredentialSource, GROUP_SLOT, trusted_snapshot};
+use betterlite_core::api::model_credentials::{CredentialSource, ROW_SLOT, trusted_snapshot};
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::python_json::dumps_object;
@@ -22,9 +20,7 @@ use betterlite_models::controls::call_params::TrustedCredentials as Trusted;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_credentials::params::CredentialParams;
-use betterlite_router::deployment_credentials::resolve::{
-    credentials_with_provider as resolve_credentials, held_deployment, selected_credentials,
-};
+use betterlite_router::deployment_credentials::resolve::{held_deployment, selected_credentials};
 use betterlite_router::deployment_credentials::selection::{
     SelectedDeployment, credential_deployment, is_deployment_blocked,
 };
@@ -32,11 +28,11 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::api::proxy_endpoint_support::CREDENTIAL_FIELDS;
+use crate::api::file_read_route::production::catalog::pinned_metadata;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::key_context::errors::model_exception;
 
-static NO_CREDENTIALS: CredentialSnapshot = CredentialSnapshot::new(Vec::new());
+pub(crate) static NO_CREDENTIALS: CredentialSnapshot = CredentialSnapshot::new(Vec::new());
 
 // The installed router as the content route's catalog; a row keeps its resolved key, and only provider_secret hands it out.
 pub(crate) struct ConfigCatalog {
@@ -53,25 +49,10 @@ impl CredentialSource for ConfigCatalog {
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, ProxyException> {
         let snapshot = self.router.catalog_snapshot();
-        let Some(credentials) = resolve_credentials(&snapshot, model_id, team_id, &NO_CREDENTIALS)
-            .map_err(|error| failed(&error))?
-        else {
-            return Ok(None);
-        };
-        let mut fields = credentials.fields;
-        for field in CREDENTIAL_FIELDS {
-            fields.shift_remove(field);
-        }
-        if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name=="vertex_ai")
-            && let Some(row) = credential_deployment(&snapshot, model_id, team_id)
-                .map_err(|error| failed(&error))?
-            && let Some(id) = row.deployment.id()
-        {
-            fields.insert(SLOT.to_owned(), Json::Text(id.to_owned()));
-            let group = Json::Text(row.deployment.model_name.clone());
-            fields.insert(GROUP_SLOT.to_owned(), group);
-        }
-        Ok(Some(fields))
+        let found = credential_deployment(&snapshot, model_id, team_id);
+        let selected = found.map_err(|error| failed(&error))?;
+        let pinned = |row| pinned_metadata(&snapshot, model_id, &row).map(Some);
+        selected.map_or(Ok(None), pinned)
     }
 
     fn provider_secret(&self, model_id: &str, team_id: Option<&str>) -> Option<SecretString> {
@@ -103,15 +84,16 @@ pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box
     selected_fields(shared, &selected.ok_or_else(unavailable)?)
 }
 
-// the deployment's id inside its own group, so a twin id another group pushed later never answers
-fn group_fields(shared: &Shared, id: &str, group: &str) -> Result<JsonObject, Box<ProxyException>> {
-    let catalog = shared.router.get().map(|router| router.catalog_snapshot());
-    let rows = catalog.iter().flat_map(|live| live.models.iter());
-    let mut pinned = rows.filter(|row| row.id() == Some(id) && row.model_name == group);
-    let Some(row) = pinned.find(|row| !is_deployment_blocked(row)) else {
+// the very row the metadata selected, so a twin id elsewhere in the catalog never answers
+fn row_fields(shared: &Shared, id: &str, index: &str) -> Result<JsonObject, Box<ProxyException>> {
+    let live = shared.router.get().map(|router| router.catalog_snapshot());
+    let place = live.as_deref().zip(index.parse::<usize>().ok());
+    let row = place.and_then(|(catalog, at)| catalog.models.get(at));
+    let Some(pinned) = row.filter(|held| held.id() == Some(id) && !is_deployment_blocked(held))
+    else {
         return Err(Box::new(failed(&"Vertex deployment no longer active")));
     };
-    let selected = held_deployment(row).map_err(|error| failed(&error))?;
+    let selected = held_deployment(pinned).map_err(|error| failed(&error))?;
     selected_fields(shared, &selected)
 }
 
@@ -135,8 +117,8 @@ pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<bool, Box
     let Some(id) = pins.values.remove(SLOT) else {
         return Ok(false);
     };
-    let mut fields = match pins.values.remove(GROUP_SLOT) {
-        Some(group) => group_fields(shared, id.expose_secret(), group.expose_secret())?,
+    let mut fields = match pins.values.remove(ROW_SLOT) {
+        Some(index) => row_fields(shared, id.expose_secret(), index.expose_secret())?,
         None => vertex_fields(shared, id.expose_secret())?,
     };
     CredentialParams::project(&fields).map_err(|error| failed(&error))?;

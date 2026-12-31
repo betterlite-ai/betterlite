@@ -422,3 +422,36 @@ async fn live_batch_provider_swap() {
     let untouched = finish_upstream(decoy).await;
     assert!(matches!(untouched, Err(FixtureError::NoRequest)));
 }
+
+#[tokio::test]
+async fn live_batch_twin_openai() {
+    let openai = r#"{"object":"list","data":[],"first_id":null,"last_id":null,"has_more":false}"#;
+    let first = serve(reply("200 OK", &[], openai), Duration::ZERO).unwrap();
+    let second = serve(reply("200 OK", &[], openai), Duration::ZERO).unwrap();
+    let row = |group: &str, server: &Serving, key: &str| {
+        format!(
+            "  - {{model_name: {group}, litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: {key}}}, model_info: {{id: shared}}}}\n",
+            server.address
+        )
+    };
+    let alias = "router_settings:\n  model_group_alias: {crew: one}\n";
+    let config = format!("{alias}{CREDENTIALS}");
+    let server = boot(&Scenario {
+        config: format!("{config}{}", row("one", &first, "sk-one")),
+        env: BTreeMap::new(),
+    });
+    let gateway = router(Arc::clone(&server), Router::new(), Router::new());
+    // a second OpenAI group takes the same explicit id later, with another account
+    add_after_startup(&server, CREDENTIALS, &row("two", &second, "sk-two"));
+    list(gateway.clone(), "model=two", StatusCode::BAD_REQUEST).await;
+    list(gateway.clone(), "model=shared", StatusCode::BAD_REQUEST).await;
+    let empty = list(gateway.clone(), "target_model_names=two", StatusCode::OK).await;
+    assert!(empty.contains(r#""data":[]"#), "{empty}");
+    // the alias lists the first group's row, which keeps its startup transport
+    list(gateway, "target_model_names=crew", StatusCode::OK).await;
+    let seen = upstream(first).await;
+    assert!(seen.line.starts_with("GET /v1/batches"), "{}", seen.line);
+    assert!(seen.head.contains("Bearer sk-one"), "{}", seen.line);
+    let unused = finish_upstream(second).await;
+    assert!(matches!(unused, Err(FixtureError::NoRequest)));
+}

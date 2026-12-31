@@ -47,7 +47,9 @@ pub struct LocalGateway<'gateway, Ids> {
 }
 
 // Production batch calls run in the system zone and name each create with a fresh UUID v4.
-impl<'gateway> From<&'gateway Gateway> for LocalGateway<'gateway, fn() -> Uuid> {
+type SystemGateway<'gateway> = LocalGateway<'gateway, fn() -> Uuid>;
+
+impl<'gateway> From<&'gateway Gateway> for SystemGateway<'gateway> {
     fn from(gateway: &'gateway Gateway) -> Self {
         Self {
             gateway,
@@ -111,9 +113,7 @@ impl Gateway {
         };
         let base = Some(call.api_base);
         let entry = Deployment::resolved(base, call.vertex_project, call.vertex_location, account)?;
-        LocalGateway::<fn() -> Uuid>::from(self)
-            .page(entry, &window)
-            .await
+        SystemGateway::from(self).page(entry, &window).await
     }
 }
 
@@ -209,22 +209,18 @@ impl<Ids: Fn() -> Uuid + Send + Sync> BatchCancelDispatch for LocalGateway<'_, I
 
 impl BatchCreateTransport for Gateway {
     async fn create(&self, call: &Create) -> Result<BatchObject, CreateFailure> {
-        LocalGateway::<fn() -> Uuid>::from(self).create(call).await
+        SystemGateway::from(self).create(call).await
     }
 }
 impl BatchReadDispatch for Gateway {
     type Error = ReadFailure;
     async fn retrieve(&self, call: &Read) -> Result<BatchObject, ReadFailure> {
-        LocalGateway::<fn() -> Uuid>::from(self)
-            .retrieve(call)
-            .await
+        SystemGateway::from(self).retrieve(call).await
     }
 }
 impl BatchCancelDispatch for Gateway {
     type Error = CancelFailure;
     async fn cancel(&self, target: CancelTarget<'_>) -> Result<BatchObject, CancelFailure> {
-        LocalGateway::<fn() -> Uuid>::from(self)
-            .cancel(target)
-            .await
+        SystemGateway::from(self).cancel(target).await
     }
 }

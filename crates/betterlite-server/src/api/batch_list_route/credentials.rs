@@ -23,6 +23,7 @@ use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::resolve::held_deployment;
 use betterlite_router::deployment_credentials::selection::{
@@ -52,19 +53,18 @@ impl CredentialSource for RouteCatalog<'_> {
             let served = row.filter(|startup| provider_name(&startup.provider) != "vertex_ai");
             return Ok(served.map(credentials_for_deployment));
         };
-        let selected = credential_deployment(&router.catalog_snapshot(), model_id, team_id)
-            .map_err(|error| failed(&error))?;
-        let Some(row) = selected else {
-            return Ok(None);
-        };
-        self.selected_fields(&row)
+        let snapshot = router.catalog_snapshot();
+        let found = credential_deployment(&snapshot, model_id, team_id);
+        let selected = found.map_err(|error| failed(&error))?;
+        selected.map_or(Ok(None), |row| self.selected_fields(&snapshot, &row))
     }
 }
 
 impl RouteCatalog<'_> {
-    // a Vertex row lists with its own live credentials, any other with the startup transport row of the same id and provider
+    // a Vertex row lists with its own live credentials, any other with the startup transport row it came from
     pub(super) fn selected_fields(
         &self,
+        catalog: &DeploymentCatalog,
         selected: &SelectedDeployment,
     ) -> Result<Option<JsonObject>, ProxyException> {
         let fields = live_fields(&self.server.shared, selected).map_err(|error| *error)?;
@@ -73,10 +73,19 @@ impl RouteCatalog<'_> {
             return Ok(Some(fields));
         }
         let id = selected.deployment.id();
-        let mut rows = self.server.executor.deployments.iter();
-        let row = rows.find(|startup| {
+        let params = &selected.deployment.litellm_params;
+        // the groups whose live row with this id has its params all inside the selected row's, so a twin id elsewhere never borrows a transport
+        let inside = |row: &&DeploymentSpec| {
+            let mut own = row.litellm_params.iter();
+            row.id() == id && own.all(|(key, value)| params.get(key) == Some(value))
+        };
+        let rows = catalog.models.iter().filter(inside);
+        let origins: Vec<&str> = rows.map(|row| row.model_name.as_str()).collect();
+        let mut startup_rows = self.server.executor.deployments.iter();
+        let row = startup_rows.find(|startup| {
             id == Some(startup.model_id.as_str())
                 && provider == Some(provider_name(&startup.provider))
+                && origins.contains(&startup.model_group.as_str())
         });
         Ok(row.map(credentials_for_deployment))
     }
@@ -84,23 +93,21 @@ impl RouteCatalog<'_> {
     // Router.alist_batches lists a row with its own litellm_params, so its named credential fills only the keys the row left unset
     pub(super) fn target_fields(
         &self,
+        catalog: &DeploymentCatalog,
         row: &DeploymentSpec,
     ) -> Result<Option<JsonObject>, ProxyException> {
         let selected = held_deployment(row).map_err(|error| failed(&error))?;
-        let Some(mut fields) = self.selected_fields(&selected)? else {
+        let Some(mut fields) = self.selected_fields(catalog, &selected)? else {
             return Ok(None);
         };
         if text_field(&fields, "custom_llm_provider").as_deref() == Some("vertex_ai") {
             let inline =
                 CredentialParams::project(&row.litellm_params).map_err(|error| failed(&error))?;
             for (key, value) in inline.fields {
-                let own = match value {
-                    Json::Object(account) => Json::Text(dumps_object(&account)),
-                    other @ (Json::Null
-                    | Json::Bool(_)
-                    | Json::Number(_)
-                    | Json::Text(_)
-                    | Json::List(_)) => other,
+                let own = if let Json::Object(account) = &value {
+                    Json::Text(dumps_object(account))
+                } else {
+                    value
                 };
                 fields.insert(key, own);
             }
