@@ -22,6 +22,9 @@ error responses cannot pass.
 | Edit | The PNG and JPEG data URLs precede the text in upload order. For the rainbow, 516 of 524 input tokens belong to the images. The portrait has no text part. |
 | Auth errors | The first two calls leave the mock untouched. The next two calls each consume a 401 on separate deployments so cooldown cannot mask an upstream failure. |
 
-Both charged replies expose `x-litellm-response-cost`. Edits also expose
-`llm_provider-x-litellm-response-cost`. Only the local creation timestamp
-and the wording of error messages are excluded from body comparisons.
+Charged replies expose `x-litellm-response-cost`. Edits also expose
+`llm_provider-x-litellm-response-cost` and both names for the remaining
+request count. The starry night edit reports 0.0387243 from usage even
+when the upstream header says 0.25. Omitting the usage cost makes both
+cost headers read 0.25. Only the local creation timestamp and the wording
+of error messages are excluded from body comparisons.
