@@ -3,13 +3,15 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use betterlite_a2a::completion_bridge::SystemSource;
+use betterlite_a2a::client::A2A_TIMEOUT_ENV;
+use betterlite_a2a::completion_bridge::EventSource;
 use betterlite_a2a::send::deps::{BridgeDeps, NativeDeps};
 use betterlite_a2a::watsonx_credentials::token_cache::BoundedTokenCache;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_redact::secret::Redactor;
 use betterlite_tokenizer::count::Counter;
+use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -38,22 +40,44 @@ pub struct A2aRuntime {
     pub counter: Arc<Counter>,
     pub redactor: Arc<Redactor>,
     pub providers: A2aProviders,
+    pub(super) source: Sources,
     pub(crate) success: SuccessExit,
 }
 
-type AgentBridge<'call> = BridgeDeps<'call, A2aCompletion, A2aProviders, SystemSource>;
+#[derive(Clone, Copy)]
+pub(super) struct Sources {
+    pub(super) uuid: fn() -> Uuid,
+    pub(super) wall: fn() -> DateTime<Utc>,
+    pub(super) monotonic: fn() -> Instant,
+}
+
+impl EventSource for Sources {
+    fn next_uuid(&mut self) -> Uuid {
+        (self.uuid)()
+    }
+
+    fn now(&mut self) -> DateTime<Utc> {
+        (self.wall)()
+    }
+}
+
+type AgentBridge<'call> = BridgeDeps<'call, A2aCompletion, A2aProviders, Sources>;
 
 impl A2aRuntime {
-    pub(super) fn send_ports<'call>(
+    pub(super) fn send_ports<'call, Trace>(
         &'call self,
-        source: &'call mut SystemSource,
-    ) -> (NativeDeps<'call>, AgentBridge<'call>) {
+        source: &'call mut Sources,
+        trace_ids: &'call Trace,
+    ) -> (NativeDeps<'call>, AgentBridge<'call>)
+    where
+        Trace: Fn() -> String + Sync,
+    {
         let native = NativeDeps {
             http: &self.http,
             environment: &self.environment,
             tls: &self.tls,
             counter: &self.counter,
-            trace_ids: &|| Uuid::new_v4().to_string(),
+            trace_ids,
         };
         let bridge = BridgeDeps {
             completion: self.providers.completion.as_ref(),
@@ -86,11 +110,21 @@ pub(crate) fn a2a_runtime(state: &Arc<ServerState>) -> Result<A2aRuntime, A2aSta
     };
     Ok(A2aRuntime {
         http: shared.http.clone(),
-        environment: shared.environment.clone(),
+        environment: shared
+            .environment
+            .get_key_value(A2A_TIMEOUT_ENV)
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .into_iter()
+            .collect(),
         tls,
         counter: Arc::clone(&calls.counter),
         redactor: Arc::clone(&state.redactor),
         providers,
+        source: Sources {
+            uuid: Uuid::new_v4,
+            wall: Utc::now,
+            monotonic: Instant::now,
+        },
         success: SuccessExit::for_server(state)
             .map_err(|source| A2aStateError::Logging(Box::new(source)))?,
     })

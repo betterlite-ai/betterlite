@@ -3,7 +3,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_a2a::agentcore_transform::{AgentCoreError, TransformError};
 use betterlite_a2a::client::records::compat::SendMessageRequest;
-use betterlite_a2a::completion_bridge::SystemSource;
 use betterlite_a2a::completion_bridge::dispatch::{BridgeError, CompletionError};
 use betterlite_a2a::langflow_config::LangFlowError;
 use betterlite_a2a::send::asend_message;
@@ -61,8 +60,9 @@ impl AgentSend for A2aSend {
                 .agent_extra_headers
                 .map(|pairs| pairs.into_iter().collect()),
         };
-        let mut source = SystemSource;
-        let (native, mut bridge) = self.runtime.send_ports(&mut source);
+        let mut source = self.runtime.source;
+        let trace = || (self.runtime.source.uuid)().to_string();
+        let (native, mut bridge) = self.runtime.send_ports(&mut source, &trace);
         let response = Box::pin(asend_message(call, Some(logging), &native, &mut bridge))
             .await
             .map_err(port_failure)?;

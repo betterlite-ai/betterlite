@@ -14,6 +14,7 @@ use axum::http::{Request, StatusCode};
 use axum::middleware::{Next, from_fn};
 use axum::response::Response;
 use betterlite_a2a::agentcore_transform::{AgentCoreError, TransformError};
+use betterlite_a2a::completion_bridge::EventSource as _;
 use betterlite_a2a::completion_bridge::dispatch::BridgeError;
 use betterlite_a2a::send::error::{SendCallError, SendEntryError};
 use betterlite_a2a::streaming_iterator::{StreamSuccessCall, StreamSuccessDispatch as _};
@@ -38,6 +39,7 @@ use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{
     AgentFinder as _, AgentGate as _, AgentSend, FailureHook as _, PortFailure, SendRequest,
     SuccessHook as _,
 };
+use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
 use futures_util::stream;
@@ -45,9 +47,10 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
-use tokio::time::{sleep, timeout};
+use tokio::time::{advance, sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 use super::hooks::{A2aLogging, hook_failure};
 use super::lookup::A2aAccess;
@@ -541,14 +544,38 @@ async fn agentcore_reads_the_bedrock_bearer_token_only_when_set(
     #[case] token: &str,
     #[case] configured: bool,
 ) {
-    let environment = BTreeMap::from([("AWS_BEARER_TOKEN_BEDROCK".to_owned(), token.to_owned())]);
+    let timeout_setting = ("DEFAULT_A2A_AGENT_TIMEOUT".to_owned(), "3.5".to_owned());
+    let environment = BTreeMap::from([
+        ("AWS_BEARER_TOKEN_BEDROCK".to_owned(), token.to_owned()),
+        ("OTHER_SECRET".to_owned(), "sensitive".to_owned()),
+        timeout_setting.clone(),
+    ]);
     let state = state_in(&empty_config(), environment);
     let runtime = a2a_runtime(&state).unwrap();
+    assert_eq!(runtime.environment, BTreeMap::from([timeout_setting]));
     let bearer = runtime.providers.agentcore.configured_bearer;
     assert_eq!(
         bearer.map(|secret| secret.expose_secret().to_owned()),
         configured.then(|| token.to_owned())
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_and_bridge_ports_use_the_mounted_sources() {
+    let mut runtime = a2a_runtime(&keyed_state()).unwrap();
+    assert!(runtime.environment.is_empty());
+    runtime.source.uuid = Uuid::nil;
+    runtime.source.wall = || DateTime::<Utc>::UNIX_EPOCH;
+    let mut source = runtime.source;
+    let trace = || (runtime.source.uuid)().to_string();
+    let (native, bridge) = runtime.send_ports(&mut source, &trace);
+    assert_eq!((native.trace_ids)(), Uuid::nil().to_string());
+    assert_eq!(bridge.source.next_uuid(), Uuid::nil());
+    assert_eq!(bridge.source.now(), DateTime::<Utc>::UNIX_EPOCH);
+    let start = (runtime.source.monotonic)();
+    let elapsed = Duration::from_secs(3);
+    advance(elapsed).await;
+    assert_eq!((runtime.source.monotonic)().duration_since(start), elapsed);
 }
 
 #[rstest]

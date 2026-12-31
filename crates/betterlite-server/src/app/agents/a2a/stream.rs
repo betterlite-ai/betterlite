@@ -1,8 +1,6 @@
 use std::sync::Arc;
-use std::time::Instant;
 
 use async_stream::stream;
-use betterlite_a2a::completion_bridge::SystemSource;
 use betterlite_a2a::errors::A2AError;
 use betterlite_a2a::errors::retries::RetryCounts;
 use betterlite_a2a::send::asend_message_streaming;
@@ -15,7 +13,6 @@ use betterlite_proxy::agent_endpoints::a2a_stream::error::StreamError;
 use betterlite_proxy::agent_endpoints::a2a_stream::ports::{
     JsonStream, StreamOpen, UpstreamAgentStream,
 };
-use chrono::Utc;
 use futures_util::StreamExt as _;
 
 use super::runtime::A2aRuntime;
@@ -37,14 +34,15 @@ impl UpstreamAgentStream for A2aUpstream {
                     return;
                 }
             };
-            let started = Instant::now();
-            let mut monotonic = move || started.elapsed();
+            let started = (runtime.source.monotonic)();
+            let mut monotonic = || (runtime.source.monotonic)().duration_since(started);
             let mut correlation = CorrelationContext::default();
-            let mut source = SystemSource;
-            let (native, mut bridge) = runtime.send_ports(&mut source);
+            let mut source = runtime.source;
+            let trace = || (runtime.source.uuid)().to_string();
+            let (native, mut bridge) = runtime.send_ports(&mut source, &trace);
             let deps = StreamingDeps {
                 native,
-                clock: || Utc::now().fixed_offset(),
+                clock: || (runtime.source.wall)().fixed_offset(),
                 monotonic: &mut monotonic,
                 correlation: &mut correlation,
                 correlation_settings: CorrelationSettings::default(),
