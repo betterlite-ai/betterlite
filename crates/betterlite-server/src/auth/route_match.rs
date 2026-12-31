@@ -9,8 +9,8 @@ use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
-use crate::app::pass_through::routes::aws_speech;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
+use crate::app::pass_through::routes::{aws_speech, vertex_azure};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -128,12 +128,6 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     dispatch_admitted(request, next, &route, &method, deadline).await
 }
 
-fn method_error(route: &str, request: &Request) -> Option<Response> {
-    search_method_error(route, request.method())
-        .or_else(|| credential_routes::method_error(route, request.method()))
-        .or_else(|| vgw::method_error(route, request))
-}
-
 enum Intake {
     Accepted,
     WrongMethod(String),
@@ -141,7 +135,7 @@ enum Intake {
 
 fn pass_through_admission(request: &Request) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
-        let allowed = aws_speech::methods(path)?;
+        let allowed = aws_speech::methods(path).or_else(|| vertex_azure::methods(path))?;
         return Some(if allowed.contains(&request.method().as_str()) {
             Intake::Accepted
         } else {
