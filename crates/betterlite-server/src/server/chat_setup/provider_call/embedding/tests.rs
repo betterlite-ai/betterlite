@@ -331,13 +331,8 @@ async fn a_token_only_azure_row_embeds_with_its_own_version_token_and_headers(
         AZURE_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let defaults = if routed {
-        ", default_headers: {x-default: '1'}"
-    } else {
-        ""
-    };
     let list = format!(
-        "- model_name: emb\n  litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: row-token{defaults}, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
+        "- model_name: emb\n  litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: row-token, default_headers: {{x-default: '1', x-base: default}}, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
         upstream.address
     );
     let body = r#"{"model":"emb","input":"hello"}"#;
@@ -349,7 +344,7 @@ async fn a_token_only_azure_row_embeds_with_its_own_version_token_and_headers(
         head.starts_with("post /openai/deployments/embed-up/embeddings?api-version=2024-02-01 "),
         "{head}"
     );
-    assert_eq!(head.contains("x-default: 1"), routed, "{head}");
+    assert!(head.contains("x-default: 1"), "{head}");
     assert!(head.contains("authorization: bearer row-token"), "{head}");
     assert!(head.contains("x-row: 1"), "{head}");
     assert!(head.contains("x-base: 1"), "{head}");
@@ -562,16 +557,16 @@ async fn azure_header_maps_over_the_caps_together_answer_400(
 
 #[test]
 fn selected_startup_row_reads_client_settings_from_its_loaded_parameters() {
-    let source = format!("{OPENAI_EMBEDDING}{OLDER}      max_retries: 3\n");
+    let source = format!(
+        "{OPENAI_EMBEDDING}{OLDER}      max_retries: 3\n      default_headers: {{x-default: '1'}}\n"
+    );
     let mut config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(&source)
     .unwrap();
-    // Test the forwarding boundary separately from the loader's supported YAML keys.
-    let document = format!(
-        "{source}      default_headers: {{x-default: '1'}}\n      allowed_openai_params: [dimensions]\n"
-    );
+    // B10703 owns startup allowlist parsing.
+    let document = format!("{source}      allowed_openai_params: [dimensions]\n");
     *config.document = LoadedDocument::from_source(&document).unwrap();
     let settings = RowSource::startup(&config, 0).unwrap();
     let defaults = &config.sections.deployment_request_params.embeddings[0];

@@ -143,6 +143,7 @@ parse_seed: i64 => [dimensions];
 parse_integer: u32 => [top_k, min_length, max_length, output_dimension];
 number: Number => [max_time, repetition_penalty];
 }
+default_headers: HeaderDefaults,
 headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
 impl EmbeddingDefaults {

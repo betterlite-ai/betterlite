@@ -240,7 +240,7 @@ struct Options<'row> {
 impl RowSource {
     // Both sources use the router's resolved parameters for options outside EmbeddingDefaults.
     pub(crate) fn client_options(params: &Extra) -> Extra {
-        ["default_headers", "allowed_openai_params", "max_retries"]
+        ["allowed_openai_params", "max_retries"]
             .into_iter()
             .filter_map(|name| Some((name.to_owned(), params.get(name)?.clone())))
             .collect()
