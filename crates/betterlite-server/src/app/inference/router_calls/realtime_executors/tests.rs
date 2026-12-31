@@ -12,10 +12,13 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use secrecy::SecretString;
 
+use super::super::tests::{answering_upstream, failing_upstream, fallback_config, installed};
+use crate::api::realtime_secret_routes::errors::Route;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::chat_target::tests::upsert;
 use crate::app::inference::router_completion::tests::install_router;
-use crate::routes::tests::state_for;
+use crate::app::inference::router_routing::realtime;
+use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
 pub(crate) fn configured(address: SocketAddr) -> Arc<ServerState> {
@@ -68,4 +71,47 @@ pub(crate) fn retry_upstream(media: &str, body: &str) -> Serving<Vec<Request>> {
         reply("200 OK", &[("content-type", media)], body),
     ])
     .unwrap()
+}
+
+#[tokio::test]
+async fn fallback_rewrites_the_session_model_per_attempt() {
+    let primary = failing_upstream(r#"{"error":{"message":"try another deployment"}}"#);
+    let backup = answering_upstream(r#"{"value":"temporary"}"#);
+    let models = ["openai/gpt-4o-realtime-preview", "openai/gpt-realtime"];
+    let config = fallback_config(models, primary.address, backup.address);
+    let server = installed(&config);
+    let fields = serde_json::from_str(
+        r#"{"model":"primary","session":{"type":"realtime","model":"primary"}}"#,
+    )
+    .unwrap();
+    let route = Route::ClientSecret.call_type();
+    let answer = realtime::send(&server, route, &fields, None).await.unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.body, r#"{"value":"temporary"}"#);
+    assert!(
+        primary
+            .finish()
+            .unwrap()
+            .body
+            .contains("gpt-4o-realtime-preview")
+    );
+    assert!(backup.finish().unwrap().body.contains("gpt-realtime"));
+}
+
+#[tokio::test]
+async fn explicit_credentials_dispatch_directly_without_a_router() {
+    let server = state_for(&empty_config());
+    let upstream = answering_upstream(r#"{"id":"transcribed"}"#);
+    let params = format!(
+        r#"{{"model":"openai/gpt-4o-transcribe","api_base":"http://{}","api_key":"direct-key","transcription_session":{{}}}}"#,
+        upstream.address
+    );
+    let fields = serde_json::from_str(&params).unwrap();
+    let route = Route::Transcription.call_type();
+    let answer = realtime::send(&server, route, &fields, None).await.unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.body, r#"{"id":"transcribed"}"#);
+    let request = upstream.finish().unwrap();
+    assert!(request.line.contains("/v1/realtime/transcription_sessions"));
+    assert!(request.head.contains("Bearer direct-key"));
 }

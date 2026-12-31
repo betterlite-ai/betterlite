@@ -110,7 +110,7 @@ fn state_from(source: &str) -> Arc<ServerState> {
     ))
 }
 
-fn installed(source: &str) -> Arc<ServerState> {
+pub(super) fn installed(source: &str) -> Arc<ServerState> {
     let state = state_from(source);
     assert!(
         state
@@ -134,8 +134,8 @@ pub(super) fn sdk_call(state: &Arc<ServerState>) -> Arc<GoogleSdkCall> {
 }
 
 // Two groups, the second the fallback of the first, each deployment at its own mock upstream.
-fn fallback_config(models: [&str; 2], primary: SocketAddr, backup: SocketAddr) -> String {
-    let [primary_model, backup_model] = models;
+pub(super) fn fallback_config(pair: [&str; 2], primary: SocketAddr, backup: SocketAddr) -> String {
+    let [primary_model, backup_model] = pair;
     format!(
         "model_list:\n  - model_name: primary\n    model_info:\n      id: primary-one\n    litellm_params:\n      model: {primary_model}\n      api_base: http://{primary}/v1\n      api_key: deployment-key\n  - model_name: backup\n    model_info:\n      id: backup-one\n    litellm_params:\n      model: {backup_model}\n      api_base: http://{backup}/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  fallbacks: [{{primary: [backup]}}]\n"
     )
@@ -149,11 +149,11 @@ fn json_map(text: &str) -> JsonMap {
     serde_json::from_str(text).unwrap()
 }
 
-fn failing_upstream(body: &str) -> Serving {
+pub(super) fn failing_upstream(body: &str) -> Serving {
     serve(reply("500 fixture", &JSON_HEADERS, body), Duration::ZERO).unwrap()
 }
 
-fn answering_upstream(body: &str) -> Serving {
+pub(super) fn answering_upstream(body: &str) -> Serving {
     serve(reply("200 fixture", &JSON_HEADERS, body), Duration::ZERO).unwrap()
 }
 
