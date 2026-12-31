@@ -125,11 +125,11 @@ pub(crate) async fn send(
     let logging = Arc::new(Mutex::new(initial));
     let reader = state.model_read_through.read_through.as_deref();
     // A read-through can install the first router, so rebuild the steps on the retry.
-    let answer = route_with_read_through(model, reader, async || {
+    let outcome = route_with_read_through(model, reader, async || {
         attempt(state, route_type, &data, auth, &logging).await
     })
     .await;
-    match answer {
+    match outcome {
         Ok(answer) => Ok(answer),
         Err(error) => {
             let caught = RouteCallError { route_type, error };

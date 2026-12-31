@@ -81,7 +81,7 @@ async fn selected_provider_and_vertex_pins_override_the_startup_row() {
     .unwrap();
     add_deployment(&state, params);
     let picked = select(&state, "fresh").await.unwrap();
-    let (_, choice) = picked.counter(&state).unwrap();
+    let (_deployment, choice) = picked.counter(&state).unwrap();
     assert_eq!(choice.provider.as_deref(), Some("vertex_ai"));
     let Some(ProviderCounter::Vertex(vertex)) = choice.counter else {
         panic!("the selected provider should supply the Vertex counter");
@@ -111,7 +111,7 @@ async fn live_vertex_document_takes_precedence_over_global_credentials(#[case] k
     );
     add_deployment(&state, serde_json::from_str(&params).unwrap());
     let picked = select(&state, "fresh").await.unwrap();
-    let (_, choice) = picked.counter(&state).unwrap();
+    let (_deployment, choice) = picked.counter(&state).unwrap();
     let Some(ProviderCounter::Vertex(vertex)) = choice.counter else {
         panic!("the selected provider should supply the Vertex counter");
     };
