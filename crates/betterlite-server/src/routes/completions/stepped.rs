@@ -1,39 +1,73 @@
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_parameters::nested::apply_nested_drop_params;
+use betterlite_core::operation::text_completion::{
+    ChatCallAnswer, ChatCallMode, TextCompletionCallInput, TextCompletionFailure,
+};
 use betterlite_core::routes::CallType;
+use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
 use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
+use betterlite_provider::openai_dispatch::OpenAi;
+use betterlite_provider::operation::{ChatOperation, OperationRequest, OperationResult};
+use betterlite_provider::prepared::PreparedRequest;
+use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::{Adapter as _, Provider};
+use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use indexmap::IndexMap;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::failure::{exception, exception_response};
-use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
+use crate::routes::chat::call_hooks::{RouteCall, RouteHooks, request_data};
 use crate::routes::chat::provider_fields::provider_body;
+use crate::server::chat_setup::provider_call::chat_error;
 
+use super::bridge::{MISMATCHED, chat_bridge, text_result};
 use super::cached::cached_call;
-use super::error::{internal_failure, render, request_failure};
+use super::error::{chat_call_failure, internal_failure, recover_limit, render, request_failure};
 use super::failed::pre_call_failed;
-use super::options::parse_input;
-use super::{CompletionEndpoint, CompletionState, read_through};
+use super::options::{chat_input, parse_input};
+use super::streaming::{buffered, chunks::chat_stream_answer};
+use super::{CompletionCalls, CompletionEndpoint, CompletionState, read_through};
 
 const TEXT_CONTROLS: &str = "timeout max_retries base_model provider_specific_header \
     provider_affinity_header session_id litellm_session_id metadata litellm_metadata";
 
 pub(super) struct StepRequest<'req> {
-    pub(super) parts: &'req Parts,
-    pub(super) path_model: Option<String>,
-    pub(super) data: JsonMap,
-    pub(super) started: Instant,
+    parts: &'req Parts,
+    path_model: Option<&'req str>,
+    data: JsonMap,
+    started: Instant,
+}
+
+impl<'req> StepRequest<'req> {
+    pub(super) fn parse(
+        caller: &IntakeCaller,
+        parts: &'req Parts,
+        path_model: Option<&'req str>,
+        body: &[u8],
+        started: Instant,
+    ) -> Option<Self> {
+        caller.server.as_ref()?;
+        Some(Self {
+            parts,
+            path_model,
+            data: request_data(body)?,
+            started,
+        })
+    }
 }
 
 pub(super) async fn stepped_completion(
@@ -52,7 +86,7 @@ pub(super) async fn stepped_completion(
         key: &hooks.key,
         route_type: RouteType::TextCompletion,
         version: None,
-        model: request.path_model.as_deref(),
+        model: request.path_model,
         skip_guardrails: false,
     };
     let outcome = state.step.pre_call(input).await;
@@ -119,7 +153,8 @@ async fn routed_completion(
 
 fn with_text_defaults(data: JsonMap, deployment: &ChatDeployment) -> JsonMap {
     let mut kwargs: IndexMap<_, _> = data.into_iter().collect();
-    deployment.request_params.text.fill(&mut kwargs);
+    let provider = Provider::slug(deployment);
+    deployment.request_params.text.fill(&mut kwargs, provider);
     kwargs.into_iter().collect()
 }
 
@@ -128,7 +163,8 @@ pub(super) fn fill(
     deployment: &ChatDeployment,
     endpoint: CompletionEndpoint,
 ) {
-    deployment.request_params.text.fill(kwargs);
+    let provider = Provider::slug(deployment);
+    deployment.request_params.text.fill(kwargs, provider);
     if endpoint == CompletionEndpoint::Chat {
         // Guided decoding builds a body before chat defaults run, so start with the router's effective body.
         if kwargs.get("extra_body").is_none_or(JsonValue::is_null)
@@ -140,7 +176,6 @@ pub(super) fn fill(
         let direct = kwargs
             .shift_remove("base_model")
             .filter(JsonValue::is_string);
-        let provider = Provider::slug(deployment);
         overrides::stage_openai(
             kwargs,
             provider,
@@ -155,4 +190,110 @@ pub(super) fn fill(
             kwargs.insert(String::from("base_model"), base);
         }
     }
+}
+
+pub(super) async fn chat(
+    calls: &CompletionCalls,
+    call: &TextCompletionCallInput<'_>,
+    mode: ChatCallMode,
+) -> Result<ChatCallAnswer, TextCompletionFailure> {
+    let fields = &call.request.passthrough;
+    let executor = &calls.state.executor;
+    let id = &call.deployment.model_id;
+    let is_buffered = matches!(mode, ChatCallMode::Buffered);
+    let mocked = is_buffered && executor.mock.responses.contains_key(id);
+    let Some(extra) = fields.get(overrides::OPENAI_OVERRIDES).filter(|_| !mocked) else {
+        return Box::pin(chat_bridge(calls, call, mode)).await;
+    };
+    let mut deployment = Deployment::from_chat(&call.deployment);
+    if is_buffered {
+        deployment.regional = calls.state.regional_runtime.runtime.as_ref().ok().cloned();
+    }
+    let content = &calls.state.config.sections.openai_chat_content;
+    deployment.openai_system_messages_first = content.openai_system_messages_first;
+    let operation = openai_operation(call, &mode, &deployment)?;
+    let failure = |error| chat_call_failure(chat_error(error), calls, &call.deployment);
+    let mut prepared = OpenAi
+        .prepare(&operation, &deployment, &executor.catalog)
+        .map_err(failure)?;
+    merge_openai(&mut prepared, extra, call)?;
+    let pool = &executor.client;
+    let client = pool.deployments.get(id).unwrap_or(pool);
+    let started = Instant::now();
+    let upstream = OpenAi
+        .execute(client, &prepared, &deployment)
+        .await
+        .map_err(failure)?;
+    let headers = upstream.headers().clone();
+    let result = OpenAi.decode(&prepared, upstream).map_err(failure)?;
+    openai_reply(calls, call, result, headers, started.elapsed()).await
+}
+
+async fn openai_reply(
+    calls: &CompletionCalls,
+    call: &TextCompletionCallInput<'_>,
+    result: OperationResult,
+    headers: HeaderMap,
+    time: Duration,
+) -> Result<ChatCallAnswer, TextCompletionFailure> {
+    if let OperationResult::Stream(stream) = result {
+        let model = call.request.model.as_deref();
+        let options = call.request.stream_options.as_ref();
+        let usage = options.is_some_and(|choice| choice.include_usage == Some(true));
+        let executor = Arc::clone(&calls.state.executor);
+        let answer = chat_stream_answer(*stream, model, usage, time, executor);
+        return Ok(ChatCallAnswer::Streamed(answer));
+    }
+    if call.request.stream == Some(true)
+        && let OperationResult::OutputLimit { sent } = &result
+    {
+        return recover_limit(calls, call.request, sent, headers, time).await;
+    }
+    let answer = buffered(calls, call.request, (result, headers, time)).await?;
+    Ok(ChatCallAnswer::Buffered(text_result(answer)))
+}
+
+fn openai_operation(
+    call: &TextCompletionCallInput<'_>,
+    mode: &ChatCallMode,
+    deployment: &Deployment,
+) -> Result<OperationRequest, TextCompletionFailure> {
+    let mut request = merged_request(&call.deployment, &chat_input(call.request)?);
+    if call.request.stream.is_none() {
+        request.passthrough.insert(
+            TEXT_COMPLETION_STREAM_ABSENT.to_owned(),
+            JsonValue::Bool(true),
+        );
+    }
+    let operation = Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        request,
+        control: ControlOptions::default(),
+    });
+    Ok(match mode {
+        ChatCallMode::Buffered => OperationRequest::Chat(operation),
+        ChatCallMode::Streamed => OperationRequest::Stream(operation),
+    })
+}
+
+fn merge_openai(
+    prepared: &mut PreparedRequest,
+    extra: &JsonValue,
+    call: &TextCompletionCallInput<'_>,
+) -> Result<(), TextCompletionFailure> {
+    let (PreparedRequest::Chat(chat) | PreparedRequest::Stream(chat)) = prepared else {
+        return Err(TextCompletionFailure::internal(MISMATCHED));
+    };
+    let invalid = |error: serde_json::Error| TextCompletionFailure::internal(&error.to_string());
+    let defaults = &call.deployment.drop_policy.additional_drop_params;
+    let paths = overrides::drop_paths(call.request, defaults).map_err(invalid)?;
+    let fields = serde_json::from_value(extra.clone()).map_err(invalid)?;
+    let nested = [(String::from("extra_body"), fields)].into_iter().collect();
+    let mut kept = apply_nested_drop_params(nested, &paths).map_err(|error| {
+        TextCompletionFailure::new(400, Some("invalid_request_error"), error.to_string())
+    })?;
+    if let Some(value) = kept.remove("extra_body") {
+        overrides::apply_openai(&mut chat.http.body, value).map_err(invalid)?;
+    }
+    Ok(())
 }

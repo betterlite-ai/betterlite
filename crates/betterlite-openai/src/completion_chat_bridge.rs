@@ -183,7 +183,7 @@ fn set_stream(params: &mut Map<String, Value>, request: &ChatRequest) {
 
 // The client's text prompt rebuilt as chat messages, one per string; typed messages cannot carry the token branch
 pub fn chat_request(request: &CompletionRequest) -> Result<ChatRequest, CompletionFailure> {
-    let chat = ChatRequest {
+    Ok(ChatRequest {
         model: request.model.clone(),
         messages: prompt_messages(request)?,
         stream: request.stream == Some(true),
@@ -215,9 +215,7 @@ pub fn chat_request(request: &CompletionRequest) -> Result<ChatRequest, Completi
         disable_fallbacks: None,
         retain_stream_usage: false,
         passthrough: passthrough_params(request)?,
-    };
-    overrides::apply_openai(request, chat)
-        .map_err(|error| failure(400, Some("invalid_request_error"), &error.to_string()))
+    })
 }
 
 fn prompt_messages(request: &CompletionRequest) -> Result<Vec<ChatMessage>, CompletionFailure> {

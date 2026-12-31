@@ -95,16 +95,28 @@ impl<'call> Reasoning<'call> {
     }
 }
 
-impl Capabilities<'_> {
-    fn declared<T, Read>(self, model: &str, read: Read) -> Option<T>
+impl<'catalog> Capabilities<'catalog> {
+    fn entry(self, name: &str) -> Option<&'catalog CatalogEntry> {
+        let keys = &self.0.lookup;
+        // Check the common lowercase spelling before scanning for mixed-case aliases.
+        let canonical = keys.get(name).or_else(|| {
+            let folded = name.to_lowercase();
+            keys.get(&folded).or_else(|| {
+                keys.iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                    .map(|(_, target)| target)
+            })
+        })?;
+        self.0.entries.get(canonical.as_ref())
+    }
+
+    fn declared<Value, Read>(self, model: &str, read: Read) -> Option<Value>
     where
-        Read: Fn(&CatalogEntry) -> Option<T>,
+        Read: Fn(&CatalogEntry) -> Option<Value>,
     {
-        let lookup = |name: &str| {
-            let canonical = self.0.lookup.get(name)?;
-            read(self.0.entries.get(canonical.as_ref())?)
-        };
-        lookup(model).or_else(|| lookup(model.strip_prefix("azure/")?))
+        self.entry(model)
+            .and_then(&read)
+            .or_else(|| self.entry(model.strip_prefix("azure/")?).and_then(read))
     }
 
     fn flag(self, model: &str, key: &str) -> Option<bool> {
@@ -130,10 +142,10 @@ impl Capabilities<'_> {
 
 impl ProviderResolution for Capabilities<'_> {
     fn resolve_provider(&mut self, model: &str) -> Option<ResolvedModel> {
-        let found = self.0.metadata(model)?;
+        let found = self.entry(model)?;
         Some(ResolvedModel {
-            model: found.model.to_owned(),
-            provider: found.provider.to_owned(),
+            model: found.name.clone(),
+            provider: found.fields.metadata.litellm_provider.clone(),
         })
     }
 }

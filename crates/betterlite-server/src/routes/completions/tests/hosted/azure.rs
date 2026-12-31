@@ -394,25 +394,90 @@ async fn azure_restores_only_unconsumed_temperature(
 }
 
 #[rstest]
-#[case::unsupported("2024-05-01-preview", None)]
-#[case::supported("2024-06-01", Some("required"))]
+#[case::unsupported("", "", "2024-05-01-preview", None)]
+#[case::supported("", "", "2024-06-01", Some("required"))]
+#[case::deployment(
+    "      api_version: '2024-06-01'\n",
+    "",
+    "2024-06-01",
+    Some("required")
+)]
+#[case::caller(
+    "      api_version: '2024-05-01-preview'\n",
+    r#","api_version":"2024-07-01""#,
+    "2024-07-01",
+    Some("required")
+)]
 #[tokio::test]
 async fn azure_base_mapping_uses_resolved_version(
+    #[case] deployment: &str,
+    #[case] caller: &str,
     #[case] version: &str,
     #[case] expected: Option<&str>,
 ) {
-    let extra = format!("litellm_settings:\n  api_version: '{version}'\n");
-    let body = r#"{
+    let global = if deployment.is_empty() {
+        version
+    } else {
+        "2024-05-01-preview"
+    };
+    let extra = format!("{deployment}litellm_settings:\n  api_version: '{global}'\n");
+    let body = format!(
+        r#"{{
         "model":"routed","prompt":"hello","drop_params":true,
-        "tools":[{"type":"function","function":{"name":"search"}}],
-        "tool_choice":"required"
-    }"#;
+        "tools":[{{"type":"function","function":{{"name":"search"}}}}],
+        "tool_choice":"required"{caller}
+    }}"#
+    );
     let (result, _test) =
-        text_exchange("stepped", "azure/chat-up", &extra, body, HOSTED_CHAT_REPLY).await;
+        text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
+    let line = &result.as_ref().unwrap().line;
+    assert!(
+        line.contains(&format!("/chat/completions?api-version={version} ")),
+        "{line}"
+    );
     let payload = sent_json(result);
+    assert!(payload.get("api_version").is_none());
     assert_eq!(payload["tools"][0_usize]["function"]["name"], "search");
     assert_eq!(
         payload.get("tool_choice"),
         expected.map(JsonValue::from).as_ref()
     );
+}
+
+#[tokio::test]
+async fn azure_schema_precedes_tools_and_explicit_choice() {
+    let body = r#"{
+        "model":"routed","prompt":"hello","tool_choice":"auto",
+        "tools":[{"type":"function","function":{"name":"search"}}],
+        "response_format":{"type":"json_schema","json_schema":{"name":"result","schema":{"type":"object"}}}
+    }"#;
+    let (result, _test) = text_exchange(
+        "stepped",
+        "azure/chat-up",
+        AZURE_SETTINGS,
+        body,
+        HOSTED_CHAT_REPLY,
+    )
+    .await;
+    let payload = sent_json(result);
+    let tools = payload["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0_usize]["function"]["name"], "json_tool_call");
+    assert_eq!(tools[1_usize]["function"]["name"], "search");
+    assert_eq!(payload["tool_choice"], "auto");
+    assert!(payload.get("response_format").is_none());
+}
+
+#[rstest]
+#[case::bare("gpt-5.2-PRO")]
+#[case::provider("gpt-5.6-SoL-2026-07-09")]
+#[tokio::test]
+async fn azure_mixed_case_effort_capabilities(#[case] base: &str) {
+    let extra = format!("      base_model: {base}\n{AZURE_SETTINGS}");
+    let body = r#"{"model":"routed","prompt":"hello","reasoning_effort":"xhigh","allowed_openai_params":[]}"#;
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["reasoning_effort"], "xhigh");
+    assert!(payload.get("base_model").is_none());
 }

@@ -14,7 +14,8 @@ const CATALOG: &[u8] = br#"{
         "supports_function_calling": true, "supports_parallel_function_calling": false,
         "supports_tool_choice": true, "supports_response_schema": true
     },
-    "o3-mini": {"litellm_provider": "openai", "mode": "chat"}
+    "gpt-5.1": {"litellm_provider": "openai", "mode": "chat", "supports_xhigh_reasoning_effort": true},
+    "o3-mini": {"litellm_provider": "openai", "mode": "chat", "aliases": ["Custom-Mini"]}
 }"#;
 
 #[rstest]
@@ -52,6 +53,7 @@ async fn catalog_flags_distinguish_absent_and_disabled(
 #[rstest]
 #[case::canonical("azure/gpt-5.1")]
 #[case::alias("azure/chat-up")]
+#[case::mixed_alias("azure/Chat-Up")]
 #[tokio::test]
 async fn reasoning_defaults_and_schemas_follow_the_selected_model(#[case] model: &str) {
     let catalog = ModelCatalog::parse(CATALOG, UnknownFields::Reject).unwrap();
@@ -72,7 +74,28 @@ async fn reasoning_defaults_and_schemas_follow_the_selected_model(#[case] model:
     let resolved = flags.resolve_provider(query.model).unwrap();
     assert_eq!(resolved.provider, "openai");
     assert_eq!(resolved.model, query.model);
+    assert_eq!(flags.resolve_provider("custom-MINI"), Some(resolved));
     assert_eq!(flags.resolve_provider("unknown"), None);
+}
+
+#[tokio::test]
+async fn exact_keys_and_explicit_provider_flags_win() {
+    let data = br#"{
+        "azure/gpt-5-PRO": {"litellm_provider":"azure","supports_xhigh_reasoning_effort":false},
+        "azure/gpt-5-pro": {"litellm_provider":"azure","supports_xhigh_reasoning_effort":true},
+        "gpt-5-pro": {"litellm_provider":"openai","supports_xhigh_reasoning_effort":true}
+    }"#;
+    let catalog = ModelCatalog::parse(data, UnknownFields::Reject).unwrap();
+    let mut flags = Reasoning::azure("gpt-5-PRO", &catalog).unwrap().flags;
+    let query = CapabilityRequest {
+        model: "azure/gpt-5-PRO",
+        custom_llm_provider: None,
+    };
+    assert!(
+        flags
+            .is_explicitly_disabled_factory(&query, "supports_xhigh_reasoning_effort")
+            .await
+    );
 }
 
 #[test]

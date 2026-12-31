@@ -33,18 +33,19 @@ fn kwargs(json: &str) -> IndexMap<String, JsonValue> {
 )]
 fn fill_keeps_caller_values(#[case] caller: &str, #[case] expected: &str) {
     let defaults = TextDefaults {
+        api_version: Some("2024-06-01".to_owned()),
         best_of: Some(2),
         echo: Some(true),
         allowed_openai_params: Some(vec!["temperature".to_owned()]),
     };
     let mut merged = kwargs(caller);
-    defaults.fill(&mut merged);
+    defaults.fill(&mut merged, "openai");
     assert_eq!(merged, kwargs(expected));
 }
 
 #[test]
 fn unset_defaults_leave_the_request_alone() {
     let mut merged = kwargs(r#"{"best_of":null}"#);
-    TextDefaults::default().fill(&mut merged);
+    TextDefaults::default().fill(&mut merged, "openai");
     assert_eq!(merged, kwargs(r#"{"best_of":null}"#));
 }

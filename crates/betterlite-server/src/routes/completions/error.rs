@@ -1,25 +1,33 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::text_completion::TextCompletionFailure;
+use betterlite_core::operation::text_completion::{ChatCallAnswer, TextCompletionFailure};
 use betterlite_core::xai_mistral::NativeError;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::RequestError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
-use betterlite_openai::text_completion_request::CompletionRequestError;
+use betterlite_openai::stream::SseParser;
+use betterlite_openai::text_completion_request::{CompletionRequest, CompletionRequestError};
 use betterlite_provider::provider::Provider;
+use futures_util::{StreamExt as _, stream};
 
 use crate::pre_call::failure::PreCallError;
 use crate::routes::chat::call_hooks::failure::{clause_step_exception, exception, failure_call_id};
 use crate::routes::chat::headers::failure_headers;
+use crate::routes::chat::streaming::recovery::recovered_frames;
 use crate::server::chat_setup::provider_call::CallError;
 use crate::server::{ErrorBody, ErrorObject};
 
 use super::CompletionCalls;
 use super::bridge::MISMATCHED;
+use super::streaming::chunks::{ChatChunks, ChunkUsage, frames_answer};
 
 pub(super) struct FailureAnswer {
     pub(super) status: u16,
@@ -179,4 +187,36 @@ pub(super) fn chat_call_failure(
         CallError::Operation { source } => TextCompletionFailure::internal(&source.to_string()),
         CallError::Mismatched => TextCompletionFailure::internal(MISMATCHED),
     }
+}
+
+pub(super) async fn recover_limit(
+    calls: &CompletionCalls,
+    request: &CompletionRequest,
+    sent: &JsonValue,
+    headers: HeaderMap,
+    time: Duration,
+) -> Result<ChatCallAnswer, TextCompletionFailure> {
+    let Some(counter) = &calls.counter else {
+        return Err(TextCompletionFailure::internal(MISMATCHED));
+    };
+    let executor = &calls.state.executor;
+    let (frames, recovered) = recovered_frames(executor, counter, sent, headers)
+        .await
+        .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
+    let usage = request
+        .stream_options
+        .as_ref()
+        .and_then(|options| options.include_usage);
+    let chunks = ChatChunks {
+        bytes: stream::iter(frames.into_iter().map(Ok)).boxed(),
+        parser: SseParser::default(),
+        model: request.model.clone().unwrap_or_default(),
+        usage: ChunkUsage::Chat(usage == Some(true)),
+    };
+    Ok(ChatCallAnswer::Streamed(frames_answer(
+        chunks,
+        recovered,
+        time,
+        Arc::clone(executor),
+    )))
 }

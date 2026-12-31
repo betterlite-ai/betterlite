@@ -831,6 +831,7 @@ fn text_deployment_params(
     );
     let loaded = settings(&source, variables).unwrap();
     let configured = TextDefaults {
+        api_version: None,
         best_of: Some(2),
         echo: Some(true),
         allowed_openai_params: Some(vec!["temperature".to_owned()]),
@@ -969,4 +970,12 @@ fn replays_the_config_yaml_corpus(
         Some(other) => panic!("unexpected deployment-request-params seed {other}"),
         None => panic!("every corpus seed has a file name"),
     }
+}
+
+#[test]
+fn azure_version_resolves_on_the_selected_row() {
+    let source = "model_list:\n  - model_name: azure-chat\n    litellm_params:\n      model: azure/chat-up\n      api_version: os.environ/AZURE_VERSION\n";
+    let loaded = settings(source, &[("AZURE_VERSION", "2024-06-01")]).unwrap();
+    let row = loaded.deployments.first().unwrap();
+    assert_eq!(row.text.api_version.as_deref(), Some("2024-06-01"));
 }

@@ -36,12 +36,12 @@ use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::step_port::PreCall;
 use crate::routes::chat::call_hooks::failure::{exception, exception_response};
-use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
+use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call};
 use crate::state::ServerState;
 
 use self::answer::completion_answer;
 use self::blocked::hook_answer;
-use self::bridge::{chat_bridge, text_answer, text_stream};
+use self::bridge::{text_answer, text_stream};
 use self::cached::{store_completion, storing};
 use self::error::{failure_answer, internal_failure, render, request_failure};
 use self::failed::{call_failed, step_failure};
@@ -166,7 +166,7 @@ impl TextCompletionCall for CompletionCalls {
             // The chat merge must not reintroduce the two keywords the text bridge excludes.
             call.deployment.request_params.metadata = None;
             call.deployment.request_params.prompt_cache_retention = None;
-            let bridged = chat_bridge(self, &call, mode).await?;
+            let bridged = stepped::chat(self, &call, mode).await?;
             return Ok(recorded_chat(bridged, self.exits.as_ref()));
         };
         let prompts = &self.anthropic()?.prompt_factory;
@@ -194,26 +194,16 @@ async fn completions(
         let raised = exception(error.to_string(), 400);
         return exception_response(&raised, Some(&call_id), state.include_call_id);
     }
-    // the step runs where the server put itself on the request; a route test without it stays bare
-    let stepped = caller
-        .server
-        .as_ref()
-        .and_then(|_server| request_data(&body));
-    if let Some(data) = stepped {
-        let request = StepRequest {
-            parts: &parts,
-            path_model,
-            data,
-            started,
-        };
+    let step = StepRequest::parse(&caller, &parts, path_model.as_deref(), &body, started);
+    if let Some(request) = step {
         return Box::pin(stepped_completion(&state, request, &caller)).await;
     }
     let request = match CompletionRequest::parse(&body) {
         Ok(request) => request,
         Err(error) => return request_failure(&error, &body, &call_id, state.include_call_id),
     };
-    let model = path_model.or_else(|| request.model.clone());
-    let deployment = match read_through::route(&state.state, model.as_deref(), &caller).await {
+    let model = path_model.as_deref().or(request.model.as_deref());
+    let deployment = match read_through::route(&state.state, model, &caller).await {
         Ok(deployment) => deployment,
         Err(answer) => return render(&answer, Some(&call_id), state.include_call_id),
     };

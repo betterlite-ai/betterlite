@@ -7,11 +7,11 @@ use serde_json::{Number, Value};
 use super::answer::{
     chat_completion_body, text_answer_body, text_completion_body, text_completion_response,
 };
-use super::overrides::stage_openai;
+use super::overrides::{OPENAI_OVERRIDES, apply_openai, stage_openai};
 use super::{ChatEndpoint, chat_endpoint, chat_request, text_endpoint_model, text_request};
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults, Provider};
 use crate::chat::response::ChatResponse;
-use crate::chat::{ChatRequest, Role, Stop};
+use crate::chat::{ChatRequest, Role};
 use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_response::CompletionResponse;
 
@@ -349,19 +349,18 @@ fn typed_body_overrides_join_the_openai_chat() {
           "stream":true,"max_completion_tokens":21}
         }"#,
     );
+    let mut expected = request.passthrough["extra_body"].clone();
+    expected.as_object_mut().unwrap().remove("stream");
     stage_openai(&mut request.passthrough, "openai", &[]);
     let chat = chat_request(&request).unwrap();
-    assert_eq!(chat.temperature, Some(Number::from(1_i64)));
-    assert_eq!(chat.top_p, Some(Number::from(0_i64)));
-    assert_eq!(chat.presence_penalty, Some(Number::from(-1_i64)));
-    assert_eq!(chat.frequency_penalty, Some(Number::from(2_i64)));
-    assert_eq!(chat.choice_count, Some(2));
-    assert_eq!(chat.max_tokens, Some(20));
-    assert_eq!(chat.seed, Some(45));
-    assert_eq!(chat.user.as_deref(), Some("alice"));
-    assert_eq!(chat.stop, Some(Stop::One("end".to_owned())));
-    assert_eq!(chat.passthrough["service_tier"], "flex");
-    assert_eq!(chat.passthrough["max_completion_tokens"], 21_i64);
+    assert_eq!(chat.temperature, request.temperature);
+    assert_eq!(chat.choice_count, Some(1));
+    assert!(!chat.passthrough.contains_key(OPENAI_OVERRIDES));
+    assert_eq!(chat.passthrough["extra_body"], fixture("{}"));
+    let staged = request.passthrough.shift_remove(OPENAI_OVERRIDES).unwrap();
+    let mut body = br#"{"temperature":0.5,"n":1}"#.to_vec();
+    apply_openai(&mut body, serde_json::from_value(staged).unwrap()).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
     assert!(!chat.stream);
     assert!(!chat.passthrough.contains_key("stream"));
 }
@@ -376,7 +375,11 @@ fn deployment_drops_apply_before_openai_overrides() {
     let chat = chat_request(&request).unwrap();
     assert_eq!(chat.temperature, Some(Number::from(1_i64)));
     assert_eq!(chat.seed, None);
-    assert_eq!(chat.top_p, Some(Number::from(1_i64)));
+    assert_eq!(chat.top_p, None);
+    assert_eq!(
+        request.passthrough[OPENAI_OVERRIDES],
+        fixture(r#"{"top_p":1}"#)
+    );
 }
 
 #[test]
@@ -386,8 +389,10 @@ fn openai_overrides_reject_routing_controls() {
         "_text_openai_overrides".to_owned(),
         fixture(r#"{"api_base":"hidden","model":"hidden","user":"alice"}"#),
     );
+    stage_openai(&mut request.passthrough, "openai", &[]);
+    assert!(!request.passthrough.contains_key(OPENAI_OVERRIDES));
     let chat = chat_request(&request).unwrap();
-    assert_eq!(chat.user.as_deref(), Some("alice"));
+    assert_eq!(chat.user, None);
     assert_eq!(chat.model.as_deref(), Some("routed"));
     assert!(!chat.passthrough.contains_key("api_base"));
     assert!(!chat.passthrough.contains_key("model"));

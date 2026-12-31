@@ -1,4 +1,4 @@
-use betterlite_context::owned_parameter_names::owned_names;
+use betterlite_context::owned_parameter_names::Owner;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::{
     ParameterError, ParameterPolicy, TYPED_PARAMETER_NAMES, classification,
@@ -7,15 +7,13 @@ use betterlite_prompts::arguments::json::{Json, Object};
 use indexmap::IndexMap;
 use serde_json::Value;
 
-use crate::chat::ChatRequest;
 use crate::openai_base_config::Object as Params;
 use crate::text_completion_request::CompletionRequest;
 
 pub(super) fn merge_body(request: &CompletionRequest, params: &mut Params) {
     if let Some(Value::Object(raw)) = request.passthrough.get("extra_body") {
         let mut extra = raw.clone();
-        let controls = owned_names();
-        extra.retain(|name, _| provider_field(name, &controls));
+        extra.retain(|name, _| provider_field(name));
         if let Some(Value::Object(guided)) = params.remove("extra_body") {
             extra.extend(guided);
         }
@@ -23,16 +21,29 @@ pub(super) fn merge_body(request: &CompletionRequest, params: &mut Params) {
     }
 }
 
-fn provider_field(name: &str, controls: &[String]) -> bool {
+fn provider_field(name: &str) -> bool {
     !classification::RESERVED_PARAMETER_NAMES.contains(&name)
-        && (name == "metadata" || !controls.iter().any(|key| key == name))
+        && !matches!(
+            name,
+            "base_model"
+                | "model_info"
+                | "provider_affinity_header"
+                | "azure_ad_token"
+                | "s3_access_key_id"
+                | "s3_secret_access_key"
+        )
+        && !Owner::ProviderConnection
+            .record()
+            .fields
+            .iter()
+            .any(|field| field.name == name)
 }
 
 pub fn take_standard(optional: &mut Object) -> Object {
-    optional
-        .extract_if(.., |name, _| {
-            classification::CHAT_STANDARD_PARAMETER_NAMES.contains(&name.as_str())
-        })
+    // Azure builds a schema tool before appending caller tools and applying the explicit choice.
+    classification::CHAT_STANDARD_PARAMETER_NAMES
+        .iter()
+        .filter_map(|name| optional.shift_remove_entry(*name))
         .collect()
 }
 
@@ -47,8 +58,7 @@ pub fn merge_extras(optional: &mut Object, drops: &[String]) {
         .or_insert_with(|| Json::Object(Object::new()));
     if let Json::Object(extra) = body {
         extra.extend(text.into_iter().flatten());
-        let controls = owned_names();
-        extra.retain(|name, _| provider_field(name, &controls) && !drops.contains(name));
+        extra.retain(|name, _| provider_field(name) && !drops.contains(name));
     }
 }
 
@@ -100,16 +110,15 @@ pub fn provider_fields(
             name: "extra_body".to_owned(),
         });
     };
-    let controls = owned_names();
-    fields.retain(|name, _| provider_field(name, &controls) && !drops.contains(name));
+    fields.retain(|name, _| provider_field(name) && !drops.contains(name));
     serde_json::to_value(fields)
         .and_then(serde_json::from_value)
         .map_err(|source| ParameterError::Encode { source })
 }
 
-const OPENAI_OVERRIDES: &str = "_text_openai_overrides";
+pub const OPENAI_OVERRIDES: &str = "_text_openai_overrides";
 
-// OpenAI's identity mapping carries typed fields directly. Keep their overrides separate until the bridge has mapped the text fields.
+// The chat validator reserves typed names even inside extra_body, so only the prepared body can receive them.
 pub fn stage_openai(kwargs: &mut IndexMap<String, Value>, provider: &str, defaults: &[String]) {
     kwargs.shift_remove(OPENAI_OVERRIDES);
     if provider != "openai" {
@@ -144,29 +153,21 @@ pub fn stage_openai(kwargs: &mut IndexMap<String, Value>, provider: &str, defaul
     }
 }
 
-pub(super) fn apply_openai(
+pub fn drop_paths(
     request: &CompletionRequest,
-    mut chat: ChatRequest,
-) -> Result<ChatRequest, serde_json::Error> {
-    let Some(Value::Object(overrides)) = request.passthrough.get(OPENAI_OVERRIDES) else {
-        return Ok(chat);
-    };
-    for (name, value) in overrides {
-        match name.as_str() {
-            "temperature" => chat.temperature = serde_json::from_value(value.clone())?,
-            "top_p" => chat.top_p = serde_json::from_value(value.clone())?,
-            "presence_penalty" => chat.presence_penalty = serde_json::from_value(value.clone())?,
-            "frequency_penalty" => chat.frequency_penalty = serde_json::from_value(value.clone())?,
-            "n" => chat.choice_count = serde_json::from_value(value.clone())?,
-            "max_tokens" => chat.max_tokens = serde_json::from_value(value.clone())?,
-            "seed" => chat.seed = serde_json::from_value(value.clone())?,
-            "stop" => chat.stop = serde_json::from_value(value.clone())?,
-            "user" => chat.user = serde_json::from_value(value.clone())?,
-            _ if TYPED_PARAMETER_NAMES.contains(&name.as_str()) => {
-                chat.passthrough.insert(name.clone(), value.clone());
-            }
-            _ => {}
-        }
+    defaults: &[String],
+) -> Result<Vec<String>, serde_json::Error> {
+    match request.passthrough.get("additional_drop_params") {
+        Some(value) if !value.is_null() => serde_json::from_value(value.clone()),
+        Some(_) | None => Ok(defaults.to_vec()),
     }
-    Ok(chat)
+}
+
+pub fn apply_openai(body: &mut Vec<u8>, fields: JsonValue) -> Result<(), serde_json::Error> {
+    let mut mapped: Params = serde_json::from_slice(body)?;
+    if let Value::Object(extra) = serde_json::to_value(fields)? {
+        mapped.extend(extra);
+        *body = serde_json::to_vec(&mapped)?;
+    }
+    Ok(())
 }

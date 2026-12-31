@@ -59,6 +59,7 @@ macro_rules! options {
             $($($(#[serde(rename = $name)])? $field: Option<RawParam>,)+)+
             #[serde(rename = "embeddingTypes")] titan_types: Option<RawModalities>,
             best_of: Option<RawParam>, echo: Option<RawParam>, allowed_openai_params: Option<RawModalities>,
+            api_version: Option<String>,
             $($direct: Option<$shape>,)+
         }
         #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -233,11 +234,7 @@ where
     params.parallel_tool_calls = flag(raw.parallel_tool_calls.take(), "parallel_tool_calls")?;
     params.logprobs = flag(raw.logprobs.take(), "logprobs")?;
     params.store = flag(raw.store.take(), "store")?;
-    let allowed = raw.allowed_openai_params.take();
-    let defaults = &mut params.text;
-    defaults.best_of = resolved_scalar(raw.best_of.take(), &path("best_of"), lookup, parse_seed)?;
-    defaults.echo = flag(raw.echo.take(), "echo")?;
-    defaults.allowed_openai_params = modalities(allowed, &path("allowed_openai_params"))?;
+    params.text = TextDefaults::resolve(&mut raw, prefix, lookup)?;
     fill_shapes(&mut params, raw, prefix)?;
     Ok(params)
 }
