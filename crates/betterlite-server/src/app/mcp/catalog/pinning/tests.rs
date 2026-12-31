@@ -7,12 +7,17 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
+use axum::http::request::{Builder, Parts};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request as HttpRequest};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
+use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp_stored_contracts::{JsonValue, MCPAuth};
+use betterlite_guardrails::mcp_jwt_signer::JwtSigner;
+use betterlite_guardrails::mcp_jwt_signer::signer_settings::SignerOptions;
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_base::auth_context::AuthContext;
@@ -23,7 +28,7 @@ use betterlite_server_mcp::mcp::catalog_guard::guard::{
 };
 use betterlite_server_mcp::mcp::catalog_views::ports::CatalogHealth as _;
 use betterlite_server_mcp::mcp::submission_review::{
-    CatalogFetcher as _, RegistryReload as _, RegistryView as _,
+    CatalogFetchError, CatalogFetcher as _, RegistryReload as _, RegistryView as _,
 };
 use rmcp::{
     RoleServer, ServerHandler,
@@ -48,6 +53,7 @@ use crate::app::mcp::state::McpState;
 use crate::app::tests::master_key_config;
 use crate::auth::failures::stage_failure_response;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 
 struct Docs;
@@ -96,7 +102,8 @@ async fn docs_server(seen: Upstream, tasks: &mut JoinSet<()>) -> McpServerTable 
     });
     let mut row: McpServerTable = serde_json::from_str(
         r#"{"server_id":"docs","server_name":"docs","transport":"http",
-            "auth_type":"bearer_token","extra_headers":["X-Docs-Token","Authorization",
+            "auth_type":"bearer_token","credentials":{"auth_value":"configured"},
+            "extra_headers":["X-Docs-Token","Authorization",
             "X-Proxy-Key","X-Mcp-Auth","X-Docs-Auth"]}"#,
     )
     .unwrap();
@@ -181,7 +188,6 @@ async fn register_docs(
     }
     if matches!(scenario, Scenario::Stored | Scenario::Repeated) {
         row.is_byok.0 = true;
-        row.credentials = Some(serde_json::from_str(r#"{"auth_value":"configured"}"#).unwrap());
         catalog
             .mcp
             .core
@@ -284,49 +290,27 @@ fn check_metadata(hook: &Scan, scenario: Scenario) {
 }
 
 #[rstest]
-#[case::admission(None, "Bearer sk-master", None)]
-#[case::separate(Some("x-litellm-api-key"), "Bearer upstream", Some("Bearer upstream"))]
-#[case::repeated_key(Some("x-litellm-api-key"), "bearer sk-master", None)]
-#[case::normalized_key(Some("x-litellm-api-key"), "BEARER  sk-master", None)]
-#[case::bare_key(Some("x-litellm-api-key"), "sk-master", None)]
-#[case::custom(Some("x-proxy-key"), "Bearer upstream", Some("Bearer upstream"))]
-#[case::server_header(
-    Some("x-mcp-docs-authorization"),
-    "Bearer upstream",
-    Some("Bearer upstream")
-)]
+#[case::admission(None, "Bearer sk-master", "Bearer configured")]
+#[case::separate(Some("x-litellm-api-key"), "Bearer upstream", "Bearer upstream")]
+#[case::repeated_key(Some("x-litellm-api-key"), "bearer sk-master", "Bearer configured")]
+#[case::normalized_key(Some("x-litellm-api-key"), "BEARER  sk-master", "Bearer configured")]
+#[case::bare_key(Some("x-litellm-api-key"), "sk-master", "Bearer configured")]
+#[case::custom(Some("x-proxy-key"), "Bearer upstream", "Bearer upstream")]
+#[case::server_header(Some("x-mcp-docs-authorization"), "Bearer upstream", "Bearer upstream")]
 #[tokio::test]
 async fn pin_separates_authorization(
     #[case] proxy_header: Option<&str>,
     #[case] authorization: &str,
-    #[case] expected: Option<&str>,
+    #[case] expected: &str,
 ) {
-    let mut config = master_key_config();
-    config.sections.mcp_client_side_auth.header_name = "Authorization".to_owned();
-    let mut request =
-        HttpRequest::post("/v1/mcp/server/docs/pin").header("authorization", authorization);
-    if let Some(name) = proxy_header {
-        request = request.header(name, "Bearer sk-master");
-        if name != "x-litellm-api-key" {
-            config.sections.auth_headers.custom_key_header_name = Some(name.to_owned());
-        }
-    }
+    let (config, request) = pin_input("Authorization", proxy_header, authorization);
     let state = state_for(&config);
     let catalog = services(&state, &McpState::shared(&state));
     let seen = Upstream::default();
     let mut tasks = JoinSet::new();
     let row = docs_server(Arc::clone(&seen), &mut tasks).await;
     let server = register_docs(&catalog, row, Scenario::Configured).await;
-    let incoming = request
-        .extension(Arc::clone(&state))
-        .body(Body::empty())
-        .unwrap();
-    let master = config.general_settings.master_key;
-    let Ok(admitted) = Box::pin(authorize(state, master, incoming, stage_failure_response)).await
-    else {
-        panic!("proxy admission failed");
-    };
-    let (parts, _body) = admitted.into_parts();
+    let parts = admit_pin(state, config.general_settings.master_key, request).await;
     let caller = parts.extensions.get::<AuthContext>().unwrap();
     let auth = caller.principal.source_key.0.as_ref().unwrap();
     let tools = catalog.fetch_pinnable(&server, &parts, auth).await.unwrap();
@@ -335,16 +319,129 @@ async fn pin_separates_authorization(
     check_authorization(&seen, expected);
 }
 
-fn check_authorization(seen: &Upstream, expected: Option<&str>) {
+fn pin_input(shared: &str, proxy: Option<&str>, authorization: &str) -> (Config, Builder) {
+    let mut config = master_key_config();
+    config.sections.mcp_client_side_auth.header_name = shared.to_owned();
+    let mut request =
+        HttpRequest::post("/v1/mcp/server/docs/pin").header("authorization", authorization);
+    if let Some(name) = proxy {
+        request = request.header(name, "Bearer sk-master");
+        if name != "x-litellm-api-key" {
+            config.sections.auth_headers.custom_key_header_name = Some(name.to_owned());
+        }
+    }
+    (config, request)
+}
+
+async fn admit_pin(
+    state: Arc<ServerState>,
+    master: Option<SecretString>,
+    request: Builder,
+) -> Parts {
+    let incoming = request
+        .extension(Arc::clone(&state))
+        .body(Body::empty())
+        .unwrap();
+    let Ok(admitted) = Box::pin(authorize(state, master, incoming, stage_failure_response)).await
+    else {
+        panic!("proxy admission failed");
+    };
+    admitted.into_parts().0
+}
+
+fn check_authorization(seen: &Upstream, expected: &str) {
     let requests = seen.lock().unwrap();
     assert!(!requests.is_empty());
     assert!(requests.iter().all(|headers| {
+        assert!(!headers.contains_key("x-litellm-mcp-debug"));
         headers
             .get_all("authorization")
             .iter()
             .map(|value| value.to_str().unwrap())
-            .eq(expected)
+            .eq([expected])
     }));
+}
+
+async fn install_signer(state: &ServerState, tasks: &mut JoinSet<()>) -> Upstream {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Upstream::default();
+    let app = Router::new()
+        .route("/introspect", post(|| async { r#"{"active":false}"# }))
+        .layer(from_fn_with_state(Arc::clone(&seen), record));
+    tasks.spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let options = SignerOptions {
+        access_token_discovery_uri: Some(format!("http://{address}/discovery")),
+        token_introspection_endpoint: Some(format!("http://{address}/introspect")),
+        debug_headers: true,
+        issuer: None,
+        audience: None,
+        ttl_seconds: None,
+        verify_issuer: None,
+        verify_audience: None,
+        end_user_claim_sources: None,
+        add_claims: None,
+        set_claims: None,
+        remove_claims: None,
+        channel_token_audience: None,
+        channel_token_ttl: None,
+        required_claims: None,
+        optional_claims: None,
+        allowed_scopes: None,
+        timeout: None,
+    };
+    let environment = BTreeMap::<String, String>::new();
+    let signer = JwtSigner::new(&options, &environment, state.shared.http.client.clone()).unwrap();
+    state.shared.jwt_signer.set(Arc::new(signer));
+    seen
+}
+
+#[rstest]
+#[case::shared("Authorization", None, "Bearer sk-master", Some("Bearer configured"))]
+#[case::server(
+    "X-MCP-Auth",
+    Some("x-mcp-docs-authorization"),
+    "Bearer upstream",
+    Some("Bearer configured")
+)]
+#[case::separate(
+    "Authorization",
+    Some("x-litellm-api-key"),
+    "Bearer upstream",
+    Some("Bearer upstream")
+)]
+#[case::absent("X-MCP-Auth", Some("x-litellm-api-key"), "Bearer upstream", None)]
+#[tokio::test]
+async fn pin_signs_only_without_an_override(
+    #[case] shared: &str,
+    #[case] proxy: Option<&str>,
+    #[case] authorization: &str,
+    #[case] expected: Option<&str>,
+) {
+    let (config, request) = pin_input(shared, proxy, authorization);
+    let state = state_for(&config);
+    let mut tasks = JoinSet::new();
+    let introspections = install_signer(&state, &mut tasks).await;
+    let catalog = services(&state, &McpState::shared(&state));
+    let seen = Upstream::default();
+    let row = docs_server(Arc::clone(&seen), &mut tasks).await;
+    let server = register_docs(&catalog, row, Scenario::Configured).await;
+    let parts = admit_pin(state, config.general_settings.master_key, request).await;
+    let caller = parts.extensions.get::<AuthContext>().unwrap();
+    let auth = caller.principal.source_key.0.as_ref().unwrap();
+    let result = catalog.fetch_pinnable(&server, &parts, auth).await;
+    tasks.shutdown().await;
+    if let Some(token) = expected {
+        assert!(introspections.lock().unwrap().is_empty());
+        assert!(result.unwrap().contains_key("lookup"));
+        check_authorization(&seen, token);
+    } else {
+        assert_eq!(introspections.lock().unwrap().len(), 1);
+        assert!(matches!(result, Err(CatalogFetchError::Failed { .. })));
+        assert!(seen.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -353,7 +450,8 @@ async fn pin_listing_uses_stored_oauth_extras_from_the_rest_port() {
     let catalog = services(&state, &McpState::shared(&state));
     let seen = Upstream::default();
     let mut tasks = JoinSet::new();
-    let row = docs_server(Arc::clone(&seen), &mut tasks).await;
+    let mut row = docs_server(Arc::clone(&seen), &mut tasks).await;
+    row.credentials = None;
     let server = register_docs(&catalog, row, Scenario::Configured).await;
     let caller = caller_through_key_stage(r#"{"user_id":"reviewer"}"#);
     let auth = caller.principal.source_key.0.unwrap();
@@ -382,6 +480,25 @@ async fn pin_listing_uses_stored_oauth_extras_from_the_rest_port() {
     tasks.shutdown().await;
     assert_eq!(tools.first().unwrap().name, "lookup");
     check_headers(&seen, "Bearer oauth", None);
+}
+
+#[rstest]
+#[case::configured(Some("sk-master"), false)]
+#[case::unrelated(Some("other"), true)]
+#[case::unset(None, true)]
+fn pin_keeps_master_key_out_of_raw_headers(#[case] master: Option<&str>, #[case] retained: bool) {
+    let request = HttpRequest::post("/")
+        .header("authorization", "Bearer sk-master")
+        .header("x-mcp-docs-key", "sk-master")
+        .header("x-trace", "visible")
+        .body(Body::empty())
+        .unwrap();
+    let key = master.map(SecretString::from);
+    let raw = credentials::raw(request.headers(), key.as_ref());
+    let fields = raw.into_iter().collect::<BTreeMap<_, _>>();
+    assert_eq!(fields.contains_key("authorization"), retained);
+    assert_eq!(fields.contains_key("x-mcp-docs-key"), retained);
+    assert_eq!(fields["x-trace"].expose_secret(), "visible");
 }
 
 #[rstest]

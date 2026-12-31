@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
@@ -60,6 +61,9 @@ fn admission_key(headers: &HeaderMap, scan: &ScanSettings) -> Option<SecretStrin
 
 fn upstream_secret(value: &HeaderValue, admission: Option<&SecretString>) -> Option<SecretString> {
     let candidate = secret(value);
+    if admission.is_none() {
+        return Some(candidate);
+    }
     let text = candidate.expose_secret();
     // MCP accepts mixed-case bearer schemes and extra whitespace that proxy admission does not.
     let bearer = SecretString::from(strip_auth_scheme(text.trim(), "Bearer"));
@@ -75,13 +79,11 @@ fn upstream_secret(value: &HeaderValue, admission: Option<&SecretString>) -> Opt
 fn server_headers(headers: &HeaderMap, admission: Option<&SecretString>) -> ServerAuthHeaders {
     let mut servers = ServerAuthHeaders::new();
     for (name, value) in headers {
-        if let Some((alias, key)) = server_field(name)
-            && let Some(upstream) = upstream_secret(value, admission)
-        {
-            servers
-                .entry(alias.to_owned())
-                .or_default()
-                .insert(key.to_owned(), upstream);
+        if let Some((alias, key)) = server_field(name) {
+            let fields = servers.entry(alias.to_owned()).or_default();
+            if let Some(upstream) = upstream_secret(value, admission) {
+                fields.insert(key.to_owned(), upstream);
+            }
         }
     }
     servers
@@ -115,11 +117,16 @@ pub(super) fn resolve(
         fields.server_name.as_deref(),
         fields.access_groups.as_deref().unwrap_or_default(),
     );
+    if let Some(overrides) = selected.filter(|values| !values.is_empty()) {
+        return Ok(Some(AuthValue::Headers(overrides.clone())));
+    }
     // Headers.get selects the first occurrence, before the REST request collapses duplicates.
-    Ok(selected.cloned().map(AuthValue::Headers).or_else(|| {
-        let value = headers.get(&scan.client_side_auth_header_name)?;
-        upstream_secret(value, admission.as_ref()).map(AuthValue::Text)
-    }))
+    let shared = headers.get(&scan.client_side_auth_header_name);
+    if let Some(value) = shared.and_then(|header| upstream_secret(header, admission.as_ref())) {
+        return Ok(Some(AuthValue::Text(value)));
+    }
+    // A present but empty override skips JWT signing while allowing stored credential resolution.
+    Ok((selected.is_some() || shared.is_some()).then(|| AuthValue::Headers(BTreeMap::new())))
 }
 
 fn reserved(name: &str, scan: &ScanSettings) -> bool {
@@ -175,12 +182,15 @@ pub(super) fn metadata<'request>(
     (identity || !credential).then_some(value.as_bytes())
 }
 
-pub(super) fn raw(headers: &HeaderMap) -> Vec<(String, SecretString)> {
+pub(super) fn raw(
+    headers: &HeaderMap,
+    master: Option<&SecretString>,
+) -> Vec<(String, SecretString)> {
     headers
         .keys()
         .filter_map(|name| {
-            let value = headers.get(name)?;
-            Some((name.as_str().to_owned(), secret(value)))
+            let value = upstream_secret(headers.get(name)?, master)?;
+            Some((name.as_str().to_owned(), value))
         })
         .collect()
 }

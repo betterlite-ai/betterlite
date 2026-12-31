@@ -65,7 +65,10 @@ pub(super) async fn pin_state<'call>(
     let credential = credentials::resolve(headers, server, &scan)?;
     let pinning = Pinning {
         inner: base.ports,
-        raw: credentials::raw(headers),
+        raw: credentials::raw(
+            headers,
+            catalog.state.config.general_settings.master_key.as_ref(),
+        ),
         auth: credential,
     };
     Ok(ToolListState {
