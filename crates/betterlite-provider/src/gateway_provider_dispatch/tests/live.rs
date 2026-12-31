@@ -19,6 +19,7 @@ use crate::gateway_provider_dispatch::models::{self, ModelsCatalog};
 
 const OPENROUTER: &str = "OPENROUTER_API_KEY";
 const VERCEL: &str = "VERCEL_AI_GATEWAY_API_KEY";
+const VERCEL_BASE: &str = "VERCEL_AI_GATEWAY_API_BASE";
 const OIDC: &str = "VERCEL_OIDC_TOKEN";
 const EDENAI: &str = "EDENAI_API_KEY";
 
@@ -175,10 +176,43 @@ fn live_vercel_chat_skips_oidc() {
     let (fixture, reader) = managed(None);
     let call = arm_call(ChatConfigTag::VercelAiGateway, &fixture);
     assert!(call.api_key.is_none());
+    assert_eq!(*reader.reads.lock().unwrap(), [VERCEL_BASE, VERCEL]);
+}
+
+#[rstest]
+#[case::base(Some("https://passed"), None, &[VERCEL])]
+#[case::key(None, Some("passed"), &[VERCEL_BASE])]
+fn live_vercel_partial_inputs(
+    #[case] base: Option<&str>,
+    #[case] key: Option<&str>,
+    #[case] reads: &[&str],
+) {
+    let (mut fixture, reader) = managed(None);
+    *reader.answers.lock().unwrap() = BTreeMap::from([
+        (VERCEL_BASE.to_owned(), "https://hosted".to_owned()),
+        (VERCEL.to_owned(), "hosted".to_owned()),
+    ]);
+    fixture.api_base = base.map(str::to_owned);
+    fixture.api_key = key.map(secret);
+    let chat = arm_call(ChatConfigTag::VercelAiGateway, &fixture);
+    assert_eq!(chat.api_base.as_deref(), base.or(Some("https://hosted")));
     assert_eq!(
-        *reader.reads.lock().unwrap(),
-        ["VERCEL_AI_GATEWAY_API_BASE", VERCEL]
+        secret_text(chat.api_key.as_ref()).as_deref(),
+        key.or(Some("hosted"))
     );
+    assert_eq!(*reader.reads.lock().unwrap(), reads);
+
+    reader.reads.lock().unwrap().clear();
+    let mut request = embedding::call();
+    request.api_base.clone_from(&fixture.api_base);
+    request.api_key.clone_from(&fixture.api_key);
+    let embedded = embedding::resolve(ProviderId::VercelAiGateway, &request, &fixture);
+    assert_eq!(embedded.api_base, chat.api_base);
+    assert_eq!(
+        secret_text(embedded.api_key.as_ref()),
+        secret_text(chat.api_key.as_ref())
+    );
+    assert_eq!(*reader.reads.lock().unwrap(), reads);
 }
 
 #[rstest]
@@ -210,7 +244,7 @@ fn live_lookup_error_keeps_name() {
 }
 
 #[rstest]
-#[case::vercel(ModelsCatalog::Vercel, "VERCEL_AI_GATEWAY_API_BASE")]
+#[case::vercel(ModelsCatalog::Vercel, VERCEL_BASE)]
 #[case::eden(ModelsCatalog::EdenAi, "EDENAI_API_BASE")]
 #[tokio::test]
 async fn live_listing_base(#[case] catalog: ModelsCatalog, #[case] name: &str) {

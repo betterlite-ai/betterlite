@@ -4,7 +4,7 @@ use super::call::EmbeddingCall;
 use super::chat::{Chains, Which};
 use super::context::{DispatchSettings, referer_headers};
 use super::error::DispatchError;
-use crate::provider::credentials::Purpose;
+use crate::provider::credentials::{Passed, Purpose};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 // main.py's embedding arms; the skip keeps the exhaustive no-op arm within clippy's line limit
@@ -43,15 +43,16 @@ async fn resolve(
     secrets: &LiveSecrets,
     gateway: &Chains,
 ) -> Result<EmbeddingCall, DispatchError> {
-    let mut resolved = call.clone();
-    resolved.api_base = Some(
-        gateway
-            .base(call.api_base.as_deref(), settings, secrets)
-            .await?,
-    );
-    resolved.api_key = gateway
-        .key(call.api_key.as_ref(), settings, secrets, Purpose::Embedding)
+    let passed = Passed {
+        api_base: call.api_base.as_deref(),
+        api_key: call.api_key.as_ref(),
+    };
+    let credentials = gateway
+        .credentials(passed, settings, secrets, Purpose::Embedding)
         .await?;
+    let mut resolved = call.clone();
+    resolved.api_base = credentials.api_base;
+    resolved.api_key = credentials.api_key;
     match gateway.which {
         Which::Openrouter => {
             resolved.headers =

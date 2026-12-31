@@ -1,4 +1,4 @@
-use crate::provider::credentials::Purpose;
+use crate::provider::credentials::{Passed, Purpose, Resolved};
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json as LogJson;
@@ -6,7 +6,8 @@ use betterlite_openai::edenai_common::{PROVIDER, require_api_key, resolve_api_ba
 use betterlite_openai::vercel_ai_gateway::DEFAULT_API_BASE as VERCEL_DEFAULT_API_BASE;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use secrecy::{ExposeSecret as _, SecretString};
+use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
+use secrecy::ExposeSecret as _;
 use serde::Serialize;
 
 use crate::agent_platform_dispatch::context::headers_or_global;
@@ -94,45 +95,42 @@ impl Chains {
         alias: "VERCEL_OIDC_TOKEN",
     };
 
-    pub(super) async fn base(
+    pub(super) async fn credentials(
         &self,
-        passed: Option<&str>,
-        settings: DispatchSettings<'_>,
-        secrets: &LiveSecrets,
-    ) -> Result<String, DispatchError> {
-        if let Some(base) = first_nonempty([passed, settings.api_base]) {
-            return Ok(base);
-        }
-        Ok(read_str(secrets, self.base_name).await?.map_or_else(
-            || self.default_base.to_owned(),
-            |base| base.expose_secret().to_owned(),
-        ))
-    }
-
-    pub(super) async fn key(
-        &self,
-        passed: Option<&SecretString>,
+        passed: Passed<'_>,
         settings: DispatchSettings<'_>,
         secrets: &LiveSecrets,
         purpose: Purpose,
-    ) -> Result<Option<SecretString>, DispatchError> {
+    ) -> Result<Resolved, SecretTextError> {
+        let api_base = match first_nonempty([passed.api_base, settings.api_base]) {
+            Some(base) => base,
+            None => read_str(secrets, self.base_name).await?.map_or_else(
+                || self.default_base.to_owned(),
+                |base| base.expose_secret().to_owned(),
+            ),
+        };
         let provider_key = match self.which {
             Which::Openrouter => settings.openrouter_key,
             Which::Vercel => None,
         };
-        if let Some(key) = first_secret([passed, settings.api_key, provider_key]) {
-            return Ok(Some(key));
+        let mut resolved = Resolved {
+            api_base: Some(api_base),
+            api_key: first_secret([passed.api_key, settings.api_key, provider_key]),
+        };
+        if resolved.api_key.is_some() {
+            return Ok(resolved);
         }
-        match (self.which, purpose) {
-            (Which::Vercel, Purpose::Chat) => Ok(secrets.secret_text(self.key_name).await?),
+        resolved.api_key = match (self.which, purpose) {
+            (Which::Vercel, Purpose::Chat) => secrets.secret_text(self.key_name).await?,
             (Which::Openrouter, Purpose::Chat | Purpose::Embedding)
             | (Which::Vercel, Purpose::Embedding) => {
-                if let Some(key) = read_str(secrets, self.key_name).await? {
-                    return Ok(Some(key));
+                match read_str(secrets, self.key_name).await? {
+                    Some(key) => Some(key),
+                    None => read_str(secrets, self.alias).await?,
                 }
-                Ok(read_str(secrets, self.alias).await?)
             }
-        }
+        };
+        Ok(resolved)
     }
 }
 
@@ -140,21 +138,19 @@ async fn complete(
     context: &DispatchContext<'_>,
     gateway: &Chains,
 ) -> Result<CompletionCall, DispatchError> {
-    let mut call = CompletionCall::from_context(context);
-    call.api_base = Some(
-        gateway
-            .base(context.api_base, context.settings, context.secrets)
-            .await?,
-    );
-    call.api_key = gateway
-        .key(
-            context.api_key,
-            context.settings,
-            context.secrets,
-            Purpose::Chat,
-        )
+    let passed = Passed {
+        api_base: context.api_base,
+        api_key: context.api_key,
+    };
+    let Resolved { api_base, api_key } = gateway
+        .credentials(passed, context.settings, context.secrets, Purpose::Chat)
         .await?;
-    call.custom_llm_provider = String::from(gateway.provider);
+    let mut call = CompletionCall {
+        api_base,
+        api_key,
+        custom_llm_provider: gateway.provider.to_owned(),
+        ..CompletionCall::from_context(context)
+    };
     call.headers = match gateway.which {
         Which::Openrouter => {
             let headers =
