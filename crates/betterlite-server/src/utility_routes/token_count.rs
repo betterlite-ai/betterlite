@@ -7,8 +7,6 @@ use betterlite_config::loader::parse_deployment;
 use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_models::decisions::Json as ModelJson;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::deployment_identity::params::litellm_params;
-use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router::model_catalog_lookup::alias::{AliasTarget, from_config};
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
@@ -24,7 +22,7 @@ use super::internal;
 use super::local_count::count_local;
 use super::provider_counter::provider_token_counter;
 use super::token_counter as route_token_counter;
-use crate::proxy_router::handle::chat_params;
+use crate::app::inference::router_calls::utility_router;
 use crate::state::ServerState;
 use crate::state::request_setup::snapshot;
 
@@ -77,9 +75,8 @@ async fn provider_answer(
     request: &TokenCountRequest,
     model_to_use: &mut String,
 ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
-    let slot = picked.provider_slot(state);
     let deployment = picked.provider_params(state)?;
-    let choice = provider_token_counter(state, &deployment, slot);
+    let choice = provider_token_counter(state, &deployment, &picked.litellm_params);
     if let Some(model) = choice.model {
         *model_to_use = model;
     }
@@ -163,26 +160,6 @@ impl Picked {
         parse_deployment(source.expose_secret(), &state.shared.environment)
             .map_err(|error| internal(&error))
     }
-
-    // Only the original file row may provide the legacy adapter's custom provider and Vertex pins.
-    // A row added or replaced at runtime has no such slot and uses its own connection parameters.
-    fn provider_slot(&self, state: &ServerState) -> usize {
-        let slots = &state.executor.deployments;
-        let id = text(&self.model_info, "id");
-        for (index, row) in slots.iter().enumerate() {
-            if Some(row.model_id.as_str()) != id || row.model_group != self.model_name {
-                continue;
-            }
-            if let Some(raw) = chat_params(&state.config, index)
-                && let Ok(params) = litellm_params(&raw)
-                && generate_model_id(&self.model_name, &params)
-                    == generate_model_id(&self.model_name, &self.litellm_params)
-            {
-                return index;
-            }
-        }
-        slots.len()
-    }
 }
 
 // model_group_alias answers the group a name stands for, as LiteLLM's router does before listing
@@ -214,6 +191,11 @@ pub(super) async fn token_counter_route(
     Query(query): Query<TokenCounterQuery>,
     Json(body): Json<TokenCountRequest>,
 ) -> Response {
+    if state.shared.router_calls.get().is_none()
+        && let Err(error) = utility_router(&state).await
+    {
+        selection_error(&error);
+    }
     let call_endpoint = call_endpoint_flag(query.call_endpoint.as_deref());
     match route_token_counter(&state, &body, call_endpoint).await {
         Ok(answer) => Json(answer).into_response(),

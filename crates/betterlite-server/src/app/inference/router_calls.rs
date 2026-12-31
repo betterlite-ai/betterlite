@@ -18,6 +18,7 @@ mod tests;
 mod vector;
 
 use self::assistants::AssistantAdapter;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
@@ -34,6 +35,7 @@ use betterlite_models::resolution::CatalogTables;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_sdk::router_container::container_executors;
 use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
@@ -90,6 +92,26 @@ pub struct RouterCalls {
     // The cache has a single-text executor and shares the live router's clients and limits.
     pub semantic: Arc<dyn RoutedEmbeddings>,
     pub embedding: Arc<dyn GenericCallExecutor>,
+}
+
+// The utility routes can be mounted on their own, without application()'s startup.
+// An initialized gateway always uses its existing slot, even when it has no router.
+pub(crate) async fn utility_router(state: &Arc<ServerState>) -> Result<(), RouterError> {
+    let server = Arc::clone(state);
+    let task = state.shared.client.tracker.spawn_blocking(move || {
+        let shared = &server.shared;
+        if shared.router.get().is_none() && !server.config.model_list.is_empty() {
+            let construction = RouterConstruction::read(&shared.secrets, &shared.environment);
+            shared
+                .router
+                .install_from_config(&server.config, false, construction)
+                .map_err(|error| RouterError::from(error.to_string()))?;
+        }
+        router_calls(&server).map_err(|error| RouterError::from(error.to_string()))?;
+        Ok(())
+    });
+    task.await
+        .map_err(|error| RouterError::from(error.to_string()))?
 }
 
 // built once per process, so every route shares one router with its counters and scheduler

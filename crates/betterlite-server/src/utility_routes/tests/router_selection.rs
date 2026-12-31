@@ -1,11 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
 use betterlite_config::types::Config;
-
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use tower::ServiceExt as _;
 
+use super::super::{TokenCountResponse, routes};
 use super::{config, counted, message, request, state_for, token_counter};
 use crate::app::inference::router_calls::realtime_executors::tests::{add_live, configured};
 use crate::app::inference::router_calls::router_calls;
@@ -94,9 +97,16 @@ async fn router_absent_counts_locally_even_for_a_configured_group() {
         "model_list:\n  - model_name: group\n    litellm_params:\n      model: openai/gpt-4o\n",
     ));
     router_calls(&state).unwrap();
-    let mut held = request("group");
-    held.prompt = Some(String::from("hello"));
-    let result = token_counter(&state, &held, true).await.unwrap();
+    let app = routes().with_state(Arc::clone(&state));
+    let incoming = Request::post("/utils/token_counter?call_endpoint=true")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"group","prompt":"hello"}"#))
+        .unwrap();
+    let response = app.oneshot(incoming).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let result: TokenCountResponse = serde_json::from_slice(&bytes).unwrap();
+    assert!(state.shared.router.get().is_none());
     assert_eq!(result.model_used, "group");
     assert!(result.total_tokens > 0);
 }
