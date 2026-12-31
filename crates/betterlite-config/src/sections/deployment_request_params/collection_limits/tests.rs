@@ -6,7 +6,7 @@ use std::io::Error;
 use rstest::rstest;
 
 use crate::sections::deployment_request_params::collection_limits::{
-    Collection, CollectionError, Layout, Scan, Tally, check_collections,
+    Collection, CollectionError, KEY_ROOM, Layout, Scan, Tally, check_collections,
 };
 
 // a body whose field holds count copies of item, each already JSON text
@@ -54,6 +54,14 @@ fn bad_after_the_limit() -> String {
 const DROPS: &str = "additional_drop_params";
 const ALLOWED: &str = "allowed_openai_params";
 const SCOPES: &str = "provider_specific_header";
+const POSITIONAL: &str = "positional";
+
+fn refused(outcome: Result<(), CollectionError>) -> Option<&'static str> {
+    outcome.err().map(|error| match error {
+        CollectionError::Oversized { field } => field,
+        CollectionError::Positional => POSITIONAL,
+    })
+}
 
 #[rstest]
 #[case::drop_entries(listed(DROPS, "\"x\"", 256), None)]
@@ -135,6 +143,10 @@ const SCOPES: &str = "provider_specific_header";
     format!(r#"{{"stop":"]}}[{{","metadata":{{"a":"}}]"}},"{DROPS}":[{}]}}"#, vec![text(1); 257].join(",")),
     Some(DROPS)
 )]
+#[case::scalar_scopes(listed(SCOPES, "null", 257), Some(SCOPES))]
+#[case::positional_scope(format!(r#"{{"{SCOPES}":["openai",{{"x":"y"}}]}}"#), Some(POSITIONAL))]
+#[case::nested_positional_scope(format!(r#"{{"{SCOPES}":[["openai",{{"x":"y"}}]]}}"#), Some(POSITIONAL))]
+#[case::positional_body("[[\"x\"],{}]".to_owned(), None)]
 #[case::unknown_key(listed("stop", "\"x\"", 300), None)]
 #[case::null_list(format!(r#"{{"{DROPS}":null}}"#), None)]
 #[case::not_an_object("[1,2]".to_owned(), None)]
@@ -143,10 +155,7 @@ const SCOPES: &str = "provider_specific_header";
 #[case::arguments_are_a_body_field(envelope(&listed(DROPS, "\"x\"", 257)), None)]
 fn body_collections(#[case] body: String, #[case] rejected: Option<&str>) {
     let outcome = check_collections(body.as_bytes(), Layout::Body);
-    let field = outcome
-        .err()
-        .map(|CollectionError::Oversized { field }| field);
-    assert_eq!(field, rejected);
+    assert_eq!(refused(outcome), rejected);
 }
 
 #[rstest]
@@ -175,12 +184,20 @@ fn body_collections(#[case] body: String, #[case] rejected: Option<&str>) {
     format!(r#"{{"{ALLOWED}":"\udc00","arguments":{}}}"#, listed(DROPS, "\"x\"", 257)),
     Some(DROPS)
 )]
+#[case::positional_call(format!("[{},{{}}]", listed(DROPS, "\"x\"", 257)), Some(DROPS))]
+#[case::positional_settings(format!("[{{}},{}]", listed(DROPS, "\"x\"", 257)), None)]
+#[case::positional_call_before_a_bad_timeout(
+    format!(r#"[{{"{ALLOWED}":[{}],"timeout":"soon"}},{{}}]"#, vec![text(1); 257].join(",")),
+    Some(ALLOWED)
+)]
+#[case::positional_argument_scope(envelope(&format!(r#"{{"{SCOPES}":["p",{{}}]}}"#)), Some(POSITIONAL))]
+#[case::nested_positional_argument_scope(
+    envelope(&format!(r#"{{"{SCOPES}":[["p",{{}}]]}}"#)),
+    Some(POSITIONAL)
+)]
 fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
     let outcome = check_collections(call.as_bytes(), Layout::Envelope);
-    let field = outcome
-        .err()
-        .map(|CollectionError::Oversized { field }| field);
-    assert_eq!(field, rejected);
+    assert_eq!(refused(outcome), rejected);
 }
 
 // each escape counts the UTF-8 bytes it decodes to; the text starts past its opening quote
@@ -204,8 +221,21 @@ fn decoded_lengths(#[case] raw: &str, #[case] length: usize) {
         bytes: raw.as_bytes().iter(),
         tally: Tally::default(),
     };
-    scan.string(Some(Collection::Drops)).unwrap();
+    let kept = scan.string(Some(Collection::Drops), 0).unwrap();
     assert_eq!(scan.tally.drops, (0, length));
+    assert!(kept.is_empty(), "a value kept {kept:?}");
+}
+
+// a key keeps one byte past the longest protected key and no more
+#[test]
+fn keys_keep_a_bounded_prefix() {
+    let raw = format!("{}\"", "k".repeat(40));
+    let mut scan = Scan {
+        bytes: raw.as_bytes().iter(),
+        tally: Tally::default(),
+    };
+    let kept = scan.string(None, KEY_ROOM).unwrap();
+    assert_eq!(kept, b"k".repeat(KEY_ROOM));
 }
 
 #[test]

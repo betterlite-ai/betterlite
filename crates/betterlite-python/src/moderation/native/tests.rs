@@ -11,11 +11,19 @@ use crate::moderation::native::text_wire;
 #[rstest]
 #[case::over_the_limit(257, true)]
 #[case::at_the_limit(256, false)]
-fn text_wire_counts_collections_before_decoding(#[case] count: usize, #[case] refused: bool) {
+fn text_wire_counts_collections_before_decoding(
+    #[case] count: usize,
+    #[case] refused: bool,
+    #[values(false, true)] positional: bool,
+) {
     let names = vec![r#""x""#; count].join(",");
-    let call = format!(
-        r#"{{"arguments":{{"additional_drop_params":[{names}],"timeout":"soon"}},"settings":{{}}}}"#
-    );
+    let arguments = format!(r#"{{"additional_drop_params":[{names}],"timeout":"soon"}}"#);
+    // serde reads TextCallWire from a list as well, its arguments first
+    let call = if positional {
+        format!("[{arguments},{{}}]")
+    } else {
+        format!(r#"{{"arguments":{arguments},"settings":{{}}}}"#)
+    };
     let Err(error) = text_wire(&call) else {
         panic!("a text call with a string timeout decoded");
     };
