@@ -1,7 +1,7 @@
 mod tests;
 
 use super::response;
-use crate::api::file_content_route::catalog::{failed, vertex_fields};
+use crate::api::file_content_route::catalog::{failed, selected_fields as live_fields};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_model_patterns::{
     ModelAccessRejection, ModelPatternRule, ModelPatternStageInput, run_stage,
@@ -18,21 +18,21 @@ use betterlite_core::api::file_credentials::routing::{
     AuthorizedCredentialsError, GrantRequest, ModelGrant,
 };
 use betterlite_core::api::model_credentials::{CredentialLookupError, CredentialSource};
-use betterlite_core::api::vertex_service_bindings::deployment_fields;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_router::deployment_credentials::params::CredentialParams;
+use betterlite_router::deployment_credentials::resolve::held_deployment;
 use betterlite_router::deployment_credentials::selection::{
-    credential_deployment, deployment_by_id,
+    SelectedDeployment, credential_deployment,
 };
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
 use std::iter::once;
-use std::ptr;
 use std::sync::Arc;
 pub(super) struct RouteCatalog<'state> {
     pub(super) server: &'state ServerState,
@@ -41,55 +41,58 @@ pub(super) struct RouteCatalog<'state> {
 impl CredentialSource for RouteCatalog<'_> {
     type Error = ProxyException;
 
-    // the installed router selects the deployment, and only a Vertex one takes the live named account instead of the startup transport row
+    // the installed router selects the deployment; with none, only a startup row of a provider the transport serves answers
     fn credentials_with_provider(
         &self,
         model_id: &str,
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, ProxyException> {
         let Some(router) = self.server.shared.router.get() else {
-            return Ok(self.deployment(model_id).map(|row| self.fields(row)));
+            let row = self.deployment(model_id);
+            let served = row.filter(|startup| provider_name(&startup.provider) != "vertex_ai");
+            return Ok(served.map(credentials_for_deployment));
         };
         let selected = credential_deployment(&router.catalog_snapshot(), model_id, team_id)
             .map_err(|error| failed(&error))?;
-        let Some(id) = selected.as_ref().and_then(|row| row.deployment.id()) else {
+        let Some(row) = selected else {
             return Ok(None);
         };
-        let fields = vertex_fields(&self.server.shared, id).map_err(|error| *error)?;
-        if text_field(&fields, "custom_llm_provider").as_deref() == Some("vertex_ai") {
-            return Ok(Some(fields));
-        }
-        let rows = &self.server.executor.deployments;
-        let row = rows.iter().find(|deployment| deployment.model_id == id);
-        Ok(row.map(|deployment| self.fields(deployment)))
+        self.selected_fields(&row)
     }
 }
 
 impl RouteCatalog<'_> {
-    pub(super) fn fields(&self, row: &ChatDeployment) -> JsonObject {
-        let rows = &self.server.executor.deployments;
-        let mut fields = credentials_for_deployment(row);
-        if provider_name(&row.provider) == "vertex_ai"
-            && let Some(index) = rows.iter().position(|item| ptr::addr_eq(item, row))
-            && let Some(vertex) = deployment_fields(&self.server.config, index)
-        {
-            fields.extend(vertex);
+    // a Vertex row lists with its own live credentials, any other with the startup transport row of the same id and provider
+    pub(super) fn selected_fields(
+        &self,
+        selected: &SelectedDeployment,
+    ) -> Result<Option<JsonObject>, ProxyException> {
+        let fields = live_fields(&self.server.shared, selected).map_err(|error| *error)?;
+        let provider = text_field(&fields, "custom_llm_provider");
+        if provider.as_deref() == Some("vertex_ai") {
+            return Ok(Some(fields));
         }
-        fields
+        let id = selected.deployment.id();
+        let mut rows = self.server.executor.deployments.iter();
+        let row = rows.find(|startup| {
+            id == Some(startup.model_id.as_str())
+                && provider == Some(provider_name(&startup.provider))
+        });
+        Ok(row.map(credentials_for_deployment))
     }
 
     // Router.alist_batches lists a row with its own litellm_params, so its named credential fills only the keys the row left unset
-    pub(super) fn target_fields(&self, id: &str) -> Result<Option<JsonObject>, ProxyException> {
-        let Some(mut fields) = self.credentials_with_provider(id, None)? else {
+    pub(super) fn target_fields(
+        &self,
+        row: &DeploymentSpec,
+    ) -> Result<Option<JsonObject>, ProxyException> {
+        let selected = held_deployment(row).map_err(|error| failed(&error))?;
+        let Some(mut fields) = self.selected_fields(&selected)? else {
             return Ok(None);
         };
-        if text_field(&fields, "custom_llm_provider").as_deref() == Some("vertex_ai")
-            && let Some(router) = self.server.shared.router.get()
-            && let Some(row) =
-                deployment_by_id(&router.catalog_snapshot(), id).map_err(|error| failed(&error))?
-        {
-            let inline = CredentialParams::project(&row.deployment.litellm_params)
-                .map_err(|error| failed(&error))?;
+        if text_field(&fields, "custom_llm_provider").as_deref() == Some("vertex_ai") {
+            let inline =
+                CredentialParams::project(&row.litellm_params).map_err(|error| failed(&error))?;
             for (key, value) in inline.fields {
                 let own = match value {
                     Json::Object(account) => Json::Text(dumps_object(&account)),
@@ -120,7 +123,7 @@ impl RouteCatalog<'_> {
             })
     }
 }
-fn credentials_for_deployment(deployment: &ChatDeployment) -> JsonObject {
+pub(super) fn credentials_for_deployment(deployment: &ChatDeployment) -> JsonObject {
     let mut credentials: JsonObject = [
         ("model", Json::Text(deployment.litellm_model.clone())),
         (

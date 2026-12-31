@@ -26,7 +26,7 @@ use betterlite_router::deployment_credentials::resolve::{
     credentials_with_provider as resolve_credentials, held_deployment, selected_credentials,
 };
 use betterlite_router::deployment_credentials::selection::{
-    SelectedDeployment, credential_deployment,
+    SelectedDeployment, credential_deployment, is_deployment_blocked,
 };
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
@@ -109,10 +109,10 @@ fn group_fields(shared: &Shared, id: &str, group: &str) -> Result<JsonObject, Bo
     let unavailable = || Box::new(failed(&"Vertex deployment no longer active"));
     let router = shared.router.get().ok_or_else(unavailable)?;
     let catalog = router.catalog_snapshot();
-    let mut rows = catalog.models.iter();
-    let row = rows.find(|row| row.model_name == group && row.id() == Some(id));
+    let mut rows = catalog.models.iter().filter(|row| row.id() == Some(id));
+    let row = rows.find(|row| row.model_name == group && !is_deployment_blocked(row));
     let selected = held_deployment(row.ok_or_else(unavailable)?).map_err(|error| failed(&error))?;
-    selected_fields(shared, &selected.ok_or_else(unavailable)?)
+    selected_fields(shared, &selected)
 }
 
 // the selected row's own credentials with the live named overlay, the account serialized as text

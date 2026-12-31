@@ -12,15 +12,23 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use betterlite_config::loader::{ConfigLoader, parse_view};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::vertex_service_bindings::deployment_fields;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
-use betterlite_http_fixture::server::{Serving, serve_each};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
+use futures_util::future::join;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 
-use self::support::{FILES, Scenario, boot, call};
+use self::support::{FILES, Scenario, boot, call, finish_upstream, upstream};
 use crate::api::batch_list_route::credentials::text_field;
 use crate::routes::tests::router;
 use crate::state::ServerState;
@@ -63,13 +71,18 @@ fn page(project: &str, job: &str) -> Vec<u8> {
     reply("200 OK", &[], &body)
 }
 
-// a deployment the running router gains after the routes were built, normalized the way startup rows are
-fn add_after_startup(server: &ServerState, config: &str, entry: &str) {
+// a deployment row normalized the way startup rows are
+fn donor_row(config: &str, entry: &str) -> DeploymentSpec {
     let donor = boot(&Scenario {
         config: format!("{config}{entry}"),
         env: BTreeMap::new(),
     });
-    let row = donor.shared.router.get().unwrap().catalog_snapshot().models[0].clone();
+    donor.shared.router.get().unwrap().catalog_snapshot().models[0].clone()
+}
+
+// a deployment the running router gains after the routes were built
+fn add_after_startup(server: &ServerState, config: &str, entry: &str) {
+    let row = donor_row(config, entry);
     let live = server.shared.router.get().unwrap();
     let mut catalog = live.catalog_snapshot();
     Arc::make_mut(&mut catalog).push(row);
@@ -83,12 +96,33 @@ async fn finished(server: Serving<Vec<Captured>>) -> Vec<Captured> {
     tasks.join_next().await.unwrap().unwrap().unwrap()
 }
 
-async fn list(gateway: Router, query: &str) -> String {
+// the running router's catalog with the row under the entry's id replaced by the entry
+fn replace_after_startup(server: &ServerState, config: &str, entry: &str) {
+    let row = donor_row(config, entry);
+    let live = server.shared.router.get().unwrap();
+    let mut catalog = DeploymentCatalog::default();
+    for kept in &live.catalog_snapshot().models {
+        if kept.id() != row.id() {
+            catalog.push(kept.clone());
+        }
+    }
+    catalog.push(row);
+    *live.catalog.write().unwrap() = Arc::new(catalog);
+}
+
+// one Vertex row; the info text after the id may carry more model_info keys
+fn vertex(group: &str, info: &str, base: &str, extra: &str) -> String {
+    format!(
+        "  - model_name: {group}\n    litellm_params: {{model: vertex_ai/gemini-2.5-flash, api_base: '{base}', vertex_location: us-central1, {extra}}}\n    model_info: {{id: {info}}}\n"
+    )
+}
+
+async fn list(gateway: Router, query: &str, status: StatusCode) -> String {
     let request = Request::get(format!("/v1/batches?{query}"))
         .header("authorization", "Bearer sk-live")
         .body(Body::empty())
         .unwrap();
-    call(gateway, request, StatusCode::OK).await
+    call(gateway, request, status).await
 }
 
 #[tokio::test]
@@ -110,13 +144,13 @@ async fn live_batch_model() {
         "  - model_name: late\n    litellm_params: {{model: vertex_ai/gemini-2.5-flash, api_base: '{base}', litellm_credential_name: named, vertex_project: inline-project, vertex_location: us-central1, vertex_credentials: 'INLINE'}}\n    model_info: {{id: late-id}}\n"
     );
     add_after_startup(&server, &config, &account(&late, "INLINE", "inline"));
-    let body = list(gateway.clone(), "model=late").await;
+    let body = list(gateway.clone(), "model=late", StatusCode::OK).await;
     assert!(
         body.contains(r#""id":"batch_bGl0ZWxsbTo3Nzc7bW9kZWwsbGF0ZQ""#),
         "{body}"
     );
     // a non-Vertex row the router selects keeps its startup transport credentials
-    list(gateway, "model=seed").await;
+    list(gateway, "model=seed", StatusCode::OK).await;
     let calls = finished(upstream).await;
     assert_eq!(calls.len(), 2);
     assert!(
@@ -134,12 +168,13 @@ async fn live_batch_model() {
 
 #[tokio::test]
 async fn live_batch_targets() {
-    let answers = vec![page("active-project", "701"), page("named-project", "702")];
-    let upstream = serve_each(answers).unwrap();
-    let base = format!("http://{}", upstream.address);
-    let row = |id: &str, extra: &str| {
+    let active = serve(page("active-project", "701"), Duration::ZERO).unwrap();
+    let late = serve(page("named-project", "702"), Duration::ZERO).unwrap();
+    let inactive = serve(page("inactive-project", "700"), Duration::ZERO).unwrap();
+    let row = |id: &str, server: &Serving, extra: &str| {
         format!(
-            "  - model_name: fleet\n    litellm_params: {{model: vertex_ai/gemini-2.5-flash, api_base: '{base}', vertex_location: us-central1, {extra}}}\n    model_info: {{id: {id}{}}}\n",
+            "  - model_name: fleet\n    litellm_params: {{model: vertex_ai/gemini-2.5-flash, api_base: 'http://{}', vertex_location: us-central1, {extra}}}\n    model_info: {{id: {id}{}}}\n",
+            server.address,
             if id == "inactive" {
                 ", supported_environments: [development]"
             } else {
@@ -151,10 +186,12 @@ async fn live_batch_targets() {
         "{}{}",
         row(
             "inactive",
+            &inactive,
             "vertex_project: inactive-project, vertex_credentials: 'INACTIVE'"
         ),
         row(
             "active",
+            &active,
             "vertex_project: active-project, vertex_credentials: 'ACTIVE'"
         ),
     );
@@ -173,27 +210,207 @@ async fn live_batch_targets() {
     add_after_startup(
         &server,
         &config,
-        &row("late", "litellm_credential_name: named"),
+        &row("late", &late, "litellm_credential_name: named"),
     );
-    let body = list(gateway, "target_model_names=fleet").await;
+    let body = list(gateway, "target_model_names=fleet", StatusCode::OK).await;
     let first = body.find(r#""id":"701""#).unwrap();
     assert!(body.find(r#""id":"702""#).unwrap() > first, "{body}");
-    let calls = finished(upstream).await;
-    assert_eq!(calls.len(), 2);
-    assert!(calls[0].line.contains("/projects/active-project/"));
-    assert!(signer(&calls[0]).contains("active@active.iam"));
-    // the named credential fills the project the row left unset, and the row's own location stays
+    let own = upstream(active).await;
     assert!(
-        calls[1]
-            .line
-            .contains("/projects/named-project/locations/us-central1/"),
+        own.line.contains("/projects/active-project/"),
         "{}",
-        calls[1].line
+        own.line
     );
-    assert!(signer(&calls[1]).contains("named@named.iam"));
+    assert!(signer(&own).contains("active@active.iam"));
+    // the named credential fills the project the row left unset, and the row's own location stays
+    let named = upstream(late).await;
+    let path = "/projects/named-project/locations/us-central1/";
+    assert!(named.line.contains(path), "{}", named.line);
+    assert!(signer(&named).contains("named@named.iam"));
+    let unused = finish_upstream(inactive).await;
+    assert!(matches!(unused, Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn live_batch_late_router() {
+    let vertex_up = serve(page("named-project", "801"), Duration::ZERO).unwrap();
+    let config = account(CREDENTIALS, "NAMED", "named");
+    let server = boot(&Scenario {
+        config: config.replace("model_list:\n", "model_list: []\n"),
+        env: BTreeMap::new(),
+    });
+    let gateway = router(Arc::clone(&server), Router::new(), Router::new());
+    let absent = StatusCode::INTERNAL_SERVER_ERROR;
+    list(gateway.clone(), "model=late", absent).await;
+    let live = &server.shared;
+    let construction = RouterConstruction::read(&live.live_secrets.lookup, &live.environment);
+    let parts = RouterParts::from_config(&server.config, false, construction);
+    assert!(live.router.install(ProxyRouter::build(parts).unwrap()));
+    let base = format!("http://{}", vertex_up.address);
+    let entry = vertex("late", "late-id", &base, "litellm_credential_name: named");
+    add_after_startup(&server, &config, &entry);
+    list(gateway, "model=late", StatusCode::OK).await;
+    let seen = upstream(vertex_up).await;
+    assert!(
+        seen.line.contains("/projects/named-project/"),
+        "{}",
+        seen.line
+    );
+    assert!(signer(&seen).contains("named@named.iam"));
+}
+
+#[tokio::test]
+async fn live_batch_twin_id() {
+    let answers = vec![page("north-project", "811"), page("north-project", "812")];
+    let north_up = serve_each(answers).unwrap();
+    let config = account(CREDENTIALS, "NAMED", "named");
+    let base = format!("http://{}", north_up.address);
+    let fields = "vertex_project: north-project, vertex_credentials: 'NORTH'";
+    let north = account(&vertex("north", "twin", &base, fields), "NORTH", "north");
+    let server = boot(&Scenario {
+        config: format!("{config}{north}"),
+        env: BTreeMap::new(),
+    });
+    let gateway = router(Arc::clone(&server), Router::new(), Router::new());
+    // another group pushes the same explicit id later, so the id map now names its row
+    let other = "vertex_project: south-project, vertex_credentials: 'SOUTH'";
+    let south = vertex("south", "twin", "http://127.0.0.1:1", other);
+    add_after_startup(&server, &config, &account(&south, "SOUTH", "south"));
+    list(gateway.clone(), "model=north", StatusCode::OK).await;
+    let body = list(gateway, "target_model_names=north", StatusCode::OK).await;
+    assert!(body.contains(r#""id":"812""#), "{body}");
+    let calls = finished(north_up).await;
     assert!(
         calls
             .iter()
-            .all(|seen| !seen.line.contains("inactive-project"))
+            .all(|seen| signer(seen).contains("north@north.iam"))
     );
+}
+
+#[tokio::test]
+async fn live_batch_target_routes() {
+    let paused = serve_each(vec![
+        page("paused-project", "821"),
+        page("paused-project", "822"),
+    ]);
+    let open = serve_each(vec![
+        page("open-project", "823"),
+        page("open-project", "824"),
+    ]);
+    let (paused_up, open_up) = (paused.unwrap(), open.unwrap());
+    let routing = "router_settings:\n  model_group_alias: {crew: fleet}\n  routing_groups:\n    - {group_name: pool, models: [fleet], routing_strategy: simple-shuffle}\n";
+    let first = vertex(
+        "fleet",
+        "paused, blocked: true",
+        &format!("http://{}", paused_up.address),
+        "vertex_project: paused-project, vertex_credentials: 'PAUSED'",
+    );
+    let second = vertex(
+        "fleet",
+        "open",
+        &format!("http://{}", open_up.address),
+        "vertex_project: open-project, vertex_credentials: 'OPEN'",
+    );
+    let both = format!("{first}{second}");
+    let rows = account(&account(&both, "PAUSED", "paused"), "OPEN", "open");
+    let server = boot(&Scenario {
+        config: format!("{routing}{CREDENTIALS}{rows}"),
+        env: BTreeMap::new(),
+    });
+    let gateway = router(Arc::clone(&server), Router::new(), Router::new());
+    // an alias and a routing group list every row, and a blocked first row decides neither
+    let alias = list(gateway.clone(), "target_model_names=crew", StatusCode::OK).await;
+    let (paused_job, open_job) = (alias.find(r#""id":"821""#), alias.find(r#""id":"823""#));
+    assert!(paused_job.unwrap() < open_job.unwrap(), "{alias}");
+    let group = list(gateway, "target_model_names=pool", StatusCode::OK).await;
+    let (paused_page, open_page) = (group.find(r#""id":"822""#), group.find(r#""id":"824""#));
+    assert!(paused_page.unwrap() < open_page.unwrap(), "{group}");
+    let (blocked, served) = (finished(paused_up).await, finished(open_up).await);
+    assert!(
+        blocked
+            .iter()
+            .all(|seen| signer(seen).contains("paused@paused.iam"))
+    );
+    assert!(
+        served
+            .iter()
+            .all(|seen| signer(seen).contains("open@open.iam"))
+    );
+}
+
+#[tokio::test]
+async fn live_batch_targets_concurrent() {
+    let slow = serve(page("slow-project", "831"), Duration::from_millis(1500)).unwrap();
+    let quick = serve(page("quick-project", "832"), Duration::ZERO).unwrap();
+    let impostor = serve(page("impostor-project", "833"), Duration::ZERO).unwrap();
+    let config = account(CREDENTIALS, "NAMED", "named");
+    let rows = format!(
+        "{}{}",
+        vertex(
+            "fleet",
+            "slow",
+            &format!("http://{}", slow.address),
+            "vertex_project: slow-project, vertex_credentials: 'SLOW'"
+        ),
+        vertex(
+            "fleet",
+            "quick",
+            &format!("http://{}", quick.address),
+            "vertex_project: quick-project, vertex_credentials: 'QUICK'"
+        ),
+    );
+    let server = boot(&Scenario {
+        config: format!(
+            "{config}{}",
+            account(&account(&rows, "SLOW", "slow"), "QUICK", "quick")
+        ),
+        env: BTreeMap::new(),
+    });
+    let gateway = router(Arc::clone(&server), Router::new(), Router::new());
+    let swapped = vertex(
+        "fleet",
+        "quick",
+        &format!("http://{}", impostor.address),
+        "vertex_project: impostor-project, vertex_credentials: 'IMPOSTOR'",
+    );
+    let swap = async {
+        sleep(Duration::from_millis(300)).await;
+        // the catalog changes while the slow row still waits, and the quick row already had its request
+        replace_after_startup(&server, &config, &account(&swapped, "IMPOSTOR", "impostor"));
+        upstream(quick).await
+    };
+    let listing = list(gateway, "target_model_names=fleet", StatusCode::OK);
+    let (body, seen) = join(listing, swap).await;
+    let (slow_job, quick_job) = (body.find(r#""id":"831""#), body.find(r#""id":"832""#));
+    assert!(slow_job.unwrap() < quick_job.unwrap(), "{body}");
+    assert!(signer(&seen).contains("quick@quick.iam"));
+    assert!(signer(&upstream(slow).await).contains("slow@slow.iam"));
+    let unused = finish_upstream(impostor).await;
+    assert!(matches!(unused, Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn live_batch_provider_swap() {
+    let retired = serve(page("retired-project", "841"), Duration::ZERO).unwrap();
+    let config = account(CREDENTIALS, "NAMED", "named");
+    let base = format!("http://{}", retired.address);
+    let fields = "vertex_project: retired-project, vertex_credentials: 'RETIRED'";
+    let shift = account(
+        &vertex("shift", "swap", &base, fields),
+        "RETIRED",
+        "retired",
+    );
+    let server = boot(&Scenario {
+        config: format!("{config}{shift}"),
+        env: BTreeMap::new(),
+    });
+    let gateway = router(Arc::clone(&server), Router::new(), Router::new());
+    // the same id now names an OpenAI row, and the startup Vertex transport row never answers for it
+    let openai = "  - {model_name: shift, litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-swap}, model_info: {id: swap}}\n";
+    replace_after_startup(&server, &config, openai);
+    list(gateway.clone(), "model=shift", StatusCode::BAD_REQUEST).await;
+    let body = list(gateway, "target_model_names=shift", StatusCode::OK).await;
+    assert!(body.contains(r#""data":[]"#), "{body}");
+    let unused = finish_upstream(retired).await;
+    assert!(matches!(unused, Err(FixtureError::NoRequest)));
 }

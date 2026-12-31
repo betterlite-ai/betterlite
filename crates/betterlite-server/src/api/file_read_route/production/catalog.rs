@@ -116,6 +116,11 @@ impl CredentialSource for ConfigCatalog {
             (!vertex(&fields)).then_some(fields)
         }))
     }
+
+    // LiteLLM leaves llm_router None for an empty model list, and a router installed later serves the routes from then on
+    fn installed(&self) -> bool {
+        !self.config.model_list.is_empty() || self.shared.router.get().is_some()
+    }
 }
 
 impl CredentialCatalog for ConfigCatalog {

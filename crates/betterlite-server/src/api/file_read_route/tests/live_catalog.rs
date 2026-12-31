@@ -118,21 +118,23 @@ async fn metadata(routes: &Router, path: &str) -> (StatusCode, String) {
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
-#[tokio::test]
-async fn live_file_metadata() {
+struct Mounted {
+    server: ServerState,
+    routes: Router,
+    asked: Asked,
+}
+
+// the metadata route over a recording executor, mounted before any router is installed
+fn mount(source: &str) -> Mounted {
     let env = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
     let config = ConfigLoader {
         lookup: env.clone(),
     }
-    .load(CONFIG)
+    .load(source)
     .unwrap();
     let (executor, shared) = executor_and_shared(&config, env, None);
     let server = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
     let live = &server.shared;
-    let construction = RouterConstruction::read(&live.live_secrets.lookup, &live.environment);
-    let mut parts = RouterParts::from_config(&config, false, construction);
-    parts.entries = parse_view::<Deployments>(CONFIG).unwrap().0.model_list;
-    assert!(live.router.install(ProxyRouter::build(parts).unwrap()));
     let asked = Asked::default();
     let (clock, _) = credential_parts(&config, &live.client, &live.aws_credentials);
     let mut sdk = server_sdk(&config, live);
@@ -145,7 +147,31 @@ async fn live_file_metadata() {
     let routes = Router::new()
         .route(V1_FILE_PATH, get(serve::<ConfigCatalog, ConfigGrants>))
         .with_state(Arc::new(read));
-    let router = live.router.get().unwrap();
+    Mounted {
+        server,
+        routes,
+        asked,
+    }
+}
+
+// the router CONFIG's model list builds, installed on the running server
+fn install(server: &ServerState) -> Arc<ProxyRouter> {
+    let live = &server.shared;
+    let construction = RouterConstruction::read(&live.live_secrets.lookup, &live.environment);
+    let mut parts = RouterParts::from_config(&server.config, false, construction);
+    parts.entries = parse_view::<Deployments>(CONFIG).unwrap().0.model_list;
+    assert!(live.router.install(ProxyRouter::build(parts).unwrap()));
+    live.router.get().unwrap()
+}
+
+#[tokio::test]
+async fn live_file_metadata() {
+    let Mounted {
+        server,
+        routes,
+        asked,
+    } = mount(CONFIG);
+    let router = install(&server);
     point(&router, "new");
     let (_, mismatch) = metadata(
         &routes,
@@ -173,4 +199,44 @@ async fn live_file_metadata() {
     let (missing, unknown) = metadata(&routes, NEW_FILE).await;
     assert_eq!(missing, StatusCode::BAD_REQUEST, "{unknown}");
     assert_eq!(*asked.lock().unwrap(), signed);
+}
+
+#[tokio::test]
+async fn live_file_late_router() {
+    let (startup, _) = CONFIG.split_once("model_list:").unwrap();
+    let Mounted {
+        server,
+        routes,
+        asked,
+    } = mount(startup);
+    let (absent, refused) = metadata(&routes, NEW_FILE).await;
+    assert_eq!(absent, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+    assert!(refused.contains("Router not initialized"), "{refused}");
+    point(&install(&server), "new");
+    let (_, minted) = metadata(&routes, NEW_FILE).await;
+    let signed = vec![(Some("new.json".to_owned()), Some("new-project".to_owned()))];
+    assert_eq!(*asked.lock().unwrap(), signed, "{minted}");
+}
+
+#[tokio::test]
+async fn live_file_twin_id() {
+    let Mounted {
+        server,
+        routes,
+        asked,
+    } = mount(CONFIG);
+    let router = install(&server);
+    // another group pushes the same explicit id later, so the id map now names its row
+    let mut catalog = router.catalog_snapshot();
+    let mut twin = catalog.models[catalog.id_index["1"]].clone();
+    "west".clone_into(&mut twin.model_name);
+    let name = Json::Text("new".to_owned());
+    twin.litellm_params
+        .insert("litellm_credential_name".to_owned(), name);
+    Arc::make_mut(&mut catalog).push(twin);
+    *router.catalog.write().unwrap() = catalog;
+    let old = "gs://old-bucket/litellm-vertex-files/f?model=north";
+    let (_, minted) = metadata(&routes, old).await;
+    let signed = vec![(Some("old.json".to_owned()), Some("old-project".to_owned()))];
+    assert_eq!(*asked.lock().unwrap(), signed, "{minted}");
 }

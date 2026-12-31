@@ -60,19 +60,14 @@ pub fn credentials_with_provider(
     selected_credentials(&selected, credential_list).map(Some)
 }
 
-// Deployment(**row) for a row the caller already holds, so no id or name lookup can answer with a twin; a blocked row has none.
-pub fn held_deployment(
-    row: &DeploymentSpec,
-) -> Result<Option<SelectedDeployment>, CredentialError> {
-    if is_deployment_blocked(row) {
-        return Ok(None);
-    }
+// Deployment(**row) for a row the caller already holds, so no id or name lookup can answer with a twin; the caller decides about blocked rows.
+pub fn held_deployment(row: &DeploymentSpec) -> Result<SelectedDeployment, CredentialError> {
     let read = Deployment::read(&row.litellm_params, &row.model_info)?;
     let model = read.target.model.to_owned();
-    Ok(Some(SelectedDeployment {
+    Ok(SelectedDeployment {
         deployment: row.clone(),
         model,
-    }))
+    })
 }
 
 // The projection, the named overlay, then the restored model and provider, all from the one selected row.

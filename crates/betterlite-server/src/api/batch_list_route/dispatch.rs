@@ -10,10 +10,13 @@ use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
-use betterlite_core::api::file_credentials::routing::authorized_credentials;
+use betterlite_core::api::file_credentials::routing::{
+    AuthorizedCredentialsError, authorize_model_for_key, authorized_credentials,
+};
 use betterlite_core::api::file_credentials::team::{TeamCredentialError, apply_team_credentials};
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
+use futures_util::future::join_all;
 use std::sync::Arc;
 pub(super) enum ModelListKind {
     Model,
@@ -40,33 +43,50 @@ pub(super) async fn list_model_or_target(
         max_recurse_depth,
         kind,
     } = request;
-    let targets = match &kind {
-        ModelListKind::Model => Vec::new(),
-        ModelListKind::Target => match target_ids(state, model) {
-            Ok(ids) => ids,
-            Err(response) => return *response,
-        },
+    let Some(caller) = principal else {
+        return response::no_router_failure();
     };
-    let credentials = match authorized_model_credentials(
-        state,
-        principal,
+    let catalog = credentials::RouteCatalog {
+        server: &state.server,
+    };
+    let grants = credentials::RouteModelGrant {
         rule,
         max_recurse_depth,
-        model,
-    )
-    .await
-    {
-        Ok(credentials) => credentials,
-        Err(response) => return *response,
     };
     match kind {
-        ModelListKind::Target => list_target_deployments(state, input, targets).await,
-        ModelListKind::Model => list_model_page(state, input, model, credentials).await,
+        ModelListKind::Model => {
+            match authorized_credentials(Some(&catalog), &grants, model, caller, "batch listing")
+                .await
+            {
+                Ok(credentials) => list_model_page(state, input, model, credentials).await,
+                Err(error) => credentials::failure_response(error, model),
+            }
+        }
+        // the target group's name is granted on its own, so a blocked or missing first row never decides the listing
+        ModelListKind::Target => {
+            if let Err(error) =
+                authorize_model_for_key(Some(&catalog), &grants, model, caller).await
+            {
+                let denied = AuthorizedCredentialsError::Unauthorized(error);
+                return credentials::failure_response(denied, model);
+            }
+            match target_inputs(state, input, model) {
+                Ok(inputs) => list_target_deployments(state, inputs).await,
+                Err(failure) => *failure,
+            }
+        }
     }
 }
-// Router.alist_batches: get_model_list's rows for the first target group, each listed by its own ID; Err carries the reply to send now
-fn target_ids(state: &BatchListRouteState, model: &str) -> Result<Vec<String>, Box<Response>> {
-    let ids: Vec<String> = match state.server.shared.router.get() {
+// Router.alist_batches: every get_model_list row of the first target group, resolved from the row itself before any request leaves
+fn target_inputs(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    model: &str,
+) -> Result<Vec<transport::ProviderInput>, Box<Response>> {
+    let catalog = credentials::RouteCatalog {
+        server: &state.server,
+    };
+    let found: Vec<JsonObject> = match state.server.shared.router.get() {
         Some(router) => {
             let (snapshot, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
             let lookup = router.catalog_queries(&snapshot, &indexes).lookup;
@@ -80,47 +100,39 @@ fn target_ids(state: &BatchListRouteState, model: &str) -> Result<Vec<String>, B
                 ))
             })?;
             rows.iter()
-                .filter_map(|row| row.id().map(str::to_owned))
+                .filter_map(|row| catalog.target_fields(row).ok().flatten())
                 .collect()
         }
         None => {
             let rows = state.server.executor.deployments.iter();
             let group = rows.filter(|deployment| deployment.model_group == model);
             group
-                .map(|deployment| deployment.model_id.clone())
+                .filter(|deployment| credentials::provider_name(&deployment.provider) == "openai")
+                .map(credentials::credentials_for_deployment)
                 .collect()
         }
     };
-    if ids.is_empty() {
-        return Err(Box::new(
-            Json(BatchListRouteResult::merged(Vec::new())).into_response(),
-        ));
-    }
-    Ok(ids)
-}
-async fn list_target_deployments(
-    state: &BatchListRouteState,
-    input: &BatchListRouteInput,
-    ids: Vec<String>,
-) -> Response {
-    let catalog = credentials::RouteCatalog {
-        server: &state.server,
-    };
-    let mut pages = Vec::with_capacity(ids.len());
-    for id in ids {
-        let Ok(Some(data)) = catalog.target_fields(&id) else {
-            continue;
-        };
+    let mut inputs = Vec::with_capacity(found.len());
+    for data in found {
         let provider = match credentials::text_field(&data, "custom_llm_provider").as_deref() {
             Some("openai") => "openai",
             Some("vertex_ai") => "vertex_ai",
             Some(_) | None => continue,
         };
-        let provider_input = credential_input(state, input, provider, data);
-        if let Ok(page) = run_provider_page(state, provider_input).await {
-            pages.push(page);
-        }
+        inputs.push(credential_input(state, input, provider, data));
     }
+    Ok(inputs)
+}
+// asyncio.gather: every row's request starts at once, and the pages that answered merge in catalog order
+async fn list_target_deployments(
+    state: &BatchListRouteState,
+    inputs: Vec<transport::ProviderInput>,
+) -> Response {
+    let calls = inputs
+        .into_iter()
+        .map(|provider_input| run_provider_page(state, provider_input));
+    let answered = join_all(calls).await.into_iter();
+    let pages = answered.filter_map(Result::ok).collect();
     Json(BatchListRouteResult::merged(pages)).into_response()
 }
 fn credential_input(
@@ -149,35 +161,7 @@ async fn list_model_page(
 ) -> Response {
     let provider = credentials::text_field(&credentials, "custom_llm_provider")
         .unwrap_or_else(|| String::from("openai"));
-    let provider_input = credential_input(state, input, &provider, credentials);
-    match run_provider_page(state, provider_input).await {
-        Ok(page) => Json(page.encode_for_model(model)).into_response(),
-        Err(error) => transport::failure_response(&error),
-    }
-}
-async fn authorized_model_credentials(
-    state: &BatchListRouteState,
-    principal: Option<&Principal>,
-    rule: Arc<ModelPatternRule>,
-    max_recurse_depth: i64,
-    model: &str,
-) -> Result<JsonObject, Box<Response>> {
-    if state.server.executor.deployments.is_empty() {
-        return Err(Box::new(response::no_router_failure()));
-    }
-    let Some(caller) = principal else {
-        return Err(Box::new(response::no_router_failure()));
-    };
-    let catalog = credentials::RouteCatalog {
-        server: &state.server,
-    };
-    let grants = credentials::RouteModelGrant {
-        rule,
-        max_recurse_depth,
-    };
-    authorized_credentials(Some(&catalog), &grants, model, caller, "batch listing")
-        .await
-        .map_err(|error| Box::new(credentials::failure_response(error, model)))
+    list_credential_page(state, input, &provider, credentials, Some(model)).await
 }
 pub(super) async fn list_provider_page(
     state: &BatchListRouteState,
@@ -185,9 +169,6 @@ pub(super) async fn list_provider_page(
     provider: &str,
     principal: Option<&Principal>,
 ) -> Response {
-    if state.server.executor.deployments.is_empty() {
-        return response::no_router_failure();
-    }
     let data = match provider_data(state, input, provider, principal) {
         Ok(data) => data,
         Err(error) => {
@@ -195,9 +176,21 @@ pub(super) async fn list_provider_page(
             return response::proxy_failure("internal_server_error", None, "500", &text);
         }
     };
+    list_credential_page(state, input, provider, data, None).await
+}
+async fn list_credential_page(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    provider: &str,
+    data: JsonObject,
+    model: Option<&str>,
+) -> Response {
     let provider_input = credential_input(state, input, provider, data);
     match run_provider_page(state, provider_input).await {
-        Ok(page) => Json(page).into_response(),
+        Ok(page) => match model {
+            Some(model_name) => Json(page.encode_for_model(model_name)).into_response(),
+            None => Json(page).into_response(),
+        },
         Err(error) => transport::failure_response(&error),
     }
 }

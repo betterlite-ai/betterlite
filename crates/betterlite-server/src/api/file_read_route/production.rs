@@ -53,13 +53,10 @@ pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn state(config: &Config, live: &Arc<Shared>, redact: Arc<Redactor>) -> ProductionState {
-    // LiteLLM leaves llm_router None when the model list is empty, and every router-based branch answers for that
-    let catalog = (!config.model_list.is_empty()).then(|| {
-        Arc::new(ConfigCatalog {
-            config: config.clone(),
-            shared: Arc::clone(live),
-        })
-    });
+    let catalog = Some(Arc::new(ConfigCatalog {
+        config: config.clone(),
+        shared: Arc::clone(live),
+    }));
     FileReadState {
         pre_call: Arc::new(PreCallStep::<ReadKey>::standalone(
             PreCallSettings::default(),
