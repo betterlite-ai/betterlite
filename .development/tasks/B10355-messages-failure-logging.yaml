@@ -95,5 +95,5 @@ pitfalls:
   - "Run the call step before the hook; the hook pops the logging object from the data it gets."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2300
   max_new_expects: 0
