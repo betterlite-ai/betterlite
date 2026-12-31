@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Extension;
+use axum::body::to_bytes;
 use axum::extract::{Query, State};
 use axum::http::{StatusCode, Uri};
 use betterlite_analytics::canonical_date::InvalidDateRange;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_server_management::team_activity::error::TeamActivityError;
 use betterlite_server_management::team_activity::scope::{ApiKeyFilter, TeamDailyActivityScope};
+use betterlite_server_management::team_request_contracts::spend::TeamUserSpendResponse;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 
@@ -236,5 +238,54 @@ async fn team_activity_reads_the_replica() {
     assert_eq!(page_keys(&state, &query).await, ["replica-key"]);
     pair.degrade();
     assert_eq!(page_keys(&state, &query).await, ["writer-key"]);
+    pair.close().await;
+}
+
+async fn spend_row(state: &Arc<TeamActivityState>) -> (String, Option<String>) {
+    let query = SpendByUserParams {
+        team_ids: Some("team-1".to_owned()),
+        start_date: Some("2026-08-01".to_owned()),
+        end_date: Some("2026-08-01".to_owned()),
+    };
+    let response = Box::pin(team_spend_by_user(
+        State(Arc::clone(state)),
+        Some(Extension(master_caller())),
+        Query(query),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body: TeamUserSpendResponse = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.results.len(), 1);
+    let row = body.results.into_iter().next().unwrap();
+    (row.user_id, row.team_alias)
+}
+
+#[tokio::test]
+async fn spend_by_user_reads_logs_and_team_from_the_same_side() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(SIDE_SPEND).await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_SpendLogs"
+           (request_id, call_type, "user", team_id, "startTime", "endTime", spend,
+            prompt_tokens, completion_tokens, total_tokens)
+           VALUES ('request', 'completion', 'SIDE-user', 'team-1', '2026-08-01', '2026-08-01', 1, 2, 1, 3)"#,
+    )
+    .await;
+    let server = state_over(&empty_config(), Some(pair.stores.clone()));
+    let state = Arc::new(TeamActivityState {
+        database: Some(pair.stores.clone()),
+        users: server.auth_key_validation.user_lookup(&server, None),
+    });
+    assert_eq!(
+        spend_row(&state).await,
+        ("replica-user".to_owned(), Some("replica-team".to_owned()))
+    );
+    pair.degrade();
+    assert_eq!(
+        spend_row(&state).await,
+        ("writer-user".to_owned(), Some("writer-team".to_owned()))
+    );
     pair.close().await;
 }

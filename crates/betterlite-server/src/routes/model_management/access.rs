@@ -28,7 +28,7 @@ impl RouteAccess<'_> {
         let Some(stores) = self.state.stores.as_ref() else {
             return Vec::new();
         };
-        let Ok(session) = stores.writer.session().await else {
+        let Ok(session) = stores.read_target().session().await else {
             return Vec::new();
         };
         let tables = PgAccessGroupTables { client: &session };
@@ -131,7 +131,7 @@ impl AccessLookups for RouteAccess<'_> {
         let Some(stores) = self.state.stores.as_ref() else {
             return Vec::new();
         };
-        let Ok(session) = stores.writer.session().await else {
+        let Ok(session) = stores.read_target().session().await else {
             return Vec::new();
         };
         let tables = PgAccessGroupTables { client: &session };
@@ -150,7 +150,7 @@ impl AccessLookups for RouteAccess<'_> {
     // resolve_agent_access_group_ceiling: None when the agent has no groups, else their union.
     async fn agent_ceiling(&self, agent_id: &str) -> Option<BTreeSet<String>> {
         let stores = self.state.stores.as_ref()?;
-        let agents = get_all_agents_from_db(&stores.writer).await.ok()?;
+        let agents = get_all_agents_from_db(stores.read_target()).await.ok()?;
         let agent = agents
             .into_iter()
             .find(|agent| agent.agent_id == agent_id)?;

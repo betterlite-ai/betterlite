@@ -174,7 +174,7 @@ impl BlockStore for LiveDeps {
         let Some(stores) = self.stores.as_ref() else {
             return Err(ReadError::Unavailable);
         };
-        let text = read_team_text(&stores.writer, RECORD_SQL, team_id).await?;
+        let text = read_team_text(stores.read_target(), RECORD_SQL, team_id).await?;
         text.map(|body| decode_team(&body)).transpose()
     }
 
@@ -244,7 +244,11 @@ impl AvailableReads for LiveDeps {
 
     async fn teams_by_ids(&self, team_ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, ReadError> {
         let stores = self.stores.as_ref().ok_or(ReadError::Unavailable)?;
-        let client = stores.writer.session().await.map_err(ReadError::Session)?;
+        let client = stores
+            .read_target()
+            .session()
+            .await
+            .map_err(ReadError::Session)?;
         let ids: Vec<String> = team_ids.to_vec();
         let rows = client
             .query(TEAMS_SQL, &[&ids])

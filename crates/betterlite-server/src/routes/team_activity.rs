@@ -206,7 +206,7 @@ async fn team_spend_by_user(
     .await?;
     let caller_user_id = key_identity(auth).user_id.unwrap_or_default();
     let response = team_user_spend_response(
-        &stores.writer,
+        stores.read_target(),
         &scope,
         validated.start_date,
         validated.end_date,

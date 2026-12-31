@@ -34,7 +34,7 @@ use crate::auth::route_match::{RouteMatchError, admit};
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::fixtures::harness::{Harness, actor_auth, call, parent_span};
 use crate::management_effects::fixtures::journal::Effect;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{ReplicaPair, empty_config, state_for, state_over};
 use crate::state::ServerState;
 
 use super::live::LiveDeps;
@@ -331,6 +331,30 @@ async fn block_and_unblock_write_the_path_flag() {
     assert!(blocked.0.team.fields.base.blocked);
     pool.close();
     fixture.close_async().await.expect("fixture close");
+}
+
+#[tokio::test]
+async fn team_state_reads_follow_the_replica_but_block_writes_use_the_writer() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, blocked)
+           VALUES ('team-a', 'SIDE', false)"#,
+    )
+    .await;
+    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let live = LiveDeps::resolve(&state);
+    let ids = ["team-a".to_owned()];
+    let updated = live.set_blocked("team-a", true).await.unwrap().unwrap();
+    assert!(updated.fields.base.blocked);
+    assert_eq!(updated.fields.base.team_alias.as_deref(), Some("writer"));
+    let replica = live.record("team-a").await.unwrap().unwrap();
+    assert!(!replica.fields.base.blocked);
+    assert_eq!(replica.fields.base.team_alias.as_deref(), Some("replica"));
+    assert_eq!(live.teams_by_ids(&ids).await.unwrap(), [replica]);
+    pair.degrade();
+    assert_eq!(live.record("team-a").await.unwrap(), Some(updated.clone()));
+    assert_eq!(live.teams_by_ids(&ids).await.unwrap(), [updated]);
+    pair.close().await;
 }
 
 fn auth_source(fields: &str) -> UserAPIKeyAuth {

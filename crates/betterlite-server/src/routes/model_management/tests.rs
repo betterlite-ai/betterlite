@@ -10,7 +10,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::agent_access::error::AgentAccessError;
 use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
@@ -22,6 +22,7 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_deprecation::types::ModelDeprecationResponse;
+use betterlite_server_management::model_listing::access::{AccessLookups as _, TeamListing};
 use betterlite_server_management::model_management::ports::GroupInfoPorts as _;
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
@@ -30,13 +31,14 @@ use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
 use rstest::rstest;
 use tower::ServiceExt as _;
 
+use super::access::RouteAccess;
 use super::ports::RoutePorts;
 use super::routes;
 use super::state::RouteState;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::auth_context::testing::caller_through_key_stage;
-use crate::routes::tests::{empty_config, snapshot_over, state_for};
+use crate::routes::tests::{ReplicaPair, empty_config, snapshot_over, state_for, state_over};
 use crate::state::ServerState;
 
 const CONFIG: &str = "
@@ -242,6 +244,50 @@ fn stored_dates(bytes: &Bytes) -> Vec<String> {
         .filter(|info| info.model_name == "stored")
         .map(|info| info.deprecation_date.to_string())
         .collect()
+}
+
+#[tokio::test]
+async fn model_grants_and_agent_ceiling_follow_replica_availability() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_AccessGroupTable"
+               (access_group_id, access_group_name, access_model_names, assigned_team_ids)
+           VALUES ('group', 'Readers', ARRAY['SIDE-model'], ARRAY['team']);
+           INSERT INTO "LiteLLM_AgentsTable"
+               (agent_id, agent_name, agent_card_params, created_by, updated_by, access_group_ids)
+           VALUES ('SIDE-bot', 'bot', '{}', 'seed', 'seed', ARRAY['group'])"#,
+    )
+    .await;
+    let server = state_over(&empty_config(), Some(pair.stores.clone()));
+    let state = RouteState::from_state(&server);
+    let access = RouteAccess { state: &state };
+    let fields = serde_json::from_str(r#"{"access_group_ids":["group"]}"#).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let team = TeamListing {
+        team_id: "team".to_owned(),
+        models: Vec::new(),
+        access_group_ids: vec!["group".to_owned()],
+    };
+    assert_grants(&access, &key, &team, "replica").await;
+    pair.degrade();
+    assert_grants(&access, &key, &team, "writer").await;
+    pair.close().await;
+}
+
+async fn assert_grants(
+    access: &RouteAccess<'_>,
+    key: &UserAPIKeyAuth,
+    team: &TeamListing,
+    side: &str,
+) {
+    let expected = [format!("{side}-model")];
+    assert_eq!(access.team_access_group_models(Some(team)).await, expected);
+    assert_eq!(
+        access.key_access_group_models(key, Some(team)).await,
+        expected
+    );
+    let ceiling = access.agent_ceiling(&format!("{side}-bot")).await;
+    assert_eq!(ceiling, Some(BTreeSet::from(expected)));
 }
 
 #[tokio::test]
