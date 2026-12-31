@@ -17,7 +17,6 @@ use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::operations::tests::{
     STABILITY_REPLY, answering, body, loaded, parsed, reads, recorded,
 };
-use crate::routing::simple_shuffle::pick_deployment;
 
 const OPENAI_REPLY: &str =
     r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"total_tokens":3}}"#;
@@ -34,7 +33,10 @@ async fn edited(
     calls: &ImageCalls,
     options: &ImageParams,
 ) -> Result<ImageEditResult, ImageRouteFailure> {
-    let deployment = pick_deployment(&calls.executor, "image-model")
+    let deployment = calls
+        .executor
+        .deployments
+        .first()
         .expect("the deployment")
         .clone();
     let image = [ImageEditFile {
@@ -187,7 +189,7 @@ async fn edit_route_gemini_edit_answers_the_missing_config_error() {
         Some("sk-gemini"),
     );
     let (route, _reader) = recorded(&config, &[]);
-    let deployment = pick_deployment(&route.executor, "image-model").expect("the deployment");
+    let deployment = route.executor.deployments.first().expect("the deployment");
     let image = [ImageEditFile {
         content: b"abc".to_vec(),
         name: None,
@@ -284,7 +286,10 @@ async fn edit_route_recraft_edit_sends_a_named_upload_as_image_png() {
         content: b"abc".to_vec(),
         name: Some(String::from("a.png")),
     }];
-    let deployment = pick_deployment(&route.executor, "image-model")
+    let deployment = route
+        .executor
+        .deployments
+        .first()
         .expect("the deployment")
         .clone();
     let files = ImageEditFiles {

@@ -27,7 +27,6 @@ use serde_json::Number;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::api::image_routes::ImageCalls;
-use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::chat_setup::chat_executor;
 
 use super::GenerationSetup;
@@ -132,7 +131,10 @@ async fn generated(
     calls: &ImageCalls,
     optional: &IndexMap<String, Json>,
 ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-    let deployment = pick_deployment(&calls.executor, "image-model")
+    let deployment = calls
+        .executor
+        .deployments
+        .first()
         .expect("the deployment")
         .clone();
     GenerationPort::generate(calls, deployment, "a lighthouse", optional).await

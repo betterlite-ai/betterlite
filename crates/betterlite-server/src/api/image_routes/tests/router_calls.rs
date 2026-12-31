@@ -1,5 +1,17 @@
+use super::{caller, error_field, field_text};
+use crate::api::image_routes::operations::tests::STABILITY_REPLY;
+use crate::routes::tests::executor_and_shared;
+use crate::state::ServerState;
+use betterlite_auth::auth_identity::records::SourceKey;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::settings::JsonValue;
+use futures_util::FutureExt as _;
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::time::timeout;
 
 use axum::Extension;
 use axum::body::Body;
@@ -16,9 +28,10 @@ use super::{
 use crate::api::llm_api_exception::logged_model_id;
 use crate::app::inference::router_calls::router_calls;
 
-const HEADERS: [(&str, &str); 2] = [
+const HEADERS: [(&str, &str); 3] = [
     ("content-type", "application/json"),
     ("x-request-id", "upstream-id"),
+    ("x-ratelimit-remaining-requests", "7"),
 ];
 const FAILED: &str = r#"{"error":{"message":"provider failed","type":"server_error"}}"#;
 
@@ -62,15 +75,17 @@ async fn send(fixture: &Fixture, request: Request<Body>) -> Answer {
     answer(fixture.router.clone().oneshot(request).await.unwrap()).await
 }
 
-fn assert_retry(answered: &Answer, model_id: &str) {
+fn assert_success(answered: &Answer, model_id: &str) {
     let headers = &answered.headers;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
-    assert_eq!(headers["x-litellm-attempted-retries"], "1");
     assert_eq!(headers["x-litellm-model-id"], model_id);
-    assert_eq!(headers["llm_provider-x-request-id"], "upstream-id");
     assert!(headers.contains_key("x-litellm-response-duration-ms"));
-    let body = answered.body.as_ref().unwrap();
-    assert!(body.get("_hidden_params").is_none());
+    let expected:JsonValue=serde_json::from_str(r#"{
+        "created":1,"data":[{"b64_json":"YQ==","url":null,"revised_prompt":null,"provider_specific_fields":null}],
+        "usage":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"total_tokens":0},
+        "background":null,"quality":null,"output_format":null,"size":null
+    }"#).unwrap();
+    assert_eq!(answered.body.as_ref(), Some(&expected));
 }
 
 fn replies() -> Vec<Vec<u8>> {
@@ -85,10 +100,16 @@ async fn generation_retries_without_request_state() {
     let upstream = serve_each(replies()).unwrap();
     let fixture = fixture(upstream.address, "num_retries: 1");
     let result = send(&fixture, generate()).await;
-    assert_retry(&result, "picked");
+    assert_success(&result, "picked");
+    assert!(!result.headers.contains_key("x-litellm-attempted-retries"));
+    assert!(!result.headers.contains_key("llm_provider-x-request-id"));
+    assert!(
+        !result
+            .headers
+            .contains_key("x-ratelimit-remaining-requests")
+    );
     let cost = header_of(&result.headers, "x-litellm-response-cost").unwrap();
     assert!(cost.parse::<Decimal>().unwrap() >= Decimal::ZERO);
-    assert!(lock(&fixture.hooks.logging).is_none());
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].body, sent[1].body);
@@ -100,7 +121,10 @@ async fn edit_reuses_the_uploads_and_stamps_the_request() {
     let upstream = serve_each(replies()).unwrap();
     let fixture = fixture(upstream.address, "num_retries: 1");
     let result = send(&fixture, edit()).await;
-    assert_retry(&result, "edited");
+    assert_success(&result, "edited");
+    assert_eq!(result.headers["x-litellm-attempted-retries"], "1");
+    assert_eq!(result.headers["llm_provider-x-request-id"], "upstream-id");
+    assert_eq!(result.headers["x-litellm-model-name"], "openai/gpt-image-1");
     let logging = lock(&fixture.hooks.logging)
         .as_ref()
         .map(Arc::clone)
@@ -127,12 +151,7 @@ async fn edit_reuses_the_uploads_and_stamps_the_request() {
 
 #[tokio::test]
 async fn edit_error_releases_files_and_projects_provider_headers() {
-    let headers = [
-        HEADERS[0],
-        HEADERS[1],
-        ("x-ratelimit-remaining-requests", "7"),
-    ];
-    let upstream = serve_each(vec![reply("400 Bad Request", &headers, FAILED)]).unwrap();
+    let upstream = serve_each(vec![reply("400 Bad Request", &HEADERS, FAILED)]).unwrap();
     let fixture = fixture(upstream.address, "num_retries: 0");
     let result = send(&fixture, edit()).await;
     assert_envelope(&result, (400, "invalid_request_error"));
@@ -152,7 +171,7 @@ async fn generation_falls_back_to_another_group() {
     );
     let result = send(&fixture, generate()).await;
     assert_eq!(result.status, 200, "{:?}", result.body);
-    assert_eq!(result.headers["x-litellm-attempted-fallbacks"], "1");
+    assert!(!result.headers.contains_key("x-litellm-attempted-fallbacks"));
     assert_eq!(result.headers["x-litellm-model-id"], "edited");
     let requests = upstream.finish().unwrap();
     assert!(requests[0].body.contains("dall-e-3"));
@@ -225,4 +244,184 @@ async fn explicit_credentials_run_direct_without_a_router() {
     assert_eq!(result.status, 200, "{:?}", result.body);
     let sent = upstream.finish().unwrap();
     assert!(sent[0].head.to_lowercase().contains("bearer direct"));
+}
+
+fn edit_fixture(address: SocketAddr, model: &str, extra: &str) -> Fixture {
+    let source = format!(
+        "model_list:
+  - model_name: art
+    model_info: {{id: edited}}
+    litellm_params:
+      model: {model}
+      api_base: http://{address}
+      api_key: sk-test-key
+      {extra}
+router_settings: {{num_retries: 0}}"
+    );
+    let config = load(&source);
+    Fixture::new(&config, executor(&config))
+}
+
+#[tokio::test]
+async fn azure_edit_keeps_http_headers_and_ignores_forged_metadata() {
+    let forged = r#"{"created":1,"data":[{"b64_json":"YQ=="}],"_hidden_params":{"response_cost":12345,"additional_headers":{"x-litellm-fake":"spoof"}}}"#;
+    let upstream = serve_each(vec![
+        reply("200 OK", &HEADERS, forged),
+        reply("400 Bad Request", &HEADERS, FAILED),
+    ])
+    .unwrap();
+    let fixture = edit_fixture(
+        upstream.address,
+        "azure/my-edits",
+        "api_version: '2024-02-01'",
+    );
+    let success = send(&fixture, edit()).await;
+    assert_success(&success, "edited");
+    assert!(!success.headers.contains_key("x-litellm-fake"));
+    assert_ne!(
+        header_of(&success.headers, "x-litellm-response-cost").as_deref(),
+        Some("12345")
+    );
+    let failure = send(&fixture, edit()).await;
+    assert_eq!(failure.status, 400, "{:?}", failure.body);
+    for result in [success, failure] {
+        assert_eq!(result.headers["llm_provider-x-request-id"], "upstream-id");
+        assert_eq!(result.headers["x-ratelimit-remaining-requests"], "7");
+    }
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn priced_edit_merges_the_adapter_cost_and_http_headers() {
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, STABILITY_REPLY)]).unwrap();
+    let fixture = edit_fixture(upstream.address, "stability/inpaint", "");
+    let result = send(&fixture, edit()).await;
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    assert_eq!(
+        result.headers["llm_provider-x-litellm-response-cost"],
+        "0.005"
+    );
+    assert_eq!(result.headers["llm_provider-x-request-id"], "upstream-id");
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn edit_sends_deployment_headers_and_multipart_body_fields() {
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
+    let fixture = edit_fixture(
+        upstream.address,
+        "openai/gpt-image-1",
+        "extra_headers: {x-vendor-id: tenant}\n      extra_body: {vendor: custom}",
+    );
+    let result = send(&fixture, edit()).await;
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    let mut requests = upstream.finish().unwrap();
+    let request = requests.pop().unwrap();
+    let captured = Captured {
+        head: request.head.to_lowercase(),
+        body: request.body.into_bytes(),
+    };
+    assert!(captured.head.contains("x-vendor-id: tenant"));
+    let form = form_of(&captured);
+    assert_eq!(field_text(&form, "vendor").as_deref(), Some("custom"));
+    assert_eq!(field_text(&form, "extra_headers"), None);
+    assert_eq!(field_text(&form, "extra_body"), None);
+}
+
+#[tokio::test]
+async fn generation_selects_the_cli_model_before_pre_call() {
+    let mut fixture = fixture("127.0.0.1:1".parse().unwrap(), "num_retries: 0");
+    let config = &fixture.server.config;
+    let (client, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
+    shared.cli.user_model = Some("cli".to_owned());
+    let server = Arc::new(ServerState::new(config, Arc::new(client), Arc::new(shared)));
+    fixture.router = mount(Arc::clone(&fixture.state)).layer(Extension(server));
+    for (path, body) in [
+        (
+            "/openai/deployments/path/images/generations",
+            r#"{"model":"body"}"#,
+        ),
+        ("/images/generations", "{}"),
+    ] {
+        let response = send(&fixture, generation_request(path, body)).await;
+        assert_eq!(response.status, 500);
+        let records = fixture.generation.records();
+        assert_eq!(records.last().unwrap().data["model"], "cli");
+    }
+}
+
+#[tokio::test]
+async fn generation_preserves_provider_error_fields() {
+    let body = r#"{"error":{"message":"unsupported size","type":"invalid_request_error","param":"size","code":null}}"#;
+    let upstream = serve_each(vec![reply("400 Bad Request", &HEADERS, body)]).unwrap();
+    let fixture = fixture(upstream.address, "num_retries: 0");
+    let result = send(&fixture, generate()).await;
+    assert_eq!(result.status, 400);
+    assert_eq!(error_field(&result, "type"), "invalid_request_error");
+    assert_eq!(error_field(&result, "param"), "size");
+    assert_eq!(error_field(&result, "code"), "400");
+    assert_eq!(
+        error_field(&result, "message"),
+        "OpenAIException - unsupported size"
+    );
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn content_policy_rejection_uses_the_policy_fallback() {
+    let policy = r#"{"error":{"message":"Your request was rejected as a result of the safety system","type":"invalid_request_error"}}"#;
+    for (request, group, target, expected) in [
+        (generate(), "pictures", "art", "edited"),
+        (edit(), "art", "pictures", "picked"),
+    ] {
+        let upstream = serve_each(vec![
+            reply("400 Bad Request", &HEADERS, policy),
+            reply("200 OK", &HEADERS, ANSWER),
+        ])
+        .unwrap();
+        let settings =
+            format!("num_retries: 0\n  content_policy_fallbacks: [{{{group}: [{target}]}}]");
+        let fixture = fixture(upstream.address, &settings);
+        let result = send(&fixture, request).await;
+        assert_eq!(result.status, 200, "{:?}", result.body);
+        assert_eq!(result.headers["x-litellm-model-id"], expected);
+        assert_eq!(upstream.finish().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn fallback_never_contacts_a_target_outside_the_key_grants() {
+    for (mut request, group, target) in
+        [(generate(), "pictures", "art"), (edit(), "art", "pictures")]
+    {
+        let primary = serve_each(vec![reply("500 Failed", &HEADERS, FAILED)]).unwrap();
+        let denied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = format!(
+            "general_settings: {{enforce_fallback_model_access: true}}
+model_list:
+  - model_name: {group}
+    litellm_params: {{model: openai/gpt-image-1, api_base: 'http://{}', api_key: primary}}
+  - model_name: {target}
+    litellm_params: {{model: openai/gpt-image-1, api_base: 'http://{}', api_key: denied}}
+router_settings: {{num_retries: 0, fallbacks: [{{{group}: [{target}]}}]}}",
+            primary.address,
+            denied.local_addr().unwrap()
+        );
+        let config = load(&source);
+        let fixture = Fixture::new(&config, executor(&config));
+        let fields =
+            serde_json::from_str(&format!(r#"{{"token":"sk-narrow","models":["{group}"]}}"#))
+                .unwrap();
+        let mut auth = caller();
+        auth.principal.source_key = SourceKey(Some(
+            UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap(),
+        ));
+        request.extensions_mut().insert(auth);
+        let result = timeout(Duration::from_secs(5), send(&fixture, request))
+            .await
+            .unwrap();
+        assert_eq!(result.status, 500, "{:?}", result.body);
+        assert!(denied.accept().now_or_never().is_none());
+        assert_eq!(primary.finish().unwrap().len(), 1);
+    }
 }

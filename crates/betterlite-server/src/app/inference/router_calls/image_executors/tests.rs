@@ -2,23 +2,30 @@
 
 use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{
-    GenericCallExecutor as _, GenericOutcome, GenericRequest,
-};
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 
-use super::{answering_upstream, fallback_config, installed, json_request, object, router_calls};
+use super::{
+    answering_upstream, caller, fallback_config, installed, json_map, json_request, object,
+    router_calls,
+};
+use crate::api::image_routes::provider::GENERATE;
 use crate::app::inference::router_calls::image_executors::image_executors;
 use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
+use crate::app::inference::router_calls::{call_ports, single_calls};
 use crate::app::inference::router_completion::proxy_seam;
+use crate::app::inference::router_routing::image_routing;
+use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
+use crate::state::ServerState;
+use async_trait::async_trait;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve_each;
+use std::sync::{Arc, Mutex};
 
 #[tokio::test]
 async fn generation_uses_startup_credentials_by_id() {
     let upstream = answering_upstream(r#"{"created":1,"data":[{"url":"answer"}]}"#);
-    let config = fallback_config(
-        ["openai/dall-e-2", "openai/dall-e-3"],
-        upstream.address,
-        upstream.address,
-    );
+    let config = fallback_config(["openai/dall-e-3"; 2], upstream.address, upstream.address)
+        .replacen("deployment-key", "other-key", 1);
     let state = installed(&config);
     let calls = router_calls(&state).unwrap();
     let request = GenericRequest {
@@ -83,10 +90,96 @@ fn concurrent_uploads_with_the_same_call_id_stay_separate() {
     let first = uploads.insert("shared", "first");
     let second = uploads.insert("shared", "second");
     assert_eq!(first.key, "shared");
+    assert_eq!(second.key, "shared#");
     assert_eq!(*uploads.get(&second.key).unwrap(), "second");
     drop(second);
     assert_eq!(*uploads.get(&first.key).unwrap(), "first");
     drop(first);
     let missing = uploads.get("shared").unwrap_err();
     assert!(missing.to_string().contains("upload"), "{missing}");
+}
+
+struct ObserveGeneration {
+    inner: Arc<dyn GenericCallExecutor>,
+    observed: Mutex<Vec<(bool, bool)>>,
+}
+
+#[async_trait]
+impl GenericCallExecutor for ObserveGeneration {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        self.observed
+            .lock()
+            .unwrap()
+            .push((request.logging.is_some(), request.caller.is_some()));
+        self.inner.call(request).await
+    }
+}
+
+#[tokio::test]
+async fn generation_attempts_retain_the_caller_without_logging_and_count_router_hops() {
+    for (settings, header) in [
+        ("num_retries: 1", "x-litellm-attempted-retries"),
+        (
+            "num_retries: 0\n  fallbacks: [{primary: [backup]}]",
+            "x-litellm-attempted-fallbacks",
+        ),
+    ] {
+        let headers = [("content-type", "application/json")];
+        let upstream = serve_each(vec![
+            reply(
+                "500 Failed",
+                &headers,
+                r#"{"error":{"message":"failed","type":"server_error"}}"#,
+            ),
+            reply(
+                "200 OK",
+                &headers,
+                r#"{"created":1,"data":[{"url":"answer"}]}"#,
+            ),
+        ])
+        .unwrap();
+        let config = fallback_config(
+            ["openai/dall-e-3", "openai/dall-e-2"],
+            upstream.address,
+            upstream.address,
+        );
+        let (models, _) = config.split_once("router_settings:").unwrap();
+        let state = installed(&format!(
+            "{models}router_settings:\n  retry_after: 0\n  {settings}\n"
+        ));
+        let (route, observer) = observed_generation(&state);
+        let args = json_map(r#"{"model":"primary","prompt":"paint","litellm_call_id":"caller"}"#);
+        let MessagesOutcome::Message { hidden, .. } =
+            route.route_call(args, false, None).await.unwrap()
+        else {
+            panic!("expected a generated image")
+        };
+        assert_eq!(hidden["additional_headers"][header], 1_i64);
+        assert_eq!(*observer.observed.lock().unwrap(), [(false, true); 2]);
+        assert_eq!(upstream.finish().unwrap().len(), 2);
+    }
+}
+
+fn observed_generation(
+    state: &Arc<ServerState>,
+) -> (Arc<dyn MessagesRouting>, Arc<ObserveGeneration>) {
+    let seam = proxy_seam(state).unwrap();
+    let mut calls = router_calls(state).unwrap();
+    let ports = call_ports(state, &seam, &calls.completion).unwrap();
+    let (_, entries) = image_executors(state, &seam).unwrap();
+    let (name, inner) = entries
+        .into_iter()
+        .find(|(name, _)| name == GENERATE)
+        .unwrap();
+    let observer = Arc::new(ObserveGeneration {
+        inner,
+        observed: Mutex::default(),
+    });
+    calls.single = single_calls(
+        &ports,
+        vec![(name, Arc::<ObserveGeneration>::clone(&observer))],
+    )
+    .unwrap();
+    let route = image_routing(GENERATE, &state.shared.router, &calls, &caller()).unwrap();
+    (route, observer)
 }

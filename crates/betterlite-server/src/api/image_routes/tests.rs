@@ -320,6 +320,9 @@ impl ImageHooks for RecordingHooks {
     async fn response_headers(&self, _data: &JsonMap, _response: &Json) -> HeaderMap {
         lock(&self.events).push(String::from("response_headers"));
         let mut headers = HeaderMap::new();
+        if !matches!(*lock(&self.behavior), HookBehavior::Mutate) {
+            return headers;
+        }
         headers.insert(
             HeaderName::from_static("x-litellm-model-id"),
             HeaderValue::from_static("callback"),
