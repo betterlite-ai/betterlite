@@ -120,5 +120,5 @@ pitfalls:
   - A first-frame error can become a plain HTTP response. Send actual content before the failure to exercise the SSE path.
 review_level: standard
 budget:
-  max_changed_lines: 500
+  max_changed_lines: 750
   max_new_expects: 0
