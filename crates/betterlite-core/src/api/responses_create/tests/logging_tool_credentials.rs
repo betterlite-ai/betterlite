@@ -208,7 +208,7 @@ impl CreateConfig for SailConfig {
 impl ResponsesParamProvider for SailConfig {
     type Error = ResponsesParametersError;
 
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         self.inner.name()
     }
 
