@@ -72,19 +72,7 @@ pub async fn vertex_config_from(
     lookup: &SecretLookup,
 ) -> Result<VertexPassThroughCredentials, CredentialError> {
     let Some(mut document) = config else {
-        return Ok(VertexPassThroughCredentials {
-            vertex_project: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_PROJECT")
-                .await?,
-            vertex_location: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_LOCATION")
-                .await?,
-            vertex_credentials: nonempty_secret(
-                lookup,
-                environment,
-                "DEFAULT_GOOGLE_APPLICATION_CREDENTIALS",
-            )
-            .await?
-            .map(Json::Text),
-        });
+        return vertex_defaults(lookup, environment).await;
     };
     for (field, value) in &mut document {
         let valid = match field.as_str() {
@@ -114,6 +102,23 @@ pub async fn vertex_config_from(
             Some(value @ (Json::Text(_) | Json::Object(_))) => Some(value.clone()),
             _ => None,
         },
+    })
+}
+
+async fn vertex_defaults(
+    lookup: &SecretLookup,
+    environment: &BTreeMap<String, String>,
+) -> Result<VertexPassThroughCredentials, CredentialError> {
+    Ok(VertexPassThroughCredentials {
+        vertex_project: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_PROJECT").await?,
+        vertex_location: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_LOCATION").await?,
+        vertex_credentials: nonempty_secret(
+            lookup,
+            environment,
+            "DEFAULT_GOOGLE_APPLICATION_CREDENTIALS",
+        )
+        .await?
+        .map(Json::Text),
     })
 }
 
