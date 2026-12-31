@@ -1,13 +1,13 @@
 id: B10702
 milestone: R2 bug fixes
 title: Preserve Bedrock PTU runtimes and honor wildcard provider overrides when chat deployments share an ID
-status: todo
+status: done
 depends_on: [B10670]
 file: tasks/B10702-shared-id-chat-dispatch.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4943

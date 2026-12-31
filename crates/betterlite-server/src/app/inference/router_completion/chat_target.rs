@@ -1,9 +1,11 @@
 mod sdk;
 pub(crate) mod tests;
 
+use std::slice;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_error::error::class_message;
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
@@ -12,7 +14,7 @@ use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_fa
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -23,11 +25,12 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
-use super::identity::{STARTUP_INDEX, position};
+use super::identity::{STARTUP_INDEX, r#override, position};
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
+use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
 
 // acompletion's async attempt or completion's blocking one; both legs share the target's lookup and state step
@@ -168,47 +171,33 @@ impl DeploymentPick for ChatTarget {
         } else {
             wanted.and_then(|id| startup.iter().find(|row| row.model_id == id))
         };
-        let mut picked = if let Some(found) = matching {
-            for_attempt(found, request)
+        let change = r#override::resolution_override(self, request, matching);
+        let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
+            r#override::for_attempt(found, request)?
         } else {
-            let mut row = row_of(request, wanted);
+            let (model, arguments) = change.unzip();
+            let params = arguments.as_ref().unwrap_or(request);
+            let mut row = row_of(request, wanted, model);
             // An object without an id leaves generation to ChatDeployment, even when it is empty.
             if !matches!(request.get("model_info"), Some(Json::Object(_))) {
-                row.model_info.id = Some(self.direct_key(request, &row.litellm_params)?);
+                row.model_info.id = Some(self.direct_key(params, &row.litellm_params)?);
             }
-            self.rows.resolve(&row, request).map_err(|error| {
+            let mut rebuilt = self.rows.resolve(&row, params).map_err(|error| {
                 row_error(&self.client, &row.model_name, error, wanted.is_some())
-            })?
+            })?;
+            if let Some(found) = matching {
+                r#override::apply_parameters(&mut rebuilt, found, request)?;
+                let mut pins = VertexPins::default();
+                pins.deployments.push(PinParams(request.clone()));
+                apply_pins(slice::from_mut(&mut rebuilt), &pins);
+            }
+            rebuilt
         };
         if wanted.is_some() {
             sdk::apply_timeout(request, &mut picked)?;
         }
         Ok(picked)
     }
-}
-
-fn for_attempt(found: &ChatDeployment, request: &RequestMap) -> ChatDeployment {
-    let mut picked = found.clone();
-    if let Some(Json::Text(key)) = request.get("api_key") {
-        picked.api_key = Some(SecretString::from(key.clone()));
-    }
-    if picked.litellm_model.contains('*')
-        && let Some(Json::Text(model)) = request.get("model")
-    {
-        picked.litellm_model.clone_from(model);
-        match &mut picked.provider {
-            Provider::OpenAi { model: name } => model
-                .strip_prefix("openai/")
-                .unwrap_or(model)
-                .clone_into(name),
-            Provider::Unsupported { model: name } => {
-                let prefix = name.strip_suffix(&found.litellm_model).unwrap_or_default();
-                let bare = model.strip_prefix(prefix).unwrap_or(model);
-                *name = format!("{prefix}{bare}");
-            }
-        }
-    }
-    picked
 }
 
 // main.py's update_environment_variables on the passed logging object, with the model_info and api_base the router wrote
@@ -229,8 +218,8 @@ pub(in crate::app::inference) fn record_attempt(
 }
 
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into
-fn row_of(request: &RequestMap, id: Option<&str>) -> ModelDeployment {
-    let model = text(request, "model");
+fn row_of(request: &RequestMap, id: Option<&str>, resolved: Option<String>) -> ModelDeployment {
+    let model = resolved.or_else(|| text(request, "model"));
     let direct_seconds = |key: &str| {
         if let (None, Some(Json::Number(value))) = (id, request.get(key)) {
             value.as_f64()

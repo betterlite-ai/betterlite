@@ -10,6 +10,7 @@ use crate::sections::Section;
 mod tests;
 
 pub type Headers = BTreeMap<String, String>;
+const HEADERS_PATH: &str = "litellm_settings.headers";
 
 // main.py's OpenRouter and Vercel AI Gateway arms: the SDK globals through litellm, the rest through get_secret
 #[derive(Debug, Default, Deserialize)]
@@ -30,6 +31,8 @@ struct RawSettings {
 // The provider variables the two arms fall back to; an empty one counts as unset
 #[derive(Debug, Clone, Default)]
 pub struct Environment {
+    pub edenai_api_key: Option<SecretString>,
+    pub edenai_api_base: Option<String>,
     pub openrouter_api_base: Option<String>,
     pub openrouter_api_key: Option<SecretString>,
     pub or_api_key: Option<SecretString>,
@@ -62,8 +65,7 @@ impl Section for Raw {
         let read = |name: &str| lookup.lookup(name).filter(|value| !value.is_empty());
         let mut headers = Headers::new();
         for (name, value) in self.litellm_settings.headers {
-            let resolved = resolve_string(value, "litellm_settings.headers", lookup)?;
-            headers.insert(name, resolved);
+            headers.insert(name, resolve_string(value, HEADERS_PATH, lookup)?);
         }
         Ok(Settings {
             api_base: match self.litellm_settings.api_base {
@@ -85,6 +87,8 @@ impl Section for Raw {
             )?
             .filter(|value| !value.expose_secret().is_empty()),
             environment: Environment {
+                edenai_api_key: read("EDENAI_API_KEY").map(SecretString::from),
+                edenai_api_base: read("EDENAI_API_BASE"),
                 openrouter_api_base: read("OPENROUTER_API_BASE"),
                 openrouter_api_key: read("OPENROUTER_API_KEY").map(SecretString::from),
                 or_api_key: read("OR_API_KEY").map(SecretString::from),

@@ -33,8 +33,22 @@ where
         model: text_value(data.get("model")),
         stream_holdback_chars: None,
     };
+    // The video pre-call step stamps the IDs on the request before the logging object reaches this hook.
+    let mut fallback = GuardrailLogTarget::default();
+    let target = logging_obj.or_else(|| {
+        let ids = ["litellm_call_id", "litellm_trace_id"]
+            .into_iter()
+            .filter_map(|name| data.get_key_value(name))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>();
+        if ids.is_empty() {
+            return None;
+        }
+        fallback.litellm_params = Some(ids);
+        Some(&mut fallback)
+    });
     let guardrailed = guardrail
-        .apply_guardrail(inputs, data, GuardrailInputType::Request, logging_obj)
+        .apply_guardrail(inputs, data, GuardrailInputType::Request, target)
         .await?;
     let rewritten = guardrailed
         .texts

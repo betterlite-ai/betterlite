@@ -1,15 +1,20 @@
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Received;
 use betterlite_http_fixture::server::serve;
+use betterlite_sdk::call_setup::RequestMap;
 use rstest::rstest;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use crate::app::inference::chat_stream::tests::{DONE, FIRST, LAST, booted, config};
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::app::start;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
 
@@ -51,13 +56,19 @@ async fn scraped(upstream_answer: Vec<u8>, call: Call) -> (String, Result<Receiv
     let answered = app.clone().oneshot(call.request).await.unwrap();
     assert_eq!(answered.status(), call.status);
     to_bytes(answered.into_body(), usize::MAX).await.unwrap();
-    let received = upstream.finish();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    let received = tasks.join_next().await.unwrap().unwrap();
     drain_tasks(&state).await;
+    (metrics(app).await, received)
+}
+
+async fn metrics(app: Router) -> String {
     let scrape = Request::get("/metrics/").body(Body::empty()).unwrap();
     let response = app.oneshot(scrape).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (String::from_utf8(body.to_vec()).unwrap(), received)
+    String::from_utf8(body.to_vec()).unwrap()
 }
 
 // the value text of every sample called `name` that carries each label pair, in scrape order
@@ -146,6 +157,67 @@ async fn a_provider_429_leaves_its_failure_samples_on_the_scrape(
     let (scrape, received) = scraped(answer, call).await;
     received.unwrap();
     assert_eq!(sample_values(&scrape, name, labels), values, "{scrape}");
+}
+
+fn fallback_config(primary: &str, backup: &str) -> String {
+    format!(
+        "model_list:\n  - model_name: chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_key: sk-test\n      api_base: http://{primary}/v1\n  - model_name: backup\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_key: sk-test\n      api_base: http://{backup}/v1\nlitellm_settings:\n  callbacks: [prometheus]\nrouter_settings:\n  num_retries: 0\n  fallbacks: [{{chat: [backup]}}]\n"
+    )
+}
+
+// the chat route doesn't run the fallback walk yet (B10418), so the router's completion call drives it
+#[rstest]
+#[case::backup_answers(
+    "200 OK",
+    ANSWER,
+    true,
+    "litellm_deployment_successful_fallbacks_total",
+    "litellm_deployment_failed_fallbacks_total"
+)]
+#[case::backup_fails(
+    "429 Too Many Requests",
+    RATE_LIMITED,
+    false,
+    "litellm_deployment_failed_fallbacks_total",
+    "litellm_deployment_successful_fallbacks_total"
+)]
+#[tokio::test]
+async fn a_routed_fallback_counts_its_outcome_on_the_scrape(
+    #[case] backup_status: &str,
+    #[case] backup_body: &str,
+    #[case] answers: bool,
+    #[case] counted: &str,
+    #[case] untouched: &str,
+) {
+    let json = [("content-type", "application/json")];
+    let limited = reply("429 Too Many Requests", &json, RATE_LIMITED);
+    let primary = serve(limited, Duration::ZERO).unwrap();
+    let backup = serve(reply(backup_status, &json, backup_body), Duration::ZERO).unwrap();
+    let source = fallback_config(&primary.address.to_string(), &backup.address.to_string());
+    let (app, state) = booted(&source).await;
+    assert!(install_router(&state, false));
+    start(&state).await.unwrap();
+    let calls = router_calls(&state).unwrap();
+    let request: RequestMap = serde_json::from_str(ASKED).unwrap();
+    let answered = calls.completion.acompletion(request, None, None).await;
+    assert_eq!(answered.is_ok(), answers);
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || (primary.finish(), backup.finish()));
+    let (primary_request, backup_request) = tasks.join_next().await.unwrap().unwrap();
+    primary_request.unwrap();
+    backup_request.unwrap();
+    drain_tasks(&state).await;
+    let scrape = metrics(app).await;
+    let labels = [("requested_model", "chat"), ("fallback_model", "backup")];
+    assert_eq!(
+        sample_values(&scrape, counted, &labels),
+        ["1.0"],
+        "{scrape}"
+    );
+    assert!(
+        sample_values(&scrape, untouched, &[]).is_empty(),
+        "{scrape}"
+    );
 }
 
 // with no database a wrong key is LiteLLM's 400 no_db_connection, counted once under the key as sent, since only sk- keys are hashed and only a 401 drops the key

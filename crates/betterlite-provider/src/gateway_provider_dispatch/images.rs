@@ -1,5 +1,6 @@
 use betterlite_context::media_config_selection::image_edit::ImageEditConfigTag;
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::openrouter_image::edit::OpenRouterImageEditConfig;
 // ast-grep-ignore: no-long-names
 use betterlite_openai::openrouter_image::edit::get_openrouter_image_edit_config as edit_config;
@@ -7,6 +8,17 @@ use betterlite_openai::openrouter_image::edit::get_openrouter_image_edit_config 
 use betterlite_openai::openrouter_image::generation::OpenRouterImageGenerationConfig as GenerationConfig;
 // ast-grep-ignore: no-long-names
 use betterlite_openai::openrouter_image::generation::get_openrouter_image_generation_config as generation_config;
+
+use crate::operation::OperationError;
+
+#[must_use]
+pub fn eden_transport_status(error: TransportError) -> u16 {
+    if matches!(OperationError::from(error), OperationError::Timeout) {
+        408
+    } else {
+        500
+    }
+}
 
 // the tag B5360 selects for either image operation; main.py builds no config of its own for them
 pub enum ImageTag<'tag> {

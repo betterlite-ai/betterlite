@@ -41,7 +41,8 @@ pub fn model_map_lookup_name(model: &str, cost_map: &dyn CostMap) -> String {
     }
 }
 
-fn gpt_reasoning_name(model: &str) -> bool {
+#[must_use]
+pub fn gpt_reasoning_name(model: &str) -> bool {
     let empty = CatalogCapabilities {
         chat_models: BTreeSet::new(),
         text_models: BTreeSet::new(),
@@ -107,6 +108,15 @@ pub struct RequestParams<'request> {
     pub catalog: &'request CatalogCapabilities,
 }
 
+fn plain_config(model: &str) -> Option<OpenAiConfig> {
+    (!gpt_reasoning_name(model)).then(|| OpenAiConfig {
+        family: ConfigFamily::AzureAiStudio,
+        api_key: None,
+        headers: Headers::new(),
+        settings: OpenAiSettings::default(),
+    })
+}
+
 pub async fn supported_params<Capabilities>(
     capabilities: &mut Capabilities,
     model: &str,
@@ -116,28 +126,32 @@ pub async fn supported_params<Capabilities>(
 where
     Capabilities: ReasoningCapabilities + Send,
 {
-    let mut params = if gpt_reasoning_name(model) {
+    let mut params = if let Some(config) = plain_config(model) {
+        config.supported_params(model, catalog)
+    } else {
         let mut wrapped = FoundryCapabilities {
             inner: &mut *capabilities,
             cost_map,
         };
         gpt_5::supported_params(&mut wrapped, model, catalog).await
-    } else {
-        OpenAiConfig {
-            family: ConfigFamily::AzureAiStudio,
-            api_key: None,
-            headers: Headers::new(),
-            settings: OpenAiSettings::default(),
-        }
-        .supported_params(model, catalog)
     };
+    filter_params(capabilities, model, &mut params).await;
+    params
+}
+
+pub async fn filter_params<Capabilities>(
+    capabilities: &mut Capabilities,
+    model: &str,
+    params: &mut Vec<&'static str>,
+) where
+    Capabilities: ReasoningCapabilities + Send,
+{
     if !supports_tool_choice(capabilities, model).await {
         params.retain(|param| *param != "tool_choice");
     }
     if !supports_stop_reason(model) {
         params.retain(|param| *param != "stop");
     }
-    params
 }
 
 pub async fn map_params<Capabilities>(
@@ -148,15 +162,9 @@ pub async fn map_params<Capabilities>(
 where
     Capabilities: ReasoningCapabilities + Send,
 {
-    if !gpt_reasoning_name(request.model) {
+    if let Some(config) = plain_config(request.model) {
         // the superclass copy reads the plain GPT allowlist, not this provider's filtered one
-        OpenAiConfig {
-            family: ConfigFamily::AzureAiStudio,
-            api_key: None,
-            headers: Headers::new(),
-            settings: OpenAiSettings::default(),
-        }
-        .map_params(
+        config.map_params(
             request.model,
             request.non_default_params,
             request.optional_params,

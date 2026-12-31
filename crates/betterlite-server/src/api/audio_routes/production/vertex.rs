@@ -45,6 +45,7 @@ pub(super) async fn speech(
         .await
         .map_err(|error| AudioFailure::Other(AudioError::exception(error)))?;
     Ok(ServedSpeech {
+        response_cost: None,
         content_type: response.content_type,
         body: response.body,
         model_id: deployment.model_id.clone(),

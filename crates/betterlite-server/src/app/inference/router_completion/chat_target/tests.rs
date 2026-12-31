@@ -3,6 +3,7 @@
 mod attempts;
 mod deadlines;
 mod identities;
+mod overrides;
 mod provenance;
 mod selection;
 

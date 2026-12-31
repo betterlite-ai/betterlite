@@ -21,6 +21,7 @@ use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 
@@ -65,7 +66,7 @@ impl SpeechCallInput<'_> {
             }
         };
         let requested = self.custom_llm_provider.as_deref();
-        let supported = |name: &str| matches!(name, "minimax" | "runwayml");
+        let supported = |name: &str| matches!(name, "minimax" | "runwayml" | "edenai");
         let submit = supported(provider) || requested.is_some_and(supported);
         let switched = submit && requested.is_some_and(|name| !name.is_empty() && name != provider);
         // The resolved base and key can include defaults private to the original provider.
@@ -202,8 +203,8 @@ pub(super) fn validate_speech_headers(
         ))
     })
 }
-
 pub(crate) struct ServedSpeech {
+    pub(crate) response_cost: Option<Decimal>,
     pub(crate) content_type: Option<String>,
     pub(crate) body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     pub(crate) model_id: String,
@@ -228,7 +229,6 @@ pub(crate) enum AudioFailure {
     Http(Box<HttpFailure>),
     Other(Box<ProxyException>),
 }
-
 #[derive(Debug, Clone)]
 pub(crate) struct HttpFailure {
     pub(crate) status: u16,

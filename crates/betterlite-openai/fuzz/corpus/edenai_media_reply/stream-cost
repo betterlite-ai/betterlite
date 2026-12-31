@@ -1,0 +1,2 @@
+application/json
+{"id":"chatcmpl-seed","model":"openai/gpt-4o-mini","created":1,"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}],"usage":{"total_tokens":3},"cost":0.125,"x-edenai-cost":"0.25"}
