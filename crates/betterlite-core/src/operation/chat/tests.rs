@@ -15,12 +15,16 @@ use betterlite_openai::stream::SseError;
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError,
 };
-use betterlite_openai::text_completion_transport::sdk::{SdkError, StatusError};
-use betterlite_openai::text_completion_transport::stream::{PumpError, text_completion_error};
+use betterlite_openai::text_completion_transport::sdk::SdkError;
+use betterlite_openai::text_completion_transport::stream::{StreamSetup, completion_stream};
+use betterlite_streaming::stream_chunk_shaping::creation::StreamInstant;
+use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
+use futures_util::stream::{self, StreamExt as _};
 use http::{HeaderMap, HeaderValue, header::CONTENT_TYPE};
 use rstest::rstest;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
+use uuid::Uuid;
 
 use super::text_failure;
 use crate::api::chat_mcp_loop::error::ChatMcpError;
@@ -61,26 +65,55 @@ fn text_failure_keeps_the_status(#[case] status: ErrorStatus, #[case] expected: 
     );
 }
 
-#[test]
-fn text_failure_keeps_the_sdk_body() {
-    let details = StatusError {
-        status: Some(429),
-        message: "refused".to_owned(),
-        headers: HeaderMap::new(),
-        error_type: Some("requests".to_owned()),
-        param: Some("model".to_owned()),
-        code: Some("rate_limit_exceeded".to_owned()),
+// Start with an SSE payload so a decoder that forwards only the message cannot satisfy the test.
+#[rstest]
+#[case::symbolic(
+    r#""status_code":429,"code":"rate_limit_exceeded""#,
+    Some(429),
+    Some("rate_limit_exceeded")
+)]
+#[case::explicit_wins(r#""status_code":"400","code":"429""#, Some(400), Some("429"))]
+#[case::numeric(r#""code":429"#, Some(429), None)]
+#[case::decimal(r#""code":"429""#, Some(429), Some("429"))]
+#[case::below(r#""code":399"#, None, None)]
+#[case::highest(r#""code":"599""#, Some(599), Some("599"))]
+#[case::above(r#""code":"600""#, None, Some("600"))]
+#[case::vendor(r#""code":"rate_limit_exceeded""#, None, Some("rate_limit_exceeded"))]
+#[tokio::test]
+async fn text_failure_keeps_the_sdk_body(
+    #[case] fields: &str,
+    #[case] status: Option<u16>,
+    #[case] code: Option<&str>,
+) {
+    let setup = StreamSetup {
+        model: "gpt-3.5-turbo-instruct".to_owned(),
+        stream_options: None,
+        merge_reasoning_in_choices: false,
+        is_function_call: false,
+        base_hidden_params: JsonObject::new(),
+        repeated_chunk_limit: 100,
+        now: || StreamInstant {
+            seconds: 1_700_000_000,
+            timestamp: 1_700_000_000.0,
+        },
+        next_id: Uuid::nil,
     };
-    let sdk = SdkError::Status(Box::new(details));
-    let failure = text_completion_error(PumpError::Sdk(Box::new(sdk)));
+    let body = format!(
+        r#"{{"error":{{"message":"refused","type":"requests","param":"model",{fields}}}}}"#
+    );
+    let event = format!("data: {body}\n\ndata: [DONE]\n\n");
+    let bytes = stream::iter([Ok(event.into_bytes())]).boxed();
+    let mut chunks = completion_stream(bytes, setup);
+    let failure = chunks.next().await.unwrap().unwrap_err();
     let StreamReadError::Provider(cause) = text_failure(failure) else {
         panic!("expected provider status error");
     };
-    assert_eq!(cause.status, Some(429));
+    assert_eq!(cause.status, status);
     assert_eq!(cause.message, "refused");
     assert_eq!(cause.error_type, WireField::Text("requests".to_owned()));
     assert_eq!(cause.param, WireField::Text("model".to_owned()));
-    assert_eq!(cause.code.as_deref(), Some("rate_limit_exceeded"));
+    assert_eq!(cause.code.as_deref(), code);
+    assert!(chunks.next().await.is_none());
 }
 
 #[test]
