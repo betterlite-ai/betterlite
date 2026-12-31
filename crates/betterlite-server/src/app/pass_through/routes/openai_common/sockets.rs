@@ -7,7 +7,6 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::passthrough_websocket::Settings;
 use betterlite_models::source::CatalogStore;
 use betterlite_server_passthrough::passthrough_common_routes::alias::openai_alias_route;
 use betterlite_server_passthrough::passthrough_common_routes::router::CommonRoutesDeps;
@@ -15,8 +14,9 @@ use betterlite_server_passthrough::passthrough_deepgram_ws::{
     DeepgramDeps, ModelAuth, ModelSocketAuth, deepgram_listen_route,
 };
 use betterlite_server_passthrough::passthrough_openai_routes::helpers::is_websocket_upgrade;
+use betterlite_server_passthrough::passthrough_openai_routes::router::OpenAiRouterDeps;
 use betterlite_server_passthrough::passthrough_openai_routes::socket::{
-    ModelAllowlistPort, RouteSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketRelayPort,
+    RouteSocket, SocketAuth, SocketRoute, SocketServePort as _,
 };
 use betterlite_server_passthrough::passthrough_openai_routes::websocket::{
     OpenAiWebSocketDeps, openai_websocket_route,
@@ -28,10 +28,7 @@ const MISSING_AUTHENTICATION: &str = "the request was not authenticated";
 
 pub struct SocketRoutes {
     pub common: Arc<CommonRoutesDeps>,
-    pub sockets: Arc<dyn SocketServePort>,
-    pub relay: Arc<dyn WebSocketRelayPort>,
-    pub allowlists: Arc<dyn ModelAllowlistPort>,
-    pub settings: Settings,
+    pub openai: OpenAiRouterDeps,
     pub catalog: Arc<CatalogStore>,
 }
 
@@ -55,9 +52,9 @@ async fn openai_passthrough(
     if !is_websocket_upgrade(&request) {
         return openai_alias_route(&deps.common, &endpoint, request, &key).await;
     }
-    let sockets = Arc::clone(&deps.sockets);
+    let sockets = Arc::clone(&deps.openai.sockets);
     let route: SocketRoute = Box::new(move |socket, served| {
-        Box::pin(async move { openai_socket(&deps, &endpoint, socket, served).await })
+        Box::pin(async move { openai_socket(&deps.openai, &endpoint, socket, served).await })
     });
     sockets
         .serve(request, SocketAuth::Key(Box::new(key)), route)
@@ -65,14 +62,14 @@ async fn openai_passthrough(
 }
 
 async fn openai_socket(
-    deps: &SocketRoutes,
+    deps: &OpenAiRouterDeps,
     endpoint: &str,
     socket: Arc<dyn RouteSocket>,
     served: Option<UserAPIKeyAuth>,
 ) -> Response {
     let websocket = OpenAiWebSocketDeps {
         relay: deps.relay.as_ref(),
-        credentials: deps.common.credentials.as_ref(),
+        credentials: deps.credentials.as_ref(),
         settings: &deps.settings,
         allowlists: deps.allowlists.as_ref(),
     };
@@ -84,14 +81,14 @@ async fn deepgram_listen(State(deps): State<Arc<SocketRoutes>>, request: Request
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return unauthenticated();
     };
-    let sockets = Arc::clone(&deps.sockets);
+    let sockets = Arc::clone(&deps.openai.sockets);
     let route: SocketRoute = Box::new(move |socket, served| {
         Box::pin(async move {
             let listen = DeepgramDeps {
-                sockets: Arc::clone(&deps.sockets),
+                sockets: Arc::clone(&deps.openai.sockets),
                 auth: Arc::new(ServedKey(served)),
-                relay: Arc::clone(&deps.relay),
-                credentials: Arc::clone(&deps.common.credentials),
+                relay: Arc::clone(&deps.openai.relay),
+                credentials: Arc::clone(&deps.openai.credentials),
                 catalog: Arc::clone(&deps.catalog.load().catalog),
             };
             deepgram_listen_route(socket, &listen).await

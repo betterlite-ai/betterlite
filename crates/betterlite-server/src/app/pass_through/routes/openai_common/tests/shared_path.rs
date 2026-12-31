@@ -19,10 +19,9 @@ use betterlite_server_passthrough::passthrough_openai_routes::testing::{
 };
 use rstest::rstest;
 
-use super::super::deps::common_deps;
+use super::super::deps::{common_deps, openai_deps};
 use super::super::sockets::{ServedKey, SocketRoutes, socket_router};
 use super::{MISSING_OPENAI_KEY, error_message, master_state, send};
-use crate::app::pass_through::ports::router::AllowlistAdapter;
 use crate::app::pass_through::routes::deps::PassThroughState;
 
 const DEEPGRAM_MISSING_KEY: &str =
@@ -56,12 +55,13 @@ fn recording(path: &str, query: &str) -> Arc<RecordingServe> {
 
 fn shared_app(serve: &Arc<RecordingServe>) -> Router {
     let ps = PassThroughState::new(&master_state(&[])).unwrap();
+    let common = Arc::new(common_deps(&ps));
+    let mut openai = openai_deps(&ps, &common);
+    openai.sockets = Arc::<RecordingServe>::clone(serve);
+    openai.settings = Settings::default();
     let routes = SocketRoutes {
-        common: Arc::new(common_deps(&ps)),
-        sockets: Arc::<RecordingServe>::clone(serve),
-        relay: Arc::clone(&ps.relay),
-        allowlists: Arc::<AllowlistAdapter>::clone(&ps.ports.allowlists),
-        settings: Settings::default(),
+        common,
+        openai,
         catalog: Arc::clone(&ps.model_cost),
     };
     socket_router(Arc::new(routes))

@@ -28,7 +28,7 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
         .merge(socket_router(Arc::new(socket_routes(ps, common))))
 }
 
-// gemini_proxy_route has no user_api_key_auth dependency and checks the key or x-goog-api-key value itself
 pub fn mount_public(router: Router, ps: &PassThroughState) -> Router {
+    // gemini_proxy_route has no user_api_key_auth dependency and checks the key or x-goog-api-key value itself
     router.merge(gemini_router(Arc::new(common_deps(ps))))
 }

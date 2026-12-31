@@ -120,6 +120,7 @@ impl NvidiaRelayPort for NimRelay {
 // _relay_router_model reads litellm.sse_keepalive_ping_interval_seconds, the value the route passes for a streaming call
 async fn relayed_reply(hop: &RouterHop, call: NvidiaRelayCall) -> ProducedResponse {
     let settings = assistant_keepalive::Settings {
+        // ast-grep-ignore: no-long-names - the config field keeps the name of LiteLLM's litellm_settings key
         sse_keepalive_ping_interval_seconds: call.ping_interval_seconds,
         deployments: Vec::new(),
     };

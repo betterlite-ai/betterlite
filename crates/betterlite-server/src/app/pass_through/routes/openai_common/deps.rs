@@ -87,27 +87,22 @@ pub fn nvidia_deps(ps: &PassThroughState) -> NvidiaRouteDeps {
     };
     let models: Arc<dyn ModelListPort> = Arc::new(NimModels { live });
     let hop = ps.pipeline.router_hop.as_ref().map(Arc::clone);
+    let keepalive = &ps.config.sections.assistant_keepalive;
     NvidiaRouteDeps {
         router: hop.is_some().then_some(models),
         body: Arc::new(NimBody),
         relay: Arc::new(NimRelay { hop }),
-        ping_interval_seconds: ps
-            .config
-            .sections
-            .assistant_keepalive
-            .sse_keepalive_ping_interval_seconds
-            .clone(),
+        // ast-grep-ignore: no-long-names - the config field keeps the name of LiteLLM's litellm_settings key
+        ping_interval_seconds: keepalive.sse_keepalive_ping_interval_seconds.clone(),
     }
 }
 
+// the /openai_passthrough upgrade reaches the same WebSocket ports as B3628's /openai GET
 #[must_use]
 pub fn socket_routes(ps: &PassThroughState, common: Arc<CommonRoutesDeps>) -> SocketRoutes {
     SocketRoutes {
+        openai: openai_deps(ps, &common),
         common,
-        sockets: Arc::<SocketPorts>::clone(&ps.sockets),
-        relay: Arc::clone(&ps.relay),
-        allowlists: Arc::<AllowlistAdapter>::clone(&ps.ports.allowlists),
-        settings: ps.config.sections.passthrough_websocket.clone(),
         catalog: Arc::clone(&ps.model_cost),
     }
 }
