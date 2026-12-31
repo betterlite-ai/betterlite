@@ -46,6 +46,9 @@ description: >-
   policy_catalog_routes tests (the suggestion's chat model set grows with the swap).
 scope:
   paths:
+    - "crates/betterlite-server/src/app/guardrails/policy_tools.rs"
+    - "crates/betterlite-server-ops/src/policy_catalog_routes/sdk/provider.rs"
+    - "crates/betterlite-server-ops/src/policy_catalog_routes/sdk/ports.rs"
     - "crates/betterlite-server/src/routing/router_core/startup.rs"
     - "crates/betterlite-server/src/proxy_logging/failure_ports.rs"
     - "crates/betterlite-server/src/app/inference/route_ports.rs"
