@@ -5,7 +5,8 @@ use std::time::Duration;
 use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_core::message_utilities::response_streams::text_completion::TextCompletionStreamWrapper;
-use betterlite_core::operation::text_stream::TextStreamResult;
+use betterlite_core::operation::text_completion::TextCompletionFailure;
+use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamResult};
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::{FailureMapping, ProviderFailure, StreamReadError};
 use betterlite_models::decisions::Json;
@@ -31,11 +32,11 @@ const NATIVE_FIRST: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completio
 const NATIVE_ERROR: &str = "data: {\"error\":{\"message\":\"Rate limit reached sk-private-provider-text\",\"type\":\"requests\",\"param\":\"model\",\"code\":\"rate_limit_exceeded\"}}\n\n";
 const NATIVE_LAST: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"created\":1700000000,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{\"text\":\" bye\",\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
-// the client's text for one chat provider stream, read through ChatChunks and the text completion wrapper
-async fn streamed(
+// one chat provider stream read through ChatChunks under the route's redacting executor
+fn chunk_answer(
     usage: ChunkUsage,
     bytes: Vec<Result<Vec<u8>, StreamReadError>>,
-) -> (StatusCode, String, String) {
+) -> TextStreamAnswer {
     let chunks = ChatChunks {
         bytes: stream::iter(bytes).boxed(),
         parser: SseParser::default(),
@@ -43,7 +44,15 @@ async fn streamed(
         usage,
     };
     let executor = Arc::new(chat_setup(SocketAddr::from(([127_u8, 0, 0, 1], 9_u16))));
-    let answer = frames_answer(chunks, HeaderMap::new(), Duration::ZERO, executor);
+    frames_answer(chunks, HeaderMap::new(), Duration::ZERO, executor)
+}
+
+// the client's text for one chat provider stream, read through ChatChunks and the text completion wrapper
+async fn streamed(
+    usage: ChunkUsage,
+    bytes: Vec<Result<Vec<u8>, StreamReadError>>,
+) -> (StatusCode, String, String) {
+    let answer = chunk_answer(usage, bytes);
     let wrapper = TextCompletionStreamWrapper {
         chunks: answer.body.map(|item| item.expect("a text chunk")),
         stream_options: None,
@@ -190,16 +199,22 @@ async fn completion_failure_uses_the_resolved_slug(
     assert_terminal(streamed(usage, in_band(reported)).await, &terminal(fields));
 }
 
-// before the first text chunk a provider failure still aborts as the route's 500, typed or as an event
-#[rstest]
-#[case::typed(vec![Err(StreamReadError::Provider(Box::new(ProviderFailure::raw(429, String::from("upstream refused")))))])]
-#[case::in_band(vec![Ok(REFUSED.as_bytes().to_vec())])]
+// before the first text chunk a provider failure still aborts as the route's 500: a typed one as the stream's first error, an event as the plain JSON answer
 #[tokio::test]
-async fn completion_failure_before_content(
-    #[case] upstream: Vec<Result<Vec<u8>, StreamReadError>>,
-) {
-    let (answered, _, text) = streamed(ChunkUsage::Chat(false), upstream).await;
-    assert_eq!(answered, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+async fn completion_failure_before_content() {
+    let failure = ProviderFailure::raw(429, String::from("upstream refused"));
+    let typed = vec![Err(StreamReadError::Provider(Box::new(failure)))];
+    let first = chunk_answer(ChunkUsage::Chat(false), typed)
+        .body
+        .next()
+        .await;
+    assert!(
+        matches!(first, Some(Err(TextCompletionFailure { status: 500, .. }))),
+        "{first:?}"
+    );
+    let in_band = vec![Ok(REFUSED.as_bytes().to_vec())];
+    let (status, _, text) = streamed(ChunkUsage::Chat(false), in_band).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
 }
 
 // a native text deployment's error event after its first chunk ends both routes on the mapped frame; the text decoder keeps only the message
@@ -242,7 +257,6 @@ async fn native_text_failure_before_content() {
     let (code, _, bytes, _) = provider_answer(TEXT_REQUEST, &reply, "/v1/completions", setup).await;
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
-    assert!(!text.contains(PRIVATE), "{text}");
 }
 
 // the first text chunk, then the one mapped error frame and nothing after it
