@@ -27,6 +27,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::RwLock;
+use tokio::task::yield_now;
 use tower::ServiceExt as _;
 use tracing::subscriber::{DefaultGuard, set_default};
 
@@ -261,6 +262,7 @@ impl UserEnvVarsCache for RecordingCache {
 pub(crate) enum LookupAnswer {
     Found(&'static str),
     Missing,
+    DelayedMiss,
     Fails,
 }
 
@@ -278,6 +280,12 @@ impl DbLookup for FakeDb {
         let result = match self.answer {
             LookupAnswer::Found(json) => Ok(Some(serde_json::from_str(json).unwrap())),
             LookupAnswer::Missing => Ok(None),
+            LookupAnswer::DelayedMiss => {
+                return Box::pin(async {
+                    yield_now().await;
+                    Ok(None)
+                });
+            }
             LookupAnswer::Fails => Err(ResolveError::from(McpTableError::ServerNotFound {
                 server_id: server_id.to_owned(),
             })),
@@ -421,6 +429,11 @@ impl Harness {
         self
     }
 
+    pub(super) fn delayed_miss(mut self) -> Self {
+        self.lookup = LookupAnswer::DelayedMiss;
+        self
+    }
+
     pub(crate) fn for_server(mut self, json: &'static str) -> Self {
         self.lookup = LookupAnswer::Found(json);
         self
@@ -470,6 +483,10 @@ impl Harness {
     }
 
     pub(super) fn registry(&self) -> SharedRegistry {
+        Arc::new(RwLock::new(self.servers()))
+    }
+
+    pub(super) fn servers(&self) -> ServerRegistry {
         let settings = RegistrySettings {
             public_mcp_servers: Vec::new(),
             public_hub_strict: true,
@@ -480,11 +497,7 @@ impl Harness {
             .iter()
             .map(|json| serde_json::from_str(json).unwrap())
             .collect();
-        Arc::new(RwLock::new(ServerRegistry::new(
-            settings,
-            config_servers,
-            Vec::new(),
-        )))
+        ServerRegistry::new(settings, config_servers, Vec::new())
     }
 
     fn db_lookup_port(&self) -> Arc<dyn DbLookup> {
@@ -495,6 +508,10 @@ impl Harness {
     }
 
     pub(crate) fn router(&self) -> Router {
+        self.router_over(self.registry())
+    }
+
+    pub(super) fn router_over(&self, registry: SharedRegistry) -> Router {
         let access = Arc::new(FakeAccess {
             journal: self.journal.clone(),
             answer: self.access,
@@ -503,7 +520,7 @@ impl Harness {
             journal: self.journal.clone(),
             answer: self.sources.clone(),
         });
-        self.router_with(self.registry(), access, sources)
+        self.router_with(registry, access, sources)
     }
 
     pub(super) fn router_with<Access, Sources>(

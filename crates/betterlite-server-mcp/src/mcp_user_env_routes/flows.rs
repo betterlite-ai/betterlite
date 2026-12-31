@@ -7,8 +7,9 @@ use betterlite_config::sections::mcp_management_mode::ManagementMode;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp_user_env_vars::store::UserEnvVars;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
-use betterlite_mcp::registry::resolution::ServerAccessCheck;
-use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
+use betterlite_mcp::registry::resolution::{DbLookup, LookupFuture, ServerAccessCheck};
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
+use betterlite_mcp::registry::table::ServerTables as _;
 use betterlite_mcp::server_record::MCPServer;
 use secrecy::SecretString;
 
@@ -131,6 +132,30 @@ where
     Ok(statuses)
 }
 
+// Management authorization takes a borrowed registry across awaits. Resolve both sources here
+// so it only receives an owned table and never holds the live read guard.
+struct EnvLookup<'state> {
+    database: &'state dyn DbLookup,
+    registry: &'state SharedRegistry,
+}
+
+impl DbLookup for EnvLookup<'_> {
+    fn db_table<'lookup>(
+        &'lookup self,
+        server_id: &'lookup str,
+    ) -> LookupFuture<'lookup, Option<McpServerTable>> {
+        Box::pin(async move {
+            if let Some(row) = self.database.db_table(server_id).await? {
+                return Ok(Some(row));
+            }
+            let live = self.registry.read().await;
+            Ok(live
+                .server_by_id(server_id, None)
+                .map(|server| live.server_table(server)))
+        })
+    }
+}
+
 pub(super) async fn authorize_target<Access, Sources>(
     state: &UserEnvRoutesState<Access, Sources>,
     auth: &UserAPIKeyAuth,
@@ -142,15 +167,13 @@ where
 {
     ensure_database(state)?;
     let user_id = caller_user_id(auth).map_err(UserEnvRouteError::Refusal)?;
-    let fallback = state
-        .registry
-        .read()
-        .await
-        .server_by_id(server_id, None)
-        .cloned();
+    let lookup = EnvLookup {
+        database: state.db_lookup.as_ref(),
+        registry: &state.registry,
+    };
     let resolved = authorize_and_fetch_mcp_server(
-        &env_snapshot(fallback.into_iter().collect()),
-        state.db_lookup.as_ref(),
+        &env_snapshot(Vec::new()),
+        &lookup,
         state.access.as_ref(),
         auth,
         server_id,

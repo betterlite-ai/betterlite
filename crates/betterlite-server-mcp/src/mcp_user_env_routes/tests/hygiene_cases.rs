@@ -3,7 +3,8 @@ use std::future::{Future, ready};
 use std::pin::pin;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::mcp_management_mode::ManagementMode;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
@@ -15,7 +16,9 @@ use futures_util::FutureExt as _;
 use rstest::rstest;
 use tokio::sync::Notify;
 
-use super::support::{Harness, MEMBER, call, capture, context, get, post, server_uri};
+use super::support::{
+    ADMIN, Harness, MEMBER, REGISTRY_SERVER, call, capture, context, delete, get, post, server_uri,
+};
 use crate::mcp::management_server_access::AccessibleServerSources;
 use crate::mcp_user_env_routes::router::USER_ENV_VARS_STATUS_PATH;
 
@@ -55,6 +58,41 @@ async fn no_response_body_or_log_line_carries_a_stored_value() {
     assert!(logs.contains("the MCP user env vars request failed"));
     assert!(logs.contains("the per-user env vars could not be read or written"));
     assert!(!logs.contains("sk-live-secret"));
+}
+
+#[rstest]
+#[case::read(get(&server_uri("srv-9"), Some(&context(ADMIN))))]
+#[case::store(post(&server_uri("srv-9"), Some(&context(ADMIN)), r#"{"values":{"TOKEN":"new"}}"#))]
+#[case::clear(delete(&server_uri("srv-9"), Some(&context(ADMIN))))]
+#[tokio::test]
+async fn a_server_removed_during_the_database_lookup_is_not_a_fallback(
+    #[case] request: Request<Body>,
+) {
+    let harness = Harness::new()
+        .delayed_miss()
+        .with_registry_servers(vec![REGISTRY_SERVER]);
+    let registry = harness.registry();
+    let app = harness.router_over(Arc::clone(&registry));
+    let mut response = pin!(call(app, request));
+    assert!(response.as_mut().now_or_never().is_none());
+    assert_eq!(harness.journal(), ["lookup:srv-9"]);
+    *registry.try_write().unwrap() = Harness::new().servers();
+    let reply = response.await;
+    assert_eq!(reply.status(), StatusCode::NOT_FOUND);
+    assert_eq!(harness.journal(), ["lookup:srv-9"]);
+}
+
+#[tokio::test]
+async fn a_database_hit_does_not_wait_for_a_registry_reload() {
+    let harness = Harness::new();
+    let registry = harness.registry();
+    let app = harness.router_over(Arc::clone(&registry));
+    let writer = registry.write().await;
+    let request = get(&server_uri("srv-1"), Some(&context(ADMIN)));
+    let reply = call(app, request).now_or_never().unwrap();
+    drop(writer);
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert!(reply.text().contains("TOKEN"));
 }
 
 struct LiveAccess {
