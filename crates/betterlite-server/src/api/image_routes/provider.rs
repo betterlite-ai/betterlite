@@ -18,6 +18,7 @@ use betterlite_core::operation::{CallResult, Operation};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::compatible_wire::header_map;
+use betterlite_openai::text_completion_execution::request::check_size;
 use betterlite_sdk::call_setup::RequestMap;
 use uuid::Uuid;
 
@@ -58,16 +59,7 @@ impl ImageProvider {
         let model = &deployment.litellm_model;
         let provider = model.split_once('/').map_or("", |(name, _)| name);
         let mut options = args.clone();
-        if matches!(provider, "vertex_ai" | "vertex_ai_beta" | "gemini") {
-            let mut record = client.record.lock().unwrap_or_else(PoisonError::into_inner);
-            provider.clone_into(&mut record.provider);
-            let params = GenericParams::read(&options)
-                .map_err(|source| error::provider_failure(400, source.to_string()))?;
-            client.extra = header_map(&params.merged_headers())
-                .map_err(|source| error::provider_failure(400, source.to_string()))?;
-            options.shift_remove("headers");
-            options.shift_remove("extra_headers");
-        }
+        prepare_headers(&mut options, provider, files.is_some(), &mut client)?;
         let dispatch = self.dispatcher(provider, &client)?;
         let calls = Arc::new(Attempt {
             calls: Arc::clone(&self.calls),
@@ -111,6 +103,54 @@ impl ImageProvider {
         let dispatch = Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog));
         Ok(Arc::new(dispatch.with_image_media(Arc::new(images))))
     }
+}
+
+fn prepare_headers(
+    options: &mut RequestMap,
+    provider: &str,
+    edit: bool,
+    client: &mut RecordingClient,
+) -> Result<(), ImageRouteFailure> {
+    let google = matches!(provider, "vertex_ai" | "vertex_ai_beta" | "gemini");
+    if google {
+        let mut record = client.record.lock().unwrap_or_else(PoisonError::into_inner);
+        provider.clone_into(&mut record.provider);
+    }
+    let mut input = RequestMap::new();
+    for key in ["headers", "extra_headers"] {
+        if let Some(value) = options.shift_remove(key) {
+            input.insert(key.to_owned(), value);
+        }
+    }
+    if google && !edit {
+        // The generation handler validates only the extra headers in its optional parameters.
+        input.shift_remove("headers");
+        if let Some(Json::List(dropped)) = options.get("additional_drop_params")
+            && dropped.contains(&Json::Text("extra_headers".to_owned()))
+        {
+            return Ok(());
+        }
+    }
+    let params = GenericParams::read(&input)
+        .map_err(|source| error::provider_failure(400, source.to_string()))?;
+    let fields = params.merged_headers();
+    let lengths = fields
+        .iter()
+        .map(|(key, value)| key.len().saturating_add(value.len()));
+    check_size("extra_headers", lengths)
+        .map_err(|limit| error::provider_failure(limit.status, limit.message))?;
+    if !google {
+        options.extend(input);
+        return Ok(());
+    }
+    client.extra =
+        header_map(&fields).map_err(|source| error::provider_failure(400, source.to_string()))?;
+    if !edit && provider == "gemini" {
+        // Gemini validation sets these last. Keep the values from the authenticated request.
+        client.extra.remove("x-goog-api-key");
+        client.extra.remove("content-type");
+    }
+    Ok(())
 }
 
 fn operation(

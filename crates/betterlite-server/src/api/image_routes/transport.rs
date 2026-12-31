@@ -72,10 +72,8 @@ impl Recorded {
         if let Some(Json::Number(cost)) = self.additional.get(RESPONSE_COST_HEADER) {
             hidden.insert("response_cost".to_owned(), Json::Number(cost.clone()));
         }
-        hidden.insert(
-            "additional_headers".to_owned(),
-            Json::Object(self.additional),
-        );
+        let headers = Json::Object(self.additional);
+        hidden.insert("additional_headers".to_owned(), headers);
         hidden
     }
 }

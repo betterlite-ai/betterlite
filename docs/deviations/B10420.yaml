@@ -1,0 +1,6 @@
+task: B10420
+deviations:
+  - what: Image generation and edits return HTTP 400 when the supplied header map exceeds 256 fields or 64 KiB of combined names and values.
+    why: Checking the map before HTTP conversion prevents a capacity panic and bounds the outgoing headers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L6966-L6976
+kept_bugs: []

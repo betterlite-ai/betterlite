@@ -705,7 +705,8 @@ async fn google_image_headers_follow_the_operation(
     if model.starts_with("gemini/") && !is_edit {
         assert!(head.contains("x-goog-api-key: sk-test-key"));
         assert!(head.contains("content-type: application/json"));
-        assert!(!head.contains("custom"));
+        assert!(!head.contains("x-goog-api-key: custom"));
+        assert!(!head.contains("content-type: application/custom"));
     } else {
         assert!(head.contains("x-goog-api-key: custom"));
         assert!(head.contains("content-type: application/custom"));
@@ -714,17 +715,26 @@ async fn google_image_headers_follow_the_operation(
 }
 
 #[rstest]
-#[case("gemini/gemini-2.5-flash-image")]
-#[case("vertex_ai/gemini-2.5-flash-image")]
+#[case::gemini("gemini/gemini-2.5-flash-image", "extra_headers", false)]
+#[case::vertex("vertex_ai/gemini-2.5-flash-image", "extra_headers", false)]
+#[case::other_option("gemini/gemini-2.5-flash-image", "size", true)]
 #[tokio::test]
-async fn google_generation_omits_dropped_extra_headers(#[case] model: &str) {
-    let extra = "extra_headers: {x-probe: dropped}\n      additional_drop_params: [extra_headers]";
+async fn google_generation_omits_dropped_extra_headers(
+    #[case] model: &str,
+    #[case] dropped: &str,
+    #[case] forwarded: bool,
+) {
+    let extra =
+        format!("extra_headers: {{x-probe: expected}}\n      additional_drop_params: [{dropped}]");
     let upstream = serve_each(vec![reply("200 OK", &HEADERS, GOOGLE_REPLY)]).unwrap();
-    let fixture = fixture(upstream.address, Provider(model, extra));
+    let fixture = fixture(upstream.address, Provider(model, &extra));
     let result = send(&fixture, art_generation()).await;
     assert_eq!(result.status, 200, "{:?}", result.body);
     let sent = upstream.finish().unwrap();
-    assert!(!sent[0].head.to_lowercase().contains("x-probe:"));
+    assert_eq!(
+        sent[0].head.to_lowercase().contains("x-probe: expected"),
+        forwarded
+    );
 }
 
 fn counted_headers(count: usize) -> BTreeMap<String, String> {
@@ -770,21 +780,27 @@ async fn google_generation_accepts_bounded_headers(#[case] fields: BTreeMap<Stri
     );
 }
 
+fn full_base_headers() -> String {
+    let base = serde_json::to_string(&counted_headers(256)).unwrap();
+    format!("headers: {base}\n      extra_headers: {{x-other: one}}")
+}
+
 #[rstest]
-#[case::above_count(with_headers(&counted_headers(257)), String::new())]
-#[case::above_bytes(with_headers(&byte_headers(65_537)), String::new())]
-#[case::above_http_capacity(with_headers(&counted_headers(32_769)), String::new())]
-#[case::merged_edit(media_edit(), format!("headers: {}\n      extra_headers: {{x-other: one}}", serde_json::to_string(&counted_headers(256)).unwrap()))]
+#[case::above_count("gemini/gemini-2.5-flash-image", with_headers(&counted_headers(257)), String::new())]
+#[case::above_bytes("gemini/gemini-2.5-flash-image", with_headers(&byte_headers(65_537)), String::new())]
+#[case::above_http_capacity("vertex_ai/gemini-2.5-flash-image", with_headers(&counted_headers(32_769)), String::new())]
+#[case::openai_generation("openai/gpt-image-1", with_headers(&counted_headers(257)), String::new())]
+#[case::merged_edit("gemini/gemini-2.5-flash-image", media_edit(), full_base_headers())]
+#[case::vertex_edit("vertex_ai/gemini-2.5-flash-image", media_edit(), full_base_headers())]
+#[case::openai_edit("openai/gpt-image-1", edit(), full_base_headers())]
 #[tokio::test]
 async fn excessive_image_headers_fail_before_connecting(
+    #[case] model: &str,
     #[case] request: Request<Body>,
     #[case] extra: String,
 ) {
     let denied = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(
-        denied.local_addr().unwrap(),
-        Provider("gemini/gemini-2.5-flash-image", &extra),
-    );
+    let fixture = fixture(denied.local_addr().unwrap(), Provider(model, &extra));
     let response = timeout(Duration::from_secs(5), send(&fixture, request))
         .await
         .unwrap();
