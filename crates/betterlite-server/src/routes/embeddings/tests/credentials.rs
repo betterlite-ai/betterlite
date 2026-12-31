@@ -612,6 +612,8 @@ async fn sdk_construction_preserves_error_class(#[case] credential: &str, #[case
         panic!("SDK construction must fail before token acquisition");
     };
     assert_eq!(failure.class, class);
+    assert_eq!(failure.status, None);
+    assert_eq!(failure.message, "Azure credential unavailable");
     assert!(sources.default_credential("custom").is_some());
     assert_eq!(endpoint.posts.load(Ordering::SeqCst), 0);
 }

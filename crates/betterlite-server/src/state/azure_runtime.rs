@@ -5,27 +5,21 @@ use std::sync::{Arc, Mutex};
 use crate::api::ocr_wiring::azure::{Sources, TokenGrant};
 use crate::redis_cloud_auth::azure_http::AzureIo;
 use crate::state::{ServerState, shared::Shared};
-use betterlite_azure::azure_arc_identity::{ArcHost, ArcPlatform};
-use betterlite_azure::azure_certificate::CertificateError::{PasswordRequired, PasswordUnexpected};
-use betterlite_azure::azure_certificate::{assertion::IdSource, credential::FileReader};
-use betterlite_azure::azure_client_secret::{
-    ClientSecretInput, provider::ProviderCache, transport::Clock,
-};
-use betterlite_azure::azure_default_chain::{
-    chain::{Link, LinkInner},
-    error::DefaultChainError as ChainError,
-    grant::{ClientSecretRecord, Grant, LinkError, UsernamePasswordRecord},
-    provider::ProviderInner,
-};
-use betterlite_azure::azure_managed_identity::runtime::{Scheduler, TokenFiles};
-use betterlite_azure::azure_username_password::{
-    UsernamePasswordInput, provider::UsernamePasswordProvider,
-};
-use betterlite_azure::credentials::source::{
-    CallableTokenProvider, CredentialSources, SourceFailure,
-};
-use betterlite_azure::oidc_exchange::{
-    AzureOidcExchange, OidcExchangeError, OidcExchangeInput, transport as oidc,
+use betterlite_azure::{
+    azure_arc_identity::{ArcHost, ArcPlatform},
+    azure_certificate::CertificateError::{PasswordRequired, PasswordUnexpected},
+    azure_certificate::{assertion::IdSource, credential::FileReader},
+    azure_client_secret::{ClientSecretInput, provider::ProviderCache, transport::Clock},
+    azure_default_chain::{
+        chain::{Link, LinkInner},
+        error::DefaultChainError as ChainError,
+        grant::{ClientSecretRecord, Grant, LinkError, UsernamePasswordRecord},
+        provider::ProviderInner,
+    },
+    azure_managed_identity::runtime::{Scheduler, TokenFiles},
+    azure_username_password::{UsernamePasswordInput, provider::UsernamePasswordProvider},
+    credentials::source::{CallableTokenProvider, CredentialSources, SourceFailure},
+    oidc_exchange::{AzureOidcExchange, OidcExchangeError, OidcExchangeInput, transport as oidc},
 };
 use betterlite_config::sections::azure_default_chain::AzureCredentialType::DefaultAzureCredential;
 use secrecy::SecretString;
@@ -172,14 +166,7 @@ pub(crate) struct EmbeddingSources {
 
 type Provider<'call> = Arc<dyn CallableTokenProvider + 'call>;
 type Built<'call> = Result<Provider<'call>, SourceFailure>;
-
-fn failure(class: &str, status: Option<u16>) -> SourceFailure {
-    SourceFailure {
-        class: class.to_owned(),
-        status,
-        message: "Azure credential unavailable".to_owned(),
-    }
-}
+const UNAVAILABLE: &str = "Azure credential unavailable";
 
 impl CredentialSources for EmbeddingSources {
     fn client_secret(&self, record: &ClientSecretRecord) -> Built<'_> {
@@ -190,12 +177,14 @@ impl CredentialSources for EmbeddingSources {
             scope: Some(record.scope.clone()),
         };
         let host = Some(self.grants.authority.as_str());
-        let invalid = || failure("ValueError", None);
-        let mut clients = self.grants.clients.lock().map_err(|_poison| invalid())?;
+        let clients = self.grants.clients.lock().ok();
         let client = clients
-            .provider(&input, &self.resolver, host)
-            .map_err(|_error| invalid())?;
-        drop(clients);
+            .and_then(|mut cache| cache.provider(&input, &self.resolver, host).ok())
+            .ok_or_else(|| SourceFailure {
+                class: "ValueError".to_owned(),
+                status: None,
+                message: UNAVAILABLE.to_owned(),
+            })?;
         let provider = TokenGrant(move || client.token().ok().map(|reply| reply.token));
         Ok(Arc::new(provider))
     }
@@ -210,14 +199,22 @@ impl CredentialSources for EmbeddingSources {
         let http = Arc::clone(&self.grants.http);
         let clock = Arc::clone(&self.grants.clock);
         let user = UsernamePasswordProvider::new(&input, Some(&self.grants.authority), http, clock)
-            .map_err(|_error| failure("ValueError", None))?;
+            .map_err(|_error| SourceFailure {
+                class: "ValueError".to_owned(),
+                status: None,
+                message: UNAVAILABLE.to_owned(),
+            })?;
         let provider = TokenGrant(move || user.token().ok().map(|reply| reply.token));
         Ok(Arc::new(provider))
     }
 
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
         let result = self.grants.exchange.token(input, &self.resolver);
-        result.map_err(|error| failure("AzureOpenAIError", error.status_code()))
+        result.map_err(|error| SourceFailure {
+            class: "AzureOpenAIError".to_owned(),
+            status: error.status_code(),
+            message: UNAVAILABLE.to_owned(),
+        })
     }
 
     fn sdk_refresh(&self, scope: &str) -> Built<'_> {
@@ -270,7 +267,11 @@ pub(crate) fn construction(error: ChainError) -> SourceFailure {
         | ChainError::Credential { .. }
         | ChainError::Exhausted { .. } => "RuntimeError",
     };
-    failure(class, None)
+    SourceFailure {
+        class: class.to_owned(),
+        status: None,
+        message: UNAVAILABLE.to_owned(),
+    }
 }
 
 mod tests;

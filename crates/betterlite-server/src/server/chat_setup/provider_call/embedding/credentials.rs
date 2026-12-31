@@ -73,7 +73,7 @@ impl Credentials {
             Adapter::Foundry if !configured.key => {
                 let params = self.azure.clone().ok_or(Error::MissingApiKey)?;
                 let result = timeout(row.timeout, foundry(server, params)).await;
-                row.api_key = Some(result.map_err(|_elapsed| refused(408))??);
+                row.api_key = Some(result.map_err(|_elapsed| refused(Some(408)))??);
             }
             Adapter::Bedrock | Adapter::Sagemaker => {
                 let region = match &self.aws.region_name {
@@ -169,19 +169,19 @@ async fn foundry(server: &Arc<ServerState>, mut params: Identity) -> Result<Secr
             sources: injected.unwrap_or(&production),
             refresh_enabled: settings.enable_azure_ad_token_refresh,
         })
-        .map_err(|error| error.status().map_or(Error::MissingApiKey, refused))?
+        .map_err(|error| refused(error.status()))?
         .filter(|key| !key.expose_secret().is_empty())
         .ok_or(Error::MissingApiKey)
     });
     task.await.map_err(internal)?
 }
 
-fn refused(status: u16) -> Error {
-    Error::Provider {
+fn refused(upstream: Option<u16>) -> Error {
+    upstream.map_or(Error::MissingApiKey, |status| Error::Provider {
         response: Box::new(UpstreamResponse {
             status,
             headers: HeaderMap::new(),
             body: Vec::new(),
         }),
-    }
+    })
 }
