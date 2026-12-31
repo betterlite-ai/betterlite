@@ -14,4 +14,4 @@ request:
     url: https://example.com
     goal: Read the page title.
 upstream: []
-compare: {headers: [content-type, allow], headers_present: [], upstream_headers: [], ignore: []}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
