@@ -9,6 +9,8 @@ use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::messages_native_stream::RelayLimits;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
+use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget, from_config};
@@ -16,6 +18,8 @@ use betterlite_vertex::credential_sources::sdk::{
     CredentialClock, GoogleAuth, HttpPolicy, SystemClock,
 };
 use chrono::Utc;
+use http::header::ACCEPT_ENCODING;
+use http::{HeaderMap, HeaderValue};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
@@ -31,14 +35,42 @@ use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::server::ServerError;
 
+pub(crate) type EncodedFactory = Arc<dyn Fn() -> Result<ProxiedClient, TlsError> + Send + Sync>;
+
 // The route and the router own the server logging wiring. The skills advisor borrows a bare state for unlogged subcalls.
-pub(crate) trait GatewayServer: Borrow<ServerState> {
+pub(crate) trait GatewayServer: Borrow<ServerState> + Sync {
     fn logging_server(&self) -> Option<&Arc<ServerState>>;
+
+    // A supplied transport already owns its content decoding policy.
+    fn encoded_factory(&self, _tls: TlsPolicy) -> Option<EncodedFactory> {
+        None
+    }
 }
 
 impl GatewayServer for Arc<ServerState> {
     fn logging_server(&self) -> Option<&Arc<ServerState>> {
         Some(self)
+    }
+
+    fn encoded_factory(&self, tls: TlsPolicy) -> Option<EncodedFactory> {
+        let base = &self.executor.client;
+        if base.network_mock {
+            return None;
+        }
+        let policy = Arc::clone(&base.policy);
+        let limits = base.limits;
+        let tracker = base.tracker.clone();
+        Some(Arc::new(move || {
+            // Automatic decompression would erase the declared length before we can count DATA.
+            let encodings = HeaderValue::from_static("gzip,deflate");
+            let builder = apply_policy(base_builder(), &tls)?
+                .no_gzip()
+                .no_deflate()
+                .default_headers(HeaderMap::from_iter([(ACCEPT_ENCODING, encodings)]));
+            let mut client = ProxiedClient::build(builder, &policy, limits)?;
+            client.tracker = tracker.clone();
+            Ok(client)
+        }))
     }
 }
 
@@ -70,7 +102,8 @@ fn summary_target(
 }
 
 // LiteLLM chooses HTTPX before negotiating a protocol with the provider.
-fn transport(state: &ServerState) -> Result<(bool, TlsPolicy), TlsPolicyError> {
+fn transport(server: &dyn GatewayServer) -> Result<(bool, Option<EncodedFactory>), TlsPolicyError> {
+    let state: &ServerState = server.borrow();
     let variables = environment(state);
     let tls = TlsPolicy::resolve(&state.config, &variables, None)?;
     let toggle = "DISABLE_AIOHTTP_TRANSPORT";
@@ -80,7 +113,12 @@ fn transport(state: &ServerState) -> Result<(bool, TlsPolicy), TlsPolicyError> {
         || disabled
         || betterlite_env::flag(toggle, variables.get(toggle).map_or("", String::as_str))?
             .unwrap_or(false);
-    Ok((httpx, tls))
+    let factory = if httpx {
+        server.encoded_factory(tls)
+    } else {
+        None
+    };
+    Ok((httpx, factory))
 }
 
 impl GatewayParts {
@@ -100,7 +138,7 @@ impl GatewayParts {
                 let failure = Arc::new(exit);
                 let limits =
                     RelayLimits::from_settings(&state.config.sections.messages_native_stream);
-                let (httpx, tls) = transport(state)?;
+                let (httpx, factory) = transport(server)?;
                 polyfill.logging = Some(BridgeLogging {
                     clock,
                     streams: Arc::new(StreamServices {
@@ -108,7 +146,7 @@ impl GatewayParts {
                         registry: Arc::default(),
                         limits,
                         httpx,
-                        tls,
+                        factory,
                         encoded: OnceCell::new(),
                         next_id: Uuid::new_v4,
                     }),
@@ -196,9 +234,10 @@ impl GatewayMessagesDispatch {
 impl GatewayRouterMessages {
     // the seam's rows and ChatCalls, so a user_config row never resolves to a config.yaml deployment or its key
     pub(crate) fn new(
-        state: &Arc<ServerState>,
+        server: &dyn GatewayServer,
         seam: &RouterSeam<'_>,
     ) -> Result<Self, Arc<GatewaySetupError>> {
+        let state: &ServerState = server.borrow();
         let clock: host::Clock = Arc::new(|| Utc::now().fixed_offset());
         let google = GoogleAuth {
             client: state.executor.client.clone(),
@@ -216,7 +255,7 @@ impl GatewayRouterMessages {
             google,
             Arc::new(SystemClock),
         );
-        let parts = Arc::new(built.wire(state, seam.config, clock));
+        let parts = Arc::new(built.wire(server, seam.config, clock));
         let host = parts.host.clone()?;
         Ok(Self { parts, host })
     }

@@ -40,7 +40,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 mod failure;
 pub(super) mod logging;
 pub(super) mod summary;
-mod wiring;
+pub(crate) mod wiring;
 
 // logging is the /v1/messages pre-call state; a router call that holds none passes None
 pub(super) async fn chat_entry(

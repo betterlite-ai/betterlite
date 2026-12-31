@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream;
@@ -27,6 +26,7 @@ use hyper::Error as HyperError;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
+use super::super::bridge::wiring::EncodedFactory;
 use super::super::stream_logging::{GatewayStreamSeams, StreamLog};
 use super::{NativeRequest, PortError, transport};
 use crate::app::inference::failure_logging::FailureExit;
@@ -37,7 +37,7 @@ pub(in super::super) struct StreamServices {
     pub(in super::super) registry: Arc<StreamRegistry>,
     pub(in super::super) limits: Result<RelayLimits, RelayConfigError>,
     pub(in super::super) httpx: bool,
-    pub(in super::super) tls: TlsPolicy,
+    pub(in super::super) factory: Option<EncodedFactory>,
     pub(in super::super) encoded: OnceCell<ProxiedClient>,
     pub(in super::super) next_id: fn() -> Uuid,
 }
@@ -110,6 +110,13 @@ impl Upstream {
 }
 
 fn httpx_class(cause: &(dyn StdError + 'static), incomplete: bool) -> Option<&'static str> {
+    if let Some(read) = cause.downcast_ref::<IoError>()
+        && read
+            .get_ref()
+            .is_some_and(|inner| inner.is::<transport::DecodingError>())
+    {
+        return Some("DecodingError");
+    }
     let Some(frame) = cause.downcast_ref::<H2Error>() else {
         return protocol_failure(cause).then_some("RemoteProtocolError");
     };

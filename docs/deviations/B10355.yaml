@@ -9,4 +9,7 @@ deviations:
   - what: An extra HTTP/2 DATA frame sent after the exact declared length logs ProtocolError. HTTPX can identify the rejected frame and log InvalidBodyLengthError.
     why: h2 hides a rejected frame and exposes the same local PROTOCOL_ERROR reset for bad trailers and extra data. The gateway counts encoded bytes and reports a length error when declared bytes are still outstanding.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/streaming_iterator.py#L686-L697
+  - what: HTTP/2 trailers missing END_STREAM before the declared byte count is reached log InvalidBodyLengthError. HTTPX reports ProtocolError for the malformed trailers.
+    why: h2 rejects both premature trailers and a short final DATA frame with the same local PROTOCOL_ERROR and exposes neither rejected frame. Both leave the same number of declared bytes outstanding.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/streaming_iterator.py#L686-L697
 kept_bugs: []

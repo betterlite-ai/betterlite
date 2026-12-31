@@ -1,18 +1,20 @@
 use std::convert::Infallible;
+use std::error::Error as _;
 use std::future::ready;
 use std::io::Error as IoError;
+use std::iter::successors;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use axum::Error as BodyError;
 use axum::body::Body;
-use betterlite_config::tls::TlsPolicy;
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::stream::BodyStream;
-use betterlite_http::proxy::{ProxiedClient, StreamResponse, base_builder};
-use betterlite_http::tls::{TlsError, apply_policy};
+use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
 use futures_util::{StreamExt as _, TryStreamExt as _};
-use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH};
-use http::{HeaderMap, HeaderValue, Request, Response, Version};
+use http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
+use http::{Request, Response, Version};
 use tower::{ServiceExt as _, service_fn};
 use tower_http::decompression::Decompression;
 
@@ -26,16 +28,15 @@ pub(super) async fn client(
     let Some(services) = &request.streams else {
         return Ok(base);
     };
-    if !streaming || !services.tls.http2 || base.network_mock {
+    let Some(factory) = services.factory.as_ref().filter(|_| streaming) else {
         return Ok(base);
-    }
+    };
     services
         .encoded
         .get_or_try_init(|| async {
-            let tls = services.tls.clone();
-            let pooled = base.clone();
+            let build = Arc::clone(factory);
             base.tracker
-                .spawn_blocking(move || encoded_client(pooled, &tls))
+                .spawn_blocking(move || build())
                 .await
                 .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?
                 .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))
@@ -43,15 +44,17 @@ pub(super) async fn client(
         .await
 }
 
-// Reqwest's automatic decoder would erase the encoded Content-Length before the gateway sees it.
-fn encoded_client(mut pooled: ProxiedClient, tls: &TlsPolicy) -> Result<ProxiedClient, TlsError> {
-    let encodings = HeaderValue::from_static("gzip,deflate");
-    let builder = apply_policy(base_builder(), tls)?
-        .no_gzip()
-        .no_deflate()
-        .default_headers(HeaderMap::from_iter([(ACCEPT_ENCODING, encodings)]));
-    pooled.client = ProxiedClient::build(builder, &pooled.policy, pooled.limits)?.client;
-    Ok(pooled)
+#[derive(Debug, thiserror::Error)]
+#[error("could not decode the compressed response")]
+pub(super) struct DecodingError(#[source] BodyError);
+
+fn body_error(error: BodyError) -> IoError {
+    // Tower preserves errors from the input body separately from errors raised by its decoder.
+    if successors(error.source(), |&cause| cause.source()).any(|cause| cause.is::<HttpError>()) {
+        IoError::other(error)
+    } else {
+        IoError::other(DecodingError(error))
+    }
 }
 
 fn declared(response: &StreamResponse) -> Option<u64> {
@@ -116,7 +119,7 @@ pub(super) async fn decode(response: StreamResponse) -> (StreamResponse, Progres
     let reads = Body::new(body)
         .into_data_stream()
         .map_ok(|bytes| bytes.to_vec())
-        .map_err(IoError::other);
+        .map_err(body_error);
     let stream = StreamResponse::from_stream(Response::from_parts(parts, ()), lease, reads);
     (stream, Progress::Decoded(incomplete))
 }

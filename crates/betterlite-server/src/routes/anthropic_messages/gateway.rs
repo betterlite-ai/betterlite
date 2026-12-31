@@ -42,7 +42,7 @@ use betterlite_tokenizer::count::error::CountError;
 use bridge::logging::Attempt;
 use thiserror::Error;
 
-mod bridge;
+pub(crate) mod bridge;
 mod cache;
 mod chat;
 mod chunk_source;

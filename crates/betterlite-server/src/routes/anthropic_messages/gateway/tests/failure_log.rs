@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::sync::{Arc, Mutex};
@@ -35,7 +36,7 @@ use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use secrecy::SecretString;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::time::timeout;
@@ -44,6 +45,7 @@ use tower::ServiceExt as _;
 
 use super::super::GatewayRouterMessages;
 use super::super::bridge::logging::message_exception;
+use super::super::bridge::wiring::GatewayServer;
 use super::super::port::stream::host_stream;
 use super::bridge_log::{fixture, streamed, summary_fixture};
 use super::pending::register_pending;
@@ -300,10 +302,14 @@ enum Http2End {
     PartialData,
     ExtraFrame,
     UnfinishedTrailers,
+    EarlyTrailers,
     UndeclaredTrailers,
     ShortGzip,
     ShortDeflate,
     GzipTrailers,
+    GzipCrc,
+    DeflateChecksum,
+    GzipReset,
 }
 
 const HTTPX: Option<(&str, &str)> = Some(("LITELLM_HTTP2", "true"));
@@ -318,11 +324,20 @@ const HTTPX: Option<(&str, &str)> = Some(("LITELLM_HTTP2", "true"));
 #[case::long_final_data(Some(Http2End::LongBody), HTTPX, "InvalidBodyLengthError")]
 #[case::partial_data_frame(Some(Http2End::PartialData), HTTPX, "RemoteProtocolError")]
 #[case::trailers_without_end_stream(Some(Http2End::UnfinishedTrailers), HTTPX, "ProtocolError")]
+#[case::trailers_before_declared_length(
+    Some(Http2End::EarlyTrailers),
+    HTTPX,
+    "InvalidBodyLengthError"
+)]
 #[case::trailers_without_length(Some(Http2End::UndeclaredTrailers), HTTPX, "ProtocolError")]
 #[case::extra_frame_after_complete_body(Some(Http2End::ExtraFrame), HTTPX, "ProtocolError")]
 #[case::gzip_short_final_data(Some(Http2End::ShortGzip), HTTPX, "InvalidBodyLengthError")]
 #[case::deflate_short_final_data(Some(Http2End::ShortDeflate), HTTPX, "InvalidBodyLengthError")]
 #[case::complete_gzip_bad_trailers(Some(Http2End::GzipTrailers), HTTPX, "ProtocolError")]
+#[case::gzip_bad_crc(Some(Http2End::GzipCrc), HTTPX, "DecodingError")]
+#[case::deflate_bad_checksum(Some(Http2End::DeflateChecksum), HTTPX, "DecodingError")]
+#[case::gzip_transport_reset(Some(Http2End::GzipReset), HTTPX, "RemoteProtocolError")]
+#[case::aiohttp_gzip_bad_crc(Some(Http2End::GzipCrc), None, "ReadError")]
 #[case::aiohttp_partial_data(Some(Http2End::PartialData), None, "ReadError")]
 #[case::aiohttp_eof(Some(Http2End::ConnectionEof), None, "ReadError")]
 #[case::aiohttp_short_body(Some(Http2End::ShortBody), None, "ReadError")]
@@ -398,12 +413,15 @@ async fn serve_cut(mut socket: TcpStream, first: &Notify, http2: Option<Http2End
 fn encoded_data(ending: &Http2End) -> (Builder, Bytes) {
     let mut head = Response::builder().header("content-type", "text/event-stream");
     let input = CUT_STREAM.as_bytes();
-    let data = if matches!(ending, Http2End::ShortGzip | Http2End::GzipTrailers) {
+    let data = if matches!(
+        ending,
+        Http2End::ShortGzip | Http2End::GzipTrailers | Http2End::GzipCrc | Http2End::GzipReset
+    ) {
         head = head.header("content-encoding", "gzip");
         let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
         gzip.write_all(input).unwrap();
         Bytes::from(gzip.finish().unwrap())
-    } else if matches!(ending, Http2End::ShortDeflate) {
+    } else if matches!(ending, Http2End::ShortDeflate | Http2End::DeflateChecksum) {
         head = head.header("content-encoding", "deflate");
         let mut deflate = ZlibEncoder::new(Vec::new(), Compression::fast());
         deflate.write_all(input).unwrap();
@@ -416,20 +434,19 @@ fn encoded_data(ending: &Http2End) -> (Builder, Bytes) {
 
 fn first_data(ending: &Http2End) -> (Response<()>, Bytes, Bytes) {
     let (head, mut data) = encoded_data(ending);
-    let tail = match ending {
-        Http2End::ShortGzip | Http2End::ShortDeflate => {
-            data.split_off(data.len().saturating_sub(1))
-        }
-        Http2End::ShortBody | Http2End::ExtraFrame => Bytes::from_static(b"x"),
-        Http2End::LongBody => Bytes::from_static(b"xyz"),
-        Http2End::UnfinishedTrailers
-        | Http2End::UndeclaredTrailers
-        | Http2End::GzipTrailers
-        | Http2End::PartialData
-        | Http2End::StreamReset
-        | Http2End::ConnectionEof
-        | Http2End::TcpReset => Bytes::new(),
-    };
+    if matches!(ending, Http2End::GzipCrc | Http2End::DeflateChecksum) {
+        let length = data.len();
+        let size = if matches!(ending, Http2End::GzipCrc) {
+            8
+        } else {
+            4
+        };
+        let mut footer = data.split_off(length.checked_sub(size).unwrap()).to_vec();
+        *footer.first_mut().unwrap() ^= 1;
+        let response = head.header("content-length", length).body(()).unwrap();
+        return (response, data, Bytes::from(footer));
+    }
+    let tail = final_data(ending, &mut data);
     if matches!(ending, Http2End::UndeclaredTrailers) {
         return (head.body(()).unwrap(), data, tail);
     }
@@ -448,6 +465,26 @@ fn first_data(ending: &Http2End) -> (Response<()>, Bytes, Bytes) {
     )
 }
 
+fn final_data(ending: &Http2End, data: &mut Bytes) -> Bytes {
+    match ending {
+        Http2End::ShortGzip | Http2End::ShortDeflate | Http2End::GzipReset => {
+            data.split_off(data.len().saturating_sub(1))
+        }
+        Http2End::ShortBody | Http2End::ExtraFrame => Bytes::from_static(b"x"),
+        Http2End::LongBody => Bytes::from_static(b"xyz"),
+        Http2End::UnfinishedTrailers
+        | Http2End::EarlyTrailers
+        | Http2End::GzipCrc
+        | Http2End::DeflateChecksum
+        | Http2End::UndeclaredTrailers
+        | Http2End::GzipTrailers
+        | Http2End::PartialData
+        | Http2End::StreamReset
+        | Http2End::ConnectionEof
+        | Http2End::TcpReset => Bytes::new(),
+    }
+}
+
 async fn end_after_chunk<S>(mut socket: S, first: &Notify, ending: &Http2End)
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -464,11 +501,13 @@ where
         Either::Left(_)
     ));
     match ending {
-        Http2End::StreamReset => body.send_reset(Reason::PROTOCOL_ERROR),
+        Http2End::StreamReset | Http2End::GzipReset => body.send_reset(Reason::PROTOCOL_ERROR),
         Http2End::TcpReset => return,
         Http2End::ShortBody
         | Http2End::LongBody
         | Http2End::ExtraFrame
+        | Http2End::GzipCrc
+        | Http2End::DeflateChecksum
         | Http2End::ShortGzip
         | Http2End::ShortDeflate => {
             body.send_data(tail, true).unwrap();
@@ -476,6 +515,7 @@ where
         Http2End::ConnectionEof
         | Http2End::PartialData
         | Http2End::UnfinishedTrailers
+        | Http2End::EarlyTrailers
         | Http2End::UndeclaredTrailers
         | Http2End::GzipTrailers => {
             drop(connection);
@@ -507,10 +547,88 @@ where
     socket.shutdown().await.unwrap();
 }
 
-async fn assert_stream_failure(server: &Arc<ServerState>, base: &str, class: &str, first: &Notify) {
+#[tokio::test]
+async fn gateway_failure_log_httpx_gzip_crc_failure_over_http1() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = stream_server(
+        &base,
+        "litellm_settings: {disable_aiohttp_transport: true}",
+        None,
+    );
+    let first = Notify::new();
+    let request = assert_stream_failure(&server, &base, "DecodingError", &first);
+    let upstream = async {
+        let (mut socket, _peer) = listener.accept().await.unwrap();
+        let mut input = [0_u8; 2048];
+        assert!(socket.read(&mut input).await.unwrap() > 0);
+        let (_head, data, footer) = first_data(&Http2End::GzipCrc);
+        let length = data.len().checked_add(footer.len()).unwrap();
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-encoding: gzip\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+        );
+        socket.write_all(headers.as_bytes()).await.unwrap();
+        socket.write_all(&data).await.unwrap();
+        first.notified().await;
+        socket.write_all(&footer).await.unwrap();
+        socket.shutdown().await.unwrap();
+    };
+    timeout(Duration::from_secs(10), join(request, upstream))
+        .await
+        .unwrap();
+}
+
+struct Supplied(Arc<ServerState>);
+
+impl Borrow<ServerState> for Supplied {
+    fn borrow(&self) -> &ServerState {
+        &self.0
+    }
+}
+
+impl GatewayServer for Supplied {
+    fn logging_server(&self) -> Option<&Arc<ServerState>> {
+        Some(&self.0)
+    }
+}
+
+#[tokio::test]
+async fn gateway_failure_log_http2_uses_the_supplied_stream_transport() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let base = format!("http://provider.invalid:{}", address.port());
+    let mut server = stream_server(&base, "", HTTPX);
+    let state = Arc::get_mut(&mut server).unwrap();
+    let client = base_builder()
+        .no_proxy()
+        .resolve("provider.invalid", address)
+        .http2_prior_knowledge()
+        .no_gzip()
+        .build()
+        .unwrap();
+    Arc::get_mut(&mut state.executor).unwrap().client.client = client;
+    let supplied = Supplied(server);
+    let first = Notify::new();
+    let request = assert_stream_failure(&supplied, &base, "InvalidBodyLengthError", &first);
+    let upstream = async {
+        let (socket, _peer) = listener.accept().await.unwrap();
+        end_after_chunk(socket, &first, &Http2End::ShortGzip).await;
+    };
+    timeout(Duration::from_secs(10), join(request, upstream))
+        .await
+        .unwrap();
+}
+
+async fn assert_stream_failure(
+    gateway: &dyn GatewayServer,
+    base: &str,
+    class: &str,
+    first: &Notify,
+) {
+    let server = gateway.logging_server().unwrap();
     let runtime = shared_runtime(server).unwrap();
     let seen = record_failures(server);
-    let dispatch = GatewayMessagesDispatch::new(server, no_interceptors(), clock());
+    let dispatch = GatewayMessagesDispatch::new(gateway, no_interceptors(), clock());
     let state = Arc::new(Mutex::new(logging_state()));
     let data = anthropic_request(base, r#","stream":true"#);
     let answer = dispatch
