@@ -168,6 +168,67 @@ async fn edit_reply_that_is_not_json_keeps_its_text() {
     assert!(served.is_some());
 }
 
+// an OpenRouter chat reply with one inline image and the cost OpenRouter reports
+const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"images":[{"image_url":{"url":"data:image/png;base64,QUJD"}}]}}],"usage":{"prompt_tokens":20,"total_tokens":1310,"completion_tokens_details":{"image_tokens":1290},"prompt_tokens_details":{"image_tokens":8},"cost":0.0774}}"#;
+
+// an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params
+#[tokio::test]
+async fn openrouter_cost_headers() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let base = format!("http://{}", listener.local_addr().expect("the address"));
+    let config = load(&format!(
+        "model_list:\n  - model_name: openrouter-image\n    litellm_params:\n      model: openrouter/google/gemini-2.5-flash-image\n      api_base: \"{base}/api/v1\"\n      api_key: sk-upstream\ngeneral_settings:\n  master_key: sk-test\n"
+    ));
+    let fixture = Fixture::new(&config, executor(&config));
+
+    let parts = [
+        ("model", None, "openrouter-image"),
+        ("prompt", None, "paint"),
+        ("image", Some("a.png"), "abc"),
+    ];
+    let request = edit_request("/v1/images/edits", &parts);
+    let (served, edited) = exchange(&fixture, &listener, request, (200, OPENROUTER_REPLY)).await;
+    assert_eq!(edited.status, 200);
+    let captured = served.expect("one provider call");
+    assert!(
+        captured.head.starts_with("post /api/v1/chat/completions "),
+        "{}",
+        captured.head
+    );
+    assert!(captured.head.contains("authorization: bearer sk-upstream"));
+    let sent = json_of(&captured);
+    assert_eq!(sent["messages"][0]["content"][1]["text"], "paint");
+    assert_eq!(sent["modalities"][0], "image");
+    assert_cost_headers(&edited, Some("0.0774"));
+
+    let generation = generation_request(
+        "/v1/images/generations",
+        r#"{"prompt":"paint","model":"openrouter-image"}"#,
+    );
+    let (generated, answered) =
+        exchange(&fixture, &listener, generation, (200, OPENROUTER_REPLY)).await;
+    assert_eq!(answered.status, 200);
+    assert_eq!(
+        json_of(&generated.expect("one provider call"))["messages"][0]["content"],
+        "paint"
+    );
+    assert_cost_headers(&answered, None);
+}
+
+fn assert_cost_headers(answered: &Answer, provider: Option<&str>) {
+    assert_eq!(
+        header_of(&answered.headers, "x-litellm-response-cost").as_deref(),
+        Some("0.0774")
+    );
+    assert_eq!(
+        header_of(&answered.headers, "llm_provider-x-litellm-response-cost").as_deref(),
+        provider
+    );
+    let body = answered.body.as_ref().expect("a JSON body");
+    assert_eq!(body["data"][0]["b64_json"], "QUJD");
+    assert!(body.get("_hidden_params").is_none(), "{body}");
+}
+
 async fn rejection(
     fixture: &Fixture,
     listener: &TcpListener,

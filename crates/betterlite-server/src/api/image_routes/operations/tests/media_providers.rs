@@ -1,9 +1,119 @@
 #![cfg(test)]
 
+use rstest::rstest;
+
 use super::{
-    BTreeMap, Json, OPENAI_ANSWER, OPENAI_REPLY, answering, assert_field, body, calls, generated,
-    loaded, reads, recorded, sized,
+    BTreeMap, IndexMap, Json, OPENAI_ANSWER, OPENAI_REPLY, answering, assert_field, body, calls,
+    generated, loaded, parsed, reads, recorded, sized,
 };
+
+// a chat completion carrying one inline image and one link, with the image tokens and the cost OpenRouter reports
+const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"role":"assistant","content":"","images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}},{"type":"image_url","image_url":{"url":"https://example.test/shore.png"}}]}}],"usage":{"prompt_tokens":12,"completion_tokens":1290,"total_tokens":1302,"completion_tokens_details":{"image_tokens":1290},"cost":0.0774}}"#;
+
+// OpenRouterImageGenerationConfig posts one chat message to the base's /chat/completions, size and quality folded into image_config, and keeps the reported cost for the route
+#[tokio::test]
+async fn route_openrouter_generation_posts_the_chat_body() {
+    let serving = answering(OPENROUTER_REPLY);
+    let base = format!("http://{}/api/v1", serving.address);
+    let config = loaded(
+        "openrouter/google/gemini-2.5-flash-image",
+        Some(&base),
+        Some("sk-openrouter"),
+    );
+    let (route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-env")]);
+    let mut optional = sized("1792x1024");
+    optional.insert(String::from("quality"), Json::Text(String::from("high")));
+    let answer = generated(&route, &optional).await.expect("the generation");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(
+        head.contains("authorization: bearer sk-openrouter"),
+        "{head}"
+    );
+    assert_eq!(
+        body(&sent.body),
+        body(
+            r#"{"model":"google/gemini-2.5-flash-image","messages":[{"role":"user","content":"a lighthouse"}],"n":1,"image_config":{"aspect_ratio":"16:9","image_size":"4K"}}"#
+        )
+    );
+    assert_field(&answer.body, &["data", "0", "b64_json"], r#""QUJD""#);
+    assert_field(
+        &answer.body,
+        &["data", "1", "url"],
+        r#""https://example.test/shore.png""#,
+    );
+    assert_field(
+        &answer.body,
+        &["usage"],
+        r#"{"input_tokens":12,"input_tokens_details":{"image_tokens":0,"text_tokens":12},"output_tokens":1290,"total_tokens":1302}"#,
+    );
+    assert_field(
+        &answer.body,
+        &["_hidden_params"],
+        r#"{"additional_headers":{"llm_provider-x-litellm-response-cost":0.0774},"model":"google/gemini-2.5-flash-image"}"#,
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+// an unknown quality adds no image_size and a reply without usage reports no cost
+#[tokio::test]
+async fn route_openrouter_generation_without_usage_keeps_only_the_model() {
+    let serving = answering(r#"{"choices":[{"message":{"images":[]}}]}"#);
+    let base = format!("http://{}/api/v1/chat/completions", serving.address);
+    let config = loaded(
+        "openrouter/google/gemini-2.5-flash-image",
+        Some(&base),
+        Some("sk-openrouter"),
+    );
+    let (route, _reader) = recorded(&config, &[]);
+    let optional = IndexMap::from([(String::from("quality"), Json::Text(String::from("ultra")))]);
+    let answer = generated(&route, &optional).await.expect("the generation");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
+    assert_eq!(
+        body(&sent.body),
+        body(
+            r#"{"model":"google/gemini-2.5-flash-image","messages":[{"role":"user","content":"a lighthouse"}]}"#
+        )
+    );
+    assert_field(&answer.body, &["data"], "[]");
+    assert_field(
+        &answer.body,
+        &["_hidden_params"],
+        r#"{"model":"google/gemini-2.5-flash-image"}"#,
+    );
+}
+
+// validate_environment takes the deployment's key, then litellm.api_key, then OPENROUTER_API_KEY, and sends Bearer None without any
+#[rstest]
+#[case::deployment("      api_key: sk-openrouter\n", "", &[("OPENROUTER_API_KEY", "sk-env")][..], "sk-openrouter", &[][..])]
+#[case::global("", "litellm_settings:\n  api_key: sk-global\n", &[("OPENROUTER_API_KEY", "sk-env")][..], "sk-global", &[][..])]
+#[case::environment("", "", &[("OPENROUTER_API_KEY", "sk-env")][..], "sk-env", &["OPENROUTER_API_KEY"][..])]
+#[case::none("", "", &[][..], "none", &["OPENROUTER_API_KEY"][..])]
+#[tokio::test]
+async fn route_openrouter_generation_reads_the_key_chain(
+    #[case] key_line: &str,
+    #[case] settings: &str,
+    #[case] answers: &[(&str, &str)],
+    #[case] expected: &str,
+    #[case] asked: &[&str],
+) {
+    let serving = answering(OPENROUTER_REPLY);
+    let base = format!("http://{}/api/v1", serving.address);
+    let config = parsed(&format!(
+        "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: openrouter/google/gemini-2.5-flash-image\n      api_base: \"{base}\"\n{key_line}{settings}"
+    ));
+    let (route, reader) = recorded(&config, answers);
+    generated(&route, &IndexMap::new())
+        .await
+        .expect("the generation");
+    let sent = serving.finish().expect("the request");
+    let header = format!("authorization: bearer {expected}");
+    assert!(sent.head.to_lowercase().contains(&header), "{}", sent.head);
+    assert_eq!(reads(&reader), asked);
+}
+
 #[tokio::test]
 async fn fal_flux() {
     let serving = answering(r#"{"images":[{"url":"image","width":512}]}"#);

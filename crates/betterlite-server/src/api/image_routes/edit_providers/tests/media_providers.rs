@@ -1,8 +1,128 @@
 #![cfg(test)]
 
 use super::{
-    OPENAI_ANSWER, OPENAI_REPLY, answering, body, edited, field, loaded, one_image, reads, recorded,
+    Json, OPENAI_ANSWER, OPENAI_REPLY, answering, body, edited, field, loaded, one_image, parsed,
+    reads, recorded,
 };
+
+const OPENROUTER_MODEL: &str = "openrouter/google/gemini-2.5-flash-image";
+// an edit reply whose prompt counts the input image's tokens, with the cost and its details OpenRouter reports
+const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"role":"assistant","images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}}]}}],"usage":{"prompt_tokens":20,"total_tokens":1310,"completion_tokens_details":{"image_tokens":1290},"prompt_tokens_details":{"image_tokens":8},"cost":2,"cost_details":{"upstream_inference_cost":1.5}}}"#;
+
+// OpenRouterImageEditConfig sends one JSON chat body, the upload as a data URL before the prompt, and its reply splits the prompt tokens around the input image
+#[tokio::test]
+async fn edit_route_openrouter_edit_posts_one_chat_body() {
+    let serving = answering(OPENROUTER_REPLY);
+    let base = format!("http://{}/api/v1/", serving.address);
+    let config = loaded(OPENROUTER_MODEL, Some(&base), Some("sk-openrouter"));
+    let (route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-env")]);
+    let mut options = one_image();
+    options.insert(String::from("size"), Json::Text(String::from("1792x1024")));
+    options.insert(String::from("quality"), Json::Text(String::from("high")));
+    let answer = edited(&route, &options).await.expect("the edit");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(
+        head.contains("authorization: bearer sk-openrouter"),
+        "{head}"
+    );
+    assert!(!head.contains("multipart/form-data"), "{head}");
+    assert_eq!(
+        body(&sent.body),
+        body(
+            r#"{"model":"google/gemini-2.5-flash-image","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}},{"type":"text","text":"repaint the door"}]}],"modalities":["image","text"],"n":1,"image_config":{"aspect_ratio":"16:9","image_size":"4K"}}"#
+        )
+    );
+    assert_eq!(answer.reply.data[0].b64_json.as_deref(), Some("QUJD"));
+    let usage = &answer.reply.usage;
+    assert_eq!(usage.input_tokens, 20);
+    assert_eq!(usage.input_tokens_details.image_tokens, 8);
+    assert_eq!(usage.input_tokens_details.text_tokens, 12);
+    assert_eq!(usage.output_tokens, 1290);
+    assert_eq!(usage.total_tokens, 1310);
+    let Json::Object(answered) = &answer.body else {
+        panic!("the edit answers an object");
+    };
+    assert_eq!(
+        answered["_hidden_params"],
+        body(
+            r#"{"additional_headers":{"llm_provider-x-litellm-response-cost":2.0},"response_cost_details":{"upstream_inference_cost":1.5},"model":"google/gemini-2.5-flash-image"}"#
+        )
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+// without a key of the deployment's own the edit reads OPENROUTER_API_KEY, then OPENROUTER_API_BASE, and a reply without usage reports no cost
+#[tokio::test]
+async fn edit_route_openrouter_edit_reads_its_key_and_base() {
+    let serving = answering(r#"{"choices":[]}"#);
+    let base = format!("http://{}/api/v1", serving.address);
+    let answers = [
+        ("OPENROUTER_API_KEY", "sk-env"),
+        ("OPENROUTER_API_BASE", base.as_str()),
+    ];
+    let (route, reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &answers);
+    let answer = edited(&route, &one_image()).await.expect("the edit");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains("authorization: bearer sk-env")
+    );
+    assert_eq!(
+        reads(&reader),
+        ["OPENROUTER_API_KEY", "OPENROUTER_API_BASE"]
+    );
+    assert!(answer.reply.data.is_empty());
+    assert_eq!(answer.reply.usage.input_tokens, 0);
+    let Json::Object(answered) = &answer.body else {
+        panic!("the edit answers an object");
+    };
+    assert_eq!(
+        answered["_hidden_params"],
+        body(r#"{"model":"google/gemini-2.5-flash-image"}"#)
+    );
+}
+
+// litellm.api_key stands in for the deployment's key, so OPENROUTER_API_KEY is never read and the base still is
+#[tokio::test]
+async fn edit_route_openrouter_edit_takes_the_global_key() {
+    let serving = answering(OPENROUTER_REPLY);
+    let base = format!("http://{}/api/v1", serving.address);
+    let config = parsed(&format!(
+        "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: {OPENROUTER_MODEL}\nlitellm_settings:\n  api_key: sk-global\n"
+    ));
+    let answers = [
+        ("OPENROUTER_API_KEY", "sk-env"),
+        ("OPENROUTER_API_BASE", base.as_str()),
+    ];
+    let (route, reader) = recorded(&config, &answers);
+    edited(&route, &one_image()).await.expect("the edit");
+    let sent = serving.finish().expect("the request");
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains("authorization: bearer sk-global")
+    );
+    assert_eq!(reads(&reader), ["OPENROUTER_API_BASE"]);
+}
+
+// with no key anywhere the config's ValueError answers before the base is read or anything is sent
+#[tokio::test]
+async fn edit_route_openrouter_edit_without_a_key_raises_before_the_base_read() {
+    let (route, reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
+    let Err(failure) = edited(&route, &one_image()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("OPENROUTER_API_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["OPENROUTER_API_KEY"]);
+}
 // a hosted vLLM edit posts OpenAI's form under the base's /v1 with the deployment's key, and reads no secret
 #[tokio::test]
 async fn edit_route_hosted_vllm_edit_posts_the_openai_form_under_v1() {
