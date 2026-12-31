@@ -43,6 +43,7 @@ description: |-
   explicitly. Ordinary provider strings can start with "sse:".
 scope:
   paths:
+    - "crates/betterlite-core/src/dispatch/llm_passthrough/tests/support.rs"
     - "crates/betterlite-python/src/router_call/endpoints.rs"
     - crates/betterlite-core/src/cost/context.rs
     - crates/betterlite-core/src/cost/context/pricing.rs
