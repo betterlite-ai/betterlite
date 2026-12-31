@@ -26,6 +26,7 @@ pub(crate) struct PythonClient {
 }
 
 // what each branch of LiteLLM's handler hands the object and which part of the answer it reads
+#[derive(Clone, Copy)]
 enum Call<'input> {
     Azure(&'input str),
     GoogleSecret(&'input str),
