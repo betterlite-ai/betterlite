@@ -6,12 +6,11 @@ use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::request::passthrough_headers;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderMap, HeaderValue, Method};
+use http::Method;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use secrecy::ExposeSecret as _;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
@@ -20,13 +19,14 @@ use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
 };
-use crate::prepared::body::headers::openai_headers;
-use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
+use crate::prepared::body::headers::{openai_headers, supplied_error};
+use crate::prepared::body::{chat_fields, encode, parse};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::transform_retry::{TransformRetry, send_with_retry};
+use compose::{EmbeddingBody, embedding_prepared};
 
 pub mod call;
 pub mod compose;
@@ -272,37 +272,21 @@ fn embedding_request(
     embedding: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
-    let mut object = request_fields(&embedding.request, "embeddings")?;
-    object.insert(
-        String::from("model"),
-        JsonValue::Text(embedding.model.clone()),
-    );
-    object.shift_remove("mock_response");
-    object.shift_remove("mock_tool_calls");
-    let bytes = encode(object)?;
-    let authorization = deployment
-        .credential()
-        .ok_or(OperationError::MissingApiKey)?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        AUTHORIZATION,
-        authorization_value(authorization.expose_secret())?,
-    );
-    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    let http = PreparedHttp {
-        method: Method::POST,
-        url: deployment.endpoint_for("embeddings"),
-        headers,
-        body: bytes,
-        deadline: deployment.timeout,
-        body_limit: Some(EMBEDDING_BODY_LIMIT),
-    };
-    Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
-        http,
-        retry: TransformRetry::DISABLED,
+    let headers = passthrough_headers(&embedding.request.passthrough).map_err(supplied_error)?;
+    // LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT as the regional runtime read it at startup
+    let configured = deployment
+        .regional
+        .as_deref()
+        .and_then(|runtime| runtime.hosted.embedding_format.as_deref());
+    let body = EmbeddingBody {
+        model: &embedding.model,
+        request: &embedding.request,
+        explicit_format: None,
+        configured_format: configured,
+        headers: headers.as_ref(),
         client_model: embedding.request.model.clone(),
-    })))
+    };
+    embedding_prepared(deployment, body)
 }
 
 mod recovery;

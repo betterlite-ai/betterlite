@@ -54,12 +54,10 @@ pub fn chat_headers(
 pub fn embedding_headers(
     deployment: &Deployment,
     extra: Option<&Headers>,
-) -> Result<HeaderMap, OpenAiProviderError> {
+) -> Result<HeaderMap, OperationError> {
     let authorization = deployment
         .credential()
-        .ok_or(OpenAiProviderError::Operation(
-            OperationError::MissingApiKey,
-        ))?;
+        .ok_or(OperationError::MissingApiKey)?;
     let mut headers = HeaderMap::new();
     headers.insert(
         AUTHORIZATION,

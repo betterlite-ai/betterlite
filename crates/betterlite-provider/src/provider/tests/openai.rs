@@ -60,7 +60,7 @@ fn deployment() -> Deployment {
     }
 }
 
-fn experimental_deployment() -> Deployment {
+fn regional_runtime() -> RegionalRuntime {
     let proxy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("a policy");
     let client = ProxiedClient::outbound(&Arc::new(proxy)).expect("a client");
     let config = ConfigLoader {
@@ -68,7 +68,7 @@ fn experimental_deployment() -> Deployment {
     }
     .load("model_list: []\n")
     .expect("a config");
-    let mut runtime = RegionalRuntime::new(
+    RegionalRuntime::new(
         &config,
         &client,
         Arc::new(ModelCatalog::default()),
@@ -77,7 +77,11 @@ fn experimental_deployment() -> Deployment {
             environment: Arc::default(),
         },
     )
-    .expect("runtime");
+    .expect("runtime")
+}
+
+fn experimental_deployment() -> Deployment {
+    let mut runtime = regional_runtime();
     runtime.hosted.experimental_handler = true;
     let mut entry = deployment();
     entry.regional = Some(Arc::new(runtime));
@@ -320,6 +324,80 @@ fn embedding_request() {
         serde_json::from_str(r#"{"input":"hello","model":"text-embedding-3-small"}"#)
             .expect("expected");
     assert_eq!(body, wanted);
+}
+
+fn regional_deployment(configured: Option<&str>) -> Deployment {
+    let mut entry = deployment();
+    let mut runtime = regional_runtime();
+    runtime.hosted.embedding_format = configured.map(str::to_owned);
+    entry.regional = Some(Arc::new(runtime));
+    entry
+}
+
+fn gateway_embedding(entry: &Deployment, body: &str) -> (HeaderMap, IndexMap<String, JsonValue>) {
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("text-embedding-3-small"),
+        request: serde_json::from_str(body).expect("an embedding request"),
+    }));
+    let prepared = OpenAi
+        .prepare(&operation, entry, &catalog())
+        .expect("prepared");
+    let PreparedRequest::Embedding(embedding) = prepared else {
+        panic!("an embedding request prepares the embedding request");
+    };
+    let sent = serde_json::from_slice(&embedding.http.body).expect("body");
+    (embedding.http.headers, sent)
+}
+
+// embedding()'s OpenAI branch: the request's format, then LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT, and a none sentinel sends no field
+#[rstest]
+#[case::explicit_format(
+    r#"{"input":"a","encoding_format":"base64"}"#,
+    Some("float"),
+    Some("base64")
+)]
+#[case::configured_default(r#"{"input":"a"}"#, Some("base64"), Some("base64"))]
+#[case::configured_text_unchanged(r#"{"input":"a"}"#, Some("Float"), Some("Float"))]
+#[case::none_sentinel(r#"{"input":"a"}"#, Some(" None "), None)]
+#[case::unset_default(r#"{"input":"a"}"#, None, None)]
+fn the_gateway_embedding_resolves_the_encoding_format(
+    #[case] body: &str,
+    #[case] configured: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
+    let (_headers, sent) = gateway_embedding(&regional_deployment(configured), body);
+    let format = sent.get("encoding_format").map(|value| {
+        let JsonValue::Text(text) = value else {
+            panic!("the format is text");
+        };
+        text.as_str()
+    });
+    assert_eq!(format, expected);
+}
+
+#[test]
+fn a_gateway_embedding_without_a_regional_runtime_sends_only_the_requested_format() {
+    let (_headers, sent) = gateway_embedding(&deployment(), r#"{"input":"a"}"#);
+    assert!(!sent.contains_key("encoding_format"));
+}
+
+#[test]
+fn the_gateway_embedding_sends_both_header_maps_as_headers_with_the_extra_map_winning() {
+    let (headers, sent) = gateway_embedding(
+        &deployment(),
+        r#"{"input":"a","headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","x-extra":"2"},"default_headers":{"x-default":"3"}}"#,
+    );
+    assert_eq!(header(&headers, "x-shared"), Some("extra"));
+    assert_eq!(header(&headers, "x-base"), Some("1"));
+    assert_eq!(header(&headers, "x-extra"), Some("2"));
+    assert_eq!(header(&headers, "x-default"), None);
+    assert_eq!(
+        header(&headers, "authorization"),
+        Some("Bearer configured-key")
+    );
+    for name in ["headers", "extra_headers", "default_headers"] {
+        assert!(!sent.contains_key(name), "{name} stays out of the body");
+    }
 }
 
 fn answer(status: u16, body: &str) -> Upstream {
