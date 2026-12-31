@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,7 +18,10 @@ use betterlite_openai::text_completion_transport::error::{
 use betterlite_openai::text_completion_transport::sdk::SdkError;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
+use serde::Deserialize;
 use thiserror::Error;
+
+use crate::api::chat_mcp_loop::error::ChatMcpError;
 
 pub mod first_message;
 
@@ -138,6 +142,44 @@ pub fn text_failure(error: TextCompletionError) -> StreamReadError {
         mapping: FailureMapping::Raw,
     };
     StreamReadError::Provider(Box::new(failure))
+}
+
+// Only the HTTP status identifies a refused follow-up. The body code can be symbolic or disagree.
+#[derive(Default, Deserialize)]
+struct Refusal {
+    error: Option<Box<Self>>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    param: Option<String>,
+    message: Option<String>,
+}
+
+impl From<ChatMcpError> for StreamReadError {
+    fn from(error: ChatMcpError) -> Self {
+        if let ChatMcpError::Completion(ChatError::Provider { response }) = error {
+            let mut body: Refusal = serde_json::from_slice(&response.body).unwrap_or_default();
+            let detail = body.error.take().map_or(body, |nested| *nested);
+            return Self::Provider(Box::new(ProviderFailure {
+                status: Some(response.status),
+                error_type: detail.kind.map_or(WireField::Null, WireField::Text),
+                param: detail.param.map_or(WireField::Null, WireField::Text),
+                message: detail.message.unwrap_or_default(),
+                mapping: FailureMapping::Raw,
+            }));
+        }
+        if let ChatMcpError::Completion(ChatError::Http { source }) = error {
+            return Self::Connection(source);
+        }
+        if let ChatMcpError::Completion(ChatError::Timeout) | ChatMcpError::Timeout(_) = error {
+            return Self::Transport(HttpError::Timeout);
+        }
+        if let ChatMcpError::Completion(ChatError::Encode { source })
+        | ChatMcpError::Record(source) = error
+        {
+            return Self::Encode(source);
+        }
+        Self::Local(io::Error::other(error))
+    }
 }
 
 mod tests;

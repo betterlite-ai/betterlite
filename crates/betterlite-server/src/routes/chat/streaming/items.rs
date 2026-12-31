@@ -1,4 +1,4 @@
-use super::render::{Batch, client_frame, close, next_batch, stream_chunk};
+use super::render::{Batch, close, next_batch, stream_chunk};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
@@ -20,7 +20,7 @@ use crate::app::inference::chat_stream::assembly::{PartialCharge, StreamBilling 
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::app::inference::chat_stream::logging::finish_billing;
 use crate::app::inference::failure_logging::FailureExit;
-use crate::routes::completions::streaming::chunks::{Event, Origin};
+use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::{STREAM_FAILURE_MESSAGE, failure_envelope, reported_status};
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,

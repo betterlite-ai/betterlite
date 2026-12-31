@@ -31,11 +31,11 @@ use betterlite_tokenizer::count::Counter;
 use futures_util::stream::{self, BoxStream};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
-use super::render::{Batch, RelayModel, client_frame, close, next_batch, vertex_failure};
+use super::render::{Batch, RelayModel, close, next_batch, vertex_failure};
 use crate::app::inference::chat_stream::hidden_params;
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
-use crate::routes::completions::streaming::chunks::{Event, Origin};
+use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
 use crate::server::error::failure_envelope;
 use crate::stream_chunks::serialize::serialize_chunk;
@@ -81,17 +81,16 @@ impl FrameSource<io::Error> for RelaySource {
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
                 return Ok(true);
             }
-            let redactor = &self.executor.redactor;
+            let redactor = Some(&self.executor.redactor);
             let model = &self.model.requested;
-            let sanitized =
-                match Event::decode(&event, model, &self.origin, Some(redactor), self.sent)? {
-                    Event::Failed(error) => {
-                        let text = String::from_utf8(error).map_err(io::Error::other)?;
-                        pending.push_back(Bytes::from(format!("data: {text}\n\n")));
-                        return Ok(true);
-                    }
-                    Event::Chunk(bytes) => bytes,
-                };
+            let sanitized = match Event::decode(&event, model, &self.origin, redactor, self.sent)? {
+                Event::Failed(error) => {
+                    let text = String::from_utf8(error).map_err(io::Error::other)?;
+                    pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+                    return Ok(true);
+                }
+                Event::Chunk(bytes) => bytes,
+            };
             if let (Some(chunk), _) = client_frame(&sanitized, "", &mut self.usage, &self.origin)? {
                 pending.push_back(self.model.frame(chunk, None)?);
                 self.sent = true;
@@ -161,8 +160,10 @@ pub(super) fn answered_result(
             buffered_result(&answer, convert, request.model.as_deref(), created)
         }
         (TextCallMode::Streamed, CompletionCallAnswer::Streamed(answer)) => {
-            let options = request.stream_options.as_ref();
-            let include_usage = options.is_some_and(|chosen| chosen.include_usage == Some(true));
+            let include_usage = request
+                .stream_options
+                .as_ref()
+                .is_some_and(|chosen| chosen.include_usage == Some(true));
             let model = request.model.clone().unwrap_or_default();
             Ok(streamed_result(answer, model, include_usage))
         }

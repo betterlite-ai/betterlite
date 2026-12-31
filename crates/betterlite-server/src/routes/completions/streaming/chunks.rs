@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamFailure};
+use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamFailure as Failure};
 use betterlite_error::envelope::is_unsafe_header_name;
 use betterlite_http::error::StreamReadError;
 use betterlite_http::proxy::StreamResponse;
@@ -14,16 +14,15 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as ChatProvider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
-use betterlite_openai::{
-    stream::SseParser,
-    text_completion_stream::{TextStreamDecodeError, decode_chat_events},
-};
+use betterlite_openai::stream::SseParser;
+use betterlite_openai::text_completion_stream::{TextStreamDecodeError, decode_chat_events};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame};
 use betterlite_provider::bedrock_dispatch::{BedrockChat, BedrockChatResult, gateway::frame_bytes};
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::provider::Provider as DispatchProvider;
 pub(crate) use betterlite_provider::stream_frames::ProviderOrigin;
+use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_base::first_byte_sse::ProducedResponse;
 use betterlite_server_management::messages_first_chunk::answer::first_chunk_answer;
@@ -57,9 +56,9 @@ pub(crate) fn frames_answer(
         executor,
         sent: false,
     };
-    let pump: Pump<RedactedChunks, Json> = Pump::new(redacted);
+    let pump = Pump::new(redacted);
     TextStreamAnswer {
-        body: stream::unfold(pump, next_frame::<RedactedChunks, TextStreamFailure>).boxed(),
+        body: stream::unfold(pump, next_frame::<RedactedChunks, Failure>).boxed(),
         upstream_headers: headers,
         upstream_time,
     }
@@ -80,11 +79,9 @@ pub(crate) fn chat_stream_answer(
     executor: Arc<ChatExecutor>,
 ) -> TextStreamAnswer {
     let headers = upstream.response.headers().clone();
+    let bytes = upstream.body_stream().map_err(StreamReadError::from);
     let chunks = ChatChunks {
-        bytes: upstream
-            .body_stream()
-            .map_err(StreamReadError::from)
-            .boxed(),
+        bytes: bytes.boxed(),
         parser: SseParser::default(),
         model: model.unwrap_or_default().to_owned(),
         usage: ChunkUsage::Chat(include_usage),
@@ -137,10 +134,12 @@ impl Event {
             return Ok(Self::Chunk(bytes.to_vec()));
         }
         let mut chunk: JsonObject = serde_json::from_slice(bytes)?;
-        let error = chunk.shift_remove("error");
-        let Some(reported) = error.filter(|reported| !matches!(reported, Json::Null)) else {
+        let Some(reported) = chunk.shift_remove("error") else {
             return serde_json::to_vec(&chunk).map(Self::Chunk);
         };
+        if matches!(reported, Json::Null) {
+            return serde_json::to_vec(&chunk).map(Self::Chunk);
+        }
         // Only the typed Bedrock decoder has already classified and sanitized this frame.
         let Origin::Provider(provider) = origin else {
             return Ok(Self::Failed(bytes.to_vec()));
@@ -189,10 +188,10 @@ pub(crate) async fn first_answer(
 }
 
 #[async_trait]
-impl FrameSource<TextStreamFailure> for RedactedChunks {
+impl FrameSource<Failure> for RedactedChunks {
     type Item = Json;
 
-    async fn fill(&mut self, pending: &mut VecDeque<Json>) -> Result<bool, TextStreamFailure> {
+    async fn fill(&mut self, pending: &mut VecDeque<Json>) -> Result<bool, Failure> {
         let classifier = Some((self.executor.as_ref(), self.sent));
         let ended = self.chunks.fill_with(pending, classifier).await;
         self.sent |= !pending.is_empty();
@@ -227,13 +226,13 @@ impl ChatChunks {
         &mut self,
         pending: &mut VecDeque<Json>,
         fallback: Option<(&ChatExecutor, bool)>,
-    ) -> Result<bool, TextStreamFailure> {
-        let redact = fallback.map(|(caller, _)| &caller.redactor);
+    ) -> Result<bool, Failure> {
+        let redactor = fallback.map(|(caller, _)| &caller.redactor);
         let sent = fallback.is_some_and(|(_, sent)| sent);
-        let (origin, redactor) = match &self.usage {
-            ChunkUsage::Chat(_) => (&Origin::Provider(ProviderOrigin::new("openai")), redact),
-            ChunkUsage::Anthropic => (&Origin::Provider(ProviderOrigin::new("anthropic")), redact),
-            ChunkUsage::Direct(_, source) => (source, redact),
+        let origin = match &self.usage {
+            ChunkUsage::Chat(_) => &Origin::Provider(ProviderOrigin::new("openai")),
+            ChunkUsage::Anthropic => &Origin::Provider(ProviderOrigin::new("anthropic")),
+            ChunkUsage::Direct(_, source) => source,
         };
         let (events, ended) = match self.bytes.next().await {
             Some(Ok(bytes)) => (self.parser.push(&bytes), false),
@@ -243,7 +242,7 @@ impl ChatChunks {
                 pending.push_back(serde_json::from_str(&envelope)?);
                 return Ok(true);
             }
-            Some(Err(error)) => return Err(TextStreamFailure::Read(error)),
+            Some(Err(error)) => return Err(Failure::Read(error)),
             None => (Ok(self.parser.finish()), true),
         };
         for event in events.map_err(TextStreamDecodeError::from)? {
@@ -258,11 +257,7 @@ impl ChatChunks {
         }
         Ok(ended)
     }
-    fn append(
-        &self,
-        bytes: Vec<u8>,
-        pending: &mut VecDeque<Json>,
-    ) -> Result<(), TextStreamFailure> {
+    fn append(&self, bytes: Vec<u8>, pending: &mut VecDeque<Json>) -> Result<(), Failure> {
         match self.usage {
             ChunkUsage::Chat(usage) | ChunkUsage::Direct(usage, Origin::Provider(_)) => {
                 pending.extend(decode_chat_events(&[bytes], &self.model, usage)?);
@@ -282,10 +277,23 @@ impl ChatChunks {
 }
 
 // The adapter's own chunks are already the text wrapper's chunks: its usage keeps Anthropic's cache breakdown, no [DONE].
-fn chunk_frame(event: &[u8], model: &str) -> Result<Json, TextStreamFailure> {
+fn chunk_frame(event: &[u8], model: &str) -> Result<Json, Failure> {
     let mut frame: Json = serde_json::from_slice(event)?;
     if let (Json::Object(fields), false) = (&mut frame, model.is_empty()) {
         fields.insert(String::from("model"), Json::Text(model.to_owned()));
     }
     Ok(frame)
+}
+
+pub(crate) fn client_frame(
+    event: &[u8],
+    model: &str,
+    usage: &mut Accumulator,
+    origin: &Origin,
+) -> Result<(Option<JsonObject>, Option<JsonObject>), io::Error> {
+    let mode = match origin {
+        Origin::Bedrock => UsageMode::Grafted,
+        Origin::Provider(_) => UsageMode::Typed,
+    };
+    usage.push(event, model, mode).map_err(io::Error::other)
 }

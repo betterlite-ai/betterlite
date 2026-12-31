@@ -8,7 +8,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::vertex::VertexChatFailure;
 use betterlite_openai::stream::SseParser;
-use betterlite_provider::bedrock_dispatch::frames::projection::UsageMode;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
@@ -204,9 +203,11 @@ pub(super) async fn next_batch(
         Some(Err(StreamReadError::Provider(failure))) => return Ok(Batch::Failed(failure)),
         Some(Err(StreamReadError::Transport(error))) => Err(timed_out(error)),
         Some(Err(StreamReadError::Connection(error))) => return Err(io::Error::other(error)),
-        Some(Err(local @ (StreamReadError::Encode(_) | StreamReadError::Unsupported(_)))) => {
-            return Err(io::Error::other(local));
-        }
+        Some(Err(
+            local @ (StreamReadError::Encode(_)
+            | StreamReadError::Local(_)
+            | StreamReadError::Unsupported(_)),
+        )) => return Err(io::Error::other(local)),
         Some(Ok(bytes)) => Ok(Some(bytes)),
         None => Ok(None),
     };
@@ -254,19 +255,6 @@ pub(super) fn stream_chunk(
         kind: ChunkKind::ModelStream,
         hidden,
     })
-}
-
-pub(super) fn client_frame(
-    event: &[u8],
-    model: &str,
-    usage: &mut Accumulator,
-    origin: &Origin,
-) -> Result<(Option<JsonObject>, Option<JsonObject>), io::Error> {
-    let mode = match origin {
-        Origin::Bedrock => UsageMode::Grafted,
-        Origin::Provider(_) => UsageMode::Typed,
-    };
-    usage.push(event, model, mode).map_err(io::Error::other)
 }
 
 // a Vertex refusal or rejection reaches the error mapper with its status and text, and a broken read keeps its typed cause; nothing is logged, since the text can echo a credential
