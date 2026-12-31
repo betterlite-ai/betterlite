@@ -1,20 +1,26 @@
+use std::array::IntoIter;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::extract::FromRequestParts as _;
 use axum::http::Request;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
+use betterlite_logging::logging_failure::FailureClock;
 use betterlite_logging::logging_state::events::{LoggingEvent, should_run_logging};
 use betterlite_models::decisions::Json;
 use betterlite_router::cooldown_policy::failed_call::CallWindow;
 use betterlite_router_ports::completion_ports::fallback_cooldown::LoggedFallbacks;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, FixedOffset};
 use rcgen::generate_simple_self_signed;
 use rstest::rstest;
 use rustls::ServerConfig;
@@ -31,7 +37,10 @@ use super::{
 };
 use crate::api::request_intake::{self, IntakeCaller};
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::completion_target::targets::Attempt;
 use crate::app::inference::router_completion::assemble_completion;
+use crate::app::inference::router_completion::chat_target::LoggedTarget;
+use crate::app::inference::router_completion::chat_target::tests::target as logged_target;
 use crate::state::ServerState;
 
 const SERVER_ERROR: &str = r#"{"error":{"message":"failed","type":"server_error"}}"#;
@@ -199,14 +208,71 @@ async fn fallback_cooldown_override_uses_the_backup_tls_policy(#[case] verify: b
     assert_override(&handle, "backup");
 }
 
-// Advance just the fallback trigger's clock. The real HTTP calls keep a generous deadline.
-fn after_deadline(state: &Arc<ServerState>) -> RouterCompletion {
+const PRIMARY_START: i64 = 1_800_000_000;
+const PRIMARY_END: i64 = PRIMARY_START + 1;
+const BACKUP_START: i64 = PRIMARY_START + 3_600;
+const EARLY_TIMEOUT: i64 = BACKUP_START + 1;
+const DEADLINE: i64 = BACKUP_START + 3_600;
+
+struct TimedAttempts {
+    inner: LoggedTarget,
+    times: Mutex<IntoIter<i64, 4>>,
+    starts: Mutex<Vec<i64>>,
+}
+
+impl FailureClock for TimedAttempts {
+    fn now(&self) -> DateTime<FixedOffset> {
+        let seconds = self.times.lock().unwrap().next().unwrap();
+        DateTime::from_timestamp(seconds, 0).unwrap().fixed_offset()
+    }
+}
+
+#[async_trait]
+impl CallTarget for TimedAttempts {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    async fn call(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        let answer = self
+            .inner
+            .attempt(request, logging, Attempt::Call, self)
+            .await;
+        let state = logging.unwrap().state.lock().unwrap();
+        assert!(state.model_call_details.contains_key("api_call_start_time"));
+        let window = CallWindow::from_logging(&state, None);
+        self.starts
+            .lock()
+            .unwrap()
+            .push(window.started.unwrap().timestamp());
+        answer
+    }
+
+    async fn retry(
+        &self,
+        _request: RequestMap,
+        _logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        panic!("this fallback walk disables retries")
+    }
+}
+
+fn timed_router(
+    state: &Arc<ServerState>,
+    attempts: Arc<TimedAttempts>,
+    elapsed: bool,
+) -> RouterCompletion {
     let seam = proxy_seam(state).unwrap();
     let mut router = assemble_completion(state, &seam)
         .unwrap()
         .assembled
         .completion;
     let mut ports = Arc::into_inner(router.parts).unwrap();
+    ports.async_target = attempts;
     let inputs = Inputs::load(state, &seam).unwrap();
     let walk = FallbacksAdapter {
         source: seam.router,
@@ -215,7 +281,11 @@ fn after_deadline(state: &Arc<ServerState>) -> RouterCompletion {
     ports.fallbacks = Arc::new(LoggedFallbacks {
         walk,
         service: Arc::clone(&seam.runtime.unwrap().cooldowns),
-        clock: || Utc::now().checked_add_signed(TimeDelta::hours(2)).unwrap(),
+        clock: if elapsed {
+            || DateTime::from_timestamp(DEADLINE, 0).unwrap()
+        } else {
+            || DateTime::from_timestamp(EARLY_TIMEOUT, 0).unwrap()
+        },
     });
     router.parts = Arc::new(ports);
     router
@@ -238,7 +308,7 @@ async fn intake_request(state: &ServerState, header: Option<&str>) -> RequestMap
     intake.data
 }
 
-fn assert_deadline(handle: &LoggingHandle, header: bool, before: DateTime<Utc>) {
+fn assert_deadline(handle: &LoggingHandle, header: bool, attempts: &TimedAttempts) {
     let logged = handle.state.lock().unwrap();
     assert_eq!(
         logged.litellm_params["client_side_timeout"],
@@ -246,8 +316,10 @@ fn assert_deadline(handle: &LoggingHandle, header: bool, before: DateTime<Utc>) 
     );
     let limit = if header { "3600.0" } else { "1800.0" };
     assert_eq!(logged.litellm_params["timeout"], json(limit));
-    let window = CallWindow::from_logging(&logged, None);
-    assert!(window.started.unwrap() >= before);
+    assert_eq!(
+        *attempts.starts.lock().unwrap(),
+        [PRIMARY_START, BACKUP_START]
+    );
 }
 
 #[rstest]
@@ -274,14 +346,15 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
         config(upstream.address)
     );
     let state = cooldown_state(&source);
-    let completion = if elapsed {
-        after_deadline(&state)
-    } else {
-        router_completion(&state).unwrap().completion
-    };
+    let times = [PRIMARY_START, PRIMARY_END, BACKUP_START, EARLY_TIMEOUT];
+    let attempts = Arc::new(TimedAttempts {
+        inner: logged_target(&state),
+        times: Mutex::new(times.into_iter()),
+        starts: Mutex::default(),
+    });
+    let completion = timed_router(&state, Arc::clone(&attempts), elapsed);
     let request = intake_request(&state, header).await;
     let handle = logging(0.0_f64);
-    let before = Utc::now();
     let error = completion
         .acompletion(request, Some(&handle), None)
         .await
@@ -295,5 +368,5 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
     let ids = [String::from("dep-backup")];
     let cooling = runtime.cooldowns.local_cooling_ids(&ids).unwrap();
     assert_eq!(cooling.is_empty(), expected == 0);
-    assert_deadline(&handle, header.is_some(), before);
+    assert_deadline(&handle, header.is_some(), &attempts);
 }

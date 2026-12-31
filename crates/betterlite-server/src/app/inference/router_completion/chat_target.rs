@@ -10,16 +10,13 @@ use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_error::error::class_message;
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
-use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
+use betterlite_logging::logging_failure::{FailureClock, FailureReport};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
-use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
-use betterlite_sdk::call_wrapper::error::{
-    CallError, class_name, class_status, field_error, plain_error,
-};
+use betterlite_sdk::call_wrapper::error::{CallError, class_name, class_status, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
@@ -51,21 +48,25 @@ pub(super) struct LoggedTarget {
 }
 
 impl LoggedTarget {
-    async fn attempt(
+    pub(super) async fn attempt(
         &self,
         mut request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
+        clock: &dyn FailureClock,
     ) -> Result<CallOutcome, CallError> {
         if model_info_id(&request).is_none() {
             return self.picker.direct(request, logging, attempt).await;
         }
-        let clock = &self.failure.runtime.clock;
         let start = clock.now();
         if let Some(handle) = logging {
             let asynchronous = matches!(self.picker.leg, Leg::Async);
             request.insert("acompletion".to_owned(), Json::Bool(asynchronous));
-            record_attempt(handle, &request)?;
+            let mut state = handle
+                .state
+                .lock()
+                .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
+            sdk::record_environment(&mut state, &request, Some(start))?;
         }
         let outcome = self.picker.dispatch(request, logging, attempt).await;
         if let (Some(handle), Err(error)) = (logging, &outcome) {
@@ -105,7 +106,8 @@ impl CallTarget for LoggedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(request, logging, Attempt::Call).await
+        self.attempt(request, logging, Attempt::Call, &self.failure.runtime.clock)
+            .await
     }
     async fn call_for(
         &self,
@@ -125,7 +127,13 @@ impl CallTarget for LoggedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(request, logging, Attempt::Retry).await
+        self.attempt(
+            request,
+            logging,
+            Attempt::Retry,
+            &self.failure.runtime.clock,
+        )
+        .await
     }
 }
 
@@ -209,16 +217,11 @@ pub(in crate::app::inference) fn record_attempt(
     handle: &LoggingHandle,
     request: &RequestMap,
 ) -> Result<(), CallError> {
-    let Some(Json::Text(model)) = request.get("model") else {
-        return Err(field_error("model", "a string"));
-    };
-    let environment = sdk::attempt_environment(model.clone(), request);
     let mut state = handle
         .state
         .lock()
         .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
-    update_environment_variables(&mut state, &environment.litellm_params, environment.update)
-        .map_err(|error| CallError::from(plain_error(&error.to_string())))
+    sdk::record_environment(&mut state, request, None)
 }
 
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into

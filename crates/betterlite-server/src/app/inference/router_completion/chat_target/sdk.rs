@@ -4,6 +4,7 @@ use std::time::Instant;
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_config::types::LiteLlmParams;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
@@ -14,7 +15,7 @@ use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::{
     SetupEnvironment, setup_environment,
 };
-use betterlite_sdk::call_wrapper::error::{CallError, field_error};
+use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
@@ -23,7 +24,7 @@ use betterlite_sdk::completion_request::ports::{
     ProviderLookup,
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset};
 
 use super::{ChatTarget, Leg, model_info_id, record_attempt, text};
 use crate::app::inference::completion_target::CompletionError;
@@ -31,7 +32,7 @@ use crate::app::inference::completion_target::targets::{
     Attempt, CallKind, DeploymentPick as _, call_target,
 };
 use crate::app::inference::router_completion::deadlines::{
-    bounded_calls, ordinary_timeout, seconds,
+    bounded_calls, ordinary_timeout, record_deadline, seconds,
 };
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 
@@ -52,21 +53,23 @@ fn logged_proxy_request(request: &RequestMap) -> Json {
     Json::Object(logged)
 }
 
-// Intake strips the body flag and sets it only for caller deadlines.
-fn record_deadline(environment: &mut SetupEnvironment, request: &RequestMap) {
-    let caller = matches!(request.get("client_side_timeout"), Some(Json::Bool(true)));
-    let params = &mut environment.litellm_params;
-    params.insert("client_side_timeout".to_owned(), Json::Bool(caller));
-    let limit = request.get("timeout").cloned().unwrap_or(Json::Null);
-    params.insert("timeout".to_owned(), limit);
-    // A fallback shares the logging state but starts a fresh timeout window.
-    environment.update.additional_params.insert(
-        "api_call_start_time".to_owned(),
-        Json::Text(Utc::now().to_rfc3339()),
-    );
+pub(super) fn record_environment(
+    state: &mut LoggingState,
+    request: &RequestMap,
+    start: Option<DateTime<FixedOffset>>,
+) -> Result<(), CallError> {
+    let Some(Json::Text(model)) = request.get("model") else {
+        return Err(field_error("model", "a string"));
+    };
+    let mut environment = attempt_environment(model.clone(), request);
+    if let Some(started) = start {
+        record_deadline(&mut environment, request, started);
+    }
+    update_environment_variables(state, &environment.litellm_params, environment.update)
+        .map_err(|error| CallError::from(plain_error(&error.to_string())))
 }
 
-pub(super) fn attempt_environment(model: String, request: &RequestMap) -> SetupEnvironment {
+fn attempt_environment(model: String, request: &RequestMap) -> SetupEnvironment {
     let mut environment = setup_environment(model, request);
     let params = &mut environment.litellm_params;
     if let Some(info) = request.get("model_info") {
@@ -103,7 +106,6 @@ pub(super) fn attempt_environment(model: String, request: &RequestMap) -> SetupE
             *base = mask_api_base(base);
         }
     }
-    record_deadline(&mut environment, request);
     environment
 }
 

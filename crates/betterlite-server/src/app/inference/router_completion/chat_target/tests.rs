@@ -97,7 +97,7 @@ fn installed(address: SocketAddr) -> Arc<ServerState> {
     state
 }
 
-fn target(state: &ServerState) -> LoggedTarget {
+pub(in crate::app::inference::router_completion) fn target(state: &ServerState) -> LoggedTarget {
     let seam = proxy_seam(state).unwrap();
     let exit = attempt_exit(state, &seam).unwrap();
     LoggedTarget {
