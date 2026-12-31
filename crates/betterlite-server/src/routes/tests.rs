@@ -479,3 +479,30 @@ async fn sandbox_response_inserts_the_execution_before_the_message() {
     );
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["TOOL_KEY"]);
 }
+
+#[tokio::test]
+async fn sandbox_cleanup_captures_the_container_before_remote_deletion() {
+    use crate::state::sdk_callbacks::code_interpreter::sandbox::{
+        DispatchRegistry, InterceptionSandboxError,
+    };
+    use betterlite_openai::sandbox_lifecycle::lifecycle::{Container, SandboxRegistry as _};
+    use betterlite_openai::sandbox_lifecycle::resolution::SandboxToolParams;
+
+    let (state, _reader) = sandbox_state();
+    let registry = DispatchRegistry::new(&state.shared.http, &state.shared.environment);
+    let cleanup = registry.defer_delete();
+    let params = SandboxToolParams {
+        sandbox_provider: "test".to_owned(),
+        api_base: None,
+        api_key: None,
+    };
+    let container = Container::String("uncached".to_owned());
+    cleanup.delete(&params, &container).await.unwrap();
+    let (owned, handle) = cleanup.deletion.unwrap().into_inner().unwrap();
+    assert_eq!(owned.sandbox_provider, "test");
+    assert_eq!(handle, container);
+    assert!(matches!(
+        registry.delete(&owned, &handle).await,
+        Err(InterceptionSandboxError::UnknownContainer)
+    ));
+}

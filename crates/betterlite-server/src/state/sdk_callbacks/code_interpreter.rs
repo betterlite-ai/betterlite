@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use betterlite_context::agentic_callback::error::AgenticHookError;
@@ -19,9 +19,10 @@ use betterlite_openai::code_interpreter_plans::records::CodeExecutionToolCalls;
 use betterlite_openai::code_interpreter_plans::request::PlanRequest;
 use betterlite_openai::sandbox_lifecycle::cache_operations::{SandboxCache, SystemClock};
 use betterlite_openai::sandbox_lifecycle::hooks::{PlanMetadata, SandboxHooks as _};
-use betterlite_openai::sandbox_lifecycle::lifecycle::SandboxProvider;
+use betterlite_openai::sandbox_lifecycle::lifecycle::{SandboxProvider, SandboxRegistry as _};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::hooks::{DeploymentHook, HookError};
+use futures_util::FutureExt as _;
 use serde_json::value::{RawValue, to_raw_value};
 use tokio::sync::Mutex;
 
@@ -88,20 +89,39 @@ impl CodeInterpreterCallback {
             .transpose()
             .map_err(|error| agentic_error(error.to_string()))?;
         let tools = self.tools.resolved().await;
+        // A hook removes at most one entry. Capture its owned parameters synchronously
+        // while the cache is locked, then contact the provider after releasing it.
+        let cleanup = self.registry.defer_delete();
         let mut logger = self.logger.lock().await;
-        let (provider, cache) = self.sandbox(&mut logger, &tools);
-        if let Some((body, parsed)) = pending {
-            let merged = provider.post_response_hook(cache, &metadata, parsed).await;
-            drop(logger);
-            *body = to_raw_value(&merged).map_err(|error| agentic_error(error.to_string()))?;
-        } else {
-            provider.cleanup_hook(cache, &metadata).await;
+        let (provider, cache) = Self::sandbox(&cleanup, &mut logger, &tools);
+        let suspended = || agentic_error("sandbox cache cleanup suspended".to_owned());
+        let merged = match pending {
+            Some((body, parsed)) => {
+                let hook = provider.post_response_hook(cache, &metadata, parsed);
+                Some((body, hook.now_or_never().ok_or_else(suspended)?))
+            }
+            None => {
+                provider
+                    .cleanup_hook(cache, &metadata)
+                    .now_or_never()
+                    .ok_or_else(suspended)?;
+                None
+            }
+        };
+        drop(logger);
+        if let Some((params, container)) = cleanup.deletion.and_then(OnceLock::into_inner)
+            && let Err(error) = self.registry.delete(&params, &container).await
+        {
+            tracing::error!(%error, "CodeInterpreterInterception: failed to delete sandbox container");
+        }
+        if let Some((body, value)) = merged {
+            *body = to_raw_value(&value).map_err(|error| agentic_error(error.to_string()))?;
         }
         Ok(())
     }
 
     fn sandbox<'call>(
-        &'call self,
+        registry: &'call DispatchRegistry,
         logger: &'call mut InterceptionLogger<NoSandboxConfig>,
         tools: &'call ResolvedTools,
     ) -> (
@@ -110,7 +130,7 @@ impl CodeInterpreterCallback {
     ) {
         let provider = SandboxProvider {
             sandbox_config: logger.sandbox_config.as_ref(),
-            registry: &self.registry,
+            registry,
             tool_registry: tools,
             sandbox_tool_name: logger.sandbox_tool_name.as_deref(),
         };

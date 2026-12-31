@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
@@ -76,15 +76,16 @@ impl SandboxConfig for NoSandboxConfig {
 
 // LiteLLM's acreate_sandbox, arun_code and adelete_sandbox, keeping each created container's tokens by its id
 pub struct DispatchRegistry {
-    dispatch: Dispatch,
-    containers: Mutex<HashMap<String, SandboxContainer>>,
+    dispatch: Arc<Dispatch>,
+    containers: Arc<Mutex<HashMap<String, SandboxContainer>>>,
+    pub(crate) deletion: Option<OnceLock<(SandboxToolParams, Container)>>,
 }
 
 impl DispatchRegistry {
     #[must_use]
     pub fn new(client: &ProxiedClient, environment: &BTreeMap<String, String>) -> Self {
         Self {
-            dispatch: SandboxDispatch {
+            dispatch: Arc::new(SandboxDispatch {
                 e2b: E2bSandbox {
                     http: ProxiedSandboxHttp {
                         client: client.clone(),
@@ -100,8 +101,17 @@ impl DispatchRegistry {
                         origin: Instant::now(),
                     },
                 },
-            },
-            containers: Mutex::default(),
+            }),
+            containers: Arc::default(),
+            deletion: None,
+        }
+    }
+
+    pub(crate) fn defer_delete(&self) -> Self {
+        Self {
+            dispatch: Arc::clone(&self.dispatch),
+            containers: Arc::clone(&self.containers),
+            deletion: Some(OnceLock::new()),
         }
     }
 
@@ -204,6 +214,10 @@ impl SandboxRegistry for DispatchRegistry {
         params: &SandboxToolParams,
         container: &Container,
     ) -> Result<(), Self::Error> {
+        if let Some(pending) = &self.deletion {
+            pending.get_or_init(|| (params.clone(), container.clone()));
+            return Ok(());
+        }
         let created = self.created(container)?;
         let kwargs = IndexMap::new();
         let mut request = DeleteSandbox {
