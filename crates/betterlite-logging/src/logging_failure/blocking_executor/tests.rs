@@ -53,11 +53,11 @@ const PAYLOAD: &str = r#"{
 struct BlockingRecorder {
     thread: Mutex<Option<ThreadId>>,
     payloads: Mutex<Vec<Arc<StandardLoggingPayload>>>,
-    finished: Mutex<Option<oneshot::Sender<()>>>,
+    finished: Mutex<Option<oneshot::Sender<Context>>>,
 }
 
 impl BlockingRecorder {
-    fn new(finished: oneshot::Sender<()>) -> Self {
+    fn new(finished: oneshot::Sender<Context>) -> Self {
         Self {
             thread: Mutex::new(None),
             payloads: Mutex::new(Vec::new()),
@@ -84,11 +84,6 @@ impl CallbackLogger for BlockingRecorder {
     }
 
     fn log_failure_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        let context = Context::current();
-        assert_eq!(
-            context.baggage().get("litellm.team.id").unwrap().as_str(),
-            "ops"
-        );
         *self.thread.lock().unwrap_or_else(PoisonError::into_inner) = Some(current().id());
         self.payloads
             .lock()
@@ -100,7 +95,7 @@ impl CallbackLogger for BlockingRecorder {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(signal) = finished
-            && signal.send(()).is_err()
+            && signal.send(Context::current()).is_err()
         {
             tracing::warn!("the blocking recorder's completion signal was dropped");
         }
@@ -130,7 +125,7 @@ fn job(logger: Arc<dyn CallbackLogger>) -> SyncFailureJob {
 
 #[tokio::test]
 async fn a_queued_job_runs_a_sync_failure_logger_on_the_blocking_pool() {
-    let (finished, completion) = oneshot::channel();
+    let (finished, mut completion) = oneshot::channel();
     let recorder = Arc::new(BlockingRecorder::new(finished));
     let executor = BlockingFailureExecutor {
         tasks: TaskTracker::new(),
@@ -148,7 +143,15 @@ async fn a_queued_job_runs_a_sync_failure_logger_on_the_blocking_pool() {
     queued.request_slot = Some(slot);
     let admission = executor.enqueue_sync_failure(queued);
     assert_eq!(admission, SyncAdmission::Accepted);
-    completion.await.expect("the queued job runs the logger");
+    executor.tasks.close();
+    executor.tasks.wait().await;
+    let context = completion
+        .try_recv()
+        .expect("the queued job runs the logger");
+    assert_eq!(
+        context.baggage().get("litellm.team.id").unwrap().as_str(),
+        "ops"
+    );
     assert_eq!(
         recorder.payload_count(),
         1,
@@ -160,6 +163,4 @@ async fn a_queued_job_runs_a_sync_failure_logger_on_the_blocking_pool() {
         current().id(),
         "the job runs on the blocking pool, not the caller's thread"
     );
-    executor.tasks.close();
-    executor.tasks.wait().await;
 }
