@@ -151,9 +151,21 @@ fn assert_surviving_strategy(state: &ServerState) {
 #[case::missing_base_threshold(r#","capability_classifier_config":{}"#)]
 #[tokio::test]
 async fn catalog_start_isolates_malformed_complexity(#[case] settings: &str) {
-    let state = with_complexity_catalog(true, "", settings);
+    let state = with_catalog(&format!(
+        r#"[{{"model_name":"good","model_info":{{"id":"a","db_model":true}},
+              "litellm_params":{{"model":"auto_router/complexity_router",
+                "complexity_router_config":{{"tiers":{{"SIMPLE":"small","MEDIUM":"middle"}}}}}}}},
+            {{"model_name":"broken","model_info":{{"id":"b","db_model":true}},
+              "litellm_params":{{"model":"auto_router/complexity_router",
+                "complexity_router_config":{{"tiers":{{"SIMPLE":"small","MEDIUM":"middle"}}{settings}}}}}}}]"#
+    ));
     start(&state).await.unwrap();
-    assert_surviving_strategy(&state);
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 1);
+    assert_eq!(catalog.id_index.get("a"), Some(&0));
+    let live = state.shared.strategies.get().unwrap();
+    let registered = live.registration.published.load();
+    assert_eq!(registered.complexity.entries["good"].len(), 1);
 }
 
 #[tokio::test]
