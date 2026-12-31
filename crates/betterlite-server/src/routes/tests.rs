@@ -16,7 +16,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::SystemClock;
 use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
-use betterlite_db::database_refresh::handle::{PoolProvider as _, PoolTransport};
+use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
 use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -167,19 +167,18 @@ impl ServingDatabase {
 
 #[tokio::test]
 async fn serving_fixture_uses_the_injected_writer_without_a_master_key() {
-    let fixture = catalog_database().await;
+    let catalog = CatalogDatabase::open(2).await;
     let mut config = empty_config();
     config.sections.database_urls.config_url =
         Some(SecretString::from("postgresql://localhost:1/unused"));
-    let url = &fixture.options.url;
-    let pool = Arc::new(NativePoolProvider.build(url, None).unwrap());
-    let client = pool.session().await.unwrap();
-    client
-        .batch_execute("CREATE TABLE seeded_writer (id INT); INSERT INTO seeded_writer VALUES (42)")
-        .await
-        .unwrap();
-    drop(client);
-    let database = ServingDatabase::new(&config, pool, url);
+    catalog
+        .execute("CREATE TABLE seeded_writer (id INT); INSERT INTO seeded_writer VALUES (42)")
+        .await;
+    let database = ServingDatabase::new(
+        &config,
+        Arc::clone(&catalog.pool),
+        &catalog.fixture.options.url,
+    );
     let writer = Arc::clone(&database.stores.writer);
     let reconnect = Arc::clone(&database.reconnect);
     let state = database.state(&config);
@@ -197,7 +196,7 @@ async fn serving_fixture_uses_the_injected_writer_without_a_master_key() {
     assert_eq!(row.get::<_, i32>(0), 42);
     drop(session);
     drop(state);
-    fixture.close_async().await.unwrap();
+    catalog.close().await;
 }
 
 #[tokio::test]
@@ -245,6 +244,47 @@ async fn catalog_database() -> PostgresFixture {
         .resolve()
         .await
         .expect("a Postgres database fixture")
+}
+
+// Seed, serve and simulate outages on the same pool, even when the proxy config names another URL.
+pub(crate) struct CatalogDatabase {
+    fixture: PostgresFixture,
+    pub(crate) pool: Arc<NativePool>,
+}
+
+impl CatalogDatabase {
+    pub(crate) async fn open(max_size: usize) -> Self {
+        let fixture = catalog_database().await;
+        let transport = PoolTransport {
+            max_size: Some(max_size),
+        };
+        let pool = NativePoolProvider
+            .build(&fixture.options.url, Some(&transport))
+            .unwrap();
+        Self {
+            fixture,
+            pool: Arc::new(pool),
+        }
+    }
+
+    pub(crate) fn state(&self, config: &Config) -> Arc<ServerState> {
+        ServingDatabase::new(config, Arc::clone(&self.pool), &self.fixture.options.url)
+            .state(config)
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        self.fixture.options.url.expose_secret()
+    }
+
+    pub(crate) async fn execute(&self, sql: &str) {
+        let client = self.pool.session().await.unwrap();
+        client.batch_execute(sql).await.unwrap();
+    }
+
+    pub(crate) async fn close(self) {
+        self.pool.close();
+        self.fixture.close_async().await.unwrap();
+    }
 }
 
 fn store_over(fixture: &PostgresFixture) -> Arc<PostgresStore> {
