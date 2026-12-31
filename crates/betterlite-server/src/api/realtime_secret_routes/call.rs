@@ -25,8 +25,8 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
+use serde_path_to_error::Segment;
 use uuid::Uuid;
 
 use crate::api::realtime_routes::RealtimeFailure;
@@ -47,19 +47,9 @@ pub(crate) struct Chosen {
     pub(crate) api_version: Option<String>,
     #[serde(skip)]
     pub(crate) num_retries: Option<u32>,
-    #[serde(default, deserialize_with = "extra_headers")]
     pub(crate) extra_headers: Option<BTreeMap<String, String>>,
     #[serde(rename = "timeout")]
     pub(crate) timeout_seconds: Option<f64>,
-}
-
-// Header values may contain credentials, including when a malformed deployment supplies a scalar.
-fn extra_headers<'de, D>(deserializer: D) -> Result<Option<BTreeMap<String, String>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Option::deserialize(deserializer)
-        .map_err(|_error| D::Error::custom("extra_headers must be a map of string values"))
 }
 
 pub(crate) enum Operation<'call> {
@@ -171,7 +161,15 @@ impl TryFrom<&JsonObject> for Chosen {
     type Error = ErrorClass;
 
     fn try_from(data: &JsonObject) -> Result<Self, Self::Error> {
-        let mut chosen: Self = converted(data)?;
+        let fields = serde_json::to_value(data).map_err(|error| plain_error(&error.to_string()))?;
+        let mut chosen: Self = serde_path_to_error::deserialize(fields).map_err(|error| {
+            // Nested keys and malformed values can contain credentials.
+            if let Some(Segment::Map { key }) = error.path().iter().next() {
+                plain_error(&format!("invalid realtime deployment field {key}"))
+            } else {
+                plain_error(&error.inner().to_string())
+            }
+        })?;
         chosen.api_base = chosen.api_base.filter(|base| !base.is_empty());
         chosen.num_retries = match data.get("num_retries") {
             None | Some(Json::Null) => None,
