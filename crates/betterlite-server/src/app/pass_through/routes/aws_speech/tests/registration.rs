@@ -34,8 +34,13 @@ const BEDROCK_ALLOW: &str = "GET, POST, PUT, DELETE, PATCH";
 const BROKEN_REGION: &[(&str, &str)] = &[("AWS_REGION_NAME", "bad region")];
 
 #[derive(Deserialize)]
-struct Detail {
-    detail: String,
+struct Detail<T = String> {
+    detail: T,
+}
+
+#[derive(Deserialize)]
+struct ModelError {
+    error: String,
 }
 
 #[derive(Deserialize)]
@@ -125,7 +130,11 @@ async fn the_agent_gate_leaves_bedrock_model_validation_in_place() {
     let app = booted(&gated("true"));
     let reply = call(app, "POST", "/bedrock/invoke", None, "{}").await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert!(detail(&reply).contains("'model' keyword not found"));
+    let answer: Detail<ModelError> = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(
+        answer.detail.error,
+        "'model' keyword not found and unable to extract model from endpoint. Expected format: /model/{modelId}/{action}. Got: invoke"
+    );
 }
 
 // FastAPI's GET route takes no HEAD, so the disabled gate is never reached
