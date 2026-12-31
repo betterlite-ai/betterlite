@@ -12,34 +12,36 @@ use betterlite_core::api::video_character_calls::{
 };
 use betterlite_core::api::video_character_transport::service::CharacterTransport;
 use betterlite_core::api::video_records::CharacterObject;
-use betterlite_core::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
-use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply};
 use betterlite_core::operation::video_create_character::Direct;
 use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_http::interactions::base::clients::HttpClients;
+use betterlite_http::url_policy::base::ConfiguredBase;
 use betterlite_logging::{logging_pre_post::env::TracingSink, logging_state::LoggingState};
-use betterlite_models::{decisions::Extra, identity::provider_id::ProviderId};
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_models::decisions::Extra;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::genai::session::logging_env;
+use secrecy::SecretString;
 use serde::Deserialize;
+use url::Url;
 
-use super::{catalog::Catalog, transport::Provider};
+use super::transport::Provider;
+use crate::app::inference::video_runtime::log::AttemptLog;
 use crate::state::ServerState;
 
-pub(super) struct Calls {
-    pub(super) server: Arc<ServerState>,
-    pub(super) catalog: Option<Arc<Catalog>>,
-    pub(super) team_id: Option<String>,
-    // The route plan chooses one of two shared ports, only that port can take the request log.
-    pub(super) logging: Mutex<Option<LoggingState>>,
+pub(crate) struct Calls {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) logging: Mutex<Option<Box<LoggingState>>>,
 }
 
 #[derive(Deserialize)]
 pub(super) struct Arguments {
     name: Option<String>,
     character_id: Option<String>,
-    pub(super) custom_llm_provider: String,
+    custom_llm_provider: Option<String>,
+    pub(super) api_base: Option<String>,
+    pub(super) api_key: Option<SecretString>,
     litellm_call_id: Option<String>,
     timeout: Option<f64>,
     #[serde(flatten)]
@@ -55,36 +57,6 @@ impl Direct for Calls {
     }
 }
 
-// Until RouterVideo is installed this adapter can only be used by the two character entries.
-macro_rules! character_router {
-    ($($method:ident => $kind:ident),* $(,)?) => {
-        #[async_trait]
-        impl VideoRouterCalls for Calls {
-            async fn avideo_create_character(&self, model: &str, args: VideoCallArgs) -> Answer {
-                self.routed(VideoCallKind::CreateCharacter, model, args).await
-            }
-
-            async fn avideo_get_character(&self, model: &str, args: VideoCallArgs) -> Answer {
-                self.routed(VideoCallKind::GetCharacter, model, args).await
-            }
-
-            $(async fn $method(&self, model: &str, _args: VideoCallArgs) -> Answer {
-                Err(VideoRouterError::not_found(VideoCallKind::$kind, model))
-            })*
-        }
-    };
-}
-
-character_router!(
-    avideo_generation => Generation,
-    avideo_list => List,
-    avideo_status => Status,
-    avideo_remix => Remix,
-    avideo_content => Content,
-    avideo_edit => Edit,
-    avideo_extension => Extension,
-);
-
 pub(super) fn invalid(message: &str) -> VideoRouterError {
     let details = ResponseDetails::for_provider(message.to_owned(), None, "");
     VideoRouterError::Mapped {
@@ -93,70 +65,68 @@ pub(super) fn invalid(message: &str) -> VideoRouterError {
     }
 }
 
-impl Calls {
-    async fn routed(&self, kind: VideoCallKind, model: &str, mut args: VideoCallArgs) -> Answer {
-        let executor = &self.server.executor;
-        let team = self.team_id.as_deref();
-        let missing = || VideoRouterError::not_found(kind, model);
-        let view = self.catalog.as_ref().ok_or_else(missing)?;
-        let selected = view
-            .choose(executor, model, team, args.specific_deployment)
-            .ok_or_else(missing)?;
-        let name = &selected.litellm_model;
-        let settings = &self.server.config.sections.provider_resolution;
-        let rows = &executor.deployments;
-        let id = &selected.model_id;
-        let index = rows.iter().position(|row| &row.model_id == id);
-        let declared = index.and_then(|slot| settings.deployments.get(slot)?.as_deref());
-        let prefix = name.split_once('/').map(|(slug, _)| slug);
-        let provider = declared
-            .filter(|slug| !slug.is_empty())
-            .or_else(|| prefix.filter(|slug| slug.parse::<ProviderId>().is_ok()))
-            .map(str::to_owned)
-            .or_else(|| (view.router.inferred)(name))
-            .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned());
-        let fields = &mut args.fields;
-        fields.insert("custom_llm_provider".to_owned(), JsonValue::from(provider));
-        fields.insert("model".to_owned(), JsonValue::from(name.clone()));
-        self.invoke(args, Some(selected)).await
-    }
+#[async_trait]
+pub(crate) trait CharacterSession: Send + Sync {
+    async fn invoke(&self, args: VideoCallArgs, deployment: Option<&str>) -> Answer;
+}
 
-    async fn invoke(&self, mut args: VideoCallArgs, deployment: Option<&ChatDeployment>) -> Answer {
+#[async_trait]
+impl CharacterSession for Calls {
+    async fn invoke(&self, mut args: VideoCallArgs, deployment: Option<&str>) -> Answer {
         let values = JsonValue::Object(args.fields);
         let mut fields: Arguments = serde_path_to_error::deserialize(values)
             .map_err(|error| invalid(&format!("invalid {}", error.path())))?;
         let upload = args.uploads.pop();
         let (filename, bytes) = upload.map(|file| (file.filename, file.bytes)).unzip();
-        let provider =
-            Provider::resolve(&self.server, &fields, deployment, filename.as_deref()).await?;
-        let log = {
-            let mut slot = self.logging.lock().unwrap_or_else(PoisonError::into_inner);
-            slot.take()
-        };
-        let mut state = log.ok_or_else(|| invalid("character call already started"))?;
-        let configured = deployment.map(|row| row.timeout_seconds);
-        fields.timeout = fields.timeout.or(configured);
+        let name = fields
+            .custom_llm_provider
+            .take()
+            .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned());
+        let provider = Provider::resolve(
+            &self.server,
+            &mut fields,
+            &name,
+            deployment,
+            filename.as_deref(),
+        )
+        .await?;
+        let character = self.send(&provider, &name, fields, bytes).await?;
+        response(&character, deployment, provider.base.as_deref())
+    }
+}
+
+impl Calls {
+    async fn send(
+        &self,
+        provider: &Provider<'_>,
+        name: &str,
+        fields: Arguments,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<CharacterObject, VideoRouterError> {
         let shared = &self.server.shared;
         let tls = TlsPolicy::resolve(&self.server.config, &shared.environment, None)
             .map_err(|_error| invalid("invalid TLS settings"))?;
         let mut clients = HttpClients::new(tls, Arc::clone(&shared.client.policy));
         let mut env = logging_env(&self.server.executor.redactor, &TracingSink);
         env.now = self.server.virtual_key_auth.clock.now().fixed_offset();
+        let slot = &self.logging;
+        let held = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let mut lease = AttemptLog { slot, held };
+        let state = lease.state()?;
         let mut transport =
-            CharacterTransport::with_generated_boundary(&provider, &mut clients, &mut state, &env);
+            CharacterTransport::with_generated_boundary(provider, &mut clients, state, &env);
         let timeout = self.server.config.litellm_settings.request_timeout;
         let deps = CharacterCallDeps {
             redactor: env.redactor,
             request_timeout_seconds: timeout.unwrap_or(DEFAULT_TIMEOUT_SECONDS),
         };
-        let character = fields
-            .run(&mut transport, deps, bytes)
+        fields
+            .run(&mut transport, deps, (name, bytes))
             .await
             .map_err(|error| VideoRouterError::Mapped {
                 message: env.redactor.redact_string(&error.to_string()),
                 class: error.class,
-            })?;
-        response(&character, deployment)
+            })
     }
 }
 
@@ -165,14 +135,14 @@ impl Arguments {
         self,
         handler: &mut dyn CharacterHandler,
         deps: CharacterCallDeps<'_>,
-        bytes: Option<Vec<u8>>,
+        (provider, bytes): (&str, Option<Vec<u8>>),
     ) -> Result<CharacterObject, CharacterCallFailure> {
         macro_rules! call {
             ($kind:ident, $($field:ident),+) => {
                 $kind {
                     $($field,)+
                     timeout: self.timeout,
-                    custom_llm_provider: self.custom_llm_provider,
+                    custom_llm_provider: provider.to_owned(),
                     extra_headers: None,
                     extra_query: None,
                     extra_body: None,
@@ -196,15 +166,21 @@ impl Arguments {
     }
 }
 
-fn response(character: &CharacterObject, deployment: Option<&ChatDeployment>) -> Answer {
+fn response(character: &CharacterObject, deployment: Option<&str>, base: Option<&str>) -> Answer {
     let mut body: Object = transcode(character).map_err(|_error| invalid("invalid character"))?;
     let mut hidden: Object =
         transcode(&character.hidden_params).map_err(|_error| invalid("invalid metadata"))?;
-    if let Some(selected) = deployment {
-        let model = JsonValue::from(selected.model_id.clone());
-        hidden.entry("model_id").or_insert(model);
-        let base = JsonValue::from(selected.api_base.clone());
-        hidden.insert("api_base".to_owned(), base);
+    if let Some(id) = deployment {
+        hidden
+            .entry("model_id")
+            .or_insert_with(|| JsonValue::from(id));
+    }
+    if let Some(url) = base
+        && let Ok(parsed) = Url::parse(url)
+        && let Ok(clean) = ConfiguredBase::parse(parsed, "api_base")
+    {
+        let safe = clean.authorization.map_or(url, |_auth| clean.url.as_str());
+        hidden.insert("api_base".to_owned(), JsonValue::from(safe));
     }
     body.insert("_hidden_params".to_owned(), JsonValue::Object(hidden));
     Ok(VideoReply::Json(JsonValue::Object(body)))

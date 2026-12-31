@@ -19,6 +19,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{CatalogTables, ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::edenai_common::PROVIDER;
 use betterlite_openai::videos::VideoOptions;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -177,10 +178,12 @@ pub(super) async fn generation(
     };
     let env = calls.env();
     let context = LogContext {
-        state: &mut logging,
+        state: logging.state()?,
         env: &env,
     };
-    let video = Box::pin(caller.avideo_generation(request, None, &resolution, context))
+    let video = caller
+        .avideo_generation(request, None, &resolution, context)
+        .boxed()
         .await
         .map_err(|failure| VideoRouterError::Mapped {
             class: failure.class,
@@ -213,11 +216,12 @@ pub(super) async fn list(
     let resolution = tables.context(&snapshot);
     let request = ListRequest {
         transport: &transport,
-        deps: calls.deps(&eden, &mut logging, &env),
+        deps: calls.deps(&eden, logging.state()?, &env),
         call: &call,
         client: None,
     };
-    let page = Box::pin(avideo_list(request, &resolution))
+    let page = avideo_list(request, &resolution)
+        .boxed()
         .await
         .map_err(call_failure)?;
     serde_json::to_value(page).map_err(|error| rejected(error.to_string()))

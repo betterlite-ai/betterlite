@@ -11,6 +11,7 @@ use betterlite_mcp::openapi_tools::request_headers::OpenApiCallContext;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::registry::tool_owner::ToolOwnerLookups as _;
+use betterlite_mcp::tool_registry::handler::LocalTool;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::wire_compat::tool_outcome::{TextResult, ToolOutcome, WireCompat};
 use betterlite_prompts::arguments::json::Object;
@@ -48,7 +49,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::http::StatusCode as AxumStatus;
-use axum::routing::get;
+use axum::routing::{any, get};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
@@ -522,7 +523,7 @@ async fn upstream(tasks: &mut JoinSet<()>, body: &'static str) -> (String, Arc<A
     let counter = Arc::clone(&calls);
     let router = Router::new().route(
         "/tool",
-        get(move || {
+        any(move || {
             counter.fetch_add(1, Ordering::SeqCst);
             async move { body }
         }),
@@ -532,14 +533,21 @@ async fn upstream(tasks: &mut JoinSet<()>, body: &'static str) -> (String, Arc<A
 }
 
 async fn invoke(live: &McpRegistry, name: &str) -> String {
-    let tool = live.tools.get_tool(name).unwrap();
+    let tool = live
+        .tools
+        .get_tool(name)
+        .unwrap_or_else(|| panic!("missing tool {name}"));
+    invoke_tool(&tool).await
+}
+
+async fn invoke_tool(tool: &LocalTool) -> String {
     let result = tool
         .handler
         .call(&Object::new(), &OpenApiCallContext::default())
         .await
         .unwrap();
     let OpenApiToolOutput::Text(text) = result else {
-        panic!("expected text from {name}")
+        panic!("expected text from {}", tool.name)
     };
     text
 }
@@ -989,3 +997,4 @@ async fn removal_keeps_longer_name() {
 
 include!("tests/config_load.rs");
 include!("tests/route_precedence.rs");
+include!("tests/config_generations.rs");

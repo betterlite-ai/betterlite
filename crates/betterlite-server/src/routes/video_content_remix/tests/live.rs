@@ -12,14 +12,13 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
-use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::super::queue::eden_id;
 use super::super::videos::eden_generation;
 use super::super::{Calls, caller, eden_failure};
-use super::{EdenRead, Json, Params, VideoRouterError, eden_video_request};
-use crate::routes::tests::{executor_and_shared, router, state_for, state_in};
+use super::{EdenRead, Json, Params, VideoRouterError, captured, eden_app, eden_video_request};
+use crate::routes::tests::{executor_and_shared, state_for, state_in};
 use crate::state::ServerState;
 use betterlite_core::api::video_generation_call::VideoGenerationRequest;
 use betterlite_models::resolution::CatalogTables;
@@ -121,7 +120,7 @@ async fn live_video_lookup(
 #[tokio::test]
 async fn live_video_missing_key() {
     let (server, reader) = managed_video();
-    let app = router(server, Router::new(), Router::new());
+    let app = eden_app(server);
     let response = app
         .oneshot(eden_video_request(EdenRead::Status))
         .await
@@ -133,7 +132,7 @@ async fn live_video_missing_key() {
 #[tokio::test]
 async fn live_eden_video_rotation() {
     let (server, reader) = managed_video();
-    let app = router(server, Router::new(), Router::new());
+    let app = eden_app(server);
     status_exchange(app.clone(), &reader, "first").await;
     status_exchange(app, &reader, "second").await;
     assert_eq!(*reader.reads.lock().unwrap(), [KEY, BASE, KEY, BASE]);
@@ -152,9 +151,7 @@ async fn status_exchange(app: Router, reader: &RecordingReader, key: &str) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || upstream.finish());
-    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    let sent = captured(upstream).await.unwrap();
     assert!(
         sent.head
             .to_ascii_lowercase()
@@ -179,7 +176,7 @@ pub(super) fn eden_video_router(base: &str) -> Router {
             (BASE.to_owned(), base.to_owned()),
             (KEY.to_owned(), "eden-key".to_owned()),
         ]);
-    router(state, Router::new(), Router::new())
+    eden_app(state)
 }
 
 pub(super) fn eden_media_router(model: &str, base: &str) -> Router {
@@ -204,7 +201,7 @@ pub(super) fn eden_media_router(model: &str, base: &str) -> Router {
         .try_lock()
         .unwrap()
         .extend(environment);
-    router(state, Router::new(), Router::new())
+    eden_app(state)
 }
 
 #[test]

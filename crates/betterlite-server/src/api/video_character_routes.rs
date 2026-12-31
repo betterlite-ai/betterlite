@@ -18,21 +18,22 @@ use futures_util::future::{BoxFuture, Shared};
 use uuid::Uuid;
 
 use self::input::{Input, Resolver};
-use self::{catalog::Catalog, sdk::Calls};
+use self::sdk::Calls;
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::response_tail::logging_view;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::caller::CallerView;
+use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError, VideoSession};
+use crate::app::pass_through::llm_pipeline::views::RouteViews;
 use crate::auth::auth_identity::AuthContext;
 use crate::passthrough_saas_routes::body::request_body_bytes;
 use crate::pre_call::step_port::{PreCall, PreCallInput};
-use crate::{proxy_router::router::ProxyRouter, state::ServerState};
+use crate::state::ServerState;
 
 mod azure;
-mod catalog;
 mod input;
 mod reply;
-mod sdk;
+pub(crate) mod sdk;
 mod tests;
 mod transport;
 
@@ -46,8 +47,17 @@ type Setup = Shared<BoxFuture<'static, Option<Arc<Routes>>>>;
 pub(crate) struct Routes {
     pub(crate) server: Arc<ServerState>,
     pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    pub(crate) standby: Option<Arc<ProxyRouter>>,
+    pub(crate) runtime: Result<Option<VideoRuntime>, VideoRuntimeError>,
     pub(crate) dispatch: Dispatch,
+}
+
+impl Resolver for VideoRuntime {
+    fn resolve(&self, id: &str) -> Option<String> {
+        self.resolve(id)
+            .inspect_err(|source| tracing::warn!(%source, "character model lookup failed"))
+            .ok()
+            .flatten()
+    }
 }
 
 pub(crate) fn mount(state: Setup) -> Router {
@@ -79,31 +89,35 @@ async fn handle(State(init): State<Setup>, id: Option<Path<String>>, mut req: Re
         let (parts, _) = req.into_parts();
         let key = caller(&parts)?;
         let state = init.await.ok_or_else(|| Box::new(internal_error()))?;
-        let catalog = state.catalog()?;
+        let runtime = state.runtime.as_ref().map_err(|error| {
+            tracing::error!(%error, "video character calls unavailable");
+            Box::new(internal_error())
+        })?;
         let input = match id {
             None => input::create(&parts, &bytes),
             Some(Path(raw)) => {
                 let settings = &state.server.config.sections.request_body;
-                let resolver = catalog.as_deref().map(|view| -> &dyn Resolver { view });
+                let resolver = runtime.as_ref().map(|view| -> &dyn Resolver { view });
                 input::get(settings, &parts, &bytes, &raw, resolver)
             }
         }?;
         let call = Call {
             state: &state,
+            runtime: runtime.as_ref(),
             parts: &parts,
             key: &key,
-            catalog,
         };
-        Ok(Box::pin(process(&call, input)).await)
+        let response: BoxFuture<'_, Response> = Box::pin(process(&call, input));
+        Ok(response.await)
     };
     result.await.unwrap_or_else(|err: Box<Response>| *err)
 }
 
 struct Call<'request> {
     state: &'request Routes,
+    runtime: Option<&'request VideoRuntime>,
     parts: &'request Parts,
     key: &'request UserAPIKeyAuth,
-    catalog: Option<Arc<Catalog>>,
 }
 
 async fn process(call: &Call<'_>, input: Input) -> Response {
@@ -148,13 +162,14 @@ fn operation(call: &Call<'_>, data: &Object, file: Option<VideoUpload>, log: Log
     let team_id = team_id(call.key).map(str::to_owned);
     let adapter = Arc::new(Calls {
         server: Arc::clone(&call.state.server),
-        catalog: call.catalog.clone(),
-        team_id: team_id.clone(),
-        logging: Mutex::new(Some(log)),
+        logging: Mutex::new(Some(Box::new(log))),
     });
-    let routing = call.catalog.as_ref().map(|catalog| Routing {
-        view: Arc::<Catalog>::clone(catalog),
-        calls: Arc::<Calls>::clone(&adapter),
+    let routing = call.runtime.map(|runtime| {
+        let sdk = VideoSession::Characters(Arc::<Calls>::clone(&adapter));
+        Routing {
+            view: Arc::<RouteViews>::clone(&runtime.view),
+            calls: runtime.bind(sdk, data, call.key),
+        }
     });
     let entry = VideoCreateCharacterRequest {
         args: VideoCallArgs {
