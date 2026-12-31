@@ -19,8 +19,15 @@ both routes. It supplies `n: 2` unless the caller overrides it, removes
 Generation inherits `seed`, `temperature`, `presence_penalty` and
 `frequency_penalty` from the deployment. The router supplies `top_p: 0.4`
 over the deployment's `0.8`. The next request overrides all five, including
-an explicit zero for `presence_penalty`. A caller drop list of `[top_p]`
-then suppresses the router default and lets `quality` reach the mapper.
+an explicit zero for `presence_penalty`. A caller drop list of
+`[top_p, image_config]` suppresses both router defaults and lets `quality`
+reach the mapper.
+
+On the deployment with the full chat URL, the router supplies `top_k: 17`
+and `image_config` with a 4:3 aspect ratio. The next request overrides them
+with zero and 3:2. The kite request drops both defaults so its size still
+maps to 1:1. The other size and quality cases also drop the router's
+`image_config` to exercise the provider's mapping.
 The captures require image data or usage on each success so two matching
 error responses cannot pass.
 
@@ -54,8 +61,11 @@ The response should show zero retries and one fallback.
 The Rust HTTP test `edit_deployment_headers` checks that both the configured
 and generated credentials stay out of the generation JSON body. See
 `docs/deviations/B041.yaml` for the difference from LiteLLM.
-`generation_sampling_defaults` also checks explicit drops of defaults and
-overrides. In `gemini_fallback_mask`, the primary drops the uploaded mask
+`generation_router_options` compares the whole provider request, including
+the nested `provider` option, and checks that credentials and routing
+controls stay out of the JSON. `generation_sampling_defaults` checks
+explicit drops of defaults and overrides.
+In `gemini_fallback_mask`, the primary drops the uploaded mask
 and returns 503. Gemini applies its own drop policy to the original upload.
 If it rejects the mask, the client receives the primary 503 and the mock
 receives no second request.
