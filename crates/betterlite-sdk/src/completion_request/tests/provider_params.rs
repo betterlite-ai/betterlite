@@ -1,10 +1,13 @@
 use betterlite_context::non_default_params::Params;
 use betterlite_core::api::responses_parameters::error::ResponsesParametersError;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
 use super::run;
-use super::support::{Fixture, call_of, json, mapping_with};
+use super::support::{Fixture, args_from, call_of, json, mapping_with};
 use crate::completion_call::request::chat_body;
+use crate::completion_request::args::JsonObject;
+use crate::completion_request::call::{FallbackCall, ModelListCall, PreparedCompletion};
 use crate::completion_request::error::CompletionRequestError;
 
 fn prepared(provider: &'static str, kwargs: &str) -> Fixture {
@@ -174,4 +177,97 @@ async fn provider_values_reach_chat_body(
     let mut body: Params = serde_json::from_slice(&chat_body(&call).unwrap()).unwrap();
     body.retain(|name, _| !matches!(name.as_str(), "model" | "messages" | "stream"));
     assert_eq!(body, call.options.params);
+}
+
+const MCP_TOOLS: &str = r#"[{"type":"mcp","server_label":"docs","server_url":"https://mcp.example.test/sse","headers":{"Authorization":"Bearer sentinel-0001"},"authorization":"sentinel-0002"},{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"token":{"type":"string"}}}}}]"#;
+const MASKED_TOOLS: &str = r#"{"tools":[{"type":"mcp","server_label":"docs","server_url":"https://mcp.example.test/sse","headers":{"Authorization":"Bear************0001"},"authorization":"sent*****0002"},{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"token":{"type":"string"}}}}}]}"#;
+const MCP_SERVERS: &str = r#"{"mcp_servers":[{"type":"url","url":"https://mcp.example.test/sse","name":"docs","authorization_token":"sentinel-0004"}]}"#;
+const MASKED_SERVERS: &str = r#"{"mcp_servers":[{"type":"url","url":"https://mcp.example.test/sse","name":"docs","authorization_token":"sent*****0004"}]}"#;
+const EXTRA_BODY: &str =
+    r#"{"extra_body":{"providers":[{"api_key":"sentinel-0003"}],"guided_choice":["a"]}}"#;
+const MASKED_EXTRA_BODY: &str =
+    r#"{"extra_body":{"providers":[{"api_key":"sent*****0003"}],"guided_choice":["a"]}}"#;
+const SESSION_TOKEN: &str =
+    r#"{"aws_session_token":"sentinel-0010","aws_region_name":"us-east-1"}"#;
+
+#[rstest]
+#[case::mcp_tool(
+    "openai",
+    r#"{"allowed_openai_params":["tools"]}"#,
+    true,
+    MASKED_TOOLS,
+    "{}"
+)]
+#[case::extra_body("openai", EXTRA_BODY, false, MASKED_EXTRA_BODY, EXTRA_BODY)]
+#[case::mcp_servers("anthropic", MCP_SERVERS, false, MASKED_SERVERS, MCP_SERVERS)]
+#[case::top_level_token(
+    "bedrock",
+    SESSION_TOKEN,
+    false,
+    r#"{"aws_session_token":"sent*****0010","aws_region_name":"us-east-1"}"#,
+    r#"{"aws_region_name":"us-east-1"}"#
+)]
+#[tokio::test]
+async fn logging_copy_masks_tool_credentials(
+    #[case] provider: &'static str,
+    #[case] kwargs: &str,
+    #[case] sends_tools: bool,
+    #[case] logged: &str,
+    #[case] sent: &str,
+) {
+    let mut fixture = prepared(provider, kwargs);
+    fixture.args.tools = sends_tools.then(|| serde_json::from_str(MCP_TOOLS).unwrap());
+    let call = call_of(run(&fixture).await.unwrap());
+    let expected: JsonObject = serde_json::from_str(logged).unwrap();
+    for (name, value) in &expected {
+        assert_eq!(call.non_default_params.get(name), Some(value), "{name}");
+    }
+    assert!(!format!("{:?}", call.non_default_params).contains("sentinel"));
+    let mut sent_params = params(sent);
+    if sends_tools {
+        sent_params.insert(
+            String::from("tools"),
+            serde_json::from_str(MCP_TOOLS).unwrap(),
+        );
+    }
+    for (name, value) in sent_params {
+        assert_eq!(call.options.params.get(&name), Some(&value), "{name}");
+    }
+    let session = call.options.credentials.get("aws_session_token");
+    let clear = session.map(|secret| secret.expose_secret().to_owned());
+    let sent_token = (provider == "bedrock").then(|| String::from(r#""sentinel-0010""#));
+    assert_eq!(clear, sent_token);
+}
+
+#[test]
+fn request_debug_hides_values() {
+    let deployments =
+        r#"[{"model_name":"gpt","litellm_params":{"model":"gpt-4o","api_key":"sentinel-0007"}}]"#;
+    let headers = r#""extra_headers":{"Authorization":"Bearer sentinel-0006"}"#;
+    let extra_body = r#""extra_body":{"api_key":"sentinel-0008"}"#;
+    let args = args_from(&format!(
+        r#"{{"model":"gpt-4o","messages":[],"tools":{MCP_TOOLS},{headers},"model_list":{deployments},{extra_body}}}"#
+    ));
+    let fallback = FallbackCall {
+        fallbacks: vec![json(r#"{"model":"gpt-4o","api_key":"sentinel-0009"}"#)],
+        args: args.clone(),
+    };
+    let model_list = ModelListCall {
+        deployments: serde_json::from_str(deployments).unwrap(),
+        args: args.clone(),
+    };
+    let shown = [
+        format!("{args:?}"),
+        format!("{fallback:?}"),
+        format!("{model_list:?}"),
+        format!("{:?}", PreparedCompletion::Fallbacks(fallback)),
+        format!("{:?}", PreparedCompletion::ModelList(model_list)),
+    ];
+    for text in shown {
+        for name in ["tools", "extra_headers", "kwargs"] {
+            assert!(text.contains(name), "{name} in {text}");
+        }
+        assert!(!text.contains("sentinel"), "{text}");
+        assert!(!text.contains("Bearer"), "{text}");
+    }
 }

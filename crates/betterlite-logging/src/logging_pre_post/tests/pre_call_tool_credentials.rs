@@ -1,0 +1,45 @@
+use rstest::rstest;
+
+use super::support::{Knob, Look, look, run_pre};
+
+const FUNCTION_TOOL: &str = r#"{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {"token": {"type": "string"}}}}}"#;
+const RAW_FLAG: &str = r#","request_logging":{"log_raw_request_response":true}"#;
+const METADATA: &str = r#","litellm_params":{"metadata":{"user":"u1"}}"#;
+
+fn call() -> String {
+    let mcp_tool = r#"{"type":"mcp","server_label":"docs","server_url":"https://mcp.example.test/sse","headers":{"Authorization":"Bearer sentinel-0001"},"authorization":"sentinel-0002"}"#;
+    let server = r#"{"type":"url","url":"https://mcp.example.test/sse","name":"docs","authorization_token":"sentinel-0004"}"#;
+    let body = format!(
+        r#"{{"model":"gpt-4o","tools":[{mcp_tool},{FUNCTION_TOOL}],"mcp_servers":[{server}],"extra_body":{{"auth_token":"sentinel-0005"}}}}"#
+    );
+    format!(
+        r#"{{"input":"hi","additional_args":{{"api_base":"https://api.example.test/v1","headers":{{}},"complete_input_dict":{body}}}}}"#
+    )
+}
+
+#[rstest]
+#[case::additional_args("", &[], Look::Detail(&["additional_args", "complete_input_dict"]))]
+#[case::raw_request_body(RAW_FLAG, &[], Look::Detail(&["raw_request_typed_dict", "raw_request_body"]))]
+#[case::metadata_curl(METADATA, &[Knob::GlobalRawLogging], Look::Param("metadata"))]
+#[case::debug_record("", &[Knob::RequestDebug], Look::Record(0))]
+fn recorded_body_masks_tool_credentials(
+    #[case] extra: &str,
+    #[case] knobs: &[Knob],
+    #[case] what: Look<'_>,
+) {
+    let run = run_pre(extra, &call(), knobs);
+    let shown = look(&run, &what).replace('\\', "");
+    for expected in [
+        r#""Authorization": "Bear************0001""#,
+        r#""authorization": "sent*****0002""#,
+        r#""authorization_token": "sent*****0004""#,
+        r#""auth_token": "sent*****0005""#,
+        r#""server_url": "https://mcp.example.test/sse""#,
+        r#""model": "gpt-4o""#,
+        FUNCTION_TOOL,
+    ] {
+        assert!(shown.contains(expected), "{expected} in {shown}");
+    }
+    assert!(!shown.contains("sentinel"), "{shown}");
+    assert_eq!(look(&run, &Look::Leaks("sentinel")), "clean");
+}

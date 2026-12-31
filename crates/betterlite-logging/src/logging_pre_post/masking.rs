@@ -1,5 +1,5 @@
 use betterlite_models::decisions::Json;
-use betterlite_redact::structured::SensitiveDataMasker;
+use betterlite_redact::structured::{SensitiveDataMasker, mask_credentials_in_payload};
 use indexmap::IndexMap;
 use percent_encoding::percent_decode_str;
 
@@ -199,4 +199,45 @@ pub fn masked_headers(
         return headers.clone();
     }
     mask_level(headers, 0)
+}
+
+// serde_json sorts the keys of what the payload masker returns, so an entry with no credential keeps its own order
+fn mask_entry(entry: &mut Json) -> Result<(), serde_json::Error> {
+    let encoded = serde_json::to_value(&*entry)?;
+    let masked: Json = serde_json::from_value(mask_credentials_in_payload(&encoded))?;
+    if masked != *entry {
+        *entry = masked;
+    }
+    Ok(())
+}
+
+// Function tools carry deep schemas rather than credentials, and the masker collapses anything past depth 10
+pub fn masked_tool_credentials(
+    params: &IndexMap<String, Json>,
+) -> Result<IndexMap<String, Json>, serde_json::Error> {
+    let mut masked = params.clone();
+    let mcp = Json::Text("mcp".to_owned());
+    for (name, value) in &mut masked {
+        if name == "extra_body" {
+            mask_entry(value)?;
+            continue;
+        }
+        let Json::List(entries) = value else {
+            continue;
+        };
+        for entry in entries {
+            let Json::Object(fields) = &*entry else {
+                continue;
+            };
+            let credential_entry = match name.as_str() {
+                "tools" => fields.get("type") == Some(&mcp),
+                "mcp_servers" => true,
+                _ => false,
+            };
+            if credential_entry {
+                mask_entry(entry)?;
+            }
+        }
+    }
+    Ok(masked)
 }
