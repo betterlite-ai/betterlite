@@ -157,11 +157,8 @@ fn frame(frames: &Frames, chunk: &StreamChunk, stage: &str) -> Result<Option<Vec
         }
         None => frame.as_ref().map(serde_json::to_string).transpose(),
     });
-    match encoded {
-        Ok(Some(text)) => Ok(Some(format!("data: {text}\n\n").into_bytes())),
-        Ok(None) => Ok(None),
-        Err(error) => Err(failed(&frames.provider, &error, stage)),
-    }
+    let text = encoded.map_err(|error| failed(&frames.provider, &error, stage))?;
+    Ok(text.map(|data| format!("data: {data}\n\n").into_bytes()))
 }
 
 fn failed(provider: &str, error: &dyn Display, stage: &str) -> HttpError {
@@ -292,11 +289,13 @@ impl Projected {
     }
 }
 
-pub(crate) fn nonempty(value: &Json) -> bool {
-    match value {
-        Json::Object(fields) => !fields.is_empty(),
-        Json::List(items) => !items.is_empty(),
-        Json::Text(text) => !text.is_empty(),
-        Json::Null | Json::Number(_) | Json::Bool(_) => false,
+fn for_log(event: &[u8], body: Option<&JsonObject>, model: &str) -> serde_json::Result<JsonObject> {
+    let mut raw: JsonObject = serde_json::from_slice(event)?;
+    if let Some(fields) = body {
+        raw.extend(fields.clone());
+    } else {
+        raw.shift_remove("service_tier");
+        raw.insert("model".to_owned(), Json::Text(model.to_owned()));
     }
+    Ok(raw)
 }

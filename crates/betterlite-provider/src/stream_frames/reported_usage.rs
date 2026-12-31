@@ -20,10 +20,9 @@ use betterlite_streaming::streamed_response_assembly::{
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 use serde::{Serialize, de::Error as _};
-use serde_json::Result as JsonResult;
 use thiserror::Error;
 
-use super::{Json, JsonObject, Projected, StreamRecord, nonempty};
+use super::{Json, JsonObject, Projected, StreamRecord, for_log};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, parse_body};
 use crate::openai_dispatch::{Incoming, Report, ReportedCost, ReportedUsage};
 
@@ -124,7 +123,7 @@ impl Accumulator {
         let rebuilt = usage.is_some();
         let model_name = &projected.chunk.model;
         let private = if rebuilt {
-            Some(log_frame(event, show.then_some(&body), model_name)?)
+            Some(for_log(event, show.then_some(&body), model_name)?)
         } else {
             show.then(|| body.clone())
         };
@@ -290,13 +289,11 @@ pub fn reported_totals(chunks: &[StreamRecord]) -> serde_json::Result<Usage> {
     Ok(usage)
 }
 
-fn log_frame(event: &[u8], visible: Option<&JsonObject>, model: &str) -> JsonResult<JsonObject> {
-    let mut raw: JsonObject = serde_json::from_slice(event)?;
-    if let Some(fields) = visible {
-        raw.extend(fields.clone());
-    } else {
-        raw.shift_remove("service_tier");
-        raw.insert("model".to_owned(), Json::Text(model.to_owned()));
+fn nonempty(value: &Json) -> bool {
+    match value {
+        Json::Object(fields) => !fields.is_empty(),
+        Json::List(items) => !items.is_empty(),
+        Json::Text(text) => !text.is_empty(),
+        Json::Null | Json::Number(_) | Json::Bool(_) => false,
     }
-    Ok(raw)
 }

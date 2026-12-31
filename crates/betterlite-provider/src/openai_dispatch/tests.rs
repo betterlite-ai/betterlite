@@ -747,11 +747,13 @@ fn configured_body_limit_counts_successive_events() {
 #[case::converse(Provider::Unsupported { model: "bedrock/converse/anthropic.claude-3-sonnet-20240229-v1:0".to_owned() }, "anthropic.claude-3-sonnet-20240229-v1:0")]
 fn private_usage_keeps_the_assembly_model(#[case] provider: Provider, #[case] expected: &str) {
     let mut usage = Accumulator::new(true, &None::<()>, None, 0x1_0000, Some(provider));
-    let report = event("[]", r#"{"cost":0.01}"#);
+    let report = event("[]", r#"{"cost":0.01}"#)
+        .replace(r#""created":7"#, r#""created":7,"service_tier":"priority""#);
     let (visible, held) = usage.push(report.as_bytes(), "", UsageMode::Typed).unwrap();
     assert!(visible.is_none());
     let private = serde_json::to_value(held.unwrap()).unwrap();
     assert_eq!(private["model"], expected);
+    assert!(private.get("service_tier").is_none());
     assert_eq!(private.pointer("/usage/cost").unwrap().to_string(), "0.01");
 }
 
@@ -906,10 +908,13 @@ fn priced_content_omits_null_and_unknown_delta_fields() {
         r#"[{"index":0,"delta":{"content":"hi","audio":null,"unrecognized":"value"}}]"#,
         r#"{"cost":0.2}"#,
     );
-    let (visible, _) = usage.push(report.as_bytes(), "", UsageMode::Typed).unwrap();
+    let (visible, private) = usage.push(report.as_bytes(), "", UsageMode::Typed).unwrap();
     let body = serde_json::to_value(visible.unwrap()).unwrap();
     let delta = body.pointer("/choices/0/delta").unwrap();
     assert_eq!(delta.get("content").unwrap(), "hi");
     assert!(delta.get("unrecognized").is_none());
     assert!(delta.get("audio").is_none());
+    let logged = serde_json::to_value(private.unwrap()).unwrap();
+    assert_eq!(logged.pointer("/choices/0/delta").unwrap(), delta);
+    assert_eq!(logged.pointer("/usage/cost").unwrap().to_string(), "0.2");
 }
