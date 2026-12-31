@@ -148,7 +148,8 @@ pub(in crate::app::inference::router_completion) fn resolution_override(
     if !by_deployment && name == model && same {
         return None;
     }
-    if provider.is_none() {
+    // A bare expansion needs the inferred slug because dispatch cannot read it from the model.
+    if provider.is_none() && normalized != model {
         return rebuild();
     }
     Some((name.to_owned(), arguments(request, Some(slug), startup)))

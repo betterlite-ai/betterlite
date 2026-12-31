@@ -223,11 +223,9 @@ async fn azure_ai_override_base() {
     let qualified = "POST /openai/deployments/openai/gpt-4o/chat/completions";
     assert!(azure.line.starts_with(qualified), "{}", azure.line);
     let kept = azure_ai_override_sent("openai/*", "m", keyed, &[]).await;
-    assert!(
-        kept.line.starts_with("POST /") && !kept.line.contains("/openai/deployments/"),
-        "{}",
-        kept.line
-    );
+    let line = kept.line;
+    assert!(line.starts_with("POST /"), "{line}");
+    assert!(!line.contains("/openai/deployments/"), "{line}");
     assert!(kept.body.contains(r#""model":"openai/m""#), "{}", kept.body);
     // an azure_ai row stays azure_ai without a base, so only the row's base reaches the Azure OpenAI handler
     let own = azure_ai_override_sent("azure_ai/*", "azure_ai/gpt-4o", keyed, &[]).await;
@@ -242,11 +240,8 @@ async fn azure_ai_override_keeps_the_environment_credentials() {
     let key = ("AZURE_AI_API_KEY", "azure-ai-env-key");
     let keyless = azure_ai_override_sent("openai/*", "gpt-4o", ", api_base: 'BASE'", &[key]).await;
     assert!(keyless.line.starts_with(deployment), "{}", keyless.line);
-    let env_signed = keyless.head.to_ascii_lowercase();
-    assert!(
-        env_signed.contains("api-key: azure-ai-env-key"),
-        "{env_signed}"
-    );
+    let signed = keyless.head.to_ascii_lowercase();
+    assert!(signed.contains("api-key: azure-ai-env-key"), "{signed}");
     let environment = [("AZURE_AI_API_BASE", "BASE"), key];
     let baseless =
         azure_ai_override_sent("openai/*", "gpt-4o", ", api_key: trusted", &environment).await;
@@ -262,11 +257,8 @@ async fn azure_ai_override_supplies_the_key_on_an_azure_wildcard() {
     let sent = azure_ai_override_sent("*", "gpt-4o", params, &env).await;
     let deployment = "POST /openai/deployments/gpt-4o/chat/completions";
     assert!(sent.line.starts_with(deployment), "{}", sent.line);
-    assert!(
-        sent.head
-            .to_ascii_lowercase()
-            .contains("api-key: override-key")
-    );
+    let signed = sent.head.to_ascii_lowercase();
+    assert!(signed.contains("api-key: override-key"), "{signed}");
 }
 
 // BASE in the row's params and in the environment stands for the row's mock origin.
@@ -309,33 +301,39 @@ model_list:
 #[tokio::test]
 async fn azure_ai_startup_rows_follow_the_model_sets() {
     let pattern = "azure_ai/*";
-    let wildcard = startup_sent(pattern, pattern, "azure_ai/gpt-4o", None).await;
+    let (wildcard, _) = startup_sent(pattern, pattern, "azure_ai/gpt-4o", None).await;
     let azure = "POST /openai/deployments/gpt-4o/chat/completions";
     assert!(wildcard.line.starts_with(azure), "{}", wildcard.line);
     let fixed = "azure_ai/later-model";
-    let before = startup_sent(fixed, fixed, fixed, None).await;
-    assert!(
-        !before.line.contains("/openai/deployments/"),
-        "{}",
-        before.line
-    );
+    let (before, _) = startup_sent(fixed, fixed, fixed, None).await;
+    let line = before.line;
+    assert!(!line.contains("/openai/deployments/"), "{line}");
     let later = r#"{"later-model":{"litellm_provider":"openai","mode":"chat"}}"#;
-    let after = startup_sent(fixed, fixed, fixed, Some(later)).await;
+    let (after, _) = startup_sent(fixed, fixed, fixed, Some(later)).await;
     let added = "POST /openai/deployments/later-model/chat/completions";
     assert!(after.line.starts_with(added), "{}", after.line);
 }
 
 #[tokio::test]
 async fn excess_captures_replace_the_implicit_provider() {
-    let sent = startup_sent("openai/*-*", "azure_ai/*", "openai/gpt-4o", None).await;
+    let (sent, provider) = startup_sent("openai/*-*", "azure_ai/*", "openai/gpt-4o", None).await;
+    assert_eq!(provider.as_deref(), Some("openai"));
     assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
     assert!(sent.body.contains(r#""model":"gpt-4o""#));
 }
 
 #[tokio::test]
+async fn excess_captures_preserve_the_inferred_ai21_chat_provider() {
+    let (sent, provider) = startup_sent("jamba-*-*", "ai21/*", "jamba-1.5-mini", None).await;
+    assert_eq!(provider.as_deref(), Some("ai21_chat"));
+    assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
+    assert!(sent.body.contains(r#""model":"jamba-1.5-mini""#));
+}
+
+#[tokio::test]
 async fn azure_ai_rename_strips_only_one_provider_prefix() {
     let model = "azure_ai/azure_ai/gpt-4o";
-    let sent = startup_sent("azure_ai/*", "azure_ai/*", model, None).await;
+    let (sent, _) = startup_sent("azure_ai/*", "azure_ai/*", model, None).await;
     let deployment = "POST /openai/deployments/azure_ai/gpt-4o/chat/completions";
     assert!(sent.line.starts_with(deployment), "{}", sent.line);
     let keyed = ", api_base: 'BASE', api_key: trusted";
@@ -343,7 +341,12 @@ async fn azure_ai_rename_strips_only_one_provider_prefix() {
     assert!(explicit.line.starts_with(deployment), "{}", explicit.line);
 }
 
-async fn startup_sent(group: &str, row: &str, requested: &str, later: Option<&str>) -> Request {
+async fn startup_sent(
+    group: &str,
+    row: &str,
+    requested: &str,
+    later: Option<&str>,
+) -> (Request, Option<String>) {
     let upstream = answering();
     let source = format!(
         "litellm_settings: {{api_version: '2024-06-01'}}
@@ -358,11 +361,13 @@ model_list:
         state.shared.model_cost.store(snapshot_over(costs));
     }
     let router = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0);
     router
-        .acompletion(named_request(requested), None, None)
+        .acompletion(named_request(requested), Some(&handle), None)
         .await
         .unwrap();
-    upstream.finish().unwrap()
+    let provider = handle.state.lock().unwrap().custom_llm_provider.clone();
+    (upstream.finish().unwrap(), provider)
 }
 
 // Without a caller override only an azure_ai or ai21 pattern resolves its expanded model again.
