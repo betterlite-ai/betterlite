@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
@@ -42,9 +43,17 @@ struct VectorCalls {
 
 // _route_user_config_request's Router(**config): the call runs on the user router's own calls and catalog
 pub(crate) async fn user_vector_stores(
-    users: &UserRouterSource,
-    user_config: Json,
+    state: &Arc<ServerState>,
+    document: JsonValue,
 ) -> Result<Arc<dyn VectorStoreRouter>, UserConfigRefusal> {
+    let read = serde_json::from_value::<Json>(document);
+    let user_config = read.map_err(|error| UserConfigRefusal::Invalid {
+        message: error.to_string(),
+        param: Some("user_config".to_owned()),
+    })?;
+    let users = UserRouterSource {
+        state: Arc::clone(state),
+    };
     let user = users.build_for_call(user_config).await?;
     let calls = VectorCalls {
         call_types: Arc::clone(&user.calls.call_types),

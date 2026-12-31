@@ -11,6 +11,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{Serving, serve_each};
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::{CREATE, RESULT, master_caller, reply, routes, serve, state_for};
@@ -136,10 +137,31 @@ async fn user_config_environment_reference_is_refused() {
     let body = format!(r#"{{"query":"hello","model":"vs-group","user_config":{config}}}"#);
     let (status, answer) = called(&app, SEARCH_PATH, &body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    assert!(
-        answer.get("detail").is_some_and(JsonValue::is_string),
-        "{answer}"
-    );
+    let kind = answer.pointer("/error/type").and_then(JsonValue::as_str);
+    assert_eq!(kind, Some("invalid_request_error"), "{answer}");
+    assert!(matches!(user.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
+}
+
+// the refusal answers as the route's other failures do, naming the field it refused as param
+#[rstest]
+#[case::list("[]", "user_config")]
+#[case::destination(
+    r#"{"model_list":[{"model_name":"vs-group","litellm_params":{"model":"openai/text-embedding-3-small","api_base":"http://127.0.0.1:1/v1"}}]}"#,
+    "api_base"
+)]
+#[tokio::test]
+async fn user_config_refusal_names_its_field(#[case] config: &str, #[case] param: &str) {
+    let user = user_upstream();
+    let proxy = proxy_upstream();
+    let app = routes_for(&proxy_rows(&proxy), &user);
+    let body = format!(r#"{{"name":"notes","model":"vs-group","user_config":{config}}}"#);
+    let (status, answer) = called(&app, "/v1/vector_stores", &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    let named = answer.pointer("/error/param").and_then(JsonValue::as_str);
+    assert_eq!(named, Some(param), "{answer}");
+    let code = answer.pointer("/error/code").and_then(JsonValue::as_str);
+    assert_eq!(code, Some("400"), "{answer}");
     assert!(matches!(user.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
 }
@@ -161,4 +183,20 @@ async fn user_config_loses_to_a_caller_api_key() {
         sent.line
     );
     assert!(matches!(user.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn user_config_loses_to_a_caller_api_base() {
+    let user = user_upstream();
+    let proxy = proxy_upstream();
+    let app = routes_for(&proxy_rows(&proxy), &user);
+    let base = format!("http://{}/v1", proxy.address);
+    let body = format!(
+        r#"{{"query":"hello","model":"vs-group","api_base":"{base}","user_config":{USER_ROW}}}"#
+    );
+    let (_, answer) = called(&app, SEARCH_PATH, &body).await;
+    assert!(
+        matches!(user.finish(), Err(FixtureError::NoRequest)),
+        "{answer}"
+    );
 }
