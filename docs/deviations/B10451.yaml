@@ -1,9 +1,6 @@
 task: B10451
 deviations:
   - what: A shadow or judge leg whose keyword arguments carry a litellm_call_id still logs under a fresh uuid4. LiteLLM's wrapper_async would keep the carried id.
-    why: B10444 logs every detached leg on a state of its own so its spend never lands on the parent's call, and its test shared_logging_start_keeps_the_callers_id_and_a_leg_gets_a_fresh_one pins that. The legs drop the key before OwnCallLogging builds the state; every other caller keeps the id as LiteLLM does.
+    why: B10444 logs every detached leg on a state of its own so its spend never lands on the parent's call, and the test shared_logging_start_keeps_the_callers_id_and_a_leg_gets_a_fresh_one pins that. The legs drop the key before OwnCallLogging builds the state. The suggester and the MCP sampling and transport calls keep a carried id, as wrapper_async does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1990-L1991
-  - what: The policy suggestion's logged payload has an empty api_base and no custom_llm_provider. LiteLLM's acompletion records both on its logging object before the provider call.
-    why: The suggester calls ChatTarget's direct path, whose logging port records nothing. The SDK judge binds its own port for this; giving the direct path one belongs to the ChatTarget owner (B9946), outside this task's scope. The call id, call type, metadata, times, response and failure class are logged as LiteLLM logs them.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/ai_policy_suggester.py#L78-L90
 kept_bugs: []

@@ -27,8 +27,8 @@ use super::support::{
 };
 use super::{UNUSED_BASE, judge_call, judge_sdk, shadow_call};
 use crate::app::inference::own_call_logging::tests::register;
-use crate::app::inference::shadow_eval::judges::JudgeBase;
 use crate::app::inference::shadow_eval::router_call::leg_handle;
+use crate::app::inference::shadow_eval::sdk_call::LoggedBase;
 use crate::app::inference::shadow_eval::shadow_routers;
 use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
@@ -427,9 +427,9 @@ async fn sdk_judge_logs_the_openai_client_base(
 fn sdk_judge_base_uses_httpx_raw_path_only_for_openai(#[case] suffix: &str, #[case] logged: &str) {
     let host = "https://example.invalid";
     let defaults = [format!("{host}{suffix}")];
-    let openai = JudgeBase::OpenAi(&defaults);
+    let openai = LoggedBase::OpenAi(&defaults);
     assert_eq!(openai.logged(None), format!("{host}{logged}"));
-    let other = JudgeBase::Other(host.to_owned());
+    let other = LoggedBase::Other(host.to_owned());
     assert_eq!(other.logged(Some(&defaults[0])), host);
 }
 
@@ -447,7 +447,7 @@ fn sdk_judge_uses_the_first_nonempty_openai_base_in_resolution_order(
     #[case] logged: &str,
 ) {
     let defaults: Vec<String> = configured.iter().map(|base| (*base).to_owned()).collect();
-    assert_eq!(JudgeBase::OpenAi(&defaults).logged(prepared), logged);
+    assert_eq!(LoggedBase::OpenAi(&defaults).logged(prepared), logged);
 }
 
 #[tokio::test]

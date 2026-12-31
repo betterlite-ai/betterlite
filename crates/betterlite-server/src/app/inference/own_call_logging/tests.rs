@@ -159,10 +159,12 @@ async fn own_call_state_puts_the_metadata_in_litellm_params() {
             RouteType::Completion,
         )
         .unwrap();
-    let metadata = built.litellm_params.get("metadata");
+    let Some(Json::Object(metadata)) = built.litellm_params.get("metadata") else {
+        panic!("the metadata should land in litellm_params");
+    };
     assert_eq!(
-        metadata,
-        Some(&serde_json::from_str::<Json>(r#"{"origin":"suggester"}"#).unwrap())
+        metadata.get("origin"),
+        Some(&Json::Text("suggester".to_owned()))
     );
 }
 

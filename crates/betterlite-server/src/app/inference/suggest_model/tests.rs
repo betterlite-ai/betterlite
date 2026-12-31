@@ -67,6 +67,14 @@ async fn suggest_model_served_suggestion_answers_the_tool_and_logs_one_success()
         panic!("expected one success, got {events:?}");
     };
     served_id(served);
+    let Seen::Success(logged) = served else {
+        panic!("expected a success, got {served:?}");
+    };
+    assert_eq!(
+        logged.payload.api_base,
+        format!("http://{}/v1", upstream.address)
+    );
+    assert_eq!(logged.payload.total_tokens, 15_i64);
     let sent = upstream.finish().unwrap();
     assert!(sent.line.starts_with("POST /v1/chat/completions"));
     assert!(sent.head.to_lowercase().contains("bearer fixture-key"));
@@ -112,6 +120,14 @@ async fn suggest_model_upstream_failure_answers_an_error_and_logs_one_failure() 
     assert_eq!(
         info.error_class.as_ref().unwrap().as_deref(),
         Some("AuthenticationError")
+    );
+    assert_eq!(
+        info.llm_provider.as_ref().unwrap().as_deref(),
+        Some("openai")
+    );
+    assert_eq!(
+        failed.payload.api_base,
+        format!("http://{}/v1", upstream.address)
     );
     upstream.finish().unwrap();
 }

@@ -2,6 +2,7 @@ pub mod judges;
 
 mod router_call;
 mod router_shadow;
+pub(crate) mod sdk_call;
 mod tests;
 
 use std::collections::BTreeMap;

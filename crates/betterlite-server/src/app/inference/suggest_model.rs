@@ -1,25 +1,24 @@
 mod tests;
 
 use std::sync::{Arc, PoisonError};
+use std::time::Instant;
 
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
+use betterlite_sdk::call_wrapper::ports::WrapperClock as _;
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_server_ops::policy_catalog_routes::sdk::{
     CompletionError, SdkSuggestModel, arguments, first_tool,
 };
 use betterlite_server_ops::policy_catalog_routes::{
     PolicySuggestModel, SuggestModelError, SuggestModelReply, SuggestModelRequest,
 };
-use chrono::Utc;
 use thiserror::Error;
 
-use crate::app::inference::completion_target::Client;
-use crate::app::inference::completion_target::targets::{CallKind, call_target};
 use crate::app::inference::own_call_logging::{OwnCallLogging, OwnCallLoggingError};
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
-use crate::routes::chat::streaming::ChatCalls;
-use crate::server::chat_setup::entry::RowInputs;
+use crate::app::inference::router_completion::chat_target::ChatTarget;
+use crate::app::inference::shadow_eval::sdk_call::{direct_target, sdk_acompletion};
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
 
@@ -49,22 +48,8 @@ pub(crate) struct ChatSuggestModel {
 
 struct SuggestCall {
     target: ChatTarget,
+    runtime: Runtime,
     logging: OwnCallLogging,
-}
-
-// litellm.acompletion without a router: the direct path over the process's one ChatCalls
-pub(crate) fn direct_target(state: &ServerState, calls: Arc<ChatCalls>) -> ChatTarget {
-    let rows = RowInputs::new(
-        &state.config,
-        state.shared.environment.clone(),
-        Arc::clone(&calls.executor.model_cost),
-        Arc::clone(&state.azure_runtime.composition),
-    );
-    ChatTarget {
-        client: Arc::new(Client::over_calls(state, calls)),
-        rows: Arc::new(rows),
-        leg: Leg::Async,
-    }
 }
 
 impl ChatSuggestModel {
@@ -76,6 +61,9 @@ impl ChatSuggestModel {
                 Ok(SuggestCall {
                     logging: OwnCallLogging::for_server(state)?,
                     target: direct_target(state, calls),
+                    runtime: Runtime {
+                        start: Instant::now(),
+                    },
                 })
             });
         Self {
@@ -100,14 +88,9 @@ impl SuggestCall {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .start_time;
-        let outcome = Box::pin(call_target(
-            &self.target,
-            suggestion,
-            Some(&handle),
-            CallKind::AsyncCall,
-        ))
-        .await;
-        let end = Utc::now().fixed_offset();
+        let call = sdk_acompletion(&self.target, &self.runtime, &handle, &suggestion);
+        let outcome = Box::pin(call).await;
+        let end = self.runtime.now();
         let error = match outcome {
             Ok(CallOutcome::Response(body)) => {
                 self.logging
