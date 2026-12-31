@@ -466,6 +466,20 @@ async fn a_call_with_dimensions_on_an_older_model_gets_the_full_refusal(
 }
 
 #[rstest]
+#[tokio::test]
+async fn malformed_extra_body_names_the_field_before_dispatch(#[values(false, true)] routed: bool) {
+    let upstream = serve(reply("200 OK", &[], AZURE_ANSWER), Duration::ZERO).unwrap();
+    let list = older_row(upstream.address, "");
+    let body = r#"{"model":"emb","input":"hello","extra_body":[1]}"#;
+    let response = posted(&list, routed, body).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let text = to_bytes(response.into_body(), 4096).await.unwrap();
+    let message = str::from_utf8(&text).unwrap();
+    assert!(message.contains("extra_body"), "{message}");
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
 #[case::allowed(
     "",
     r#"{"model":"emb","input":"hello","dimensions":8,"allowed_openai_params":["dimensions"]}"#,

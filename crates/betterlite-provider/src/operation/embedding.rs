@@ -287,8 +287,8 @@ fn params_error(error: EmbeddingParamsError) -> OperationError {
             model,
             names: vec![String::from("dimensions")],
         },
-        EmbeddingParamsError::WrongType(name, _) => ParameterError::NotAnObject {
-            name: name.to_owned(),
+        invalid @ EmbeddingParamsError::WrongType(..) => ParameterError::Encode {
+            source: JsonError::custom(invalid),
         },
         other @ (EmbeddingParamsError::MissingMapper { .. }
         | EmbeddingParamsError::Params(_)
