@@ -53,9 +53,9 @@ impl Route {
         };
         let requested = args.get("model").and_then(as_text).unwrap_or_default();
         let supplied = text_at(args, "custom_llm_provider")?;
-        let (selected, bare) = text_options::target(requested, supplied.as_deref(), session);
+        let (selected, unprefixed) = text_options::target(requested, supplied.as_deref(), session);
         let provider = selected.to_owned();
-        let model = bare.to_owned();
+        let model = unprefixed.to_owned();
         let info = args
             .get("model_info")
             .and_then(|data| object_field(data, "id"));

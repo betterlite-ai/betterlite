@@ -639,11 +639,8 @@ async fn endpoint_text_stream_chat_params(
 #[tokio::test]
 async fn endpoint_text_stream_chat_error(#[case] frame: &str, #[case] message: &str) {
     Python::initialize();
-    let delta = RELAY_STREAM
-        .split_once("\n\n")
-        .unwrap()
-        .0
-        .replace(r#""stop""#, "null");
+    let (head, _) = RELAY_STREAM.split_once("\n\n").unwrap();
+    let delta = head.replace(r#""stop""#, "null");
     let server = complete_sse(&format!("{delta}\n\ndata: {frame}\n\ndata: [DONE]\n\n"));
     let assembly = endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
     let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
@@ -737,8 +734,9 @@ fn text_plan(args: &str) -> (TextSession, RequestMap) {
     (session, args_map)
 }
 
+const SECRET_ERROR: &str = r#"{"message":"unavailable","code":503,"session":{"session_token":"opaque-77","api_key":"zq47"}}"#;
 #[rstest]
-#[case::before("", r#"{"message":"unavailable","code":503}"#)]
+#[case::before("", SECRET_ERROR)]
 #[case::after(
     "hi",
     r#"{"message":"The server had an error processing your request.","code":"server_error"}"#
@@ -767,6 +765,8 @@ fn endpoint_text_stream_first_error(#[case] partial: &str, #[case] error: &str) 
     }
     let frame = runtime.block_on(stream.next_chunk()).unwrap().unwrap();
     assert!(frame.starts_with(br#"{"_router_text_failure":{"cause":{"family""#));
+    assert!(!String::from_utf8_lossy(&frame).contains("opaque-77"));
+    assert!(!String::from_utf8_lossy(&frame).contains("zq47"));
     let failure = runtime.block_on(stream.next_chunk()).unwrap_err();
     assert_eq!(failure.class().metadata().status_code, 500);
     let ErrorClass::MidStreamFallback(details) = failure.class() else {

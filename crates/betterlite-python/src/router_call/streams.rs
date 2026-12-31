@@ -94,29 +94,29 @@ fn with_body(error: &RouterError, body: Option<Json>) -> NativeErrorPayload {
     }
     payload
 }
-fn stream_error(error: &RouterError, failure: TextFailure) -> StreamError {
+fn stream_error(error: &RouterError, failure: TextFailure) -> Box<StreamError> {
     let TextFailure { cause, body } = failure;
     if error.original.is_none()
         && let ErrorClass::MidStreamFallback(details) = &error.class
     {
-        return StreamError {
+        return Box::new(StreamError {
             payload: NativeErrorPayload::from_router_error(error),
             original: cause.map(|class| with_body(&RouterError::from(class), body)),
             generated_content: Some(details.generated_content.clone()),
             is_pre_first_chunk: Some(details.is_pre_first_chunk),
-        };
+        });
     }
-    StreamError {
+    Box::new(StreamError {
         payload: with_body(error, body),
         original: None,
         generated_content: None,
         is_pre_first_chunk: None,
-    }
+    })
 }
 // A routed text stream: chunks arrive as JSON text, and a failure frame comes right before its error.
 pub(crate) struct TextSource(pub(crate) Box<dyn RouterStream>, pub(crate) Redactor);
 impl TextSource {
-    async fn next(&mut self) -> Result<Option<Json>, StreamError> {
+    async fn next(&mut self) -> Result<Option<Json>, Box<StreamError>> {
         let raised = |error: RouterError| stream_error(&error, TextFailure::default());
         let frame = match self.0.next_chunk().await {
             Ok(Some(Json::Text(text))) => {
@@ -139,7 +139,7 @@ impl TextSource {
         Err(self.mapped(error, failure))
     }
     // The deployment saw the original iteration failure; the caller sees its exception mapping.
-    fn mapped(&self, mut error: RouterError, failure: TextFailure) -> StreamError {
+    fn mapped(&self, mut error: RouterError, failure: TextFailure) -> Box<StreamError> {
         error.class = caller_error(GenericError::from(error.class), &self.1).class();
         stream_error(&error, failure)
     }
@@ -161,7 +161,7 @@ impl ChatSource {
     }
 }
 #[cfg_attr(test, mutants::skip)]
-async fn next_of(source: &mut ChatSource) -> Result<Option<Json>, StreamError> {
+async fn next_of(source: &mut ChatSource) -> Result<Option<Json>, Box<StreamError>> {
     let raised = |error: RouterError| stream_error(&error, TextFailure::default());
     match source {
         ChatSource::Async(stream) => stream.next_chunk().await.map_err(raised),
@@ -269,7 +269,7 @@ async fn next_json(
     source: &Mutex<Option<ChatSource>>,
     hidden: &StdMutex<JsonObject>,
     cancel: &CancellationToken,
-) -> Result<Option<Json>, StreamError> {
+) -> Result<Option<Json>, Box<StreamError>> {
     let mut guard = source.lock().await;
     let Some(stream) = guard.as_mut() else {
         return Ok(None);
@@ -281,7 +281,7 @@ async fn next_json(
     outcome
 }
 #[cfg_attr(test, mutants::skip)]
-fn chunk_text(outcome: Result<Option<Json>, StreamError>) -> PyResult<Option<String>> {
+fn chunk_text(outcome: Result<Option<Json>, Box<StreamError>>) -> PyResult<Option<String>> {
     let chunk = match outcome {
         Ok(None) => return Ok(None),
         Ok(Some(chunk)) => chunk,

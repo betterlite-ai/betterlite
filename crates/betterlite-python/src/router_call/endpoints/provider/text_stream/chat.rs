@@ -190,9 +190,19 @@ fn wrapper(model: String, stream_options: Option<StreamOptions>) -> StreamWrappe
     };
     StreamWrapper::new("openai", setup)
 }
-type SseFailure = (String, Option<ErrorBody>, Json);
+type Reason = (String, Option<ErrorBody>, Option<Json>);
+fn failed(errors: &Errors, first: bool, state: &StreamWrapper, reason: Reason) -> GenericError {
+    let (message, body, sent) = reason;
+    let class = errors.classify(message, None, body);
+    let partial = state.decode.complete_response.clone();
+    let caught = mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
+    let cause = caught.original;
+    let stash = &errors.failure;
+    *stash.lock().unwrap_or_else(PoisonError::into_inner) = Some(TextFailure { cause, body: sent });
+    GenericError::from(caught.class)
+}
 // A chat SSE error event: its message, its decoded body, and the provider's body masked as the SDK masks a status body.
-fn sse_error(raw: &JsonValue, errors: &Errors) -> Checked<Option<SseFailure>> {
+fn sse_error(raw: &JsonValue, errors: &Errors) -> Checked<Option<Reason>> {
     let found = extract_error_from_chunk(&convert(raw)?);
     let sent = masked(convert(raw)?, &errors.redactor);
     let body = convert::<SseError, _>(&sent).ok().map(|decoded| ErrorBody {
@@ -202,7 +212,7 @@ fn sse_error(raw: &JsonValue, errors: &Errors) -> Checked<Option<SseFailure>> {
         message: decoded.message,
         error: None,
     });
-    Ok(found.map(|(message, _)| (message, body, sent)))
+    Ok(found.map(|(message, _)| (message, body, Some(sent))))
 }
 fn remember_content(stream: &mut StreamWrapper, chunk: &Chunk) {
     let choice = chunk.choices.first();
@@ -244,22 +254,13 @@ impl Chat {
     }
     pub(super) async fn next(&mut self, errors: &Errors, first: bool) -> Checked<Option<Chunk>> {
         let stream = &mut self.wrapper;
-        let fail = |message, body, sent: Option<Json>, state: &StreamWrapper| {
-            let class = errors.classify(message, None, body);
-            let partial = state.decode.complete_response.clone();
-            let caught = mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
-            let cause = caught.original;
-            let stash = &errors.failure;
-            *stash.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(TextFailure { cause, body: sent });
-            GenericError::from(caught.class)
-        };
+        let fail = |text, state: &StreamWrapper| failed(errors, first, state, (text, None, None));
         while let Some(bytes) = &mut self.bytes {
             if self.events.is_empty()
                 && let Some(frame) = bytes.next().await
             {
                 let events = self.parser.push(&frame.map_err(internal)?);
-                let parsed = events.map_err(|error| fail(error.to_string(), None, None, stream))?;
+                let parsed = events.map_err(|error| fail(error.to_string(), stream))?;
                 self.events.extend(parsed);
                 continue;
             }
@@ -270,23 +271,21 @@ impl Chat {
             };
             self.budget.charge(payload.len()).map_err(internal)?;
             let fields = serde_json::from_slice::<JsonObject>(&payload)
-                .map_err(|error| fail(error.to_string(), None, None, stream))?;
+                .map_err(|error| fail(error.to_string(), stream))?;
             if let Some(raw) = fields.get("error")
-                && let Some((message, body, sent)) = sse_error(raw, errors)?
+                && let Some(reason) = sse_error(raw, errors)?
             {
-                return Err(fail(message, body, Some(sent), stream));
+                return Err(failed(errors, first, stream, reason));
             }
             let chunk = ProviderChunk::Json(Box::new(JsonValue::Object(fields)));
             let shaped = stream.push(&chunk);
-            if let Some(item) =
-                shaped.map_err(|error| fail(error.to_string(), None, None, stream))?
-            {
+            if let Some(item) = shaped.map_err(|error| fail(error.to_string(), stream))? {
                 remember_content(stream, &item);
                 return Ok(Some(item));
             }
         }
         let end = stream.finish().transpose();
-        end.map_err(|error| fail(error.to_string(), None, None, stream))
+        end.map_err(|error| fail(error.to_string(), stream))
     }
     pub(super) fn history(self) -> (Vec<Chunk>, i64) {
         let mut shaper = self.wrapper.shaper;
