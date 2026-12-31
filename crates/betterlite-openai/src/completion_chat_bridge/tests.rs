@@ -2,15 +2,16 @@
 
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use secrecy::SecretString;
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 use super::answer::{
     chat_completion_body, text_answer_body, text_completion_body, text_completion_response,
 };
+use super::overrides::stage_openai;
 use super::{ChatEndpoint, chat_endpoint, chat_request, text_endpoint_model, text_request};
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults, Provider};
 use crate::chat::response::ChatResponse;
-use crate::chat::{ChatRequest, Role};
+use crate::chat::{ChatRequest, Role, Stop};
 use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_response::CompletionResponse;
 
@@ -336,6 +337,60 @@ fn logging_metadata_and_prompt_retention_stay_local() {
     assert_eq!(chat.passthrough["prompt_cache_key"], "cache-key");
     assert!(!chat.passthrough.contains_key("metadata"));
     assert!(!chat.passthrough.contains_key("prompt_cache_retention"));
+}
+
+#[test]
+fn typed_body_overrides_join_the_openai_chat() {
+    let mut request = completion(
+        r#"{
+          "model":"routed","prompt":"hi","temperature":0.5,"n":1,
+          "extra_body":{"temperature":1,"top_p":0,"presence_penalty":-1,"frequency_penalty":2,
+          "n":2,"max_tokens":20,"seed":45,"user":"alice","stop":"end","service_tier":"flex",
+          "stream":true,"max_completion_tokens":21}
+        }"#,
+    );
+    stage_openai(&mut request.passthrough, "openai", &[]);
+    let chat = chat_request(&request).unwrap();
+    assert_eq!(chat.temperature, Some(Number::from(1_i64)));
+    assert_eq!(chat.top_p, Some(Number::from(0_i64)));
+    assert_eq!(chat.presence_penalty, Some(Number::from(-1_i64)));
+    assert_eq!(chat.frequency_penalty, Some(Number::from(2_i64)));
+    assert_eq!(chat.choice_count, Some(2));
+    assert_eq!(chat.max_tokens, Some(20));
+    assert_eq!(chat.seed, Some(45));
+    assert_eq!(chat.user.as_deref(), Some("alice"));
+    assert_eq!(chat.stop, Some(Stop::One("end".to_owned())));
+    assert_eq!(chat.passthrough["service_tier"], "flex");
+    assert_eq!(chat.passthrough["max_completion_tokens"], 21_i64);
+    assert!(!chat.stream);
+    assert!(!chat.passthrough.contains_key("stream"));
+}
+
+#[test]
+fn deployment_drops_apply_before_openai_overrides() {
+    let mut request = completion(
+        r#"{"model":"routed","prompt":"hi","temperature":1,"extra_body":{"temperature":0,"seed":32,"top_p":1}}"#,
+    );
+    let drops = ["extra_body.temperature".to_owned(), "seed".to_owned()];
+    stage_openai(&mut request.passthrough, "openai", &drops);
+    let chat = chat_request(&request).unwrap();
+    assert_eq!(chat.temperature, Some(Number::from(1_i64)));
+    assert_eq!(chat.seed, None);
+    assert_eq!(chat.top_p, Some(Number::from(1_i64)));
+}
+
+#[test]
+fn openai_overrides_reject_routing_controls() {
+    let mut request = completion(r#"{"model":"routed","prompt":"hi"}"#);
+    request.passthrough.insert(
+        "_text_openai_overrides".to_owned(),
+        fixture(r#"{"api_base":"hidden","model":"hidden","user":"alice"}"#),
+    );
+    let chat = chat_request(&request).unwrap();
+    assert_eq!(chat.user.as_deref(), Some("alice"));
+    assert_eq!(chat.model.as_deref(), Some("routed"));
+    assert!(!chat.passthrough.contains_key("api_base"));
+    assert!(!chat.passthrough.contains_key("model"));
 }
 
 #[test]

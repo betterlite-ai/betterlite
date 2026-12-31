@@ -52,6 +52,23 @@ fn check_body_drops(payload: &JsonValue, drops: &str) {
 }
 
 #[rstest]
+#[case::configured("", 1)]
+#[case::cleared(r#","additional_drop_params":[]"#, 0)]
+#[tokio::test]
+async fn openai_body_respects_the_effective_drop_list(
+    #[case] supplied: &str,
+    #[case] expected: i64,
+) {
+    let extra = "      extra_body: {temperature: 0}\n      additional_drop_params: [extra_body.temperature]\n";
+    let body = format!(r#"{{"model":"routed","prompt":"hi","temperature":1{supplied}}}"#);
+    let (result, _test) =
+        text_exchange("stepped", "openai/gpt-4o", extra, &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["temperature"], expected);
+    assert!(payload.get("additional_drop_params").is_none());
+}
+
+#[rstest]
 #[case::validation_only("[]", None)]
 #[case::explicit(r#"["reasoning_effort"]"#, Some("low"))]
 #[tokio::test]

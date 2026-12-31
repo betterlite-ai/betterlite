@@ -155,6 +155,17 @@ async fn azure_base_model_adds_sampling_support() {
 }
 
 #[tokio::test]
+async fn azure_validation_retains_deployment_sampling_support() {
+    let extra = format!("      base_model: gpt-5\n{AZURE_SETTINGS}");
+    let body = r#"{"model":"routed","prompt":"hello","top_p":0.5,"drop_params":false,"allowed_openai_params":[]}"#;
+    let (result, _test) =
+        text_exchange("stepped", "azure/gpt-5.1", &extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert!(payload.get("top_p").is_none());
+    assert!(payload.get("base_model").is_none());
+}
+
+#[tokio::test]
 async fn azure_empty_hint_uses_the_deployment_family() {
     let body = r#"{"model":"routed","prompt":"hello","base_model":"","max_tokens":12}"#;
     let (result, _test) = text_exchange(
@@ -310,6 +321,24 @@ async fn azure_effort_uses_provider_then_bare_flags(
         payload.get("reasoning_effort"),
         supported.then(|| JsonValue::from(effort)).as_ref()
     );
+}
+
+#[tokio::test]
+async fn azure_rejects_bare_disabled_effort_before_dispatch() {
+    let extra = format!("      base_model: gpt-5.2\n{AZURE_SETTINGS}");
+    let body =
+        r#"{"model":"routed","prompt":"hello","reasoning_effort":"minimal","drop_params":false}"#;
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, body, HOSTED_CHAT_REPLY).await;
+    let Err(answer) = result else {
+        panic!("Azure received an explicitly disabled effort level");
+    };
+    let refused: JsonValue = serde_json::from_str(&answer).unwrap();
+    let error = &refused["error"];
+    assert!(error["message"].as_str().unwrap().contains("minimal"));
+    assert_eq!(error["type"], "None");
+    assert_eq!(error.get("param"), Some(&JsonValue::Null));
+    assert_eq!(error["code"], "400");
 }
 
 #[tokio::test]
