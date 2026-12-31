@@ -16,6 +16,7 @@ use betterlite_logging::logging_state::types::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
+use betterlite_redis::request_batch::lock;
 use indexmap::IndexMap;
 use opentelemetry::Context;
 
@@ -117,14 +118,19 @@ impl StreamSuccessDispatch for &A2aRuntime {
             standard_logging_object: None,
             guardrail_snapshot: None,
         };
-        if let Err(error) = spawn_success_dispatch(
+        match spawn_success_dispatch(
             &self.success.handler,
             &self.success.tracker,
             state,
             request,
             SuccessEntry::Dispatch,
         ) {
-            tracing::warn!(%error, "the agent stream log was not queued");
+            Ok(logged) => {
+                if let Some(setup) = Context::current().get::<Arc<Setup>>() {
+                    *lock(&setup.logged) = Some(logged);
+                }
+            }
+            Err(error) => tracing::warn!(%error, "the agent stream log was not queued"),
         }
     }
 }

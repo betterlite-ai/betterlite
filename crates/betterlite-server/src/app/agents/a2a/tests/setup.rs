@@ -3,7 +3,7 @@ use std::future::pending;
 use std::io;
 use std::net::SocketAddr;
 use std::str;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -21,6 +21,9 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http::user_url::validate::{Resolve, UrlValidator};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_proxy::agent_endpoints::a2a_forwarding::backend_auth::{
     AgentParams, AppAuth, HopAuth,
@@ -28,6 +31,7 @@ use betterlite_proxy::agent_endpoints::a2a_forwarding::backend_auth::{
 use betterlite_proxy::agent_endpoints::a2a_forwarding::error::{BackendAuthError, ForwardingError};
 use betterlite_proxy::agent_endpoints::a2a_forwarding::headers::HeaderPairs;
 use betterlite_proxy::agent_endpoints::a2a_forwarding::validate_push_url;
+use betterlite_redis::request_batch::lock;
 use betterlite_server_management::pre_call::failure::{PreCallError, PreCallFailure};
 use betterlite_server_management::pre_call::route_type::RouteType;
 use betterlite_server_management::pre_call::step_port::PreCallInput;
@@ -52,6 +56,7 @@ use super::{
 use crate::app::agents::a2a::reservation::{StreamBudget, hold_for_stream};
 use crate::app::agents::a2a::setup::{Backend, Setup};
 use crate::app::agents::a2a::state::ServerA2a;
+use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::app::pass_through::{IntakeDone, within_intake};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -290,7 +295,7 @@ async fn backend_failure_keeps_the_rpc_id_and_releases_admission() {
         .agents
         .registry
         .register_agent(agent(configured));
-    let slot = SingleSlot::install(&state).await;
+    let slot = SingleSlot::install(&state, PARALLEL_KEY).await;
     let built = with_backend(route_state(&state).unwrap(), TestBackend::Rejected);
     let app = mounted_state(&state, built);
     let response = app.oneshot(send_request()).await.unwrap();
@@ -377,7 +382,7 @@ struct SingleSlot {
 }
 
 impl SingleSlot {
-    async fn install(state: &Arc<ServerState>) -> Arc<Self> {
+    async fn install(state: &Arc<ServerState>, fields: &str) -> Arc<Self> {
         let fake = fake_limiter();
         let factory = V3LimiterCallbacks {
             batch_store: fake.batch_store,
@@ -387,7 +392,6 @@ impl SingleSlot {
         let set = LimiterHookSet::assemble(&factory, fake.hook, stashes);
         let logging = Arc::clone(&state.shared.proxy_logging);
         logging.install_limiter(set).unwrap();
-        let fields = r#"{"api_key":"key-1","max_parallel_requests":1}"#;
         let caller =
             UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(fields).unwrap()))
                 .unwrap();
@@ -422,6 +426,9 @@ impl SingleSlot {
         Ok(())
     }
 }
+
+const PARALLEL_KEY: &str = r#"{"api_key":"key-1","max_parallel_requests":1}"#;
+const TPM_KEY: &str = r#"{"api_key":"key-1","max_parallel_requests":1,"tpm_limit":1000000}"#;
 
 // Exercise the real pre-call logging slot and both sides of V3 success accounting.
 struct SlotHook(Weak<SingleSlot>);
@@ -505,7 +512,7 @@ async fn limited_state(
     pricing: bool,
 ) -> (Arc<ServerState>, A2aRouteState<ServerA2a>, Arc<SingleSlot>) {
     let state = registered_state(pricing);
-    let slot = SingleSlot::install(&state).await;
+    let slot = SingleSlot::install(&state, PARALLEL_KEY).await;
     let built = route_state(&state).unwrap();
     (state, built, slot)
 }
@@ -794,7 +801,7 @@ async fn completed_calls_free_both_stashes_and_allow_another_request(#[case] met
         .agents
         .registry
         .register_agent(agent(&registration));
-    let slot = SingleSlot::install(&state).await;
+    let slot = SingleSlot::install(&state, PARALLEL_KEY).await;
     let app = mounted_state(&state, route_state(&state).unwrap());
     consume_success(app.clone(), method, "first", &slot).await;
     consume_success(app, "tasks/get", "second", &slot).await;
@@ -820,4 +827,82 @@ async fn consume_success(app: Router, method: &str, id: &str, slot: &SingleSlot)
     assert!(slot.logging.limiter.get().unwrap().stashes.is_empty());
     assert!(slot.logging.dynamic_stashes.is_empty());
     assert_eq!(slot.cache.active_slots(), 0);
+}
+
+// Reads the V3 stash as the success event arrives, then hands the event to V3's own success logger.
+struct StashWitness {
+    slot: Arc<SingleSlot>,
+    reserved: Mutex<Option<i64>>,
+}
+
+#[async_trait]
+impl CallbackLogger for StashWitness {
+    fn callback_name(&self) -> &'static str {
+        "stash_witness"
+    }
+
+    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        let limiter = self.slot.logging.limiter.get().unwrap();
+        let call_id = event.payload.litellm_call_id.as_deref();
+        let reserved = limiter
+            .stashes
+            .slot(call_id)
+            .get()
+            .map(|stash| lock(&stash.state).reserved_tokens);
+        *lock(&self.reserved) = reserved;
+        limiter
+            .callbacks
+            .success
+            .async_log_success_event(event)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn a_finished_message_stream_settles_after_its_success_log_reads_the_reservation() {
+    let events = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        &format!("data: {UPDATE}\n\n"),
+    );
+    let state = keyed_state();
+    let tasks = &state.shared.http.tracker;
+    let server = tasks
+        .spawn_blocking(move || serve_each(vec![events]))
+        .await
+        .unwrap()
+        .unwrap();
+    let registration = V03.replace("agent.test", &server.address.to_string());
+    state
+        .shared
+        .agents
+        .registry
+        .register_agent(agent(&registration));
+    let slot = SingleSlot::install(&state, TPM_KEY).await;
+    let witness = Arc::new(StashWitness {
+        slot: Arc::clone(&slot),
+        reserved: Mutex::default(),
+    });
+    record_successes(&state, &witness);
+    let app = mounted_state(&state, route_state(&state).unwrap());
+    let mut request = invoke("message/stream", PARAMS);
+    request
+        .headers_mut()
+        .insert("x-litellm-call-id", "stream-1".parse().unwrap());
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body = str::from_utf8(&bytes).unwrap();
+    assert!(body.contains("completed"), "{body}");
+    slot.admitted.notified().now_or_never().unwrap();
+    drain_tasks(&state).await;
+    let reserved = *lock(&witness.reserved);
+    assert!(reserved.unwrap() > 0_i64);
+    assert_slot_available(&slot).await;
+    let requests = tasks
+        .spawn_blocking(move || server.finish())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(requests.len(), 1);
 }

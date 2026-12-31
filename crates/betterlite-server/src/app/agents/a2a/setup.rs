@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_a2a::version_convert::JsonObject;
@@ -21,12 +21,13 @@ use betterlite_server_mcp::agent_endpoints::a2a_routes::headers::lowercase_heade
 use betterlite_server_mcp::agent_endpoints::a2a_routes::served::{served_version, wire_method};
 use opentelemetry::Context;
 use tokio::sync::OnceCell;
+use tokio::task::JoinHandle;
 
 use crate::app::pass_through::IntakeDone;
 use crate::pre_call_step::step::HookLog;
 use crate::routes::chat::call_hooks::failure::exception;
 
-// The backend ports take no request. The mount scopes this state to the polls of one handler.
+// The backend ports take no request. The mount scopes this state to the polls of one handler and its stream body.
 #[derive(Default)]
 pub(super) struct Setup {
     card: OnceCell<JsonObject>,
@@ -35,6 +36,7 @@ pub(super) struct Setup {
     pub(super) hook: HookLog,
     pub(super) call_id: OnceCell<String>,
     pub(super) deferred: OnceCell<()>,
+    pub(super) logged: Mutex<Option<JoinHandle<()>>>,
 }
 
 struct Dispatch {

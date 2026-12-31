@@ -92,8 +92,15 @@ impl Pending {
                 .take()
                 .map(|state| state.litellm_call_id)
         })?;
+        let logged = lock(&self.setup.logged).take();
         let release = ProxySlotRelease { logging, call_id };
         Some(self.held.tasks.spawn(async move {
+            // V3's success logger reads the stashed reservation before this release removes it.
+            if let Some(dispatch) = logged
+                && let Err(error) = dispatch.await
+            {
+                tracing::error!(%error, "A2A success log task failed");
+            }
             if let Err(error) = release.release_on_disconnect(&caller).await {
                 tracing::error!(%error, "A2A limiter cleanup failed");
             }
@@ -110,16 +117,22 @@ impl Pending {
 
     fn attach(mut self, body: Body) -> Body {
         let mut frames = body.into_data_stream();
+        let context = Context::current_with_value(Arc::clone(&self.setup));
         Body::from_stream(stream! {
             // The generator handles disconnects after the first poll. Normal EOF has no such hook.
             let admission = self.logging.take();
-            while let Some(frame) = frames.next().await {
+            while let Some(frame) = frames.next().with_context(context.clone()).await {
                 self.waiting &= frame.as_deref().ok() == Some(PING.as_bytes());
                 yield frame;
             }
             self.waiting = false;
             self.logging = admission;
-            self.finish().await;
+            // A queued success log can outlast the body, so its release must not hold the stream open.
+            if lock(&self.setup.logged).is_some() {
+                drop(self.release());
+            } else {
+                self.finish().await;
+            }
         })
     }
 }

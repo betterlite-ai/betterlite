@@ -147,7 +147,7 @@ fn stream_item(event: Result<AgentJson, StreamError>) -> Result<StreamItem, Gene
     }
 }
 
-fn other_failure(message: String) -> GeneratorFailure {
+const fn other_failure(message: String) -> GeneratorFailure {
     GeneratorFailure {
         message,
         error_type: FailureType::Missing,
