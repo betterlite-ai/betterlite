@@ -466,25 +466,28 @@ async fn unsupported_image_default(#[case] edit: bool, #[case] defaults: &str) {
     assert_eq!(error_field(&answered, "type"), "invalid_request_error");
 }
 
+#[rstest]
+#[case::tools("tools", "[{type: web_search}]")]
+#[case::search("web_search_options", "{search_context_size: low}")]
+#[case::style("style", "vivid")]
+#[case::image_config("imageConfig", "{aspectRatio: '1:1'}")]
 #[tokio::test]
-async fn generation_drops_defaults() {
-    let defaults = ", drop_params: true, tools: [{type: web_search}], web_search_options: {search_context_size: low}, style: vivid, imageConfig: {aspectRatio: '1:1'}";
+async fn generation_drops_defaults(#[case] key: &str, #[case] value: &str) {
+    let defaults = format!(", drop_params: true, {key}: {value}");
     let reply = http_reply(
         "200 OK",
         &[("content-type", "application/json")],
         OPENROUTER_REPLY,
     );
     let serving = serve(reply, Duration::ZERO).unwrap();
-    let router = image_proxy(&format!("http://{}", serving.address), (defaults, "")).await;
+    let router = image_proxy(&format!("http://{}", serving.address), (&defaults, "")).await;
     let response = router.oneshot(image_request(false, &[])).await.unwrap();
     let answered = answer(response).await;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     let sent = serving.finish().unwrap();
     let body = serde_json::from_str::<JsonMap>(&sent.body).unwrap();
     assert_eq!(body["messages"][0]["content"], "paint");
-    for key in ["tools", "web_search_options", "style", "imageConfig"] {
-        assert!(!body.contains_key(key), "{key} in {body:?}");
-    }
+    assert!(!body.contains_key(key), "{key} in {body:?}");
 }
 
 #[rstest]
