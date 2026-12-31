@@ -7,6 +7,7 @@ mod chat;
 mod continuation;
 mod dispatch;
 mod failed;
+mod file_search;
 pub(crate) mod handler;
 mod hooked;
 mod mcp_calls;

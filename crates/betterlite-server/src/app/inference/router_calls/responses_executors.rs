@@ -7,10 +7,8 @@ use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpd
 use betterlite_sdk::call_wrapper::ports::CallTimes;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use betterlite_sdk::router_call_types::ports::{Answer as Outcome, Executor, Responses};
-use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_call_types::ports::Answer as Outcome;
 use chrono::{DateTime, Utc};
-use opentelemetry::Context;
 
 use super::{CallExecutors, RouterCallsError};
 use crate::api::responses_routes::attempt::{self, Answer};
@@ -19,24 +17,10 @@ use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::RouterSeam;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, record_attempt};
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
 use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
-
-// The table binds only JSON arguments. Restore the handles before pre-call checks and retries.
-pub(super) struct BoundResponses(pub(super) Arc<dyn Responses>);
-
-#[async_trait]
-impl Responses for BoundResponses {
-    async fn responses(&self, mut request: GenericRequest, executor: Executor) -> Outcome {
-        if let Some(scope) = Context::current().get::<AttemptScope>() {
-            request.logging.clone_from(&scope.logging);
-            request.caller.clone_from(&scope.caller);
-        }
-        self.0.responses(request, executor).await
-    }
-}
 
 struct Create {
     server: Weak<ServerState>,
@@ -77,9 +61,6 @@ impl GenericCallExecutor for Create {
             return Err(GenericError::from(plain_error("Responses server stopped")));
         };
         let args = &request.args;
-        if let Some(handle) = &request.logging {
-            record_attempt(handle, args).map_err(|error| error.class)?;
-        }
         let deployment = self.target.pick(args).map_err(|error| error.class)?;
         let model = deployment.litellm_model.clone();
         let (answer, mut hidden) = Box::pin(attempt::create(server, deployment, &request)).await?;

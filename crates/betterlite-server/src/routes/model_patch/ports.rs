@@ -3,7 +3,6 @@ use std::sync::Arc;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::config::ConfigRepository;
-use betterlite_db::resource_repository::credential::CredentialsRepository;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -55,7 +54,7 @@ impl<'db> Ports<'db> {
     ) -> Self {
         let client = database.client();
         let (store, repository) = row_stores(client, &state.cipher);
-        let (credentials, rename) = credential_stores(client);
+        let cost_service = state.server.cost_service.service.as_ref().ok();
         Self {
             store,
             settings: ConfigRepository::new(Some(client), false),
@@ -67,16 +66,18 @@ impl<'db> Ports<'db> {
                 stores: database.clone(),
             },
             cache: UnwiredModelCache,
-            credentials,
-            rename,
+            credentials: PostgresCredentials { client },
+            rename: PostgresRename {
+                grants: PostgresModelGrants {
+                    client: Some(client),
+                },
+                allowlists: PostgresAllowlists {
+                    client: Some(client),
+                },
+                cache: NoRenameCache,
+            },
             catalog: CostServiceCatalog {
-                lookup: state
-                    .server
-                    .cost_service
-                    .service
-                    .as_ref()
-                    .ok()
-                    .map(|service| &service.lookup),
+                lookup: cost_service.map(|service| &service.lookup),
             },
             audit: SinkAudit {
                 sink: state.audit.clone(),
@@ -174,26 +175,5 @@ fn row_stores<'db>(
             None,
             codec(settings),
         ),
-    )
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn credential_stores(client: PrismaClient<'_>) -> (PostgresCredentials<'_>, PostgresRename<'_>) {
-    (
-        PostgresCredentials {
-            repository: CredentialsRepository::new(
-                Some(client),
-                redis_config_change_publisher::<TableError>(None),
-            ),
-        },
-        PostgresRename {
-            grants: PostgresModelGrants {
-                client: Some(client),
-            },
-            allowlists: PostgresAllowlists {
-                client: Some(client),
-            },
-            cache: NoRenameCache,
-        },
     )
 }

@@ -101,8 +101,19 @@ impl RequestLog {
         let Some(chat) = self.take_bridged() else {
             return false;
         };
-        self.exit.log_full_reply(&self.state, chat);
+        self.log_stream_reply(chat, Some(false));
         true
+    }
+
+    fn log_stream_reply(&self, reply: FullReply, cache_hit: Option<bool>) {
+        let parked = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .park_assembled(reply.result.response().clone(), cache_hit);
+        if !parked {
+            self.exit.log_full_reply(&self.state, reply);
+        }
     }
 
     // the wrapper's exit logs the call's own reply, or a bridged call's chat answer, before the route restamps or encrypts it
@@ -137,7 +148,12 @@ impl RequestLog {
         let mut response = serde_json::from_slice(bytes)?;
         let answered = self.failure.runtime.clock.now();
         let reply = self.full_reply(&response, &transcode(hidden)?, answered)?;
-        self.exit.log_full_reply(&self.state, reply);
+        let cache_hit = if let Some(LogValue::Bool(hit)) = hidden.get("cache_hit") {
+            Some(*hit)
+        } else {
+            None
+        };
+        self.log_stream_reply(reply, cache_hit);
         if let Some(auth) = context {
             policy.encrypt_response(&mut response, &auth.principal)?;
         }

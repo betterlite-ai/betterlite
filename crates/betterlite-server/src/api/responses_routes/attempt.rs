@@ -4,6 +4,7 @@ use std::{collections::VecDeque, mem::take};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create_http::service::StreamSetup;
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_core::routes::CallType;
 use betterlite_logging::{logging_state::LoggingState, payload::response::object_or_empty};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
@@ -14,7 +15,7 @@ use opentelemetry::Context;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::cached::{self, Looked, Lookup, StreamCache};
-use super::{chat::BridgedReply, continuation::Continuation, dispatch::Dispatched};
+use super::{chat::BridgedReply, continuation, dispatch::Dispatched};
 use super::{failed::attempt_failed, hooked::deployment_hooked, provider::Provider};
 use super::{handler, processing, stream};
 use crate::app::inference::failure_logging::FailureExit;
@@ -77,11 +78,7 @@ pub(crate) async fn create(
     let context = Context::current();
     let attempts = context.get::<Arc<Attempts>>().map(Arc::as_ref);
     let provider = handler::provider(server, deployment, request.caller.as_deref(), attempts)?;
-    let result = send(provider, request, attempts).await;
-    if let (Err(error), Some(steps)) = (&result, attempts) {
-        attempt_failed(&steps.failure, &steps.logging, error).await;
-    }
-    result
+    send(provider, request, attempts).await
 }
 
 async fn send(provider: Provider, request: &GenericRequest, scope: Option<&Attempts>) -> Reply {
@@ -98,12 +95,12 @@ async fn send(provider: Provider, request: &GenericRequest, scope: Option<&Attem
     } else {
         Looked::Call(None)
     };
-    let call_id = scope.map_or_else(String::new, |steps| steps.call_id.clone());
-    let seed = Continuation {
-        provider: provider.clone(),
-        call_id,
-    }
-    .logging(&call.model)
+    let seed = continuation::logging(
+        &provider.server,
+        &call.model,
+        CallType::Aresponses,
+        scope.map(|steps| steps.call_id.as_str()),
+    )
     .map_err(|error| plain_error(&error.to_string()))?;
     let dispatched = Dispatched::new(provider.clone(), seed, logging);
     let looked_cache = looked.stream_cache();
@@ -128,17 +125,7 @@ async fn finish(
     let mut hidden = HiddenParams::new();
     let redactor = Arc::clone(&server.redactor);
     let (answer, mut shape) = project_reply(priced, redactor, &mut hidden).await?;
-    let additional = hidden.get("additional_headers");
-    let upstream = provider.stream_headers.get().cloned();
-    let mut headers = upstream.unwrap_or_else(|| object_or_empty(additional));
-    let group = Json::Text(row.model_group.clone());
-    headers.insert("x-litellm-model-group".to_owned(), group);
-    hidden.insert("additional_headers".to_owned(), Json::Object(headers));
-    hidden.insert("model_id".to_owned(), Json::Text(row.model_id.clone()));
-    hidden.insert("api_base".to_owned(), Json::Text(row.api_base.clone()));
-    let timeout =
-        transcode(&row.timeout_seconds).map_err(|error| plain_error(&error.to_string()))?;
-    hidden.insert("timeout".to_owned(), timeout);
+    stamp_headers(&provider, &mut hidden)?;
     if let Some(steps) = attempts {
         let mut state = steps.state.lock().await;
         state.whole = matches!(shape, Shape::Body(_));
@@ -154,6 +141,22 @@ async fn finish(
         });
     }
     Ok((answer, hidden))
+}
+
+fn stamp_headers(provider: &Provider, hidden: &mut HiddenParams) -> Result<(), GenericError> {
+    let row = &provider.deployment;
+    let additional = hidden.get("additional_headers");
+    let upstream = provider.stream_headers.get().cloned();
+    let mut headers = upstream.unwrap_or_else(|| object_or_empty(additional));
+    let group = Json::Text(row.model_group.clone());
+    headers.insert("x-litellm-model-group".to_owned(), group);
+    hidden.insert("additional_headers".to_owned(), Json::Object(headers));
+    hidden.insert("model_id".to_owned(), Json::Text(row.model_id.clone()));
+    hidden.insert("api_base".to_owned(), Json::Text(row.api_base.clone()));
+    let timeout =
+        transcode(&row.timeout_seconds).map_err(|error| plain_error(&error.to_string()))?;
+    hidden.insert("timeout".to_owned(), timeout);
+    Ok(())
 }
 
 async fn project_reply(

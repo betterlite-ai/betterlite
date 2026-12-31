@@ -86,7 +86,7 @@ fn steps(
         .iter()
         .any(|key| hooked.data.contains_key(*key));
     let routing = (shared.router_views.current().is_some() || read_through.is_some() && !direct)
-        .then(|| responses_routing(Arc::clone(&shared.router), &calls));
+        .then(|| responses_routing(Arc::clone(&shared.router), &calls, scope.clone()));
     let parts = MessagesCallParts {
         dispatch: Arc::new(Direct(executor, scope.clone())),
         routing,
@@ -146,13 +146,15 @@ async fn invoke(
     let id = &attempts.call_id;
     let (route, scope) = steps(&failure.server, ended)?;
     let admin = auth_is_proxy_admin(&ended.hooks.key);
-    let context = Context::current_with_value(Arc::clone(attempts)).with_value(scope);
+    let context = Context::current_with_value(Arc::clone(attempts));
     let data = ended.data.clone();
     let logging = &ended.logging;
     let stamped = async {
         let called = route.call(data.clone(), admin, Some(logging)).await;
         let outcome = match called {
-            Err(MessagesCallError::UserConfig) => user_responses(&failure.server, &data).await?,
+            Err(MessagesCallError::UserConfig) => {
+                user_responses(&failure.server, &data, scope).await?
+            }
             result => result?,
         };
         Ok((outcome, failure.exit.runtime.clock.now()))

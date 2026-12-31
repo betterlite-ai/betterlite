@@ -1,0 +1,31 @@
+# a globally blocked Bash tool stops a pre_call chat request with the tool policy 400 before the provider is called
+kind: http_scenario
+name: guardrails-tool-mcp-http-tool-policy-blocked
+config: |
+  general_settings: {master_key: oracle-master, database_url: "{{postgres}}"}
+  model_list:
+    - model_name: chat
+      litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: tool-policy
+      litellm_params: {guardrail: tool_policy, mode: pre_call, default_on: true}
+steps:
+  - name: block-bash
+    request:
+      method: POST
+      path: /v1/tool/policy
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {tool_name: Bash, input_policy: blocked}
+    compare: {headers: [content-type], body: whole}
+  - name: chat-with-bash
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        model: chat
+        messages: [{role: user, content: List the workspace.}]
+        tools:
+          - {type: function, function: {name: Bash, description: Run a shell command., parameters: {type: object, properties: {command: {type: string}}, required: [command]}}}
+    compare: {headers: [content-type, x-litellm-applied-guardrails], body: whole}

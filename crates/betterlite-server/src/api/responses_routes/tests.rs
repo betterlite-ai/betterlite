@@ -4,6 +4,7 @@ mod blocked_create_body_and_stream;
 mod call_hooks;
 mod create_route_aliases;
 mod create_stream_failure_and_security;
+mod emulated_file_search;
 mod failure_log;
 mod failure_reporter;
 mod polling_admission_and_owner;
@@ -817,17 +818,7 @@ async fn router_create_stream_reaches_the_client(#[case] early: bool) {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(
-        response.headers()["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with("text/event-stream")
-    );
-    if early {
-        assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
-    }
-    let id = if early { "backup-id" } else { "primary-id" };
-    assert_eq!(response.headers()["x-litellm-model-id"], id);
+    assert_stream_headers(&response, early);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body = from_utf8(&bytes).unwrap();
     assert!(body.contains("response.completed"), "{body}");
@@ -841,6 +832,20 @@ async fn router_create_stream_reaches_the_client(#[case] early: bool) {
     if let Some(server) = backup {
         assert!(server.finish().unwrap().head.contains("Bearer sk-backup"));
     }
+}
+
+fn assert_stream_headers(response: &Response, early: bool) {
+    assert!(
+        response.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+    if early {
+        assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
+    }
+    let id = if early { "backup-id" } else { "primary-id" };
+    assert_eq!(response.headers()["x-litellm-model-id"], id);
 }
 
 struct InspectCreate {

@@ -1,0 +1,32 @@
+task: B10434
+deviations:
+  - what: >-
+      Every generic router attempt that carries the request's logging handle is stamped through the
+      same attempt step as chat, so B9946's two protections now cover them too: the key= query value
+      in api_base is masked at the top level and under metadata and litellm_metadata, with or without
+      a picked deployment, and only body.user and headers.user-agent of proxy_server_request reach the
+      logging object.
+    why: >-
+      LiteLLM's get_litellm_params passes api_base and the whole proxy request to the logging object,
+      where failure callbacks can read a query-string API key or the caller's authorization header.
+      One attempt step keeps the generic call types on the same safe side as chat.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_litellm_params.py#L214
+  - what: >-
+      A generic attempt logs the merged model as the router wrote it, with its provider prefix, the
+      provider only when the merged kwargs name custom_llm_provider, and no optional_params. LiteLLM's
+      function logs the model and provider get_llm_provider split out and the optional params it
+      prepared for the provider call.
+    why: >-
+      Those values are prepared inside each call type's executor, and the executors sit outside this
+      task's scope (B10419, B10420, B10421 and the other executor tasks). The attempt step has no
+      catalog to run get_llm_provider on, and rebuilding each provider's parameter mapping in the
+      wrapper would copy the executors' logic.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6398-L6443
+kept_bugs:
+  - what: >-
+      An asynchronous transcription failure can reach both synchronous and asynchronous custom
+      loggers. The transcription function removes atranscription before it updates the logging state.
+    why: >-
+      An existing synchronous failure logger can rely on receiving transcription failures.
+      Adding the marker back would suppress that callback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7962

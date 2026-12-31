@@ -16,7 +16,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
@@ -46,25 +46,30 @@ struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
     generic: Arc<RouterGeneric>,
-    responses: Option<Arc<RouterCallTypes>>,
+    responses: Option<(Arc<RouterCallTypes>, AttemptScope)>,
 }
 
 pub(crate) fn responses_routing(
     handle: Arc<RouterHandle>,
     calls: &RouterCalls,
+    scope: AttemptScope,
 ) -> Arc<dyn MessagesRouting> {
     Arc::new(RouterRouting {
         route_type: CALL_TYPE,
         views: RouterViews { handle },
         generic: Arc::clone(&calls.generic),
-        responses: Some(Arc::clone(&calls.call_types)),
+        responses: Some((Arc::clone(&calls.call_types), scope)),
     })
 }
 
 type Routed = Result<MessagesOutcome, MessagesCallError>;
 
 // MessagesCallSteps returns UserConfig after it checks explicit credentials and validates the request.
-pub(crate) async fn user_responses(server: &Arc<ServerState>, source: &JsonMap) -> Routed {
+pub(crate) async fn user_responses(
+    server: &Arc<ServerState>,
+    source: &JsonMap,
+    scope: AttemptScope,
+) -> Routed {
     let mock = server.config.sections.mock_testing_params;
     let mut data = shared_steps(CALL_TYPE, source, mock.allowed)?;
     let document = data
@@ -81,7 +86,7 @@ pub(crate) async fn user_responses(server: &Arc<ServerState>, source: &JsonMap) 
             status: error.status(),
             message: error.to_string(),
         })?;
-    let routing = responses_routing(user.router, &user.calls);
+    let routing = responses_routing(user.router, &user.calls, scope);
     routing.route_call(data, false, None).await
 }
 
@@ -183,8 +188,14 @@ impl MessagesRouting for RouterRouting {
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
         }
-        if let Some(table) = &self.responses {
-            let answer = table.call(CALL_TYPE, request).await;
+        if let Some((table, scope)) = &self.responses {
+            let call = GenericRequest {
+                call_type: CALL_TYPE.to_owned(),
+                args: request,
+                logging: scope.logging.clone(),
+                caller: scope.caller.clone(),
+            };
+            let answer = table.call_with(call).await;
             return routed(answer.map_err(generic_failure)?, true).await;
         }
         let scope = AttemptScope {
