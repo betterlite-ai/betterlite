@@ -11,6 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::assistant_keepalive;
+use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
@@ -28,6 +29,7 @@ use betterlite_server_passthrough::passthrough_openai_routes::ports::{
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::json;
+use tokio::task::spawn_blocking;
 
 use super::{MASTER_KEY, answered, loaded};
 use crate::app::pass_through::routes::deps::PassThroughState;
@@ -49,15 +51,19 @@ fn object(value: JsonValue) -> JsonObject {
     serde_json::from_value(value).unwrap()
 }
 
-// auth_read is the body the auth stage buffered into RequestBodyInput, as it does for LLM API routes
-fn posted(body: &str, auth_read: Option<&str>) -> Request {
-    let mut request = Request::builder()
-        .method("POST")
+fn sent(method: &str, content_type: &str, body: &str) -> Request {
+    Request::builder()
+        .method(method)
         .uri("/milvus/v2/vectordb/entities/search")
-        .header("content-type", "application/json")
+        .header("content-type", content_type)
         .header(CONTENT_LENGTH, body.len())
         .body(Body::from(body.to_owned()))
-        .unwrap();
+        .unwrap()
+}
+
+// auth_read is the body the auth stage buffered into RequestBodyInput, as it does for LLM API routes
+fn posted(body: &str, auth_read: Option<&str>) -> Request {
+    let mut request = sent("POST", "application/json", body);
     if let Some(read) = auth_read {
         request.extensions_mut().insert(RequestBodyInput {
             method: "POST".to_owned(),
@@ -87,9 +93,9 @@ fn failure(error: &RequestBodyError) -> BodyError {
 }
 
 #[test]
-fn endpoint_headers_keep_each_configured_headers_map() {
+fn endpoint_headers_keep_only_the_caller_key_mapping() {
     let config = loaded(
-        "general_settings:\n  pass_through_endpoints:\n    - path: /first\n      target: http://127.0.0.1:9/first\n      headers:\n        litellm_user_api_key: x-first-key\n    - path: /second\n      target: http://127.0.0.1:9/second\n",
+        "general_settings:\n  pass_through_endpoints:\n    - path: /first\n      target: http://127.0.0.1:9/first\n      headers:\n        litellm_user_api_key: x-first-key\n        authorization: Bearer sk-operator-secret\n        x-api-key: operator-api-key\n    - path: /second\n      target: http://127.0.0.1:9/second\n      headers:\n        authorization: Bearer sk-second-secret\n    - path: /third\n      target: http://127.0.0.1:9/third\n",
     );
     let expected = IndexMap::from([(
         "litellm_user_api_key".to_owned(),
@@ -183,6 +189,46 @@ async fn stored_body_reads_the_body_the_auth_stage_buffered() {
     let mut request = posted("", Some(r#"{"model": "oracle-group"}"#));
     let read = stored().request_body(&mut request).await;
     assert_eq!(read, Ok(object(json!({"model": "oracle-group"}))));
+}
+
+fn unsupported(content_type: &str) -> BodyError {
+    BodyError {
+        message: format!("Unsupported content type: {content_type}"),
+        facts: None,
+    }
+}
+
+// get_request_body: only a POST is read, a form POST decodes as a form, and any other media type is refused
+#[rstest]
+#[case::put_json(
+    "PUT",
+    "application/json",
+    r#"{"collectionName": "a"}"#,
+    Ok(JsonObject::new())
+)]
+#[case::get_json(
+    "GET",
+    "application/json",
+    r#"{"collectionName": "a"}"#,
+    Ok(JsonObject::new())
+)]
+#[case::form(
+    "POST",
+    "application/x-www-form-urlencoded",
+    "collectionName=a",
+    Ok(object(json!({"collectionName": "a"})))
+)]
+#[case::text("POST", "text/plain", "collectionName", Err(unsupported("text/plain")))]
+#[case::untyped("POST", "", "{}", Err(unsupported("")))]
+#[tokio::test]
+async fn stored_body_reads_only_what_get_request_body_reads(
+    #[case] method: &str,
+    #[case] content_type: &str,
+    #[case] body: &str,
+    #[case] expected: Result<JsonObject, BodyError>,
+) {
+    let mut request = sent(method, content_type, body);
+    assert_eq!(stored().request_body(&mut request).await, expected);
 }
 
 #[rstest]
@@ -288,8 +334,57 @@ async fn azure_router_relays_through_the_router_hop() {
     assert_eq!(response.status(), StatusCode::OK);
     let relayed = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(relayed, ANSWER.as_bytes());
-    let sent = upstream.finish().unwrap();
-    assert!(sent.line.contains("chat/completions"), "{}", sent.line);
+    let received = spawn_blocking(move || upstream.finish())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        received.line.contains("chat/completions"),
+        "{}",
+        received.line
+    );
+}
+
+// _relay_late_response: once a ping opened the stream, a buffered upstream error arrives as one data frame and [DONE]
+#[tokio::test]
+async fn azure_router_frames_a_late_upstream_error_after_a_keepalive_ping() {
+    let refusal = r#"{"error":{"message":"oracle deployment refused"}}"#;
+    let upstream = serve(
+        reply(
+            "400 Bad Request",
+            &[("content-type", "application/json")],
+            refusal,
+        ),
+        Duration::from_millis(400),
+    )
+    .unwrap();
+    let azure = adapter(&installed(&format!("http://{}", upstream.address)));
+    let request = Request::builder()
+        .method("POST")
+        .uri("/azure/openai/deployments/oracle-group/chat/completions?api-version=2024-10-21")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"stream": true, "messages": []}"#))
+        .unwrap();
+    let call = AzureRelayCall {
+        model: "oracle-group".to_owned(),
+        endpoint: "openai/deployments/oracle-group/chat/completions".to_owned(),
+        request,
+        body: object(json!({"stream": true, "messages": []})),
+        streaming: true,
+        ping_interval_seconds: Some(PingSetting::Seconds(0.05_f64)),
+        key: key(),
+    };
+    let response = azure.relay(call).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let relayed = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8(relayed.to_vec()).unwrap();
+    assert!(text.starts_with(": ping\n\n"), "{text}");
+    let frames = format!("data: {refusal}\n\ndata: [DONE]\n\n");
+    assert!(text.ends_with(&frames), "{text}");
+    spawn_blocking(move || upstream.finish())
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 // a router installed before the app is built gives the mounted /azure route its hop, so a group in the path relays
@@ -314,6 +409,13 @@ async fn the_booted_azure_route_relays_a_router_model_in_its_path() {
     let (status, text) = answered(&app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(text, ANSWER);
-    let sent = upstream.finish().unwrap();
-    assert!(sent.line.contains("chat/completions"), "{}", sent.line);
+    let received = spawn_blocking(move || upstream.finish())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        received.line.contains("chat/completions"),
+        "{}",
+        received.line
+    );
 }

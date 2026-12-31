@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::body::HttpBody as _;
 use axum::response::Response;
 use betterlite_config::sections::assistant_keepalive;
 use betterlite_config::sections::settings::JsonValue;
@@ -16,7 +17,6 @@ use crate::passthrough_route_helpers::models::models_served_by_group;
 use crate::passthrough_route_helpers::router_relay::{
     RouterRelayCall, RouterRelayDeps, relay_router_model,
 };
-use crate::passthrough_route_helpers::streaming::is_streaming_body;
 use crate::router_views::RouterViews;
 use crate::saml_entrypoints::error::internal_error;
 use crate::sse_error_frames::SseFailure;
@@ -54,8 +54,9 @@ impl AzureRouterPort for AzureRouter {
         matches!(known, Some(Ok(true)))
     }
 
+    // is_passthrough_request_streaming: only a literal true carries the flag
     fn is_streaming(&self, body: &JsonObject) -> bool {
-        is_streaming_body(&JsonValue::Object(body.clone().into_iter().collect()))
+        matches!(body.get("stream"), Some(JsonValue::Bool(true)))
     }
 
     fn models_served_by_group(&self, model: &str) -> Vec<String> {
@@ -97,10 +98,13 @@ impl AzureRouterPort for AzureRouter {
                 auth: &key,
             };
             let answer = relay_router_model(&deps, relay).await;
-            // a plain answer is buffered once the keepalive has opened the stream, so the relay stays a stream
-            Ok::<ProducedResponse, SseFailure>(ProducedResponse::Streaming(
-                StreamedResponse::relayed(answer, "Azure pass-through"),
-            ))
+            // _relay_late_response frames a body that is not a StreamingResponse, and only a buffered body knows its size
+            let produced = if answer.body().size_hint().exact().is_some() {
+                ProducedResponse::Plain(answer)
+            } else {
+                ProducedResponse::Streaming(StreamedResponse::relayed(answer, "Azure pass-through"))
+            };
+            Ok::<ProducedResponse, SseFailure>(produced)
         };
         match open_sse_before_first_byte(produced, ping_interval_seconds, SSE_MEDIA_TYPE, None)
             .await

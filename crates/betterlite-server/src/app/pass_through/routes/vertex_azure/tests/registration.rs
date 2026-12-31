@@ -1,4 +1,5 @@
 mod ports;
+mod provider_routes;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -86,6 +87,8 @@ fn bare(method: &str, path: &str, headers: &[(&str, &str)]) -> Request {
     "/azure_ai/{*endpoint}"
 )]
 #[case::milvus("/milvus/v2/vectordb/entities/search", "/milvus/{*endpoint}")]
+#[case::vertex_batches("/vertex_ai/v1/batches", "/vertex_ai/v1/batches")]
+#[case::azure_files("/azure/v1/files", "/azure/v1/files")]
 #[tokio::test]
 async fn every_method_matches_its_template(
     #[case] path: &str,
@@ -97,7 +100,7 @@ async fn every_method_matches_its_template(
     assert_eq!(answer, (StatusCode::OK, template.to_owned()));
 }
 
-// OPTIONS is none of the five methods, and the live path hands it to the catch-all, which refuses it the same way
+// OPTIONS and HEAD are none of the five methods, and the live and collection paths hand them to the catch-all, which refuses them the same way
 #[rstest]
 #[case::discovery("/vertex_ai/discovery/v1/projects/p")]
 #[case::aiplatform(AIPLATFORM)]
@@ -106,9 +109,13 @@ async fn every_method_matches_its_template(
 #[case::azure("/azure/openai/deployments/d")]
 #[case::azure_ai("/azure_ai/openai/deployments/d")]
 #[case::milvus("/milvus/v2/vectordb/entities/search")]
+#[case::vertex_batches("/vertex_ai/v1/batches")]
 #[tokio::test]
-async fn an_unlisted_method_is_refused(#[case] path: &str) {
-    let (status, _body) = answered(&mounted(), bare("OPTIONS", path, &[])).await;
+async fn an_unlisted_method_is_refused(
+    #[case] path: &str,
+    #[values("OPTIONS", "HEAD")] method: &str,
+) {
+    let (status, _body) = answered(&mounted(), bare(method, path, &[])).await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 

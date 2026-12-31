@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use betterlite_auth::auth_headers::mode::flags;
+use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALLER_KEY_HEADER;
 use betterlite_config::sections::auth_headers::Settings as AuthHeaderSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -66,18 +67,23 @@ fn auth_parts(ps: &PassThroughState) -> VertexAuthParts {
     }
 }
 
-// the headers map of each general_settings.pass_through_endpoints entry, where the caller key names live
+// operator_caller_key_names reads only the caller key mapping, so the endpoint's literal header values stay behind
 pub(super) fn endpoint_headers(settings: &AuthHeaderSettings) -> Vec<JsonObject> {
     settings
         .pass_through_endpoints
         .iter()
         .flatten()
-        .filter_map(|endpoint| endpoint.headers.as_ref())
-        .map(|headers| {
-            headers
-                .iter()
-                .map(|(name, value)| (name.clone(), Json::Text(value.clone())))
-                .collect()
+        .filter_map(|endpoint| {
+            endpoint
+                .headers
+                .as_ref()?
+                .get(MAPPED_ROUTE_CALLER_KEY_HEADER)
+        })
+        .map(|name| {
+            JsonObject::from([(
+                MAPPED_ROUTE_CALLER_KEY_HEADER.to_owned(),
+                Json::Text(name.clone()),
+            )])
         })
         .collect()
 }

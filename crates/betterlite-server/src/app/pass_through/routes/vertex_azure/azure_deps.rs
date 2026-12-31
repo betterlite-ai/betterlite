@@ -1,15 +1,17 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::CONTENT_LENGTH;
+use axum::http::Method;
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::response::Response;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{
-    JsonObject, ParsedBody, ParsedJson, RequestBodyError, RequestBodyInput, parse_json_bytes,
+    JsonObject, MediaTypeKind, ParsedBody, RequestBodyInput, classify_media_type,
 };
 use betterlite_server_passthrough::passthrough_azure_milvus::{
     AzureMilvusDeps, AzureRouterPort, BodyError, RequestBodyPort, azure_milvus_router,
@@ -29,6 +31,7 @@ use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::passthrough_saas_routes::body::request_body_bytes;
 use crate::passthrough_saas_routes::forward::route_params;
 use crate::request_body::read_request_body;
+use crate::request_form::RequestFormError;
 
 const UNREADABLE_BODY: &str = "the request body could not be read";
 
@@ -103,7 +106,7 @@ impl PassThroughRoutePort for HandlerRoute {
     }
 }
 
-// get_request_body and _safe_set_request_parsed_body over the bytes the pass-through handler reads next
+// get_request_body and _safe_set_request_parsed_body over the bytes the pass-through handler reads next; only a POST has a body
 pub struct StoredBody {
     pub settings: RequestBodySettings,
 }
@@ -111,24 +114,48 @@ pub struct StoredBody {
 #[async_trait]
 impl RequestBodyPort for StoredBody {
     async fn request_body(&self, request: &mut Request) -> Result<JsonObject, BodyError> {
-        let bytes = request_body_bytes(request)
-            .await
-            .map_err(|_answer| BodyError {
-                message: UNREADABLE_BODY.to_owned(),
-                facts: None,
-            })?;
+        if request.method() != Method::POST {
+            return Ok(JsonObject::new());
+        }
+        let content_type = request
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        match classify_media_type(&content_type) {
+            MediaTypeKind::Json | MediaTypeKind::Form => {}
+            MediaTypeKind::Binary | MediaTypeKind::Other => {
+                return Err(BodyError {
+                    message: RequestFormError::UnsupportedContentType(content_type).to_string(),
+                    facts: None,
+                });
+            }
+        }
+        let limits = ApiLimits::default();
         // the auth stage keeps its input only when its own read succeeded, so a body it could not decode is read here
-        let read = match request.extensions().get::<RequestBodyInput>() {
-            Some(input) => read_request_body(input, &self.settings, &ApiLimits::default())
-                .map(|result| result.body),
-            None if bytes.is_empty() => Ok(JsonObject::new()),
-            None => match parse_json_bytes(&bytes) {
-                ParsedJson::Object(body) => Ok(body),
-                ParsedJson::NotObject => Err(RequestBodyError::NotAnObject),
-                ParsedJson::Invalid => Err(RequestBodyError::InvalidJson),
-            },
+        let read = if let Some(input) = request.extensions().get::<RequestBodyInput>() {
+            read_request_body(input, &self.settings, &limits)
+        } else {
+            let bytes = request_body_bytes(request)
+                .await
+                .map_err(|_answer| BodyError {
+                    message: UNREADABLE_BODY.to_owned(),
+                    facts: None,
+                })?;
+            let input = RequestBodyInput {
+                method: Method::POST.as_str().to_owned(),
+                route_path: request.uri().path().to_owned(),
+                headers: BTreeMap::from([(CONTENT_TYPE.as_str().to_owned(), content_type)]),
+                query_params: BTreeMap::new(),
+                body: bytes.to_vec(),
+                client_requested_model: None,
+                cached_body: None,
+                form_fields: None,
+            };
+            read_request_body(&input, &self.settings, &limits)
         };
-        read.map_err(|error| BodyError {
+        read.map(|result| result.body).map_err(|error| BodyError {
             message: error.to_string(),
             facts: Some(error.facts()),
         })
