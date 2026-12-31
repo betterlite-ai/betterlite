@@ -68,15 +68,18 @@ pub(crate) async fn open(mut reader: Box<dyn GenericStream>) -> (ItemStream, Hid
         loop {
             let item = reader.next_chunk().await;
             if let Some(result) = resume().await {
-                match result? {
-                    GenericOutcome::Stream(next) => { reader = next; continue; }
-                    GenericOutcome::Json(Json::Object(mut body)) => {
+                match result {
+                    Ok(GenericOutcome::Stream(next)) => { reader = next; continue; }
+                    Ok(GenericOutcome::Json(Json::Object(mut body))) => {
                         let params = take_hidden_params(&mut body);
                         let bytes = serde_json::to_vec(&body).map_err(|error| plain_error(&error.to_string()))?;
                         yield (bytes, params);
                         break;
                     }
-                    _ => Err(plain_error("expected a Responses answer"))?,
+                    Ok(GenericOutcome::Bytes(_) | GenericOutcome::Http(_) | GenericOutcome::Json(_)) => Err(plain_error("expected a Responses answer"))?,
+                    // On exhaustion the wrapper drains held events before raising its pending exception.
+                    Err(_) if matches!(item, Ok(Some(_))) => {}
+                    Err(error) => Err(error)?,
                 }
             }
             let Some(bytes) = item? else { break };

@@ -361,3 +361,19 @@ router_settings: {{num_retries: 0, max_fallbacks: 2, content_policy_fallbacks: [
     backup.finish().unwrap();
     assert!(final_host.finish().unwrap().head.contains("Bearer sk-last"));
 }
+
+#[tokio::test]
+async fn exhausted_policy_chain_releases_held_events_and_logs_once() {
+    let data = format!("data: {CUT}\n\ndata: {POLICY}\n\n");
+    let primary = serve(reply("200 OK", &[SSE], &data), Duration::ZERO).unwrap();
+    let config = router_config(primary.address, None, "num_retries: 0");
+    let (server, _, seen) = recorded_state(&config);
+    install(&server);
+    let response = streamed(Arc::clone(&server)).await;
+    let body = content(response).await;
+    assert!(body.contains("response.created"), "{body}");
+    assert!(body.contains("unsafe request"), "{body}");
+    primary.finish().unwrap();
+    drain_tasks(&server).await;
+    assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+}
