@@ -25,6 +25,9 @@ config: |-
         "n": 2
         seed: 41
         temperature: 0.25
+        top_p: 0.8
+        presence_penalty: 0.1
+        frequency_penalty: 0.15
         tools: [{type: web_search}]
         web_search_options: {search_context_size: low}
         drop_params: true
@@ -174,7 +177,15 @@ steps:
       method: POST
       path: /v1/images/generations
       headers: {authorization: Bearer sk-test, content-type: application/json}
-      body: {model: openrouter-defaults, prompt: a lighthouse, "n": 1, seed: 17, temperature: 0.5}
+      body:
+        model: openrouter-defaults
+        prompt: a lighthouse
+        "n": 1
+        seed: 17
+        temperature: 0.5
+        top_p: 0.6
+        presence_penalty: 0
+        frequency_penalty: -0.2
     upstream: *generation_reply
     capture: [{name: override_count_image, pointer: /body/data/0/b64_json}]
     compare: *generation_compare
