@@ -26,6 +26,7 @@ use betterlite_server_management::team_state::ports::{
 };
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
@@ -34,7 +35,7 @@ use crate::auth::route_match::{RouteMatchError, admit};
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::fixtures::harness::{Harness, actor_auth, call, parent_span};
 use crate::management_effects::fixtures::journal::Effect;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{ReplicaPair, empty_config, state_for, state_over};
 use crate::state::ServerState;
 
 use super::live::LiveDeps;
@@ -331,6 +332,64 @@ async fn block_and_unblock_write_the_path_flag() {
     assert!(blocked.0.team.fields.base.blocked);
     pool.close();
     fixture.close_async().await.expect("fixture close");
+}
+
+#[tokio::test]
+async fn block_reads_use_the_writer() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, blocked)
+           VALUES ('team-a', 'SIDE', false)"#,
+    )
+    .await;
+    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let live = LiveDeps::resolve(&state);
+    let ids = ["team-a".to_owned()];
+    let updated = live.set_blocked("team-a", true).await.unwrap().unwrap();
+    assert!(updated.fields.base.blocked);
+    assert_eq!(updated.fields.base.team_alias.as_deref(), Some("writer"));
+    assert_eq!(live.record("team-a").await.unwrap().unwrap(), updated);
+    let teams = live.teams_by_ids(&ids).await.unwrap();
+    assert_eq!(teams.len(), 1);
+    let replica = teams.first().unwrap();
+    assert!(!replica.fields.base.blocked);
+    assert_eq!(replica.fields.base.team_alias.as_deref(), Some("replica"));
+    pair.degrade();
+    assert_eq!(live.record("team-a").await.unwrap().unwrap(), updated);
+    assert_eq!(live.teams_by_ids(&ids).await.unwrap(), [updated]);
+    pair.close().await;
+}
+
+#[rstest]
+#[case::block("/team/block", false)]
+#[case::unblock("/team/unblock", true)]
+#[tokio::test]
+async fn revoked_team_admin_is_denied(#[case] path: &'static str, #[case] initial: bool) {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_TeamTable" (team_id, members_with_roles)
+           VALUES ('team-a', '[{"user_id":"SIDE-admin","role":"admin"}]')"#,
+    )
+    .await;
+    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let state_routes = team_state_routes(&state, None);
+    let before = state_routes
+        .live
+        .set_blocked("team-a", initial)
+        .await
+        .unwrap();
+    let caller = caller_context(r#"{"user_id":"replica-admin","user_role":"internal_user"}"#);
+    let error = handlers::set_block(
+        State(state_routes.clone()),
+        Uri::from_static(path),
+        Some(Extension(caller)),
+        Bytes::from_static(br#"{"team_id":"team-a"}"#),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.into_response().status(), StatusCode::FORBIDDEN);
+    assert_eq!(state_routes.live.record("team-a").await.unwrap(), before);
+    pair.close().await;
 }
 
 fn auth_source(fields: &str) -> UserAPIKeyAuth {

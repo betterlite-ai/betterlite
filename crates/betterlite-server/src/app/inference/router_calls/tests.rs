@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+// the attempt step's tests sit beside its file, under the name the task's check filters on
+#[path = "attempt_executor/tests.rs"]
+mod attempt_executor_logging_in_the_list;
 mod batch;
 mod call_types_vector;
 mod compaction;
@@ -125,14 +128,9 @@ fn installed(source: &str) -> Arc<ServerState> {
 }
 
 pub(super) fn sdk_call(state: &Arc<ServerState>) -> Arc<GoogleSdkCall> {
-    Arc::new(
-        GoogleSdkCall::new(
-            state,
-            &state.shared.environment,
-            Arc::clone(&state.executor),
-        )
-        .unwrap(),
-    )
+    let executor = Arc::clone(&state.executor);
+    let sdk = GoogleSdkCall::new(state, &state.shared.environment, executor).unwrap();
+    Arc::new(sdk)
 }
 
 // Two groups, the second the fallback of the first, each deployment at its own mock upstream.

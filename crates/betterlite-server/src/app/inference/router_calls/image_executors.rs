@@ -21,26 +21,25 @@ use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use serde_json::Number;
 
 use super::upload_handoff::UploadHandoff;
-use super::{CallExecutors, RouterCallsError};
+use super::{CallExecutors, RouterCallsError, deployment_picker};
 use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::edit::Uploads;
 use crate::api::image_routes::operations::GenerationSetup;
 use crate::api::image_routes::provider::{EDIT, GENERATE, ImageProvider};
 use crate::api::rerank_routes::direct::environment;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
-use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::failure_logging::{FailureExit, call_exception};
 use crate::app::inference::route_ports::router_metadata;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, record_attempt};
+use crate::app::inference::router_completion::chat_target::{ChatTarget, record_attempt};
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
-use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 
 pub struct ImageExecutor {
@@ -57,21 +56,11 @@ pub(super) fn image_executors(
     seam: &RouterSeam<'_>,
 ) -> Result<(Arc<ImageExecutor>, CallExecutors), RouterCallsError> {
     let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
-    let rows = RowInputs::new(
-        seam.config,
-        state.shared.environment.clone(),
-        Arc::clone(&seam.calls.executor.model_cost),
-        Arc::clone(&state.azure_runtime.composition),
-    );
     let clock: Arc<dyn WrapperClock> = Arc::new(Runtime {
         start: Instant::now(),
     });
     let images = Arc::new(ImageExecutor {
-        picker: ChatTarget {
-            client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
-            rows: Arc::new(rows),
-            leg: Leg::Async,
-        },
+        picker: deployment_picker(state, seam),
         metadata: router_metadata(state)?,
         clock: Arc::clone(&clock),
         failure: FailureExit::for_server(state)
@@ -117,7 +106,9 @@ fn provider(state: &Arc<ServerState>, seam: &RouterSeam<'_>) -> ImageProvider {
 #[async_trait]
 impl GenericCallExecutor for ImageExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        self.run(&self.provider, request).await
+        // The router's attempt wrapper already stamps the request and logs failures.
+        let deployment = self.pick(&request)?;
+        self.send(&self.provider, &request, &deployment, None).await
     }
 }
 
@@ -129,19 +120,33 @@ struct Attempt<'call> {
 }
 
 impl ImageExecutor {
+    fn pick(&self, request: &GenericRequest) -> Result<ChatDeployment, GenericError> {
+        self.picker
+            .pick(&request.args)
+            .map_err(|error| GenericError::from(error.class))
+    }
+
     pub(crate) async fn run(
         &self,
         provider: &ImageProvider,
         request: GenericRequest,
     ) -> Result<GenericOutcome, GenericError> {
-        let deployment = self
-            .picker
-            .pick(&request.args)
-            .map_err(|error| GenericError::from(error.class))?;
-        if let Some(handle) = &request.logging {
+        let deployment = self.pick(&request)?;
+        let logging = request.logging.as_ref();
+        if let Some(handle) = logging {
             record_attempt(handle, &request.args)
                 .map_err(|error| GenericError::from(error.class))?;
         }
+        self.send(provider, &request, &deployment, logging).await
+    }
+
+    async fn send(
+        &self,
+        provider: &ImageProvider,
+        request: &GenericRequest,
+        deployment: &ChatDeployment,
+        direct_logging: Option<&LoggingHandle>,
+    ) -> Result<GenericOutcome, GenericError> {
         let files = if request.call_type == EDIT {
             let Some(Json::Text(key)) = request.args.get("file") else {
                 let error = plain_error("missing upload key for image edit");
@@ -154,24 +159,29 @@ impl ImageExecutor {
         let client = RecordingClient::from(provider.calls.as_ref());
         let record = Arc::clone(&client.record);
         let start = self.clock.now();
-        let call = provider.send(&deployment, &request.args, files.as_deref(), client);
+        let call = provider.send(deployment, &request.args, files.as_deref(), client);
         let reply = Box::pin(call).await;
         let end = self.clock.now();
         let attempt = Attempt {
-            deployment: &deployment,
-            request: &request,
+            deployment,
+            request,
             times: CallTimes { start, end },
             recorded: mem::take(&mut *record.lock().unwrap_or_else(PoisonError::into_inner)),
         };
         match reply {
             Ok(body) => self.answer(body, attempt).await,
-            Err(error) => Err(self.failed(attempt, error).await),
+            Err(error) => Err(self.failed(attempt, error, direct_logging).await),
         }
     }
 
-    async fn failed(&self, attempt: Attempt<'_>, error: ImageRouteFailure) -> GenericError {
+    async fn failed(
+        &self,
+        attempt: Attempt<'_>,
+        error: ImageRouteFailure,
+        direct_logging: Option<&LoggingHandle>,
+    ) -> GenericError {
         let recorded = attempt.recorded;
-        if let Some(handle) = &attempt.request.logging {
+        if let Some(handle) = direct_logging {
             let mut exception = call_exception(&error.message, Some(error.status), &[]);
             exception.litellm_response_headers =
                 recorded.headers.as_ref().map(|value| value.0.clone());
