@@ -9,7 +9,10 @@ use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
+use secrecy::ExposeSecret;
 use tower::ServiceExt as _;
 
 use super::live::live_deps;
@@ -23,11 +26,13 @@ const UPGRADE: [(&str, &str); 2] = [
     ("upgrade", "websocket"),
 ];
 
-fn pass_through() -> PassThroughState {
+const MASTER_KEY_CONFIG: &str = "general_settings:\n  master_key: sk-b3629-master\n";
+
+fn configured(yaml: &str) -> PassThroughState {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("general_settings:\n  master_key: sk-b3629-master\n")
+    .load(yaml)
     .unwrap();
     PassThroughState::new(&state_for(&config)).unwrap()
 }
@@ -50,7 +55,7 @@ async fn answered(app: &Router, request: Request) -> (StatusCode, String) {
 // with no auth layer the Live handler refuses for the key it reads, which only the upgrade arm asks for
 #[tokio::test]
 async fn registration_a_live_upgrade_reaches_the_live_route() {
-    let app = mount(Router::new(), &pass_through());
+    let app = mount(Router::new(), &configured(MASTER_KEY_CONFIG));
     let (status, body) = answered(&app, bare("GET", "/vertex_ai/live", &UPGRADE)).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(body.contains("the request was not authenticated"), "{body}");
@@ -67,7 +72,7 @@ async fn registration_a_plain_live_request_reaches_the_aiplatform_route(
     #[case] method: &str,
     #[case] headers: &[(&str, &str)],
 ) {
-    let app = mount(Router::new(), &pass_through());
+    let app = mount(Router::new(), &configured(MASTER_KEY_CONFIG));
     let live = answered(&app, bare(method, "/vertex_ai/live", headers)).await;
     let catch_all = answered(&app, bare(method, "/vertex_ai/other", headers)).await;
     assert_eq!(live.0, StatusCode::INTERNAL_SERVER_ERROR);
@@ -78,7 +83,7 @@ async fn registration_a_plain_live_request_reaches_the_aiplatform_route(
 // LiteLLM caches Vertex tokens at module level, so the Live route and the HTTP routes read one router and one credential loader
 #[test]
 fn registration_live_and_http_share_the_credential_router_and_token_state() {
-    let ps = pass_through();
+    let ps = configured(MASTER_KEY_CONFIG);
     let live = live_deps(&ps);
     let http = auth_parts(&ps);
     assert!(Arc::ptr_eq(&live.credentials, &ps.ports.credentials.router));
@@ -92,4 +97,30 @@ fn registration_live_and_http_share_the_credential_router_and_token_state() {
     assert!(Arc::ptr_eq(&http.clock, &ps.ports.live.clock));
     assert!(Arc::ptr_eq(&live.model_cost, &ps.model_cost));
     assert!(live.models.is_some());
+}
+
+// the HTTP routes read each configured endpoint's headers map, where a caller key header is named
+#[test]
+fn registration_http_auth_parts_keep_each_configured_headers_map() {
+    let ps = configured(concat!(
+        "general_settings:\n",
+        "  master_key: sk-b3629-master\n",
+        "  pass_through_endpoints:\n",
+        "    - path: /first\n",
+        "      target: http://127.0.0.1:9/first\n",
+        "      headers:\n",
+        "        litellm_user_api_key: x-first-key\n",
+        "    - path: /second\n",
+        "      target: http://127.0.0.1:9/second\n",
+    ));
+    let expected = IndexMap::from([(
+        "litellm_user_api_key".to_owned(),
+        Json::Text("x-first-key".to_owned()),
+    )]);
+    let http = auth_parts(&ps);
+    assert_eq!(http.endpoint_headers, vec![expected]);
+    assert_eq!(
+        http.master_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("sk-b3629-master")
+    );
 }
