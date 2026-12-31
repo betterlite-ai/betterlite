@@ -62,7 +62,8 @@ pub(super) fn crowd(
         (RegistryList::Failure, CallbackEvent::Failure),
     ] {
         let [sync, asynchronous] = held(registry, settings, event);
-        for slot in sync.min(asynchronous)..taken {
+        assert_eq!(sync, asynchronous);
+        for slot in sync..taken {
             let number = Attribute::Integer(i64::try_from(slot).unwrap());
             let identity = CallbackIdentity {
                 class_name: "filler".to_owned(),
@@ -72,8 +73,7 @@ pub(super) fn crowd(
             let registered = registry.write().unwrap().register(identity, sink, mapped);
             assert_eq!(registered, Registration::Registered);
         }
-        let counted = held(registry, settings, event);
-        assert!(counted.iter().all(|&count| count >= taken));
+        assert_eq!(held(registry, settings, event), [taken; 2]);
     }
 }
 

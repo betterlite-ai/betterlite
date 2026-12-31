@@ -939,6 +939,18 @@ fn startup_constructor_rules(
     assert_eq!(with_logger, [false; 2]);
 }
 
+// The registry stores the alias as its identity, while the callback reports generic_api.
+fn alias_registry() -> CallbackRegistry {
+    let mut registry = CallbackRegistry::new(100);
+    let identity = CallbackIdentity {
+        class_name: "two".to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let sink = CallbackSink::Logger(Arc::new(TestLogger("generic_api")));
+    let _registered = registry.register(identity, sink, RegistryList::Success);
+    registry
+}
+
 #[test]
 fn event_aliases_count_once() {
     let source = "callback_settings:
@@ -951,16 +963,9 @@ litellm_settings:
     let (raw, _) = Raw::parse(source).unwrap();
     let mut settings = raw.convert(&BTreeMap::new()).unwrap();
     settings.max_callbacks = 6;
-    let mut registry = CallbackRegistry::new(100);
-    let identity = CallbackIdentity {
-        class_name: "two".to_owned(),
-        attributes: IndexMap::new(),
-    };
-    let sink = CallbackSink::Logger(Arc::new(TestLogger("generic_api")));
-    let _registered = registry.register(identity, sink, RegistryList::Success);
     let names = r#"{"success_callback":["vantage"]}"#;
     assert_eq!(
-        first_sync_in(&settings, [&[], &[]], names, registry),
+        first_sync_in(&settings, [&[], &[]], names, alias_registry()),
         [true; 2]
     );
 }
@@ -974,18 +979,16 @@ fn unlisted_webhook_entry_counts() {
     let (raw, _) = Raw::parse(source).unwrap();
     let mut settings = raw.convert(&BTreeMap::new()).unwrap();
     settings.max_callbacks = 5;
-    let mut registry = CallbackRegistry::new(100);
-    register_logger(&mut registry, "two", RegistryList::Success);
     let names = r#"{"success_callback":["vantage"]}"#;
-    let lists = first_sync_in(&settings, [&[], &[]], names, registry);
+    let lists = first_sync_in(&settings, [&[], &[]], names, alias_registry());
     assert_eq!(lists, [false, true]);
 }
 
-// Only strings and webhooks follow the asynchronous openmeter route, so a built openmeter logger counts where the registry lists it
+// The merged registry exposes a built logger in both lists, unlike the async-only openmeter string.
 #[test]
 fn built_openmeter_counts_in_its_list() {
     let mut registry = CallbackRegistry::new(100);
     register_logger(&mut registry, "openmeter", RegistryList::Success);
     let names = r#"{"success_callback":["vantage"]}"#;
-    assert_eq!(admitted_at(5, names, registry), [false, true]);
+    assert_eq!(admitted_at(5, names, registry), [false; 2]);
 }

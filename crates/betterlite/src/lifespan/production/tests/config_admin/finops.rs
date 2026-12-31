@@ -158,8 +158,10 @@ impl Destinations {
     async fn crowded(&self, yaml: &str, db: &str, env: &[(&str, &str)], taken: usize) -> Gateway {
         let app = self.events(yaml, "{}", env).await;
         start_spend(&app).await;
-        let settings = &app.launch.config.sections.callback_settings;
-        crowd(&app.started.callbacks, settings, taken);
+        if taken > 0 {
+            let settings = &app.launch.config.sections.callback_settings;
+            crowd(&app.started.callbacks, settings, taken);
+        }
         let store = &app.started.database.as_ref().unwrap().store;
         set_callbacks(store, db).await;
         execute_sql(store, OFFSET, &[&"5"]).await;
@@ -909,7 +911,7 @@ async fn failure_name_frees_next_sync() {
     let yaml = format!("{CONFIG}{SOON}litellm_settings:\n  failure_callback: [vantage]\n");
     let db = r#"{"failure_callback":["vantage"]}"#;
     let env = [("LITELLM_MAX_CALLBACKS", "1")];
-    // The YAML name and the budget limiter fill both lists, and the YAML name Vantage replaces still leaves the synchronous list.
+    // The YAML name and the router fill the lists before the first database attempt removes the name.
     let app = targets.crowded(&yaml, db, &env, 0).await;
     let registry = app.started.callbacks.read().unwrap();
     assert!(registry.list_identities(RegistryList::Failure).is_empty());
@@ -917,8 +919,7 @@ async fn failure_name_frees_next_sync() {
     assert!(app.started.vantage_loggers.snapshot().is_empty());
     targets.refused(&app).await;
     app.started.model_sync.sync_port.add_deployment().await;
-    let loggers = &app.started.vantage_loggers;
-    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert_events(&app.started.vantage_loggers, [false, false, true, false]);
     targets.export(&app, "stored").await;
     targets.close(app).await;
 }
