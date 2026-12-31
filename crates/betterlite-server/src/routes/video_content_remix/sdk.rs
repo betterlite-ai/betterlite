@@ -1,5 +1,3 @@
-use std::sync::PoisonError;
-
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_store_http_write::service::WriteRequest;
@@ -10,7 +8,6 @@ use betterlite_core::api::video_remix_call::{
     RemixRequest, VideoRemixCall, avideo_remix,
     config::DEFAULT_TIMEOUT_SECONDS,
     error::{VideoCallError, VideoCallFailure},
-    shared::VideoCallDeps,
 };
 use betterlite_core::api::video_remix_list_transport::{
     VideoRemixListTransport,
@@ -27,11 +24,6 @@ use betterlite_core::operation::video_content::Direct;
 use betterlite_core::operation::video_generation::Job;
 use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse, transport_error::TransportError};
-use betterlite_logging::logging_pre_post::env::{
-    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
-};
-use betterlite_logging::logging_privacy::request::Decision;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::json_value::JsonValue as Metadata;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -40,7 +32,6 @@ use betterlite_openai::videos::VideoOptions;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 
 use super::Calls;
 use super::creation::Creators;
@@ -49,7 +40,6 @@ use super::provider_headers::ProviderHeadersHandler;
 use super::queue::{Eden, eden_id};
 use super::status::status;
 use super::videos::{generation, list};
-use crate::app::inference::video_runtime::log::AttemptLog;
 
 impl ClientSource for OpenAi {
     type Client = ProxiedClient;
@@ -159,79 +149,31 @@ pub(super) fn call_failure(failure: VideoCallFailure) -> VideoRouterError {
     }
 }
 
-impl Calls {
-    pub(super) fn prepare<Input>(
-        &self,
-        fields: VideoOptions,
-    ) -> Result<(Input, AttemptLog<'_>), VideoRouterError>
-    where
-        Input: DeserializeOwned,
-    {
-        let input = serde_path_to_error::deserialize(JsonValue::Object(fields))
-            .map_err(|error| rejected(error.to_string()))?;
-        let slot = &self.logging;
-        let held = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-        Ok((input, AttemptLog { slot, held }))
-    }
-
-    pub(super) fn env(&self) -> PrePostEnv<'_> {
-        PrePostEnv {
-            debug: DebugSettings::default(),
-            globals: GlobalFlags::default(),
-            decision: Decision {
-                content: false,
-                key_info: false,
-            },
-            redactor: &self.caller.redactor,
-            log: &TracingSink,
-            input_callbacks: &[],
-            sentry: None,
-            logger_fn: None,
-            now: self.now,
-        }
-    }
-
-    fn content_call(
-        &self,
-        input: Content,
-        eden: Eden,
-    ) -> (
-        VideoContentCaller<Creators, ProviderHeadersHandler>,
-        VideoContentRequest,
-    ) {
-        let caller = VideoContentCaller {
-            providers: self.creators(eden, &input.kwargs, None),
-            handler: ProviderHeadersHandler,
-            redactor: self.caller.redactor.clone(),
-            request_timeout: self.caller.request_timeout,
-        };
-        let request = VideoContentRequest {
-            video_id: input.video_id,
-            custom_llm_provider: input.custom_llm_provider,
-            extra_headers: input.extra_headers,
-            variant: None,
-            extra_body: None,
-            extra_query: None,
-            timeout: None,
-            kwargs: input.kwargs,
-        };
-        (caller, request)
-    }
-    // Remix and list read the same configs, redactor and timeout
-    pub(super) fn deps<'deps, 'env>(
-        &'deps self,
-        configs: &'deps Eden,
-        logging: &'deps mut LoggingState,
-        env: &'deps PrePostEnv<'env>,
-    ) -> VideoCallDeps<'deps, 'env> {
-        VideoCallDeps {
-            configs,
-            logging,
-            env,
-            redactor: &self.caller.redactor,
-            request_timeout_seconds: self.caller.request_timeout.as_secs_f64(),
-        }
-    }
+fn content_call(
+    calls: &Calls,
+    input: Content,
+    eden: Eden,
+) -> (
+    VideoContentCaller<Creators, ProviderHeadersHandler>,
+    VideoContentRequest,
+) {
+    let caller = VideoContentCaller {
+        providers: calls.creators(eden, &input.kwargs, None),
+        handler: ProviderHeadersHandler,
+        redactor: calls.caller.redactor.clone(),
+        request_timeout: calls.caller.request_timeout,
+    };
+    let request = VideoContentRequest {
+        video_id: input.video_id,
+        custom_llm_provider: input.custom_llm_provider,
+        extra_headers: input.extra_headers,
+        variant: None,
+        extra_body: None,
+        extra_query: None,
+        timeout: None,
+        kwargs: input.kwargs,
+    };
+    (caller, request)
 }
 
 #[async_trait]
@@ -240,7 +182,7 @@ impl Direct for Calls {
         let (input, mut logging) = self.prepare::<Content>(fields)?;
         let selected = eden_id(input.custom_llm_provider.as_deref(), &input.video_id);
         let eden = self.eden(selected, &input.kwargs, None, None).await?;
-        let (caller, request) = self.content_call(input, eden);
+        let (caller, request) = content_call(self, input, eden);
         let content = caller.avideo_content(request, None, logging.state()?);
         match content.boxed().await {
             Ok(bytes) => Ok(bytes),
