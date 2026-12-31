@@ -214,10 +214,21 @@ pub fn raw_catalog(
     snapshot: &Arc<CatalogSnapshot>,
 ) -> Arc<RawCatalog> {
     derived.get(snapshot, |loaded, _previous| {
-        loaded
-            .cost_map
-            .entries
+        let entries = &loaded.cost_map.entries;
+        // The catalog has already resolved conflicting aliases in favor of literal entries.
+        let aliases = loaded
+            .catalog
+            .lookup
             .iter()
+            .filter_map(|(name, canonical)| {
+                if name == canonical.as_ref() {
+                    return None;
+                }
+                entries.get(canonical.as_ref()).map(|raw| (name, raw))
+            });
+        entries
+            .iter()
+            .chain(aliases)
             .map(|(model, raw)| {
                 // A malformed candidate stops the lookup before a less specific name can match.
                 let record =

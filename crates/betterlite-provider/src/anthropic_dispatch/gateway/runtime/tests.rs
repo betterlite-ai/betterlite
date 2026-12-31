@@ -8,6 +8,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_context::anthropic_catalog_lookup::exact_capability;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::source::derived::CatalogDerived;
@@ -169,14 +170,21 @@ async fn anthropic_runtime_follows_a_swapped_cost_map() {
     upstream(&harness, chat(body)).await.unwrap();
     assert_eq!(harness.requests().await.len(), 1);
     let runtime = harness.deployment.anthropic.as_ref().unwrap();
-    let next =
-        ModelCostMap::parse(br#"{"claude-3-haiku-20240307":{"supports_sampling_params":false}}"#)
-            .unwrap();
-    runtime.model_cost.store(Arc::new(CatalogSnapshot {
-        cost_map: Arc::new(next),
-        catalog: Arc::default(),
+    let updated = br#"{
+        "claude-primary":{"aliases":["claude-3-haiku-20240307","claude-other"],"supports_sampling_params":false},
+        "claude-other":{"supports_sampling_params":true}
+    }"#;
+    let snapshot = Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(ModelCostMap::parse(updated).unwrap()),
+        catalog: Arc::new(ModelCatalog::parse(updated, UnknownFields::Warn).unwrap()),
         provenance: CatalogProvenance::default(),
-    }));
+    });
+    runtime.model_cost.store(Arc::clone(&snapshot));
+    let raw = raw_catalog(&runtime.raw, &snapshot);
+    assert_eq!(
+        exact_capability(&raw, "claude-other", "supports_sampling_params").unwrap(),
+        Some(true)
+    );
     let Err(OperationError::Provider { response }) = upstream(&harness, chat(body)).await else {
         panic!("the new catalog must reject temperature zero")
     };
