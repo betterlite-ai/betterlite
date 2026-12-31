@@ -139,6 +139,8 @@ fn database_state(db: &AgentDatabase) -> Arc<ServerState> {
 #[case::pin("POST", "/docs/pin")]
 #[case::unpin("DELETE", "/docs/pin")]
 #[case::literal_delete("DELETE", "/health")]
+#[case::delete_register("DELETE", "/register")]
+#[case::delete_submissions("DELETE", "/submissions")]
 #[tokio::test(start_paused = true)]
 async fn stalled_bodies_expire_before_auth_finishes(#[case] method: &str, #[case] suffix: &str) {
     let app = router(

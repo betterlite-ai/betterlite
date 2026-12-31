@@ -27,18 +27,25 @@ use self::state::McpState;
 use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    // the keyed MCP mounts merge here, over the one state this builds first
     let mcp = McpState::shared(state);
-    let admin = server_admin::routes(&state.shared, &mcp);
-    // Axum picks a literal before looking at the method. These literals are also valid server IDs.
     router
-        .route("/v1/mcp/server/register", delete_service(admin.clone()))
-        .route("/v1/mcp/server/submissions", delete_service(admin.clone()))
-        .route("/v1/mcp/server/health", delete_service(admin.clone()))
-        .merge(admin)
-        .merge(catalog::review::routes(state, &mcp))
+        .merge(server_management(state, &mcp))
         .merge(rest::router(&mcp, state))
         .merge(toolsets::routes(state))
+}
+
+fn server_management(state: &Arc<ServerState>, mcp: &Arc<McpState>) -> Router {
+    let admin = server_admin::routes(&state.shared, mcp);
+    let mut routes = catalog::review::routes(state, mcp);
+    // Axum picks a literal before looking at the method. These literals are also valid server IDs.
+    for path in [
+        "/v1/mcp/server/register",
+        "/v1/mcp/server/submissions",
+        "/v1/mcp/server/health",
+    ] {
+        routes = routes.route(path, delete_service(admin.clone()));
+    }
+    routes.merge(admin)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
