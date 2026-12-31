@@ -52,7 +52,6 @@ pub(super) struct Recorded {
     pub(super) timeout: Duration,
     pub(super) follow_redirects: bool,
     pub(super) max_response_bytes: usize,
-    pub(super) blocking: bool,
 }
 
 pub(super) struct FakeTransport {
@@ -80,7 +79,7 @@ impl FakeTransport {
             .clone()
     }
 
-    fn answer(&self, request: &VaultRequest, blocking: bool) -> Reply {
+    fn answer(&self, request: &VaultRequest) -> Reply {
         let route = format!("{} {}", method_name(request.method), request.url);
         self.requests
             .lock()
@@ -101,7 +100,6 @@ impl FakeTransport {
                 timeout: request.timeout,
                 follow_redirects: request.follow_redirects,
                 max_response_bytes: request.max_response_bytes,
-                blocking,
             });
         self.routes
             .lock()
@@ -146,7 +144,7 @@ impl VaultTransport for Arc<FakeTransport> {
         &self,
         request: VaultRequest,
     ) -> impl Future<Output = Result<VaultResponse, Refused>> + Send {
-        ready(into_response(&self.answer(&request, false)))
+        ready(into_response(&self.answer(&request)))
     }
 }
 

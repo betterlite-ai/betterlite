@@ -182,7 +182,6 @@ fn the_trait_methods_delete_sync_read_and_rotate() {
         .sync_read_secret("old", SecretOptions::default())
         .unwrap();
     assert_eq!(synced.unwrap().expose_secret(), "v");
-    assert!(!transport.recorded().last().unwrap().blocking);
     let value = SecretString::from("w");
     let rotated = runtime
         .block_on(manager.async_rotate_secret(SecretRotation {

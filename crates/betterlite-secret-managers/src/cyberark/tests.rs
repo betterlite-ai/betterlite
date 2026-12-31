@@ -64,7 +64,6 @@ pub(super) struct Recorded {
     pub(super) body: Option<String>,
     pub(super) verify_tls: bool,
     pub(super) client_certificate: Option<ClientCertificate>,
-    pub(super) blocking: bool,
     pub(super) at: Duration,
 }
 
@@ -104,7 +103,7 @@ impl FakeTransport {
             .collect()
     }
 
-    fn answer(&self, request: &ConjurRequest<'_>, blocking: bool) -> Reply {
+    fn answer(&self, request: &ConjurRequest<'_>) -> Reply {
         let verb = match request.method {
             HttpMethod::Get => "GET",
             HttpMethod::Post => "POST",
@@ -119,7 +118,6 @@ impl FakeTransport {
             body: request.body.map(|body| body.expose_secret().to_owned()),
             verify_tls: request.verify_tls,
             client_certificate: request.client_certificate.cloned(),
-            blocking,
             at: self.origin.elapsed(),
         });
         let reply = self
@@ -155,7 +153,7 @@ impl ConjurTransport for Arc<FakeTransport> {
         &'borrowed self,
         request: ConjurRequest<'borrowed>,
     ) -> impl Future<Output = Result<ConjurResponse, FakeError>> + Send {
-        ready(into_response(&self.answer(&request, false)))
+        ready(into_response(&self.answer(&request)))
     }
 }
 
