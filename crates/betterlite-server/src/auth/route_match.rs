@@ -10,6 +10,7 @@ use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
 use crate::app::pass_through::routes::aws_speech;
+use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -91,6 +92,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     if let Some(response) = search_method_error(&route, request.method())
         .or_else(|| credential_routes::method_error(&route, request.method()))
+        .or_else(|| vgw::method_error(&route, &request))
     {
         return response;
     }
@@ -216,10 +218,8 @@ fn mark_admitted(mut request: Request) -> Request {
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
 async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str) -> Response {
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
-    if matches!(
-        Operation::resolve(path, method),
-        Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))
-    ) {
+    let operation = Operation::resolve(path, method);
+    if let Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_)) = operation {
         *request.body_mut() = Body::empty();
     }
     let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {

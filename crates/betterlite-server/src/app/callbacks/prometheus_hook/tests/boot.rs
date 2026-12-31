@@ -9,7 +9,7 @@ use betterlite_http_fixture::request::Request as Received;
 use betterlite_http_fixture::server::serve;
 use betterlite_sdk::call_setup::RequestMap;
 use rstest::rstest;
-use tokio::task::spawn_blocking;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use crate::app::inference::chat_stream::tests::{DONE, FIRST, LAST, booted, config};
@@ -56,7 +56,9 @@ async fn scraped(upstream_answer: Vec<u8>, call: Call) -> (String, Result<Receiv
     let answered = app.clone().oneshot(call.request).await.unwrap();
     assert_eq!(answered.status(), call.status);
     to_bytes(answered.into_body(), usize::MAX).await.unwrap();
-    let received = spawn_blocking(move || upstream.finish()).await.unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    let received = tasks.join_next().await.unwrap().unwrap();
     drain_tasks(&state).await;
     (metrics(app).await, received)
 }
@@ -188,11 +190,8 @@ async fn a_routed_fallback_counts_its_outcome_on_the_scrape(
     #[case] untouched: &str,
 ) {
     let json = [("content-type", "application/json")];
-    let primary = serve(
-        reply("429 Too Many Requests", &json, RATE_LIMITED),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let limited = reply("429 Too Many Requests", &json, RATE_LIMITED);
+    let primary = serve(limited, Duration::ZERO).unwrap();
     let backup = serve(reply(backup_status, &json, backup_body), Duration::ZERO).unwrap();
     let source = fallback_config(&primary.address.to_string(), &backup.address.to_string());
     let (app, state) = booted(&source).await;
@@ -202,10 +201,9 @@ async fn a_routed_fallback_counts_its_outcome_on_the_scrape(
     let request: RequestMap = serde_json::from_str(ASKED).unwrap();
     let answered = calls.completion.acompletion(request, None, None).await;
     assert_eq!(answered.is_ok(), answers);
-    let (primary_request, backup_request) =
-        spawn_blocking(move || (primary.finish(), backup.finish()))
-            .await
-            .unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || (primary.finish(), backup.finish()));
+    let (primary_request, backup_request) = tasks.join_next().await.unwrap().unwrap();
     primary_request.unwrap();
     backup_request.unwrap();
     drain_tasks(&state).await;

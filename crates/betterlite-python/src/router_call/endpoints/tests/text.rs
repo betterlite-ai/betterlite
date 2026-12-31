@@ -1,6 +1,7 @@
-use super::provider::{text_options, text_reply};
+use super::provider::{convert, text_options, text_reply};
 use crate::moderation::convert::{NativeTextErrorPayload, TextCallWire};
 use crate::moderation::session::TextSession;
+use crate::moderation::text::{collect_stream, stream::Reader};
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_sdk::router_single_calls::support::JsonStream;
@@ -749,6 +750,235 @@ fn prepared_wire(options: &str) -> TextCallWire {
     get_runtime()
         .block_on(text_options::prepare(arguments(options), &session))
         .unwrap()
+}
+
+// the router passes the deployment's own model to atext_completion, so its failure names that model
+#[rstest]
+#[case::together("together_ai/model", "model")]
+#[case::unprefixed("gpt-3.5-turbo-instruct", "gpt-3.5-turbo-instruct")]
+#[tokio::test]
+async fn routed_text_error_model(#[case] model: &str, #[case] upstream_model: &str) {
+    Python::initialize();
+    let message = "AsyncCompletions.create() failed";
+    let server = complete_sse(&format!(
+        "data: {{\"error\":{{\"message\":\"{message}\"}}}}\n\n"
+    ));
+    let base = format!("http://{}/v1", server.address);
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
+    let (assembled, caches) = endpoint_assembly(model, &base);
+    let router = from_assembled(assembled, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let request = endpoints.0.parse("atext_completion", args).unwrap();
+    let stream = endpoints.0.run(request).await.unwrap();
+    let mut reads = JoinSet::new();
+    reads.spawn_blocking(move || {
+        Python::attach(|py| {
+            let next = stream.bind(py).getattr("next_chunk").unwrap();
+            let failed = next.call0().unwrap_err();
+            let after = next.call0().unwrap().extract::<Option<String>>().unwrap();
+            (failed, after)
+        })
+    });
+    let (failed, after) = reads.join_next().await.unwrap().unwrap();
+    assert_eq!(after, None);
+    let payload = text_error_payload(&failed, message);
+    assert_text_error(&payload, "InternalServerError", 500, "");
+    let text = |key: &str| payload.get(key).and_then(as_text);
+    assert_eq!(text("model"), Some(model));
+    assert_eq!(text("llm_provider"), Some("openai"));
+    let upstream = server.finish().unwrap();
+    let sent = arguments(&upstream.body);
+    assert_eq!(sent.get("model").and_then(as_text), Some(upstream_model));
+}
+
+#[rstest]
+#[tokio::test]
+async fn endpoint_text_stream_open_wait(#[values(false, true)] asynchronous: bool) {
+    let events = text_stream_body("", true);
+    let response = reply("200 OK", &[("content-type", "text/event-stream")], &events);
+    let server = serve(response, Duration::from_millis(300)).unwrap();
+    let session =
+        TextSession::build(r#"{"environment":{"LITELLM_MAX_STREAMING_DURATION_SECONDS":"0.2"}}"#)
+            .unwrap();
+    let mut args = text_args(server.address, TEXT_MODEL);
+    args.insert("acompletion".to_owned(), Json::Bool(asynchronous));
+    args.extend(arguments(r#"{"stream":true,"timeout":30}"#));
+    let wire = RequestMap::from([("arguments".to_owned(), Json::Object(args))]);
+    let request = convert(&wire).unwrap();
+    let answer = direct_text(&session, request).await.unwrap();
+    let (chunks, error) = collect_direct(&session, answer).await;
+    server.finish().unwrap();
+    assert_eq!(error.map(|payload| payload.message), None);
+    let mut items = chunks.iter();
+    assert!(items.next().unwrap().contains(r#""content":"h""#));
+    assert!(items.next().unwrap().contains(r#""content":"i""#));
+}
+
+async fn collect_direct(
+    session: &TextSession,
+    answer: TextAnswer,
+) -> (Vec<String>, Option<Box<NativeTextErrorPayload>>) {
+    let TextAnswer::Pending(pending) = answer else {
+        panic!("direct stream returned a buffered answer")
+    };
+    let (deployment, request) = *pending;
+    let reader = Reader::new(session, &deployment, request).unwrap();
+    let TextAnswer::Chunks { chunks, error, .. } = collect_stream(reader).await else {
+        panic!("missing chunks wire")
+    };
+    (chunks, error)
+}
+
+// A blocking stream's opening failure comes back inside the chunks wire.
+fn blocking_open_error(args: RequestMap) -> super::NativeErrorPayload {
+    let Ok(GenericOutcome::Json(body)) = dispatch("text_completion", args) else {
+        panic!("expected the blocking chunks wire")
+    };
+    assert_eq!(object_field(&body, "chunks"), Some(&Json::List(Vec::new())));
+    let error = object_field(&body, "error").unwrap();
+    let text = |key: &str| {
+        object_field(error, key)
+            .and_then(as_text)
+            .map(str::to_owned)
+    };
+    let fields = object_field(error, "response_headers");
+    super::NativeErrorPayload {
+        kind: text("type").unwrap(),
+        message: text("message").unwrap(),
+        status_code: object_field(error, "status_code").map(|code| convert(code).unwrap()),
+        llm_provider: text("llm_provider"),
+        model: text("model"),
+        body: object_field(error, "body").cloned(),
+        sdk_body: None,
+        headers: BTreeMap::new(),
+        response_headers: fields.map(|headers| convert(headers).unwrap()),
+        num_retries: None,
+        max_retries: None,
+    }
+}
+
+#[rstest]
+#[case::opening(
+    "401 Unauthorized",
+    r#"{"error":{"message":"unauthorized"}}"#,
+    Some(401)
+)]
+#[case::iteration(
+    "200 OK",
+    "data: {\"error\":{\"message\":\"stream failed\"}}\n\n",
+    Some(500)
+)]
+#[case::statusless_rate_limit(
+    "200 OK",
+    "data: {\"error\":{\"message\":\"upstream returned 429\"}}\n\n",
+    Some(429)
+)]
+#[case::success("200 OK", "data: [DONE]\n\n", None)]
+#[tokio::test]
+async fn endpoint_text_stream_counts(
+    #[case] status: &str,
+    #[case] tail: &str,
+    #[case] expected: Option<u16>,
+) {
+    Python::initialize();
+    let response = if status == "200 OK" {
+        let body = format!("{TEXT_DELTA}\n\n{tail}");
+        reply(status, &[("content-type", "text/event-stream")], &body)
+    } else {
+        reply(
+            status,
+            &[("content-type", "application/json"), ("retry-after", "7")],
+            tail,
+        )
+    };
+    let server = serve(response, Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", server.address);
+    let (built, caches) = endpoint_assembly(TEXT_MODEL, &base);
+    let router = from_assembled(built, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
+    let request = endpoints.0.parse("text_completion", args).unwrap();
+    let answer = endpoints.0.run(request).await.unwrap();
+    let wire = Python::attach(|py| answer.extract::<String>(py)).unwrap();
+    let fields = arguments(&wire);
+    assert_eq!(text_chunks(&fields).is_empty(), expected == Some(401));
+    let error = fields
+        .get("error")
+        .and_then(|item| object_field(item, "status_code"));
+    assert_eq!(error.map(|code| convert::<u16, _>(code).unwrap()), expected);
+    let cooled =
+        assert_attempt_counts(&router, TEXT_MODEL, expected.is_some(), AttemptLeg::Sync).await;
+    assert_eq!(cooled.is_empty(), expected != Some(401));
+    server.finish().unwrap();
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_latin1() {
+    let body = b"{\"error\":{\"message\":\"invalid price \xa3\",\"type\":\"vendor\",\"param\":\"prompt\",\"code\":\"invalid_value\"}}";
+    let head = format!(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json; charset=iso-8859-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut response = head.into_bytes();
+    response.extend_from_slice(body);
+    let server = serve(response, Duration::ZERO).unwrap();
+    let (_router, result) = routed_text_stream(server).await;
+    let payload = text_error_payload(&result.unwrap_err(), "invalid price");
+    assert_text_error(&payload, "BadRequestError", 400, "vendor");
+    let fields = payload.get("body").unwrap();
+    assert_eq!(
+        object_field(fields, "param").and_then(as_text),
+        Some("prompt")
+    );
+    assert_eq!(
+        object_field(fields, "code").and_then(as_text),
+        Some("invalid_value")
+    );
+    assert!(
+        payload
+            .get("message")
+            .and_then(as_text)
+            .unwrap()
+            .contains('\u{a3}')
+    );
+}
+
+#[rstest]
+#[case::opening(
+    serve(reply("429 Too Many Requests", &[("content-type", "text/plain")], "slow down"), Duration::ZERO).unwrap(),
+    429
+)]
+#[case::after_finish(
+    complete_sse(&text_stream_body("", true).replace("data: [DONE]", r#"data: {"error":{"message":"stream failed"}}"#)),
+    500
+)]
+#[tokio::test]
+async fn endpoint_text_stream_terminal_error(#[case] server: Serving, #[case] status: u16) {
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let mut args = text_args(server.address, TEXT_MODEL);
+    args.extend(arguments(
+        r#"{"stream":true,"acompletion":true,"stream_options":{"include_usage":true}}"#,
+    ));
+    let wire = RequestMap::from([("arguments".to_owned(), Json::Object(args))]);
+    let answer = direct_text(&session, convert(&wire).unwrap())
+        .await
+        .unwrap();
+    let (chunks, failure) = collect_direct(&session, answer).await;
+    server.finish().unwrap();
+    let error = failure.unwrap();
+    assert_eq!(error.status_code, Some(status));
+    if status == 429 {
+        assert!(chunks.is_empty());
+        assert_eq!(error.response_content.as_deref(), Some(b"".as_slice()));
+        assert!(!error.message.contains("slow down"));
+    } else {
+        let chunk: StreamChunk = serde_json::from_str(chunks.last().unwrap()).unwrap();
+        assert_eq!(
+            chunk.choices.last().unwrap().finish_reason.as_deref(),
+            Some("stop")
+        );
+        assert!(error.message.contains("stream failed"));
+    }
 }
 
 #[path = "../provider/text_options/tests.rs"]

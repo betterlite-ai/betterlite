@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
+use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::{Deployment, Selection};
 use rstest::rstest;
 use serde_json::Number;
@@ -172,10 +174,33 @@ async fn override_on_wildcard(group: &str, backend: &str, requested: &str) -> St
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
+    let assembled_request = checked_override_request(&router, requested, caller.address).await;
+    let handle = logging(0.0);
+    let answer = router
+        .acompletion(assembled_request, Some(&handle), None)
+        .await
+        .unwrap();
+    assert_provider_reply(answer, &shared);
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/messages HTTP/1.1");
+    assert!(matches!(sibling.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(caller.finish(), Err(FixtureError::NoRequest)));
+    assert_eq!(state.executor.deployments[0].litellm_model, backend);
+    let logged = handle.state.lock().unwrap();
+    assert!(!logged.optional_params.contains_key(STARTUP_INDEX));
+    assert_eq!(logged.custom_llm_provider.as_deref(), Some("anthropic"));
+    sent.body
+}
+
+async fn checked_override_request(
+    router: &RouterCompletion,
+    requested: &str,
+    caller: SocketAddr,
+) -> RequestMap {
     let mut request = named_request(requested);
     request.insert(
         "api_base".to_owned(),
-        Json::Text(format!("http://{}/v1", caller.address)),
+        Json::Text(format!("http://{caller}/v1")),
     );
     request.insert(
         "custom_llm_provider".to_owned(),
@@ -196,21 +221,7 @@ async fn override_on_wildcard(group: &str, backend: &str, requested: &str) -> St
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
     assert!(!request.contains_key("api_base"));
-    let handle = logging(0.0);
-    let answer = router
-        .acompletion(assembled_request, Some(&handle), None)
-        .await
-        .unwrap();
-    assert_provider_reply(answer, &shared);
-    let sent = upstream.finish().unwrap();
-    assert_eq!(sent.line, "POST /v1/messages HTTP/1.1");
-    assert!(matches!(sibling.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(caller.finish(), Err(FixtureError::NoRequest)));
-    assert_eq!(state.executor.deployments[0].litellm_model, backend);
-    let logged = handle.state.lock().unwrap();
-    assert!(!logged.optional_params.contains_key(STARTUP_INDEX));
-    assert_eq!(logged.custom_llm_provider.as_deref(), Some("anthropic"));
-    sent.body
+    assembled_request
 }
 
 #[tokio::test]
@@ -350,30 +361,32 @@ async fn matching_provider_keeps_the_qualified_model() {
     assert_eq!(picked.litellm_model, "openai/gpt-4o");
 }
 
+struct ExpectedTarget {
+    provider: &'static str,
+    model: &'static str,
+}
+
 #[rstest]
 #[case::anthropic_text(
     "alias/*",
     "'*', custom_llm_provider: openai",
     "claude-2",
     "anthropic",
-    "claude-2",
-    "anthropic_text"
+    &ExpectedTarget { provider: "anthropic_text", model: "claude-2" }
 )]
 #[case::cohere_chat(
     "cohere/*",
     "cohere/*",
     "cohere/command-r-08-2024",
     "cohere",
-    "command-r-08-2024",
-    "cohere_chat"
+    &ExpectedTarget { provider: "cohere_chat", model: "command-r-08-2024" }
 )]
 #[case::cohere_chat_override(
     "cohere/*",
     "cohere/*",
     "cohere/command-r-08-2024",
     "cohere_chat",
-    "command-r-08-2024",
-    "cohere_chat"
+    &ExpectedTarget { provider: "cohere_chat", model: "command-r-08-2024" }
 )]
 #[tokio::test]
 async fn wildcard_override_takes_the_renamed_provider(
@@ -381,8 +394,7 @@ async fn wildcard_override_takes_the_renamed_provider(
     #[case] backend: &str,
     #[case] requested: &str,
     #[case] provider: &str,
-    #[case] upstream_model: &str,
-    #[case] renamed: &str,
+    #[case] expected: &ExpectedTarget,
 ) {
     let source = format!(
         "model_list:
@@ -399,8 +411,8 @@ async fn wildcard_override_takes_the_renamed_provider(
     let Provider::Unsupported { model } = picked.provider else {
         panic!("the override leaves the OpenAI adapter");
     };
-    assert_eq!(model, format!("{renamed}/{upstream_model}"));
-    assert_eq!(picked.litellm_model, upstream_model);
+    assert_eq!(model, format!("{}/{}", expected.provider, expected.model));
+    assert_eq!(picked.litellm_model, expected.model);
 }
 
 #[tokio::test]
@@ -499,13 +511,25 @@ router_settings: {{num_retries: 0}}", upstream.address);
     router.parts.clients.update(&picked, &mut request).unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(1_u32)));
     request.extend(picked.litellm_params);
-    let chat = target(&state);
+    assert_reserved_runtime(&state, request, &shared).await;
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("credential=file-access/")
+    );
+    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+    catalog.models[1].litellm_params.clone()
+}
+
+async fn assert_reserved_runtime(state: &ServerState, request: RequestMap, shared: &str) {
+    let chat = target(state);
     let selected = chat.picker.pick(&request).unwrap();
     assert_eq!(selected.model_id, shared);
     let calls = attempt_calls(&chat.picker, &selected, &request)
         .await
         .unwrap();
-    let configured = &state.executor.client.deployments[&shared].deployments;
+    let configured = &state.executor.client.deployments[shared].deployments;
     let attempted = &calls.executor.client.deployments;
     assert!(Arc::ptr_eq(attempted, &configured["1"].deployments));
     assert!(!Arc::ptr_eq(attempted, &configured["0"].deployments));
@@ -521,14 +545,6 @@ router_settings: {{num_retries: 0}}", upstream.address);
         panic!("expected a buffered reply");
     };
     assert_eq!(fields["id"], Json::Text("answer".to_owned()));
-    let sent = upstream.finish().unwrap();
-    assert!(
-        sent.head
-            .to_ascii_lowercase()
-            .contains("credential=file-access/")
-    );
-    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
-    catalog.models[1].litellm_params.clone()
 }
 
 const RESERVATION: &str = "team_id: owner, ptu_count: 2, cost_per_ptu_per_hour: 3.5, ptu_effective_from: '2026-01-01T00:00:00Z'";

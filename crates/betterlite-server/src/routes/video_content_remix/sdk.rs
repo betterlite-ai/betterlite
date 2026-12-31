@@ -40,6 +40,7 @@ use betterlite_models::source::CatalogStore;
 use betterlite_openai::edenai_videos::EdenAiVideoError;
 use betterlite_openai::videos::VideoOptions;
 use chrono::{DateTime, FixedOffset};
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -50,6 +51,7 @@ use super::provider_headers::ProviderHeadersHandler;
 use super::queue::Eden;
 use super::status::status;
 use super::videos::{generation, list};
+use crate::app::inference::video_runtime::log::AttemptLog;
 
 impl ClientSource for OpenAi {
     type Client = ProxiedClient;
@@ -171,23 +173,18 @@ pub(super) fn call_failure(failure: VideoCallFailure) -> VideoRouterError {
 }
 
 impl Calls {
-    // Both ports share a single logging state. Only take it once the input has decoded.
     pub(super) fn prepare<Input>(
         &self,
         fields: VideoOptions,
-    ) -> Result<(Input, Box<LoggingState>), VideoRouterError>
+    ) -> Result<(Input, AttemptLog<'_>), VideoRouterError>
     where
         Input: DeserializeOwned,
     {
         let input = serde_path_to_error::deserialize(JsonValue::Object(fields))
             .map_err(|error| rejected(error.to_string()))?;
-        let logging = self
-            .logging
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| rejected("the video request was already dispatched".to_owned()))?;
-        Ok((input, logging))
+        let slot = &self.logging;
+        let held = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        Ok((input, AttemptLog { slot, held }))
     }
 
     pub(super) fn env(&self) -> PrePostEnv<'_> {
@@ -254,7 +251,8 @@ impl Direct for Calls {
     async fn content(&self, fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
         let (input, mut logging) = self.prepare::<Content>(fields)?;
         let (caller, request) = self.content_call(input);
-        match Box::pin(caller.avideo_content(request, None, &mut logging)).await {
+        let content = caller.avideo_content(request, None, logging.state()?);
+        match content.boxed().await {
             Ok(bytes) => Ok(bytes),
             Err(VideoContentCallError::Mapped { class, message }) => {
                 Err(VideoRouterError::Mapped { class, message })
@@ -278,12 +276,13 @@ impl Direct for Calls {
             source: self.caller.providers.clone(),
         };
         let env = self.env();
-        let answer = Box::pin(avideo_remix(RemixRequest {
+        let answer = avideo_remix(RemixRequest {
             transport: &transport,
-            deps: self.deps(&self.hosted.eden, &mut logging, &env),
+            deps: self.deps(&self.hosted.eden, logging.state()?, &env),
             call: &VideoRemixCall::from(input),
             client: None,
-        }))
+        })
+        .boxed()
         .await
         .map_err(call_failure)?;
         serde_json::to_value(answer).map_err(|error| rejected(error.to_string()))
