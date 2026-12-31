@@ -55,6 +55,7 @@ macro_rules! options {
             $($($(#[serde(rename = $key)])? $chat: Option<$input>,)+)+
             $($($(#[serde(rename = $name)])? $field: Option<RawParam>,)+)+
             #[serde(rename = "embeddingTypes")] titan_types: Option<RawModalities>,
+            allowed_openai_params: Option<RawModalities>,
             $($direct: Option<$shape>,)+
         }
         #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -265,7 +266,8 @@ fn fill_shapes(
     params.reasoning = check_shape(raw.reasoning, &path("reasoning"), Shape::Object)?;
     params.output_config = check_shape(raw.output_config, &path("output_config"), Shape::Object)?;
     params.extra_body = check_shape(raw.extra_body, &path("extra_body"), Shape::Object)?;
-    Ok(())
+    // The router supplies the resolved list. Validate it with the same parser as text completions.
+    modalities(raw.allowed_openai_params, &path("allowed_openai_params")).map(|_| ())
 }
 impl fmt::Debug for EmbeddingDefaults {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -10,8 +10,7 @@ use axum::Extension;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::types::LoadedDocument;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
 };
@@ -556,18 +555,27 @@ async fn azure_header_maps_over_the_caps_together_answer_400(
 }
 
 #[test]
+fn malformed_startup_allowlist_names_the_field() {
+    let source = format!("{OPENAI_EMBEDDING}{OLDER}      allowed_openai_params: dimensions\n");
+    let loader = ConfigLoader {
+        lookup: BTreeMap::new(),
+    };
+    let Err(ConfigError::InvalidScalar { path, .. }) = loader.load(&source) else {
+        panic!("a scalar cannot supply the deployment allowlist");
+    };
+    assert_eq!(path, "model_list.0.litellm_params.allowed_openai_params");
+}
+
+#[test]
 fn selected_startup_row_reads_client_settings_from_its_loaded_parameters() {
     let source = format!(
-        "{OPENAI_EMBEDDING}{OLDER}      max_retries: 3\n      default_headers: {{x-default: '1'}}\n"
+        "{OPENAI_EMBEDDING}{OLDER}      max_retries: 3\n      default_headers: {{x-default: '1'}}\n      allowed_openai_params: [dimensions]\n"
     );
-    let mut config = ConfigLoader {
+    let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(&source)
     .unwrap();
-    // B10703 owns startup allowlist parsing.
-    let document = format!("{source}      allowed_openai_params: [dimensions]\n");
-    *config.document = LoadedDocument::from_source(&document).unwrap();
     let settings = RowSource::startup(&config, 0).unwrap();
     let defaults = &config.sections.deployment_request_params.embeddings[0];
     let Ok(row) = settings.options(defaults) else {
@@ -628,17 +636,25 @@ fn studio_embeddings_keep_the_explicit_key_and_prefer_the_settings_base() {
     assert_eq!(inputs.api_base, "https://settings.example");
 }
 
+#[rstest]
+#[case::startup(false)]
+#[case::catalog(true)]
 #[tokio::test]
-async fn catalog_dimensions_permission_yields_to_an_explicit_empty_call_list() {
+async fn deployment_dimensions_permission_yields_to_an_explicit_empty_call_list(
+    #[case] routed: bool,
+) {
     let upstream = serve(reply("200 OK", &[], AZURE_ANSWER), Duration::ZERO).unwrap();
     let list = older_row(upstream.address, ", allowed_openai_params: [dimensions]");
     let denied = r#"{"model":"emb","input":"hello","dimensions":8,"allowed_openai_params":[]}"#;
     assert_eq!(
-        posted(&list, true, denied).await.status(),
+        posted(&list, routed, denied).await.status(),
         StatusCode::BAD_REQUEST
     );
     let allowed = r#"{"model":"emb","input":"hello","dimensions":8}"#;
-    assert_eq!(posted(&list, true, allowed).await.status(), StatusCode::OK);
+    assert_eq!(
+        posted(&list, routed, allowed).await.status(),
+        StatusCode::OK
+    );
     let body = upstream.finish().unwrap().body;
     assert!(body.contains(r#""dimensions":8"#), "{body}");
     assert!(!body.contains("allowed_openai_params"), "{body}");
