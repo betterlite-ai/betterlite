@@ -1,4 +1,5 @@
 use super::types::VideoCallKind;
+use crate::dispatch::llm_passthrough::route::RouteFlag;
 
 pub trait VideoRouteView {
     fn is_recognized_model(&self, model: &str) -> bool;
@@ -23,6 +24,7 @@ pub struct VideoRouteInput<'request> {
     pub team_id: Option<&'request str>,
     pub is_proxy_admin_without_team: bool,
     pub has_api_key_or_base: bool,
+    pub has_user_config: RouteFlag,
     pub user_model: Option<&'request str>,
 }
 
@@ -36,9 +38,13 @@ pub enum VideoRoute {
     NotFound {
         model: String,
     },
+    // _route_user_config_request: the call runs on a Router built from the request's user_config
+    UserConfig {
+        model: String,
+    },
 }
 
-// route_llm_request's video branches in LiteLLM's order: the api_key shortcut first, then the router checks
+// route_llm_request's video branches in LiteLLM's order: the api_key shortcut, then user_config, then the router checks
 #[must_use]
 pub fn plan_video_route(
     input: &VideoRouteInput<'_>,
@@ -53,6 +59,11 @@ pub fn plan_video_route(
             }
         } else {
             VideoRoute::Direct
+        };
+    }
+    if input.has_user_config.0 {
+        return VideoRoute::UserConfig {
+            model: model.to_owned(),
         };
     }
     let Some(router) = view else {

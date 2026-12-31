@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use syn::ext::IdentExt as _;
 use syn::{Attribute, Expr, ExprLit, Item, ItemMacro, ItemMod, Lit, LitStr, Meta};
 
 use crate::builtins::Context;
@@ -109,7 +110,7 @@ impl Walk {
     }
 
     fn module(&mut self, module: &ItemMod, folders: &Folders<'_>) -> Result<(), GateError> {
-        let name = module.ident.to_string();
+        let name = module.ident.unraw().to_string();
         let path = path_attribute(&module.attrs);
         if let Some((_, inner)) = &module.content {
             let nested = path.map_or_else(
