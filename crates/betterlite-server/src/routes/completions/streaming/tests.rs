@@ -375,7 +375,7 @@ async fn chat_stream_answer_decodes_the_chat_events() {
 }
 
 const CHAT_ERROR_EVENTS: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\ndata: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\ndata: [DONE]\n\n";
-const CHAT_NULL_ERROR_EVENTS: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"\\u0065rror\":null}\n\ndata: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\ndata: [DONE]\n\n";
+const CHAT_NULL_ERROR_EVENTS: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"\\u0065rror\":null}\n\ndata: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":null,\"code\":429,\"provider_details\":\"private-value\"}}\n\ndata: [DONE]\n\n";
 
 // A provider error inside a bridged chat stream ends the SSE answer with fixed gateway text under the mapped status.
 #[rstest]
@@ -392,11 +392,11 @@ async fn chat_stream_answer_ends_on_a_provider_error_event(
     let output = frames(&text);
     assert_eq!(output.len(), 2, "{text}");
     assert!(output[0].contains(content), "{text}");
-    assert!(output[1].contains(r#""type":null"#), "{text}");
-    assert!(output[1].contains(r#""code":"500""#), "{text}");
+    assert!(output[1].contains(r#""type":"throttling_error""#), "{text}");
+    assert!(output[1].contains(r#""code":"429""#), "{text}");
     assert!(output[1].contains(r#""param":null"#), "{text}");
     assert!(output[1].contains(STREAM_FAILURE_MESSAGE), "{text}");
-    assert!(!text.contains("private-param"));
+    assert!(!text.contains("trusted"), "{text}");
     assert!(!text.contains("provider_details"), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("sk-private"), "{text}");
@@ -923,7 +923,7 @@ async fn raw_provider_errors_use_the_resolved_slug() {
     let (code, headers, bytes, _) =
         provider_answer(TEXT_REQUEST, &reply, "/v1/completions", setup).await;
     let text = String::from_utf8(bytes).expect("utf8");
-    assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{text}");
     assert_eq!(headers["content-type"], "application/json");
     assert!(text.contains(STREAM_FAILURE_MESSAGE), "{text}");
     assert!(!text.contains("ThrottlingException"), "{text}");
@@ -997,3 +997,4 @@ async fn converse_metadata_usage_omits_null_detail_counters(
     let expected: Json = serde_json::from_str(summary).expect("expected usage");
     assert_eq!(usage, &expected, "{text}");
 }
+mod provider;

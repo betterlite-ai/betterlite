@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::{body::Bytes, http::HeaderMap};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatStreamAnswer};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_http::proxy::JsonPost;
 use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_models::decisions::Json;
@@ -124,7 +124,7 @@ fn direct(
     provider: &str,
 ) -> BoxStream<'static, Result<Bytes, io::Error>> {
     let answer = ChatStreamAnswer {
-        body: upstream,
+        body: upstream.map_err(StreamReadError::from).boxed(),
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::ZERO,
     };

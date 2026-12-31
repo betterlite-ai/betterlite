@@ -14,7 +14,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::{ChatFailure, ChatResult, ChatStreamAnswer, TextCallMode};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_http_fixture::{reply::reply as upstream_reply, server::serve};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::Provider;
@@ -329,12 +329,12 @@ async fn mock_calls_behavior_tests_behavior(
 }
 
 #[rstest]
-#[case::transport(Err(HttpError::Timeout))]
+#[case::transport(Err(StreamReadError::Transport(HttpError::Timeout)))]
 #[case::invalid_json(Ok(b"data: invalid\n\n".to_vec()))]
 #[case::invalid_utf8(Ok(b"data: \xff\n\n".to_vec()))]
 #[case::oversized(Ok(vec![b'x'; 0x0010_0001]))]
 #[tokio::test]
-async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
+async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, StreamReadError>) {
     let mut source = empty_relay();
     source.upstream = stream::iter(vec![input, Ok(b"data: [DONE]\n\n".to_vec())]).boxed();
     let (event, remaining) = next_frame::<RelaySource, io::Error>(Pump::new(source))
@@ -599,6 +599,8 @@ async fn relay_bytes_keeps_the_usage_chunk_only_when_the_client_asks() {
     assert!(!empty.contains(r#""total_tokens":22"#), "{empty}");
 }
 
+const THROTTLED: &str = r#""type":"throttling_error""#;
+
 // a provider's typed failure reaches the client as LiteLLM's error event and ends the relay without [DONE]
 #[tokio::test]
 async fn relay_bytes_ends_on_a_provider_error_event() {
@@ -608,8 +610,8 @@ async fn relay_bytes_ends_on_a_provider_error_event() {
         "data: [DONE]\n\n"
     );
     let written = relayed("", failure).await;
-    assert!(written.contains(r#""type":null"#), "{written}");
-    assert!(written.contains(r#""code":"500""#), "{written}");
+    assert!(written.contains(THROTTLED), "{written}");
+    assert!(written.contains(r#""code":"429""#), "{written}");
     assert!(written.contains(STREAM_FAILURE_MESSAGE), "{written}");
     assert!(!written.contains("Amazon_novaException"), "{written}");
     assert!(!written.contains("sk-private"), "{written}");
@@ -631,8 +633,8 @@ async fn relay_bytes_keeps_a_null_error_chunk() {
 async fn relay_bytes_sanitizes_a_provider_error_event() {
     let failure = "data: {\"error\":{\"message\":\"boom sk-private\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\n";
     let written = relayed("", failure).await;
-    assert!(written.contains(r#""type":null"#), "{written}");
-    assert!(written.contains(r#""code":"500""#), "{written}");
+    assert!(written.contains(THROTTLED), "{written}");
+    assert!(written.contains(r#""code":"429""#), "{written}");
     assert!(written.contains(STREAM_FAILURE_MESSAGE), "{written}");
     assert!(!written.contains("Amazon_novaException"), "{written}");
     assert!(!written.contains("sk-private"), "{written}");

@@ -931,8 +931,8 @@ async fn unknown_model_redacts_a_key_like_model() {
 #[tokio::test]
 async fn a_bridged_anthropic_stream_ends_after_its_bytes() {
     let frame: &[u8] = b"data: {\"choices\":[{\"index\":0,\"delta\":{}}]}\n\n";
-    let first: Result<Vec<u8>, HttpError> = Ok(frame.to_vec());
-    let second: Result<Vec<u8>, HttpError> = Ok(frame.to_vec());
+    let first = Ok::<Vec<u8>, HttpError>(frame.to_vec()).map_err(From::from);
+    let second = Ok::<Vec<u8>, HttpError>(frame.to_vec()).map_err(From::from);
     let mut chunks = ChatChunks {
         bytes: stream::iter([first, second]).boxed(),
         parser: SseParser::default(),
