@@ -403,13 +403,16 @@ fn pin_decodes_server_credentials_as_latin1_and_canonicalizes_authorization() {
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-mcp-docs-authorization",
-        HeaderValue::from_bytes(b"Bearer caf\xe9").unwrap(),
+        HeaderValue::from_bytes(b"Bearer token-\xe9").unwrap(),
     );
     let selected = credentials::resolve(&headers, &server, "x-mcp-auth").unwrap();
     let Some(AuthValue::Headers(fields)) = selected else {
         panic!("missing server credentials");
     };
-    assert_eq!(fields["Authorization"].expose_secret(), "Bearer caf\u{e9}");
+    assert_eq!(
+        fields["Authorization"].expose_secret(),
+        "Bearer token-\u{e9}"
+    );
 }
 
 #[test]
