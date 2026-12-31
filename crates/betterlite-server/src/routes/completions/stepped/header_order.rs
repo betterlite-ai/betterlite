@@ -64,12 +64,12 @@ pub(super) fn encode_fields(body: &[u8], mut fields: JsonMap) -> Result<Vec<u8>,
 }
 
 fn restore_scopes(entries: &mut [Json], originals: Vec<Scope>) {
-    let mut by_provider = BTreeMap::new();
+    let mut by_provider: BTreeMap<_, VecDeque<_>> = BTreeMap::new();
     for scope in originals {
-        let queue = by_provider
+        by_provider
             .entry(scope.custom_llm_provider)
-            .or_insert_with(VecDeque::new);
-        queue.push_back(scope.extra_headers);
+            .or_default()
+            .push_back(scope.extra_headers);
     }
     for entry in entries {
         if let Json::Object(map) = entry
