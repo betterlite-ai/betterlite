@@ -83,14 +83,15 @@ impl RouteCatalog<'_> {
     pub(super) fn target_fields(&self, row: &Spec, team: Option<&str>) -> Option<JsonObject> {
         let selected = held_deployment(row).ok()?;
         let mut fields = self.selected_fields(&selected, team).ok()??;
-        if text(&fields, "custom_llm_provider") == Some("vertex_ai") {
-            let inline = CredentialParams::project(&row.litellm_params).ok()?;
-            for (key, mut value) in inline.fields {
-                if let Json::Object(account) = &value {
-                    value = Json::Text(dumps_object(account));
-                }
-                fields.insert(key, value);
+        let Some("vertex_ai") = text(&fields, "custom_llm_provider") else {
+            return Some(fields);
+        };
+        let inline = CredentialParams::project(&row.litellm_params).ok()?;
+        for (key, mut value) in inline.fields {
+            if let Json::Object(account) = &value {
+                value = Json::Text(dumps_object(account));
             }
+            fields.insert(key, value);
         }
         Some(fields)
     }
