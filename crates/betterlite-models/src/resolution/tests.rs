@@ -76,73 +76,60 @@ fn test_custom_providers() -> BTreeSet<String> {
     BTreeSet::from(["my-provider".to_owned()])
 }
 
-#[derive(Default)]
-struct Recording {
+struct Recording<'test> {
     asked: Mutex<Vec<String>>,
-    values: BTreeMap<String, String>,
+    key_name: &'test str,
 }
 
-impl EnvironmentLookup for Recording {
+impl EnvironmentLookup for Recording<'_> {
     fn lookup(&self, name: &str) -> Option<String> {
-        assert!(!self.values.contains_key(name) || name.ends_with("_BASE"));
+        assert_ne!(name, self.key_name);
         self.asked.lock().unwrap().push(name.to_owned());
-        self.values.get(name).cloned()
+        (name == "GROQ_API_BASE").then(|| "https://provider.test/v1".to_owned())
     }
 
     fn secret(&self, name: &str) -> Option<SecretString> {
         self.asked.lock().unwrap().push(name.to_owned());
-        self.values.get(name).cloned().map(SecretString::from)
+        (name == self.key_name).then(|| SecretString::from("answer"))
     }
 }
 
 #[rstest]
-#[case::groq("groq/m", None, "GROQ_API_KEY", &["GROQ_API_BASE", "GROQ_API_KEY"])]
-#[case::explicit_datarobot_base("datarobot/m", Some("https://example.test"), "DATAROBOT_API_TOKEN", &["DATAROBOT_API_TOKEN"])]
-#[case::groq_endpoint("m", Some("https://api.groq.com/openai/v1"), "GROQ_API_KEY", &["GROQ_API_KEY"])]
-#[case::perplexity_fallback("perplexity/m", None, "PERPLEXITY_API_KEY",
+#[case::explicit_groq("groq/m", None, "GROQ_API_KEY", Some("given"), &["GROQ_API_BASE"])]
+#[case::groq("groq/m", None, "GROQ_API_KEY", None, &["GROQ_API_BASE", "GROQ_API_KEY"])]
+#[case::explicit_datarobot_base("datarobot/m", Some("https://example.test"), "DATAROBOT_API_TOKEN", None, &["DATAROBOT_API_TOKEN"])]
+#[case::groq_endpoint("m", Some("https://api.groq.com/openai/v1"), "GROQ_API_KEY", None, &["GROQ_API_KEY"])]
+#[case::perplexity_fallback("perplexity/m", None, "PERPLEXITY_API_KEY", None,
     &["PERPLEXITY_API_BASE", "PERPLEXITYAI_API_KEY", "PERPLEXITY_API_KEY"])]
-#[case::perplexity_first("perplexity/m", None, "PERPLEXITYAI_API_KEY",
+#[case::perplexity_first("perplexity/m", None, "PERPLEXITYAI_API_KEY", None,
     &["PERPLEXITY_API_BASE", "PERPLEXITYAI_API_KEY"])]
-#[case::mistral("mistral/m", None, "MISTRAL_API_KEY",
+#[case::mistral("mistral/m", None, "MISTRAL_API_KEY", None,
     &["MISTRAL_AZURE_API_BASE", "MISTRAL_AZURE_API_KEY", "MISTRAL_API_KEY"])]
-#[case::registry("m", Some("https://api.publicai.co/v1"), "PUBLICAI_API_KEY", &["PUBLICAI_API_KEY"])]
+#[case::registry("m", Some("https://api.publicai.co/v1"), "PUBLICAI_API_KEY", None, &["PUBLICAI_API_KEY"])]
 fn lookup_provider_names(
     #[case] model: &str,
     #[case] base: Option<&str>,
-    #[case] name: &str,
+    #[case] key_name: &str,
+    #[case] explicit: Option<&str>,
     #[case] expected: &[&str],
 ) {
-    let mut reader = Recording::default();
-    reader.values.insert(name.to_owned(), "answer".to_owned());
-    let catalog = test_catalog();
-    let names = BTreeSet::new();
-    let environment: &dyn EnvironmentLookup = &reader;
-    let inputs = context(&catalog, &names, &names, environment);
-    let resolved = resolve(&bare(model, base), &inputs).unwrap();
-    assert_eq!(resolved.api_key.unwrap().expose_secret(), "answer");
-    assert_eq!(reader.asked.into_inner().unwrap(), expected);
-}
-
-#[test]
-fn lookup_explicit_key_skips_the_provider_key() {
-    let base = "https://provider.test/v1";
-    let mut reader = Recording::default();
-    reader
-        .values
-        .insert("GROQ_API_BASE".to_owned(), base.to_owned());
-    let catalog = test_catalog();
-    let names = BTreeSet::new();
-    let environment: &dyn EnvironmentLookup = &reader;
-    let inputs = context(&catalog, &names, &names, environment);
-    let key = SecretString::from("given");
-    let request = ResolutionRequest {
-        api_key: Some(&key),
-        ..bare("groq/m", None)
+    let reader = Recording {
+        asked: Mutex::default(),
+        key_name,
     };
+    let catalog = test_catalog();
+    let names = BTreeSet::new();
+    let inputs = context::<dyn EnvironmentLookup>(&catalog, &names, &names, &reader);
+    let key = explicit.map(SecretString::from);
+    let mut request = bare(model, base);
+    request.api_key = key.as_ref();
     let resolved = resolve(&request, &inputs).unwrap();
-    assert_eq!(resolved.api_base.as_deref(), Some(base));
-    assert_eq!(resolved.api_key.unwrap().expose_secret(), "given");
-    assert_eq!(reader.asked.into_inner().unwrap(), ["GROQ_API_BASE"]);
+    let expected_key = explicit.unwrap_or("answer");
+    if model == "groq/m" {
+        assert_eq!(resolved.api_base.unwrap(), "https://provider.test/v1");
+    }
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), expected_key);
+    assert_eq!(reader.asked.into_inner().unwrap(), expected);
 }
 
 fn context<'context, E: ?Sized>(
