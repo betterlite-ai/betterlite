@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
@@ -11,8 +11,8 @@ use rstest::rstest;
 use super::{BatchAnswer, BatchAnswers, BatchOutcome, BatchRouting, call_batch};
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::steps::CallStepError;
-use crate::messages_call::tests::{FakeDispatch, object, text};
-use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
+use crate::messages_call::MessagesCallError;
+use crate::messages_call::tests::{object, text};
 
 #[derive(Default)]
 struct FakeBatch {
@@ -50,19 +50,6 @@ impl BatchRouting for FakeBatch {
     }
 }
 
-fn steps(route_type: &'static str, allowed: bool) -> MessagesCallSteps {
-    MessagesCallSteps::new(
-        route_type,
-        MessagesCallParts {
-            dispatch: Arc::new(FakeDispatch::default()),
-            routing: None,
-            read_through: None,
-            mock: MockTestingParams { allowed },
-            user_model: None,
-        },
-    )
-}
-
 fn chat_body(model: &str) -> JsonMap {
     let message = object(&[("role", text("user")), ("content", text("hi"))]);
     object(&[
@@ -78,7 +65,8 @@ async fn chat_batch(
     data: &JsonMap,
     batch: &FakeBatch,
 ) -> Result<Option<BatchOutcome>, MessagesCallError> {
-    call_batch(&steps("acompletion", false), data, Some(batch)).await
+    let mock = MockTestingParams { allowed: false };
+    call_batch("acompletion", mock, data, Some(batch)).await
 }
 
 #[tokio::test]
@@ -149,12 +137,13 @@ async fn an_api_key_or_base_takes_its_own_branch(#[case] key: &str) {
 #[case::no_router("acompletion", false)]
 #[tokio::test]
 async fn another_route_type_or_no_router_skips_the_branch(
-    #[case] route_type: &'static str,
+    #[case] route_type: &str,
     #[case] with_router: bool,
 ) {
     let batch = FakeBatch::default();
     let port = with_router.then_some::<&dyn BatchRouting>(&batch);
-    let outcome = call_batch(&steps(route_type, false), &chat_body("alpha,beta"), port)
+    let mock = MockTestingParams { allowed: false };
+    let outcome = call_batch(route_type, mock, &chat_body("alpha,beta"), port)
         .await
         .unwrap();
     assert!(outcome.is_none());

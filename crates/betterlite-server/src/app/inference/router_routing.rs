@@ -1,3 +1,5 @@
+pub mod batch;
+mod completion;
 pub mod failure;
 mod tests;
 

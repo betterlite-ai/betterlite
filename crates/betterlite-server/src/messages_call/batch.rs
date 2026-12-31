@@ -3,12 +3,13 @@ mod tests;
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::outcome::MessagesOutcome;
 use super::steps::shared_steps;
-use super::{CallFailure, MessagesCallError, MessagesCallSteps};
+use super::{CallFailure, MessagesCallError};
 
 // route_request sends only this route type down the comma-separated model branch
 const BATCH_ROUTE_TYPE: &str = "acompletion";
@@ -43,13 +44,14 @@ pub enum BatchOutcome {
     Answers(BatchAnswers),
 }
 
-// A free function because the workspace denies a second inherent impl of MessagesCallSteps
+// The branch reads only the route type and the mock opt-in, so a route without MessagesCallSteps reaches it too
 pub async fn call_batch(
-    steps: &MessagesCallSteps,
+    route_type: &str,
+    mock: MockTestingParams,
     source: &JsonMap,
     port: Option<&dyn BatchRouting>,
 ) -> Result<Option<BatchOutcome>, MessagesCallError> {
-    let Some(batch) = port.filter(|_| steps.route_type == BATCH_ROUTE_TYPE) else {
+    let Some(batch) = port.filter(|_| route_type == BATCH_ROUTE_TYPE) else {
         return Ok(None);
     };
     let Some(model) = source
@@ -63,7 +65,7 @@ pub async fn call_batch(
     if source.contains_key("api_key") || source.contains_key("api_base") {
         return Ok(None);
     }
-    let mut data = shared_steps(steps.route_type, source, steps.mock.allowed)?;
+    let mut data = shared_steps(route_type, source, mock.allowed)?;
     if fastest_flag(data.get(FASTEST_RESPONSE))? {
         let winner = batch.fastest_response(data).await?;
         return Ok(Some(BatchOutcome::Fastest(Box::new(winner))));

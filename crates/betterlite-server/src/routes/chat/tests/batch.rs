@@ -1,0 +1,178 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::to_bytes;
+use axum::http::{HeaderMap, StatusCode};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{serve, serve_each};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+use tower::ServiceExt as _;
+
+use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
+use crate::state::ServerState;
+
+const ANSWER: &str = r#"{"id":"chatcmpl-oracle","object":"chat.completion","created":1700000000,"model":"oracle-model","choices":[{"index":0,"message":{"role":"assistant","content":"Hello!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
+const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
+const PATH: &str = "/v1/chat/completions";
+// one chunk and no end, so the stream stays open until the gateway drops it
+const OPEN_STREAM: &str = concat!(
+    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n",
+    r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"oracle-model","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}"#,
+    "\n\n"
+);
+
+struct Answered {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: JsonValue,
+}
+
+// a gateway whose router holds alpha and beta, both on the upstream, with no retries
+async fn routed_app(upstream: SocketAddr, install: bool) -> (Router, Arc<ServerState>) {
+    let extra = format!(
+        "  - model_name: alpha\n    litellm_params:\n      model: openai/oracle-model\n      api_key: sk-test\n      api_base: http://{upstream}/v1\n  - model_name: beta\n    litellm_params:\n      model: openai/oracle-model\n      api_key: sk-test\n      api_base: http://{upstream}/v1\nrouter_settings:\n  num_retries: 0\n"
+    );
+    let (app, state, _test) = hooked_app("openai/oracle-model", upstream, &extra).await;
+    if install {
+        let installed = state
+            .shared
+            .router
+            .install_from_config(&state.config, false, RouterConstruction::default())
+            .unwrap();
+        assert!(installed);
+    }
+    (app, state)
+}
+
+async fn answered(app: Router, body: &str) -> Answered {
+    let response = app.oneshot(posted(PATH, body)).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    Answered {
+        status,
+        headers,
+        body: serde_json::from_slice(&bytes).unwrap(),
+    }
+}
+
+fn chat(model: &str, extra: &str) -> String {
+    format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]{extra}}}"#)
+}
+
+#[tokio::test]
+async fn a_comma_model_answers_the_json_list_of_every_model() {
+    let answer = reply("200 OK", &JSON_HEADERS, ANSWER);
+    let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
+    let (app, _state) = routed_app(upstream.address, true).await;
+    let got = answered(app, &chat("alpha, beta", "")).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    assert_eq!(got.headers["content-type"], "application/json");
+    assert!(
+        !got.headers
+            .contains_key("x-litellm-fastest_response_batch_completion")
+    );
+    let JsonValue::Array(items) = &got.body else {
+        panic!("a list answer, got {}", got.body);
+    };
+    assert_eq!(items.len(), 2);
+    for item in items {
+        assert_eq!(item["model"], "oracle-model");
+        assert!(item.get("_hidden_params").is_none(), "{item}");
+        for name in ["system_fingerprint", "moderation", "service_tier"] {
+            assert_eq!(item.get(name), Some(&JsonValue::Null), "{name}");
+        }
+        assert_eq!(
+            item["usage"].get("prompt_tokens_details"),
+            Some(&JsonValue::Null)
+        );
+        let message = &item["choices"][0]["message"];
+        assert_eq!(message["content"], "Hello!");
+        assert_eq!(message.get("tool_calls"), Some(&JsonValue::Null));
+    }
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn fastest_response_answers_the_winner_with_its_header_and_group() {
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, ANSWER), Duration::ZERO).unwrap();
+    let (app, _state) = routed_app(upstream.address, true).await;
+    let got = answered(app, &chat("nope,alpha", r#","fastest_response":true"#)).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    assert_eq!(
+        got.headers["x-litellm-fastest_response_batch_completion"],
+        "True"
+    );
+    assert_eq!(got.headers["x-litellm-model-group"], "alpha");
+    assert_eq!(got.body["model"], "alpha");
+    assert_eq!(got.body["id"], "chatcmpl-oracle");
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn a_fastest_response_that_is_not_a_bool_answers_a_400_naming_it() {
+    let upstream = SocketAddr::from(([127, 0, 0, 1], 9));
+    let (app, _state) = routed_app(upstream, true).await;
+    let got = answered(app, &chat("alpha,beta", r#","fastest_response":"yes""#)).await;
+    assert_eq!(got.status, StatusCode::BAD_REQUEST, "{}", got.body);
+    let message = got.body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("fastest_response"), "{message}");
+}
+
+#[tokio::test]
+async fn without_a_router_a_comma_model_takes_the_rest_of_route_request() {
+    let upstream = SocketAddr::from(([127, 0, 0, 1], 9));
+    let (app, _state) = routed_app(upstream, false).await;
+    let got = answered(app, &chat("alpha,beta", "")).await;
+    assert_ne!(got.status, StatusCode::OK, "{}", got.body);
+    assert!(got.body.get("error").is_some(), "{}", got.body);
+}
+
+// each upstream stream answers one chunk, then ends once the gateway hangs up
+async fn held_stream(mut connection: TcpStream) {
+    connection.write_all(OPEN_STREAM.as_bytes()).await.unwrap();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        match connection.read(&mut buffer).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_streamed_list_answers_the_500_and_closes_every_upstream_stream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (app, _state) = routed_app(listener.local_addr().unwrap(), true).await;
+    let upstream = tokio::spawn(async move {
+        let mut streams = JoinSet::new();
+        for _ in 0_u8..2_u8 {
+            let (connection, _) = listener.accept().await.unwrap();
+            streams.spawn(held_stream(connection));
+        }
+        streams.join_all().await
+    });
+    let got = answered(app, &chat("alpha,beta", r#","stream":true"#)).await;
+    assert_eq!(
+        got.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        got.body
+    );
+    let error = &got.body["error"];
+    assert_eq!(error["type"], "None");
+    assert_eq!(error["param"], "None");
+    assert_eq!(error["code"], "500");
+    let closed = timeout(Duration::from_secs(5), upstream)
+        .await
+        .expect("both upstream streams should close")
+        .unwrap();
+    assert_eq!(closed.len(), 2);
+}

@@ -138,7 +138,7 @@ pub(super) async fn pre_call_failed(
 }
 
 // _handle_llm_api_exception over the hooked request data, with the request's own state as the failure hook's logging object
-async fn route_step(
+pub(super) async fn route_step(
     failure: LlmApiFailure,
     step: &Stepped,
     call: &CallContext<'_>,
@@ -166,7 +166,7 @@ async fn route_step(
 }
 
 // the route raises what the handler answered: openai_exception_handler answers a ProxyException, FastAPI's handler an HTTPException
-fn rendered(answer: LlmApiAnswer, call_id: &str, include_call_id: bool) -> Response {
+pub(super) fn rendered(answer: LlmApiAnswer, call_id: &str, include_call_id: bool) -> Response {
     match answer {
         LlmApiAnswer::Proxy(exception) => {
             exception_response(&exception, Some(call_id), include_call_id)
