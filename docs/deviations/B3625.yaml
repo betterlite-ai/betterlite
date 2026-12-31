@@ -27,4 +27,7 @@ deviations:
   - what: An endpoint or operation whose percent escapes do not decode to UTF-8 is refused by axum's path extractor with its 400 before the route runs. LiteLLM's server decodes the path with replacement characters, so the Azure route forwards it and the Transcribe route answers its unsupported-operation 400.
     why: axum decodes route captures strictly. Such a path names no Azure Speech or Transcribe resource, so no call is lost.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1525-L1528
+  - what: The mounted Transcribe route gets an empty general_settings map, because no config section reads general_settings.transcribe_media_buckets yet. A non-admin StartTranscriptionJob therefore gets the same bucket refusal LiteLLM gives when the setting is unset, even on a proxy whose config lists buckets.
+    why: The config crate owns general_settings keys and is outside this task. Refusing is the fail-closed side of the policy, so no key reaches a bucket the operator did not list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1688-L1694
 kept_bugs: []
