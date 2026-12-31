@@ -44,6 +44,11 @@ description: >-
   and the request still answers.
 scope:
   paths:
+    - "crates/betterlite-logging/src/logging_state/parked_stream.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/service.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/stream_logging/**"
+    - "crates/betterlite-core/src/api/messages_native_stream.rs"
+    - "crates/betterlite-core/src/api/messages_native_stream/**"
     - "crates/betterlite-server/src/routes/anthropic_messages.rs"
     - "crates/betterlite-server/src/routes/anthropic_messages/gateway.rs"
     - "crates/betterlite-server/src/routes/anthropic_messages/gateway/stream_logging.rs"
