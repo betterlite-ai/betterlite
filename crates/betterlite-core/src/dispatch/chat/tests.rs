@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use betterlite_context::call_context::BillingPolicy;
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use futures_util::StreamExt as _;
 use rstest::rstest;
 use uuid::Uuid;
@@ -423,7 +423,10 @@ async fn a_failed_stream_logs_failure_once_and_a_later_drop_logs_nothing() {
     body.next().await.expect("first chunk").expect("chunk");
     assert!(log.calls().is_empty());
     let failure = body.next().await.expect("second item");
-    assert!(matches!(failure, Err(HttpError::Timeout)));
+    assert!(matches!(
+        failure,
+        Err(StreamReadError::Transport(HttpError::Timeout))
+    ));
     let recorded = log.calls();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].outcome, CallOutcome::Failed);
@@ -431,10 +434,7 @@ async fn a_failed_stream_logs_failure_once_and_a_later_drop_logs_nothing() {
         recorded[0].message.as_deref(),
         Some("the request timed out")
     );
-    body.next()
-        .await
-        .expect("chunk after the error")
-        .expect("chunk");
+    body.next().await.expect("third item").expect("chunk");
     assert!(body.next().await.is_none());
     drop(body);
     assert_eq!(log.calls().len(), 1);

@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use betterlite_core::operation::chat::{
     ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatStreamAnswer,
 };
+use betterlite_http::error::StreamReadError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::controls::control_options::{
@@ -19,6 +20,7 @@ use betterlite_provider::operation::{
 };
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use http::HeaderMap;
 use std::time::{Duration, Instant};
 // The provider framework the server's chat route uses, reached from a Python session instead of a router.
@@ -103,7 +105,7 @@ impl ChatCall for ProviderCalls {
         let (result, upstream_headers, upstream_time) = self.send(&call, control, true).await?;
         if let OperationResult::Stream(stream) = result {
             return Ok(ChatStreamAnswer {
-                body: stream.body_stream(),
+                body: stream.body_stream().map_err(StreamReadError::from).boxed(),
                 upstream_headers,
                 upstream_time,
             });
