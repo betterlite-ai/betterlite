@@ -469,7 +469,7 @@ impl Harness {
         self.journal.entries()
     }
 
-    fn registry(&self) -> SharedRegistry {
+    pub(super) fn registry(&self) -> SharedRegistry {
         let settings = RegistrySettings {
             public_mcp_servers: Vec::new(),
             public_hub_strict: true,
@@ -494,21 +494,28 @@ impl Harness {
         })
     }
 
-    fn access_port(&self) -> Arc<FakeAccess> {
-        Arc::new(FakeAccess {
+    pub(crate) fn router(&self) -> Router {
+        let access = Arc::new(FakeAccess {
             journal: self.journal.clone(),
             answer: self.access,
-        })
-    }
-
-    fn sources_port(&self) -> Arc<FakeSources> {
-        Arc::new(FakeSources {
+        });
+        let sources = Arc::new(FakeSources {
             journal: self.journal.clone(),
             answer: self.sources.clone(),
-        })
+        });
+        self.router_with(self.registry(), access, sources)
     }
 
-    pub(crate) fn router(&self) -> Router {
+    pub(super) fn router_with<Access, Sources>(
+        &self,
+        registry: SharedRegistry,
+        access: Arc<Access>,
+        sources: Arc<Sources>,
+    ) -> Router
+    where
+        Access: ServerAccessCheck + 'static,
+        Sources: AccessibleServerSources + 'static,
+    {
         let store_copy: Arc<FakeStore> = Arc::clone(&self.store);
         let cache_copy: Arc<RecordingCache> = Arc::clone(&self.cache);
         let store: Arc<dyn UserEnvVarsStore> = store_copy;
@@ -519,10 +526,10 @@ impl Harness {
                 .then(|| Arc::new(PostgresStore { pool: None })),
             store,
             cache,
-            registry: self.registry(),
+            registry,
             db_lookup: self.db_lookup_port(),
-            access: self.access_port(),
-            sources: self.sources_port(),
+            access,
+            sources,
             mode: self.mode,
             proxy_base_url: self.base_url.clone(),
         };

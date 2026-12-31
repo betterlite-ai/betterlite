@@ -3,9 +3,13 @@ use std::collections::BTreeSet;
 use axum::http::StatusCode;
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::mcp_management_mode::ManagementMode;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp_user_env_vars::store::UserEnvVars;
+use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::resolution::ServerAccessCheck;
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
+use betterlite_mcp::server_record::MCPServer;
 use secrecy::SecretString;
 
 use crate::mcp::management_access::get_prisma_client_or_throw;
@@ -67,6 +71,17 @@ where
     Ok(merged)
 }
 
+// Both access ports read the live registry again, which can deadlock behind a queued reload.
+fn env_snapshot(servers: Vec<MCPServer>) -> ServerRegistry {
+    // Management reads the merged records in order, without client IP or public hub filtering.
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    ServerRegistry::new(settings, Vec::new(), servers)
+}
+
 pub(crate) async fn list_statuses<Access, Sources>(
     state: &UserEnvRoutesState<Access, Sources>,
     auth: &UserAPIKeyAuth,
@@ -80,9 +95,16 @@ where
     if user_id.is_empty() {
         return Ok(Vec::new());
     }
+    let servers = match state.mode {
+        ManagementMode::Restricted => Vec::new(),
+        ManagementMode::ViewAll => {
+            let live = state.registry.read().await;
+            live.get_registry().into_iter().cloned().collect()
+        }
+    };
     let accessible = {
-        let registry = state.registry.read().await;
-        resolve_accessible_mcp_servers(&registry, state.sources.as_ref(), auth, state.mode)
+        let snapshot = env_snapshot(servers);
+        resolve_accessible_mcp_servers(&snapshot, state.sources.as_ref(), auth, state.mode)
             .await
             .map_err(UserEnvRouteError::Sources)?
     };
@@ -120,16 +142,20 @@ where
 {
     ensure_database(state)?;
     let user_id = caller_user_id(auth).map_err(UserEnvRouteError::Refusal)?;
-    let registry = state.registry.read().await;
+    let fallback = state
+        .registry
+        .read()
+        .await
+        .server_by_id(server_id, None)
+        .cloned();
     let resolved = authorize_and_fetch_mcp_server(
-        &registry,
+        &env_snapshot(fallback.into_iter().collect()),
         state.db_lookup.as_ref(),
         state.access.as_ref(),
         auth,
         server_id,
     )
     .await;
-    drop(registry);
     match resolved {
         Ok(server) => Ok((user_id, server)),
         Err(ManagementAccessError::NotFound(detail)) => Err(UserEnvRouteError::Refusal(
