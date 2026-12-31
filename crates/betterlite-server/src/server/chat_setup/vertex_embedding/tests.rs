@@ -14,7 +14,7 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::C
 use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
@@ -313,9 +313,9 @@ async fn load_reports_an_unreadable_credential() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_text_counter_counts_with_the_bundled_vocabulary() {
     let config = load_config(VERTEX);
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let counter = RuntimeTextCounter {
-        counter: runtime_counter(&config, &Arc::new(client()), &catalog).unwrap(),
+        counter: runtime_counter(&config, &Arc::new(client()), &model_cost).unwrap(),
     };
     assert_eq!(
         counter
