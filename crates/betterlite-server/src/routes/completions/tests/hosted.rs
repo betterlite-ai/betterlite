@@ -727,7 +727,7 @@ fn assert_refused(answer: &str, field: &str) {
         format!("{field} exceeds 256 entries or 64 KiB")
     );
     assert_eq!(error["type"], "invalid_request_error");
-    assert!(error["param"].is_null(), "{answer}");
+    assert_eq!(error.get("param"), Some(&JsonValue::Null), "{answer}");
     assert_eq!(error["code"], "400");
 }
 

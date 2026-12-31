@@ -28,6 +28,16 @@ fn scope(width: usize) -> String {
     )
 }
 
+// all three collections in one body, each with its own entry count
+fn together(drops: usize, allowed: usize, scopes: usize) -> String {
+    format!(
+        r#"{{"{DROPS}":[{}],"{ALLOWED}":[{}],"{SCOPES}":[{}]}}"#,
+        vec![text(1); drops].join(","),
+        vec![text(1); allowed].join(","),
+        vec![scope(1); scopes].join(",")
+    )
+}
+
 fn envelope(arguments: &str) -> String {
     format!(r#"{{"arguments":{arguments},"settings":{{}}}}"#)
 }
@@ -81,6 +91,10 @@ const SCOPES: &str = "provider_specific_header";
     format!(r#"{{"custom_llm_provider":{},"extra_headers":{{{}:""}}}}"#, text(70_000), text(70_000)),
     None
 )]
+#[case::all_at_their_limits(together(256, 256, 256), None)]
+#[case::drops_over_beside_the_others(together(257, 256, 256), Some(DROPS))]
+#[case::allowed_over_beside_the_others(together(256, 257, 256), Some(ALLOWED))]
+#[case::scopes_over_beside_the_others(together(256, 256, 257), Some(SCOPES))]
 #[case::unknown_key(listed("stop", "\"x\"", 300), None)]
 #[case::null_list(format!(r#"{{"{DROPS}":null}}"#), None)]
 #[case::not_an_object("[1,2]".to_owned(), None)]
@@ -99,6 +113,10 @@ fn body_collections(#[case] body: String, #[case] rejected: Option<&str>) {
 #[case::arguments_at_limit(envelope(&listed(DROPS, "\"x\"", 256)), None)]
 #[case::arguments_over(envelope(&listed(SCOPES, &scope(1), 257)), Some(SCOPES))]
 #[case::arguments_not_an_object(envelope("[1]"), None)]
+#[case::all_arguments_at_their_limits(envelope(&together(256, 256, 256)), None)]
+#[case::drops_argument_over(envelope(&together(257, 256, 256)), Some(DROPS))]
+#[case::allowed_argument_over(envelope(&together(256, 257, 256)), Some(ALLOWED))]
+#[case::scopes_argument_over(envelope(&together(256, 256, 257)), Some(SCOPES))]
 fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
     let outcome = check_collections(call.as_bytes(), Layout::Envelope);
     let field = outcome
