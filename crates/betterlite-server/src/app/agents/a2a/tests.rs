@@ -491,9 +491,9 @@ async fn watsonx_cache_evicts_the_oldest_unused_token_after_1024_entries() {
     let runtime = a2a_runtime(&state_for(&empty_config())).unwrap();
     let cache = &runtime.providers.tokens;
     let expires = Duration::from_secs(60);
-    for index in 0_u16..1024_u16 {
+    (0_u16..1024_u16).for_each(|index| {
         cache.insert(index.to_string(), SecretString::from("token"), expires);
-    }
+    });
     // Touch the first token so the next insertion should evict the second.
     assert!(cache.lookup("0", Duration::ZERO).is_some());
     cache.insert("extra".to_owned(), SecretString::from("token"), expires);
