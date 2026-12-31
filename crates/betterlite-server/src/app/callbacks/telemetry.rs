@@ -106,11 +106,13 @@ trait ManagementHooks: Send + Sync {
 #[async_trait]
 impl ManagementHooks for ManagementTelemetry {
     async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
-        async_management_success_hook(&self.lifecycle, payload, parent);
+        let live = management_parent(parent);
+        async_management_success_hook(&self.lifecycle, payload, live.as_ref());
     }
 
     async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
-        async_management_failure_hook(&self.lifecycle, payload, parent, &self.error_info);
+        let live = management_parent(parent);
+        async_management_failure_hook(&self.lifecycle, payload, live.as_ref(), &self.error_info);
     }
 }
 
@@ -123,8 +125,7 @@ impl ManagementSpanTransport for ManagementTelemetry {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        let parent = management_parent(parent_otel_span);
-        self.success(payload, parent.as_ref()).map(Ok).await
+        self.success(payload, parent_otel_span).map(Ok).await
     }
 
     async fn failure_hook(
@@ -132,8 +133,7 @@ impl ManagementSpanTransport for ManagementTelemetry {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        let parent = management_parent(parent_otel_span);
-        self.failure(payload, parent.as_ref()).map(Ok).await
+        self.failure(payload, parent_otel_span).map(Ok).await
     }
 }
 

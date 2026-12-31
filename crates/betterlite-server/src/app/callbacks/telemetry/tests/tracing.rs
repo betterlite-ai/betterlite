@@ -1,4 +1,6 @@
+use super::super::auth::RequestState;
 use super::super::request::{Capture, mount};
+use betterlite_core::routes::CallType;
 
 use super::super::boundary::Source;
 use super::{REMOTE, TRACE};
@@ -6,7 +8,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
 };
-use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
+use crate::proxy_logging::state::callbacks::{self, add_proxy_callbacks};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -710,4 +712,62 @@ async fn phase_and_stream_context() {
                 .iter()
                 .any(|kv| kv.key.as_str() == "litellm.team.id" && kv.value.to_string() == "ops")
     }));
+}
+
+#[rstest]
+#[case::unrelated(CallType::Aembedding, true, false)]
+#[case::unrecorded(CallType::Acompletion, false, false)]
+#[case::chat(CallType::Acompletion, true, true)]
+#[tokio::test]
+async fn capture_only_on_inference(
+    #[case] call: CallType,
+    #[case] recording: bool,
+    #[case] expected: bool,
+) {
+    let boot = launch(
+        "openai/gpt-4o",
+        "127.0.0.1:1",
+        "langfuse_otel",
+        "SPAN_AND_EVENT",
+        true,
+    )
+    .await;
+    let active = Arc::new(RequestState::default());
+    let context = if recording {
+        Context::current_with_span(global::tracer("test").start("active"))
+    } else {
+        Context::new()
+    };
+    let callbacks = callbacks::callbacks(&boot.state.shared.proxy_logging).await;
+    let hook = callbacks
+        .iter()
+        .find(|hook| hook.class_name() == "OpenTelemetryV2")
+        .unwrap();
+    assert!(hook.overrides().request.moderation);
+    assert!(!hook.is_base_logger());
+    assert!(!hook.enforces_request_content());
+    assert!(!hook.use_native_lifecycle_hooks());
+    assert!(hook.guardrail().is_none());
+    let mut data = serde_json::from_str(CHAT).unwrap();
+    hook.moderation(&mut data, None, HookCallType::Known(call))
+        .with_context(context.with_value(Arc::clone(&active)))
+        .await
+        .unwrap();
+    assert_eq!(active.observation.get().is_some(), expected);
+}
+
+#[tokio::test]
+async fn abandoned_registered_root() {
+    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
+    let callback = runtime.registered.registered_v2_logger().unwrap();
+    let tracer = global::tracer("test");
+    let span = tracer
+        .span_builder("before admission")
+        .with_kind(SpanKind::Server)
+        .start(&tracer);
+    let id = span.span_context().span_id();
+    assert!(callback.roots.get(id).is_some());
+    drop(span);
+    assert!(callback.roots.get(id).is_none());
 }
