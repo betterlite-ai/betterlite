@@ -9,6 +9,7 @@ config: |-
         api_key: oracle-openrouter-key
         size: 1024x1536
         quality: medium
+        additional_drop_params: [image_config]
       model_info: {id: openrouter-image-id, output_cost_per_image: 0.16}
     # a base that already ends in /chat/completions is used as it is
     - model_name: openrouter-image-chat-url
@@ -31,7 +32,7 @@ config: |-
         tools: [{type: web_search}]
         web_search_options: {search_context_size: low}
         drop_params: true
-        additional_drop_params: [quality]
+        additional_drop_params: [quality, image_config]
       model_info: {id: openrouter-defaults-id}
     - model_name: openrouter-pixels
       litellm_params:
@@ -39,6 +40,7 @@ config: |-
         api_base: "{{upstream}}/api/v1"
         api_key: oracle-pixel-key
         input_cost_per_pixel: 0.000001
+        additional_drop_params: [image_config]
       model_info: {id: openrouter-pixels-id}
     - model_name: openrouter-tools
       litellm_params:
@@ -60,6 +62,8 @@ config: |-
     num_retries: 0
     default_litellm_params:
       top_p: 0.4
+      top_k: 17
+      image_config: {aspect_ratio: '4:3'}
 env: {}
 steps:
   # size and quality become image_config; generation sends one plain user message and no modalities
@@ -119,13 +123,31 @@ steps:
     upstream: *generation_reply
     capture: [{name: path_text_tokens, pointer: /body/usage/input_tokens_details/text_tokens}]
     compare: *generation_compare
+  - name: generation-inherits-router-provider-options
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-image-chat-url, prompt: a lighthouse at dawn}
+    upstream: *generation_reply
+    capture: [{name: inherited_options_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-overrides-router-provider-options
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-image-chat-url, prompt: a lighthouse at noon, image_config: {aspect_ratio: '3:2'}, top_k: 0}
+    upstream: *generation_reply
+    capture: [{name: caller_options_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
   # n passes through, a size outside the table becomes 1:1 and a quality outside it adds no image_size
   - name: generation-keeps-n-and-maps-unknown-size-and-quality
     request:
       method: POST
       path: /v1/images/generations
       headers: {authorization: Bearer sk-test, content-type: application/json}
-      body: {model: openrouter-image-chat-url, prompt: a red kite over a beach, "n": 2, size: 800x600, quality: ultra}
+      body: {model: openrouter-image-chat-url, prompt: a red kite over a beach, "n": 2, size: 800x600, quality: ultra, additional_drop_params: [image_config, top_k]}
     # a data URL without a comma has no base64 part, an empty URL is skipped, and a reply without usage reports none
     upstream:
       - status: 200
@@ -197,7 +219,7 @@ steps:
       method: POST
       path: /v1/images/generations
       headers: {authorization: Bearer sk-test, content-type: application/json}
-      body: {model: openrouter-defaults, prompt: a lighthouse, quality: high, additional_drop_params: [top_p]}
+      body: {model: openrouter-defaults, prompt: a lighthouse, quality: high, additional_drop_params: [top_p, image_config]}
     upstream: *generation_reply
     capture: [{name: dropped_sampling_image, pointer: /body/data/0/b64_json}]
     compare: *generation_compare

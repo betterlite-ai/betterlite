@@ -114,6 +114,56 @@ async fn generation_router_sampling(
     #[case] expected: Option<&str>,
     #[case] keep_temperature: bool,
 ) {
+    let fields = router_generation(deployment, &format!("top_p: 0.4{policy}"), caller).await;
+    assert_eq!(fields.get("top_p"), expected.map(body).as_ref());
+    let temperature = keep_temperature.then(|| body("0.25"));
+    assert_eq!(fields.get("temperature"), temperature.as_ref());
+}
+
+#[rstest]
+#[case::inherited("", "", r#","image_config":{"aspect_ratio":"4:3"},"top_k":17"#)]
+#[case::null(
+    "",
+    r#","image_config":null,"top_k":null"#,
+    r#","image_config":{"aspect_ratio":"4:3"},"top_k":17"#
+)]
+#[case::caller(
+    "",
+    r#","image_config":{"aspect_ratio":"3:2"},"top_k":0"#,
+    r#","image_config":{"aspect_ratio":"3:2"},"top_k":0"#
+)]
+#[case::router_drop(", additional_drop_params: [image_config, top_k]", "", "")]
+#[case::caller_drop(
+    "",
+    r#","additional_drop_params":["top_k"]"#,
+    r#","image_config":{"aspect_ratio":"4:3"}"#
+)]
+#[tokio::test]
+async fn generation_router_options(
+    #[case] policy: &str,
+    #[case] caller: &str,
+    #[case] expected: &str,
+) {
+    let defaults = format!(
+        "image_config: {{aspect_ratio: '4:3'}}, top_k: 17, provider: {{order: [google]}}, \
+         api_key: sk-router, azure_ad_token: private, Authorization: secret, \
+         watsonx_region_name: west, prompt_cache_key: sunrise, \
+         metadata: {{tag: internal}}, mock_response: hidden, num_retries: 2, \
+         model_group: internal, Custom_LLM_Provider: test, \
+         routing_strategy_args: {{ttl: 4}}, specific_deployment: true, \
+         routing_decision: internal, router_settings_override: {{timeout: 1}}{policy}"
+    );
+    let fields = router_generation("", &defaults, caller).await;
+    let wanted = format!(
+        r#"{{"model":"google/gemini-2.5-flash-image","messages":[{{"role":"user","content":"paint"}}],"provider":{{"order":["google"]}},"prompt_cache_key":"sunrise","top_p":0.8,"temperature":0.25{expected}}}"#
+    );
+    assert_eq!(
+        fields,
+        serde_json::from_str::<ImageParams>(&wanted).unwrap()
+    );
+}
+
+async fn router_generation(deployment: &str, defaults: &str, caller: &str) -> ImageParams {
     let serving = answering(OPENROUTER_REPLY);
     let yaml = format!(
         r#"model_list:
@@ -129,7 +179,7 @@ general_settings:
   master_key: sk-test
 router_settings:
   num_retries: 0
-  default_litellm_params: {{top_p: 0.4{policy}}}
+  default_litellm_params: {{{defaults}}}
 "#,
         serving.address
     );
@@ -143,10 +193,8 @@ router_settings:
         .unwrap();
     assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
     let sent = serving.finish().unwrap();
-    let fields = serde_json::from_str::<ImageParams>(&sent.body).unwrap();
-    assert_eq!(fields.get("top_p"), expected.map(body).as_ref());
-    let temperature = keep_temperature.then(|| body("0.25"));
-    assert_eq!(fields.get("temperature"), temperature.as_ref());
+    assert_bearer(&sent.head, "dummy");
+    serde_json::from_str(&sent.body).unwrap()
 }
 
 // an unknown quality adds no image_size and a reply without usage reports no cost
