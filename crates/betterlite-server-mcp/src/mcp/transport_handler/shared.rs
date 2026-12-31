@@ -4,6 +4,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
+use futures_util::FutureExt as _;
 use secrecy::SecretString;
 
 use crate::mcp::auth_challenge::preemptive::{PreemptiveInput, preemptive_challenge};
@@ -20,6 +21,7 @@ pub struct RequestFacts {
     pub base_url: String,
     pub route_path: String,
     pub root_path: String,
+    pub effective_root_path: String,
 }
 
 pub(super) struct AuthInputs<'request> {
@@ -82,6 +84,7 @@ pub(super) fn view_scope<'request>(
         base_url: &facts.base_url,
         route_path: &facts.route_path,
         root_path: &facts.root_path,
+        effective_root_path: &facts.effective_root_path,
         headers,
     };
     let scope = RequestScope {
@@ -107,6 +110,7 @@ pub(super) async fn run_challenges<Ports>(
 where
     Ports: ChallengePorts,
 {
+    // Both HTTP transports await these checks. Keep the ports' future types out of both handlers.
     preemptive_challenge(
         ports,
         &PreemptiveInput {
@@ -118,8 +122,11 @@ where
             raw_headers: inputs.raw,
         },
     )
+    .boxed()
     .await?;
-    check_passthrough_auth(ports, &inputs.view_scope.view, &inputs.view_scope.scope).await
+    check_passthrough_auth(ports, &inputs.view_scope.view, &inputs.view_scope.scope)
+        .boxed()
+        .await
 }
 
 pub(super) fn header_map(pairs: &[(String, String)]) -> HeaderMap {
