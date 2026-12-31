@@ -1,6 +1,7 @@
 use std::num::TryFromIntError;
 use std::sync::{Mutex, PoisonError};
 
+use betterlite_config::types::ModelDeployment;
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
@@ -19,7 +20,7 @@ use betterlite_provider::api::image_contracts::generation::{
 };
 use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
 
-use super::super::seam::{Kept, RouteImageOperations, configured_secret};
+use super::super::seam::{Kept, RouteImageOperations, configured_secret, outbound_base};
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::api::image_routes::operations) enum OpenRouterCallError {
@@ -33,6 +34,7 @@ pub(in crate::api::image_routes::operations) enum OpenRouterCallError {
 
 // OpenRouterImageGenerationConfig behind B2450's handler; its reply's hidden params wait in kept for the route's cost header
 pub(in crate::api::image_routes::operations) struct OpenRouterGeneration<'call> {
+    pub(in crate::api::image_routes::operations) entry: Option<&'call ModelDeployment>,
     pub(in crate::api::image_routes::operations) auth: ImageHeaders,
     pub(in crate::api::image_routes::operations) kept: &'call Mutex<Option<Kept>>,
     // ChatExecutor's clock, in Unix seconds
@@ -58,7 +60,8 @@ impl BaseImageGenerationConfig for OpenRouterGeneration<'_> {
     }
 
     fn get_complete_url(&self, request: ImageUrlRequest<'_>) -> String {
-        complete_url(request.api_base)
+        let base = request.api_base.map(|url| outbound_base(self.entry, url));
+        complete_url(base.as_deref())
     }
 
     fn validate_environment(&self, request: ImageEnvironment<'_>) -> ImageHeaders {
@@ -128,6 +131,7 @@ pub(super) async fn resolved_config<'call>(
         environment_key.as_ref(),
     );
     Ok(OpenRouterGeneration {
+        entry: operations.entry,
         auth,
         kept: &operations.kept,
         clock: operations.calls.executor.clock,

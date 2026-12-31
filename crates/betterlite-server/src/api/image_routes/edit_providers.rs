@@ -39,7 +39,7 @@ use self::recraft::RecraftEdits;
 use self::stability::StabilityEdits;
 use self::{openai::OpenAiEdits, openrouter::OpenRouterEdits};
 use super::edit_outbound::uploaded;
-use super::operations::{answer::generated, count, text};
+use super::operations::{answer::generated, count, seam::outbound_base, text};
 use super::{ImageCalls, error};
 
 mod azure;
@@ -249,8 +249,8 @@ fn edit_call(
         kwargs.insert(String::from("api_key"), secret);
     }
     if !deployment.api_base.is_empty() {
-        let base = Json::Text(deployment.api_base.clone());
-        kwargs.insert(String::from("api_base"), base);
+        let base = outbound_base(entry, &deployment.api_base);
+        kwargs.insert(String::from("api_base"), Json::Text(base.into_owned()));
     }
     if let Some(version) = entry.and_then(|found| found.litellm_params.api_version.clone()) {
         kwargs.insert(String::from("api_version"), Json::Text(version));

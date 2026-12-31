@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_azure::credentials::source::CallableTokenProvider;
@@ -112,6 +113,23 @@ pub(super) fn not_supported(provider: &str, model: Option<&str>) -> Box<RawExcep
         model,
         Some(provider),
     ))
+}
+
+// ChatDeployment.api_base omits both URL credentials and the query. Only restore the trusted
+// query for OpenRouter's outbound URL, before its config checks for a /chat/completions suffix.
+pub(in crate::api::image_routes) fn outbound_base<'base>(
+    entry: Option<&ModelDeployment>,
+    base: &'base str,
+) -> Cow<'base, str> {
+    let configured = entry.and_then(|item| {
+        let params = &item.litellm_params;
+        params.model.as_deref()?.strip_prefix("openrouter/")?;
+        params.api_base.as_deref()?.split_once('?')
+    });
+    match configured {
+        Some((_, query)) => Cow::Owned(format!("{base}?{query}")),
+        None => Cow::Borrowed(base),
+    }
 }
 
 // a text value of the litellm_params B998 built, such as the api_base the generic arm wrote before any secret

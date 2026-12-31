@@ -17,6 +17,7 @@ use super::{
 fn openrouter_generation_config_answers_its_params() {
     let kept = Mutex::new(None);
     let config = OpenRouterGeneration {
+        entry: None,
         auth: ImageHeaders::new(),
         kept: &kept,
         clock: || 7_u64,
