@@ -389,6 +389,48 @@ async fn database_add_hides_config_spec() {
     database.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn update_claims_pending_alias() {
+    let (database, mut live) = db_registry().await;
+    live.parts.spec_fetcher.validation = false;
+    let pool = database.store().pool.clone().unwrap();
+    let mut tasks = JoinSet::new();
+    let (configured, _) = upstream(&mut tasks, "config").await;
+    let (stored, _) = upstream(&mut tasks, "database").await;
+    let earlier = json!({"archive":{"server_id":"github-id","transport":"http","url":"https://archive.test"}});
+    live.load_servers_from_config(&earlier, None).await.unwrap();
+    let dir = TempDir::new().unwrap();
+    let mut row = aliased_row("github-id", &stored, &operation_spec(&dir, "old").await);
+    live.add(&row).await.unwrap();
+    assert_routes(&live, "github-id", "foo", "old").await;
+    let config_spec = delayed_document(&mut tasks, Document::Search).await;
+    let row_spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let servers = docs_config("docs", &configured, &config_spec.url);
+    let connections = exhaust(&pool).await;
+    let mut load = Box::pin(live.load_servers_from_config(&servers, None));
+    until_notified(load.as_mut(), &config_spec.started).await;
+    row.alias = Some("docs".to_owned());
+    row.spec_path = Some(row_spec.url.clone());
+    let mut update = Box::pin(live.update(&row));
+    until_notified(update.as_mut(), &row_spec.started).await;
+    assert_server_name(&live, "github-id", "docs").await;
+    config_spec.resume.notify_one();
+    until_lookup(load.as_mut(), &pool, 1).await;
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "config");
+    assert_retired(&live, "foo", "old");
+    row_spec.resume.notify_one();
+    update.await.unwrap();
+    assert_routes(&live, "github-id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "database");
+    assert_routes(&live, "id", "docs", "search").await;
+    assert_eq!(invoke(&live, "docs-search").await, "config");
+    drop(connections);
+    load.await.unwrap();
+    tasks.shutdown().await;
+    database.close().await.unwrap();
+}
+
 // Answers each request with the next body and holds the second one, the refresh under test, until resume fires.
 async fn sequenced_spec(tasks: &mut JoinSet<()>, bodies: [&'static str; 3]) -> PendingDocument {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
