@@ -48,6 +48,10 @@ description: |-
   Assert EOF with no later delta, [DONE] or private provider text.
 scope:
   paths:
+    - "crates/betterlite-openai/src/text_completion_transport/stream.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/error.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/tests.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/tests/**"
     - "crates/betterlite-provider/src/vertex_dispatch/gemini.rs"
     - "crates/betterlite-server/src/routes/completions/success_log.rs"
     - "crates/betterlite-server/src/routes/completions/streaming.rs"
@@ -150,5 +154,5 @@ pitfalls:
   - A first-frame error can become a plain HTTP response. Send actual content before the failure to exercise the SSE path.
 review_level: standard
 budget:
-  max_changed_lines: 975
+  max_changed_lines: 1200
   max_new_expects: 0
