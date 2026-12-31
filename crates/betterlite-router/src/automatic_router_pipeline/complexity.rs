@@ -5,7 +5,6 @@ use rand::Rng;
 
 use crate::affinity_claims::AffinityClaims;
 use crate::cache_cost_routing::CacheCostRouting;
-use crate::catalog_updates::catalog::DeploymentCatalog;
 use crate::complexity_pipeline::turn::Semantic;
 use crate::complexity_pipeline::{
     Classifier, ComplexityDecision, DefaultPool, Observations, Pipeline, PipelineError,
@@ -18,8 +17,6 @@ use crate::complexity_scoring::decision::SavingsBaseline;
 use crate::complexity_sessions::ports::{SessionPinCache, SessionRequest};
 use crate::complexity_turn_overrides::keywords::LexicalRules;
 use crate::context_placement::ContextPlacement;
-use crate::context_placement::facts::RouterModelInfo;
-use crate::context_placement::request::RequestCounter;
 use crate::routing_plugins::classify::PluginClassifier;
 use crate::strategy_registration::complexity::ComplexityStrategy;
 use crate::strategy_registration::complexity::classifier::Classifier as Built;
@@ -27,12 +24,9 @@ use crate::tier_definitions::checks::ClassifierKind;
 
 // what ComplexityRouter reads from its router and the gateway on a request; auto_router_preview lends the same set
 pub struct ComplexityPorts<'deps> {
-    pub deployments: &'deps DeploymentCatalog,
-    pub model_info: &'deps dyn RouterModelInfo,
-    pub counter: &'deps dyn RequestCounter,
+    pub placement: &'deps TierPlacement<'deps>,
     pub vision: &'deps dyn VisionLookup,
     pub eligibility: &'deps dyn GroupEligibility,
-    pub claims: &'deps AffinityClaims,
     pub pins: &'deps dyn SessionPinCache,
     pub semantic: Option<&'deps dyn Semantic>,
     pub cache_cost: Option<&'deps CacheCostRouting<'deps>>,
@@ -46,76 +40,48 @@ pub struct ComplexityCall<'call> {
     pub random: &'call mut (dyn Rng + Send),
 }
 
+// Cache costing and the placement gates must read the same tier configuration and output limits.
+#[must_use]
+pub const fn placement<'deps>(
+    strategy: &'deps ComplexityStrategy,
+    context: &'deps ContextPlacement<'deps>,
+    claims: &'deps AffinityClaims,
+) -> TierPlacement<'deps> {
+    TierPlacement {
+        config: &strategy.placement,
+        tiers: &strategy.resolved.tiers,
+        default_model: Some(strategy.default_model.as_str()),
+        context,
+        claims,
+        model_name: strategy.model_name.as_str(),
+        tier_affinity_config: strategy.tier_affinity_config.as_str(),
+        deployment_pin: strategy.sessions.uses_deployment_pin(),
+        session_affinity_ttl_seconds: strategy.sessions.session_affinity_ttl_seconds,
+    }
+}
+
 // ComplexityRouter.async_pre_routing_hook: B366's pipeline over one registered strategy and the ports
 pub async fn decide(
     strategy: &ComplexityStrategy,
     ports: &ComplexityPorts<'_>,
     call: ComplexityCall<'_>,
 ) -> Result<Option<ComplexityDecision>, PipelineError> {
-    let context = ports.context(strategy);
-    let placement = ports.placement(strategy, &context);
-    decide_placed(strategy, ports, call, &placement).await
-}
-
-impl ComplexityPorts<'_> {
-    pub fn context<'run>(&'run self, strategy: &'run ComplexityStrategy) -> ContextPlacement<'run> {
-        ContextPlacement {
-            config: &strategy.context_window,
-            deployments: self.deployments,
-            model_info: self.model_info,
-            counter: self.counter,
-        }
-    }
-
-    pub fn placement<'run>(
-        &'run self,
-        strategy: &'run ComplexityStrategy,
-        context: &'run ContextPlacement<'run>,
-    ) -> TierPlacement<'run> {
-        TierPlacement {
-            config: &strategy.placement,
-            tiers: &strategy.resolved.tiers,
-            default_model: Some(strategy.default_model.as_str()),
-            context,
-            claims: self.claims,
-            model_name: &strategy.model_name,
-            tier_affinity_config: &strategy.tier_affinity_config,
-            deployment_pin: strategy.sessions.uses_deployment_pin(),
-            session_affinity_ttl_seconds: strategy.sessions.session_affinity_ttl_seconds,
-        }
-    }
-}
-
-pub async fn decide_placed(
-    strategy: &ComplexityStrategy,
-    ports: &ComplexityPorts<'_>,
-    call: ComplexityCall<'_>,
-    placement: &TierPlacement<'_>,
-) -> Result<Option<ComplexityDecision>, PipelineError> {
-    let picker = PlacementTierPicker { placement };
     let gates = PlacementGates {
         config: strategy.gates,
         scoring: &strategy.scoring,
-        placement,
-        deployments: ports.deployments,
+        placement: ports.placement,
+        deployments: ports.placement.context.deployments,
         vision: ports.vision,
         turn_settings: &strategy.turns,
         eligibility: ports.eligibility,
-        picker: &picker,
+        picker: &PlacementTierPicker {
+            placement: ports.placement,
+        },
         plugins: strategy.sessions.plugins_configured.0,
         savings_baseline: ports.savings_baseline,
     };
-    route(strategy, ports, &gates, call).await
-}
-
-async fn route(
-    strategy: &ComplexityStrategy,
-    ports: &ComplexityPorts<'_>,
-    gates: &PlacementGates<'_>,
-    call: ComplexityCall<'_>,
-) -> Result<Option<ComplexityDecision>, PipelineError> {
     Pipeline {
-        gates,
+        gates: &gates,
         classifier: classifier(strategy, custom_classifier(strategy).as_ref()),
         plugins: strategy
             .plugins
