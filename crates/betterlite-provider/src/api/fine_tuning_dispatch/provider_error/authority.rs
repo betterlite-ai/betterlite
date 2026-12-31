@@ -56,7 +56,10 @@ pub(super) fn safe_assignment(name: &str, value: &str) -> bool {
 }
 
 // Offset of the end of the first field that closes the user information, up to the next literal boundary.
-fn closing_piece(rest: &str, closes: impl Fn(&str) -> bool) -> Option<usize> {
+fn closing_piece<Closes>(rest: &str, closes: Closes) -> Option<usize>
+where
+    Closes: Fn(&str) -> bool,
+{
     let mut end = 0_usize;
     for piece in rest.split('&') {
         end = end.checked_add(piece.len())?;
@@ -72,8 +75,7 @@ fn closing_piece(rest: &str, closes: impl Fn(&str) -> bool) -> Option<usize> {
     None
 }
 
-// A literal ampersand may also belong to a nested password. The raw userinfo runs to the last literal at-sign
-// before a boundary, so an encoded one counts only when no literal one closes it.
+// A literal at-sign closes a nested password before an encoded one does.
 fn password_field<'text>(input: &'text str, rest: &str) -> Option<(&'text str, &'text str)> {
     let start = input.len().checked_sub(rest.len())?;
     let offset = closing_piece(rest, |piece| {
