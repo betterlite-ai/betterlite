@@ -1,7 +1,7 @@
-use std::array::IntoIter;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::vec::IntoIter;
 
 use async_trait::async_trait;
 use axum::extract::FromRequestParts as _;
@@ -36,7 +36,8 @@ use tokio_rustls::TlsAcceptor;
 
 use super::cooldown_selection::cooldown_state;
 use super::{
-    ANSWER_JSON, Inputs, json, json_request, model_of, object_fields, proxy_seam, router_completion,
+    ANSWER_JSON, AsyncAnswer, Inputs, json, json_request, model_of, object_fields, proxy_seam,
+    router_completion,
 };
 use crate::api::request_intake::{self, IntakeCaller};
 use crate::app::inference::attempt_metadata::tests::logging;
@@ -49,6 +50,8 @@ use crate::state::ServerState;
 
 const SERVER_ERROR: &str = r#"{"error":{"message":"failed","type":"server_error"}}"#;
 const BAD_KEY: &str = r#"{"error":{"message":"invalid key","type":"invalid_request_error","code":"invalid_api_key"}}"#;
+const REJECTED: &str = r#"{"error":{"message":"{\"detail\":[{\"loc\":[\"body\",\"temperature\"],\"msg\":\"extra inputs are not permitted\"}]}","type":"invalid_request_error","param":"temperature","code":"invalid_request_error"}}"#;
+const PROVIDER_TIMEOUT: &str = r#"{"error":{"message":"provider timeout","type":"timeout"}}"#;
 const PRIMARY: &str = r#"{"model":"primary","messages":[{"role":"user","content":"hi"}]}"#;
 const BACKUP: &str = r#"{"model":"backup","messages":[{"role":"user","content":"hi"}]}"#;
 const HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
@@ -236,7 +239,7 @@ struct TimedAttempts {
 }
 
 struct AttemptClock {
-    times: Mutex<IntoIter<i64, 6>>,
+    times: Mutex<IntoIter<i64>>,
     handle: LoggingHandle,
 }
 
@@ -251,16 +254,9 @@ impl FailureClock for AttemptClock {
     }
 }
 
-fn timed_attempts(state: &ServerState, handle: &LoggingHandle, elapsed: bool) -> TimedAttempts {
-    let end = if elapsed { DEADLINE } else { EARLY_TIMEOUT };
-    let times = [
-        PRIMARY_START,
-        PRIMARY_API,
-        PRIMARY_END,
-        BACKUP_START,
-        BACKUP_API,
-        end,
-    ];
+fn timed_attempts(state: &ServerState, handle: &LoggingHandle, backup: &[i64]) -> TimedAttempts {
+    let mut times = vec![PRIMARY_START, PRIMARY_API, PRIMARY_END, BACKUP_START];
+    times.extend_from_slice(backup);
     TimedAttempts {
         inner: logged_target(state),
         clock: Arc::new(AttemptClock {
@@ -290,10 +286,13 @@ impl CallTarget for TimedAttempts {
         let state = handle.state.lock().unwrap();
         assert!(state.model_call_details.contains_key("api_call_start_time"));
         let window = CallWindow::from_logging(&state, None);
-        self.starts
-            .lock()
-            .unwrap()
-            .push(window.started.unwrap().timestamp());
+        let mut starts = self.starts.lock().unwrap();
+        let status = if starts.is_empty() { 500_u16 } else { 408_u16 };
+        assert_eq!(
+            answer.as_ref().unwrap_err().class.metadata().status_code,
+            status
+        );
+        starts.push(window.started.unwrap().timestamp());
         answer
     }
 
@@ -440,11 +439,7 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
 ) {
     let upstream = serve_each(vec![
         reply("500 Internal Server Error", &HEADERS, SERVER_ERROR),
-        reply(
-            "408 Request Timeout",
-            &HEADERS,
-            r#"{"error":{"message":"provider timeout","type":"timeout"}}"#,
-        ),
+        reply("408 Request Timeout", &HEADERS, PROVIDER_TIMEOUT),
     ])
     .unwrap();
     let source = format!(
@@ -453,7 +448,8 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
     );
     let state = cooldown_state(&source);
     let handle = logging(0.0_f64);
-    let attempts = Arc::new(timed_attempts(&state, &handle, elapsed));
+    let end = if elapsed { DEADLINE } else { EARLY_TIMEOUT };
+    let attempts = Arc::new(timed_attempts(&state, &handle, &[BACKUP_API, end]));
     let completion = timed_router(&state, Arc::clone(&attempts), elapsed);
     let request = intake_request(&state, header).await;
     let error = completion
@@ -470,4 +466,149 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
     let cooling = runtime.cooldowns.local_cooling_ids(&ids).unwrap();
     assert_eq!(cooling.is_empty(), expected == 0);
     assert_deadline(&handle, header.is_some(), &attempts);
+}
+
+#[tokio::test]
+async fn fallback_cooldown_transformed_resend_gets_its_own_timeout_window() {
+    let upstream = serve_each(vec![
+        reply("500 Internal Server Error", &HEADERS, SERVER_ERROR),
+        reply("422 Unprocessable Entity", &HEADERS, REJECTED),
+        reply("408 Request Timeout", &HEADERS, PROVIDER_TIMEOUT),
+    ])
+    .unwrap();
+    let groups = config(upstream.address);
+    let source = format!("{groups}  allowed_fails: 0\nlitellm_settings: {{drop_params: true}}\n");
+    let state = cooldown_state(&source);
+    let handle = logging(0.0_f64);
+    // The 422 takes 80 seconds and the resend takes 30, each inside the caller's 100 seconds.
+    let backup = [BACKUP_START, BACKUP_API, EARLY_TIMEOUT];
+    let attempts = Arc::new(timed_attempts(&state, &handle, &backup));
+    let completion = timed_router(&state, Arc::clone(&attempts), false);
+    let mut request = intake_request(&state, Some("100")).await;
+    request.insert("temperature".to_owned(), json("0.5"));
+    let error = completion
+        .acompletion(request, Some(&handle), None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.class.metadata().status_code, 500);
+    let sent = upstream.finish().unwrap();
+    let initial = json_request(&sent[1].body);
+    let resent = json_request(&sent[2].body);
+    assert_eq!(model_of(&initial), "gpt-4o-mini");
+    assert_eq!(model_of(&resent), "gpt-4o-mini");
+    assert_eq!(initial["temperature"], json("0.5"));
+    assert!(!resent.contains_key("temperature"));
+    assert_deadline(&handle, true, &attempts);
+    let runtime = state.token_limits.as_ref().unwrap();
+    assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 1);
+    let ids = [String::from("dep-backup")];
+    assert_eq!(runtime.cooldowns.local_cooling_ids(&ids).unwrap(), ids);
+}
+
+#[tokio::test]
+async fn fallback_cooldown_preparation_failure_has_no_api_start() {
+    let upstream = serve_each(vec![reply(
+        "500 Internal Server Error",
+        &HEADERS,
+        SERVER_ERROR,
+    )])
+    .unwrap();
+    let target = r#"{model: backup, api_key: "invalid\nheader"}"#;
+    let backup = "api_base: 'http://127.0.0.1:1/v1'";
+    let state = cooldown_state(&config_with_backup(upstream.address, backup, target));
+    let completion = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0_f64);
+    let error = completion
+        .acompletion(json_request(PRIMARY), Some(&handle), None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.class.metadata().status_code, 500);
+    assert_eq!(upstream.finish().unwrap().len(), 1);
+    let logged = handle.state.lock().unwrap();
+    let info = object_fields(&logged.litellm_params["model_info"]);
+    assert_eq!(info["original_model_id"], json(r#""dep-backup""#));
+    assert_eq!(logged.custom_llm_provider.as_deref(), Some("openai"));
+    assert!(
+        !logged
+            .model_call_details
+            .contains_key("api_call_start_time")
+    );
+}
+
+#[rstest]
+#[case::buffered(false)]
+#[case::streamed(true)]
+#[tokio::test]
+async fn fallback_cooldown_returns_the_successful_resend(#[case] stream: bool) {
+    let success = if stream {
+        let events = concat!(
+            r#"data: {"id":"c","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#,
+            "\n\ndata: [DONE]\n\n"
+        );
+        reply("200 OK", &[("content-type", "text/event-stream")], events)
+    } else {
+        reply("200 OK", &HEADERS, ANSWER_JSON)
+    };
+    let upstream = serve_each(vec![
+        reply("422 Unprocessable Entity", &HEADERS, REJECTED),
+        success,
+    ])
+    .unwrap();
+    let groups = config(upstream.address);
+    let state = cooldown_state(&format!(
+        "{groups}litellm_settings: {{drop_params: true}}\n"
+    ));
+    let completion = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0_f64);
+    handle.state.lock().unwrap().stream = Some(stream);
+    let mut request = json_request(BACKUP);
+    request.insert("stream".to_owned(), Json::Bool(stream));
+    request.insert("temperature".to_owned(), json("0.5"));
+    let result = completion
+        .acompletion(request, Some(&handle), None)
+        .await
+        .unwrap();
+    assert_eq!(matches!(result, AsyncAnswer::Stream(_)), stream);
+    let sent = upstream.finish().unwrap();
+    assert_eq!(json_request(&sent[0].body)["temperature"], json("0.5"));
+    assert!(!json_request(&sent[1].body).contains_key("temperature"));
+    let runtime = state.token_limits.as_ref().unwrap();
+    assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 0);
+}
+
+#[rstest]
+#[case::disabled(false, 1)]
+#[case::one_resend(true, 2)]
+#[tokio::test]
+async fn fallback_cooldown_limits_422_resends_to_the_drop_params_policy(
+    #[case] enabled: bool,
+    #[case] allowed: usize,
+) {
+    let mut replies = vec![reply("422 Unprocessable Entity", &HEADERS, REJECTED); allowed];
+    replies.push(reply("200 OK", &HEADERS, ANSWER_JSON));
+    let upstream = serve_each(replies).unwrap();
+    let groups = config(upstream.address);
+    let settings = format!("{groups}litellm_settings: {{drop_params: {enabled}}}\n");
+    let state = cooldown_state(&settings);
+    let completion = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0_f64);
+    let mut request = json_request(BACKUP);
+    request.insert("temperature".to_owned(), json("0.5"));
+    let rejection = completion
+        .acompletion(request, Some(&handle), None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        rejection.failed_deployment_id.as_deref(),
+        Some("dep-backup")
+    );
+    completion
+        .acompletion(json_request(PRIMARY), None, None)
+        .await
+        .unwrap();
+    let sent = upstream.finish().unwrap();
+    assert_eq!(model_of(&json_request(&sent[allowed].body)), "gpt-4o");
 }
