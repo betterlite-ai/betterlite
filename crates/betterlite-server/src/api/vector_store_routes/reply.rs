@@ -90,41 +90,42 @@ impl From<Failure> for GenericError {
     }
 }
 
-pub(super) fn respond(
-    call: &Call<'_>,
-    route: RouteType,
-    prepared: &PreCallOutput,
-    result: Result<Field, Failure>,
-) -> Response {
-    match result {
-        Err(error @ (Failure::MissingId | Failure::InvalidField { .. })) => {
-            detail_response(400, &error.to_string())
-        }
-        Err(Failure::Unavailable) => internal_error(),
-        Err(error @ (Failure::Read(_) | Failure::Write(_))) => {
-            let failure = GenericError::from(error);
-            let mut provider = ProviderFailure::from_class(&failure.class());
-            provider.message = "the vector store provider request failed".to_owned();
-            failed(call, prepared, &provider, failure)
-        }
-        Ok(body) => projection::success(call.state, call.key, route, prepared, body),
-    }
+pub(super) enum Reply {
+    Direct(Result<Field, Failure>),
+    Routed(Result<Field, GenericError>),
 }
 
-pub(super) fn routed(
-    call: &Call<'_>,
-    route: RouteType,
-    prepared: &PreCallOutput,
-    result: Result<Field, GenericError>,
-) -> Response {
-    match result {
-        Ok(body) => projection::success(call.state, call.key, route, prepared, body),
-        Err(error) => {
-            let mut provider = ProviderFailure::from_class(&error.class());
-            let redactor = &call.state.server.executor.redactor;
-            provider.message = redactor.redact_string(&provider.message);
-            failed(call, prepared, &provider, error)
-        }
+impl Reply {
+    pub(super) fn respond(
+        self,
+        call: &Call<'_>,
+        route: RouteType,
+        prepared: &PreCallOutput,
+    ) -> Response {
+        let (error, routed) = match self {
+            Self::Direct(Ok(body)) | Self::Routed(Ok(body)) => {
+                return projection::success(call.state, call.key, route, prepared, body);
+            }
+            Self::Direct(Err(error @ (Failure::MissingId | Failure::InvalidField { .. }))) => {
+                return detail_response(400, &error.to_string());
+            }
+            Self::Direct(Err(Failure::Unavailable)) => return internal_error(),
+            Self::Direct(Err(error @ (Failure::Read(_) | Failure::Write(_)))) => {
+                (GenericError::from(error), false)
+            }
+            Self::Routed(Err(error)) => (error, true),
+        };
+        let mut provider = ProviderFailure::from_class(&error.class());
+        provider.message = if routed {
+            call.state
+                .server
+                .executor
+                .redactor
+                .redact_string(&provider.message)
+        } else {
+            "the vector store provider request failed".to_owned()
+        };
+        failed(call, prepared, &provider, error)
     }
 }
 

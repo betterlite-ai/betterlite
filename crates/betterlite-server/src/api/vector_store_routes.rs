@@ -28,6 +28,7 @@ use serde::Deserialize;
 
 use self::executor::Action;
 use self::provider::Provider;
+use self::reply::Reply;
 use super::anthropic_messages_routes::errors::blocked::decision_json;
 use super::responses_read_routes::error::pre_call_failure;
 use super::vector_file_routes::failure::detail_response;
@@ -174,7 +175,7 @@ impl Call<'_> {
             .state
             .route_store(action, self.key, &prepared.data, &fields);
         if let Some(result) = Box::pin(routed).await {
-            return reply::routed(self, route_type, &prepared, result);
+            return Reply::Routed(result).respond(self, route_type, &prepared);
         }
         let logging = Mutex::new(prepared.logging);
         let provider = Provider {
@@ -184,7 +185,7 @@ impl Call<'_> {
         let direct = sdk::invoke(&provider, action, JsonValue::Object(fields), &logging);
         let result = Box::pin(direct).await;
         prepared.logging = logging.into_inner().unwrap_or_else(PoisonError::into_inner);
-        reply::respond(self, route_type, &prepared, result)
+        Reply::Direct(result).respond(self, route_type, &prepared)
     }
 }
 
