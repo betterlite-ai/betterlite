@@ -1,3 +1,4 @@
+mod by_id;
 pub mod failure;
 mod tests;
 
@@ -22,6 +23,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
+use self::by_id::by_id_read;
 use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
@@ -214,7 +216,7 @@ impl MessagesRouting for RouterRouting {
 }
 
 impl RouterRouting {
-    // the table's call takes no logging handle, so a table route type runs on the handle its executor builds
+    // moderation's handler hands route_request no logging object, so only a by-id read needs the caller's handle the table's call drops
     async fn dispatch(
         &self,
         request: RequestMap,
@@ -229,7 +231,11 @@ impl RouterRouting {
             RouterTarget::Table {
                 call_type,
                 call_types,
-            } => Box::pin(call_types.call(call_type, request)).await,
+            } if *call_type == "moderation" => Box::pin(call_types.call(call_type, request)).await,
+            RouterTarget::Table {
+                call_type,
+                call_types,
+            } => Box::pin(by_id_read(call_types, call_type, request, scope)).await,
         }
     }
 }

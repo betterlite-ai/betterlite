@@ -29,6 +29,7 @@ use crate::app::inference::router_calls::responses_read_executors::route::route_
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::routes::tests::state_in;
+use crate::state::ServerState;
 
 const GET_BODY: &str = r#"{"id":"resp_read","model":"read-model","object":"response","created_at":1,"status":"completed","output":[]}"#;
 const CANCEL_BODY: &str = r#"{"id":"resp_read","model":"read-model","object":"response","created_at":2,"status":"cancelled","output":[]}"#;
@@ -274,6 +275,28 @@ fn supplied_logging(call_id: &str) -> LoggingState {
     .unwrap()
 }
 
+// route_request's GET on the proxy's logging object; the call id _hidden_params names
+async fn stamped_call_id(state: &Arc<ServerState>, args: &str) -> Option<String> {
+    let logging = Arc::new(Mutex::new(supplied_logging("supplied-call")));
+    let data = serde_json::from_str(args).unwrap();
+    let outcome = Box::pin(route_request(
+        state,
+        "aget_responses",
+        data,
+        true,
+        Some(&logging),
+    ))
+    .await
+    .unwrap();
+    let MessagesOutcome::Message { hidden, .. } = outcome else {
+        panic!("the read answered a stream");
+    };
+    hidden
+        .get("litellm_call_id")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned)
+}
+
 // with no router installed, a caller api_key sends route_request to the executor on the caller's logging object, so the stamped call id is its own
 #[tokio::test]
 async fn read_executors_direct_read_stamps_the_supplied_logging() {
@@ -295,22 +318,10 @@ async fn read_executors_direct_read_stamps_the_supplied_logging() {
     .load("model_list: []\n")
     .unwrap();
     let state = state_in(&config, lookup);
-    let logging = Arc::new(Mutex::new(supplied_logging("supplied-call")));
-    let data = serde_json::from_str(DIRECT_ARGS).unwrap();
-    let outcome = Box::pin(route_request(
-        &state,
-        "aget_responses",
-        data,
-        true,
-        Some(&logging),
-    ))
-    .await
-    .unwrap();
-    let MessagesOutcome::Message { hidden, .. } = outcome else {
-        panic!("the read answered a stream");
-    };
     assert_eq!(
-        hidden.get("litellm_call_id").and_then(JsonValue::as_str),
+        Box::pin(stamped_call_id(&state, DIRECT_ARGS))
+            .await
+            .as_deref(),
         Some("supplied-call")
     );
     let sent = upstream.finish().unwrap();
@@ -319,4 +330,28 @@ async fn read_executors_direct_read_stamps_the_supplied_logging() {
         "{}",
         sent.line
     );
+}
+
+// with a router installed, the by-id read runs the router's call with fallbacks on the caller's logging object, not on one built from litellm_call_id
+#[tokio::test]
+async fn read_executors_routed_read_stamps_the_supplied_logging() {
+    let upstream = serve(
+        reply("200 fixture", &JSON_HEADERS, GET_BODY),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = installed(&read_config(upstream.address));
+    assert_eq!(
+        Box::pin(stamped_call_id(&state, READ_ARGS))
+            .await
+            .as_deref(),
+        Some("supplied-call")
+    );
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.line.starts_with("GET /v1/responses/resp_read"),
+        "{}",
+        sent.line
+    );
+    assert!(sent.head.contains("deployment-key"), "{}", sent.head);
 }
