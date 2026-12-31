@@ -44,6 +44,12 @@ const SCORES: &str = r#"[{"index":0,"delta":{},"logprobs":{"content":[]}}]"#;
 const SCORED_ROLE: &str = r#"[{"index":0,"delta":{"role":"assistant"},"logprobs":{"content":[]}}]"#;
 const TOOLS: &str = r#"[{"index":0,"delta":{"tool_calls":[]}}]"#;
 const PAIR: &str = r#"[{"index":0,"delta":{"role":"assistant","content":"b"}},{"index":1,"delta":{"content":"c"}}]"#;
+const EMPTY_IMAGES: &str = r#"[{"index":1,"delta":{"images":[]}}]"#;
+const INDEXED_IMAGE: &str = r#"[{"index":1,"delta":{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#;
+const IMAGE: &str = r#"[{"index":0,"delta":{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#;
+const IMAGE_FRAME: &str = r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]}"#;
+const TOOL_IMAGE: &str = r#"[{"index":1,"delta":{"tool_calls":[{"index":0,"id":"t","type":"function","function":{"name":"draw","arguments":"{}"}}],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#;
+const FUNCTION_IMAGE: &str = r#"[{"index":1,"delta":{"function_call":{"name":"draw","arguments":"{}"},"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#;
 
 fn send(usage: &mut Accumulator, frame: Frame<'_>) -> Option<JsonObject> {
     let (choices, report, tier) = match frame {
@@ -455,10 +461,68 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
 )]
 #[case::open_tools_with_images(
     Open,
-    &[Choices(r#"[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t"}],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#)],
-    &[Some(r#"[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t"}],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#)],
+    &[Choices(TOOL_IMAGE)],
+    &[Some(TOOL_IMAGE)],
     Open,
     &[Choices(STOP)]
+)]
+#[case::open_text_with_images(
+    Open,
+    &[Choices(r#"[{"index":1,"delta":{"role":"assistant","content":"b","images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]},"finish_reason":"length"},{"index":0,"delta":{"content":"c"}}]"#)],
+    &[Some(r#"[{"index":1,"delta":{"content":"b","images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}},{"index":0,"delta":{"content":"c"}}]"#)],
+    Pending("length"),
+    &[Choices(LENGTH)]
+)]
+#[case::open_function_with_images(
+    Open,
+    &[Choices(FUNCTION_IMAGE)],
+    &[Some(FUNCTION_IMAGE)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::open_empty_images(Open, &[Choices(EMPTY_IMAGES)], &[Some(EMPTY)], Open, &[Choices(STOP)])]
+#[case::priced_new_empty_images(New, &[Priced(EMPTY_IMAGES)], &[Some(ROLE)], Open, &[Choices(STOP), Usage])]
+#[case::pending_image(
+    Pending("length"),
+    &[Choices(INDEXED_IMAGE), Usage],
+    &[Some(IMAGE), None],
+    Pending("length"),
+    &[Choices(LENGTH), Usage]
+)]
+#[case::late_image(
+    Stopped("stop"),
+    &[Choices(INDEXED_IMAGE), Usage],
+    &[Some(IMAGE), None],
+    Stopped("stop"),
+    &[Usage]
+)]
+#[case::open_audio(
+    Open,
+    &[Choices(r#"[{"index":1,"delta":{"content":"","audio":{"id":"a","data":"AAAA","expires_at":99,"transcript":"hi"}}},{"index":0,"delta":{"role":"assistant"}}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"audio":{"id":"a","data":"AAAA","expires_at":99,"transcript":"hi"}}}]"#)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::copied_empty_images(
+    New,
+    &[Choices(r#"[{"index":0,"delta":{"content":"b","images":[]}},{"index":1,"delta":{"content":"c","images":[]}}]"#)],
+    &[Some(PAIR)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::media_secondary_content(
+    Open,
+    &[Choices(r#"[{"index":0,"delta":{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}},{"index":1,"delta":{"content":"c"},"finish_reason":"stop"}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}},{"index":1,"delta":{"content":"c"}}]"#)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::first_image_with_reason(
+    New,
+    &[Choices(r#"[{"index":1,"delta":{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]},"finish_reason":"length"}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"role":"assistant","images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#)],
+    Pending("length"),
+    &[Choices(LENGTH)]
 )]
 fn chunk_states(
     #[case] before: State,
@@ -542,6 +606,9 @@ fn configured_empty_stream_closes_with_stop() {
     &[(Usage, None)]
 )]
 #[case::open_tools(Open, Tiered(TOOLS), None, &[(Choices(STOP), None), (Usage, None)])]
+#[case::open_image(Open, Tiered(INDEXED_IMAGE), Some(IMAGE_FRAME), &[(Choices(STOP), None), (Usage, None)])]
+#[case::pending_image(Pending("length"), Tiered(INDEXED_IMAGE), Some(IMAGE_FRAME), &[(Choices(LENGTH), None), (Usage, None)])]
+#[case::late_image(Stopped("stop"), Tiered(INDEXED_IMAGE), Some(IMAGE_FRAME), &[(Usage, None)])]
 fn tiered_priced_frames(
     #[case] before: State,
     #[case] provider: Frame<'static>,

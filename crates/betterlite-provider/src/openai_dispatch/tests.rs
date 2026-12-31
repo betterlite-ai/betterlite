@@ -485,7 +485,7 @@ fn later_counts_keep_provider_fields_and_cache_breakdown() {
 #[case::role(r#"{"role":"assistant"}"#)]
 #[case::refusal(r#"{"refusal":"denied"}"#)]
 #[case::reasoning(r#"{"reasoning_content":"why"}"#)]
-#[case::tools(r#"{"tool_calls":[{"index":0,"id":"tool"}]}"#)]
+#[case::tools(r#"{"tool_calls":[{"index":0,"id":"tool","type":"function","function":{"name":"draw","arguments":"{}"}}]}"#)]
 #[case::function(r#"{"function_call":{"arguments":"args"}}"#)]
 #[case::thinking(r#"{"thinking_blocks":[{"type":"thinking","thinking":"why"}]}"#)]
 #[case::extension(r#"{"provider_specific_fields":{"citations":["a"]}}"#)]
@@ -680,7 +680,7 @@ fn report_supplies_reasoning_and_cache_details() {
 
 #[rstest]
 #[case::reasoning(r#"{"reasoning_content":"hello"}"#, Some(1))]
-#[case::tools(r#"{"tool_calls":[{"id":"call","index":0}]}"#, None)]
+#[case::tools(r#"{"tool_calls":[{"id":"call","index":0,"type":"function","function":{"name":"draw","arguments":"{}"}}]}"#, None)]
 fn grafted_details_observe_the_delta(#[case] delta: &str, #[case] expected: Option<i64>) {
     let mut usage = Accumulator::default();
     let choices = format!(r#"[{{"index":0,"delta":{delta}}}]"#);
