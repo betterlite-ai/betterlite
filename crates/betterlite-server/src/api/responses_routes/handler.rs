@@ -66,6 +66,17 @@ pub(super) struct CreateCaller {
     pub(super) polled: bool,
 }
 
+impl CreateCaller {
+    fn mcp_caller(&self, source_key: Option<&UserAPIKeyAuth>) -> Option<Arc<Caller>> {
+        source_key.map(|auth| {
+            Arc::new(Caller {
+                auth: auth.clone(),
+                address: self.address.clone(),
+            })
+        })
+    }
+}
+
 pub(super) struct Planned {
     pub(super) create: ResponsesCreateCall,
     pub(super) provider: Provider,
@@ -162,10 +173,23 @@ fn plan<'state>(
     let (create, deployment) = prepare_call(state, data, context)?;
     let server = &state.server;
     let source_key = context.and_then(|value| value.principal.source_key.0.as_ref());
-    // built before the call, so a logging wiring that fails to start costs no provider call
     let exit =
         SuccessExit::for_server(server).map_err(|error| Box::new(internal(&error.to_string())))?;
-    let (provider, hooks) = plan_provider(state, deployment, caller, source_key)?;
+    let key = default_management_auth(source_key)
+        .map_err(|error| Box::new(internal(&error.to_string())))?;
+    let hooks = RouteHooks::for_key(server, key, &caller.headers, CallType::Aresponses);
+    let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
+        .map_err(|error| Box::new(internal(&error.to_string())))?;
+    let provider = Provider {
+        caller: caller.mcp_caller(source_key),
+        auth: hooks.key.clone(),
+        server: Arc::clone(server),
+        deployment: deployment.clone(),
+        chat: state.chat.clone(),
+        tool_calls: request_tool_calls(server, source_key),
+        bridged: BridgedReply::default(),
+        sdk: Arc::new(sdk),
+    };
     let planned = Planned {
         create,
         provider,
@@ -178,37 +202,6 @@ fn plan<'state>(
         },
     };
     Ok((planned, deployment))
-}
-
-fn plan_provider(
-    state: &CreateState,
-    deployment: &ChatDeployment,
-    caller: &CreateCaller,
-    source_key: Option<&UserAPIKeyAuth>,
-) -> Result<(Provider, RouteHooks), Box<Response>> {
-    let server = &state.server;
-    let key = default_management_auth(source_key)
-        .map_err(|error| Box::new(internal(&error.to_string())))?;
-    let hooks = RouteHooks::for_key(server, key, &caller.headers, CallType::Aresponses);
-    // one read of the SDK callback list per request, shared by the attempt and its agentic follow-ups
-    let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
-        .map_err(|error| Box::new(internal(&error.to_string())))?;
-    let provider = Provider {
-        caller: source_key.map(|auth| {
-            Arc::new(Caller {
-                auth: auth.clone(),
-                address: caller.address.clone(),
-            })
-        }),
-        auth: hooks.key.clone(),
-        server: Arc::clone(server),
-        deployment: deployment.clone(),
-        chat: state.chat.clone(),
-        tool_calls: request_tool_calls(server, source_key),
-        bridged: BridgedReply::default(),
-        sdk: Arc::new(sdk),
-    };
-    Ok((provider, hooks))
 }
 
 fn prepare_call<'state>(

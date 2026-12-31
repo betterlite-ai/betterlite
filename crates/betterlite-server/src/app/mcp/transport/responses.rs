@@ -8,32 +8,35 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::{
     bridge::Created,
     call::ResponsesCreateCall,
-    error::{CreateError, InterceptionError},
+    error::{CreateError, InterceptionCause, InterceptionError},
 };
 use betterlite_core::api::responses_create_http::service::CreateLive;
+use betterlite_core::api::responses_mcp_discovery::{
+    records::ResponsesMcpDiscoveryInput, service::ResponsesMcpDiscovery,
+};
 use betterlite_core::api::responses_mcp_events::{
     event::StreamEvent,
     list_tools::{DiscoveredTool, ServerEntry, ToolAttribute, create_mcp_list_tools_events},
 };
 use betterlite_core::api::responses_mcp_selection::tools::{
-    McpToolConfig, deduplicate_mcp_tools, filter_by_allowed_tools, proxy_path_mcp_name,
+    LITELLM_PROXY_PREFIX, McpToolConfig, proxy_path_mcp_name,
 };
 use betterlite_core::api::responses_mcp_tool_selection::should_auto_execute_tools;
-use betterlite_core::api::responses_parameters::mcp_headers::extract_mcp_headers;
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_mcp::tools::schemas::{McpTool, mcp_tool_to_responses_api};
 use betterlite_openai::api::responses_event_records::event_types::{Extra, OutputItemDoneEvent};
 use betterlite_openai::api::responses_shapes::wire::{WireDecodeLimits, decode_responses_shapes};
-use betterlite_server_mcp::mcp::ops_auth::HeaderInput;
-use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, ListingCall};
 use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
 use percent_encoding::percent_decode_str;
-use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use self::listing::AppListing;
 use super::{McpState, Ports, mounted_backend};
+use crate::app::mcp::llm_tools::McpLlmTools;
 use crate::state::ServerState;
+
+mod listing;
 
 pub(crate) struct Caller {
     pub(crate) auth: UserAPIKeyAuth,
@@ -72,63 +75,58 @@ pub(crate) async fn discover(
         .map_err(|_error| CreateError::Field {
             field: "tools.server_url",
             expected: "a UTF-8 server name",
-        })?;
-    let Some(ports) = backend(state, &name, principal).await else {
+        })?
+        .into_owned();
+    let Some(ports) = mounted_backend(&McpState::shared(state).backend) else {
         return Ok(None);
     };
-    let names = [name.into_owned()];
-    let tools = list(&ports, principal, &names, &config, call).await?;
-    let separator = &ports.mcp.core.registry.prefixes.separator;
-    let filtered = filter_by_allowed_tools(&tools, &[config], separator);
-    let (unique, _servers) = deduplicate_mcp_tools(&filtered, &names, separator);
-    plan(call, transcode(tool)?, &unique, generate()).map(Some)
-}
-
-async fn backend(state: &Arc<ServerState>, name: &str, caller: &Caller) -> Option<Arc<Ports>> {
-    let ports = mounted_backend(&McpState::shared(state).backend)?;
-    ports
-        .server_by_name(name, caller.address.as_deref())
-        .await
-        .then_some(ports)
+    // A registered app must reach the IP-scoped listing even on denial, never fall back to unscoped discovery.
+    if !ports.server_by_name(&name, None).await {
+        return Ok(None);
+    }
+    let tools = list(&ports, principal, name, config, call).await?;
+    plan(call, transcode(tool)?, &tools, generate()).map(Some)
 }
 
 async fn list(
     ports: &Ports,
     caller: &Caller,
-    names: &[String],
-    config: &McpToolConfig,
+    name: String,
+    config: McpToolConfig,
     call: &ResponsesCreateCall,
 ) -> Result<Vec<McpTool>, CreateError> {
-    let header = &ports.state.config.sections.mcp_client_side_auth.header_name;
-    let secrets = call.kwargs.get("secret_fields");
-    let headers = extract_mcp_headers(secrets, Some(&[transcode(config)?]), header)?;
-    let raw: Vec<_> = headers
-        .raw_headers
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(key, value)| (key, SecretString::from(value)))
-        .collect();
-    let request = ListingCall {
-        names: Some(names),
-        headers: HeaderInput {
-            auth: Some(&caller.auth),
-            raw: &raw,
-            per_server: headers.server_auth_headers.as_ref(),
-            fallback: headers.auth_header.as_ref(),
-            oauth: headers.oauth2_headers.as_ref(),
-            scope: None,
-        },
-        client_ip: caller.address.as_deref(),
-        proxy_mode: false,
+    let mut gateway = McpLlmTools::from_state(&ports.state);
+    gateway.snapshot(&ports.mcp).await;
+    let url = format!("{LITELLM_PROXY_PREFIX}{name}");
+    let listing = AppListing {
+        ports,
+        caller,
+        gateway: &gateway,
+        names: [name],
     };
-    let result = ports.list_tools(request, true).await.map_err(|error| {
-        tracing::warn!(%error, "MCP app discovery failed");
-        InterceptionError {
-            message: "MCP app discovery failed".to_owned(),
-            source: None,
-        }
-    })?;
-    Ok(transcode(&result.tools)?)
+    let service = ResponsesMcpDiscovery::new(
+        listing,
+        gateway.clone(),
+        gateway.clone(),
+        gateway.settings.clone(),
+        ApiLimits::default(),
+    );
+    let input = ResponsesMcpDiscoveryInput {
+        request: transcode(&call.kwargs)?,
+        tools: vec![config.clone()],
+        gateway_tools: vec![McpToolConfig {
+            server_url: Some(url),
+            ..config
+        }],
+        permission_context: None,
+    };
+    let result = Box::pin(service.discover(&input))
+        .await
+        .map_err(|error| InterceptionError {
+            message: error.to_string(),
+            source: Some(Box::new(InterceptionCause::Discovery(error))),
+        })?;
+    Ok(result.tools)
 }
 
 fn plan(

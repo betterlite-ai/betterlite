@@ -458,12 +458,7 @@ async fn discovery_uses_explicit_caller() {
         auth: master_caller().principal.source_key.0.unwrap(),
         address: Some("203.0.113.1".to_owned()),
     };
-    assert!(
-        discover(&state, &request, Some(&caller), Uuid::new_v4)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    logging::assert_denied_listing(&state, &request, &caller).await;
     caller.address = Some("10.0.0.1".to_owned());
     let selected = discover(&state, &request, Some(&caller), Uuid::new_v4)
         .await
@@ -488,7 +483,8 @@ async fn responses_discovery() {
         Duration::ZERO,
     )
     .unwrap();
-    let app = responses_app(address, model.address).await;
+    let (app, state) = responses_app(address, model.address).await;
+    let logs = logging::record_listings(&state);
     let response = send(&app, "/responses", DISCOVER).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
@@ -499,6 +495,7 @@ async fn responses_discovery() {
     );
     let frames = text(response).await;
     verify_discovery(&frames);
+    logs.assert_one_listing(&state).await;
     let capture = model.finish().unwrap();
     assert_eq!(capture.line, "POST /v1/responses HTTP/1.1");
     verify_unique_tool(&capture.body);
@@ -528,7 +525,7 @@ fn verify_unique_tool(payload: &str) {
     assert!(!payload.contains("hidden"));
 }
 
-async fn responses_app(upstream: SocketAddr, model: SocketAddr) -> Router {
+async fn responses_app(upstream: SocketAddr, model: SocketAddr) -> (Router, Arc<ServerState>) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }.load(&format!(
@@ -537,7 +534,7 @@ async fn responses_app(upstream: SocketAddr, model: SocketAddr) -> Router {
     let state = state_for(&config);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     register_reader(&state, upstream).await;
-    app
+    (app, state)
 }
 
 async fn register_reader(state: &ServerState, upstream: SocketAddr) {

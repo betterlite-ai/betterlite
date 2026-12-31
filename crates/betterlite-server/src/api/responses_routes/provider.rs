@@ -134,11 +134,16 @@ impl Provider {
         call: &ResponsesCreateCall,
         log: &mut LogContext<'_, '_>,
     ) -> Result<Created<()>, AsyncCreateError> {
+        let configs = self.route_configs().await;
+        let continuation = Continuation {
+            provider: self.clone(),
+            call_id: log.state.litellm_call_id.clone(),
+        };
+        let policy = policy_callbacks(&self.sdk);
         let gateway = mcp_calls::interception(self).await;
         let admitted = mcp_calls::admitted(call, &gateway);
         let request = admitted.as_ref().unwrap_or(call);
-        let caller = self.caller.as_deref();
-        let discovery = discover(&self.server, request, caller, Uuid::new_v4)
+        let discovery = discover(&self.server, request, self.caller.as_deref(), Uuid::new_v4)
             .boxed()
             .await
             .map_err(|error| AsyncCreateError {
@@ -146,21 +151,19 @@ impl Provider {
                 provider: call.custom_llm_provider.clone().unwrap_or_default(),
                 model: call.model.clone(),
             })?;
-        let prepared = discovery.as_ref().map_or(request, |app| &app.call);
-        let configs = self.route_configs().await;
-        let continuation = Continuation {
-            provider: self.clone(),
-            call_id: log.state.litellm_call_id.clone(),
-        };
-        let policy = policy_callbacks(&self.sdk);
         let deps = self.create_deps(&configs, &continuation, &policy, &gateway);
-        let execution = CreateExecution { deps: &deps };
-        let inputs = AsyncCreateDeps {
-            resolver: self,
-            lookup: &configs,
-            prompts: None,
-        };
-        let answer = aresponses(&inputs, &execution, prepared, (), log).await?;
+        let answer = aresponses(
+            &AsyncCreateDeps {
+                resolver: self,
+                lookup: &configs,
+                prompts: None,
+            },
+            &CreateExecution { deps: &deps },
+            discovery.as_ref().map_or(request, |app| &app.call),
+            (),
+            log,
+        )
+        .await?;
         Ok(match discovery {
             Some(app) => app.interleave(answer),
             None => answer,
