@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -8,16 +7,15 @@ use axum::response::Response;
 use axum::routing::{MethodFilter, on, post};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_transcribe::live::signing::AwsSigner;
 
-use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::transcribe_logging::TranscribeRates;
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
 
-use self::ports::{JobLookups, SpeechBodies, SpeechRelay};
+use self::ports::{
+    JobLookups, SpeechBodies, SpeechRelay, SpeechSecretError, SpeechSecrets, SpeechSettings,
+};
 
 pub mod azure;
 pub mod ports;
@@ -38,13 +36,13 @@ const SETTINGS_UNREADABLE: &str = "the speech pass-through settings could not be
 pub struct SpeechRouteDeps {
     pub relay: Arc<dyn SpeechRelay>,
     pub bodies: Arc<dyn SpeechBodies>,
-    // B3602's get_credentials, and through its secrets the get_secret_str both routes read their settings with
-    pub credentials: Arc<SharedEndpointRouter>,
+    // B3602's get_credentials and the get_secret_str both routes read their settings with
+    pub secrets: Arc<dyn SpeechSecrets>,
     // B594's credentials for the region with B595's SigV4 signature, the same signer the job lookups use
     pub signer: Arc<dyn AwsSigner>,
     pub lookups: Arc<dyn JobLookups>,
     pub rates: Arc<dyn TranscribeRates>,
-    pub general_settings: BTreeMap<String, JsonValue>,
+    pub settings: Arc<dyn SpeechSettings>,
 }
 
 // the key user_api_key_auth hands the route, and the principal B1018 and B3644 judge it by
@@ -102,8 +100,8 @@ fn authenticated(request: &Request) -> Option<(Principal, UserAPIKeyAuth)> {
     Some((context.principal.clone(), key))
 }
 
-// a secret manager failure escapes LiteLLM's route as an unhandled 500
-fn secret_failure(error: &SecretLookupError) -> Response {
+// a secret manager failure escapes LiteLLM's route as an unhandled 500, and a read past the mount's bound answers the same
+fn secret_failure(error: &SpeechSecretError) -> Response {
     tracing::error!(error = %error, "a speech pass-through setting could not be read");
     internal_error(SETTINGS_UNREADABLE)
 }

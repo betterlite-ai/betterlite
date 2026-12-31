@@ -1,15 +1,16 @@
+pub mod caller;
+pub mod live;
 pub mod signer;
 
-use std::collections::BTreeMap;
 use std::mem;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::http::header::CONTENT_TYPE;
-use axum::middleware::{Next, from_fn};
+use axum::middleware::from_fn_with_state;
 use axum::response::Response;
 use axum::routing::head;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
@@ -30,15 +31,15 @@ use betterlite_transcribe::live::exchange::PooledHttp;
 use betterlite_transcribe::records::JobLookup;
 use rust_decimal::Decimal;
 
+use self::caller::with_caller;
+use self::live::{BoundedSecrets, LiveSettings};
 use self::signer::SpeechSigner;
 use super::refused;
-use crate::app::pass_through::IntakeDone;
 use crate::app::pass_through::configured::answers::exception_response;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::app::pass_through::routes::deps::{PassThroughState, RequestRoutes};
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::bedrock_comprehend_routes::ports::SystemClock;
-use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::transcribe_logging::TranscribeRates;
 use crate::passthrough_route_factory::EndpointCall;
 use crate::passthrough_route_factory::state::{
@@ -49,17 +50,11 @@ use crate::passthrough_saas_routes::forward::route_params;
 use crate::request_body::decode_request_body;
 use crate::state::ServerState;
 
-// B3625's router over the shared state, with the intake mark the admission layer waits for
+// B3625's router over the shared state, behind the caller and intake layer
 pub fn speech_router(ps: &PassThroughState, signing: Arc<AwsSigningExecutor>) -> Router {
-    let shared = &ps.routes.server.shared;
-    let credentials = Arc::clone(&ps.registries.credentials);
-    let secrets = credentials
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .secrets
-        .clone();
+    let server = &ps.routes.server;
     let signer = SpeechSigner {
-        credentials: Arc::new(shared.aws_credentials.clone()),
+        credentials: Arc::new(server.shared.aws_credentials.clone()),
         signing,
         clock: Arc::new(SystemClock),
     };
@@ -68,33 +63,26 @@ pub fn speech_router(ps: &PassThroughState, signing: Arc<AwsSigningExecutor>) ->
             routes: Arc::<RequestRoutes>::clone(&ps.routes),
         }),
         bodies: Arc::new(RequestBodies),
-        credentials: Arc::new(SharedEndpointRouter {
-            router: credentials,
-            secrets,
-        }),
+        secrets: Arc::new(BoundedSecrets::over(
+            Arc::clone(&ps.registries.credentials),
+            server.shared.http.tracker.clone(),
+        )),
         signer: Arc::new(signer.clone()),
         lookups: Arc::new(RegionLookups {
             signer,
-            http: shared.http.clone(),
+            http: server.shared.http.clone(),
         }),
         rates: Arc::new(RuntimeRates {
-            server: Arc::clone(&ps.routes.server),
+            server: Arc::clone(server),
         }),
-        // no config section reads general_settings.transcribe_media_buckets yet, so the bucket policy sees none
-        general_settings: BTreeMap::new(),
+        settings: Arc::new(LiveSettings {
+            server: Arc::clone(server),
+        }),
     };
     router(deps)
-        .route_layer(from_fn(intake_done))
+        .route_layer(from_fn_with_state(Arc::clone(server), with_caller))
         .route(AZURE_SPEECH_ROUTE, head(refused))
         .route(AZURE_SPEECH_ROOT, head(refused))
-}
-
-// the auth stage already buffered the upload, so the intake deadline ends where the route starts
-pub(super) async fn intake_done(mut request: Request, next: Next) -> Response {
-    if let Some(IntakeDone(done)) = request.extensions_mut().remove::<IntakeDone>() {
-        done.notify_one();
-    }
-    next.run(request).await
 }
 
 // B3615's handler over the server's routes, with both request-state values set first

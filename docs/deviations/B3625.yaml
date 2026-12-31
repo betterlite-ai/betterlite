@@ -1,6 +1,6 @@
 task: B3625
 deviations:
-  - what: Settings and environment variables arrive through injected parts (the secret reader, the general_settings map, the signer and the job lookups), not from proxy globals or os.environ.
+  - what: Settings and environment variables arrive through injected parts (the secret reader, the live general_settings store, the signer and the job lookups), not from proxy globals or os.environ.
     why: betterlite wires dependencies through constructors. A client sees the same values.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1349-L1361
   - what: The Transcribe body is serialized with serde_json, compact and with its keys in byte order, not with json.dumps spacing, ASCII escapes and the caller's key order.
@@ -27,7 +27,10 @@ deviations:
   - what: An endpoint or operation whose percent escapes do not decode to UTF-8 is refused by axum's path extractor with its 400 before the route runs. LiteLLM's server decodes the path with replacement characters, so the Azure route forwards it and the Transcribe route answers its unsupported-operation 400.
     why: axum decodes route captures strictly. Such a path names no Azure Speech or Transcribe resource, so no call is lost.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1525-L1528
-  - what: The mounted Transcribe route gets an empty general_settings map, because no config section reads general_settings.transcribe_media_buckets yet. A non-admin StartTranscriptionJob therefore gets the same bucket refusal LiteLLM gives when the setting is unset, even on a proxy whose config lists buckets.
-    why: The config crate owns general_settings keys and is outside this task. Refusing is the fail-closed side of the policy, so no key reaches a bucket the operator did not list.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1688-L1694
+  - what: Every speech secret read (AWS_REGION_NAME, AWS_REGION, AWS_DEFAULT_REGION, AZURE_SPEECH_API_BASE, AZURE_SPEECH_REGION and the Azure Speech key) takes one of 16 slots and ends after 10 seconds. A read that has no slot in time or does not answer in time gives the 500 a failed secret read gives. LiteLLM calls get_secret_str and get_credentials inline and waits as long as the secret manager takes.
+    why: A stuck secret manager would otherwise hold the request and its upload with no end. The slot stays taken until the stuck read returns, so stuck reads cannot pile up past the pool.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1550-L1551
+  - what: The signed Transcribe POST declares the UTF-8 byte length of its body as Content-Length. LiteLLM's json.dumps escapes every non-ASCII character, so its character count and byte count agree; betterlite sends the UTF-8 text, where they differ.
+    why: Content-Length must count the bytes that are sent, or the upstream reads a short or overlong body. The value matches LiteLLM's whenever the body is ASCII.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1715
 kept_bugs: []

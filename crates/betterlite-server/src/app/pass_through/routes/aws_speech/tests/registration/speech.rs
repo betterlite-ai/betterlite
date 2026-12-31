@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future;
 use std::io;
 use std::mem;
 use std::sync::{Arc, Mutex};
@@ -8,7 +9,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
-use axum::middleware::from_fn;
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::Response;
 use axum::routing::post;
 use betterlite_bedrock::aws_settings::sources::Credentials;
@@ -17,27 +18,35 @@ use betterlite_bedrock::embedding_call::Clock;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_bedrock::signing::headers::replace;
 use betterlite_bedrock::signing::json_post::{JsonPost, sign_aws_json_post};
+use betterlite_config::sections::settings::{DbRow, JsonValue};
 use betterlite_core::api::request_body::{JsonObject, RequestBodyError};
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_passthrough::passthrough_openai_routes::ports::{RouteCall, RouteParams};
 use betterlite_server_passthrough::passthrough_speech_routes::TRANSCRIBE_ROUTE;
 use betterlite_server_passthrough::passthrough_speech_routes::ports::{
-    SpeechBodies as _, SpeechBodyError, SpeechForward, SpeechRelay as _,
+    SpeechBodies as _, SpeechBodyError, SpeechForward, SpeechRelay as _, SpeechSecretError,
+    SpeechSecrets, SpeechSettings as _, TRANSCRIBE_MEDIA_BUCKETS,
 };
 use betterlite_transcribe::live::signing::AwsSigner as _;
 use futures_util::stream::{once, pending};
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::{MASTER, MASTER_KEY, Reply, booted, call, detail, loaded, state_for};
 use crate::app::pass_through::mount;
+use crate::app::pass_through::routes::aws_speech::speech::caller::with_caller;
+use crate::app::pass_through::routes::aws_speech::speech::live::{
+    BoundedSecrets, LiveSettings, SECRET_WAIT,
+};
 use crate::app::pass_through::routes::aws_speech::speech::signer::SpeechSigner;
 use crate::app::pass_through::routes::aws_speech::speech::{
-    RequestBodies, RouteRelay, RuntimeRates, intake_done,
+    RequestBodies, RouteRelay, RuntimeRates,
 };
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::auth::route_match;
@@ -66,6 +75,36 @@ const NOT_OBJECT: &str = "Request body must be a JSON object";
 const REGION: &str = "us-east-1";
 const TARGET_URL: &str = "https://transcribe.us-east-1.amazonaws.com/";
 const MEDIA_URL: &str = "https://oracle-media.s3.us-east-1.amazonaws.com/call.wav";
+const NO_MASTER: &str = "general_settings: {}\n";
+const PUBLIC_SDK: &str =
+    "general_settings:\n  master_key: sk-aws-routes-master\n  public_routes: ['/transcribe']\n";
+const START_PATH: &str = "/transcribe/StartTranscriptionJob";
+// the owner tag fails after the bucket check, so an admitted bucket ends before signing or any network
+const OWNER_TAGGED: &str = r#"{"TranscriptionJobName":"job-1","MediaFormat":"wav","Media":{"MediaFileUri":"s3://media-bucket/a.wav"},"Tags":[{"Key":"litellm-owner","Value":"team:x"}]}"#;
+const UNLISTED: &str = "general_settings.transcribe_media_buckets must list permitted S3 buckets";
+const OUTSIDE: &str =
+    "Media.MediaFileUri must name a bucket in general_settings.transcribe_media_buckets";
+const OWNER_ASSIGNED: &str = "The litellm-owner tag is assigned by the proxy";
+const ACCOUNT_WIDE: &str = "ListTranscriptionJobs can access every Transcribe resource in the AWS account; only a proxy admin may call it";
+
+async fn replied(response: Response) -> Reply {
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    Reply {
+        status,
+        allow: None,
+        body: body.to_vec(),
+    }
+}
+
+// a database write to general_settings, as the settings sync publishes it
+fn listed(state: &ServerState, buckets: &str) {
+    let value = serde_json::from_str::<JsonValue>(buckets).unwrap();
+    state.shared.config_sync.policy.general().apply_db_row(
+        DbRow::GeneralSettings,
+        BTreeMap::from([(TRANSCRIBE_MEDIA_BUCKETS.to_owned(), value)]),
+    );
+}
 
 // the speech routes read get_secret_str through the credential router's own secrets, which a booted proxy shares with the live map
 async fn router_environment(state: &Arc<ServerState>, variables: &[(&str, &str)]) {
@@ -253,23 +292,22 @@ async fn transcribe_checks_json_whatever_the_content_type(
         .header(header::CONTENT_TYPE, "application/x-protobuf")
         .body(Body::from(bytes))
         .unwrap();
-    let response = booted(&state).oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = to_bytes(response.into_body(), 4096).await.unwrap();
-    let reply = Reply {
-        status: StatusCode::BAD_REQUEST,
-        allow: None,
-        body: body.to_vec(),
-    };
+    let reply = replied(booted(&state).oneshot(request).await.unwrap()).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(detail(&reply), expected);
 }
 
+// a public route skips key auth, so the caller layer reads its upload inside the same deadline
 #[rstest]
-#[case::azure(AZURE_PATH)]
-#[case::operation(TRANSCRIBE_PATH)]
+#[case::azure(AZURE_PATH, MASTER)]
+#[case::operation(TRANSCRIBE_PATH, MASTER)]
+#[case::public(TRANSCRIBE_SDK, PUBLIC_SDK)]
 #[tokio::test(start_paused = true)]
-async fn stalled_speech_uploads_expire_at_the_pass_through_deadline(#[case] path: &str) {
-    let app = booted(&state_for(&loaded(MASTER)));
+async fn stalled_speech_uploads_expire_at_the_pass_through_deadline(
+    #[case] path: &str,
+    #[case] config: &str,
+) {
+    let app = booted(&state_for(&loaded(config)));
     let request = Request::post(path)
         .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
         .header(header::CONTENT_TYPE, "application/json")
@@ -282,6 +320,155 @@ async fn stalled_speech_uploads_expire_at_the_pass_through_deadline(#[case] path
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
 }
 
+// without a master key user_api_key_auth hands the route an internal user, and on a public route the view-only key
+#[rstest]
+#[case::no_master_key(NO_MASTER)]
+#[case::public_route(PUBLIC_SDK)]
+#[tokio::test]
+async fn an_unprojected_caller_reaches_the_route_checks(#[case] config: &str) {
+    let app = booted(&state_for(&loaded(config)));
+    let request = Request::post(TRANSCRIBE_SDK)
+        .body(Body::from("{}"))
+        .unwrap();
+    let reply = replied(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(detail(&reply), SDK_TARGET);
+}
+
+#[tokio::test]
+async fn the_dev_mode_caller_is_no_proxy_admin() {
+    let state = state_for(&loaded(NO_MASTER));
+    router_environment(&state, &[("AWS_REGION_NAME", REGION)]).await;
+    let reply = call(booted(&state), "POST", TRANSCRIBE_PATH, None, "{}").await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(detail(&reply), ACCOUNT_WIDE);
+}
+
+#[rstest]
+#[case::unset(None, StatusCode::FORBIDDEN, UNLISTED)]
+#[case::outside(Some(r#"["other-bucket"]"#), StatusCode::FORBIDDEN, OUTSIDE)]
+#[case::allowed(Some(r#"["media-bucket"]"#), StatusCode::BAD_REQUEST, OWNER_ASSIGNED)]
+#[tokio::test]
+async fn a_start_job_meets_the_live_media_buckets(
+    #[case] buckets: Option<&str>,
+    #[case] status: StatusCode,
+    #[case] expected: &str,
+) {
+    let state = state_for(&loaded(NO_MASTER));
+    router_environment(&state, &[("AWS_REGION_NAME", REGION)]).await;
+    if let Some(names) = buckets {
+        listed(&state, names);
+    }
+    let reply = call(booted(&state), "POST", START_PATH, None, OWNER_TAGGED).await;
+    assert_eq!(reply.status, status);
+    assert_eq!(detail(&reply), expected);
+}
+
+#[tokio::test]
+async fn a_settings_write_reaches_the_next_start_job() {
+    let state = state_for(&loaded(NO_MASTER));
+    router_environment(&state, &[("AWS_REGION_NAME", REGION)]).await;
+    let app = booted(&state);
+    listed(&state, r#"["other-bucket"]"#);
+    let refused = call(app.clone(), "POST", START_PATH, None, OWNER_TAGGED).await;
+    listed(&state, r#"["media-bucket"]"#);
+    let admitted = call(app, "POST", START_PATH, None, OWNER_TAGGED).await;
+    assert_eq!(detail(&refused), OUTSIDE);
+    assert_eq!(detail(&admitted), OWNER_ASSIGNED);
+}
+
+#[tokio::test]
+async fn live_settings_read_the_store_on_every_call() {
+    let state = state_for(&loaded(NO_MASTER));
+    let settings = LiveSettings {
+        server: Arc::clone(&state),
+    };
+    assert_eq!(settings.transcribe_media_buckets(), None);
+    listed(&state, r#"["media-bucket"]"#);
+    let expected = serde_json::from_str::<JsonValue>(r#"["media-bucket"]"#).ok();
+    assert_eq!(settings.transcribe_media_buckets(), expected);
+}
+
+#[derive(Default)]
+struct HeldSecrets {
+    stalls: bool,
+    asked: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl SpeechSecrets for HeldSecrets {
+    async fn secret_str(
+        &self,
+        name: &'static str,
+    ) -> Result<Option<SecretString>, SpeechSecretError> {
+        self.asked.lock().unwrap().push(format!("secret:{name}"));
+        if self.stalls {
+            future::pending::<()>().await;
+        }
+        Ok(Some(SecretString::from(format!("{name}-value"))))
+    }
+
+    async fn provider_key(
+        &self,
+        provider: &'static str,
+    ) -> Result<Option<SecretString>, SpeechSecretError> {
+        self.asked.lock().unwrap().push(format!("key:{provider}"));
+        Ok(Some(SecretString::from("provider-key")))
+    }
+}
+
+fn bounded(inner: Arc<HeldSecrets>, slots: usize) -> BoundedSecrets {
+    BoundedSecrets {
+        inner,
+        tasks: TaskTracker::new(),
+        slots: Arc::new(Semaphore::new(slots)),
+    }
+}
+
+// one slot serves both reads in turn, so each read gives its slot back once it answers
+#[tokio::test]
+async fn bounded_reads_answer_through_their_own_slot() {
+    let inner = Arc::new(HeldSecrets::default());
+    let secrets = bounded(Arc::clone(&inner), 1);
+    let setting = secrets.secret_str("AZURE_SPEECH_REGION").await.unwrap();
+    let key = secrets.provider_key("azure_speech").await.unwrap();
+    assert_eq!(
+        setting.unwrap().expose_secret(),
+        "AZURE_SPEECH_REGION-value"
+    );
+    assert_eq!(key.unwrap().expose_secret(), "provider-key");
+    assert_eq!(
+        *inner.asked.lock().unwrap(),
+        vec!["secret:AZURE_SPEECH_REGION", "key:azure_speech"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_lookup_ends_at_the_deadline_and_keeps_its_slot() {
+    let inner = Arc::new(HeldSecrets {
+        stalls: true,
+        asked: Mutex::new(Vec::new()),
+    });
+    let secrets = bounded(Arc::clone(&inner), 1);
+    let started = Instant::now();
+    let stalled = secrets.secret_str("AWS_REGION_NAME").await;
+    assert!(matches!(stalled, Err(SpeechSecretError::Unfinished)));
+    assert!(started.elapsed() >= SECRET_WAIT);
+    assert_eq!(secrets.slots.available_permits(), 0);
+    assert_eq!(inner.asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_exhausted_pool_ends_at_the_deadline_without_a_read() {
+    let inner = Arc::new(HeldSecrets::default());
+    let secrets = bounded(Arc::clone(&inner), 0);
+    let started = Instant::now();
+    let refused = secrets.provider_key("azure_speech").await;
+    assert!(matches!(refused, Err(SpeechSecretError::Unfinished)));
+    assert!(started.elapsed() >= SECRET_WAIT);
+    assert!(inner.asked.lock().unwrap().is_empty());
+}
+
 // a route that runs past the intake deadline still answers once the intake mark is cleared
 #[tokio::test(start_paused = true)]
 async fn the_speech_intake_ends_where_the_route_starts() {
@@ -289,9 +476,10 @@ async fn the_speech_intake_ends_where_the_route_starts() {
         sleep(Duration::from_secs(100)).await;
         StatusCode::ACCEPTED
     });
+    let state = state_for(&loaded(MASTER));
     let app = Router::new()
         .route(TRANSCRIBE_ROUTE, slow)
-        .route_layer(from_fn(intake_done))
+        .route_layer(from_fn_with_state(state, with_caller))
         .layer(from_fn(route_match::stage));
     let request = Request::post(TRANSCRIBE_PATH)
         .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
