@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::clickhouse::clickhouse_logging::context::LensAnalysis;
@@ -12,6 +13,7 @@ use betterlite_logging::clickhouse::clickhouse_logging::settings::ClickHouseSett
 use betterlite_logging::clickhouse::clickhouse_logging::spend_logger::ClickHouseSpendLogger;
 use betterlite_logging::clickhouse::clickhouse_logging::storage::ClickHouseStorage;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::logging_privacy::PrivacySource;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
@@ -54,7 +56,7 @@ const PAYLOAD_TEMPLATE: &str = r#"{
     "model_parameters": {},
     "hidden_params": {},
     "messages": [{"role": "user", "content": "the secret prompt"}],
-    "response": null,
+    "response": {"text": "the private answer"},
     "error_str": "provider exploded"
 }"#;
 
@@ -311,6 +313,10 @@ impl<Storage: ClickHouseStorage> SpendLoggerFactory<Storage> for FailingLoggers 
         Err(FailingLoggerError)
     }
 
+    fn privacy(&self) -> Arc<dyn PrivacySource> {
+        Arc::new(Settings::default())
+    }
+
     fn lens(&self) -> LensAnalysis {
         LensAnalysis::default()
     }
@@ -369,6 +375,7 @@ pub(crate) fn spend_loggers(settings: ClickHouseSettings) -> ClickHouseSpendLogg
         settings,
         tasks: TaskTracker::new(),
         lens: LensAnalysis::default(),
+        privacy: Arc::new(Settings::default()),
     }
 }
 
