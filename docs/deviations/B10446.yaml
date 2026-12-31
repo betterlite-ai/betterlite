@@ -3,4 +3,13 @@ deviations:
   - what: A router_settings update or database row that switches routing_strategy to anything but simple-shuffle fails its pair with "router_settings.routing_strategy '<name>' is not supported, only simple-shuffle is", and the router keeps the strategy it had.
     why: Startup refuses the same strategies (B008), and a switch the running router can't apply would report success while routing stays on the old strategy. B10431 widens the one accept rule both paths call.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1446-L1474
+  - what: The group selectors a strategy switch or a routing_groups change registers run on their strategy's default arguments, not the group's own routing_strategy_args.
+    why: betterlite doesn't decode per-group routing_strategy_args yet, and the per-call group selectors (routing_scope) already run on the defaults, so the kept and the per-call selectors agree.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1505-L1515
+  - what: The latency samples service is built once, with the ttl and max_latency_list_size of the first latency selector that appears, and every later latency selector writes and reads through it.
+    why: LiteLLM gives each LowestLatencyLoggingHandler its own RoutingArgs over the one shared router cache; betterlite keeps one service per strategy kind so a switch reads the samples an earlier selector wrote, and the buffer and ttft_percentile still come from the selection's own arguments.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1363-L1367
+  - what: An applied strategy whose arguments routing_strategy_init can't build a selector from is logged and the running router keeps its previous strategy, instead of raising out of update_settings.
+    why: The selection applies the stored value lazily, after the settings sync already validated and stored it, so there is no caller left to raise to. The sync's own validation still fails the pair first.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12262-L12273
 kept_bugs: []
