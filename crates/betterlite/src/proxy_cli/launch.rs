@@ -220,7 +220,7 @@ impl Launch<'_> {
             keepalive_timeout: self.resolved.listener.keepalive_timeout,
             timeout_worker_healthcheck: self.resolved.timeout_worker_healthcheck,
             max_requests: self.resolved.listener.max_requests_before_restart,
-            max_requests_jitter: self.resolved.listener.max_requests_before_restart_jitter,
+            max_requests_jitter: self.resolved.listener.max_requests_jitter,
         };
         let settings = resolve_uvicorn_settings(
             &config.sections.worker_options_reload.worker_options,

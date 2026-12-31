@@ -12,7 +12,7 @@ pub struct ListenerFlags {
     pub keepalive_timeout: Option<i64>,
     pub limit_concurrency: Option<NonZeroUsize>,
     pub max_requests_before_restart: Option<i64>,
-    pub max_requests_before_restart_jitter: Option<i64>,
+    pub max_requests_jitter: Option<i64>,
     pub ssl_certfile_path: Option<PathBuf>,
     pub ssl_keyfile_path: Option<PathBuf>,
 }
@@ -63,7 +63,7 @@ fn request_limit(flags: &ListenerFlags) -> Result<Option<RequestLimit>, Listener
             value: limit,
         });
     }
-    let value = flags.max_requests_before_restart_jitter.unwrap_or_default();
+    let value = flags.max_requests_jitter.unwrap_or_default();
     let jitter = u64::try_from(value).map_err(|_error| {
         if gunicorn {
             ListenerFlagsError::NegativeGunicornSetting {

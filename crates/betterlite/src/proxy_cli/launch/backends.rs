@@ -22,10 +22,10 @@ pub(super) fn plan(
     };
     // A limit outside the plan's u32 range travels with its jitter in ListenerOptions.
     let max_requests_jitter = if flags.max_requests_before_restart.is_none() {
-        flags.max_requests_before_restart_jitter.map(|_| 0)
+        flags.max_requests_jitter.map(|_| 0)
     } else {
         max_requests
-            .and(flags.max_requests_before_restart_jitter)
+            .and(flags.max_requests_jitter)
             .and_then(|value| u32::try_from(value).ok())
     };
     launch_plan(&LaunchOptions {

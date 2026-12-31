@@ -132,7 +132,7 @@ impl ListenerFlags {
                 environment,
                 "MAX_REQUESTS_BEFORE_RESTART",
             )?,
-            max_requests_before_restart_jitter: number_option(
+            max_requests_jitter: number_option(
                 cli.max_requests_jitter,
                 environment,
                 "MAX_REQUESTS_BEFORE_RESTART_JITTER",
