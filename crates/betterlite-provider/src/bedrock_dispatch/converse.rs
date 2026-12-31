@@ -13,6 +13,7 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_prompts::message_content::Message;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use std::convert::Infallible;
+use std::mem;
 
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
@@ -69,11 +70,11 @@ struct Gateway<'runtime> {
 }
 impl ConverseSigner for Gateway<'_> {
     fn sign(&self, request: RequestHeaders<'_>) -> Result<AwsSignedRequest, SigningError> {
-        let signed = request_headers(request)?;
+        let mut signed = request_headers(request)?;
         *self.signed.lock().unwrap_or_else(PoisonError::into_inner) = Some(AwsSignedRequest {
             method: signed.method.clone(),
             url: signed.url.clone(),
-            headers: signed.headers.clone(),
+            headers: mem::take(&mut signed.headers),
             body: signed.body.clone(),
         });
         Ok(signed)
@@ -222,3 +223,6 @@ pub(super) fn response(input:&Inputs<'_>,shared:&AnthropicRuntime,plan:&CallPlan
     let ConverseOutput::Reply(result)=finish(&call,plan,PendingCall::Reply(reply),tail).map_err(malformed)? else{return Err(unavailable());};
     Ok(result.response)
 }
+
+#[path = "tests/retained.rs"]
+mod tests;
