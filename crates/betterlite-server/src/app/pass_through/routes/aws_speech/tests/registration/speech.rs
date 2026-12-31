@@ -30,7 +30,7 @@ use secrecy::SecretString;
 use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt as _;
 
-use super::{MASTER, MASTER_KEY, Reply, booted, call, detail, live, loaded, state_for};
+use super::{MASTER, MASTER_KEY, Reply, booted, call, detail, loaded, state_for};
 use crate::app::pass_through::mount;
 use crate::app::pass_through::routes::aws_speech::speech::{
     RequestBodies, RouteRelay, RuntimeRates, SpeechSigner, intake_done,
@@ -43,6 +43,7 @@ use crate::pass_through_logging::transcribe_logging::TranscribeRates as _;
 use crate::passthrough_route_factory::state::PassThroughState as RequestState;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
+use crate::state::ServerState;
 
 const AZURE_ALLOW: &str = "GET, POST, PUT, DELETE, PATCH";
 const AZURE_PATH: &str = "/azure_speech/speech/recognition";
@@ -61,6 +62,23 @@ const NOT_OBJECT: &str = "Request body must be a JSON object";
 const REGION: &str = "us-east-1";
 const TARGET_URL: &str = "https://transcribe.us-east-1.amazonaws.com/";
 const MEDIA_URL: &str = "https://oracle-media.s3.us-east-1.amazonaws.com/call.wav";
+
+// the speech routes read get_secret_str through the credential router's own secrets, which a booted proxy shares with the live map
+async fn router_environment(state: &Arc<ServerState>, variables: &[(&str, &str)]) {
+    let secrets = state
+        .shared
+        .config_sync
+        .pass_through
+        .credentials
+        .read()
+        .unwrap()
+        .secrets
+        .clone();
+    *secrets.environment.lock().await = variables
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+}
 
 #[rstest]
 #[case::get("GET", AZURE_PATH, UNSUPPORTED_PATH)]
@@ -199,7 +217,7 @@ async fn the_bare_mount_refuses_speech_methods(
 #[tokio::test]
 async fn transcribe_reads_the_region_from_the_live_secrets() {
     let state = state_for(&loaded(MASTER));
-    live(&state, &[("AWS_DEFAULT_REGION", REGION)]).await;
+    router_environment(&state, &[("AWS_DEFAULT_REGION", REGION)]).await;
     let body = r#"{"stream": false}"#;
     let reply = call(booted(&state), "POST", TRANSCRIBE_PATH, None, body).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
@@ -209,7 +227,7 @@ async fn transcribe_reads_the_region_from_the_live_secrets() {
 #[tokio::test]
 async fn azure_reads_its_settings_and_key_from_the_live_secrets() {
     let state = state_for(&loaded(MASTER));
-    live(&state, &[("AZURE_SPEECH_REGION", "eastus")]).await;
+    router_environment(&state, &[("AZURE_SPEECH_REGION", "eastus")]).await;
     let path = "/azure_speech/speechtotext/transcriptions:transcribe";
     let reply = call(booted(&state), "POST", path, None, "{}").await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
@@ -225,7 +243,7 @@ async fn transcribe_checks_json_whatever_the_content_type(
     #[case] expected: &str,
 ) {
     let state = state_for(&loaded(MASTER));
-    live(&state, &[("AWS_REGION_NAME", REGION)]).await;
+    router_environment(&state, &[("AWS_REGION_NAME", REGION)]).await;
     let request = Request::post(TRANSCRIBE_PATH)
         .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
         .header(header::CONTENT_TYPE, "application/x-protobuf")
