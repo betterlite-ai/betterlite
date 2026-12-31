@@ -121,7 +121,7 @@ async fn generation_router_sampling(
 }
 
 const ROUTER_OPTIONS: &str = r#","image_config":{"aspect_ratio":"4:3"},"top_k":17,"stop_token_ids":[1,2],"return_token_ids":true"#;
-const CALLER_OPTIONS: &str = r#","image_config":{"aspect_ratio":"3:2"},"top_k":0,"stop_token_ids":[],"return_token_ids":false"#;
+const CALLER_OPTIONS: &str = r#","image_config":{"aspect_ratio":"3:2"},"top_k":0,"stop_token_ids":[3],"return_token_ids":false"#;
 
 #[rstest]
 #[case::inherited("", "", ROUTER_OPTIONS)]
@@ -131,6 +131,11 @@ const CALLER_OPTIONS: &str = r#","image_config":{"aspect_ratio":"3:2"},"top_k":0
     ROUTER_OPTIONS
 )]
 #[case::caller("", CALLER_OPTIONS, CALLER_OPTIONS)]
+#[case::empty_stop_ids(
+    "",
+    r#","stop_token_ids":[],"return_token_ids":false"#,
+    r#","image_config":{"aspect_ratio":"4:3"},"top_k":17,"return_token_ids":false"#
+)]
 #[case::router_drop(
     ", additional_drop_params: [image_config, top_k, stop_token_ids, return_token_ids]",
     "",

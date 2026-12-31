@@ -149,6 +149,15 @@ steps:
     upstream: *generation_reply
     capture: [{name: caller_options_image, pointer: /body/data/0/b64_json}]
     compare: *generation_compare
+  - name: generation-clears-default-stop-token-ids
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-image-chat-url, prompt: a lighthouse at night, stop_token_ids: [], return_token_ids: false}
+    upstream: *generation_reply
+    capture: [{name: cleared_stop_ids_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
   # n passes through, a size outside the table becomes 1:1 and a quality outside it adds no image_size
   - name: generation-keeps-n-and-maps-unknown-size-and-quality
     request:

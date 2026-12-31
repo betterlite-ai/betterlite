@@ -27,6 +27,8 @@ On the deployment with the full chat URL, the router supplies `top_k: 17`
 and `image_config` with a 4:3 aspect ratio. It also supplies
 `stop_token_ids: [1, 2]` and `return_token_ids: true`. The next request
 overrides these four options with zero, 3:2, `[3]` and `false`.
+The night request clears the default stop IDs with an empty list. The
+provider body omits `stop_token_ids` and keeps `return_token_ids: false`.
 The kite request drops `top_k` and `image_config` so its size still maps
 to 1:1. The other size and quality cases also drop the router's
 `image_config` to exercise the provider's mapping.
@@ -64,10 +66,10 @@ The Rust HTTP test `edit_deployment_headers` checks that both the configured
 and generated credentials stay out of the generation JSON body. See
 `docs/deviations/B041.yaml` for the difference from LiteLLM.
 `generation_router_options` compares the whole provider request, including
-the nested `provider` option and token ID controls. It checks that an empty
-list and `false` override defaults, that the router can drop one token ID
-option independently, and that credentials and routing controls stay out
-of the JSON. `generation_sampling_defaults` checks
+the nested `provider` option and token ID controls. It checks that the
+mapper removes empty lists, that the router can drop one token ID option
+independently, and that credentials and routing controls stay out of the
+JSON. `generation_sampling_defaults` checks
 explicit drops of defaults and overrides.
 In `gemini_fallback_mask`, the primary drops the uploaded mask
 and returns 503. Gemini applies its own drop policy to the original upload.
