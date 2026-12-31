@@ -338,10 +338,10 @@ fn private_chat_keeps_choice_metadata(#[case] vendor: &str) {
         attributes.get("llm.output_messages.0.message.content"),
         Some(&marker)
     );
-    let input = attributes.get("input.value").unwrap().to_string();
+    let input = attributes["input.value"].to_string();
     assert!(input.contains("redacted-by-litellm"));
     if vendor == "weave_otel" {
-        let output = attributes.get("output.value").unwrap().to_string();
+        let output = attributes["output.value"].to_string();
         assert!(output.contains(r#""finish_reason":"length""#));
         assert!(output.contains(r#""role":"assistant""#));
         assert!(output.contains(r#""reasoning_content":"redacted-by-litellm""#));
@@ -406,7 +406,7 @@ fn private_weave_clears_reasoning() {
     );
     let (visible, result) = run(&context, &kwargs, Some(&response));
     result.unwrap();
-    let original = visible.get("output.value").unwrap().to_string();
+    let original = visible["output.value"].to_string();
     assert!(original.contains("private reasoning"));
     assert!(original.contains("private summary"));
     assert!(original.contains("private text"));
@@ -419,7 +419,7 @@ fn private_weave_clears_reasoning() {
     );
     let (hidden, result_hidden) = run(&context, &kwargs, Some(&response));
     result_hidden.unwrap();
-    let output = hidden.get("output.value").unwrap().to_string();
+    let output = hidden["output.value"].to_string();
     assert!(!output.contains("private"));
     assert!(output.contains(r#""reasoning":null"#));
     assert!(output.contains(r#""id":"resp-1""#));
@@ -462,7 +462,7 @@ fn private_embedding_keeps_usage(#[case] vendor: &str, #[case] call_type: &str) 
     assert_eq!(hidden.get("llm.token_count.prompt"), Some(&Value::I64(7)));
     assert_eq!(hidden.get("llm.token_count.total"), Some(&Value::I64(7)));
     if vendor == "weave_otel" {
-        let output = hidden.get("output.value").unwrap().to_string();
+        let output = hidden["output.value"].to_string();
         assert!(output.contains(r#""data":[]"#));
         assert!(output.contains(r#""object":"list""#));
     }
@@ -489,7 +489,7 @@ fn empty_data_uses_the_call_type(#[case] fields: &str, #[case] embedding: bool) 
         Some(&response),
     );
     result.unwrap();
-    let output = attributes.get("output.value").unwrap().to_string();
+    let output = attributes["output.value"].to_string();
     assert_eq!(output.contains(r#""data":[]"#), embedding);
     assert_eq!(output.contains("response-model"), embedding);
     assert_eq!(output.contains("redacted-by-litellm"), !embedding);
@@ -553,7 +553,7 @@ fn redacted_attributes(
     key: &str,
 ) -> BTreeMap<String, Value> {
     let visible = vendor_attributes(vendor, kwargs, response, false);
-    let original = visible.get(key).unwrap().to_string();
+    let original = visible[key].to_string();
     assert!(original.contains("private"));
     let hidden = vendor_attributes(vendor, kwargs, response, true);
     assert!(
@@ -586,7 +586,7 @@ fn private_mcp_arguments(#[case] vendor: &str) {
         "metadata":{"trace_name":"demo","mcp_tool_call_metadata":{
             "name":"lookup","arguments":{"query":"private input"}}}}}"#);
     let hidden = redacted_attributes(vendor, &kwargs, None, "metadata");
-    let metadata = hidden.get("metadata").unwrap().to_string();
+    let metadata = hidden["metadata"].to_string();
     assert!(metadata.contains(r#""trace_name":"demo""#));
     assert!(metadata.contains(r#""name":"lookup""#));
     assert_eq!(hidden.get("tool.name"), Some(&Value::from("lookup")));
@@ -597,7 +597,7 @@ fn private_weave_output(call_type: &str, response: &OtelModelValue) -> String {
         r#"{{"standard_logging_object":{{"call_type":"{call_type}"}}}}"#
     ));
     let hidden = redacted_attributes("weave_otel", &kwargs, Some(response), "output.value");
-    hidden.get("output.value").unwrap().to_string()
+    hidden["output.value"].to_string()
 }
 
 #[rstest]
