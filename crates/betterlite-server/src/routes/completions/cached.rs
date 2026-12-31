@@ -68,7 +68,7 @@ pub(super) async fn cached_call(
     }
 }
 
-// only a stepped request is cached, and its key reads the kwargs with the deployment's defaults merged
+// only a stepped request has the hooked data the key is built from
 async fn completion_attempt(
     state: &CompletionState,
     deployment: &ChatDeployment,

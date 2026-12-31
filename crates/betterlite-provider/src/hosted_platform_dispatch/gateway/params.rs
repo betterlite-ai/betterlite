@@ -68,20 +68,20 @@ pub(super) fn optional_params(
 ) -> Result<Object, OperationError> {
     let model = context.deployment.model.as_str();
     let supported = supported(platform, model, context.catalog, &context.hosted.catalog)?;
-    let mut listed = standard_parameters(request, context.deployment, &supported)?;
-    let mut optional: Object = mapped(
+    let listed = standard_parameters(request, context.deployment, &supported)?;
+    let (mut optional, remaining) = mapped(
         platform,
         model,
-        &mut listed.standard,
+        &listed.standard,
         &context,
         listed.call_drop,
     )?;
     let mut provider_fields = listed.provider_fields;
     provider_fields.retain(|name, _value| name != STREAM_ABSENT);
     merge_provider_fields(&mut optional, provider_fields)?;
-    // A provider can consume a parameter or rewrite its value before the allowlist is applied.
+    let mut non_default = remaining.unwrap_or(listed.standard);
     for name in listed.allowed_openai_params {
-        if let Some(value) = listed.standard.remove(&name) {
+        if let Some(value) = non_default.remove(&name) {
             optional.entry(name).or_insert(body::convert(value)?);
         }
     }
@@ -134,11 +134,10 @@ pub(crate) fn supported(
 fn mapped(
     platform: HostedPlatform,
     model: &str,
-    standard: &mut OpenAiObject,
+    standard: &OpenAiObject,
     context: &Context<'_>,
     call_drop: bool,
-) -> Result<Object, OperationError> {
-    let openai = config();
+) -> Result<(Object, Option<OpenAiObject>), OperationError> {
     let mut optional = OpenAiObject::new();
     match platform {
         HostedPlatform::NvidiaNim => {
@@ -149,14 +148,14 @@ fn mapped(
                 model,
                 non_default: standard,
                 optional_params: &optional,
-                config: &openai,
+                config: &config(),
                 catalog: context.catalog,
                 capabilities: &*context.hosted.catalog,
                 drop_params: call_drop,
             })
             .map_err(|error| map_error(&MapError::Groq(error)))?;
-            *standard = groq.non_default;
-            optional = groq.optional_params;
+            // Groq consumes search options to build a tool, so only its remaining inputs can be restored.
+            return Ok((body::convert(groq.optional_params)?, Some(groq.non_default)));
         }
         HostedPlatform::TogetherAi => {
             context.map_together(standard, &mut optional, call_drop)?;
@@ -166,7 +165,7 @@ fn mapped(
         }
         HostedPlatform::Perplexity | HostedPlatform::Cloudflare => optional.clone_from(standard),
     }
-    body::convert(optional)
+    Ok((body::convert(optional)?, None))
 }
 
 // add_provider_specific_params_to_optional_params: the provider fields travel under extra_body, which the client flattens at send time.
