@@ -171,10 +171,6 @@ async fn other_methods_on_a_provider_item_path_are_refused(
     assert!(!text.contains(BAD_BASE_MESSAGE), "{text}");
 }
 
-async fn listed(path: MatchedPath) -> String {
-    intake_methods(&path).map_or_else(|| "none".to_owned(), |methods| methods.join(", "))
-}
-
 // only the provider files and batches templates this task mounts are in the intake list, never the application's own /{provider} routes or the relays
 #[rstest]
 #[case::native_template("/{provider}/v1/files", "/azure/v1/files", "none")]
@@ -206,7 +202,10 @@ async fn the_intake_list_names_only_the_provider_files_and_batches_templates(
     #[case] path: &str,
     #[case] expected: &str,
 ) {
-    let app = Router::new().route(template, get(listed));
+    let listed = get(|matched: MatchedPath| async move {
+        intake_methods(&matched).map_or_else(|| "none".to_owned(), |methods| methods.join(", "))
+    });
+    let app = Router::new().route(template, listed);
     let reply = send(app, built(Method::GET, path, &[])).await;
     assert_eq!(String::from_utf8(reply.body).unwrap(), expected);
 }

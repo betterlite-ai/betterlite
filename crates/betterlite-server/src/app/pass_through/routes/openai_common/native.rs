@@ -65,7 +65,7 @@ struct NativePath {
 }
 
 // FastAPI refuses a method no route on the path takes before any dependency runs, and the key auth stage reads the body, so route_match checks these templates and starts the intake deadline ahead of the application's key auth
-pub fn intake_methods(path: &MatchedPath) -> Option<&'static [&'static str]> {
+pub(crate) fn intake_methods(path: &MatchedPath) -> Option<&'static [&'static str]> {
     let template = path.as_str();
     let (prefix, _rest) = template.strip_prefix('/')?.split_once('/')?;
     if !PREFIXES
