@@ -93,7 +93,11 @@ pub(super) fn prepare<'chat>(
     let protected = TextHeaders::current().filter(|text| {
         supplied.is_none() && provider != ProviderId::Maritalk && !text.merged.is_empty()
     });
-    let headers = resolved_headers(&context, supplied, protected.as_deref())?;
+    let explicit = match supplied {
+        Some(headers) => Some(headers),
+        None => chat.request.supplied_headers().map_err(supplied_error)?,
+    };
+    let headers = context_headers(&context, explicit, protected.as_deref());
     let request = build(&context, headers.clone(), stream, protected.as_deref())?;
     Ok(Prepared {
         messages: &chat.request.messages,
@@ -101,25 +105,6 @@ pub(super) fn prepare<'chat>(
         headers,
         request,
     })
-}
-
-fn resolved_headers(
-    context: &Context<'_>,
-    supplied: Option<Headers>,
-    protected: Option<&TextHeaders>,
-) -> Result<Headers, OperationError> {
-    if let Some(text) = protected {
-        return Ok(TextHeaders::public_values(&text.merged));
-    }
-    let explicit = match supplied {
-        Some(headers) => Some(headers),
-        None => context
-            .chat
-            .request
-            .supplied_headers()
-            .map_err(supplied_error)?,
-    };
-    Ok(context_headers(context, explicit))
 }
 
 fn build(
@@ -136,11 +121,8 @@ fn build(
     }
     let mut headers = headers(context, fields)?;
     if let Some(text) = protected {
-        text.insert_compatible(
-            &mut headers,
-            context.provider,
-            context.deployment.api_key.is_some(),
-        )?;
+        let keyed = context.deployment.api_key.is_some();
+        text.insert_compatible(&mut headers, context.provider, keyed)?;
     }
     mark_sensitive(&mut headers);
     let mut body = bodies::transform(context, &mapped.optional, mapped.call_drop)?;
@@ -218,7 +200,14 @@ fn headers(context: &Context<'_>, mut headers: Headers) -> Result<http::HeaderMa
     sensitive(&headers)
 }
 
-fn context_headers(context: &Context<'_>, explicit: Option<Headers>) -> Headers {
+fn context_headers(
+    context: &Context<'_>,
+    explicit: Option<Headers>,
+    text: Option<&TextHeaders>,
+) -> Headers {
+    if let Some(text) = text {
+        return TextHeaders::public_values(&text.merged);
+    }
     if context.provider == ProviderId::Maritalk {
         return Headers::new();
     }
