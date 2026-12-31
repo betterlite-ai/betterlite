@@ -568,6 +568,20 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
     Open,
     &[Choices(STOP)]
 )]
+#[case::tools_image_secondary_scores(
+    Open,
+    &[Choices(r#"[{"index":0,"delta":{"tool_calls":[],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}},{"index":1,"delta":{},"logprobs":{"content":[]}}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"tool_calls":[],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}},{"index":1,"delta":{},"logprobs":{"content":[]}}]"#)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::pending_secondary_scores(
+    Pending("stop"),
+    &[Choices(r#"[{"index":0,"delta":{}},{"index":1,"delta":{},"logprobs":{"content":[]}}]"#)],
+    &[Some(r#"[{"index":0,"delta":{}},{"index":1,"delta":{},"logprobs":{"content":[]}}]"#)],
+    Pending("stop"),
+    &[Choices(STOP)]
+)]
 fn chunk_states(
     #[case] before: State,
     #[case] provider: &[Frame<'static>],

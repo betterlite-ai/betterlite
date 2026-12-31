@@ -170,10 +170,10 @@ impl Accumulator {
         let closed = self.progress.sent_last_chunk;
         let media = prepare_media(self, &mut first.delta, &mut projected.extensions, reported);
         // OpenAI's tool-call branch names the assistant when the provider leaves the role out.
-        let special = first.delta.tool_calls.is_some();
+        let (special, scored) = (first.delta.tool_calls.is_some(), first.logprobs.is_some());
         let supplied = special.then(|| String::from("assistant"));
         let role = first.delta.role.take().or(supplied);
-        let (present, scored) = survey(projected)?;
+        let present = survey(projected)?;
         let pending = self.finish_reason.is_some();
         let found = present || (role.is_some() && !opened);
         let listed = !found && (media || (special && !closed));
@@ -249,17 +249,17 @@ impl Accumulator {
 }
 
 // Later choices count too, since dropping the frame would lose their output.
-fn survey(projected: &mut Projected) -> Result<(bool, bool), ChunkError> {
-    let (mut present, mut scored) = (false, false);
+fn survey(projected: &mut Projected) -> Result<bool, ChunkError> {
+    let mut present = false;
     let pairs = zip(&mut projected.chunk.choices, &projected.extensions);
     for (position, (choice, extra)) in pairs.enumerate() {
         choice.finish_reason = None;
         let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
         let mut fields = delta.iter().chain(extra);
         present |= fields.any(|(key, item)| closing::ordinary_field(position, key, item));
-        scored |= choice.logprobs.is_some();
+        present |= position != 0 && choice.logprobs.is_some();
     }
-    Ok((present, scored))
+    Ok(present)
 }
 
 // LiteLLM's is_model_response_stream_empty, read once the usage is stripped.
