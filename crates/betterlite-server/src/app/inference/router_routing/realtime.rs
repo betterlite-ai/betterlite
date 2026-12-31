@@ -148,7 +148,6 @@ async fn failed(
     data.remove("openai_ephemeral_key");
     data.remove("sdp_body");
     let failure = LlmApiFailure::from(caught);
-    let http_error = matches!(&failure, LlmApiFailure::Http { .. });
     let call = FailureCall {
         key: auth,
         data,
@@ -172,9 +171,8 @@ async fn failed(
     .await
     {
         LlmApiAnswer::Proxy(mut proxy) => {
-            if http_error {
-                proxy.headers.clear();
-            }
+            // Realtime wraps both routing and provider errors without the shared accounting headers.
+            proxy.headers.clear();
             proxy
         }
         LlmApiAnswer::Status(status) => Box::new(
