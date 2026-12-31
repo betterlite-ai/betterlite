@@ -102,7 +102,10 @@ fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> 
     let client = Arc::new(session.client.clone());
     let counter = runtime_counter(&runtime_config(), &client, &session.catalog);
     let live = Live {
-        config: RouterConstruction::read(&SecretLookup::environment_only(), env),
+        // an environment-only lookup has no manager read, so its answer is ready at the first poll on any thread, runtime or not
+        config: RouterConstruction::read(&SecretLookup::environment_only(), env)
+            .now_or_never()
+            .unwrap_or_default(),
         router: shared,
         counter: Arc::new(checked(counter)?),
         admission: Arc::new(Semaphore::new(4)),

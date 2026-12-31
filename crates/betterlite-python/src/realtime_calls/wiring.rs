@@ -46,6 +46,7 @@ use betterlite_vertex::credential_sources::sdk::{
     GoogleAuth, HttpPolicy, SystemClock as VertexClock,
 };
 use betterlite_vertex::genai::session::provider::LookupParts;
+use futures_util::FutureExt as _;
 use pyo3::Python;
 use pyo3_async_runtimes::tokio::get_runtime;
 use tokio::sync::Mutex as AsyncMutex;
@@ -138,7 +139,10 @@ fn cost_sections(config: &Config, environment: &BTreeMap<String, String>) -> Cos
     let print = environment.get(PRINT_PAYLOAD_ENV).map(String::as_str);
     CostSections {
         mantle: mantle_globals(&config.sections.bedrock_mantle_inputs, regions),
-        ptu_cost_attribution: load_ptu_cost_flag(&SecretLookup::environment_only(), environment),
+        // an environment-only lookup has no manager read, so its answer is ready at the first poll on any thread, runtime or not
+        ptu_cost_attribution: load_ptu_cost_flag(&SecretLookup::environment_only(), environment)
+            .now_or_never()
+            .unwrap_or_default(),
         emit: EmitSettings::from_env(print),
     }
 }

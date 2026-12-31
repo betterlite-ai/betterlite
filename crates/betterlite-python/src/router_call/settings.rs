@@ -12,6 +12,7 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 
@@ -100,7 +101,10 @@ fn router_parts(
         search_tools: Vec::new(),
         cache_responses: settings.cache_responses,
         environment: environment.clone(),
-        construction: RouterConstruction::read(&SecretLookup::environment_only(), environment),
+        // an environment-only lookup has no manager read, so its answer is ready at the first poll on any thread, runtime or not
+        construction: RouterConstruction::read(&SecretLookup::environment_only(), environment)
+            .now_or_never()
+            .unwrap_or_default(),
         timezones: TimeZoneDatabase::from_env(),
     }
 }
