@@ -7,11 +7,12 @@ use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
-use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
 use crate::app::pass_through::routes::openai_common::native::ROUTE_METHODS;
 use crate::app::pass_through::routes::openai_common::sockets::{native_intake, shares_intake};
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
+use crate::app::pass_through::routes::{saas_vgw, vertex_azure};
+use crate::app::pass_through::{self, IntakeDone};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -90,6 +91,7 @@ fn method_error(route: &str, request: &Request) -> Option<Response> {
         .or_else(|| credential_routes::method_error(route, request.method()))
         .or_else(|| agents::method_error(route, request.method()))
         .or_else(|| vgw::method_error(route, request))
+        .or_else(|| saas_vgw::method_error(route, request))
 }
 
 pub(crate) async fn stage(request: Request, next: Next) -> Response {
@@ -102,13 +104,17 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(response) = method_error(&route, &request) {
         return response;
     }
+    admit_route(request, next, &route).await
+}
+
+async fn admit_route(request: Request, next: Next, route: &str) -> Response {
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
-    if let Some(admission) = pass_through_admission(&request) {
-        return Box::pin(admit_pass_through(admission, request, next, &route)).await;
+    if let Some(admission) = pass_through_admission(&request, route) {
+        return Box::pin(admit_intake(admission, request, next, route)).await;
     }
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
@@ -116,21 +122,24 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if matched.is_some_and(|path| {
         let pattern = path.as_str();
         matches!(pattern, LIST_PATH | GET_PATH)
-            && route_matches_pattern(&RouteValue::Text(&route), pattern)
+            && route_matches_pattern(&RouteValue::Text(route), pattern)
     }) {
         return next.run(mark_admitted(request)).await;
     }
-    let method = request.method().as_str().to_owned();
-    if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
+    if admit(route, request.method().as_str()).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
     }
     if matched.is_some_and(|path| native_intake(path.as_str(), request.uri().path())) {
-        return Box::pin(admit_pass_through(Intake::Native, request, next, &route)).await;
+        return Box::pin(admit_intake(Intake::Native, request, next, route)).await;
     }
+    if matched.and_then(saas_vgw::matched_root).is_some() {
+        return Box::pin(admit_intake(Intake::Accepted, request, next, route)).await;
+    }
+    let method = request.method().as_str().to_owned();
     let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
         server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
     });
-    dispatch_admitted(request, next, &route, &method, deadline).await
+    dispatch_admitted(request, next, route, &method, deadline).await
 }
 
 enum Intake {
@@ -139,7 +148,7 @@ enum Intake {
     WrongMethod(String),
 }
 
-fn pass_through_admission(request: &Request) -> Option<Intake> {
+fn pass_through_admission(request: &Request, route: &str) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
         let template = path.as_str();
         if shares_intake(template, request.method()) {
@@ -155,7 +164,7 @@ fn pass_through_admission(request: &Request) -> Option<Intake> {
         return Some(if allowed.contains(&request.method().as_str()) {
             Intake::Accepted
         } else {
-            Intake::WrongMethod(allowed.join(", "))
+            Intake::WrongMethod(vertex_azure::allow_header(route, allowed))
         });
     }
     let server = request.extensions().get::<Arc<ServerState>>()?;
@@ -169,30 +178,22 @@ fn pass_through_admission(request: &Request) -> Option<Intake> {
     }
 }
 
-async fn admit_pass_through(
-    admission: Intake,
-    mut request: Request,
-    next: Next,
-    route: &str,
-) -> Response {
-    if let Intake::WrongMethod(allow) = admission {
+async fn admit_intake(intake: Intake, mut request: Request, next: Next, route: &str) -> Response {
+    if let Intake::WrongMethod(allow) = intake {
         let refusal = detail_response(405, "Method Not Allowed");
         return ([(ALLOW, allow)], refusal).into_response();
     }
     let method = request.method().as_str().to_owned();
     // A mount that already started intake must receive the completion signal itself.
-    let needs_deadline = request
-        .extensions()
-        .get::<pass_through::IntakeDone>()
-        .is_none();
+    let needs_deadline = request.extensions().get::<IntakeDone>().is_none();
     let done = needs_deadline.then(|| {
         let signal = Arc::new(Notify::new());
-        let mark = pass_through::IntakeDone(Arc::clone(&signal));
+        let mark = IntakeDone(Arc::clone(&signal));
         request.extensions_mut().insert(mark);
         signal
     });
     let serving = async {
-        if matches!(admission, Intake::Native)
+        if matches!(intake, Intake::Native)
             && let Err(refusal) = pass_through::buffer_request(&mut request).await
         {
             return refusal;

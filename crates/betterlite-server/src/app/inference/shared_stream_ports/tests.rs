@@ -36,7 +36,7 @@ use tracing::subscriber::set_default;
 
 use super::cost::cost_injection;
 use super::release::ProxyReservationRelease;
-use super::shared_stream_generator;
+use super::{ProxyMessagesStreams, shared_stream_generator};
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
 use crate::app::inference::router_completion::tests::install_router;
 use crate::management_effects::wrapper::default_management_auth;
@@ -193,7 +193,12 @@ async fn the_generator_pings_at_the_configured_interval(
     #[case] expected: PingSetting,
 ) {
     let state = state_for(&config(yaml));
-    let generator = shared_stream_generator(&state, cleanup_for(&state), None, None, None).await;
+    let ports = ProxyMessagesStreams {
+        state: Arc::clone(&state),
+        redactor: None,
+        ptu_cost_attribution: false,
+    };
+    let generator = shared_stream_generator(&ports, cleanup_for(&state), None, None, None).await;
     assert_eq!(generator.anthropic_ping, Some(expected));
     let limits = generator.limits;
     assert_eq!(

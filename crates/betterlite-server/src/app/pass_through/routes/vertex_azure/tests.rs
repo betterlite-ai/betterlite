@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod registration;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -186,8 +188,12 @@ async fn registration_a_plain_live_request_reaches_the_aiplatform_route(
     #[case] headers: &[(&str, &str)],
 ) {
     let app = mount(Router::new(), &configured(MASTER_KEY_CONFIG));
-    let live = answered(&app, bare(method, "/vertex_ai/live", headers)).await;
-    let catch_all = answered(&app, bare(method, "/vertex_ai/other", headers)).await;
+    assert_live_forward(&app, method, headers).await;
+}
+
+async fn assert_live_forward(app: &Router, method: &str, headers: &[(&str, &str)]) {
+    let live = answered(app, bare(method, "/vertex_ai/live", headers)).await;
+    let catch_all = answered(app, bare(method, "/vertex_ai/other", headers)).await;
     assert_eq!(live.0, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(live.1.contains("AuthContext"), "{}", live.1);
     assert_eq!(live, catch_all);
@@ -319,6 +325,15 @@ async fn registration_the_caller_key_headers_stay_home_after_both_key_checks(
     #[case] reloaded: &str,
     #[case] headers: &[(&str, &str)],
     #[case] dropped: &[&str],
+) {
+    assert_caller_headers(config, reloaded, headers, dropped).await;
+}
+
+async fn assert_caller_headers(
+    config: &str,
+    reloaded: &str,
+    headers: &[(&str, &str)],
+    dropped: &[&str],
 ) {
     let server = server_for(config);
     reload_general(&server, reloaded).await;

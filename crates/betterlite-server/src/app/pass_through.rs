@@ -13,8 +13,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{MatchedPath, Request, State};
 use axum::handler::Handler as _;
-use axum::http::StatusCode;
 use axum::http::header::{ALLOW, HeaderValue};
+use axum::http::uri::PathAndQuery;
+use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use futures_util::future::{Either, select};
 use tokio::sync::Notify;
@@ -48,8 +49,9 @@ pub(crate) const PATHS: [&str; 3] = [
 pub(crate) type IntakeMethods = fn(&MatchedPath) -> Option<&'static [&'static str]>;
 
 // route_match refuses another method on these templates and starts the intake deadline ahead of key auth; the family's route ends the intake once the key auth stage hands the request on
-pub(crate) const INTAKE_ROUTES: [IntakeMethods; 3] = [
+pub(crate) const INTAKE_ROUTES: [IntakeMethods; 4] = [
     aws_speech::methods,
+    vertex_azure::methods,
     openai_common::native::intake_methods,
     openai_common::sockets::relay_methods,
 ];
@@ -158,6 +160,28 @@ pub fn decode_unreserved(path: &str) -> String {
         plain.push_str(rest);
     }
     plain
+}
+
+// the path is written plain before any route or auth stack is picked
+pub(crate) async fn unreserved_path(mut request: Request) -> Request {
+    let path = request.uri().path();
+    if !path.contains('%') {
+        return request;
+    }
+    let mut target = decode_unreserved(path);
+    if let Some(query) = request.uri().query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    let Ok(plain) = PathAndQuery::try_from(target) else {
+        return request;
+    };
+    let mut parts = request.uri().clone().into_parts();
+    parts.path_and_query = Some(plain);
+    if let Ok(uri) = Uri::from_parts(parts) {
+        *request.uri_mut() = uri;
+    }
+    request
 }
 
 fn intake_timeout() -> Response {

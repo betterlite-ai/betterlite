@@ -199,7 +199,8 @@ async fn other_methods_on_a_provider_item_path_are_refused(
 // the intake list names the provider files and batches templates and the relay and listen templates this task mounts, never the application's own /{provider} routes, a template it shares with the application or the unkeyed Gemini relay
 #[rstest]
 #[case::native_template("/{provider}/v1/files", "/azure/v1/files", "none")]
-#[case::unknown_prefix("/azure/v1/files", "/azure/v1/files", "none")]
+#[case::azure_files("/azure/v1/files", "/azure/v1/files", FIVE_METHODS)]
+#[case::unknown_prefix("/unknown/v1/files", "/unknown/v1/files", "none")]
 #[case::relay("/openai/{*endpoint}", "/openai/v1/models", FIVE_METHODS)]
 #[case::alias(
     "/openai_passthrough/{*endpoint}",
