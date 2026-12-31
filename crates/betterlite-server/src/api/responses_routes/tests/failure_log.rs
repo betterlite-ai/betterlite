@@ -74,9 +74,10 @@ async fn exchange(upstream_reply: (&str, &str, &str), request: &str) -> Exchange
     )
     .unwrap();
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nrouter_settings: {{num_retries: 0}}\n", upstream.address
     )).unwrap();
     let (state, test, seen) = recorded_state(&config);
+    super::install(&state);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let response = app
         .oneshot(

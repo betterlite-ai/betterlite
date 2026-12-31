@@ -48,7 +48,25 @@ use tower::ServiceExt as _;
 use crate::auth_context::testing::{caller_through_key_stage, master_caller};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::tests::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::state_for as bare_state;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::Config;
+
+fn install(state: &ServerState) {
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&state.config, false, RouterConstruction::default())
+            .unwrap()
+    );
+}
+
+fn state_for(config: &Config) -> Arc<ServerState> {
+    let state = bare_state(config);
+    install(&state);
+    state
+}
 use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 use std::sync::Arc;
@@ -657,4 +675,217 @@ async fn stream_estimate_reads_the_shared_tool_calls_cache() {
     .await;
     upstream.finish().unwrap();
     assert_terminal_usage(&events, 16, 1, "0.00005");
+}
+
+use crate::app::inference::router_calls::calls_over;
+use crate::app::inference::router_completion::{proxy_seam, router_completion};
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::readers::team_id;
+use betterlite_http_fixture::server::serve_each;
+use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::executors::GenericExecutors;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::AttemptScope;
+use std::{net::SocketAddr, sync::Mutex};
+
+const FAILURE: &str = r#"{"error":{"message":"try again","type":"server_error"}}"#;
+const JSON_TYPE: [(&str, &str); 1] = [("content-type", "application/json")];
+
+fn routed_server(primary: SocketAddr, backup: Option<SocketAddr>) -> Arc<ServerState> {
+    let secondary = backup.map_or_else(String::new,|address|format!(
+        "  - model_name: backup\n    model_info: {{id: backup-id}}\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: http://{address}/v1, api_key: sk-backup}}\n"
+    ));
+    let settings = if backup.is_some() {
+        "num_retries: 0, fallbacks: [{primary: [backup]}]"
+    } else {
+        "num_retries: 1"
+    };
+    let config = ConfigLoader {lookup:BTreeMap::<String,String>::new()}.load(&format!(
+        "general_settings: {{master_key: sk-test-master}}\nmodel_list:\n  - model_name: primary\n    model_info: {{id: primary-id}}\n    litellm_params: {{model: openai/gpt-4o, api_base: http://{primary}/v1, api_key: sk-primary}}\n{secondary}router_settings: {{retry_after: 0, {settings}}}\n"
+    )).unwrap();
+    state_for(&config)
+}
+
+#[tokio::test]
+async fn router_create_retries_a_server_error() {
+    let upstream = serve_each(vec![
+        reply("500 Internal Server Error", &JSON_TYPE, FAILURE),
+        reply("200 OK", &JSON_TYPE, RESPONSE),
+    ])
+    .unwrap();
+    let state = routed_server(upstream.address, None);
+    let response = answer_for(router(state, Router::new(), Router::new()), "primary").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(headers["x-litellm-attempted-retries"], "1");
+    assert_eq!(headers["x-litellm-model-id"], "primary-id");
+    assert!(headers.contains_key("x-litellm-response-duration-ms"));
+    assert!(headers.contains_key("x-litellm-response-cost"));
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let text = from_utf8(&bytes).unwrap();
+    assert!(text.contains("hello"));
+    assert!(!text.contains("_hidden_params"));
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn router_create_falls_back_to_the_backup() {
+    let primary = serve(
+        reply("500 Internal Server Error", &JSON_TYPE, FAILURE),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let backup = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let state = routed_server(primary.address, Some(backup.address));
+    let response = answer_for(router(state, Router::new(), Router::new()), "primary").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
+    assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+    assert!(primary.finish().unwrap().head.contains("Bearer sk-primary"));
+    assert!(backup.finish().unwrap().head.contains("Bearer sk-backup"));
+}
+
+#[tokio::test]
+async fn router_create_reads_a_deployment_added_after_startup() {
+    let backup = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let primary = SocketAddr::from(([127, 0, 0, 1], 1));
+    let state = routed_server(primary, None);
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let live = state.shared.router.get().unwrap();
+    let updated = routed_server(primary, Some(backup.address));
+    let new_router = updated.shared.router.get().unwrap();
+    *live.catalog.write().unwrap() = new_router.catalog_snapshot();
+    *live.indexes.write().unwrap() = new_router.indexes_snapshot();
+    let response = answer_for(app, "backup").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+    let captured = backup.finish().unwrap();
+    assert!(captured.head.contains("Bearer sk-backup"));
+    assert!(captured.body.contains("gpt-4o-mini"));
+}
+
+#[tokio::test]
+async fn router_create_preserves_provider_failure_headers() {
+    let headers = [
+        JSON_TYPE[0],
+        ("x-request-id", "failed-call"),
+        ("x-ratelimit-remaining-requests", "3"),
+    ];
+    let upstream = serve(reply("400 Bad Request", &headers, FAILURE), Duration::ZERO).unwrap();
+    let state = routed_server(upstream.address, None);
+    let response = answer_for(router(state, Router::new(), Router::new()), "primary").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response.headers()["llm_provider-x-request-id"],
+        "failed-call"
+    );
+    assert_eq!(response.headers()["x-ratelimit-remaining-requests"], "3");
+    upstream.finish().unwrap();
+}
+
+#[rstest]
+#[case::ordinary(false)]
+#[case::early_end(true)]
+#[tokio::test]
+async fn router_create_stream_reaches_the_client(#[case] early: bool) {
+    let events = estimate_stream("response.completed", Some(TEXT_DELTA), RESPONSE);
+    let data = if early { "data: [DONE]\n\n" } else { &events };
+    let headers = [("content-type", "text/event-stream")];
+    let primary = serve(reply("200 OK", &headers, data), Duration::ZERO).unwrap();
+    let backup = early.then(|| serve(reply("200 OK", &headers, &events), Duration::ZERO).unwrap());
+    let state = routed_server(
+        primary.address,
+        backup.as_ref().map(|server| server.address),
+    );
+    let app = router(state, Router::new(), Router::new());
+    let response = app
+        .oneshot(
+            Request::post("/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"primary","input":"hello","stream":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let body = from_utf8(&bytes).unwrap();
+    assert!(body.contains("response.completed"), "{body}");
+    assert!(body.contains("response.output_text.delta"));
+    assert!(!body.contains("response.failed"));
+    assert_eq!(
+        primary.finish().unwrap().line,
+        "POST /v1/responses HTTP/1.1"
+    );
+    if let Some(server) = backup {
+        assert!(server.finish().unwrap().head.contains("Bearer sk-backup"));
+    }
+}
+
+struct InspectCreate {
+    inner: Arc<dyn GenericCallExecutor>,
+    observed: Arc<Mutex<AttemptScope>>,
+}
+
+#[async_trait]
+impl GenericCallExecutor for InspectCreate {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        *self.observed.lock().unwrap() = AttemptScope {
+            caller: request.caller.clone(),
+            logging: request.logging.clone(),
+        };
+        self.inner.call(request).await
+    }
+}
+
+fn capture_attempt(state: &Arc<ServerState>) -> Arc<Mutex<AttemptScope>> {
+    let seam = proxy_seam(state).unwrap();
+    let mut calls = calls_over(state, &seam, router_completion(state).unwrap()).unwrap();
+    let table = Arc::get_mut(&mut calls.call_types).unwrap();
+    let observed = Arc::new(Mutex::new(AttemptScope::default()));
+    let probe = InspectCreate {
+        inner: table.executors.executor("aresponses").unwrap(),
+        observed: Arc::clone(&observed),
+    };
+    table.executors =
+        GenericExecutors::new(vec![("aresponses".to_owned(), Arc::new(probe))]).unwrap();
+    assert!(state.shared.router_calls.set(calls).is_ok());
+    observed
+}
+
+#[tokio::test]
+async fn router_create_passes_the_caller() {
+    let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let state = routed_server(upstream.address, None);
+    let observed = capture_attempt(&state);
+    let caller = caller_through_key_stage(r#"{"user_id":"user-a","team_id":"team-a"}"#);
+    let response = router(state, Router::new(), Router::new())
+        .oneshot(
+            Request::post("/openai/v1/responses")
+                .extension(caller)
+                .header("content-type", "application/json")
+                .header("x-litellm-call-id", "observed-create")
+                .body(Body::from(r#"{"model":"primary","input":"hello"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    upstream.finish().unwrap();
+    let scope = observed.lock().unwrap().clone();
+    assert_eq!(team_id(scope.caller.as_deref().unwrap()), Some("team-a"));
+    let handle = scope.logging.unwrap();
+    let log = handle.state.lock().unwrap();
+    assert_eq!(log.litellm_call_id, "observed-create");
+    assert_eq!(model_info_id(&log.litellm_params), Some("primary-id"));
 }

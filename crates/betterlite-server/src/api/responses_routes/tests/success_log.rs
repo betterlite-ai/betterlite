@@ -70,11 +70,12 @@ async fn logged_exchange(
     )
     .unwrap();
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nrouter_settings: {{num_retries: 0}}\n", upstream.address
     )).unwrap();
     let state = assembling_state(&config);
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
+    super::install(&state);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let response = app
         .oneshot(
