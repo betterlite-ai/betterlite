@@ -3,6 +3,7 @@ use betterlite_env::flag as env_flag;
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::provider_defaults_a::policies::MODEL_SET_RENAMES;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_provider::provider::Provider;
@@ -78,6 +79,29 @@ fn arguments(request: &JsonObject, slug: &str, startup: Option<&ChatDeployment>)
     args
 }
 
+// The provider a pick resolves again with: the call's Azure switch or declaration on a pattern row, else a startup row's own azure_ai or ai21.
+fn asked<'call>(
+    request: &'call JsonObject,
+    startup: Option<&'call ChatDeployment>,
+) -> Option<(&'call str, &'call str, bool)> {
+    // get_llm_provider reads the current model sets on every call, so these two declarations can rename after startup
+    let renaming = startup.map(Provider::slug).filter(|slug| {
+        MODEL_SET_RENAMES
+            .iter()
+            .any(|(from, _)| <&str>::from(*from) == *slug)
+    });
+    let model = text(request, "model");
+    if startup.is_some_and(|row| !wildcard(row, request)) {
+        return Some((renaming?, model?, false));
+    }
+    let deployment = text(request, "deployment_id");
+    if deployment.is_some() || matches!(request.get("azure"), Some(Json::Bool(true))) {
+        return Some(("azure", deployment.or(model)?, deployment.is_some()));
+    }
+    let explicit = text(request, "custom_llm_provider");
+    Some((explicit.or(renaming)?, model?, false))
+}
+
 impl ChatTarget {
     // The expanded model can change the adapter even when the caller names the startup provider.
     pub(in crate::app::inference::router_completion) fn resolution_override(
@@ -85,36 +109,31 @@ impl ChatTarget {
         request: &JsonObject,
         startup: Option<&ChatDeployment>,
     ) -> Option<(String, JsonObject)> {
-        let deployment = text(request, "deployment_id");
-        let explicit = text(request, "custom_llm_provider");
-        let provider =
-            if deployment.is_some() || matches!(request.get("azure"), Some(Json::Bool(true))) {
-                "azure"
-            } else {
-                explicit?
-            };
-        if startup.is_some_and(|row| !wildcard(row, request)) {
-            return None;
-        }
-        let model = deployment.or_else(|| text(request, "model"))?;
-        let asked = ResolutionRequest {
+        let (provider, model, by_deployment) = asked(request, startup)?;
+        let lookup = ResolutionRequest {
             model,
             custom_llm_provider: Some(provider),
             api_base: text(request, "api_base"),
             api_key: None,
         };
-        let outcome = self.rows.with_context(|context| resolve(&asked, context));
+        let outcome = self.rows.with_context(|context| resolve(&lookup, context));
         let found = outcome.as_ref().ok();
         let slug = found.map_or(provider, |known| known.provider.slug());
         let normalized = found.map_or(model, |known| known.model.as_str());
         // Keep a qualified model intact when the adapter itself removes the prefix.
         let qualified = model.split_once('/') == Some((slug, normalized));
         let name = if qualified { model } else { normalized };
+        let explicit = text(request, "custom_llm_provider");
         let same = startup.map_or(explicit == Some(slug), |row| reusable(row, slug, qualified));
-        if deployment.is_none() && name == model && same {
+        if !by_deployment && name == model && same {
             return None;
         }
-        Some((name.to_owned(), arguments(request, slug, startup)))
+        // The rebuilt row resolves the azure_ai or ai21 declaration again, so it keeps the base and key that branch returns.
+        let renamed = MODEL_SET_RENAMES
+            .iter()
+            .any(|(from, to)| <&str>::from(*from) == provider && <&str>::from(*to) == slug);
+        let declared = if renamed { provider } else { slug };
+        Some((name.to_owned(), arguments(request, declared, startup)))
     }
 }
 

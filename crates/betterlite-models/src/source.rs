@@ -1,11 +1,10 @@
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use chrono::{DateTime, Utc};
 
 use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use crate::model_metadata_resolution::names::ModelCostMap;
 use crate::provider_defaults_a::policies::ModelSets;
-use crate::source::derived::CatalogDerived;
 
 pub mod derived;
 
@@ -92,16 +91,21 @@ impl From<Arc<ModelCatalog>> for CatalogSnapshot {
 // Readers take the whole snapshot or the previous one; a replacement never leaves a mixed pair
 #[derive(Debug, Default)]
 pub struct CatalogStore {
-    current: RwLock<Arc<CatalogSnapshot>>,
-    sets: CatalogDerived<ModelSets>,
+    current: RwLock<Adopted>,
+}
+
+// LiteLLM runs add_known_models on every map it adopts, so the sets grow even when no call reads them in between
+#[derive(Debug, Default)]
+struct Adopted {
+    snapshot: Arc<CatalogSnapshot>,
+    sets: Arc<ModelSets>,
 }
 
 impl From<Arc<CatalogSnapshot>> for CatalogStore {
     fn from(snapshot: Arc<CatalogSnapshot>) -> Self {
-        Self {
-            current: RwLock::new(snapshot),
-            sets: CatalogDerived::default(),
-        }
+        let store = Self::default();
+        store.store(snapshot);
+        store
     }
 }
 
@@ -117,27 +121,28 @@ impl CatalogStore {
     #[must_use]
     pub fn load(&self) -> Arc<CatalogSnapshot> {
         match self.current.read() {
-            Ok(guard) => Arc::clone(&guard),
-            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
+            Ok(guard) => Arc::clone(&guard.snapshot),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner().snapshot),
         }
     }
 
-    // LiteLLM's sets only grow across reloads, so each new snapshot folds into the sets the earlier ones built
     #[must_use]
-    pub fn model_sets(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<ModelSets> {
-        self.sets.get(snapshot, |loaded, previous| {
-            let mut sets = previous.cloned().unwrap_or_default();
-            sets.add_known_models(&loaded.catalog);
-            sets
-        })
+    pub fn model_sets(&self) -> Arc<ModelSets> {
+        match self.current.read() {
+            Ok(guard) => Arc::clone(&guard.sets),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner().sets),
+        }
     }
 
     // production code swaps the map only through CatalogService; a test swaps it here the way a reload does
     pub fn store(&self, snapshot: Arc<CatalogSnapshot>) {
-        match self.current.write() {
-            Ok(mut guard) => *guard = snapshot,
-            Err(poisoned) => *poisoned.into_inner() = snapshot,
-        }
+        let mut adopted = self.current.write().unwrap_or_else(PoisonError::into_inner);
+        let mut sets = ModelSets::clone(&adopted.sets);
+        sets.add_known_models(&snapshot.catalog);
+        *adopted = Adopted {
+            snapshot,
+            sets: Arc::new(sets),
+        };
     }
 }
 

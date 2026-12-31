@@ -171,7 +171,7 @@ fn chat_deployments(
         &known_names,
         &providers,
     );
-    resolution.policies = ProviderPolicies::from(model_cost.model_sets(&snapshot));
+    resolution.policies = ProviderPolicies::from(model_cost.model_sets());
     let azure = Arc::new(azure_runtime::build(config));
     let bases = AnthropicBases::new(config);
     let inputs = EntryInputs {

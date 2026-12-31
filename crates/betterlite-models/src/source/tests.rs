@@ -120,20 +120,25 @@ fn model_sets_grow() {
     let first = snapshot_of(
         r#"{"gpt-4o":{"litellm_provider":"openai","mode":"chat"},"ft:gpt-4o":{"litellm_provider":"openai"},"gpt-3.5-turbo-instruct":{"litellm_provider":"text-completion-openai"},"jamba-1.5-mini":{"litellm_provider":"ai21","mode":"chat"},"j2-light":{"litellm_provider":"ai21","mode":"completion"}}"#,
     );
-    let store = CatalogStore::from(Arc::clone(&first));
-    let seeded = store.model_sets(&first);
+    let store = CatalogStore::from(first);
+    let seeded = store.model_sets();
     assert!(seeded.openai_chat.contains("gpt-4o"));
-    assert!(Arc::ptr_eq(&seeded, &store.model_sets(&first)));
-    let second = snapshot_of(r#"{"gpt-4.1":{"litellm_provider":"openai","mode":"chat"}}"#);
-    store.store(Arc::clone(&second));
-    let grown = store.model_sets(&second);
+    assert!(Arc::ptr_eq(&seeded, &store.model_sets()));
+    store.store(snapshot_of(
+        r#"{"gpt-4.1":{"litellm_provider":"openai","mode":"chat"},"jamba-large":{"litellm_provider":"ai21","mode":"chat"}}"#,
+    ));
+    store.store(snapshot_of(
+        r#"{"o3":{"litellm_provider":"openai","mode":"chat"}}"#,
+    ));
+    let grown = store.model_sets();
     assert!(!Arc::ptr_eq(&seeded, &grown));
-    assert!(grown.openai_chat.contains("gpt-4o"));
-    assert!(grown.openai_chat.contains("gpt-4.1"));
+    let chat: Vec<&str> = grown.openai_chat.iter().map(String::as_str).collect();
+    assert_eq!(chat, ["gpt-4.1", "gpt-4o", "o3"]);
+    let ai21: Vec<&str> = grown.ai21_chat.iter().map(String::as_str).collect();
+    assert_eq!(ai21, ["jamba-1.5-mini", "jamba-large"]);
     assert!(
         grown
             .openai_text_completion
             .contains("gpt-3.5-turbo-instruct")
     );
-    assert!(grown.ai21_chat.contains("jamba-1.5-mini"));
 }

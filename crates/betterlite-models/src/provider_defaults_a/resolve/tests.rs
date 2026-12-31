@@ -43,18 +43,18 @@ enum Expected {
 
 fn policies(openai_chat: &[&str], openai_text: &[&str], ai21_chat: &[&str]) -> ProviderPolicies {
     ProviderPolicies {
-        models: ModelSets {
+        models: Arc::new(ModelSets {
             openai_chat: openai_chat.iter().map(|name| (*name).to_owned()).collect(),
             openai_text_completion: openai_text.iter().map(|name| (*name).to_owned()).collect(),
             ai21_chat: ai21_chat.iter().map(|name| (*name).to_owned()).collect(),
-        },
+        }),
         mantle: None,
     }
 }
 
 fn mantle_policies(api_base: &str, api_key: Option<&str>, base_model: &str) -> ProviderPolicies {
     ProviderPolicies {
-        models: ModelSets::default(),
+        models: Arc::default(),
         mantle: Some(MantleEndpoint {
             api_base: api_base.to_owned(),
             api_key: api_key.map(SecretString::from),

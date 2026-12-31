@@ -115,7 +115,7 @@ impl ServerDecisions {
             &self.known_model_names,
             &self.custom_providers,
         );
-        resolution.policies = ProviderPolicies::from(self.model_cost.model_sets(&snapshot));
+        resolution.policies = ProviderPolicies::from(self.model_cost.model_sets());
         let env = logging_env(&self.executor.redactor, &TracingSink);
         let mut clients = HttpClients::new(self.tls.clone(), Arc::clone(&self.proxy));
         let prepare = DecisionsPrepare {

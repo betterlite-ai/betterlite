@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
@@ -557,10 +558,7 @@ fn model_set_renames() {
         };
         (model, resolved.api_base)
     };
-    let filled = ProviderPolicies {
-        models: sets,
-        mantle: None,
-    };
+    let filled = ProviderPolicies::from(Arc::new(sets));
     let empty = ProviderPolicies::default();
     let base = "https://res.openai.azure.com/";
     let azure_ai = format!(

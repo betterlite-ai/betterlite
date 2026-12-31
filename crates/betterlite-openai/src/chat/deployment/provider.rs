@@ -1,8 +1,9 @@
 use betterlite_config::types::LiteLlmParams;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::provider_defaults_a::error::ProviderDefaultsError as DefaultsAError;
+use betterlite_models::provider_defaults_a::policies::MODEL_SET_RENAMES;
 use betterlite_models::resolution::{
-    ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel,
+    ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest,
     resolve as resolve_model,
 };
 use secrecy::SecretString;
@@ -47,7 +48,12 @@ pub(super) fn resolved_provider(
                 &resolved.provider,
                 ProviderIdentity::Known(known) if OPENAI_CHAIN.contains(known)
             );
-            let stored = stored_provider(litellm_model, custom_llm_provider, &resolved);
+            let stored = stored_provider(
+                litellm_model,
+                custom_llm_provider,
+                &resolved.provider,
+                resolved.model,
+            );
             (stored, chained, resolved.api_key, resolved.api_base)
         }
         // The Mantle endpoint is an input betterlite does not build, so only its missing adapter refuses the call.
@@ -71,25 +77,22 @@ pub(super) fn resolved_provider(
 fn stored_provider(
     litellm_model: &str,
     custom_llm_provider: Option<&str>,
-    resolved: &ResolvedModel,
+    provider: &ProviderIdentity,
+    model: String,
 ) -> Provider {
-    if resolved.provider == ProviderIdentity::Known(ProviderId::Openai) {
-        return Provider::OpenAi {
-            model: resolved.model.clone(),
-        };
+    if *provider == ProviderIdentity::Known(ProviderId::Openai) {
+        return Provider::OpenAi { model };
     }
     let declared = custom_llm_provider
         .filter(|name| !name.is_empty())
         .or_else(|| litellm_model.split_once('/').map(|(prefix, _)| prefix));
-    let renamed = matches!(
-        (&resolved.provider, declared),
-        (ProviderIdentity::Known(ProviderId::Azure), Some("azure_ai"))
-            | (ProviderIdentity::Known(ProviderId::Ai21Chat), Some("ai21"))
-    );
-    let model = if renamed {
-        format!("{}/{}", resolved.provider.slug(), resolved.model)
+    let renamed = MODEL_SET_RENAMES.iter().any(|(from, to)| {
+        declared == Some(<&str>::from(*from)) && *provider == ProviderIdentity::Known(*to)
+    });
+    let stored = if renamed {
+        format!("{}/{model}", provider.slug())
     } else {
         litellm_model.to_owned()
     };
-    Provider::Unsupported { model }
+    Provider::Unsupported { model: stored }
 }

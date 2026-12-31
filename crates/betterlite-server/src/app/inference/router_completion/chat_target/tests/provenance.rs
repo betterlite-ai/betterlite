@@ -9,6 +9,7 @@ use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -37,6 +38,7 @@ use crate::app::inference::router_completion::identity::attempt_calls;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::proxy_router::handle::restore_chat_params;
+use crate::routes::tests::snapshot_over;
 use crate::state::ServerState;
 
 const MESSAGE: &str = r#"{"id":"answer","type":"message","role":"assistant","model":"openai/gpt-4o","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
@@ -216,23 +218,54 @@ async fn override_on_wildcard(group: &str, backend: &str, requested: &str) -> St
 // azure_ai resolves with the selected row's api_base, so only an OpenAI model leaves for the Azure OpenAI handler
 #[tokio::test]
 async fn azure_ai_override_base() {
-    let azure = azure_ai_override_line("gpt-4o").await;
-    assert!(azure.starts_with("POST /openai/deployments/"), "{azure}");
-    let kept = azure_ai_override_line("openai/m").await;
+    let keyed = ", api_key: trusted";
+    let none = BTreeMap::new();
+    let azure = azure_ai_override_sent("openai/*", "gpt-4o", keyed, &none).await;
+    let deployment = "POST /openai/deployments/gpt-4o/chat/completions";
+    assert!(azure.line.starts_with(deployment), "{}", azure.line);
+    let kept = azure_ai_override_sent("openai/*", "openai/m", keyed, &none).await;
     assert!(
-        kept.starts_with("POST /") && !kept.contains("/openai/deployments/"),
-        "{kept}"
+        kept.line.starts_with("POST /") && !kept.line.contains("/openai/deployments/"),
+        "{}",
+        kept.line
     );
+    assert!(kept.body.contains(r#""model":"openai/m""#), "{}", kept.body);
+    // an azure_ai row stays azure_ai without a base, so only the row's base reaches the Azure OpenAI handler
+    let own = azure_ai_override_sent("azure_ai/*", "azure_ai/gpt-4o", keyed, &none).await;
+    assert!(own.line.starts_with(deployment), "{}", own.line);
 }
 
-async fn azure_ai_override_line(requested: &str) -> String {
+// The rebuilt row resolves azure_ai again, so AZURE_AI_API_KEY still signs the Azure OpenAI call when the row has no key.
+#[tokio::test]
+async fn azure_ai_override_keeps_the_environment_key() {
+    let key = "azure-ai-env-key";
+    let environment = BTreeMap::from([("AZURE_AI_API_KEY".to_owned(), key.to_owned())]);
+    let sent = azure_ai_override_sent("openai/*", "gpt-4o", "", &environment).await;
+    assert!(
+        sent.line.starts_with("POST /openai/deployments/gpt-4o/"),
+        "{}",
+        sent.line
+    );
+    let head = sent.head.to_ascii_lowercase();
+    assert!(head.contains(&format!("api-key: {key}")), "{head}");
+}
+
+async fn azure_ai_override_sent(
+    backend: &str,
+    requested: &str,
+    key: &str,
+    environment: &BTreeMap<String, String>,
+) -> Request {
     let row = answering();
     let caller = answering();
-    let source = format!("litellm_settings: {{api_version: '2024-06-01'}}
+    let source = format!(
+        "litellm_settings: {{api_version: '2024-06-01'}}
 model_list:
-  - model_name: 'openai/*'
-    litellm_params: {{model: 'openai/*', ssl_verify: false, api_base: 'http://{}', api_key: trusted}}", row.address);
-    let state = state_from(&source, &BTreeMap::new());
+  - model_name: '{backend}'
+    litellm_params: {{model: '{backend}', ssl_verify: false, api_base: 'http://{}'{key}}}",
+        row.address
+    );
+    let state = state_from(&source, environment);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let mut request = named_request(requested);
@@ -242,7 +275,44 @@ model_list:
     request.insert("custom_llm_provider".to_owned(), provider);
     router.acompletion(request, None, None).await.unwrap();
     assert!(matches!(caller.finish(), Err(FixtureError::NoRequest)));
-    row.finish().unwrap().line
+    row.finish().unwrap()
+}
+
+// get_llm_provider reads the current model sets on every call, so a startup azure_ai row renames without a caller override.
+#[tokio::test]
+async fn azure_ai_startup_rows_follow_the_model_sets() {
+    let wildcard = azure_ai_startup_line("azure_ai/*", "azure_ai/gpt-4o", None).await;
+    let azure = "POST /openai/deployments/gpt-4o/chat/completions";
+    assert!(wildcard.starts_with(azure), "{wildcard}");
+    let fixed = "azure_ai/later-model";
+    let before = azure_ai_startup_line(fixed, fixed, None).await;
+    assert!(!before.contains("/openai/deployments/"), "{before}");
+    let later = r#"{"later-model":{"litellm_provider":"openai","mode":"chat"}}"#;
+    let after = azure_ai_startup_line(fixed, fixed, Some(later)).await;
+    let added = "POST /openai/deployments/later-model/chat/completions";
+    assert!(after.starts_with(added), "{after}");
+}
+
+async fn azure_ai_startup_line(row: &str, requested: &str, later: Option<&str>) -> String {
+    let upstream = answering();
+    let source = format!(
+        "litellm_settings: {{api_version: '2024-06-01'}}
+model_list:
+  - model_name: '{row}'
+    litellm_params: {{model: '{row}', ssl_verify: false, api_base: 'http://{}', api_key: trusted}}",
+        upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    if let Some(costs) = later {
+        state.shared.model_cost.store(snapshot_over(costs));
+    }
+    let router = router_completion(&state).unwrap().completion;
+    router
+        .acompletion(named_request(requested), None, None)
+        .await
+        .unwrap();
+    upstream.finish().unwrap().line
 }
 
 #[tokio::test]

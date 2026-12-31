@@ -78,7 +78,7 @@ impl DirectEmbedding {
             &known_names,
             &self.providers,
         );
-        context.policies = ProviderPolicies::from(rows.model_cost.model_sets(&current));
+        context.policies = ProviderPolicies::from(rows.model_cost.model_sets());
         let entry = direct_model(model);
         let mut deployment = ChatDeployment::resolve_with(&entry, &rows.defaults, None, &context)?;
         if let Provider::Unsupported { model: wire } = &mut deployment.provider {

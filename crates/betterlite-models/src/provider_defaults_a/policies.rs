@@ -4,6 +4,7 @@ use std::sync::Arc;
 use secrecy::SecretString;
 
 use crate::catalog::ModelCatalog;
+use crate::identity::provider_id::ProviderId;
 use crate::provider_model_sets::{ProviderModelSet, ProviderModelSets};
 
 #[derive(Debug, Clone, Default)]
@@ -37,16 +38,21 @@ pub struct MantleEndpoint {
 
 #[derive(Debug, Clone, Default)]
 pub struct ProviderPolicies {
-    pub models: ModelSets,
+    pub models: Arc<ModelSets>,
     pub mantle: Option<MantleEndpoint>,
 }
 
-// the oracle's provider_defaults_a helper writes ModelSets in place, so the context takes its own copy of the store's sets
 impl From<Arc<ModelSets>> for ProviderPolicies {
     fn from(models: Arc<ModelSets>) -> Self {
         Self {
-            models: Arc::unwrap_or_clone(models),
+            models,
             mantle: None,
         }
     }
 }
+
+// get_llm_provider renames these declarations once the model sets name the model, and completion dispatches on the new one
+pub const MODEL_SET_RENAMES: [(ProviderId, ProviderId); 2] = [
+    (ProviderId::AzureAi, ProviderId::Azure),
+    (ProviderId::Ai21, ProviderId::Ai21Chat),
+];
