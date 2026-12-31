@@ -15,7 +15,7 @@ const FIVE_METHODS: MethodFilter = MethodFilter::GET
     .or(MethodFilter::DELETE)
     .or(MethodFilter::PATCH);
 
-// the catch-alls keep names of their own, since the native router adds its provider, rest and batch_id parameters to these
+// each catch-all parameter keeps a name of its own, since the native router adds its provider, rest and batch_id parameters to these
 const PATHS: [&str; 4] = [
     "/openai/v1/files",
     "/openai/v1/files/{*openai_file}",
