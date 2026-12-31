@@ -678,35 +678,15 @@ async fn cohere_maps_only_the_remaining_params(
 #[case::proxy("litellm_proxy")]
 #[tokio::test]
 async fn compatible_embeddings_share_the_header_and_format_policy(#[case] slug: &str) {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        BASE64_ANSWER,
-    );
-    let upstream = serve(answer, Duration::ZERO).unwrap();
-    let source = format!(
-        "model_list:\n- model_name: emb\n  litellm_params: {{model: {slug}/embed-up, api_key: own, api_base: 'http://{}/v1', headers: {{x-row: row, x-shared: row}}}}\n",
-        upstream.address
-    );
-    let env = BTreeMap::from([(
-        String::from("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT"),
-        String::from("base64"),
-    )]);
-    let config = ConfigLoader {
-        lookup: env.clone(),
-    }
-    .load(&source)
-    .unwrap();
-    let state = state_in(&config, env);
+    let params =
+        format!("model: {slug}/embed-up, api_key: own, headers: {{x-row: row, x-shared: row}}");
     let body = r#"{"model":"emb","input":"hello","input_type":"query","extra_headers":{"x-call":"call","x-shared":"extra"}}"#;
-    assert_eq!(post_to(state, None, body).await.status(), StatusCode::OK);
-    let sent = upstream.finish().unwrap();
-    let head = sent.head.to_lowercase();
+    let (head, sent) = sent_under_a_base64_default(&params, body).await;
     assert!(head.contains("x-call: call"), "{head}");
     assert!(head.contains("x-row: row"), "{head}");
     assert!(head.contains("x-shared: extra"), "{head}");
-    assert!(!sent.body.contains("headers"), "{}", sent.body);
-    let fields: BTreeMap<String, String> = serde_json::from_str(&sent.body).unwrap();
+    assert!(!sent.contains("headers"), "{sent}");
+    let fields: BTreeMap<String, String> = serde_json::from_str(&sent).unwrap();
     assert_eq!(
         fields.get("encoding_format").map(String::as_str),
         Some("base64")
@@ -726,6 +706,15 @@ async fn a_client_format_text_reaches_the_openai_format_resolution(
     #[case] format: &str,
     #[case] expected: Option<&str>,
 ) {
+    let params = "model: openai/text-embedding-3-small, api_key: own";
+    let body = format!(r#"{{"model":"emb","input":"hello","encoding_format":"{format}"}}"#);
+    let (_head, sent) = sent_under_a_base64_default(params, &body).await;
+    let fields: BTreeMap<String, String> = serde_json::from_str(&sent).unwrap();
+    assert_eq!(fields.get("encoding_format").map(String::as_str), expected);
+}
+
+// one row served under LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT=base64; answers the lowercased head and the body the upstream received
+async fn sent_under_a_base64_default(params: &str, body: &str) -> (String, String) {
     let answer = reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -733,7 +722,7 @@ async fn a_client_format_text_reaches_the_openai_format_resolution(
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let source = format!(
-        "model_list:\n- model_name: emb\n  litellm_params: {{model: openai/text-embedding-3-small, api_key: own, api_base: 'http://{}/v1'}}\n",
+        "model_list:\n- model_name: emb\n  litellm_params: {{{params}, api_base: 'http://{}/v1'}}\n",
         upstream.address
     );
     let env = BTreeMap::from([(
@@ -745,12 +734,10 @@ async fn a_client_format_text_reaches_the_openai_format_resolution(
     }
     .load(&source)
     .unwrap();
-    let body = format!(r#"{{"model":"emb","input":"hello","encoding_format":"{format}"}}"#);
-    let response = post_to(state_in(&config, env), None, &body).await;
+    let response = post_to(state_in(&config, env), None, body).await;
     assert_eq!(response.status(), StatusCode::OK);
     let sent = upstream.finish().unwrap();
-    let fields: BTreeMap<String, String> = serde_json::from_str(&sent.body).unwrap();
-    assert_eq!(fields.get("encoding_format").map(String::as_str), expected);
+    (sent.head.to_lowercase(), sent.body)
 }
 
 struct InspectVertex;

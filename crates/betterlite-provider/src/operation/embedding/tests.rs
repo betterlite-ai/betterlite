@@ -12,7 +12,7 @@ use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
 use super::{RowOptions, Supported, checked_request, merged_request};
-use crate::operation::OperationError;
+use crate::operation::{EmbeddingOperation, OperationError};
 use crate::prepared::deployment::Deployment;
 
 const OLDER: &str = "text-embedding-ada-002";
@@ -506,4 +506,35 @@ fn compatible_models_honor_the_call_drop_list(#[case] provider: &str) {
     let sent = checked_request(&given, provider, &deployment(OLDER)).unwrap();
     assert_eq!(sent.user.as_deref(), Some("u"));
     assert_eq!(sent.dimensions, None);
+}
+
+#[rstest]
+#[case::openai("openai")]
+#[case::azure("azure")]
+#[case::proxy("litellm_proxy")]
+#[case::together("together_ai")]
+#[case::nebius("nebius")]
+#[case::wandb("wandb")]
+#[case::cometapi("cometapi")]
+fn each_plain_provider_checks_its_options_with_an_empty_list(#[case] provider: &str) {
+    let support = Supported::for_provider(provider, NEWER).expect("a checked provider");
+    assert!(support.0.is_empty());
+}
+
+#[test]
+fn a_provider_outside_the_check_has_no_support_list() {
+    assert!(Supported::for_provider("bedrock", NEWER).is_none());
+    assert!(Supported::for_provider("openai_like", NEWER).is_none());
+}
+
+#[test]
+fn the_operation_debug_names_the_model_and_the_passthrough_keys_alone() {
+    let operation = EmbeddingOperation {
+        model: String::from("embed-up"),
+        request: request(r#"{"input":"a","headers":{"x-api-key":"caller-secret"}}"#),
+    };
+    let printed = format!("{operation:?}");
+    assert!(printed.contains("embed-up"), "{printed}");
+    assert!(printed.contains("headers"), "{printed}");
+    assert!(!printed.contains("caller-secret"), "{printed}");
 }

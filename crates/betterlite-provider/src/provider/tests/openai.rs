@@ -24,6 +24,7 @@ use url::Url;
 use crate::compatible_providers::Compatible;
 use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::openai_dispatch::OpenAi;
+use crate::openai_dispatch::headers::Transport;
 use crate::operation::embedding::checked_request;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
@@ -514,6 +515,31 @@ fn the_gateway_embedding_sends_both_header_maps_as_headers_with_the_extra_map_wi
     assert_eq!(
         sent.keys().map(String::as_str).collect::<Vec<_>>(),
         ["input", "model"]
+    );
+}
+
+// main.py hands the SDK the row's merged headers, so the transport writes them over the prepared request's own
+#[test]
+fn the_transport_headers_reach_the_prepared_embedding() {
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("text-embedding-3-small"),
+        request: serde_json::from_str(r#"{"input":"a"}"#).expect("an embedding request"),
+    }));
+    let prepared = OpenAi
+        .prepare(&operation, &deployment(), &catalog())
+        .expect("prepared");
+    let transport = Transport {
+        token: None,
+        headers: BTreeMap::from([(String::from("x-row"), String::from("1"))]),
+    };
+    let applied = transport.apply(prepared).expect("the headers apply");
+    let PreparedRequest::Embedding(embedding) = applied else {
+        panic!("the embedding stays an embedding");
+    };
+    assert_eq!(header(&embedding.http.headers, "x-row"), Some("1"));
+    assert_eq!(
+        header(&embedding.http.headers, "authorization"),
+        Some("Bearer configured-key")
     );
 }
 
