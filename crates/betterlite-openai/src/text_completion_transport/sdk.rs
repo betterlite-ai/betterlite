@@ -14,8 +14,7 @@ use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use encoding_rs::mem::{decode_latin1, encode_latin1_lossy};
 use encoding_rs::{Encoding, UTF_8};
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream::try_unfold};
-use http::HeaderMap;
-use http::header::CONTENT_TYPE;
+use http::{HeaderMap, HeaderValue, header::CONTENT_TYPE};
 use mime_guess::Mime;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
@@ -103,8 +102,11 @@ fn scrub_value(value: &mut Value, keys: &SensitiveDataMasker, redactor: &Redacto
     let scrub = |item: &mut Value| scrub_value(item, keys, redactor);
     match value {
         Value::Object(fields) => fields.iter_mut().for_each(|(key, field)| {
-            if !field.is_null() && keys.is_sensitive_key(key, &[]) {
+            let name = key.to_lowercase().replace(['_', '-'], "");
+            if keys.is_sensitive_key(key, &[]) || keys.sensitive_patterns.contains(&name) {
                 *field = Value::String(REDACTED.to_owned());
+            } else if let Value::String(text) = field {
+                *text = redactor.redact_structured_value(Some(key), text);
             } else {
                 scrub(field);
             }
@@ -117,14 +119,7 @@ fn scrub_value(value: &mut Value, keys: &SensitiveDataMasker, redactor: &Redacto
 
 // The SDK reads type, param and code from body["error"] when it is a mapping and from the body otherwise
 fn error_fields(body: &Value) -> (Option<String>, Option<String>, Option<String>) {
-    let Value::Object(fields) = body else {
-        return (None, None, None);
-    };
-    let data = match fields.get("error") {
-        Some(Value::Object(inner)) => inner,
-        Some(_other) => return (None, None, None),
-        None => fields,
-    };
+    let data = body.get("error").unwrap_or(body);
     let text = |name: &str| data.get(name).and_then(Value::as_str).map(str::to_owned);
     (text("type"), text("param"), text("code"))
 }
@@ -132,7 +127,8 @@ fn error_fields(body: &Value) -> (Option<String>, Option<String>, Option<String>
 fn charset(headers: &HeaderMap) -> Option<&'static Encoding> {
     let content_type = headers.get(CONTENT_TYPE)?.to_str().ok()?;
     let mime = content_type.parse::<Mime>().ok()?;
-    Encoding::for_label(mime.get_param("charset")?.as_str().as_bytes())
+    let parameter = mime.get_param("charset");
+    Encoding::for_label(parameter.map_or("utf-8", |name| name.as_str()).as_bytes())
 }
 
 impl StatusError {
@@ -153,27 +149,34 @@ impl StatusError {
             .strip_prefix('\0')
             .map_or(self.message.as_str(), |_| REDACTED)
     }
-
     pub fn response(&mut self, redactor: &Redactor) -> (Vec<u8>, Json) {
         let (Some(status), Some(raw)) = (self.status, self.message.strip_prefix('\0')) else {
             return (Vec::new(), Json::Null);
         };
         let mut content = encode_latin1_lossy(raw).into_owned();
-        let text = body_text(&self.headers, &content)
-            .unwrap_or_else(|_source| UTF_8.decode_without_bom_handling(&content).0.into_owned());
-        let parsed = serde_json::from_str::<Value>(&text);
-        let json = parsed.is_ok();
-        let original = parsed.unwrap_or(Value::String(text));
+        let text = body_text(&self.headers, &content).unwrap_or_default();
+        let Ok(original) = serde_json::from_str::<Value>(&text) else {
+            self.message = format!("Error code: {status}");
+            return (Vec::new(), Json::Null);
+        };
         let mut safe = original.clone();
-        scrub_value(&mut safe, &SensitiveDataMasker::default(), redactor);
+        let keys = SensitiveDataMasker::with_patterns(["apikey", "sessiontoken"], ["cost"]);
+        scrub_value(&mut safe, &keys, redactor);
         (self.error_type, self.param, self.code) = error_fields(&safe);
-        let plain = safe.as_str().filter(|_| !json);
-        let rendered = plain.map_or_else(|| safe.to_string(), str::to_owned);
-        if original != safe {
-            let codec = charset(&self.headers).unwrap_or(UTF_8);
-            content = codec.encode(&rendered).0.into_owned();
-        }
+        let rendered = safe.to_string();
         self.message = format!("Error code: {status} - {rendered}");
+        if original != safe {
+            if let Some(codec) = charset(&self.headers)
+                && (codec == UTF_8 || codec.is_single_byte())
+                && let (bytes, _, false) = codec.encode(&rendered)
+            {
+                content = bytes.into_owned();
+            } else {
+                let mime = HeaderValue::from_static("application/json; charset=utf-8");
+                self.headers.insert(CONTENT_TYPE, mime);
+                content = rendered.into_bytes();
+            }
+        }
         (content, serde_json::from_value(safe).unwrap_or(Json::Null))
     }
 }

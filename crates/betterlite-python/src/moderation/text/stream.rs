@@ -13,7 +13,7 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_openai::text_completion_transport::{
     error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
     sdk::SdkError,
-    stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk},
+    stream::{PumpError, StreamState, TEXT_COMPLETION_PROVIDER, next_chunk, text_completion_error},
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
@@ -39,9 +39,11 @@ pub(super) fn refused(
     named: &CallFacts<'_>,
     redactor: &Redactor,
 ) -> (CallFailure, Failure) {
+    use TextCompletionFailure::{Raw, Wrapped};
+    let wrapped = matches!(failure, Wrapped(_));
     let mut error = match failure {
-        TextCompletionFailure::Wrapped(error) => error,
-        TextCompletionFailure::Raw(SdkError::Status(mut details)) => {
+        Wrapped(error) => error,
+        Raw(SdkError::Status(mut details)) => {
             let body = details.response(redactor);
             let completion = CompletionFailure {
                 message: details.message,
@@ -56,15 +58,10 @@ pub(super) fn refused(
             payload.provider_status = details.status;
             return (mapped, Box::new(payload));
         }
-        TextCompletionFailure::Raw(source) => TextCompletionError {
-            status: ErrorStatus::Null,
-            message: source.to_string(),
-            headers: None,
-            source: Box::new(ErrorSource::Sdk(Box::new(source))),
-        },
+        Raw(source) => text_completion_error(PumpError::Sdk(Box::new(source))),
     };
     let status = provider_status(error.status);
-    if error.status == ErrorStatus::Missing {
+    if wrapped && error.status == ErrorStatus::Missing {
         error.status = ErrorStatus::Code(500);
     }
     let mapped = provider_failure(&RawSource::Stream(&error), named, redactor);
@@ -90,12 +87,8 @@ pub(super) fn caught(
         provider: TEXT_COMPLETION_PROVIDER,
     };
     // streaming_handler.py raises a repeating chunk as an InternalServerError, whose 500 hides any number in it
-    let repeated = matches!(
-        error.source.as_ref(),
-        ErrorSource::Chunk(Shape {
-            source: StreamShapeError::Repetition { .. }
-        })
-    );
+    let repeated = matches!(error.source.as_ref(), ErrorSource::Chunk(Shape { source })
+        if matches!(source, StreamShapeError::Repetition { .. }));
     let mapped = if repeated {
         internal_failure(&redactor.redact_string(&error.message), &inner)
     } else {
@@ -113,19 +106,6 @@ const fn provider_status(status: ErrorStatus) -> Option<u16> {
     match status {
         ErrorStatus::Code(code) => Some(code),
         ErrorStatus::Missing | ErrorStatus::Null => None,
-    }
-}
-
-fn wrapper(deployment: &ChatDeployment, asynchronous: bool) -> (String, &str) {
-    let original = &deployment.litellm_model;
-    if asynchronous {
-        return (original.clone(), "openai");
-    }
-    match &deployment.provider {
-        Provider::OpenAi { model } => (format!("{TEXT_COMPLETION_PROVIDER}/{model}"), "openai"),
-        Provider::Unsupported { model } => {
-            (original.clone(), model.split('/').next().unwrap_or(model))
-        }
     }
 }
 
@@ -155,13 +135,13 @@ enum Source {
 pub(crate) struct Reader {
     pub(crate) model: String,
     pub(crate) provider: String,
-    source: Source,
-    limits: Limits,
-    first: bool,
+    input: Input,
     include_usage: bool,
     output: Output,
 }
-struct Limits {
+struct Input {
+    source: Source,
+    first: bool,
     redactor: Redactor,
     deadline: Duration,
     longest: Option<f64>,
@@ -173,11 +153,18 @@ impl Reader {
         transport: PreparedText,
     ) -> Result<Self, CallFailure> {
         let request = &transport.request;
-        let (model, provider) = wrapper(deployment, request.acompletion);
-        let facts = &CallFacts {
-            model: &model,
-            provider,
+        let original = &deployment.litellm_model;
+        let (name, provider) = match (request.acompletion, &deployment.provider) {
+            (true, _) => (original.clone(), "openai"),
+            (false, Provider::OpenAi { model }) => {
+                (format!("{TEXT_COMPLETION_PROVIDER}/{model}"), "openai")
+            }
+            (false, Provider::Unsupported { model }) => {
+                (original.clone(), model.split('/').next().unwrap_or(model))
+            }
         };
+        let model = name.as_str();
+        let facts = &CallFacts { model, provider };
         let settings = loads_stream_duration_settings(&session.environment)
             .map_err(|error| internal_failure(&error, facts))?;
         let deadline = Duration::try_from_secs_f64(request.timeout).unwrap_or(Duration::MAX);
@@ -187,11 +174,11 @@ impl Reader {
         let pending = prepare(session, deployment, transport)
             .map_err(|failure| refused(failure, facts, &session.redactor).0)?;
         Ok(Self {
-            model,
+            model: name,
             provider: provider.to_owned(),
-            source: Source::Opening(pending),
-            first: true,
-            limits: Limits {
+            input: Input {
+                source: Source::Opening(pending),
+                first: true,
                 redactor: session.redactor.clone(),
                 deadline,
                 longest: settings.max_streaming_duration_seconds,
@@ -202,13 +189,10 @@ impl Reader {
     }
 
     pub(crate) async fn next_text(&mut self) -> Result<Option<String>, Failure> {
-        let facts = CallFacts {
-            model: &self.model,
-            provider: &self.provider,
-        };
+        let (model, provider) = (self.model.as_str(), self.provider.as_str());
+        let facts = CallFacts { model, provider };
         let chunk = loop {
-            let item = self.limits.read(&mut self.source, &facts, self.first).await;
-            let Some(result) = item.transpose() else {
+            let Some(result) = self.input.read(&facts).await.transpose() else {
                 break self.output.finish.take();
             };
             let output = &mut self.output;
@@ -217,31 +201,26 @@ impl Reader {
                 Ok(None) => {}
                 Ok(Some(chunk)) => break Some(chunk),
                 Err(error) if output.finish.is_some() => {
-                    self.source = Source::Failed(error);
+                    self.input.source = Source::Failed(error);
                     break output.finish.take();
                 }
                 Err(error) => {
-                    self.source = Source::Done;
+                    self.input.source = Source::Done;
                     return Err(error);
                 }
             }
         };
-        self.first = false;
+        self.input.first = false;
         chunk
             .map(|part| Output::encode(part, &facts))
             .transpose()
             .map_err(Failure::from)
     }
 }
-impl Limits {
-    async fn read(
-        &self,
-        source: &mut Source,
-        facts: &CallFacts<'_>,
-        first: bool,
-    ) -> Result<Option<StreamChunk>, Failure> {
+impl Input {
+    async fn read(&mut self, facts: &CallFacts<'_>) -> Result<Option<StreamChunk>, Failure> {
         let timed_out = |message| remap(facts, &self.redactor, 408, message);
-        let (mut stream, started, opened) = match mem::replace(source, Source::Done) {
+        let (mut stream, started, opened) = match mem::replace(&mut self.source, Source::Done) {
             Source::Opening(pending) => {
                 let sent = Instant::now();
                 let result = timeout(self.deadline, pending)
@@ -263,9 +242,9 @@ impl Limits {
         };
         let chunk = item
             .transpose()
-            .map_err(|error| caught(&error, first, facts, &self.redactor))?;
+            .map_err(|error| caught(&error, self.first, facts, &self.redactor))?;
         if chunk.is_some() {
-            *source = Source::Reading(stream, started, opened);
+            self.source = Source::Reading(stream, started, opened);
         }
         Ok(chunk)
     }

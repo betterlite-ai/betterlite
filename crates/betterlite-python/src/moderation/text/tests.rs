@@ -473,7 +473,7 @@ fn stream_diagnostic() {
     assert_eq!(response.message, r#"Error code: 429 - {"message":"slow"}"#);
     let retry = (RETRY_AFTER, HeaderValue::from_static("7"));
     let upstream = stream_status(408, once(retry).collect(), b"slow upstream");
-    assert_eq!(upstream.message, "Error code: 408 - slow upstream");
+    assert_eq!(upstream.message, "Error code: 408");
 }
 
 #[rstest]
@@ -482,16 +482,13 @@ fn stream_diagnostic() {
 #[case::deadline(408, "Request timed out.")]
 fn sdk_diagnostic(#[case] status: u16, #[case] message: &str) {
     let error = sdk::status_error(status, HeaderMap::new(), message.as_bytes());
-    assert_eq!(
-        error.to_string(),
-        format!("Error code: {status} - {message}")
-    );
+    assert_eq!(error.to_string(), format!("Error code: {status}"));
     let SdkError::Status(mut details) = error else {
         panic!("expected an SDK status error")
     };
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let _body = details.response(&session.redactor);
-    assert_eq!(details.message, format!("Error code: {status} - {message}"));
+    assert_eq!(details.message, format!("Error code: {status}"));
 }
 
 fn assert_native_error(py: Python<'_>, error: &PyErr, kind: &str) {
@@ -525,9 +522,13 @@ fn iteration_status_traceback(#[case] asynchronous: bool) {
         })
     };
     let payload = refused(failure, &NAMED, &session.redactor).1;
-    let cause = stream_error(*payload).unwrap();
+    assert_safe_cause(*payload, "AuthenticationError");
+}
+
+fn assert_safe_cause(payload: NativeTextErrorPayload, kind: &str) {
+    let cause = stream_error(payload).unwrap();
     Python::attach(|py| {
-        assert_native_error(py, &cause, "AuthenticationError");
+        assert_native_error(py, &cause, kind);
         let trace: Vec<String> = py
             .import("traceback")
             .unwrap()
@@ -540,9 +541,9 @@ fn iteration_status_traceback(#[case] asynchronous: bool) {
 }
 
 #[rstest]
-#[case::latin1("text/plain; charset=iso-8859-1", b"price: \xa3", "price: \u{a3}")]
-#[case::invalid_utf8("text/plain", b"price: \xff", "price: \u{fffd}")]
-#[case::utf8("text/plain", "price: \u{a3}".as_bytes(), "price: \u{a3}")]
+#[case::latin1("text/plain; charset=iso-8859-1", b"\"price: \xa3\"", "price: \u{a3}")]
+#[case::invalid_utf8("text/plain", b"\"price: \xff\"", "price: \u{fffd}")]
+#[case::utf8("text/plain", "\"price: \u{a3}\"".as_bytes(), "price: \u{a3}")]
 fn iteration_status_content(#[case] mime: &str, #[case] bytes: &[u8], #[case] expected: &str) {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let headers = once((CONTENT_TYPE, HeaderValue::from_str(mime).unwrap())).collect();
@@ -563,6 +564,12 @@ fn provider_body(fields: &str) -> Vec<u8> {
         .collect()
 }
 
+fn wide_body() -> String {
+    let json = provider_body(r#""message":"retry Bearer fixture-only""#);
+    let text = String::from_utf8(json).unwrap();
+    format!("\u{feff}{text}")
+}
+
 #[rstest]
 #[case::latin1(
     "application/json; charset=iso-8859-1",
@@ -577,14 +584,47 @@ fn provider_body(fields: &str) -> Vec<u8> {
 #[case::large(
     "application/json",
     &provider_body(&format!(r#""message":"{}""#, "x".repeat(600_000))),
+    Some(r#""message":"xxxx"#)
+)]
+#[case::too_deep(
+    "application/json",
+    &provider_body(&format!(r#""session_token":"fixture-only","metadata":{}0{}"#,
+        "[".repeat(130), "]".repeat(130))),
     None
 )]
-#[case::plain(
-    "text/plain",
-    b"Authorization: Bearer fixture-only",
-    Some("Authorization: REDACTED")
+#[case::api_key(
+    "application/json",
+    &provider_body(r#""apiKey":"fixture-only""#),
+    Some(r#""apiKey":"REDACTED""#)
 )]
+#[case::structured_string(
+    "application/json",
+    &provider_body(r#""database_url":"fixture-only""#),
+    Some(r#""database_url":"REDACTED""#)
+)]
+#[case::whole_field(
+    "application/json",
+    &provider_body(r#""API-KEY":[{"value":"fixture-only"}]"#),
+    Some(r#""API-KEY":"REDACTED""#)
+)]
+#[case::normalized(
+    "application/json",
+    &provider_body(r#""sessionToken":{"value":"fixture-only"}"#),
+    Some(r#""sessionToken":"REDACTED""#)
+)]
+#[case::utf16(
+    "application/json; charset=utf-16",
+    &wide_body().encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>(),
+    Some(r#""message":"retry REDACTED""#)
+)]
+#[case::utf32(
+    "application/json; charset=utf-32",
+    &wide_body().chars().map(u32::from).flat_map(u32::to_le_bytes).collect::<Vec<_>>(),
+    Some(r#""message":"retry REDACTED""#)
+)]
+#[case::plain("text/plain", b"Authorization: Bearer fixture-only", None)]
 fn iteration_status_body(#[case] mime: &str, #[case] bytes: &[u8], #[case] expected: Option<&str>) {
+    Python::initialize();
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let headers: HeaderMap = once((CONTENT_TYPE, HeaderValue::from_str(mime).unwrap())).collect();
     let pending = StatusError::pending(429, headers.clone(), bytes);
@@ -595,27 +635,59 @@ fn iteration_status_body(#[case] mime: &str, #[case] bytes: &[u8], #[case] expec
     let payload = refused(failure, &NAMED, &session.redactor).1;
     assert_failure(&payload, "RateLimitError", 429);
     assert!(!payload.message.contains("fixture-only"));
-    let content = payload.response_content.unwrap();
-    let text = body_text(&headers, &content).unwrap();
+    assert!(payload.message.contains("Error code: 429"));
+    let details = stream_status(429, headers, bytes);
+    assert!(!format!("{details:?}").contains("fixture-only"));
+    assert!(!details.message.contains("fixture-only"));
+    let content = payload.response_content.as_deref().unwrap();
+    let text = body_text(&details.headers, content).unwrap();
     assert!(!text.contains("fixture-only"));
     if let Some(safe) = expected {
-        assert!(payload.message.contains(safe));
+        assert!(details.message.contains(safe));
+        if safe.contains("REDACTED") {
+            assert!(payload.message.contains("REDACTED"));
+        }
         assert!(text.contains(safe));
+        assert_provider_body(&details, &payload, &text, bytes, mime);
     } else {
-        assert_eq!(content, bytes);
+        assert_eq!(details.message, "Error code: 429");
+        assert_eq!(
+            (details.error_type, details.param, details.code),
+            (None, None, None)
+        );
+        assert!(content.is_empty());
+        assert_eq!(payload.body, Some(Json::Null));
     }
-    if mime == "text/plain" {
-        assert_eq!(text, "Authorization: REDACTED");
-        assert_eq!(payload.body, Some(Json::Text(text)));
-        return;
+    assert_safe_cause(*payload, "RateLimitError");
+}
+
+fn assert_provider_body(
+    details: &StatusError,
+    payload: &NativeTextErrorPayload,
+    text: &str,
+    bytes: &[u8],
+    mime: &str,
+) {
+    let raw: BTreeMap<String, Json> = serde_json::from_str(text).unwrap();
+    assert_eq!(raw.get("error"), payload.body.as_ref());
+    let expected = if bytes.starts_with(&[0xff, 0xfe]) {
+        assert_eq!(payload.response_content.as_deref(), Some(text.as_bytes()));
+        "application/json; charset=utf-8"
+    } else {
+        mime
+    };
+    assert_eq!(details.headers[CONTENT_TYPE], expected);
+    assert_eq!(
+        payload.response_headers.as_ref().unwrap()["content-type"],
+        expected
+    );
+    if !text.contains("REDACTED") {
+        assert_eq!(payload.response_content.as_deref(), Some(bytes));
     }
-    let details = stream_status(429, headers, bytes);
     assert_eq!(details.error_type.as_deref(), Some("vendor"));
     assert_eq!(details.param.as_deref(), Some("prompt"));
     assert_eq!(details.code.as_deref(), Some("busy"));
-    let raw: BTreeMap<String, Json> = serde_json::from_str(&text).unwrap();
-    assert_eq!(raw.get("error"), payload.body.as_ref());
-    let Some(Json::Object(fields)) = payload.body else {
+    let Some(Json::Object(fields)) = &payload.body else {
         panic!("expected a structured provider body");
     };
     assert_eq!(fields["code"], Json::Text("busy".to_owned()));

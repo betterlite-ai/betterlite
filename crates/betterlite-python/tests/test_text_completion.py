@@ -77,6 +77,14 @@ USAGE: Final[dict[str, JsonValue]] = {
     "completion_tokens": COMPLETION_TOKENS,
     "total_tokens": TOTAL_TOKENS,
 }
+TEXT_FRAME: Final[dict[str, JsonValue]] = {
+    "id": COMPLETION_ID, "object": "text_completion", "created": CREATED, "model": TEXT_MODEL,
+}
+USAGE_FRAME: Final[dict[str, JsonValue]] = {**TEXT_FRAME, "choices": [], "usage": USAGE}
+CONTEXT_ERROR: Final = b'{"error":{"message":"exceed context limit"}}'
+NESTED: Final = b"[" * 130 + b"0" + b"]" * 130
+DEEP_ERROR: Final = b'{"session_token":"fixture-only","metadata":' + NESTED + b"}"
+WIDE_ERROR: Final = '"retry Bearer fixture-only"'.encode("utf-16")
 AUTH_BODY: Final[dict[str, JsonValue]] = {
     "error": {
         "message": AUTH_TEXT, "type": "invalid_request_error",
@@ -158,17 +166,7 @@ def text_frame(index: int, text: str, finish_reason: str | None) -> dict[str, Js
     choice: dict[str, JsonValue] = {
         "index": index, "text": text, "finish_reason": finish_reason, "logprobs": None,
     }
-    return {
-        "id": COMPLETION_ID, "object": "text_completion", "created": CREATED, "model": TEXT_MODEL,
-        "choices": [choice],
-    }
-
-def usage_frame() -> dict[str, JsonValue]:
-    return {
-        "id": COMPLETION_ID, "object": "text_completion", "created": CREATED, "model": TEXT_MODEL,
-        "choices": [],
-        "usage": USAGE,
-    }
+    return {**TEXT_FRAME, "choices": [choice]}
 
 def chat_frame(content: str | None, finish_reason: str | None) -> dict[str, JsonValue]:
     delta: dict[str, JsonValue] = {} if content is None else {"content": content}
@@ -244,7 +242,7 @@ class TextHandler(BaseHTTPRequestHandler):
             }
             for index, prompt in enumerate(prompts)
         ]
-        response: dict[str, JsonValue] = {**usage_frame(), "choices": choices}
+        response: dict[str, JsonValue] = {**USAGE_FRAME, "choices": choices}
         self.reply(OK, json.dumps(response).encode())
 
     def chat_answer(self, body: dict[str, JsonValue]) -> None:
@@ -281,7 +279,7 @@ class TextHandler(BaseHTTPRequestHandler):
             for part in STREAM_PARTS:
                 self.frame(text_frame(index, f"{prompt} {part}", None))
             self.frame(text_frame(index, "", FINISH_REASON))
-        self.frame(usage_frame())
+        self.frame(USAGE_FRAME)
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
@@ -934,34 +932,38 @@ def test_async_text_open_body(
     assert (error.type, error.param, error.code) == (kind, "prompt", code)
     assert error.body == expected_body
     assert error.response is not None
-    if status == CONNECTION_STATUS:
-        assert error.response.content == b""
-    else:
-        assert error.response.content == json.dumps(PROVIDER_BODY).encode()
+    content = b"" if status == CONNECTION_STATUS else json.dumps(PROVIDER_BODY).encode()
+    assert error.response.content == content
 
-@pytest.mark.parametrize(("status", "expected", "body"), [
-    (BAD_REQUEST, ContextWindowExceededError, b'{"error":{"message":"exceed context limit"}}'),
-    (429, RateLimitError, b"price: \xa3"),
-    (429, RateLimitError, b"price: \xa3 Bearer fixture-only"),
+@pytest.mark.parametrize(("status", "expected", "body", "mime"), [
+    (BAD_REQUEST, ContextWindowExceededError, CONTEXT_ERROR, JSON_TYPE),
+    (429, RateLimitError, b"price: \xa3", "text/plain; charset=iso-8859-1"),
+    (429, RateLimitError, b"price: \xa3 Bearer fixture-only", "text/plain; charset=iso-8859-1"),
+    (429, RateLimitError, DEEP_ERROR, JSON_TYPE),
+    (429, RateLimitError, WIDE_ERROR, "application/json; charset=utf-16"),
 ])
 def test_async_text_response(
-    policy_server: TextServer, status: int,
-    expected: type[ContextWindowExceededError | RateLimitError], body: bytes,
+    policy_server: TextServer,
+    status: int,
+    expected: type[ContextWindowExceededError | RateLimitError],
+    body: bytes,
+    mime: str,
 ) -> None:
-    policy_server.status = status
-    policy_server.content = body
-    if status != BAD_REQUEST:
-        policy_server.mime = "text/plain; charset=iso-8859-1"
+    policy_server.status, policy_server.content, policy_server.mime = status, body, mime
     stream = opened_stream(policy_server, OPENAI_TEXT, asynchronous=True)
     with pytest.raises(expected) as raised:
         next_chunk(stream, asynchronous=True)
     error = raised.value
     assert error.response is not None
-    content = body.replace(b"Bearer fixture-only", b"REDACTED")
-    assert error.response.content == content
+    assert error.__cause__ is not None
+    assert "fixture-only" not in "".join(traceback.format_exception(error))
     assert error.response.headers["X-Request-ID"] == error.request_id == "req-42"
-    if status != BAD_REQUEST:
-        assert error.body == error.response.text == content.decode("latin-1")
+    if status == BAD_REQUEST:
+        assert error.response.content == body
+    else:
+        assert error.body == ("retry REDACTED" if body == WIDE_ERROR else None)
+        assert error.response.text == ('"retry REDACTED"' if body == WIDE_ERROR else "")
+
 
 def test_router_text_before_error() -> None:
     with closing(TextServer("stream failed", "hello")) as server:

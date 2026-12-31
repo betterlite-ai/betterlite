@@ -969,10 +969,8 @@ async fn endpoint_text_stream_terminal_error(#[case] server: Serving, #[case] st
     assert_eq!(error.status_code, Some(status));
     if status == 429 {
         assert!(chunks.is_empty());
-        assert_eq!(
-            error.response_content.as_deref(),
-            Some(b"slow down".as_slice())
-        );
+        assert_eq!(error.response_content.as_deref(), Some(b"".as_slice()));
+        assert!(!error.message.contains("slow down"));
     } else {
         let chunk: StreamChunk = serde_json::from_str(chunks.last().unwrap()).unwrap();
         assert_eq!(

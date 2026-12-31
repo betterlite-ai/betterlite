@@ -9,6 +9,9 @@ deviations:
   - what: A standalone text stream stops at the call's timeout as a whole, counted from the send. A slow opening error body and reads that bring only SSE comments count against it, and it raises Timeout 408 after the chunks it already read. LiteLLM's async client applies the timeout to each read, so a provider sending a comment before each read timeout can keep anext waiting forever.
     why: Without an overall deadline a provider could keep the first or a later read waiting forever by sending comments alone. The deadline starts with the first read, when betterlite sends the request.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L301-L313
+  - what: Betterlite removes provider credentials from the text-completion error message, error.body and response content. LiteLLM forwards the SDK message and body and copies the original 429 content at https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L502-L509
+    why: Provider credentials can leak through tracebacks, logs and forwarded error bodies. When the body cannot be parsed as JSON, only the status is reported because the credential fields cannot be identified safely.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L464-L481
 kept_bugs:
   - what: The async text stream wrapper reports custom_llm_provider None, and a failure raised while it is read reports llm_provider "openai", for every provider including together_ai.
     why: atext_completion sets custom_llm_provider = None before it wraps the stream and maps the failure under that value, and a caller that reads either field today sees these values, so betterlite keeps them.
