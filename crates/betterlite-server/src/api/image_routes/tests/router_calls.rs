@@ -516,11 +516,7 @@ async fn images_strip_credential_headers_when_redirected_to_another_origin(
 
 #[tokio::test]
 async fn edit_keeps_image_usage_without_chat_token_aliases() {
-    let raw = r#"{
-        "created":2,"data":[{"b64_json":"YQ=="}],
-        "usage":{"input_tokens":5,"input_tokens_details":{"image_tokens":2,"text_tokens":3},
-            "output_tokens":7,"output_tokens_details":{"image_tokens":7,"text_tokens":0},"total_tokens":12}
-    }"#;
+    let raw = include_str!("../../../../fuzz/corpus/image_routes/edit-usage.json");
     let upstream = serve_each(vec![reply("200 OK", &HEADERS, raw)]).unwrap();
     let fixture = fixture(upstream.address, Routing("num_retries: 0"));
     let result = send(&fixture, edit()).await;

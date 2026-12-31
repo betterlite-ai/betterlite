@@ -38,11 +38,8 @@ impl<T> UploadHandoff<T> {
 
 impl<T> Drop for UploadGuard<'_, T> {
     fn drop(&mut self) {
-        let mut files = self
-            .handoff
-            .files
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let uploads = &self.handoff.files;
+        let mut files = uploads.lock().unwrap_or_else(PoisonError::into_inner);
         files.remove(&self.key);
     }
 }

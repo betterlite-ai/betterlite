@@ -1,4 +1,4 @@
-use super::super::transport::RecordingClient;
+use super::super::transport::{EditUsage, RecordingClient};
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_core::api::image_edit_call::call::ImageEditStep;
@@ -30,7 +30,6 @@ use betterlite_openai::image_edits::request::{
 use betterlite_openai::image_edits::response::transform_image_edit_response;
 use betterlite_openai::openai_base_config::Headers;
 use http::Method;
-use serde::Deserialize;
 use uuid::Uuid;
 
 use super::super::error;
@@ -89,12 +88,6 @@ impl OpenAiEdits<'_> {
         }
         kept_reply(response.status, &response.body, self.kept)
     }
-}
-
-// Read just the original usage without copying base64 image data a second time.
-#[derive(Deserialize)]
-struct EditUsage {
-    usage: Option<ImageParams>,
 }
 
 // HTTPX edits keep the supplied image usage. Only the generation SDK adds chat aliases.

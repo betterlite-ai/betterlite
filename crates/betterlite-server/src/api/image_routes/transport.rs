@@ -21,14 +21,35 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::request::is_credential_header;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
+use serde::Deserialize;
 use url::Url;
 
 use super::{ImageCalls, error};
+
+// Read just the original usage without copying base64 image data a second time.
+#[derive(Deserialize)]
+pub struct EditUsage {
+    pub(super) usage: Option<ImageParams>,
+}
+
+// openai.APIError.body is the inner error object, while its string also contains the type and code.
+#[must_use]
+pub fn decode_generation_error(bytes: &[u8]) -> Option<RawExceptionBody> {
+    let mut body: RawExceptionBody = serde_json::from_slice(bytes).ok()?;
+    if let Some(detail) = body.error.take() {
+        body.kind = detail.kind;
+        body.param = detail.param;
+        body.code = detail.code;
+        body.message = detail.message;
+    }
+    Some(body)
+}
 
 // Per attempt. Only the transport and the provider transforms can populate this record.
 #[derive(Default)]
@@ -67,27 +88,6 @@ impl RecordingClient {
         let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
         recorded.headers = Some(headers);
     }
-
-    fn openai_generation(&self, response: &UpstreamResponse) {
-        self.received(response);
-        if (200..=299).contains(&response.status) {
-            return;
-        }
-        let text = decode_replacing_invalid(&response.body);
-        let mut raw = provider_failure(response.status, &text, "", "openai", "APIError");
-        // openai.APIError.body is the inner error object, while its string also contains the type and code.
-        if let Ok(mut body) = serde_json::from_slice::<RawExceptionBody>(&response.body) {
-            if let Some(detail) = body.error.take() {
-                body.kind = detail.kind;
-                body.param = detail.param;
-                body.code = detail.code;
-                body.message = detail.message;
-            }
-            raw.body = Some(body);
-        }
-        let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
-        recorded.openai = Some(Box::new(raw));
-    }
 }
 
 fn protect_credentials(headers: &mut HeaderMap) {
@@ -105,7 +105,14 @@ impl ImageGenerationTransport for RecordingClient {
     ) -> Result<UpstreamResponse, TransportError> {
         protect_credentials(&mut request.headers);
         let response = self.inner.generate(request).await?;
-        self.openai_generation(&response);
+        self.received(&response);
+        if !(200..=299).contains(&response.status) {
+            let text = decode_replacing_invalid(&response.body);
+            let mut raw = provider_failure(response.status, &text, "", "openai", "APIError");
+            raw.body = decode_generation_error(&response.body);
+            let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
+            recorded.openai = Some(Box::new(raw));
+        }
         Ok(response)
     }
 }

@@ -36,7 +36,7 @@ pub(crate) mod operations;
 pub(crate) mod provider;
 pub(crate) mod success;
 mod tests;
-pub(crate) mod transport;
+pub mod transport;
 
 pub(crate) struct ImageState {
     pub(crate) calls: Arc<ImageCalls>,

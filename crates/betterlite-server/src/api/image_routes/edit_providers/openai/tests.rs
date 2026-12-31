@@ -2,8 +2,49 @@
 
 use super::{ImageEditSendRequest, ImageFile, ImageParams, edit_request};
 use crate::api::image_routes::operations::tests::{loaded, recorded};
+use crate::api::image_routes::transport::{EditUsage, decode_generation_error};
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageHeaders;
 use rstest::rstest;
+use serde_json::Number;
+use std::fs;
+use std::path::PathBuf;
+
+#[rstest]
+fn replays_the_image_provider_response_corpus(
+    #[files("fuzz/corpus/image_routes/*")] path: PathBuf,
+) {
+    let bytes = fs::read(&path).unwrap();
+    let usage = serde_json::from_slice::<EditUsage>(&bytes).map(|reply| reply.usage);
+    let error = decode_generation_error(&bytes);
+    match path.file_name().unwrap().as_encoded_bytes() {
+        b"edit-usage.json" => {
+            let fields = usage.unwrap().unwrap();
+            assert_eq!(fields["total_tokens"], Json::Number(Number::from(12_u8)));
+            let details: Json =
+                serde_json::from_str(r#"{"image_tokens":2,"text_tokens":3}"#).unwrap();
+            assert_eq!(fields["input_tokens_details"], details);
+        }
+        b"edit-no-usage.json" | b"edit-null-usage.json" => assert_eq!(usage.unwrap(), None),
+        b"edit-empty-usage.json" => assert_eq!(usage.unwrap(), Some(ImageParams::new())),
+        b"edit-wrong-usage.json" | b"edit-duplicate-usage.json" => {
+            usage.unwrap_err();
+        }
+        b"edit-truncated-usage.json" => {
+            assert!(usage.unwrap_err().is_eof());
+            assert_eq!(error, None);
+        }
+        b"generation-error.json" | b"generation-flat-error.json" => {
+            let body = error.unwrap();
+            assert_eq!(body.message.as_deref(), Some("unsupported size"));
+            assert_eq!(body.kind.as_deref(), Some("invalid_request_error"));
+            assert_eq!(body.param.as_deref(), Some("size"));
+            assert_eq!(body.code.as_deref(), Some("invalid_size"));
+            assert_eq!(body.error, None);
+        }
+        _ => drop((usage, error)),
+    }
+}
 
 #[rstest]
 #[case::authorization("Authorization", "Custom edit-auth")]
