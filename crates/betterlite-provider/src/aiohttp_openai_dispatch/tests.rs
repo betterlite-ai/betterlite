@@ -1,6 +1,8 @@
 #![cfg(test)]
 
+use crate::legacy_dispatch::settings::{LegacyInputs, LegacySettings};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
@@ -371,4 +373,33 @@ fn an_absent_base_reaches_the_bare_openai_host() {
 #[case::embedding_unsupported(embedding_is_unsupported_before_http)]
 fn provider_framework_tests_behavior(#[case] check: fn()) {
     check();
+}
+
+#[test]
+fn legacy_body_filters_credentials() {
+    let mut target = deployment("https://host", Some("provider-key"));
+    target.legacy = Some(LegacyInputs {
+        settings: Arc::new(LegacySettings::default()),
+        base_configured: true,
+        key_configured: true,
+    });
+    let request = ChatRequest::parse(br#"{"messages":[],"extra_headers":{"x-trace":"visible","cOoKiE":"secret-one","x-MCP-auth":"secret-two","Authorization":"secret-three"}}"#).unwrap();
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: target.model.clone(),
+        request,
+        control: ControlOptions::default(),
+    }));
+    let PreparedRequest::Chat(plan) = AiohttpOpenAi
+        .prepare(&operation, &target, &catalog())
+        .unwrap()
+    else {
+        panic!("expected an aiohttp chat")
+    };
+    let JsonValue::Object(fields) = serde_json::from_slice(&plan.http.body).unwrap() else {
+        panic!("expected a request body")
+    };
+    let expected = serde_json::from_str::<JsonValue>(r#"{"x-trace":"visible"}"#).unwrap();
+    assert_eq!(fields.get("extra_headers"), Some(&expected));
+    assert_eq!(plan.http.headers["authorization"], "Bearer provider-key");
+    assert_eq!(plan.http.headers.len(), 2);
 }

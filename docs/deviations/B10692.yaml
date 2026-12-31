@@ -1,0 +1,9 @@
+task: B10692
+deviations:
+  - what: Exclude credential headers such as Cookie and x-mcp-auth from xAI failure logging.
+    why: Callbacks can read additional_args and the existing mask misses these names.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2078-L2106
+  - what: Omit credentials from the aiohttp_openai extra_headers body option.
+    why: A credential in the JSON body can be retained as ordinary request data.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2428-L2436
+kept_bugs: []

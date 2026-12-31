@@ -6,6 +6,7 @@ use betterlite_logging::logging_pre_post::{
 };
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_openai::request::is_credential_header;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -26,7 +27,8 @@ impl fmt::Debug for Failure {
 
 impl Failure {
     pub(super) fn new(chat: &ChatOperation) -> Result<Self, OperationError> {
-        let supplied = super::target::supplied_headers(chat)?;
+        let mut supplied = super::target::supplied_headers(chat)?;
+        supplied.retain(|name, _| !is_credential_header(&name.to_ascii_lowercase()));
         Ok(Self {
             input: convert(&chat.request.messages)?,
             args: AdditionalArgs {

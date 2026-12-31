@@ -5,6 +5,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::chat::{FunctionCall, ToolCall, choice_finish_reason};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::request::is_credential_header;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
@@ -17,7 +18,7 @@ use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
     success,
 };
-use crate::prepared::body::{authorization_value, chat_fields, chat_request_fields, encode};
+use crate::prepared::body::{authorization_value, chat_fields, encode, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -228,12 +229,13 @@ fn apply_legacy(
             "litellm.http2 is enabled but aiohttp_openai/ always uses aiohttp, which has no HTTP/2 client; this request stays on HTTP/1.1"
         );
     }
-    let mut params = chat_request_fields(&chat.request)?.params;
-    if let Some(extra) = params
-        .shift_remove("extra_headers")
-        .filter(|value| !matches!(value, JsonValue::Null))
-    {
-        fields.insert(String::from("extra_headers"), extra);
+    if let Some(extra) = chat.request.extra_headers().map_err(supplied_error)? {
+        let options = extra
+            .into_iter()
+            .filter(|(name, _)| !is_credential_header(&name.to_ascii_lowercase()))
+            .map(|(name, value)| (name, JsonValue::Text(value)))
+            .collect();
+        fields.insert(String::from("extra_headers"), JsonValue::Object(options));
     }
     Ok(())
 }
