@@ -8,20 +8,16 @@ use secrecy::SecretString;
 use super::support::{WireError, authorized, request, state_yaml};
 use crate::auth::auth_errors::FailureContext;
 use crate::auth::auth_identity::StageFailure;
+use crate::virtual_key_auth::pipeline::FailureDecoder;
 
 #[derive(Clone, Default)]
 struct DecoderInputs(Arc<Mutex<Vec<Option<usize>>>>);
 
 // ResolvedKey hooks read the builder's fields even if the failure context decodes the original bytes again.
-pub(crate) struct ObservedContext;
-
-impl ObservedContext {
-    pub(crate) fn of(request: &Request<Body>, body: Option<&Bytes>) -> FailureContext {
-        if let Some(inputs) = request.extensions().get::<DecoderInputs>() {
-            inputs.0.lock().unwrap().push(body.map(Bytes::len));
-        }
-        FailureContext::of(request, body)
-    }
+fn observe_input(request: &Request<Body>, body: Option<&Bytes>) -> FailureContext {
+    let inputs = request.extensions().get::<DecoderInputs>().unwrap();
+    inputs.0.lock().unwrap().push(body.map(Bytes::len));
+    FailureContext::of(request, body)
 }
 
 #[rstest]
@@ -36,6 +32,9 @@ async fn missing_key_after_text_intake(#[case] count: usize, #[case] status: Sta
     let mut incoming = request("POST", "/v1/completions", &headers, &body);
     let inputs = DecoderInputs::default();
     incoming.extensions_mut().insert(inputs.clone());
+    incoming
+        .extensions_mut()
+        .insert(FailureDecoder(observe_input));
     let denied = authorized(&state, Some(SecretString::from("sk-master")), incoming)
         .await
         .expect_err("no credential was sent");

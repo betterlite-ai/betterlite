@@ -1,10 +1,6 @@
-#[cfg(test)]
-use super::tests::overflow::ObservedContext as FailureContext;
 use super::{Denied, intake::Received, lifecycle};
 use crate::auth::auth_context_sources::{PreAuthenticated, rewrite};
-#[cfg(not(test))]
-use crate::auth::auth_errors::FailureContext;
-use crate::auth::auth_errors::ServerPorts;
+use crate::auth::auth_errors::{FailureContext, ServerPorts};
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::body_buffering::BufferError;
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
@@ -227,6 +223,10 @@ async fn finalize_stages(
     Ok(staged)
 }
 
+// Decode before the failure hook awaits because the request body cannot be shared across tasks.
+#[derive(Clone, Copy)]
+pub(super) struct FailureDecoder(pub(super) fn(&Request<Body>, Option<&Bytes>) -> FailureContext);
+
 pub(super) async fn deny(
     parts: Parts,
     bytes: &Bytes,
@@ -237,7 +237,12 @@ pub(super) async fn deny(
     let request = Request::from_parts(parts, Body::empty());
     // a deferred parse failure hands the hooks the empty body the reader kept, so nothing decodes the bytes again
     let body = parsed.parse_failure.is_none().then_some(bytes);
-    let context = FailureContext::of(&request, body);
+    let FailureDecoder(decode) = request
+        .extensions()
+        .get::<FailureDecoder>()
+        .copied()
+        .unwrap_or(FailureDecoder(FailureContext::of));
+    let context = decode(&request, body);
     let response = context.respond(&failure, failure_response).await;
     let answered = parsed
         .parse_failure

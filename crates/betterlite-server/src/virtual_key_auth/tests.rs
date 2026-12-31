@@ -5,7 +5,7 @@ mod exemptions;
 mod http;
 mod internal;
 mod oracle_adapter;
-pub(super) mod overflow;
+mod overflow;
 mod principal;
 mod scopes;
 pub(super) mod support;
