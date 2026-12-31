@@ -30,7 +30,7 @@ pub(super) fn register<Embedder: RouteEmbedder + 'static>(
 ) -> Result<Rejected, CatalogError> {
     let Some(installed) = catalog else {
         let indexed = register_configured(registration, &declarations(config)?, &[], true)?;
-        return rejected_rows(indexed, Vec::new());
+        return rejected_rows(indexed, Vec::new(), &[]);
     };
     let models = &installed.models;
     if !models.iter().any(|spec| strategy_model(spec).is_some()) {
@@ -40,7 +40,7 @@ pub(super) fn register<Embedder: RouteEmbedder + 'static>(
     let (declared, failures) =
         match prepare(origin.iter().copied().zip(models), Some(&current.adaptive)) {
             Ok(prepared) => (Some(prepared.declared), prepared.failures),
-            Err(error) => (None, config_failures(models, error)?),
+            Err(error) => (None, config_failures(models, error, origin)?),
         };
     let deferred: Vec<_> = failures
         .into_iter()
@@ -51,7 +51,7 @@ pub(super) fn register<Embedder: RouteEmbedder + 'static>(
         Some(loaded) => register_configured(registration, &loaded, models, deferred.is_empty())?,
         None => Vec::new(),
     };
-    rejected_rows(indexed, deferred)
+    rejected_rows(indexed, deferred, models)
 }
 
 // Adaptive routers wait while another one failed, since their backends may still change.
@@ -146,21 +146,16 @@ fn pending(deployment: &MarkerDeployment) -> bool {
 fn rejected_rows<'row>(
     indexed: Vec<Failure<'row>>,
     deferred: Vec<Failure<'row>>,
+    models: &[DeploymentSpec],
 ) -> Result<Rejected, CatalogError> {
-    let failing: BTreeSet<&str> = indexed
+    let failing: BTreeSet<usize> = indexed
         .iter()
         .chain(&deferred)
-        .filter_map(|(row, _)| row.map(|(_, spec)| spec.model_name.as_str()))
+        .filter_map(|(row, _)| row.map(|(index, _)| index))
         .collect();
-    // A quality index missing a failing row's preferences waits until that row is gone, like adaptive routers.
-    let (waiting, independent): (Vec<_>, Vec<_>) = indexed.into_iter().partition(|(_, error)| {
-        matches!(
-            error,
-            CatalogError::Registration(RegistrationError::Quality(
-                QualityRouterError::MissingPreferences { model }
-            )) if failing.contains(model.as_str())
-        )
-    });
+    let (waiting, independent): (Vec<_>, Vec<_>) = indexed
+        .into_iter()
+        .partition(|failure| waits(models, &failing, failure));
     let relevant = [independent, deferred, waiting]
         .into_iter()
         .find(|group| !group.is_empty())
@@ -177,4 +172,27 @@ fn rejected_rows<'row>(
         rejected.insert(index, id.to_owned());
     }
     Ok(rejected)
+}
+
+// A quality index missing preferences waits, like adaptive routers, only when every row of that name lacking them is another failing row.
+fn waits(models: &[DeploymentSpec], failing: &BTreeSet<usize>, failure: &Failure<'_>) -> bool {
+    let (row, error) = failure;
+    let CatalogError::Registration(RegistrationError::Quality(
+        QualityRouterError::MissingPreferences { model },
+    )) = error
+    else {
+        return false;
+    };
+    let own = row.map(|(index, _)| index);
+    models
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| {
+            spec.model_name == *model
+                && !matches!(
+                    spec.model_info.get("litellm_routing_preferences"),
+                    Some(Json::Object(_))
+                )
+        })
+        .all(|(index, _)| Some(index) != own && failing.contains(&index))
 }

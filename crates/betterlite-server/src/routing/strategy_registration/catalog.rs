@@ -4,12 +4,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::adaptive_classification::Raw;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::router_predicates::kinds::{deployment_tags, joins_adaptive_routing};
+use betterlite_router::router_predicates::kinds::deployment_tags;
 use betterlite_router::strategy_registration::Release;
 use betterlite_router::strategy_registration::declarations::Declarations;
 use betterlite_router::strategy_registration::error::RegistrationError;
@@ -19,8 +21,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
 
-use super::LiveStrategies;
-use super::adaptive::prepare;
+use super::{LiveStrategies, adaptive::prepare, deferral::participates};
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
 
@@ -55,15 +56,15 @@ impl From<CatalogError> for ServerError {
 }
 
 #[derive(Serialize)]
-pub(super) struct Document<Rows> {
-    pub(super) model_list: Rows,
+struct Document<Rows> {
+    model_list: Rows,
 }
 
 #[derive(Clone, Default, Serialize)]
-pub(super) struct Row<'spec> {
-    pub(super) model_name: Cow<'spec, str>,
-    pub(super) litellm_params: Cow<'spec, JsonObject>,
-    pub(super) model_info: Cow<'spec, JsonObject>,
+struct Row<'spec> {
+    model_name: Cow<'spec, str>,
+    litellm_params: Cow<'spec, JsonObject>,
+    model_info: Cow<'spec, JsonObject>,
 }
 
 fn literal<'name>(name: &'name str, lookup: &mut BTreeMap<String, String>) -> Cow<'name, str> {
@@ -77,7 +78,7 @@ fn literal<'name>(name: &'name str, lookup: &mut BTreeMap<String, String>) -> Co
     Cow::Owned(reference)
 }
 
-pub(super) fn parameters<'spec>(
+fn parameters<'spec>(
     spec: &'spec DeploymentSpec,
     lookup: &mut BTreeMap<String, String>,
 ) -> Cow<'spec, JsonObject> {
@@ -184,6 +185,31 @@ where
         .map_err(CatalogError::from)
 }
 
+// Diagnose just the failing adaptive view, behind blank rows so its paths keep the row's catalog index.
+pub(super) fn adaptive_error(
+    spec: &DeploymentSpec,
+    index: usize,
+    router: bool,
+) -> Result<Option<ConfigError>, CatalogError> {
+    let empty = JsonObject::new();
+    let mut lookup = process_environment();
+    let (litellm_params, model_info) = if router {
+        (parameters(spec, &mut lookup), &empty)
+    } else {
+        (Cow::Borrowed(&empty), &spec.model_info)
+    };
+    let mut model_list = vec![Row::default(); index];
+    model_list.push(Row {
+        model_name: Cow::Borrowed(spec.model_name.as_str()),
+        litellm_params,
+        model_info: Cow::Borrowed(model_info),
+    });
+    let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
+    Ok(Raw::parse(&text)
+        .and_then(|(raw, _)| raw.convert(&lookup))
+        .err())
+}
+
 pub(super) fn strategy_model(spec: &DeploymentSpec) -> Option<(&str, StrategyRouterKind)> {
     let Json::Text(model) = spec.litellm_params.get("model")? else {
         return None;
@@ -209,25 +235,6 @@ pub fn release(live: &Arc<LiveStrategies>, spec: &DeploymentSpec) {
     }
 }
 
-// upsert_deployment runs the adaptive pass only when the new or the replaced deployment takes part in it
-fn participates(
-    published: &DeploymentCatalog,
-    spec: &DeploymentSpec,
-    replaced: Option<&usize>,
-) -> bool {
-    let previous = replaced.and_then(|index| published.models.get(*index));
-    [Some(spec), previous].into_iter().flatten().any(|row| {
-        joins_adaptive_routing(
-            &row.litellm_params,
-            |model| match classify_strategy_router_model(model) {
-                Some(StrategyRouterKind::Adaptive) => Some("adaptive"),
-                Some(StrategyRouterKind::Complexity) => Some("complexity"),
-                Some(StrategyRouterKind::Semantic | StrategyRouterKind::Quality) | None => None,
-            },
-        )
-    })
-}
-
 // Each edit has its own admission so the deferred pass sees the same resolved declarations.
 #[derive(Default)]
 pub struct Admission {
@@ -246,15 +253,15 @@ impl Admission {
         }
         // CatalogUpdater removes only the indexed predecessor and appends the candidate, even on restore.
         let replaced = spec.id().and_then(|id| published.id_index.get(id));
-        let others = published
+        let rows = published
             .models
             .iter()
             .enumerate()
-            .filter(|(index, _)| Some(index) != replaced);
+            .filter(|(index, _)| Some(index) != replaced)
+            .chain([(replaced.copied().unwrap_or(published.models.len()), spec)]);
         let current = live.registration.published.load_full();
         let active = participates(published, spec, replaced).then_some(&current.adaptive);
-        let label = replaced.copied().unwrap_or(published.models.len());
-        let declared = prepare(others.chain([(label, spec)]), active)?.checked()?;
+        let declared = prepare(rows, active)?.checked()?;
         let Some(candidate) = declared.markers.last() else {
             return Ok(());
         };
@@ -277,9 +284,7 @@ impl Admission {
         let declared = match staged {
             Some(prepared) => prepared,
             // An ordinary deployment replacing an adaptive one also triggers this pass.
-            None => {
-                prepare(catalog.models.iter().enumerate(), Some(&before.adaptive))?.checked()?
-            }
+            None => prepare((0_usize..).zip(&catalog.models), Some(&before.adaptive))?.checked()?,
         };
         live.registration
             .finalize_adaptive(&declared.markers, &declared.facts)?;

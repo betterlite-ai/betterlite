@@ -1,11 +1,12 @@
 use betterlite_config::loader::ConfigError;
+use betterlite_models::decisions::Json;
 use betterlite_router::adaptive_classification::config::AdaptiveRouterPreferences;
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::bandit_math::initial_cell;
 use rstest::rstest;
 
-use super::with_catalog;
-use crate::routing::strategy_registration::catalog::CatalogError;
+use super::{JUDGE, database_row, with_catalog};
+use crate::routing::strategy_registration::catalog::{Admission, CatalogError};
 use crate::routing::strategy_registration::start;
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
@@ -45,12 +46,21 @@ async fn catalog_start_backend_error_index(#[case] rows: &[&str], #[case] index:
     assert!(state.shared.strategies.get().is_none());
 }
 
+// It lists itself without routing preferences, so removing the other failing rows cannot fix its index.
+const SELF_LISTED: &str = r#"{"model_name":"small","model_info":{"id":"quality","db_model":true,
+    "adaptive_router_preferences":{"quality_tier":4}},
+    "litellm_params":{"model":"auto_router/quality_router",
+      "quality_router_config":{"available_models":["small"],"default_model":"small"}}}"#;
+
+#[rstest]
+#[case::absent_model(QUALITY_SMALL)]
+#[case::self_listed(SELF_LISTED)]
 #[tokio::test]
-async fn catalog_start_next_quality() {
+async fn catalog_start_next_quality(#[case] quality: &str) {
     let state = with_catalog(&format!(
         r#"[{{"model_name":"choice","model_info":{{"id":"consumer","db_model":true}},
               "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{{"available_models":["small"]}}}}}},
-            {QUALITY_SMALL},
+            {quality},
             {{"model_name":"small","model_info":{{"id":"backend","db_model":true,"adaptive_router_preferences":{{"quality_tier":3}}}},
               "litellm_params":{{"model":"openai/gpt-4o-mini"}}}}]"#
     ));
@@ -60,6 +70,33 @@ async fn catalog_start_next_quality() {
     assert_eq!(catalog.id_index.get("consumer"), Some(&0));
     assert_eq!(catalog.id_index.get("backend"), Some(&1));
     assert_tier_three(&state);
+}
+
+#[tokio::test]
+async fn admission_unsupported_index() {
+    let state = with_catalog(&format!(
+        r#"[{{"model_name":"judge","model_info":{{"id":"judge","db_model":true}},"litellm_params":{JUDGE}}},
+            {{"model_name":"small","model_info":{{"id":"backend","db_model":true,"adaptive_router_preferences":{{"quality_tier":3}}}},
+              "litellm_params":{{"model":"openai/gpt-4o"}}}}]"#
+    ));
+    start(&state).await.unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    let mut published = (*state.shared.router.get().unwrap().catalog_snapshot()).clone();
+    let preferences: Json = serde_json::from_str(r#"{"quality_tier":3,"confidence":0.9}"#).unwrap();
+    let info = &mut published.models[1].model_info;
+    info.insert("adaptive_router_preferences".to_owned(), preferences);
+    // Replacing the judge at index 0 puts the backend first in the probe the loader reads.
+    let judge = database_row("judge", "judge", JUDGE);
+    let error = Admission::default()
+        .admit(live, &published, &judge)
+        .unwrap_err();
+    let CatalogError::Config(ConfigError::Unsupported { paths }) = error else {
+        panic!("expected the backend's unsupported preference");
+    };
+    assert_eq!(
+        paths,
+        ["model_list.1.model_info.adaptive_router_preferences.?.confidence"]
+    );
 }
 
 fn assert_tier_three(state: &ServerState) {

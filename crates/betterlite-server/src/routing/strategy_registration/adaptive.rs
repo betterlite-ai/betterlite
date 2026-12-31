@@ -20,7 +20,7 @@ use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registry};
 
 use super::catalog::{COMPLEXITY_CONFIG, CatalogError, catalog_config, strategy_model};
-use super::deferral::defer;
+use super::deferral::{defer, relabel};
 
 pub(super) struct Prepared {
     pub declared: Declarations,
@@ -57,7 +57,9 @@ where
         routers: BTreeMap::new(),
         preferences: BTreeMap::new(),
     };
-    let mut loaded = deferred.load(&rows)?;
+    let mut loaded = deferred
+        .load(&rows)
+        .map_err(|error| relabel(error, &deferred.origin))?;
     // The global resolver validates every row. Only a new slot needs its adaptive settings.
     let settings = mem::take(&mut loaded.sections.adaptive_classification);
     let mut declared = declarations(&loaded)?;
@@ -92,6 +94,7 @@ where
 pub(super) fn config_failures(
     specs: &[DeploymentSpec],
     original: CatalogError,
+    origin: &[usize],
 ) -> Result<BTreeMap<usize, CatalogError>, CatalogError> {
     let mut probe = specs.to_vec();
     let mut failures = BTreeMap::new();
@@ -110,7 +113,9 @@ pub(super) fn config_failures(
             return Err(error);
         }
         // Later conversions can still report unsupported keys. Keep every row at its original index.
-        result = Deferred::default().load(&probe.iter().collect::<Vec<_>>());
+        result = Deferred::default()
+            .load(&probe.iter().collect::<Vec<_>>())
+            .map_err(|error| relabel(error, origin));
     }
     Ok(failures)
 }

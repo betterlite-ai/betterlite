@@ -1,16 +1,13 @@
-use std::borrow::Cow;
-
 use betterlite_config::loader::ConfigError;
-use betterlite_config::loader::startup::process_environment;
-use betterlite_config::sections::Section as _;
-use betterlite_config::sections::adaptive_classification::Raw;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::strategy_registration::error::RegistrationError;
+use betterlite_router::router_predicates::kinds::joins_adaptive_routing;
+use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
 use serde_json::Number;
 
-use super::catalog::{CatalogError, Document, Row, parameters};
+use super::catalog::{CatalogError, adaptive_error};
 
 // The loader checks unknown keys only once every view parses, so a deferred object keeps them beside stand-ins.
 pub(super) fn defer(
@@ -76,27 +73,48 @@ const fn fields(spec: &mut DeploymentSpec, router: bool) -> &mut JsonObject {
     }
 }
 
-// Diagnose just the failing adaptive view, behind blank rows so its paths keep the row's catalog index.
-fn adaptive_error(
-    spec: &DeploymentSpec,
-    index: usize,
-    router: bool,
-) -> Result<Option<ConfigError>, CatalogError> {
-    let empty = JsonObject::new();
-    let mut lookup = process_environment();
-    let (litellm_params, model_info) = if router {
-        (parameters(spec, &mut lookup), &empty)
-    } else {
-        (Cow::Borrowed(&empty), &spec.model_info)
+// The loader numbers rows by their place in the probe, so unknown key paths get each row's catalog index back.
+pub(super) fn relabel(error: CatalogError, origin: &[usize]) -> CatalogError {
+    let CatalogError::Config(ConfigError::Unsupported { paths }) = error else {
+        return error;
     };
-    let mut model_list = vec![Row::default(); index];
-    model_list.push(Row {
-        model_name: Cow::Borrowed(spec.model_name.as_str()),
-        litellm_params,
-        model_info: Cow::Borrowed(model_info),
-    });
-    let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
-    Ok(Raw::parse(&text)
-        .and_then(|(raw, _)| raw.convert(&lookup))
-        .err())
+    let relabeled = paths
+        .into_iter()
+        .map(|path| {
+            let Some((position, rest)) = path
+                .strip_prefix("model_list.")
+                .and_then(|tail| tail.split_once('.'))
+            else {
+                return path;
+            };
+            match position
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| origin.get(index))
+            {
+                Some(label) => format!("model_list.{label}.{rest}"),
+                None => path,
+            }
+        })
+        .collect();
+    CatalogError::Config(ConfigError::Unsupported { paths: relabeled })
+}
+
+// upsert_deployment runs the adaptive pass only when the new or the replaced deployment takes part in it
+pub(super) fn participates(
+    published: &DeploymentCatalog,
+    spec: &DeploymentSpec,
+    replaced: Option<&usize>,
+) -> bool {
+    let previous = replaced.and_then(|index| published.models.get(*index));
+    [Some(spec), previous].into_iter().flatten().any(|row| {
+        joins_adaptive_routing(
+            &row.litellm_params,
+            |model| match classify_strategy_router_model(model) {
+                Some(StrategyRouterKind::Adaptive) => Some("adaptive"),
+                Some(StrategyRouterKind::Complexity) => Some("complexity"),
+                Some(StrategyRouterKind::Semantic | StrategyRouterKind::Quality) | None => None,
+            },
+        )
+    })
 }
