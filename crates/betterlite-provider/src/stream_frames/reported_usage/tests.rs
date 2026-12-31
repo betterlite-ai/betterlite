@@ -3,11 +3,12 @@
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use futures_util::FutureExt as _;
 use rstest::rstest;
 
-use self::Frame::{Choices, Usage};
+use self::Frame::{Choices, Priced, Usage};
 use self::State::{New, Open, Pending, Stopped};
 use super::Accumulator;
 use crate::bedrock_dispatch::frames::projection::UsageMode;
@@ -23,6 +24,7 @@ enum State {
 #[derive(Clone, Copy)]
 enum Frame<'text> {
     Choices(&'text str),
+    Priced(&'text str),
     Usage,
 }
 
@@ -34,12 +36,14 @@ const ROLE: &str = r#"[{"index":0,"delta":{"role":"assistant"}}]"#;
 const EMPTY: &str = r#"[{"index":0,"delta":{}}]"#;
 const STOP: &str = r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#;
 const LENGTH: &str = r#"[{"index":0,"delta":{},"finish_reason":"length"}]"#;
+const COST: &str = r#"{"cost":0.25}"#;
 const PAIR: &str = r#"[{"index":0,"delta":{"role":"assistant","content":"b"}},{"index":1,"delta":{"content":"c"}}]"#;
 
 fn push(usage: &mut Accumulator, frame: Frame<'_>) -> Option<Outline> {
     let (choices, report) = match frame {
         Choices(listed) => (listed, "null"),
-        Usage => ("[]", r#"{"cost":0.25}"#),
+        Priced(listed) => (listed, COST),
+        Usage => ("[]", COST),
     };
     let event = format!(
         r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":{choices},"usage":{report}}}"#
@@ -62,7 +66,7 @@ fn outline(frame: &JsonObject) -> Outline {
 
 fn expected(frame: Frame<'_>) -> Outline {
     match frame {
-        Choices(choices) => (serde_json::from_str(choices).unwrap(), None),
+        Choices(choices) | Priced(choices) => (serde_json::from_str(choices).unwrap(), None),
         Usage => (
             serde_json::from_str(EMPTY).unwrap(),
             Some(String::from("0.25")),
@@ -78,7 +82,8 @@ fn assert_state(usage: &Accumulator, state: State) {
         Stopped(reason) => (true, true, Some(reason)),
     };
     let stored = usage.finish_reason.as_deref();
-    let actual = (usage.sent_first_chunk, usage.sent_last_chunk, stored);
+    let progress = &usage.progress;
+    let actual = (progress.sent_first_chunk, progress.sent_last_chunk, stored);
     assert_eq!(actual, flags, "{state:?}");
 }
 
@@ -250,6 +255,64 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
     Pending("max_tokens"),
     &[Choices(r#"[{"index":0,"delta":{},"finish_reason":"max_tokens"}]"#)]
 )]
+#[case::fresh_secondary_role(
+    New,
+    &[Choices(r#"[{"index":0,"delta":{}},{"index":1,"delta":{"role":"assistant"}}]"#), Choices(TEXT)],
+    &[None, Some(ANSWER)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::pending_items(
+    Pending("stop"),
+    &[Choices(r#"[{"index":0,"delta":{"reasoning_items":[]}}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"reasoning_items":[]}}]"#)],
+    Pending("stop"),
+    &[Choices(STOP)]
+)]
+#[case::empty_items(
+    New,
+    &[Choices(r#"[{"index":0,"delta":{"reasoning_items":[]},"finish_reason":"length"}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"role":"assistant","reasoning_items":[]}}]"#)],
+    Pending("length"),
+    &[Choices(LENGTH)]
+)]
+#[case::empty_annotations(
+    New,
+    &[Choices(r#"[{"index":0,"delta":{"annotations":[]},"finish_reason":"length"}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"role":"assistant","annotations":[]}}]"#)],
+    Pending("length"),
+    &[Choices(LENGTH)]
+)]
+#[case::empty_reasoning(
+    New,
+    &[Choices(r#"[{"index":0,"delta":{"reasoning_content":""},"finish_reason":"length"}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"role":"assistant","reasoning_content":""}}]"#)],
+    Pending("length"),
+    &[Choices(LENGTH)]
+)]
+#[case::empty_images(
+    Open,
+    &[Choices(r#"[{"index":0,"delta":{"images":[]},"finish_reason":"stop"}]"#)],
+    &[Some(STOP)],
+    Stopped("stop"),
+    &[]
+)]
+#[case::usage_role(Stopped("stop"), &[Priced(ROLE)], &[Some(ROLE)], Stopped("stop"), &[Usage])]
+#[case::open_usage_role(Open, &[Priced(ROLE)], &[None], Open, &[Choices(STOP), Usage])]
+#[case::scored_stop(
+    New,
+    &[Choices(r#"[{"index":0,"delta":{},"logprobs":{"content":[]},"finish_reason":"stop"}]"#)],
+    &[Some(r#"[{"index":0,"delta":{},"logprobs":{"content":[]},"finish_reason":"stop"}]"#)],
+    Stopped("stop"),
+    &[]
+)]
+#[case::pending_scores(
+    Pending("length"),
+    &[Choices(r#"[{"index":0,"delta":{},"logprobs":{"content":[]}}]"#)],
+    &[Some(r#"[{"index":0,"delta":{},"logprobs":{"content":[]},"finish_reason":"length"}]"#)],
+    Stopped("length"),
+    &[]
+)]
 fn chunk_states(
     #[case] before: State,
     #[case] provider: &[Frame<'static>],
@@ -257,7 +320,9 @@ fn chunk_states(
     #[case] after: State,
     #[case] closing: &[Frame<'static>],
 ) {
-    let include_usage = provider.iter().any(|frame| matches!(frame, Usage));
+    let include_usage = provider
+        .iter()
+        .any(|frame| matches!(frame, Usage | Priced(_)));
     let mut usage = prepared(before, include_usage);
     let pushed: Vec<_> = provider
         .iter()
@@ -274,6 +339,38 @@ fn chunk_states(
     let finished: Vec<_> = frames.iter().map(outline).collect();
     let closed: Vec<_> = closing.iter().map(|frame| expected(*frame)).collect();
     assert_eq!(finished, closed);
+    let again = usage.finish(&counter).now_or_never().unwrap().unwrap();
+    assert!(again.is_empty());
+}
+
+#[test]
+fn configured_empty_stream_closes_with_stop() {
+    let counter = CollectedCounter::bundled().unwrap();
+    let mut bare = Accumulator::default();
+    assert!(
+        bare.finish(&counter)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    let limit = TransportLimits::DEFAULT.body_bytes;
+    let provider = Provider::OpenAi {
+        model: String::from("gpt-4o"),
+    };
+    let mut usage = Accumulator::new(false, &None::<()>, None, limit, Some(provider));
+    let frames = usage.finish(&counter).now_or_never().unwrap().unwrap();
+    let [frame] = frames.as_slice() else {
+        panic!("expected one terminal frame: {frames:?}");
+    };
+    assert_eq!(outline(frame), expected(Choices(STOP)));
+    assert_eq!(frame["model"], Json::Text(String::from("gpt-4o")));
+    let object = &frame["object"];
+    assert_eq!(*object, Json::Text(String::from("chat.completion.chunk")));
+    let Json::Text(id) = &frame["id"] else {
+        panic!("id is not text: {frame:?}");
+    };
+    assert!(id.starts_with("chatcmpl-"), "{id}");
     let again = usage.finish(&counter).now_or_never().unwrap().unwrap();
     assert!(again.is_empty());
 }

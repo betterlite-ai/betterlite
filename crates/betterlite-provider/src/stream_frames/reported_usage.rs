@@ -1,5 +1,6 @@
 use std::{iter::zip, mem};
 
+use betterlite_bedrock::converse_events::wire::non_empty;
 use betterlite_context::bedrock_model::strip_bedrock_routing_prefix;
 use betterlite_http::{error::HttpError, proxy::limits::TransportLimits};
 use betterlite_logging::fields::usage::{parse::usage_from_mapping, project::usage_json};
@@ -11,6 +12,7 @@ use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::{
     calculate_total_usage, resolve_provider_reported_cost,
 };
+use betterlite_streaming::stream_chunk_shaping::{ChunkProgress, creation::system_instant};
 use betterlite_streaming::stream_usage_assembly::UsageAssemblyError::ServerToolUse;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_streaming::stream_usage_assembly::wire::{Usage, UsageRecord as StreamTokens};
@@ -21,6 +23,7 @@ use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 use serde::{Serialize, de::Error as _};
 use thiserror::Error;
+use uuid::Uuid;
 
 use super::{Json, JsonObject, Projected, StreamRecord, for_log};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, parse_body};
@@ -40,6 +43,9 @@ pub enum ClosingError {
 
 type ClosingFrames = Result<Vec<JsonObject>, ClosingError>;
 
+// LiteLLM's is_chunk_non_empty shows these fields once they are present, even when empty.
+const PRESENT: [&str; 3] = ["annotations", "reasoning_content", "reasoning_items"];
+
 pub struct Accumulator {
     wrapper: Option<(String, bool)>,
     chunks: Option<Vec<StreamRecord>>,
@@ -47,8 +53,7 @@ pub struct Accumulator {
     closing: Option<Chunk>,
     remaining: usize,
     messages: Option<Vec<Message>>,
-    sent_first_chunk: bool,
-    sent_last_chunk: bool,
+    progress: ChunkProgress,
     finish_reason: Option<String>,
 }
 
@@ -72,22 +77,35 @@ impl Accumulator {
         M: Serialize,
     {
         let decoded = serde_json::to_value(messages).and_then(serde_json::from_value);
+        let wrapper = provider.map(|source| match source {
+            Provider::OpenAi { model } => (model, false),
+            Provider::Unsupported { model } => match model.split_once('/') {
+                Some(("bedrock", _)) => (strip_bedrock_routing_prefix(&model), false),
+                Some((slug, name)) => (name.to_owned(), matches!(slug, "azure" | "azure_ai")),
+                None => (model, false),
+            },
+        });
         Self {
-            wrapper: provider.map(|source| match source {
-                Provider::OpenAi { model } => (model, false),
-                Provider::Unsupported { model } => match model.split_once('/') {
-                    Some(("bedrock", _)) => (strip_bedrock_routing_prefix(&model), false),
-                    Some((slug, name)) => (name.to_owned(), matches!(slug, "azure" | "azure_ai")),
-                    None => (model, false),
-                },
+            // A stream that ends before any provider chunk still closes, with a fresh id and time.
+            closing: wrapper.as_ref().map(|(model, _)| Chunk {
+                id: format!("chatcmpl-{}", Uuid::new_v4()),
+                object: String::from("chat.completion.chunk"),
+                created: u64::try_from(system_instant().seconds).unwrap_or_default(),
+                model: model.clone(),
+                choices: Vec::new(),
+                usage: None,
+                system_fingerprint: None,
+                service_tier: None,
             }),
+            wrapper,
             messages: decoded.ok(),
             chunks: include_usage.then(Vec::new),
             cost: header.filter(|cost| *cost > Decimal::ZERO),
-            closing: None,
             remaining: limit,
-            sent_first_chunk: false,
-            sent_last_chunk: false,
+            progress: ChunkProgress {
+                sent_first_chunk: false,
+                sent_last_chunk: false,
+            },
             finish_reason: None,
         }
     }
@@ -113,8 +131,8 @@ impl Accumulator {
         let Some(mut projected) = parse_body(incoming.body, ordinary, true)? else {
             return Ok((None, None));
         };
-        let show = self.visible(&mut projected)?;
-        if !show && incoming.usage.is_none() && self.sent_last_chunk {
+        let show = self.visible(&mut projected, incoming.usage.is_some())?;
+        if !show && incoming.usage.is_none() && self.progress.sent_last_chunk {
             if let Some(closing) = &mut self.closing {
                 closing.system_fingerprint = projected.chunk.system_fingerprint;
             }
@@ -148,35 +166,40 @@ impl Accumulator {
         report.tokens
     }
 
-    fn visible(&mut self, projected: &mut Projected) -> Result<bool, ChunkError> {
+    fn visible(&mut self, projected: &mut Projected, reported: bool) -> Result<bool, ChunkError> {
         let Some(first) = projected.chunk.choices.first_mut() else {
             return Ok(false);
         };
         if let Some(reason) = first.finish_reason.take() {
             self.finish_reason = Some(reason);
         }
-        let mut show = first.delta.role.is_some() && !self.sent_first_chunk;
-        first.delta.role = (!self.sent_first_chunk).then(|| String::from("assistant"));
+        let opened = self.progress.sent_first_chunk;
+        let role = first.delta.role.take();
+        let mut show = role.is_some() && (!opened || (reported && self.progress.sent_last_chunk));
+        let assistant = (!opened).then(|| String::from("assistant"));
+        first.delta.role = assistant.or_else(|| role.filter(|_| show));
         for (choice, extra) in zip(&mut projected.chunk.choices, &projected.extensions) {
             choice.finish_reason = None;
-            let role = choice.delta.role.take();
+            let own = choice.delta.role.take();
             let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
-            show |= choice.logprobs.is_some() || delta.values().chain(extra.values()).any(nonempty);
-            choice.delta.role = role;
+            let mut all = delta.iter().chain(extra);
+            let scored = choice.logprobs.is_some() && self.finish_reason.is_none();
+            show |= scored || all.any(|(key, item)| non_empty(item) || PRESENT.contains(&&**key));
+            choice.delta.role = own;
         }
         // Usage-only reports have a synthetic choice but no corresponding extension map.
-        let terminal = !show && !self.sent_last_chunk && !projected.extensions.is_empty();
+        let terminal = !show && !self.progress.sent_last_chunk && !projected.extensions.is_empty();
         if let Some(received) = self.finish_reason.as_deref().filter(|_| terminal) {
-            projected.chunk.choices = vec![Choice {
-                index: 0,
-                delta: Delta::default(),
-                finish_reason: Some(map_finish_reason(received).reason.as_str().to_owned()),
-                logprobs: None,
-            }];
-            self.sent_last_chunk = true;
+            projected.chunk.choices.truncate(1);
+            projected.extensions.clear();
+            for choice in &mut projected.chunk.choices {
+                (choice.index, choice.delta) = (0, Delta::default());
+                choice.finish_reason = Some(map_finish_reason(received).reason.as_str().to_owned());
+            }
+            self.progress.sent_last_chunk = true;
             show = true;
         }
-        self.sent_first_chunk |= show;
+        self.progress.sent_first_chunk |= show;
         Ok(show)
     }
 
@@ -216,7 +239,7 @@ impl Accumulator {
             finish_reason,
             logprobs: None,
         };
-        if !finished.sent_last_chunk {
+        if !finished.progress.sent_last_chunk {
             let pending = finished.finish_reason.take();
             body.choices = vec![empty(Some(pending.unwrap_or_else(|| String::from("stop"))))];
             frames.push(serde_json::from_slice(&serde_json::to_vec(&body)?)?);
@@ -289,13 +312,4 @@ pub fn reported_totals(chunks: &[StreamRecord]) -> serde_json::Result<Usage> {
         .rev()
         .find_map(|record| resolve_provider_reported_cost(record.usage.as_ref()?.cost.as_ref()?));
     Ok(usage)
-}
-
-fn nonempty(value: &Json) -> bool {
-    match value {
-        Json::Object(fields) => !fields.is_empty(),
-        Json::List(items) => !items.is_empty(),
-        Json::Text(text) => !text.is_empty(),
-        Json::Null | Json::Number(_) | Json::Bool(_) => false,
-    }
 }

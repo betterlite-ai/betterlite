@@ -796,7 +796,7 @@ fn only_positive_header_prices_are_stamped(#[case] cost: i64, #[case] expected: 
 fn empty_extensions_do_not_make_a_priced_delta_visible() {
     let mut usage = Accumulator::default();
     let chunk = event(
-        r#"[{"index":0,"delta":{"provider_specific_fields":{},"annotations":[],"audio":null}}]"#,
+        r#"[{"index":0,"delta":{"provider_specific_fields":{},"images":[],"audio":null}}]"#,
         r#"{"cost":0.1}"#,
     );
     assert!(

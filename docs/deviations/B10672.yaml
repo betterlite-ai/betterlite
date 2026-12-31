@@ -1,8 +1,14 @@
 task: B10672
 deviations:
-  - what: A chat stream frame whose first choice is empty still reaches the client when a later choice carries content, tool calls or other fields.
+  - what: A chat stream frame whose first choice is empty still reaches the client when a later choice carries content, tool calls, other fields, or a present annotations, reasoning_items or reasoning_content.
     why: LiteLLM decides visibility from choices[0] alone and drops the later choice's content without a trace. betterlite keeps sending it so no generated text is lost.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1438-L1439
+  - what: A delta that carries only refusal text or thinking_blocks reaches the client, and on a fresh stream it takes the opening assistant role.
+    why: LiteLLM's is_chunk_non_empty does not look at refusal or thinking_blocks, so it silently drops refusal text and thinking blocks that arrive alone. betterlite keeps them so no generated output is lost.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L819-L864
+  - what: A delta that carries only logprobs reaches the client while no finish reason is pending. Once a reason is pending, such a delta becomes the terminal choice and keeps its logprobs, as in LiteLLM.
+    why: LiteLLM's is_chunk_non_empty ignores logprobs and drops the token scores of an otherwise empty delta. betterlite keeps sending them so no logprobs are lost.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L955-L957
 kept_bugs:
   - what: Only the first choice's finish_reason becomes the stream's reason, so a second choice that finishes in the same frame loses its reason.
     why: Clients rely on one terminal choice per stream, even when two content deltas travel together.
