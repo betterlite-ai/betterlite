@@ -161,10 +161,11 @@ fn provider_kwargs_and_the_header_maps_stay_while_null_and_litellm_kwargs_leave(
 #[case::openai("openai", false)]
 #[case::azure("azure", true)]
 fn gateway_options_stay_out_of_the_openai_body(#[case] provider: &str, #[case] kept: bool) {
-    let given = request(r#"{"input":"a","api_version":"2024-02-01","ttl":60}"#);
+    let given = request(r#"{"input":"a","api_version":"2024-02-01","api_type":"custom","ttl":60}"#);
     let sent = checked_request(&given, provider, &deployment(NEWER)).unwrap();
     assert_eq!(sent.passthrough.contains_key("api_version"), kept);
     assert!(!sent.passthrough.contains_key("ttl"));
+    assert!(!sent.passthrough.contains_key("extra_body"));
 }
 
 // utils.py skips another provider's routing kwargs and takes model out of extra_body; the rest stays whole for the transport
@@ -582,6 +583,48 @@ fn a_provider_outside_the_check_has_no_support_list() {
     assert!(Supported::for_provider("bedrock", NEWER).is_none());
     assert!(Supported::for_provider("openai_like", NEWER).is_none());
     assert!(Supported::for_provider("custom_endpoint", NEWER).is_none());
+}
+
+#[rstest]
+#[case::unmapped("bedrock", NEWER, None, None)]
+#[case::text_v1("bedrock", "amazon.titan-embed-text-v1", None, None)]
+#[case::image("bedrock", "amazon.titan-embed-image-v1", Some(8), None)]
+#[case::text_v2("bedrock", "amazon.titan-embed-text-v2:0", Some(8), Some("int8"))]
+#[case::cohere("bedrock", "cohere.embed-v4", Some(8), Some("int8"))]
+#[case::marengo("bedrock", "twelvelabs.marengo-embed-2-7", None, Some("int8"))]
+#[case::nova("bedrock", "amazon.nova-2-multimodal-embeddings-v1:0", Some(8), None)]
+#[case::sap("sap", OLDER, None, Some("int8"))]
+#[case::sap_new("sap", NEWER, Some(8), Some("int8"))]
+#[case::oci("oci", NEWER, Some(8), None)]
+#[case::sagemaker("sagemaker", "voyage-3", Some(8), Some("int8"))]
+#[case::sagemaker_hf("sagemaker", "hf", None, None)]
+#[case::ollama("ollama", NEWER, Some(8), None)]
+#[case::hosted_vllm("hosted_vllm", NEWER, Some(8), Some("int8"))]
+#[case::lm_studio("lm_studio", NEWER, None, None)]
+#[case::watsonx("watsonx", NEWER, None, None)]
+#[case::triton("triton", NEWER, None, None)]
+#[case::openai_like("openai_like", NEWER, None, None)]
+#[case::custom("custom_endpoint", NEWER, None, None)]
+fn mocks_use_the_models_support_list_without_changing_live_adapter_selection(
+    #[case] provider: &str,
+    #[case] model: &str,
+    #[case] dimensions: Option<u32>,
+    #[case] format: Option<&str>,
+) {
+    assert!(!Supported::should_check(provider, model, false));
+    assert!(Supported::should_check(provider, model, true));
+    let given = EmbeddingRequest::parse(
+        br#"{"input":"hi","dimensions":8,"encoding_format":"int8","drop_params":true}"#,
+    )
+    .unwrap();
+    let sent = checked_request(&given, provider, &deployment(model)).unwrap();
+    assert_eq!(sent.dimensions, dimensions);
+    assert_eq!(
+        sent.passthrough
+            .get("encoding_format")
+            .and_then(|value| value.as_str()),
+        format
+    );
 }
 
 #[test]

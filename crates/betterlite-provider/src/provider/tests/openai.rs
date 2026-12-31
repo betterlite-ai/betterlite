@@ -647,7 +647,7 @@ fn cohere_native_options_override_mapped_names_without_sending_client_controls()
     let request = EmbeddingRequest::parse(
         br#"{"input":"hi","dimensions":768,"output_dimension":512,"encoding_format":"int8",
              "embedding_types":["uint8"],"input_type":"search_query","truncate":"START",
-             "user":"ignored","drop_params":true,"additional_drop_params":["user"],
+             "user":"ignored","drop_params":true,"additional_drop_params":["user"],"api_type":"custom",
              "client_secret":"private","azure_ad_token":"token","default_headers":{"x-trace":"1"}}"#,
     )
     .unwrap();

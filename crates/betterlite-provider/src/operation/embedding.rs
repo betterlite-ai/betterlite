@@ -1,19 +1,27 @@
+use betterlite_bedrock::marengo_embeddings::params::MARENGO_SHARED_PARAMS;
+use betterlite_bedrock::nova_embeddings::request::SUPPORTED_OPENAI_PARAMS as NOVA;
+use betterlite_bedrock::sagemaker_embedding::supported_openai_params as sagemaker;
+use betterlite_bedrock::titan_embeddings::{cohere, g1, multimodal, v2};
+use betterlite_context::embedding_optional_params::bedrock::{
+    BedrockEmbeddingFamily as Family, bedrock_embedding_family,
+};
 use betterlite_context::embedding_optional_params::embedding_optional_params;
 use betterlite_context::embedding_optional_params::request::EmbeddingRequest as ParamsRequest;
-use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::filters::filter_out_litellm_params;
 use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
+use betterlite_context::non_default_params::{JsonObject, Params};
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::identity::provider_id::ProviderId as Slug;
 use betterlite_openai::cohere_embedding::SUPPORTED_OPENAI_PARAMS as COHERE;
 use betterlite_openai::dashscope_embedding::SUPPORTED_OPENAI_PARAMS as DASHSCOPE;
 use betterlite_openai::edenai_embedding::SUPPORTED_PARAMS as EDENAI;
-use betterlite_openai::embedding::EmbeddingRequest;
+use betterlite_openai::embedding::EmbeddingRequest as Request;
 use betterlite_openai::fireworks_ai_embedding::supported_openai_params as fireworks_params;
 use betterlite_openai::gigachat_embedding::SUPPORTED_OPENAI_PARAMS as GIGACHAT;
 use betterlite_openai::infinity_embedding::SUPPORTED_OPENAI_PARAMS as INFINITY;
 use betterlite_openai::jina_embedding::SUPPORTED_OPENAI_PARAMS as JINA;
+use betterlite_openai::local_servers::lm_studio::EMBEDDING_SUPPORTED_PARAMS as STUDIO;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::nvidia_nim_embedding::SUPPORTED_OPENAI_PARAMS as NVIDIA_NIM;
 use betterlite_openai::openrouter_embedding::SUPPORTED_OPENAI_PARAMS as OPENROUTER;
@@ -27,27 +35,26 @@ use betterlite_vertex::vertex_text_embeddings::request::SUPPORTED_OPENAI_PARAMS 
 use indexmap::IndexMap;
 
 use self::Validation::{Config, Native};
-use self::Wire::{Azure, Mistral, OpenAi, Standard, Vertex};
-use super::{EmbeddingOperation, OperationError};
+use self::Wire::{Adapter, Azure, Mistral, OpenAi, Standard, Vertex};
+use super::OperationError;
+use crate::oci_embed::SUPPORTED_OPENAI_PARAMS as OCI;
 use crate::openai_dispatch::headers::Transport;
 use crate::prepared::body::headers::supplied_error;
 use crate::prepared::body::{convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
-use crate::provider::Adapter as _;
-use crate::self_hosted_dispatch::SelfHosted;
-use crate::self_hosted_dispatch::gateway::params::embedding::embedding_options;
+use crate::sap_embedding::params::SUPPORTED_OPENAI_PARAMS as SAP;
 
 mod tests;
 
-// main.py's default_params and the three drop controls, which embedding() never hands the provider as kwargs
-pub(crate) const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api_key deployment_id azure_ad_token \
+// Named embedding arguments and client controls never enter the provider kwargs.
+pub(crate) const EXCLUDED: &str = "user dimensions request_timeout api_base api_type api_version api_key deployment_id azure_ad_token \
     organization base_url default_headers timeout max_retries encoding_format aembedding \
     headers extra_headers drop_params additional_drop_params allowed_openai_params";
 
 pub fn merged_request(
-    request: &EmbeddingRequest,
+    request: &Request,
     row: EmbeddingRow,
-) -> Result<(EmbeddingRequest, Transport), OperationError> {
+) -> Result<(Request, Transport), OperationError> {
     let mut merged = request.clone();
     row.fill_typed(&mut merged).map_err(supplied_error)?;
     let spread: IndexMap<String, _> = convert(&row)?;
@@ -65,6 +72,7 @@ const TYPED: [&str; 5] = ["model", "input", "dimensions", "user", "encoding_form
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Wire {
+    Adapter,
     OpenAi,
     Azure,
     Mistral,
@@ -73,62 +81,51 @@ enum Wire {
 }
 
 impl Wire {
-    const fn passthrough(self) -> &'static [&'static str] {
+    fn keeps(self, name: &str) -> bool {
         match self {
-            Self::OpenAi => &["headers", "extra_headers"],
+            OpenAi => matches!(name, "headers" | "extra_headers"),
             // The Mistral adapter reads this list again, so a call override must still shadow the deployment list.
-            Self::Mistral => &["additional_drop_params"],
-            Self::Azure => &[
-                "api_base",
-                "api_key",
-                "api_version",
-                "timeout",
-                "max_retries",
-            ],
-            Self::Vertex => &["vertex_credentials", "vertex_ai_credentials"],
-            Self::Standard => &[],
+            Mistral => name == "additional_drop_params",
+            Azure => matches!(
+                name,
+                "api_base" | "api_key" | "api_version" | "timeout" | "max_retries"
+            ),
+            Vertex => matches!(name, "vertex_credentials" | "vertex_ai_credentials"),
+            Standard | Adapter => false,
         }
     }
 
     fn sent_request(
         self,
-        request: &EmbeddingRequest,
+        request: &Request,
         returned: Params,
         deployment: &Deployment,
-    ) -> Result<EmbeddingRequest, OperationError> {
+    ) -> Result<Request, OperationError> {
         let openai = self == Self::OpenAi;
         let mut sent = request.clone();
-        let retained = self.passthrough();
         let keep_format = openai || returned.contains_key("encoding_format");
-        sent.passthrough.retain(|name, _| {
-            retained.contains(&name.as_str()) || (keep_format && name == "encoding_format")
-        });
+        let fields = &mut sent.passthrough;
+        fields.retain(|name, _| self.keeps(name) || (keep_format && name == "encoding_format"));
         sent.dimensions = sent
             .dimensions
             .filter(|_| returned.contains_key("dimensions"));
         sent.user = sent.user.filter(|_| returned.contains_key("user"));
-        if !keep_format {
-            sent.encoding_format = None;
-        }
+        sent.encoding_format = sent.encoding_format.filter(|_| keep_format);
         for (name, value) in returned {
             if !TYPED.contains(&name.as_str()) {
-                sent.passthrough.insert(name, convert(value)?);
+                fields.insert(name, convert(value)?);
             }
         }
+        let format = fields
+            .get("encoding_format")
+            .and_then(|value| value.as_str());
         if openai
             && sent.encoding_format.is_none()
-            && sent
-                .passthrough
-                .get("encoding_format")
-                .and_then(|value| value.as_str())
-                .is_none_or(str::is_empty)
-            && let Some(text) = deployment
-                .regional
-                .as_ref()
-                .and_then(|runtime| runtime.hosted.embedding_format.as_deref())
+            && format.is_none_or(str::is_empty)
+            && let Some(runtime) = &deployment.regional
+            && let Some(text) = &runtime.hosted.embedding_format
         {
-            sent.passthrough
-                .insert(String::from("encoding_format"), convert(text)?);
+            fields.insert(String::from("encoding_format"), convert(text)?);
         }
         Ok(sent)
     }
@@ -149,17 +146,17 @@ macro_rules! outside_gateway {
             Chatgpt, OpenaiLike, Xai, Zai, CustomOpenai, TextCompletionOpenai, Clarifai, Anthropic,
             AnthropicText, Bytez, Replicate, Reducto, AwsTextract, Runwayml, AwsPolly, Transcribe,
             Huggingface, Datarobot, VertexAiBeta, Ai21, Baseten, BlackForestLabs, AzureText,
-            AzureAi, Sagemaker, SagemakerChat, SagemakerNova, Bedrock, Vllm, NlpCloud, Petals,
+            AzureAi, SagemakerChat, SagemakerNova, Vllm, NlpCloud, Petals,
             Oobabooga, Ollama, OllamaChat, Deepinfra, Typesafe, StrandsDecider, Milvus,
             Groq, A2a, NvidiaRiva, Soniox, Cerebras, Nadir, Ai21Chat, Codestral,
             TextCompletionCodestral, Modelscope, Moonshot, Publicai, V0, Morph, LambdaAi, Inception,
             TextCompletionInception, Deepseek, Maritalk, Cloudflare, Xinference, Friendliai,
-            FeatherlessAi, Watsonx, WatsonxText, Triton, Predibase, Databricks, Empower, Github,
+            FeatherlessAi, WatsonxText, Predibase, Databricks, Empower, Github,
             Ragflow, Compactifai, DockerModelRunner, Custom, HostedVllm, Tencent, Llamafile,
-            LmStudio, Galadriel, Deepgram, Elevenlabs, Novita, AiohttpOpenai, Langfuse, Humanloop,
-            Topaz, SapGenerativeAiHub, Assemblyai, AzureSpeech, CharityEngine, GithubCopilot,
+            Galadriel, Deepgram, Elevenlabs, Novita, AiohttpOpenai, Langfuse, Humanloop,
+            Topaz, Assemblyai, AzureSpeech, CharityEngine, GithubCopilot,
             Snowflake, GradientAi, Llama, Nscale, PgVector, S3Vectors, Valkey, Mongodb, Helicone,
-            Hyperbolic, Recraft, FalAi, Stability, Heroku, Aiml, Oci, AutoRouter, VercelAiGateway,
+            Hyperbolic, Recraft, FalAi, Stability, Heroku, Aiml, AutoRouter, VercelAiGateway,
             Dotprompt, Manus, Scaleway, Lemonade, AmazonNova, A2aAgent, Langgraph, Langflow,
             Minimax, Synthetic, Apertis, Nanogpt, Poe, Chutes, Abliteration, Llamagate, Gmi, Sarvam,
             Aihubmix, Crusoe, Empiriolabs, Veniceai, Neosantara, Parasail, XiaomiMimo, Tensormesh,
@@ -167,50 +164,65 @@ macro_rules! outside_gateway {
             LitellmAgent, Cursor, BedrockMantle, Gdc,
         }
     };
-    ($($name:ident),+ $(,)?) => { $(ProviderId::$name)|+ };
+    ($($name:ident),+ $(,)?) => { $(Slug::$name)|+ };
+}
+
+fn bedrock_params(model: &str) -> Option<&'static [&'static str]> {
+    Some(match bedrock_embedding_family(model) {
+        Family::TitanTextV1 => g1::SUPPORTED_OPENAI_PARAMS,
+        Family::TitanImageV1 => multimodal::SUPPORTED_OPENAI_PARAMS,
+        Family::TitanTextV2 => v2::SUPPORTED_OPENAI_PARAMS,
+        Family::CohereEmbed => cohere::SUPPORTED_OPENAI_PARAMS,
+        Family::TwelveLabsMarengo => &MARENGO_SHARED_PARAMS,
+        Family::Nova => NOVA,
+        Family::Unmapped => return None,
+    })
 }
 
 impl Supported {
-    // Studio and self-hosted adapters normally check their own calls, but mocks bypass preparation.
+    // A mock skips the live adapter, so its support list must be checked here.
     #[must_use]
     pub fn should_check(slug: &str, model: &str, bypasses_adapter: bool) -> bool {
-        if slug == "gemini" || SelfHosted::from_slug(slug).is_some() {
-            return bypasses_adapter;
-        }
-        Self::for_provider(slug, model).is_some()
+        bypasses_adapter
+            || Self::for_provider(slug, model).is_some_and(|support| support.2 != Adapter)
     }
 
-    #[must_use]
-    pub fn for_provider(slug: &str, model: &str) -> Option<Self> {
-        Some(match slug.parse::<ProviderId>().ok()? {
-            ProviderId::Openai | ProviderId::TogetherAi | ProviderId::LitellmProxy => {
-                Self(&[], Native, OpenAi)
+    fn for_provider(slug: &str, model: &str) -> Option<Self> {
+        Some(match slug.parse::<Slug>().ok()? {
+            Slug::Openai | Slug::TogetherAi | Slug::LitellmProxy => Self(&[], Native, OpenAi),
+            Slug::Azure => Self(&[], Native, Azure),
+            Slug::Nebius | Slug::Wandb | Slug::Cometapi => Self(&[], Native, Standard),
+            Slug::VertexAi => Self(&VERTEX, Native, Vertex),
+            Slug::Gemini => Self(&VERTEX, Native, Adapter),
+            Slug::Bedrock => Self(bedrock_params(model)?, Native, Adapter),
+            Slug::Watsonx | Slug::Triton => Self(&[], Config, Adapter),
+            Slug::LmStudio => Self(&STUDIO, Native, Adapter),
+            Slug::Sagemaker => Self(sagemaker(model), Config, Adapter),
+            Slug::Oci => Self(&OCI, Config, Adapter),
+            Slug::SapGenerativeAiHub if model.contains("text-embedding-3") => {
+                Self(&["encoding_format", "dimensions"], Config, Adapter)
             }
-            ProviderId::Azure => Self(&[], Native, Azure),
-            ProviderId::Nebius | ProviderId::Wandb | ProviderId::Cometapi => {
-                Self(&[], Native, Standard)
-            }
-            ProviderId::VertexAi | ProviderId::Gemini => Self(&VERTEX, Native, Vertex),
-            ProviderId::Infinity => Self(&INFINITY, Native, Standard),
-            ProviderId::Voyage if Voyage::for_model(model) == Voyage::Multimodal => {
+            Slug::SapGenerativeAiHub => Self(&SAP, Config, Adapter),
+            Slug::Infinity => Self(&INFINITY, Native, Standard),
+            Slug::Voyage if Voyage::for_model(model) == Voyage::Multimodal => {
                 Self(&["dimensions"], Native, Standard)
             }
-            ProviderId::Voyage => Self(&["dimensions", "encoding_format"], Native, Standard),
-            ProviderId::NvidiaNim => Self(&NVIDIA_NIM, Config, OpenAi),
-            ProviderId::Ovhcloud => Self(&OVHCLOUD, Config, Standard),
-            ProviderId::Cohere | ProviderId::CohereChat => Self(&COHERE, Config, Standard),
-            ProviderId::Mistral => Self(&MistralEmbeddingConfig::SUPPORTED_PARAMS, Native, Mistral),
-            ProviderId::JinaAi => Self(&JINA, Config, Standard),
-            ProviderId::Perplexity => Self(&PERPLEXITY, Config, Standard),
-            ProviderId::Volcengine => Self(&VOLCENGINE, Config, Standard),
-            ProviderId::Gigachat => Self(&GIGACHAT, Config, Standard),
-            ProviderId::Dashscope | ProviderId::Qwencloud | ProviderId::QwenAiPlatform => {
+            Slug::Voyage => Self(&["dimensions", "encoding_format"], Native, Standard),
+            Slug::NvidiaNim => Self(&NVIDIA_NIM, Config, OpenAi),
+            Slug::Ovhcloud => Self(&OVHCLOUD, Config, Standard),
+            Slug::Cohere | Slug::CohereChat => Self(&COHERE, Config, Standard),
+            Slug::Mistral => Self(&MistralEmbeddingConfig::SUPPORTED_PARAMS, Native, Mistral),
+            Slug::JinaAi => Self(&JINA, Config, Standard),
+            Slug::Perplexity => Self(&PERPLEXITY, Config, Standard),
+            Slug::Volcengine => Self(&VOLCENGINE, Config, Standard),
+            Slug::Gigachat => Self(&GIGACHAT, Config, Standard),
+            Slug::Dashscope | Slug::Qwencloud | Slug::QwenAiPlatform => {
                 Self(&DASHSCOPE, Config, Standard)
             }
-            ProviderId::FireworksAi => Self(fireworks_params(model), Config, Standard),
-            ProviderId::Sambanova => Self(&SAMBANOVA, Config, Standard),
-            ProviderId::Openrouter => Self(&OPENROUTER, Config, Standard),
-            ProviderId::Edenai => Self(&EDENAI, Config, Standard),
+            Slug::FireworksAi => Self(fireworks_params(model), Config, Standard),
+            Slug::Sambanova => Self(&SAMBANOVA, Config, Standard),
+            Slug::Openrouter => Self(&OPENROUTER, Config, Standard),
+            Slug::Edenai => Self(&EDENAI, Config, Standard),
             outside_gateway!() => return None,
         })
     }
@@ -236,10 +248,7 @@ impl OptionalParamsMapper for Supported {
     }
 }
 
-fn arguments(
-    request: &EmbeddingRequest,
-    fields: IndexMap<String, JsonValue>,
-) -> Result<(Params, Params), OperationError> {
+fn arguments(request: &Request, fields: JsonObject) -> Result<(Params, Params), OperationError> {
     let mut passed: Params = fields.into_iter().collect();
     let excluded: Vec<&str> = EXCLUDED.split_whitespace().collect();
     let special = filter_out_litellm_params(&passed, &excluded);
@@ -257,23 +266,15 @@ fn arguments(
 }
 
 pub fn checked_request(
-    request: &EmbeddingRequest,
+    request: &Request,
     provider: &str,
     deployment: &Deployment,
-) -> Result<EmbeddingRequest, OperationError> {
-    if let Some(member) = SelfHosted::from_slug(provider) {
-        let operation = EmbeddingOperation {
-            model: deployment.model.clone(),
-            request: request.clone(),
-        };
-        embedding_options(member, &operation, deployment)?;
-        return Ok(operation.request);
-    }
+) -> Result<Request, OperationError> {
     let fields = convert(&request.passthrough)?;
     let (policy, call_drop) = parameter_policy(&fields, deployment)?;
     let (passed, special) = arguments(request, fields)?;
     let model = deployment.model.as_str();
-    let fallback = Supported(&[], Config, Standard);
+    let fallback = Supported(&[], Native, Adapter);
     let support = Supported::for_provider(provider, model).unwrap_or(fallback);
     let Supported(_, validation, wire) = &support;
     let (names, provider_config): (_, Option<&dyn OptionalParamsMapper>) = match validation {

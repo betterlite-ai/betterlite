@@ -1,4 +1,5 @@
-use std::{collections::BTreeSet, ptr, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc};
+use std::{ptr, time::Duration};
 
 use crate::state::ServerState;
 use axum::http::HeaderMap;
@@ -6,11 +7,12 @@ use betterlite_config::loader::parse_deployment;
 use betterlite_config::sections::deployment_request_params::{
     EmbeddingDefaults, Raw as RawDefaults,
 };
-use betterlite_config::sections::{Section as _, azure_credentials, bedrock_settings};
-use betterlite_config::sections::{bedrock_settings::AwsSettings, mock_response::MockResponse};
+use betterlite_config::sections::{
+    Section as _, azure_credentials, bedrock_settings, bedrock_settings::AwsSettings,
+    mock_response::MockResponse,
+};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_provider::provider::Provider;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use tokio::sync::OnceCell;
@@ -18,14 +20,15 @@ use tokio::sync::OnceCell;
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
-use betterlite_core::operation::embedding::{EmbeddingCall, EmbeddingCallInput};
-use betterlite_core::operation::embedding::{EmbeddingFailure, EmbeddingResult};
+use betterlite_core::operation::embedding::{
+    EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
+};
 use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::operation::embedding::Supported;
+use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
@@ -175,10 +178,6 @@ pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Op
     let (config, sections) = (&server.config, &server.config.sections);
     let defaults = sections.deployment_request_params.embeddings.get(index)?;
     let params = &config.model_list.get(index)?.litellm_params;
-    let spread = Supported::should_check(Provider::slug(row), &row.litellm_model, true);
-    if !spread && Adapter::select(row, &server.executor.model_cost).is_none() {
-        return None;
-    }
     Some(Settings {
         verify: params.ssl_verify,
         configured: Configured::from(params),
@@ -265,31 +264,25 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let lookup = &inputs.environment;
     let entry = parse_deployment(&encoded, lookup)?;
     let deployment = inputs.resolve(&entry, params)?;
-    let mut settings = Settings {
-        verify: entry.litellm_params.ssl_verify,
-        configured: Configured::from(&entry.litellm_params),
-        mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
-        aws: AwsSettings::default(),
-        defaults: EmbeddingDefaults::default(),
-        row: RowSource::default(),
-    };
-    let spread =
-        Supported::should_check(Provider::slug(&deployment), &deployment.litellm_model, true);
-    if !spread && Adapter::select(&deployment, &inputs.model_cost).is_none() {
-        return Ok((deployment, settings));
-    }
+    // The caller can still select a mock after routing, even for a provider without a live adapter.
     let document = format!(r#"{{"model_list":[{encoded}]}}"#);
     let mut aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
     let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
     let (raw, _) = RawDefaults::parse(&document)?;
     let mut converted = raw.convert(lookup)?;
-    settings.defaults = converted.embeddings.pop().unwrap_or_default();
-    settings.aws = aws.deployments.pop().unwrap_or_default();
-    settings.row = RowSource {
+    let row = RowSource {
         params: converted.deployments.pop().unwrap_or_default(),
         api_version: entry.litellm_params.api_version.clone(),
         token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
         client: RowSource::client_options(params),
+    };
+    let settings = Settings {
+        verify: entry.litellm_params.ssl_verify,
+        configured: Configured::from(&entry.litellm_params),
+        mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
+        aws: aws.deployments.pop().unwrap_or_default(),
+        defaults: converted.embeddings.pop().unwrap_or_default(),
+        row,
     };
     Ok((deployment, settings))
 }

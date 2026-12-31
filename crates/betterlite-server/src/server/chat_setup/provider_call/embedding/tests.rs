@@ -668,25 +668,29 @@ const COHERE_ANSWER: &str =
     r#"{"embeddings":{"float":[[0.1,0.2]]},"meta":{"billed_units":{"input_tokens":2}}}"#;
 
 #[rstest]
-#[case::unsupported(r#"{"model":"emb","input":"a","user":"u"}"#, StatusCode::BAD_REQUEST)]
-#[case::drop(
-    r#"{"model":"emb","input":"a","user":"u","drop_params":true}"#,
-    StatusCode::OK
-)]
+#[case::unsupported("", StatusCode::BAD_REQUEST)]
+#[case::drop(r#","drop_params":true"#, StatusCode::OK)]
 #[case::named(
-    r#"{"model":"emb","input":"a","user":"u","additional_drop_params":["user"]}"#,
+    r#","additional_drop_params":["user","encoding_format"]"#,
     StatusCode::OK
 )]
 #[tokio::test]
-async fn mock_checks_parameters_normally_validated_by_the_live_adapter(
-    #[case] body: &str,
+async fn mock_checks_named_parameters_before_returning_a_response(
+    #[case] policy: &str,
     #[case] expected: StatusCode,
-    #[values("gemini/text-embedding-004", "lm_studio/embed")] model: &str,
+    #[values("gemini/text-embedding-004", "lm_studio/embed", "watsonx/embed")] model: &str,
+    #[values("user", "encoding_format")] name: &str,
     #[values(false, true)] routed: bool,
 ) {
     let list =
         format!("- model_name: emb\n  litellm_params: {{model: {model}, mock_response: [0.1]}}\n");
-    assert_eq!(posted(&list, routed, body).await.status(), expected);
+    let body = format!(r#"{{"model":"emb","input":"a","{name}":"int8"{policy}}}"#);
+    let response = posted(&list, routed, &body).await;
+    assert_eq!(response.status(), expected);
+    if expected == StatusCode::BAD_REQUEST {
+        let text = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&text).contains(name));
+    }
 }
 
 #[rstest]
@@ -694,10 +698,10 @@ async fn mock_checks_parameters_normally_validated_by_the_live_adapter(
 #[case::drop(", drop_params: true", StatusCode::OK)]
 #[case::remove(", additional_drop_params: [user]", StatusCode::OK)]
 #[tokio::test]
-async fn mistral_and_gemini_check_the_row_before_answering_a_mock(
+async fn deployment_options_are_checked_before_answering_a_mock(
     #[case] policy: &str,
     #[case] expected: StatusCode,
-    #[values("mistral/mistral-embed", "gemini/text-embedding-004")] model: &str,
+    #[values("mistral/mistral-embed", "gemini/text-embedding-004", "watsonx/embed")] model: &str,
     #[values(false, true)] routed: bool,
 ) {
     let list = format!(
@@ -756,7 +760,7 @@ fn cohere_row(address: SocketAddr, extra: &str) -> String {
 #[rstest]
 #[case::row(r#"{"model":"emb","input":"hi"}"#, "int8", "search_query", "END")]
 #[case::call(
-    r#"{"model":"emb","input":"hi","encoding_format":"uint8","input_type":"classification","truncate":"START"}"#,
+    r#"{"model":"emb","input":"hi","api_type":"custom","encoding_format":"uint8","input_type":"classification","truncate":"START"}"#,
     "uint8", "classification", "START"
 )]
 #[case::drop(
@@ -794,6 +798,7 @@ async fn cohere_receives_merged_headers_and_maps_the_retained_format(
         "{data}"
     );
     assert!(!data.contains("headers"), "{data}");
+    assert!(!data.contains("api_type"), "{data}");
     assert!(!data.contains("encoding_format"), "{data}");
     if format.is_empty() {
         assert!(!data.contains("embedding_types"), "{data}");
