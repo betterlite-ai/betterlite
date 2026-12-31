@@ -20,7 +20,7 @@ from test_completion import (
 from typing_extensions import Unpack, override
 
 from betterlite import Router
-from betterlite._completion.arguments import JSON, CallValue
+from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue
 from betterlite._completion.completion import settle_outcome
 from betterlite._router.calls import RouterStream
 from betterlite.exceptions import BadRequestError, RateLimitError, Timeout
@@ -218,6 +218,30 @@ def test_base_model_registration(base: str | None) -> None:
         rows = asyncio.run(final_usage(library, None, data, options))
         costs += [row["cost"] for row in rows]
     assert costs == pytest.approx((1.0, 1.0, 1.0, 1.0))
+
+
+@pytest.mark.parametrize("library", ["litellm", "betterlite"])
+@pytest.mark.parametrize("sync", [True, False])
+@pytest.mark.parametrize("unknown", ["base_model", "reported"])
+def test_mock_alias_fallback(library: str, unknown: str, *, sync: bool) -> None:
+    rates: dict[str, CallArgument] = {
+        "model": "openai/primary-only", "input_cost_per_token": 0.1, "output_cost_per_token": 0.2,
+    }
+    asyncio.run(streamed(library, None, COUNTED, rates, sync=sync))
+    options: dict[str, CallArgument] = {"model": "openai/alias/primary-only"}
+    primary = asyncio.run(streamed(library, None, COUNTED, options, sync=sync))
+    priced = CLOSING.validate_json(primary[-1].model_dump_json(exclude_none=True))
+    assert priced["usage"]["cost"] == pytest.approx(1.0)
+    data: dict[str, JsonValue] = dict(COUNTED)
+    if unknown == "base_model":
+        options["base_model"] = "custom"
+    else:
+        data["model"] = "custom"
+    chunks = asyncio.run(streamed(library, None, data, options, sync=sync))
+    final = JSON_OBJECT.validate_json(chunks[-1].model_dump_json(exclude_none=True))
+    usage = JSON_OBJECT.validate_python(final["usage"])
+    assert [usage["prompt_tokens"], usage["completion_tokens"]] == [8, 1]
+    assert "cost" not in usage
 
 
 def test_search_sizes_merge() -> None:
