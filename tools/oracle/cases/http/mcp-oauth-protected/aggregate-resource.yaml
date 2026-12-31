@@ -1,0 +1,17 @@
+name: mcp-oauth-protected-aggregate-resource
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-protected-resource/mcp
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

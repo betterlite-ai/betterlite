@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use crate::api::resource_sdk_settings::live_chains::fixtures::live_environment;
 use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _};
 use crate::api::responses_create_http::config::{CreateConfig as _, CreateParams, Headers};
 use crate::api::responses_parameters::provider::ResponsesParamProvider as _;
@@ -44,7 +45,7 @@ async fn json_responses_uses_descriptor_support_and_credentials(
     ]);
     let subscription = runtime();
     let configs = ResponsesConfigs {
-        environment: &environment,
+        secrets: &live_environment(environment),
         subscription: &subscription,
         copilot_native: false,
         normalize: Ok,
@@ -104,7 +105,7 @@ async fn responses_factory_keeps_names_and_endpoint_eligibility(
         BTreeMap::from([(String::from("OPENAI_API_KEY"), String::from("openai-key"))]);
     let subscription = runtime();
     let configs = ResponsesConfigs {
-        environment: &environment,
+        secrets: &live_environment(environment),
         subscription: &subscription,
         copilot_native: false,
         normalize: Ok,

@@ -19,13 +19,13 @@ pub mod user_routes;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::middleware::from_fn_with_state;
 use betterlite_cache::backend::CacheResult;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_mcp::mcp::outbound_credentials::PER_USER_TOKEN_KEY_PREFIX;
 
 use self::state::McpState;
-use crate::routes::mcp_byok_consent;
 use crate::routing::routing_value_store::wall_clock;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::CACHE_MAX_SIZE_PER_ITEM_KIB;
@@ -53,9 +53,13 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    drop(McpState::shared(state));
-    // the consent page is unauthenticated on the GET and checks the UI cookie itself on the POST, so it sits outside the auth layers
-    router.merge(mcp_byok_consent::routes(state))
+    let mcp = McpState::shared(state);
+    let oauth = oauth_routes::router(&mcp, state);
+    let serve = from_fn_with_state(mcp.oauth.flows.0.auth.form.deadline, oauth_routes::serve);
+    let auth = from_fn_with_state(Arc::clone(state), oauth_routes::key_for_introspection);
+    router
+        .merge(oauth.route_layer(auth).route_layer(serve))
+        .merge(oauth_browser::router(&mcp, state))
 }
 
 pub async fn start(state: &Arc<ServerState>) {
