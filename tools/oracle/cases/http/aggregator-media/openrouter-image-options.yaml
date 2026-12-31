@@ -48,7 +48,7 @@ steps:
                   - {type: image_url, index: 1, image_url: {url: ""}}
                   - {type: image_url, index: 2, image_url: {url: "https://images.example.test/openrouter/kite.png"}}
     compare:
-      headers: [content-type]
+      headers: [content-type, x-litellm-response-cost]
       headers_present: []
       upstream_headers: [authorization, content-type]
       body: whole
