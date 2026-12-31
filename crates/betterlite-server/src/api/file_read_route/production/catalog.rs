@@ -11,26 +11,26 @@ use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_
 use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
-use betterlite_core::api::model_credentials::{CredentialSource, ROW_SLOT};
+use betterlite_core::api::model_credentials::{CredentialSource, VERTEX_FIELDS};
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_credentials::resolve::selected_credentials;
-use betterlite_router::deployment_credentials::selection::{
-    SelectedDeployment, credential_deployment,
-};
+use betterlite_router::deployment_credentials::selection::credential_deployment;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generated_ids;
+use betterlite_router::model_catalog_lookup::fields::text;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
+use subtle::ConstantTimeEq as _;
 
-use crate::api::file_content_route::catalog::{NO_CREDENTIALS, failed};
-use crate::api::proxy_endpoint_support::CREDENTIAL_FIELDS;
+use crate::api::file_content_route::catalog::{failed, selected_fields};
 use crate::state::shared::Shared;
 
 pub(crate) struct ConfigCatalog {
-    pub(super) config: Config,
+    pub(super) config: Arc<Config>,
+    pub(super) metadata: bool,
     pub(super) shared: Arc<Shared>,
 }
 
@@ -108,29 +108,38 @@ impl CredentialSource for ConfigCatalog {
         let Some(live) = selected.map_err(|error| failed(&error))? else {
             return Ok(None);
         };
-        let mut metadata = pinned_metadata(&snapshot, model_id, &live)?;
-        let provider = metadata.get("custom_llm_provider");
-        if matches!(provider, Some(Json::Text(name)) if name == "vertex_ai") {
-            // Only the private pins should supply storage settings, including any named overrides.
-            metadata.shift_remove("vertex_project");
-            metadata.shift_remove("gcs_bucket_name");
-            metadata.shift_remove("bucket_name");
-            return Ok(Some(metadata));
-        }
-        // the startup transport row of exactly the selected deployment: its declared or generated id and its provider
-        let ids = generated_ids(&self.config);
-        let providers = &self.config.sections.provider_resolution.deployments;
-        let mut rows = self.config.model_list.iter().enumerate();
-        Ok(rows.find_map(|(index, row)| {
-            let mut fields = credentials(row);
-            if let Some(Some(name)) = providers.get(index) {
-                fields.insert("custom_llm_provider".to_owned(), Json::Text(name.clone()));
+        let mut fields = selected_fields(&self.shared, &live).map_err(|error| *error)?;
+        let provider = text(&fields, "custom_llm_provider");
+        if provider == Some("vertex_ai") {
+            let chosen = &live.deployment;
+            let unavailable = || failed(&"Vertex deployment no longer active");
+            let id = chosen.id().ok_or_else(unavailable)?;
+            let active = snapshot
+                .models
+                .iter()
+                .any(|source| source.model_name == chosen.model_name && source.id() == Some(id));
+            if !active {
+                return Err(unavailable());
             }
-            let generated = ids.get(index).and_then(Option::as_deref);
-            let id = row.model_info.id.as_deref().or(generated);
-            let same = id == live.deployment.id() && fields.get("custom_llm_provider") == provider;
-            same.then_some(fields)
-        }))
+            // TrustedCredentials carries text, including the typed storage settings validated at dispatch.
+            let private = self.metadata.then(|| dumps_object(&fields));
+            fields.retain(|name, _| matches!(name.as_str(), "model" | "custom_llm_provider"));
+            fields.insert(SLOT.to_owned(), Json::Text(id.to_owned()));
+            if let Some(settings) = private {
+                fields.insert(VERTEX_FIELDS.to_owned(), Json::Text(settings));
+            }
+            return Ok(Some(fields));
+        }
+        let startup = startup_transport(&self.config, &live.deployment, provider);
+        Ok(startup.map(|(_, values)| values))
+    }
+
+    fn for_metadata(&self) -> Option<Self> {
+        Some(Self {
+            config: Arc::clone(&self.config),
+            metadata: true,
+            shared: Arc::clone(&self.shared),
+        })
     }
 
     // LiteLLM leaves llm_router None for an empty model list, and only a router installed later serves the routes
@@ -139,32 +148,40 @@ impl CredentialSource for ConfigCatalog {
     }
 }
 
-// the selected row's fields without credentials; a Vertex row pins its id and catalog position for the live re-read
-pub(crate) fn pinned_metadata(
-    catalog: &DeploymentCatalog,
-    model_id: &str,
-    selected: &SelectedDeployment,
-) -> Result<JsonObject, ProxyException> {
-    let resolved =
-        selected_credentials(selected, &NO_CREDENTIALS).map_err(|error| failed(&error))?;
-    let mut fields = resolved.fields;
-    for field in CREDENTIAL_FIELDS {
-        fields.shift_remove(field);
+// Compare declarations before OpenAI defaults are applied. An inherited key and an explicit key are distinct.
+fn declared_value(value: Option<&str>, registered: Option<&str>) -> bool {
+    match (value, registered) {
+        (Some(left), Some(right)) => bool::from(left.as_bytes().ct_eq(right.as_bytes())),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
     }
-    if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name=="vertex_ai")
-        && let Some(id) = selected.deployment.id()
-    {
-        fields.insert(SLOT.to_owned(), Json::Text(id.to_owned()));
-        let chosen = &selected.deployment;
-        // Wildcard substitution changes litellm_params.model but preserves the registered name and model_info.
-        let held = catalog.models.iter().position(|row| {
-            row.model_name == chosen.model_name && row.model_info == chosen.model_info
-        });
-        let position = catalog.id_index.get(model_id).copied().or(held);
-        let index = position.ok_or_else(|| failed(&"Vertex deployment no longer active"))?;
-        fields.insert(ROW_SLOT.to_owned(), Json::Text(index.to_string()));
-    }
-    Ok(fields)
+}
+
+// Both the config and its startup transports are in configuration order, independent of the live catalog order.
+pub(crate) fn startup_transport(
+    config: &Config,
+    source: &DeploymentSpec,
+    provider: Option<&str>,
+) -> Option<(usize, JsonObject)> {
+    let ids = generated_ids(config);
+    let providers = &config.sections.provider_resolution.deployments;
+    let mut rows = config.model_list.iter().enumerate();
+    rows.find_map(|(index, row)| {
+        let generated = ids.get(index).and_then(Option::as_deref);
+        let id = row.model_info.id.as_deref().or(generated);
+        if id != source.id() || row.model_name != source.model_name {
+            return None;
+        }
+        let mut fields = credentials(row);
+        if let Some(Some(name)) = providers.get(index) {
+            fields.insert("custom_llm_provider".to_owned(), Json::Text(name.clone()));
+        }
+        let mut keys = ["api_base", "api_version", "api_key"].into_iter();
+        let same = text(&fields, "custom_llm_provider") == provider
+            && keys
+                .all(|key| declared_value(text(&fields, key), text(&source.litellm_params, key)));
+        same.then_some((index, fields))
+    })
 }
 
 impl CredentialCatalog for ConfigCatalog {

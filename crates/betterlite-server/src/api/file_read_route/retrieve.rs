@@ -13,6 +13,7 @@ use betterlite_core::api::file_read_route::restore_file_id;
 use betterlite_core::api::file_upload_options::error::ResourceKind;
 use betterlite_core::api::file_upload_options::managed;
 use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
+use betterlite_core::api::model_credentials::CredentialSource;
 use betterlite_core::api::model_credentials::apply_team_trusted;
 use betterlite_core::api::model_credentials::prepare_data_with_credentials;
 use betterlite_error::proxy_exception::ProxyException;
@@ -82,9 +83,13 @@ where
     flow.pre_call(RouteType::FileRetrieve).await?;
 
     let hints = request::model_hints(query, &flow.parts.headers, &flow.data);
+    let state = flow.state;
+    let catalog = state.catalog.as_deref();
+    let private = catalog.and_then(CredentialSource::for_metadata);
+    let source = private.as_ref().or(catalog);
     let routing = handle_model_based_routing(
-        flow.state.catalog.as_deref(),
-        flow.state.grants.as_ref(),
+        source,
+        state.grants.as_ref(),
         &RoutingRequest {
             file_id,
             hints: &hints,
@@ -114,7 +119,7 @@ where
 
     let selected = flow.provider(provider_path, query, Some("openai"))?;
     let provider = selected.as_deref().unwrap_or("openai");
-    let trusted = prepare_team_read(flow, provider)?;
+    let trusted = prepare_team_read(flow, provider, source)?;
     flow.finish_retrieve(file_id.to_owned(), provider, trusted, None)
         .await
 }
@@ -172,6 +177,7 @@ where
 fn prepare_team_read<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
     custom_llm_provider: &str,
+    catalog: Option<&Catalog>,
 ) -> Result<Option<TrustedCredentials>, Failure>
 where
     Catalog: CredentialCatalog,
@@ -183,7 +189,7 @@ where
     };
     let trusted = apply_team_trusted(
         &mut data,
-        flow.state.catalog.as_deref(),
+        catalog,
         flow.principal,
         custom_llm_provider,
         &team.get(),

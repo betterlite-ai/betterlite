@@ -12,7 +12,7 @@ use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_core::api::model_credentials::{
-    CredentialSource as _, ROW_SLOT, prepare_data_with_credentials, trusted_snapshot,
+    CredentialSource as _, VERTEX_FIELDS, prepare_data_with_credentials, trusted_snapshot,
 };
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_http_fixture::error::FixtureError;
@@ -28,6 +28,7 @@ use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use std::time::Duration;
@@ -227,16 +228,15 @@ async fn live_file_private_fields() {
     let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
     let router = install(&server, &source);
     point(&router, "new");
-    let credentials = read
-        .catalog
-        .unwrap()
+    let files = read.catalog.unwrap().for_metadata().unwrap();
+    let credentials = files
         .credentials_with_provider("north", None)
         .unwrap()
         .unwrap();
     let mut data = JsonObject::new();
     let mut pins = prepare_data_with_credentials(&mut data, &credentials, None, true).unwrap();
     assert!(!data.contains_key(SLOT));
-    assert!(!data.contains_key(ROW_SLOT));
+    assert!(!data.contains_key(VERTEX_FIELDS));
     assert!(!data.contains_key("vertex_credentials"));
     assert!(!data.contains_key("vertex_project"));
     assert!(!data.contains_key("gcs_bucket_name"));
@@ -245,7 +245,7 @@ async fn live_file_private_fields() {
     assert_eq!(pins.values[SLOT].expose_secret(), "1");
     assert!(file_pins(&server.shared, &mut pins).unwrap());
     assert!(!pins.values.contains_key(SLOT));
-    assert!(!pins.values.contains_key(ROW_SLOT));
+    assert!(!pins.values.contains_key(VERTEX_FIELDS));
     assert_eq!(
         pins.values["vertex_credentials"].expose_secret(),
         "new.json"
@@ -326,7 +326,8 @@ async fn live_file_wildcard_twin() {
     let signed = vec![(Some("old.json".to_owned()), Some("old-project".to_owned()))];
     assert_eq!(*asked.lock().unwrap(), signed, "{minted}");
     let mut stale = router.catalog_snapshot();
-    Arc::make_mut(&mut stale).models.clear();
+    // Only the other group with the same id remains in the active model list.
+    Arc::make_mut(&mut stale).models.remove(0);
     *router.catalog.write().unwrap() = stale;
     let (status, error) = metadata(&routes, path).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
@@ -407,12 +408,10 @@ async fn live_file_active_openai() {
 async fn live_file_stale_pin() {
     let Mounted { server, .. } = mount(CONFIG);
     let router = install(&server, CONFIG);
-    let live = router.catalog_snapshot();
-    let other = live.models.iter().position(|row| row.id() != Some("1"));
-    // a pinned position whose row carries another id never answers for the pinned one
+    // A caller with only a bare id still needs a live row, even when the startup row survives.
+    *router.catalog.write().unwrap() = Arc::new(DeploymentCatalog::default());
     let mut fields = JsonObject::new();
     fields.insert(SLOT.to_owned(), Json::Text("1".to_owned()));
-    fields.insert(ROW_SLOT.to_owned(), Json::Text(other.unwrap().to_string()));
     let mut pins = trusted_snapshot(&fields);
     let error = file_pins(&server.shared, &mut pins).unwrap_err();
     assert!(
@@ -420,4 +419,136 @@ async fn live_file_stale_pin() {
         "{}",
         error.message
     );
+}
+
+#[tokio::test]
+async fn live_file_shifted_deployment() {
+    let Mounted { server, .. } = mount(CONFIG);
+    let router = install(&server, CONFIG);
+    let live = router.catalog_snapshot();
+    let chosen = &live.models[live.id_index["1"]];
+    let mut before = chosen.clone();
+    before
+        .model_info
+        .insert("id".to_owned(), Json::Text("before".to_owned()));
+    "before".clone_into(&mut before.model_name);
+    let mut twin = chosen.clone();
+    twin.litellm_params.insert(
+        "litellm_credential_name".to_owned(),
+        Json::Text("new".to_owned()),
+    );
+    let mut catalog = DeploymentCatalog::default();
+    catalog.push(before);
+    catalog.push(chosen.clone());
+    catalog.push(twin);
+    *router.catalog.write().unwrap() = Arc::new(catalog);
+    let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
+    let files = read.catalog.unwrap().for_metadata().unwrap();
+    let credentials = files
+        .credentials_with_provider("north", None)
+        .unwrap()
+        .unwrap();
+    let mut pins = trusted_snapshot(&credentials);
+    // Removing the preceding deployment moves the twin into the selected row's old position.
+    let mut changed = router.catalog_snapshot();
+    Arc::make_mut(&mut changed).remove("before", 0).unwrap();
+    *router.catalog.write().unwrap() = changed;
+    assert!(file_pins(&server.shared, &mut pins).unwrap());
+    assert_eq!(
+        pins.values["vertex_credentials"].expose_secret(),
+        "old.json"
+    );
+    assert_eq!(pins.values["vertex_project"].expose_secret(), "old-project");
+    assert_eq!(pins.values["gcs_bucket_name"].expose_secret(), "old-bucket");
+}
+
+#[tokio::test]
+async fn live_file_openai_groups_share_id() {
+    let file = r#"{"id":"file-abc","object":"file","bytes":1,"created_at":1,"filename":"a.jsonl","purpose":"batch"}"#;
+    let active = answer_once(reply("200 OK", &[], file), Duration::ZERO).unwrap();
+    let rows = format!(
+        "  - model_name: east
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: sk-east}}
+    model_info: {{id: shared}}
+  - model_name: west
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: sk-west}}
+    model_info: {{id: shared}}
+",
+        active.address
+    );
+    let source = format!("{CONFIG}{rows}");
+    let Mounted { server, routes, .. } = mount(&source);
+    install(&server, &source);
+    let (_, body) = metadata(&routes, "file-abc?model=west").await;
+    let seen = finish(active).await.unwrap();
+    assert!(seen.head.contains("Bearer sk-west"), "{body}");
+    assert!(!seen.head.contains("sk-east"), "{body}");
+}
+
+#[tokio::test]
+async fn live_file_list_omits_metadata_credentials() {
+    let Mounted { server, .. } = mount(CONFIG);
+    let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
+    install(&server, CONFIG);
+    let files = read.catalog.unwrap();
+    let fields = files
+        .credentials_with_provider("north", None)
+        .unwrap()
+        .unwrap();
+    // Team listing copies these fields straight into hook-visible data.
+    assert!(!fields.contains_key(VERTEX_FIELDS));
+    assert!(!fields.contains_key("vertex_credentials"));
+    assert!(!fields.contains_key("gcs_bucket_name"));
+    assert!(!fields.contains_key("vertex_project"));
+}
+
+#[rstest]
+#[case::group("model_name", "other")]
+#[case::id("id", "replacement")]
+#[case::base("api_base", "http://127.0.0.1:2/v1")]
+#[case::version("api_version", "2026-01-01")]
+#[case::key("api_key", "sk-north")]
+#[case::provider("custom_llm_provider", "azure")]
+#[tokio::test]
+async fn live_file_rejects_replaced_openai_transport(#[case] field: &str, #[case] value: &str) {
+    let Mounted { server, .. } = mount(CONFIG);
+    let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
+    let files = read.catalog.unwrap().for_metadata().unwrap();
+    let router = install(&server, CONFIG);
+    let live = router.catalog_snapshot();
+    let mut changed = live.models[live.name_index["south"][0]].clone();
+    match field {
+        "model_name" => value.clone_into(&mut changed.model_name),
+        "id" => {
+            changed
+                .model_info
+                .insert(field.to_owned(), Json::Text(value.to_owned()));
+        }
+        _ => {
+            changed
+                .litellm_params
+                .insert(field.to_owned(), Json::Text(value.to_owned()));
+        }
+    }
+    let requested = changed.model_name.clone();
+    let mut catalog = DeploymentCatalog::default();
+    catalog.push(changed);
+    *router.catalog.write().unwrap() = Arc::new(catalog);
+    let absent = files.credentials_with_provider(&requested, None).unwrap();
+    assert!(absent.is_none(), "{field}");
+}
+
+#[tokio::test]
+async fn live_file_invalid_private_fields() {
+    let Mounted { server, .. } = mount(CONFIG);
+    install(&server, CONFIG);
+    let mut fields = JsonObject::new();
+    fields.insert(SLOT.to_owned(), Json::Text("1".to_owned()));
+    fields.insert(
+        VERTEX_FIELDS.to_owned(),
+        Json::Text("Bearer private".to_owned()),
+    );
+    let mut pins = trusted_snapshot(&fields);
+    let error = file_pins(&server.shared, &mut pins).unwrap_err();
+    assert_eq!(error.message, "Invalid Vertex file credentials");
 }

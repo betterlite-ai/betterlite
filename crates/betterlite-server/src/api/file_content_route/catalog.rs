@@ -15,7 +15,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
 use betterlite_core::api::model_credentials::CredentialSource;
-use betterlite_core::api::model_credentials::ROW_SLOT;
+use betterlite_core::api::model_credentials::VERTEX_FIELDS;
 use betterlite_core::api::model_credentials::trusted_snapshot;
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -24,20 +24,20 @@ use betterlite_models::controls::call_params::TrustedCredentials as Trusted;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_credentials::params::CredentialParams;
-use betterlite_router::deployment_credentials::resolve::{held_deployment, selected_credentials};
+use betterlite_router::deployment_credentials::resolve::credentials_with_provider as resolve_credentials;
+use betterlite_router::deployment_credentials::resolve::selected_credentials;
 use betterlite_router::deployment_credentials::selection::SelectedDeployment;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
-use betterlite_router::deployment_credentials::selection::is_deployment_blocked;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 
-use crate::api::file_read_route::production::catalog::pinned_metadata;
+use crate::api::proxy_endpoint_support::CREDENTIAL_FIELDS;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::key_context::errors::model_exception;
 
-pub(crate) static NO_CREDENTIALS: CredentialSnapshot = CredentialSnapshot::new(Vec::new());
+static NO_CREDENTIALS: CredentialSnapshot = CredentialSnapshot::new(Vec::new());
 
 // The installed router as the content route's catalog; a row keeps its resolved key, and only provider_secret hands it out.
 pub(crate) struct ConfigCatalog {
@@ -54,10 +54,23 @@ impl CredentialSource for ConfigCatalog {
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, ProxyException> {
         let snapshot = self.router.catalog_snapshot();
-        let found = credential_deployment(&snapshot, model_id, team_id);
-        let selected = found.map_err(|error| failed(&error))?;
-        let pinned = |row| pinned_metadata(&snapshot, model_id, &row).map(Some);
-        selected.map_or(Ok(None), pinned)
+        let Some(credentials) = resolve_credentials(&snapshot, model_id, team_id, &NO_CREDENTIALS)
+            .map_err(|error| failed(&error))?
+        else {
+            return Ok(None);
+        };
+        let mut fields = credentials.fields;
+        for field in CREDENTIAL_FIELDS {
+            fields.shift_remove(field);
+        }
+        if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name=="vertex_ai")
+            && let Some(row) = credential_deployment(&snapshot, model_id, team_id)
+                .map_err(|error| failed(&error))?
+            && let Some(id) = row.deployment.id()
+        {
+            fields.insert(SLOT.to_owned(), Json::Text(id.to_owned()));
+        }
+        Ok(Some(fields))
     }
 
     fn provider_secret(&self, model_id: &str, team_id: Option<&str>) -> Option<SecretString> {
@@ -89,20 +102,6 @@ pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box
     selected_fields(shared, &selected.ok_or_else(unavailable)?)
 }
 
-// the very row the metadata selected, so a twin id elsewhere in the catalog never answers
-fn row_fields(shared: &Shared, id: &str, index: &str) -> Result<JsonObject, Box<ProxyException>> {
-    let live = shared.router.get().map(|router| router.catalog_snapshot());
-    let place = live.as_deref().zip(index.parse::<usize>().ok());
-    let row = place.and_then(|(catalog, at)| catalog.models.get(at));
-    let Some(pinned) = row.filter(|held| held.id() == Some(id) && !is_deployment_blocked(held))
-    else {
-        return Err(Box::new(failed(&"Vertex deployment no longer active")));
-    };
-    let selected = held_deployment(pinned).map_err(|error| failed(&error))?;
-    selected_fields(shared, &selected)
-}
-
-// the selected row's own credentials with the live named overlay, the account serialized as text
 pub(crate) fn selected_fields(
     shared: &Shared,
     selected: &SelectedDeployment,
@@ -118,14 +117,23 @@ pub(crate) fn selected_fields(
 }
 
 pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<bool, Box<ProxyException>> {
-    const LEGACY: &str = "allow_legacy_cloud_file_ids";
     let Some(id) = pins.values.remove(SLOT) else {
         return Ok(false);
     };
-    let mut fields = match pins.values.remove(ROW_SLOT) {
-        Some(index) => row_fields(shared, id.expose_secret(), index.expose_secret())?,
+    let fields = match pins.values.remove(VERTEX_FIELDS) {
+        Some(held) => serde_json::from_str(held.expose_secret())
+            .map_err(|_error| failed(&"Invalid Vertex file credentials"))?,
         None => vertex_fields(shared, id.expose_secret())?,
     };
+    apply_file_fields(fields, pins)?;
+    Ok(true)
+}
+
+fn apply_file_fields(
+    mut fields: JsonObject,
+    pins: &mut Trusted,
+) -> Result<(), Box<ProxyException>> {
+    const LEGACY: &str = "allow_legacy_cloud_file_ids";
     CredentialParams::project(&fields).map_err(|error| failed(&error))?;
     for key in [
         "extra_headers",
@@ -156,10 +164,11 @@ pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<bool, Box
         };
         *value = Json::Text(text);
     }
+    fields.shift_remove(SLOT);
     fields.shift_remove("model");
     pins.values.retain(|name, _| name == "model");
     pins.values.extend(trusted_snapshot(&fields).values);
-    Ok(true)
+    Ok(())
 }
 
 pub(crate) fn failed(error: &dyn Display) -> ProxyException {

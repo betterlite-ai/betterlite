@@ -22,8 +22,8 @@ pub const DEFAULT_OPERATION_CONTEXT: &str = "file operation";
 // The detail the router check answers with; it is an HTTPException and has no error type of its own
 pub const ROUTER_MISSING_DETAIL: &str = "Router not initialized. Cannot use model-based routing.";
 
-// the catalog position of the deployment SLOT names, so a twin row with the same id never answers for it
-pub const ROW_SLOT: &str = "_vertex_deployment_row";
+// The private file credentials resolved alongside SLOT, before a catalog update can change the selected row.
+pub const VERTEX_FIELDS: &str = "_vertex_file_fields";
 
 // Router.get_deployment_credentials_with_provider, answered by whichever router the server hands the file and batch routes
 pub trait CredentialSource {
@@ -36,6 +36,14 @@ pub trait CredentialSource {
     ) -> Result<Option<JsonObject>, Self::Error>;
 
     fn provider_secret(&self, _model_id: &str, _team_id: Option<&str>) -> Option<SecretString> {
+        None
+    }
+
+    // Metadata can pass private fields to storage. Provider listing copies its credentials into request data.
+    fn for_metadata(&self) -> Option<Self>
+    where
+        Self: Sized,
+    {
         None
     }
 
@@ -126,7 +134,7 @@ pub fn prepare_data_with_credentials(
         data.insert(name.clone(), value.clone());
     }
     data.shift_remove(SLOT);
-    data.shift_remove(ROW_SLOT);
+    data.shift_remove(VERTEX_FIELDS);
     let snapshot = include_internal_credentials.then(|| trusted_snapshot(credentials));
     if include_internal_credentials {
         // LiteLLM assigns its read-only mapping over whatever the caller's data carried under this key

@@ -54,7 +54,8 @@ pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn state(config: &Config, live: &Arc<Shared>, redact: Arc<Redactor>) -> ProductionState {
     let catalog = Some(Arc::new(ConfigCatalog {
-        config: config.clone(),
+        config: Arc::new(config.clone()),
+        metadata: false,
         shared: Arc::clone(live),
     }));
     FileReadState {
