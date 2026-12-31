@@ -90,10 +90,41 @@ where
         plugins: strategy.sessions.plugins_configured.0,
         savings_baseline: ports.savings_baseline,
     };
-    let custom = custom_classifier(strategy);
-    let pipeline = Pipeline {
-        gates: &gates,
-        classifier: classifier(strategy, custom.as_ref()),
+    let encrypted = call.encrypted(&gates)?;
+    route(strategy, ports, &gates, call, encrypted.as_ref())
+        .await
+        .map_err(E::from)
+}
+
+impl<E: From<ClassifierTextError>> ComplexityCall<'_, E> {
+    fn encrypted(&self, gates: &PlacementGates<'_>) -> Result<Option<Json>, E> {
+        let Some(resolve) = self.resolve_item else {
+            return Ok(None);
+        };
+        let request = &self.request;
+        let input = request
+            .input
+            .or_else(|| request.request_kwargs.get("input"));
+        let messages = request.messages.is_some_and(|rows| !rows.is_empty());
+        let markers = gates.markers(request.request_kwargs);
+        encrypted_classifier_task(input, messages, resolve, &markers)
+    }
+}
+
+async fn route<E>(
+    strategy: &ComplexityStrategy,
+    ports: &ComplexityPorts<'_>,
+    gates: &PlacementGates<'_>,
+    call: ComplexityCall<'_, E>,
+    encrypted: Option<&Json>,
+) -> Result<Option<ComplexityDecision>, PipelineError> {
+    let observations = Observations {
+        encrypted_task: encrypted.or(call.observations.encrypted_task),
+        ..call.observations
+    };
+    Pipeline {
+        gates,
+        classifier: classifier(strategy, custom_classifier(strategy).as_ref()),
         plugins: strategy
             .plugins
             .as_ref()
@@ -101,8 +132,7 @@ where
         lexical: &LexicalRules::compile(
             &strategy.resolved.tiers,
             &strategy.turns.keyword_tier_rules,
-        )
-        .map_err(PipelineError::from)?,
+        )?,
         semantic: ports.semantic,
         // only a classifier that calls a model reads image parts, under that model's own vision settings
         vision: match &strategy.classifier {
@@ -114,35 +144,9 @@ where
         cache_cost: ports.cache_cost,
         session: &strategy.sessions,
         pins: ports.pins,
-    };
-    call.run(&pipeline).await
-}
-
-impl<E> ComplexityCall<'_, E>
-where
-    E: From<PipelineError> + From<ClassifierTextError>,
-{
-    async fn run(self, pipeline: &Pipeline<'_>) -> Result<Option<ComplexityDecision>, E> {
-        let request = self.request;
-        let encrypted = if let Some(resolve) = self.resolve_item {
-            let input = request
-                .input
-                .or_else(|| request.request_kwargs.get("input"));
-            let messages = request.messages.is_some_and(|rows| !rows.is_empty());
-            let markers = pipeline.gates.markers(request.request_kwargs);
-            encrypted_classifier_task(input, messages, resolve, &markers)?
-        } else {
-            None
-        };
-        let observations = Observations {
-            encrypted_task: encrypted.as_ref().or(self.observations.encrypted_task),
-            ..self.observations
-        };
-        pipeline
-            .classify_and_route(request, &observations, self.random)
-            .await
-            .map_err(E::from)
     }
+    .classify_and_route(call.request, &observations, call.random)
+    .await
 }
 
 // aclassify's dispatch over the classifier ComplexityRouter.__init__ built
