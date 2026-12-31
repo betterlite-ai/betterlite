@@ -131,13 +131,11 @@ pub fn args_to_map(args: &CompletionArgs) -> Result<RequestMap, CompletionCallEr
 }
 pub fn chat_body(call: &PreparedCall) -> Result<Vec<u8>, CompletionCallError> {
     let mut fields = IndexMap::new();
-    // the OpenAI client pops max_retries as its own retry setting, and call.max_retries carries it here
-    let body_params = call
-        .options
-        .params
-        .iter()
-        .filter(|(name, _)| *name != "max_retries");
-    for (name, value) in body_params {
+    for (name, value) in &call.options.params {
+        // the OpenAI client pops max_retries as its own retry setting, and call.max_retries carries it here
+        if name == "max_retries" {
+            continue;
+        }
         let encoded = serde_json::to_value(value)?;
         fields.insert(name.clone(), serde_json::from_value(encoded)?);
     }
