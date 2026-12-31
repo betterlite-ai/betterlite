@@ -108,8 +108,7 @@ fn model_parameters(source: &MetadataMap, name: &str, target: &mut MetadataMap) 
     target.insert(name.to_owned(), OtelModelValue::Object(projected));
 }
 
-// The shared writer sees only projected fields. Resolve identity from the original
-// request without putting user or tool data back into its serialized parameters.
+// The shared writer sees only projected fields, so identity comes from the original request.
 pub(super) fn identifiers<S>(span: &mut LastWins<'_, S>, kwargs: &MetadataMap)
 where
     S: Span,
