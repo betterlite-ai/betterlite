@@ -21,8 +21,8 @@ use super::error::{AgentRequestError, check_response};
 use super::params::SUPPORTED_OPENAI_PARAMS;
 use super::prepare::{Headers, PreparedAgentCall, prepare, validate_environment};
 use super::request::{
-    AgentCallRequest, DEFAULT_API_VERSION, agent_id, agent_id_from_model, api_version,
-    complete_url, provider_info, transform_request,
+    AgentCallRequest, DEFAULT_API_VERSION, ProviderInfo, agent_id, agent_id_from_model,
+    api_version, complete_url, provider_info, transform_request,
 };
 use super::stream::{HAS_CUSTOM_STREAM_WRAPPER, SHOULD_FAKE_STREAM, SUPPORTS_STREAM_PARAM_IN_BODY};
 use crate::credentials::{AZURE_AI_API_BASE_VAR, AZURE_AI_API_KEY_VAR};
@@ -241,6 +241,11 @@ fn version_defaults() {
     );
 }
 
+fn assert_provider(info: &ProviderInfo, base: &str, key: &str) {
+    assert_eq!(info.api_base.as_deref(), Some(base));
+    assert_eq!(shown(info.api_key.as_ref()), Some(key));
+}
+
 async fn provider_lookup() {
     let lookup = secrets();
     let explicit_key = SecretString::from("explicit-key");
@@ -256,23 +261,14 @@ async fn provider_lookup() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        explicit.api_base.as_deref(),
-        Some("https://explicit.example")
-    );
-    assert_eq!(shown(explicit.api_key.as_ref()), Some("explicit-key"));
+    assert_provider(&explicit, "https://explicit.example", "explicit-key");
     let fallback = provider_info(None, None, &lookup, &both).await.unwrap();
-    assert_eq!(fallback.api_base.as_deref(), Some("https://env.example"));
-    assert_eq!(shown(fallback.api_key.as_ref()), Some("env-key"));
+    assert_provider(&fallback, "https://env.example", "env-key");
     let empty_key = SecretString::from("");
     let empty_explicit = provider_info(Some(""), Some(&empty_key), &lookup, &both)
         .await
         .unwrap();
-    assert_eq!(
-        empty_explicit.api_base.as_deref(),
-        Some("https://env.example")
-    );
-    assert_eq!(shown(empty_explicit.api_key.as_ref()), Some("env-key"));
+    assert_provider(&empty_explicit, "https://env.example", "env-key");
     let boolean = strings(&[(AZURE_AI_API_BASE_VAR, "TRUE")]);
     let from_boolean = provider_info(None, None, &lookup, &boolean).await.unwrap();
     assert_eq!(from_boolean.api_base, None);
@@ -687,16 +683,8 @@ async fn environment_identity_isolation() {
     let from_second = provider_info(None, None, &lookup, &env_second)
         .await
         .unwrap();
-    assert_eq!(
-        from_first.api_base.as_deref(),
-        Some("https://env-first.example")
-    );
-    assert_eq!(
-        from_second.api_base.as_deref(),
-        Some("https://env-second.example")
-    );
-    assert_eq!(shown(from_first.api_key.as_ref()), Some("env-first-key"));
-    assert_eq!(shown(from_second.api_key.as_ref()), Some("env-second-key"));
+    assert_provider(&from_first, "https://env-first.example", "env-first-key");
+    assert_provider(&from_second, "https://env-second.example", "env-second-key");
     let explicit_key = provider_info(
         Some("https://explicit.example"),
         Some(&first_key),
@@ -705,11 +693,7 @@ async fn environment_identity_isolation() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        explicit_key.api_base.as_deref(),
-        Some("https://explicit.example")
-    );
-    assert_eq!(shown(explicit_key.api_key.as_ref()), Some("first-key"));
+    assert_provider(&explicit_key, "https://explicit.example", "first-key");
 }
 
 #[tokio::test]
