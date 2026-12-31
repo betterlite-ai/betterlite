@@ -32,8 +32,8 @@ pub(super) enum Failure {
         #[source]
         source: serde_path_to_error::Error<serde_json::Error>,
     },
-    #[error("vector_store_id must be a string")]
-    MissingId,
+    #[error("{0} must be a string")]
+    RequiredString(&'static str),
     #[error("provider resolution is unavailable")]
     Unavailable,
     #[error(transparent)]
@@ -60,7 +60,7 @@ impl From<serde_path_to_error::Error<serde_json::Error>> for Failure {
 impl From<Failure> for GenericError {
     fn from(error: Failure) -> Self {
         match error {
-            Failure::MissingId | Failure::InvalidField { .. } => {
+            Failure::RequiredString(_) | Failure::InvalidField { .. } => {
                 let details = ResponseDetails::for_provider(error.to_string(), None, "");
                 Self::from(ErrorClass::BadRequest(Box::new(details)))
             }
@@ -106,7 +106,9 @@ impl Reply {
             Self::Direct(Ok(body)) | Self::Routed(Ok(body)) => {
                 return projection::success(call.state, call.key, route, prepared, body);
             }
-            Self::Direct(Err(error @ (Failure::MissingId | Failure::InvalidField { .. }))) => {
+            Self::Direct(Err(
+                error @ (Failure::RequiredString(_) | Failure::InvalidField { .. }),
+            )) => {
                 return detail_response(400, &error.to_string());
             }
             Self::Direct(Err(Failure::Unavailable)) => return internal_error(),
@@ -117,11 +119,8 @@ impl Reply {
         };
         let mut provider = ProviderFailure::from_class(&error.class());
         provider.message = if routed {
-            call.state
-                .server
-                .executor
-                .redactor
-                .redact_string(&provider.message)
+            let redactor = &call.state.server.executor.redactor;
+            redactor.redact_string(&provider.message)
         } else {
             "the vector store provider request failed".to_owned()
         };

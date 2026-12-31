@@ -2,7 +2,7 @@ pub(super) mod executor;
 pub(super) mod projection;
 mod provider;
 mod reply;
-pub(super) mod sdk;
+mod sdk;
 pub(crate) mod tests;
 
 use std::collections::BTreeMap;
@@ -178,7 +178,7 @@ impl Call<'_> {
     where
         Source: ClientSource<Client: WriteTransport>,
     {
-        let fields = match sdk::prepare(self, &prepared.data) {
+        let fields = match self.prepare(action, &prepared.data) {
             Ok(args) => args,
             Err(response) => return *response,
         };
@@ -191,11 +191,7 @@ impl Call<'_> {
                 server: &self.state.server,
                 source,
             };
-            let arguments = match sdk::bind(self.stores, JsonValue::Object(fields)) {
-                Ok(bound) => bound,
-                Err(error) => return detail_response(400, &error.to_string()),
-            };
-            let direct = sdk::invoke(&provider, action, arguments, &logging);
+            let direct = sdk::invoke(&provider, action, JsonValue::Object(fields), &logging);
             Reply::Direct(Box::pin(direct).await)
         };
         let Some(owned) = Arc::into_inner(logging) else {

@@ -2,8 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::ResponseDetails;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
@@ -16,8 +14,8 @@ use crate::api::vector_search_routes::Stores;
 use crate::api::vector_search_routes::leg::leg_arguments;
 use crate::api::vector_search_routes::processing::invoke;
 use crate::api::vector_search_routes::sdk::Pending;
+use crate::api::vector_store_routes::Call;
 use crate::api::vector_store_routes::executor::{Action, execute};
-use crate::api::vector_store_routes::{Call, sdk};
 use crate::messages_call::plan::route_input;
 use crate::pre_call::route_type::RouteType;
 
@@ -74,11 +72,7 @@ impl VectorStoreExecutor {
                     studio_create: None,
                     verify: None,
                 };
-                let bound = sdk::bind(stores, arguments).map_err(|error| {
-                    let details = ResponseDetails::for_provider(error.to_string(), None, "");
-                    ErrorClass::BadRequest(Box::new(details))
-                })?;
-                let result = execute(server, source, action, bound, logging).await;
+                let result = execute(server, source, action, arguments, logging).await;
                 match failure.into_inner() {
                     Some(error) => Err(reraised(&error, redactor, "")),
                     None => result,

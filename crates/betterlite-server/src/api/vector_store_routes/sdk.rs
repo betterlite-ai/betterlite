@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::error::Error;
 use std::sync::Mutex;
 
 use axum::response::Response;
@@ -19,15 +18,18 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use secrecy::SecretString;
 use serde::Deserialize;
+use serde_json::value::Serializer;
 
 use super::Call;
 use super::executor::Action;
 use super::provider::Provider;
 use super::reply::Failure;
 use crate::api::vector_file_routes::failure::detail_response;
-use crate::api::vector_search_routes::registry::Stores;
 use crate::messages_call::merge_overrides;
 use crate::messages_call::steps::mock_params_disallowed;
+use crate::state::ServerState;
+
+const CREDENTIAL: &str = "litellm_credential_name";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -48,37 +50,58 @@ struct Arguments {
     kwargs: JsonObject,
 }
 
-pub(super) fn prepare(call: &Call<'_>, prepared: &Object) -> Result<Object, Box<Response>> {
-    let settings = &call.state.server.config.sections;
-    let allowed = settings.mock_testing_params.allowed;
-    if let Err(error) = mock_params_disallowed(prepared, allowed) {
-        return Err(Box::new(detail_response(400, &error.to_string())));
-    }
-    let mut fields = prepared.clone();
-    let direct = fields
-        .keys()
-        .any(|name| matches!(name.as_str(), "api_key" | "api_base" | "user_config"));
-    if !direct {
-        merge_overrides(&mut fields);
-    }
-    Ok(fields)
-}
-
-// Named credentials supply defaults only after the router has merged the deployment.
-pub(in crate::api) fn bind(
-    stores: &Stores,
-    mut arguments: JsonValue,
-) -> Result<JsonValue, impl Error> {
-    let filled = arguments
-        .as_object_mut()
-        .map(|fields| stores.credentials.fill_missing(fields))
-        .transpose();
-    filled.map(|unknown| {
-        if let Some(name) = unknown.flatten() {
+impl Call<'_> {
+    pub(super) fn prepare(
+        &self,
+        action: Action,
+        prepared: &Object,
+    ) -> Result<Object, Box<Response>> {
+        let settings = &self.state.server.config.sections;
+        let allowed = settings.mock_testing_params.allowed;
+        if let Err(error) = mock_params_disallowed(prepared, allowed) {
+            return Err(Box::new(detail_response(400, &error.to_string())));
+        }
+        let mut fields = prepared.clone();
+        let direct = fields
+            .keys()
+            .any(|name| matches!(name.as_str(), "api_key" | "api_base" | "user_config"));
+        if !direct {
+            merge_overrides(&mut fields);
+        }
+        // Update accepts a caller body and retains its configured credential field restrictions.
+        if matches!(action, Action::Update)
+            && let Some(name) = self
+                .stores
+                .credentials
+                .fill_missing(&mut fields)
+                .map_err(|error| Box::new(detail_response(400, &error.to_string())))?
+        {
             tracing::debug!(credential = %name, "unknown vector store credential");
         }
-        arguments
-    })
+        Ok(fields)
+    }
+}
+
+// Each attempt sees the current registry after the deployment and request values have merged.
+fn bind(
+    server: &ServerState,
+    action: Action,
+    mut arguments: JsonValue,
+) -> Result<Arguments, Failure> {
+    if !matches!(action, Action::Update)
+        && let Some(fields) = arguments.as_object_mut()
+        && let Some(value) = fields.get(CREDENTIAL).filter(|item| !item.is_null())
+    {
+        let name = value.as_str().ok_or(Failure::RequiredString(CREDENTIAL))?;
+        let defaults = server.shared.credentials.get_credential_values(name);
+        for (field, entry) in defaults.0 {
+            if !fields.contains_key(&field) {
+                let data = serde_path_to_error::serialize(&entry.expose_json(), Serializer)?;
+                fields.insert(field, data);
+            }
+        }
+    }
+    serde_path_to_error::deserialize(arguments).map_err(Failure::from)
 }
 
 pub(super) async fn invoke<Source>(
@@ -90,7 +113,7 @@ pub(super) async fn invoke<Source>(
 where
     Source: ClientSource<Client: WriteTransport>,
 {
-    let args: Arguments = serde_path_to_error::deserialize(arguments)?;
+    let args = bind(provider.server, action, arguments)?;
     let params = WriteParams {
         api_key: args.api_key,
         api_base: args.api_base,
@@ -105,6 +128,10 @@ where
         params: &params,
         kwargs: &args.kwargs,
     };
+    let id = args
+        .vector_store_id
+        .as_deref()
+        .ok_or(Failure::RequiredString("vector_store_id"));
     let target = match action {
         Action::List => Read::List(VectorStoreListRequest {
             transport,
@@ -115,11 +142,10 @@ where
         }),
         Action::Retrieve => Read::Retrieve(VectorStoreReadRequest {
             transport,
-            vector_store_id: args.vector_store_id.as_deref().ok_or(Failure::MissingId)?,
+            vector_store_id: id?,
         }),
         Action::Update | Action::Delete => {
-            let id = args.vector_store_id.as_deref().ok_or(Failure::MissingId)?;
-            return provider.write_store(action, logging, id, transport).await;
+            return provider.write_store(action, logging, id?, transport).await;
         }
     };
     provider.read_store(logging, target).await

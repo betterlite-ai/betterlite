@@ -34,6 +34,12 @@ const DELETED: &str = r#"{"id":"vs_a","object":"vector_store.deleted","deleted":
     "GET /vector_stores?after=vs_a&before=vs_z&limit=3&order=asc"
 )]
 #[case::delete("avector_store_delete", BY_ID, DELETED, "DELETE /vector_stores/vs_a")]
+#[case::named_page(
+    "avector_store_list",
+    r#"{"litellm_credential_name":"page"}"#,
+    LIST,
+    "GET /vector_stores?limit=0&order=asc"
+)]
 #[tokio::test]
 async fn vector_read_call_types(
     #[case] name: &str,
@@ -44,6 +50,10 @@ async fn vector_read_call_types(
     let upstream = serve(reply("200 OK", &JSON_HEADERS, answer), Duration::ZERO).unwrap();
     let state = vector_server(UNUSED_BASE, &format!("http://{}", upstream.address));
     let calls = router_calls(&state).unwrap();
+    let page = serde_json::from_str(
+        r#"{"credential_name":"page","credential_info":{},"credential_values":{"limit":0,"order":"asc"}}"#,
+    ).unwrap();
+    state.shared.credentials.upsert_credentials(vec![page]);
     let args = serde_json::from_str(arguments).unwrap();
     let result = calls.call_types.call(name, args).await.unwrap();
     let GenericOutcome::Json(body) = result else {
