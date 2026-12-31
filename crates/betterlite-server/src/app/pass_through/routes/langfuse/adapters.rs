@@ -1,24 +1,35 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::extract::Request;
+use axum::response::Response;
 use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
+use betterlite_core::api::request_principal_metadata::PrincipalFacts;
+use betterlite_core::api::request_setup_options::callbacks::CallbackSettings;
+use betterlite_core::api::request_setup_options::error::RequestSetupOptionsError;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::user_url::error::UserUrlError;
 use betterlite_http::user_url::validate::{Resolve, UrlValidator};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
-use betterlite_server_passthrough::langfuse_passthrough::{KeyAuthPort, SecretPort, UrlGuardPort};
+use betterlite_server_passthrough::langfuse_passthrough::{
+    KeyAuthPort, LangfuseRelay, LangfuseRelayCall, LoggingSettingsPort, SecretPort, UrlGuardPort,
+};
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::app::pass_through::ports::vertex::KeyAuthAdapter;
+use crate::app::pass_through::ports::vertex::RelayAdapter;
+use crate::passthrough_route_factory::EndpointCall;
+use crate::passthrough_saas_routes::forward::route_params;
 use crate::vertex_passthrough_routes::deps::VertexKeyAuth;
 
-// user_api_key_auth(request=request, api_key=...) is the Vertex route's explicit-key check, and its failure becomes the ProxyException LiteLLM raises
+pub(super) struct KeyAuthAdapter {
+    pub(super) auth: Arc<dyn VertexKeyAuth>,
+}
+
 #[async_trait]
 impl KeyAuthPort for KeyAuthAdapter {
     async fn authenticate(
@@ -26,17 +37,81 @@ impl KeyAuthPort for KeyAuthAdapter {
         bearer_key: &str,
         request: &mut Request,
     ) -> Result<UserAPIKeyAuth, ProxyException> {
-        let key = SecretString::from(bearer_key.to_owned());
-        VertexKeyAuth::authenticate(self, &key, request)
+        let key = SecretString::from(bearer_key);
+        self.auth
+            .authenticate(&key, request)
             .await
             .map_err(|failure| as_proxy_exception(&failure).exception().clone())
     }
 }
 
+#[async_trait]
+impl LangfuseRelay for RelayAdapter {
+    async fn relay(&self, call: LangfuseRelayCall<'_>) -> Result<Response, Box<ProxyException>> {
+        let mut params = route_params(
+            call.endpoint.to_owned(),
+            call.target.to_owned(),
+            call.custom_headers,
+            None,
+            None,
+        );
+        params.query_params = Some(call.query_params);
+        self.routes
+            .call_route(
+                params,
+                EndpointCall {
+                    request: call.request,
+                    response: call.response,
+                    auth: call.auth,
+                    subpath: None,
+                },
+            )
+            .await
+    }
+}
+
+pub(super) trait LoggingSettings: Send + Sync {
+    fn settings(
+        &self,
+        principal: &PrincipalFacts,
+    ) -> Result<Option<CallbackSettings>, RequestSetupOptionsError>;
+}
+
+pub(super) struct CallbackVarsAdapter<S> {
+    pub(super) source: S,
+}
+
+impl<S: LoggingSettings> LoggingSettingsPort for CallbackVarsAdapter<S> {
+    fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
+        let principal = serde_json::to_value(key)
+            .and_then(serde_json::from_value)
+            .inspect_err(|_error| {
+                tracing::error!("could not read the authenticated Langfuse principal")
+            })
+            .ok()?;
+        let settings = self
+            .source
+            .settings(&principal)
+            .inspect_err(|_error| tracing::warn!("invalid Langfuse team callback settings"))
+            .ok()??;
+        if settings.callback_vars.is_empty() {
+            return None;
+        }
+        Some(
+            settings
+                .callback_vars
+                .into_iter()
+                .map(|(name, value)| (name, value.expose_secret().to_owned()))
+                .collect(),
+        )
+    }
+}
+
 // litellm.utils.get_secret over the server's one lookup, so a key management system answers before the environment
+#[derive(Clone)]
 pub struct SecretAdapter {
     pub secrets: Arc<SecretLookup>,
-    pub environment: BTreeMap<String, String>,
+    pub environment: Arc<BTreeMap<String, String>>,
 }
 
 impl SecretPort for SecretAdapter {
