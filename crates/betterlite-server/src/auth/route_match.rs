@@ -9,7 +9,7 @@ use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
-use crate::app::pass_through::routes::openai_common::native::{ROUTE_METHODS, is_encoded_prefix};
+use crate::app::pass_through::routes::openai_common::native::ROUTE_METHODS;
 use crate::app::pass_through::routes::openai_common::sockets::shares_intake;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
 use crate::auth::auth_errors::raised_exception;
@@ -92,7 +92,7 @@ fn method_error(route: &str, request: &Request) -> Option<Response> {
         .or_else(|| vgw::method_error(route, request))
 }
 
-pub(crate) async fn stage(mut request: Request, next: Next) -> Response {
+pub(crate) async fn stage(request: Request, next: Next) -> Response {
     let Some(route) = decoded_route_path(request.uri().path()) else {
         return RouteMatchError::Unrecognized.into_response();
     };
@@ -101,13 +101,6 @@ pub(crate) async fn stage(mut request: Request, next: Next) -> Response {
     }
     if let Some(response) = method_error(&route, &request) {
         return response;
-    }
-    let template = request.extensions().get::<MatchedPath>();
-    if template.is_some_and(|path| is_encoded_prefix(path.as_str(), &route)) {
-        request = match pass_through::read_within_intake(request).await {
-            Ok(read) => read,
-            Err(refusal) => return refusal,
-        };
     }
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();

@@ -9,7 +9,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{MatchedPath, Request};
 use axum::http::header::ALLOW;
-use axum::http::{HeaderMap, Method, Request as HttpRequest, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, Request as HttpRequest, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -36,16 +36,16 @@ use tracing::subscriber::set_default;
 
 use super::super::deps::{caller_headers, nvidia_deps};
 use super::super::factory::{FactoryRoutes, RouteHelpers};
-use super::super::native::is_encoded_prefix;
 use super::super::nvidia::{NimBody, NimRelay, late_reply};
 use super::super::sockets::shares_intake;
 use super::{
     MASTER_KEY, MISSING_OPENAI_KEY, RecordingRoutes, built, error_message, loaded, master_state,
-    send,
+    send, served,
 };
 use crate::app::pass_through::INTAKE_ROUTES;
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::first_byte_sse::ProducedResponse;
+use crate::routes::decode_unreserved;
 use crate::routes::tests::{router, state_for};
 
 const FIVE_METHODS: &str = "GET, POST, PUT, DELETE, PATCH";
@@ -66,20 +66,17 @@ struct RejectionText {
 
 // every provider base is unusable, so a route that answers proves it was reached without calling out
 fn provider_app() -> Router {
-    let state = master_state(
-        "",
-        &[
-            ("COHERE_API_BASE", BAD_BASE),
-            ("MISTRAL_API_BASE", BAD_BASE),
-            ("TYPESAFE_API_BASE", BAD_BASE),
-            ("OPENROUTER_API_BASE", BAD_BASE),
-            ("ANTHROPIC_API_BASE", BAD_BASE),
-            ("CURSOR_API_BASE", BAD_BASE),
-            ("CURSOR_API_KEY", "cursor-upstream"),
-            ("GEMINI_API_BASE", BAD_BASE),
-        ],
-    );
-    router(state, Router::new(), Router::new())
+    let environment = [
+        ("COHERE_API_BASE", BAD_BASE),
+        ("MISTRAL_API_BASE", BAD_BASE),
+        ("TYPESAFE_API_BASE", BAD_BASE),
+        ("OPENROUTER_API_BASE", BAD_BASE),
+        ("ANTHROPIC_API_BASE", BAD_BASE),
+        ("CURSOR_API_BASE", BAD_BASE),
+        ("CURSOR_API_KEY", "cursor-upstream"),
+        ("GEMINI_API_BASE", BAD_BASE),
+    ];
+    served("", &environment)
 }
 
 fn keyed(method: Method, path: &str) -> HttpRequest<Body> {
@@ -90,6 +87,24 @@ fn keyed(method: Method, path: &str) -> HttpRequest<Body> {
         .header("content-type", "application/json")
         .body(Body::from("{}"))
         .unwrap()
+}
+
+const HANDSHAKE: [(&str, &str); 4] = [
+    ("connection", "upgrade"),
+    ("upgrade", "websocket"),
+    ("sec-websocket-version", "13"),
+    ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+];
+
+fn spelled(method: Method, path: &str, upgrade: bool) -> HttpRequest<Body> {
+    let mut request = keyed(method, path);
+    if upgrade {
+        let headers = request.headers_mut();
+        for (name, value) in HANDSHAKE {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+    }
+    request
 }
 
 fn user_key() -> UserAPIKeyAuth {
@@ -105,6 +120,8 @@ fn user_key() -> UserAPIKeyAuth {
 #[case::cursor(Method::POST, "/cursor/v0/agents")]
 #[case::files_put(Method::PUT, "/cohere/v1/files")]
 #[case::batches_delete(Method::DELETE, "/anthropic/v1/batches")]
+#[case::escaped_prefix(Method::POST, "/%63ohere/v1/chat")]
+#[case::escaped_segment(Method::GET, "/mistral/%761/models")]
 #[tokio::test]
 async fn provider_routes_answer_through_the_merged_app(#[case] method: Method, #[case] path: &str) {
     let reply = send(provider_app(), keyed(method, path)).await;
@@ -128,6 +145,9 @@ async fn provider_routes_answer_through_the_merged_app(#[case] method: Method, #
 #[case::alias_put(Method::PUT, "/openai_passthrough/v1/files")]
 #[case::alias_delete(Method::DELETE, "/openai_passthrough/v1/responses/resp-1")]
 #[case::alias_patch(Method::PATCH, "/openai_passthrough/v1/assistants/a-1")]
+#[case::escaped_put(Method::PUT, "/openai/v1/%66iles")]
+#[case::escaped_alias_list(Method::GET, "/%6Fpenai_passthrough/v1/files")]
+#[case::escaped_alias_create(Method::POST, "/%6Fpenai_passthrough/v1/%62atches")]
 #[tokio::test]
 async fn openai_routes_answer_the_missing_key(#[case] method: Method, #[case] path: &str) {
     let reply = send(provider_app(), keyed(method, path)).await;
@@ -241,24 +261,6 @@ fn only_the_socket_methods_of_a_shared_template_start_the_intake(
     assert_eq!(shares_intake(template, &method), shared);
 }
 
-// only a mounted provider's decoded prefix on the application's own files and batches templates is a native route no route of this family fronts
-#[rstest]
-#[case::files("/{provider}/v1/files", "/openai/v1/files", true)]
-#[case::file_item("/{provider}/v1/files/{*rest}", "/nvidia_nim/v1/files/f", true)]
-#[case::batch_item("/{provider}/v1/batches/{*batch_id}", "/gemini/v1/batches/b", true)]
-#[case::unknown_prefix("/{provider}/v1/files", "/azure/v1/files", false)]
-#[case::bare_prefix("/{provider}/v1/files", "/openai", false)]
-#[case::fronted("/openai/v1/files", "/openai/v1/files", false)]
-#[case::relay("/openai/{*endpoint}", "/openai/v1/files", false)]
-#[case::other_template("/{provider}/v1/models", "/openai/v1/models", false)]
-fn an_encoded_prefix_is_a_mounted_provider_on_an_application_template(
-    #[case] template: &str,
-    #[case] route: &str,
-    #[case] encoded: bool,
-) {
-    assert_eq!(is_encoded_prefix(template, route), encoded);
-}
-
 // the native Gemini routes take the proxy key the way every keyed route does, and the other methods stay with gemini_proxy_route's own key check
 #[rstest]
 #[case::native_read(Method::GET, "files", StatusCode::UNAUTHORIZED)]
@@ -266,6 +268,9 @@ fn an_encoded_prefix_is_a_mounted_provider_on_an_application_template(
 #[case::other_method(Method::PUT, "files", StatusCode::INTERNAL_SERVER_ERROR)]
 #[case::delete_batch(Method::DELETE, "batches", StatusCode::INTERNAL_SERVER_ERROR)]
 #[case::patch_batch(Method::PATCH, "batches", StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::escaped_read(Method::GET, "%66iles", StatusCode::UNAUTHORIZED)]
+#[case::escaped_batch(Method::POST, "%62%61tches", StatusCode::UNAUTHORIZED)]
+#[case::escaped_other(Method::PUT, "%66iles", StatusCode::INTERNAL_SERVER_ERROR)]
 #[tokio::test]
 async fn gemini_files_split_across_the_key_auth(
     #[case] method: Method,
@@ -344,11 +349,62 @@ async fn nvidia_groups_named_like_files_or_batches_reach_their_deployment(
     assert_eq!(sent.line, format!("{method} /v1/infer HTTP/1.1"));
 }
 
-// axum matches the raw path, so a provider prefix spelled with percent escapes names none of the relays (deviation)
+// uvicorn decodes the path before Starlette matches it, so an escaped spelling picks the same route and auth stack as its decoded form, and no parameter of a raw match is left for the handler
+#[rstest]
+#[case::batch_create(Method::POST, "/openai/v1/%62atches", "/openai/v1/batches", false)]
+#[case::file_upload(Method::POST, "/cohere/v1/%66iles", "/cohere/v1/files", false)]
+#[case::file_list(Method::GET, "/openai/v1/%66iles", "/openai/v1/files", false)]
+#[case::gemini_list(Method::GET, "/gemini/v1/%66iles", "/gemini/v1/files", false)]
+#[case::prefix_list(Method::GET, "/%6Fpenai/v1/files", "/openai/v1/files", false)]
+#[case::prefix_cancel(
+    Method::POST,
+    "/%6Fpenai/v1/%62atches/batch-1/%63ancel",
+    "/openai/v1/batches/batch-1/cancel",
+    false
+)]
+#[case::item_delete(
+    Method::DELETE,
+    "/anthropic/v1/%66iles/file-1",
+    "/anthropic/v1/files/file-1",
+    false
+)]
+#[case::prefix_upgrade(Method::GET, "/%6Fpenai/v1/files", "/openai/v1/files", true)]
+#[case::alias_upgrade(
+    Method::GET,
+    "/%6Fpenai_passthrough/v1/files",
+    "/openai_passthrough/v1/files",
+    true
+)]
 #[tokio::test]
-async fn an_escaped_relay_prefix_reaches_no_relay() {
-    let reply = send(provider_app(), keyed(Method::POST, "/%63ohere/v1/chat")).await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+async fn an_escaped_path_answers_as_its_decoded_form(
+    #[case] method: Method,
+    #[case] escaped: &str,
+    #[case] decoded: &str,
+    #[case] upgrade: bool,
+) {
+    let escaped_reply = send(provider_app(), spelled(method.clone(), escaped, upgrade)).await;
+    let decoded_reply = send(provider_app(), spelled(method, decoded, upgrade)).await;
+    assert_eq!(escaped_reply.status, decoded_reply.status);
+    let escaped_text = String::from_utf8(escaped_reply.body).unwrap();
+    assert_eq!(escaped_text, String::from_utf8(decoded_reply.body).unwrap());
+}
+
+#[rstest]
+#[case::letter("/%6Fpenai/v1/files", "/openai/v1/files")]
+#[case::lower_hex("/openai/v1/%6dodels", "/openai/v1/models")]
+#[case::digit("/openai/v%31", "/openai/v1")]
+#[case::marks("/a%2Db%2Ec%5Fd%7Ee", "/a-b.c_d~e")]
+#[case::slash_stays("/files/a%2Fb", "/files/a%2Fb")]
+#[case::percent_stays("/files/100%25", "/files/100%25")]
+#[case::space_stays("/files/a%20b", "/files/a%20b")]
+#[case::short_escape("/files/a%4", "/files/a%4")]
+#[case::bare_percent("/files/a%", "/files/a%")]
+#[case::not_hex("/files/%zz", "/files/%zz")]
+#[case::signed_hex("/files/%+6", "/files/%+6")]
+#[case::multibyte("/files/%\u{e9}x", "/files/%\u{e9}x")]
+#[case::plain("/openai/v1/files", "/openai/v1/files")]
+fn only_escaped_unreserved_characters_are_written_plain(#[case] path: &str, #[case] plain: &str) {
+    assert_eq!(decode_unreserved(path), plain);
 }
 
 // the socket port refuses a request that is not an upgrade, so only a mounted route answers 400

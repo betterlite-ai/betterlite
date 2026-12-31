@@ -107,12 +107,14 @@ async fn dispatch_configured(
     table: SharedPassThroughRoutes,
 ) -> Response {
     if read_body {
-        request = match read_within_intake(request).await {
-            Ok(read) => read,
-            Err(refusal) => return refusal,
-        };
+        let read = timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await;
         if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
             done.notify_one();
+        }
+        match read {
+            Ok(Ok(body)) => *request.body_mut() = Body::from(body),
+            Ok(Err(failure)) => return exception_response(&failure),
+            Err(_elapsed) => return intake_timeout(),
         }
     }
     let (routes, held) = match ps.routes.bound(request.extensions()) {
@@ -122,18 +124,6 @@ async fn dispatch_configured(
     let (handler, parts) = factory_parts(routes);
     let dispatch = ConfiguredDispatch::new(handler, parts, table);
     held.attach(configured_fallback(State(dispatch), request).await)
-}
-
-// a route that ends no intake deadline gets its whole body within it, so the key auth stage that reads the body next never waits on a client that stops sending
-pub(crate) async fn read_within_intake(mut request: Request) -> Result<Request, Response> {
-    match timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await {
-        Ok(Ok(body)) => {
-            *request.body_mut() = Body::from(body);
-            Ok(request)
-        }
-        Ok(Err(failure)) => Err(exception_response(&failure)),
-        Err(_elapsed) => Err(intake_timeout()),
-    }
 }
 
 fn intake_timeout() -> Response {

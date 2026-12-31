@@ -31,6 +31,7 @@ use super::super::keyed_routes;
 use super::super::sockets::{ServedKey, SocketRoutes, openai_fallthrough, socket_router};
 use super::{RecordingRoutes, built, error_message, master_state, send};
 use crate::app::pass_through::routes::deps::PassThroughState;
+use crate::routes::guarded;
 
 const DEEPGRAM_MISSING_KEY: &str =
     "Required 'DEEPGRAM_API_KEY' in environment to make pass-through calls to Deepgram.";
@@ -404,9 +405,6 @@ async fn native_file_and_batch_methods_reach_the_native_router(
     "deployments/m-1/v1/files",
     Some("openai")
 )]
-#[case::escaped_put(Method::PUT, "/openai/v1/%66iles", "v1/files", Some("openai"))]
-#[case::escaped_empty_item(Method::GET, "/openai/v1/%66iles/", "v1/files/", Some("openai"))]
-#[case::escaped_other(Method::GET, "/openai/v1/%6Dodels", "v1/models", Some("openai"))]
 #[tokio::test]
 async fn other_methods_on_the_native_paths_reach_the_pass_through(
     #[case] method: Method,
@@ -425,38 +423,52 @@ async fn other_methods_on_the_native_paths_reach_the_pass_through(
     assert_eq!(calls[0].custom_llm_provider.as_deref(), provider);
 }
 
-// Starlette matches the decoded path, so a fixed segment spelled with percent escapes still reaches the native router, query included
+// guarded writes escaped unreserved characters plain before routing, so an escaped prefix or fixed segment reaches the native router with only the parameters of its decoded form, query and reserved escapes kept
+fn normalized(app: Router) -> Router {
+    let state = master_state("", &[]);
+    guarded(app, &state.config, &state.shared)
+}
+
 #[rstest]
-#[case::files(Method::GET, "/openai/v1/%66iles", "/{provider}/v1/files ")]
-#[case::batches(Method::POST, "/anthropic/v1/%62atches", "/{provider}/v1/batches ")]
-#[case::item(
-    Method::DELETE,
-    "/cohere/v1/%66iles/file-1",
-    "/{provider}/v1/files/{*rest} "
+#[case::files(
+    Method::GET,
+    "/openai/v1/%66iles",
+    r#"/{provider}/v1/files {"provider": "openai"}"#
 )]
+#[case::batches(
+    Method::POST,
+    "/anthropic/v1/%62atches",
+    r#"/{provider}/v1/batches {"provider": "anthropic"}"#
+)]
+#[case::prefix(
+    Method::POST,
+    "/%6Fpenai/v1/files",
+    r#"/{provider}/v1/files {"provider": "openai"}"#
+)]
+#[case::item(Method::DELETE, "/cohere/v1/%66iles/file-1", r#"/{provider}/v1/files/{*rest} {"cohere_file": "file-1", "provider": "cohere", "rest": "file-1"}"#)]
 #[case::query(
     Method::GET,
     "/mistral/v1/%62atches?limit=2&after=a%2Fb",
-    "/{provider}/v1/batches?limit=2&after=a%2Fb "
+    r#"/{provider}/v1/batches?limit=2&after=a%2Fb {"provider": "mistral"}"#
 )]
-#[case::nvidia_item(
-    Method::GET,
-    "/nvidia_nim/v1/%62atches/batch-1",
-    "/{provider}/v1/batches/{*batch_id} "
+#[case::nvidia_item(Method::GET, "/nvidia_nim/v1/%62atches/batch-1", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1", "nvidia_nim_batch": "batch-1", "provider": "nvidia_nim"}"#)]
+#[case::reserved_escape(
+    Method::DELETE,
+    "/openai/v1/files/a%2Fb",
+    r#"/{provider}/v1/files/{*rest} {"openai_file": "a/b", "provider": "openai", "rest": "a/b"}"#
 )]
 #[tokio::test]
 async fn an_escaped_fixed_segment_reaches_the_native_router(
     #[case] method: Method,
     #[case] path: &str,
-    #[case] template: &str,
+    #[case] answer: &str,
 ) {
     let serve = recording(path, "");
     let recorded = Arc::new(RecordingRoutes::default());
     let request = sent(method, path, &[], Some(user_key()));
-    let reply = send(native_app(&serve, &recorded), request).await;
+    let reply = send(normalized(native_app(&serve, &recorded)), request).await;
     assert_eq!(reply.status, StatusCode::OK);
-    let text = String::from_utf8(reply.body).unwrap();
-    assert!(text.starts_with(template), "{text}");
+    assert_eq!(String::from_utf8(reply.body).unwrap(), answer);
     assert!(recorded.calls.lock().unwrap().is_empty());
 }
 
@@ -466,12 +478,14 @@ async fn an_escaped_fixed_segment_reaches_the_native_router(
 #[case::files("/openai/v1/files")]
 #[case::batches("/openai/v1/batches")]
 #[case::batch("/openai/v1/batches/batch-1")]
+#[case::escaped_prefix("/%6Fpenai/v1/files")]
+#[case::escaped_segment("/openai/v1/%62atches/batch-1")]
 #[tokio::test]
 async fn an_upgrade_on_a_files_or_batches_path_reaches_the_websocket_route(#[case] path: &str) {
     let serve = recording(path, "");
     let recorded = Arc::new(RecordingRoutes::default());
     let request = sent(Method::GET, path, &UPGRADE, Some(user_key()));
-    send(native_app(&serve, &recorded), request).await;
+    send(normalized(native_app(&serve, &recorded)), request).await;
     assert_eq!(*serve.keyed.lock().unwrap(), vec![true]);
     let events = serve.socket.events();
     assert_eq!(events.first(), Some(&SocketEvent::Accepted(None)));

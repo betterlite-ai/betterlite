@@ -19,7 +19,8 @@ use tower::ServiceExt as _;
 
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
-use crate::routes::tests::state_in;
+use crate::routes::guarded;
+use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
 
 const MASTER_KEY: &str = "sk-openai-common-master";
@@ -44,6 +45,13 @@ fn master_state(settings: &str, environment: &[(&str, &str)]) -> Arc<ServerState
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     state_in(&config, variables)
+}
+
+// the whole application behind guarded's path rewrite, the stack the server serves
+fn served(settings: &str, environment: &[(&str, &str)]) -> Router {
+    let state = master_state(settings, environment);
+    let application = router(Arc::clone(&state), Router::new(), Router::new());
+    guarded(application, &state.config, &state.shared)
 }
 
 #[derive(Deserialize)]

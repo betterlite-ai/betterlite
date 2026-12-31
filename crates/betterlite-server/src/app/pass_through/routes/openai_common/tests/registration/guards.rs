@@ -25,7 +25,9 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
 
-use super::super::{MASTER_KEY, MISSING_OPENAI_KEY, built, error_message, master_state, send};
+use super::super::{
+    MASTER_KEY, MISSING_OPENAI_KEY, built, error_message, master_state, send, served,
+};
 use super::{BAD_BASE, BAD_BASE_MESSAGE};
 use crate::app::pass_through;
 use crate::app::pass_through::IntakeDone;
@@ -40,6 +42,7 @@ use crate::app::pass_through::sockets::tests::support::RawClient;
 use crate::passthrough::route_registration::{
     PassThroughEndpoint, initialize_pass_through_endpoints,
 };
+use crate::routes::guarded;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::router;
 
@@ -171,8 +174,6 @@ async fn an_upgrade_on_the_native_responses_path_reaches_the_socket_port() {
 #[case::batch_create(Method::POST, "/openai/v1/batches")]
 #[case::batch_read(Method::GET, "/openai/v1/batches/batch-1")]
 #[case::file_delete(Method::DELETE, "/openai/v1/files/file-1")]
-#[case::escaped_list(Method::GET, "/openai/v1/%66iles")]
-#[case::escaped_cancel(Method::POST, "/openai/v1/%62atches/batch-1/cancel")]
 #[tokio::test]
 async fn native_methods_keep_their_native_handlers(#[case] method: Method, #[case] path: &str) {
     let app = router(master_state("", &[]), Router::new(), Router::new());
@@ -236,6 +237,9 @@ async fn a_public_route_keeps_the_request_checks(#[case] caller: &str, #[case] s
 #[case::keyed_native_upload("", "/cohere/v1/files", true)]
 #[case::keyed_gemini_upload("", "/gemini/v1/files", true)]
 #[case::keyed_encoded_prefix("", "/%6Fpenai/v1/files", true)]
+#[case::keyed_encoded_alias("", "/%6Fpenai_passthrough/v1/files", true)]
+#[case::keyed_escaped_segment("", "/openai/v1/%62atches", true)]
+#[case::keyed_escaped_gemini("", "/gemini/v1/%66iles", true)]
 #[case::keyed_shared_template("", "/openai/v1/responses/resp-1", true)]
 #[tokio::test(start_paused = true)]
 async fn a_body_that_never_ends_times_out(
@@ -243,7 +247,7 @@ async fn a_body_that_never_ends_times_out(
     #[case] path: &str,
     #[case] bearer: bool,
 ) {
-    let app = router(master_state(settings, &[]), Router::new(), Router::new());
+    let app = served(settings, &[]);
     let unending = pending::<Result<Bytes, io::Error>>();
     let mut request = HttpRequest::builder()
         .method(Method::POST)
@@ -295,15 +299,17 @@ async fn the_key_auth_stage_ends_the_intake(
     }
 }
 
-// route_match starts the deadline on the native files and batches paths ahead of the application's key auth, and the native route ends it; a provider prefix written encoded reaches the application's route directly, so route_match reads its body within the deadline instead; either way a native answer that comes after 90 seconds still arrives
+// route_match starts the deadline on the native files and batches paths ahead of the application's key auth, and the native route ends it, so a native answer that comes after 90 seconds still arrives
 #[rstest]
 #[case::fronted("/cohere/v1/files")]
-#[case::encoded_prefix("/%6Fpenai/v1/files")]
+#[case::gemini("/gemini/v1/batches")]
 #[tokio::test(start_paused = true)]
 async fn a_native_route_answers_after_the_intake_ends(#[case] path: &str) {
     let state = master_state("", &[]);
     let ps = PassThroughState::new(&state).unwrap();
-    let application = Router::new().route("/{provider}/v1/files", post(outlives_the_intake));
+    let application = Router::new()
+        .route("/{provider}/v1/files", post(outlives_the_intake))
+        .route("/{provider}/v1/batches", post(outlives_the_intake));
     let app = with_key_auth(mount(application, &ps), &state);
     let reply = send(app, sent(Method::POST, path, &[], true)).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -498,14 +504,18 @@ fn a_configured_authorization_header_stays_as_sent(
     assert!(found.is_none_or(HeaderValue::is_sensitive));
 }
 
-// every socket of the mounted family takes its session from the one socket port of the PassThroughState mount reads, so with its one session taken neither the alias nor a files path upgrades, and once it is free the files upgrade reaches the WebSocket route
+// every socket of the mounted family takes its session from the one socket port of the PassThroughState mount reads, so with its one session taken neither the alias nor a files path upgrades, however its prefix is spelled, and once it is free an escaped files upgrade reaches the WebSocket route
 #[tokio::test]
 async fn the_files_upgrade_and_the_alias_share_one_socket_capacity() {
     let state = master_state("  max_in_flight_requests_per_worker: 1\n", &[]);
     let ps = PassThroughState::new(&state).unwrap();
     let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
     let mounted = listener.local_addr().unwrap();
-    let app = with_key_auth(mount(Router::new(), &ps), &state);
+    let app = guarded(
+        with_key_auth(mount(Router::new(), &ps), &state),
+        &state.config,
+        &state.shared,
+    );
     let mut serving = JoinSet::new();
     serving.spawn(async move { axum::serve(listener, app).await.unwrap() });
     let bearer = format!("Bearer {MASTER_KEY}");
@@ -518,9 +528,12 @@ async fn the_files_upgrade_and_the_alias_share_one_socket_capacity() {
     let alias_path = "/openai_passthrough/v1/realtime";
     let (_alias, alias) = RawClient::upgrade(mounted, alias_path, &key).await;
     assert_eq!(alias.status, 503);
+    let escaped_path = "/%6Fpenai/v1/%66iles";
+    let (_escaped, escaped) = RawClient::upgrade(mounted, escaped_path, &key).await;
+    assert_eq!(escaped.status, 503);
     drop(session);
-    let (_next, served) = RawClient::upgrade(mounted, "/openai/v1/batches/batch-1", &key).await;
-    assert_eq!(served.status, 101);
+    let (_next, accepted) = RawClient::upgrade(mounted, escaped_path, &key).await;
+    assert_eq!(accepted.status, 101);
 }
 
 // a configured endpoint has no route of this family to end an intake deadline, so the pass-through mount reads its whole body within the 90 seconds itself

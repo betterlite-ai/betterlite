@@ -145,8 +145,9 @@ use crate::state::shared::Shared;
 use axum::Json;
 use axum::Router;
 use axum::error_handling::HandleErrorLayer;
-use axum::extract::Extension;
-use axum::http::StatusCode;
+use axum::extract::{Extension, Request};
+use axum::http::uri::PathAndQuery;
+use axum::http::{StatusCode, Uri};
 use axum::middleware;
 use betterlite_error::envelope::DetailBody;
 use std::sync::Arc;
@@ -348,5 +349,54 @@ pub(crate) fn guarded(stacked: Router, config: &Config, shared: &Shared) -> Rout
         None => admitted,
     };
     let scalar_root = config.sections.request_root_paths.server_root_path.clone();
-    native_compaction::install(root_wrapped, scalar_root)
+    let compacted = native_compaction::install(root_wrapped, scalar_root);
+    // the outer router holds only a fallback, so its layer rewrites the path before the inner router matches it
+    Router::new()
+        .fallback_service(compacted)
+        .layer(middleware::map_request(unreserved_path))
+}
+
+// uvicorn hands Starlette the decoded path while axum matches the raw one, so an escaped unreserved character (RFC 3986 section 2.3) is written plain before any route or auth stack is picked
+async fn unreserved_path(mut request: Request) -> Request {
+    let path = request.uri().path();
+    if !path.contains('%') {
+        return request;
+    }
+    let mut target = decode_unreserved(path);
+    if let Some(query) = request.uri().query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    let Ok(plain) = PathAndQuery::try_from(target) else {
+        return request;
+    };
+    let mut parts = request.uri().clone().into_parts();
+    parts.path_and_query = Some(plain);
+    if let Ok(uri) = Uri::from_parts(parts) {
+        *request.uri_mut() = uri;
+    }
+    request
+}
+
+// an escape of a reserved character such as / or of % itself stays as sent, so a path parameter keeps its own segments
+pub(crate) fn decode_unreserved(path: &str) -> String {
+    let mut pieces = path.split('%');
+    let mut plain = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let octet = piece
+            .get(..2)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            .filter(|octet| octet.is_ascii_alphanumeric() || b"-._~".contains(octet));
+        match (octet, piece.get(2..)) {
+            (Some(octet), Some(rest)) => {
+                plain.push(char::from(octet));
+                plain.push_str(rest);
+            }
+            (None, _) | (Some(_), None) => {
+                plain.push('%');
+                plain.push_str(piece);
+            }
+        }
+    }
+    plain
 }
