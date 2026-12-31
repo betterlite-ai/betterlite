@@ -60,13 +60,13 @@ const STORED_ENDPOINTS: &str = r#"[
     {"path": "/second", "target": "http://127.0.0.1:9/second"}
 ]"#;
 
-// the caller's key under every name a setting can give it, and the Google key the caller sends for Vertex
+// a caller credential of its own under every name a setting can give one, and the Google key the caller sends for Vertex
 const CALLER_HEADERS: [(&str, &str); 6] = [
-    ("authorization", "Bearer sk-b3629-caller"),
-    ("x-litellm-api-key", "sk-b3629-caller"),
-    ("x-startup-key", "sk-b3629-caller"),
-    ("x-reloaded-key", "sk-b3629-caller"),
-    ("x-first-key", "sk-b3629-caller"),
+    ("authorization", "Bearer sk-b3629-bearer"),
+    ("x-litellm-api-key", "sk-b3629-litellm-header"),
+    ("x-startup-key", "sk-b3629-startup-header"),
+    ("x-reloaded-key", "sk-b3629-reloaded-header"),
+    ("x-first-key", "sk-b3629-mapped-header"),
     ("x-goog-api-key", "b3629-google-key"),
 ];
 
@@ -132,6 +132,10 @@ async fn matched_route(matched: MatchedPath, Path(endpoint): Path<String>) -> St
 
 async fn forwarded(State(adapter): State<Arc<LiveHttpAdapter>>, request: Request) -> Response {
     adapter.forward(request).await
+}
+
+async fn fallback_marker() -> &'static str {
+    "fallback"
 }
 
 async fn header_names(headers: HeaderMap) -> String {
@@ -241,6 +245,17 @@ async fn registration_a_bare_vertex_prefix_reaches_its_configured_endpoint(#[cas
     let app = router(Arc::clone(&server), Router::new(), Router::new());
     let (status, _body) = answered(&app, bare("GET", path, &[MASTER_BEARER])).await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+// no Vertex route matches a bare prefix, so the router's fallback, where the configured endpoints sit, gets it
+#[rstest]
+#[case::underscore("/vertex_ai")]
+#[case::alias("/vertex-ai")]
+#[tokio::test]
+async fn registration_a_bare_vertex_prefix_falls_through_the_vertex_routes(#[case] path: &str) {
+    let app = mount(Router::new(), &configured(MASTER_KEY_CONFIG)).fallback(fallback_marker);
+    let (status, body) = answered(&app, bare("POST", path, &[])).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "fallback"));
 }
 
 // the static Live route already matched, so the forward clears that match and the Vertex router sets its own
