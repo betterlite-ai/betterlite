@@ -19,6 +19,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use opentelemetry::{Context, context::FutureExt as _};
 use secrecy::SecretString;
 
 use super::auth_model_patterns::ModelAccessRejection::Denied;
@@ -32,6 +33,9 @@ use crate::state::auth_errors::AuthFailureHook;
 use crate::virtual_key_auth::BrowserKey;
 
 mod tests;
+
+// Keep the exception class across the public ProxyException projection without copying private grants.
+pub(crate) struct ModelDenial;
 
 pub(crate) struct ServerPorts {
     pub(crate) hook: Option<Arc<dyn AuthFailureHook>>,
@@ -147,7 +151,12 @@ impl FailureContext {
                 invalid_virtual_key: false,
             }
         };
-        match handler.handle(original, self.request(failure)).await {
+        let mut trace = Context::current();
+        if matches!(failure, StageFailure::ModelAccess(_)) {
+            trace = trace.with_value(ModelDenial);
+        }
+        let handling = handler.handle(original, self.request(failure));
+        match handling.with_context(trace).await {
             Err(HandlerError::Rejected(raised)) => denial_response(raised.failure.exception()),
             Ok(_) => failure_response(failure),
             // a raising callback escapes user_api_key_auth as an unhandled exception

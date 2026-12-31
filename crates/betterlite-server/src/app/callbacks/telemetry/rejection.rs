@@ -1,5 +1,5 @@
 use super::{ManagementTelemetry, auth::RequestState};
-use crate::state::auth_errors::AuthFailureHook;
+use crate::{auth::auth_errors::ModelDenial, state::auth_errors::AuthFailureHook};
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
@@ -7,8 +7,7 @@ use betterlite_auth::auth_model_patterns::denial::model_denied_client_message;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::otel::emitter::error_stamping::error_attributes;
-use betterlite_logging::otel::model::metadata::wire::payload::Auth;
-use betterlite_logging::otel::model::payloads::error::SpanError;
+use betterlite_logging::otel::model::{metadata::wire::payload::Auth, payloads::error::SpanError};
 use betterlite_logging::otel::service::error_attributes::record_error_attributes;
 use betterlite_logging::otel::service::post_call::{self, PostCallFailure, ProxyCallKey};
 use betterlite_logging::otel::v2_callback::{callback::V2Callback, phase::PhaseSpan, proxy};
@@ -45,22 +44,23 @@ fn original_class(call: &FailureHookCall<'_>) -> &'static str {
         AuthFailure::BudgetExceeded { .. } => "BudgetExceededError",
         AuthFailure::Http { .. } => "HTTPException",
         AuthFailure::ModelAccessDenied { .. } => MODEL_HTTP_ERROR,
-        // Dispatch projects JWT and entity grants onto the same public exception as unrelated permissions.
         AuthFailure::Proxy { exception, .. } => {
-            if exception.code == "403"
-                && let Some(Json::Text(model)) = call.request_data.get("model")
-                && exception.message == model_denied_client_message(model)
-            {
-                if exception.error_type == call.error_type.to_string() {
-                    return MODEL_HTTP_ERROR;
-                }
-                if exception.param.as_deref() == Some("model")
-                    && exception.error_type.ends_with("_model_access_denied")
-                {
-                    return MODEL_PROXY_ERROR;
-                }
+            let denied = Context::current().get::<ModelDenial>().is_some();
+            let projected = exception.code == "403"
+                && matches!(
+                    call.request_data.get("model"),
+                    Some(Json::Text(model)) if exception.message == model_denied_client_message(model)
+                );
+            if projected && exception.error_type == call.error_type.to_string() {
+                return MODEL_HTTP_ERROR;
             }
-            "ProxyException"
+            let grant = exception.param.as_deref() == Some("model")
+                && exception.error_type.ends_with("_model_access_denied");
+            if denied || (projected && grant) {
+                MODEL_PROXY_ERROR
+            } else {
+                "ProxyException"
+            }
         }
         AuthFailure::Database(_) => "DatabaseError",
         AuthFailure::Other { .. } => "Exception",
