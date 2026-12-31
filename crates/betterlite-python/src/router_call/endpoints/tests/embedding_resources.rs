@@ -18,10 +18,7 @@ use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
 use jiff::Timestamp;
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
-use std::fs;
-use std::io::ErrorKind;
-use std::net::TcpListener;
-use std::sync::Mutex;
+use std::{fs, io::ErrorKind, net::TcpListener, sync::Mutex};
 use tempfile::tempdir;
 
 fn moderation_executor(
@@ -39,7 +36,9 @@ fn moderation_executor(
     );
     let client = outbound_client(&env).unwrap();
     let tools = NativeToolCalls::new().unwrap();
-    let mut ports = provider::entries(&client, Arc::new(EndpointClock), env, tools.cache).unwrap();
+    let costs = SettingsWire::default();
+    let mut ports =
+        provider::entries(&client, Arc::new(EndpointClock), env, tools.cache, costs).unwrap();
     super::destination::guard(&mut ports.entries, [], &FallbackSettings::default());
     let executors = GenericExecutors::new(ports.entries).unwrap();
     executors.executor("moderation").unwrap()

@@ -1,5 +1,6 @@
 mod ports;
 
+use std::mem;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_http::proxy::ProxiedClient;
@@ -77,12 +78,13 @@ pub(super) struct Assembled {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn assemble(input: AssemblyInput) -> Result<Assembled, BuildError> {
+pub(super) fn assemble(mut input: AssemblyInput) -> Result<Assembled, BuildError> {
     let registry = provider::entries(
         &input.client,
         Arc::clone(&input.clock),
         input.config.environment.clone(),
         input.tool_calls.view(None),
+        mem::take(&mut input.config.costs),
     )
     .map_err(|source| BuildError::Endpoint(Box::new(source)))?;
     let session = Arc::clone(&registry.state);

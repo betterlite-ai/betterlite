@@ -1,6 +1,7 @@
 use super::super::{EndpointError, convert, fields::text_at, resources::cost_engine, text_options};
 use super::{GenericError, Json, RequestMap, TextSession, chat, internal, object_field};
 use crate::cost::engine::Engine;
+use crate::cost::settings::SettingsWire;
 use betterlite_core::cost::context::response_time::ResponseTiming;
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
@@ -14,6 +15,7 @@ use betterlite_logging::fields::timestamps::Moment;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_streaming::streamed_response_assembly::response::ChatResponse;
 use chrono::{DateTime, Utc};
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::value::to_raw_value;
 use std::{sync::Arc, time::SystemTime};
@@ -82,7 +84,13 @@ impl Route {
             entries,
             vertex: snapshot.cost_map.vertex.clone(),
         });
-        cost_engine(catalog)
+        let mut engine = cost_engine(catalog, SettingsWire::default())?;
+        engine
+            .settings
+            .discount
+            .clone_from(&shared.settings.discount);
+        engine.settings.margin.clone_from(&shared.settings.margin);
+        Ok(Arc::new(engine))
     }
 
     pub(super) async fn cost(
@@ -91,7 +99,10 @@ impl Route {
         answer: &ChatResponse,
     ) -> Result<Decimal, GenericError> {
         let usage = convert(&answer.usage)?;
-        let hidden = convert(&answer.hidden_params)?;
+        let mut hidden: IndexMap<String, Json> = convert(&answer.hidden_params)?;
+        // The stream wrapper writes the deployment's provider over the one the transport reported.
+        let provider = Json::Text(self.provider.clone());
+        hidden.insert("custom_llm_provider".to_owned(), provider);
         let response = ResponseView::Typed(TypedResponse {
             kind: ResponseKind::TextCompletion,
             model: Some(&answer.model),

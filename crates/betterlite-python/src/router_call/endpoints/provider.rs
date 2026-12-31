@@ -14,6 +14,7 @@ mod video;
 use self::error::{EndpointError, internal};
 use self::media::{Exchange, SdkExchange};
 use self::resources::Resources;
+use crate::cost::settings::SettingsWire;
 use crate::responses::session::SessionState;
 use crate::router_call::native::video_usage::List;
 use async_trait::async_trait;
@@ -46,8 +47,7 @@ use betterlite_sdk::router_call_types::ports::{Answer, Executor};
 use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::sync::{Mutex, PoisonError};
-use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
+use std::{collections::BTreeMap, sync::Arc, sync::Mutex, sync::PoisonError, time::SystemTime};
 struct Provider {
     calls: Arc<Calls>,
     resources: Resources,
@@ -115,6 +115,7 @@ pub(in crate::router_call) fn entries(
     clock: Arc<dyn WrapperClock>,
     env: BTreeMap<String, String>,
     tools: Arc<DualLocalCache>,
+    costs: SettingsWire,
 ) -> Result<Registry, GenericError> {
     let settings = serde_json::to_string(&BTreeMap::from([("environment", &env)]))
         .map_err(EndpointError::Invalid)?;
@@ -122,12 +123,11 @@ pub(in crate::router_call) fn entries(
     session.client = client.clone();
     session.executor.client = client.clone();
     let state = Arc::new(session);
-    let resources = Resources::build(&settings, &state)?;
+    let resources = Resources::build(&settings, &state, costs)?;
     let api_base = Arc::new(RuntimeApiBase::bundled());
     let exchange = Arc::new(SdkExchange);
     let timer = Arc::clone(&clock);
-    let credentials = Mutex::default();
-    let calls = Calls(Arc::clone(&state), timer, exchange, credentials);
+    let calls = Calls(Arc::clone(&state), timer, exchange, Mutex::default());
     let executor: Executor = Arc::new(Provider {
         calls: Arc::new(calls),
         resources,

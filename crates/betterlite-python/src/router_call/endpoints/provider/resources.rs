@@ -52,13 +52,20 @@ pub(super) struct Resources {
     batches: Batches,
     tokens: Arc<ResponseTokens>,
 }
-pub(super) fn cost_engine(snapshot: Arc<CatalogSnapshot>) -> Result<Arc<Engine>, GenericError> {
-    let settings = Settings::build(SettingsWire::default()).map_err(internal)?;
+pub(super) fn cost_engine(
+    snapshot: Arc<CatalogSnapshot>,
+    wire: SettingsWire,
+) -> Result<Engine, GenericError> {
+    let settings = Settings::build(wire).map_err(internal)?;
     settings.lookup.model_cost.store(snapshot);
-    Ok(Arc::new(Engine { settings }))
+    Ok(Engine { settings })
 }
 impl Resources {
-    pub(super) fn build(settings: &str, state: &SessionState) -> Result<Self, GenericError> {
+    pub(super) fn build(
+        settings: &str,
+        state: &SessionState,
+        costs: SettingsWire,
+    ) -> Result<Self, GenericError> {
         let mut embeddings = EmbeddingSession::build(settings).map_err(internal)?;
         embeddings.client = state.client.clone();
         let mut text = TextSession::build(settings).map_err(internal)?;
@@ -71,7 +78,7 @@ impl Resources {
             redactor: state.redactor.clone(),
         };
         Ok(Self {
-            costs: cost_engine(text.model_cost.load())?,
+            costs: Arc::new(cost_engine(text.model_cost.load(), costs)?),
             text,
             embeddings,
             images,

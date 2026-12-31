@@ -29,6 +29,7 @@ use super::request::{Call, Request, Routed};
 use super::wiring::{AssistantCalls, direct};
 use super::{Error, PassthroughBody, Relay, batch_json, provider, register};
 use crate::completion::setup::outbound_client;
+use crate::cost::settings::SettingsWire;
 use crate::router_call::convert::{ConvertError, generic_request};
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 
@@ -191,7 +192,8 @@ fn executors_with(env: BTreeMap<String, String>) -> GenericExecutors {
     let client = outbound_client(&env).unwrap();
     let clock = Arc::new(SystemClock::new());
     let tools = NativeToolCalls::new().unwrap();
-    let ports = provider::entries(&client, clock, env, tools.cache).unwrap();
+    let costs = SettingsWire::default();
+    let ports = provider::entries(&client, clock, env, tools.cache, costs).unwrap();
     GenericExecutors::new(ports.entries).unwrap()
 }
 
@@ -760,8 +762,8 @@ fn endpoint_direct() {
     let env = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "key".to_owned())]);
     let client = outbound_client(&env).unwrap();
     let tools = NativeToolCalls::new().unwrap();
-    let entries =
-        provider::entries(&client, Arc::new(SystemClock::new()), env, tools.cache).unwrap();
+    let (clock, costs) = (Arc::new(SystemClock::new()), SettingsWire::default());
+    let entries = provider::entries(&client, clock, env, tools.cache, costs).unwrap();
     let adapter = direct(&entries.state);
     assert!(Arc::ptr_eq(&adapter.catalog, &entries.state.catalog));
     assert!(Arc::ptr_eq(

@@ -1,6 +1,8 @@
 #![cfg(test)]
 
-use super::{ChatResponse, Moment, RequestMap, Route, TextSession, cost_engine};
+use super::{
+    Arc, ChatResponse, Engine, Moment, RequestMap, Route, SettingsWire, TextSession, cost_engine,
+};
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use chrono::{DateTime, Utc};
@@ -23,6 +25,10 @@ fn response(model: &str) -> ChatResponse {
     }
 }
 
+fn shared(session: &TextSession) -> Arc<Engine> {
+    Arc::new(cost_engine(session.model_cost.load(), SettingsWire::default()).unwrap())
+}
+
 #[tokio::test]
 async fn requested_model_fallback() {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
@@ -31,7 +37,7 @@ async fn requested_model_fallback() {
     )
     .unwrap();
     let route = Route::take(&mut args, &session, Utc::now).unwrap().unwrap();
-    let engine = cost_engine(session.model_cost.load()).unwrap();
+    let engine = shared(&session);
     let mut input = response("missing-reply");
     let requested = route.cost(&engine, &input).await.unwrap();
     assert_eq!(requested, "0.0000225".parse().unwrap());
@@ -49,11 +55,15 @@ async fn off_peak_requested_model_fallback() {
         "_router_text_pricing":{"off_peak_pricing":{"hours_utc":"00:00-00:00","input_cost_per_token":0.001}}}"#,
     )
     .unwrap();
-    let engine = cost_engine(session.model_cost.load()).unwrap();
+    let engine = shared(&session);
     let input = response("davinci-002");
     let route = Route::take(&mut args, &session, || DateTime::UNIX_EPOCH)
         .unwrap()
         .unwrap();
+    // The registered deployment holds the schedule alone, so no flat rate can carry it.
+    assert!(route.prices.contains_key("off_peak_pricing"));
+    assert!(!route.prices.contains_key("input_cost_per_token"));
+    assert!(!route.prices.contains_key("output_cost_per_token"));
     let cost = route.cost(&engine, &input).await.unwrap();
     assert_eq!(cost, Decimal::new(225, 7));
 }
@@ -67,7 +77,7 @@ async fn duration_requested_model_fallback() {
         "off_peak_pricing":{"hours_utc":"00:00-00:00","input_cost_per_token":0.001}}}"#,
     )
     .unwrap();
-    let engine = cost_engine(session.model_cost.load()).unwrap();
+    let engine = shared(&session);
     let mut route = Route::take(&mut args, &session, || {
         DateTime::from_timestamp_millis(1_250).unwrap()
     })
