@@ -1,0 +1,6 @@
+task: B10682
+deviations:
+  - what: An SSE error event whose code is a number or a decimal string is classified under that status, with the event's type and param as the error body, so a code of 429 ends the stream on throttling_error and "429". LiteLLM hands an OpenAI SDK error raised inside the stream through without remapping it, and that error carries the event's code only as its code attribute, not as a status.
+    why: The task asks for one mapping shared by a failed follow-up read and an in-band error event, with the actual status preferred over a symbolic code. A symbolic code such as rate_limit_exceeded and an event without a code keep the old message-only classification.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2273-L2274
+kept_bugs: []
