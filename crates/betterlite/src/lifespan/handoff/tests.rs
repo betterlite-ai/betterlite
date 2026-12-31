@@ -16,6 +16,7 @@ use crate::lifespan::tests::run_with_serve;
 // records where the values it was handed live, named as start's steps record them
 struct CapturingServe {
     seen: Arc<Mutex<Vec<String>>>,
+    listener: ListenerOptions,
 }
 
 impl ProxyServe for CapturingServe {
@@ -26,7 +27,7 @@ impl ProxyServe for CapturingServe {
         address: ServeAddress<'serve>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         let inputs = app.inputs(address);
-        assert_eq!(inputs.listener, ListenerOptions::default());
+        assert_eq!(inputs.listener, self.listener);
         let startup = &inputs.startup;
         let handed = [
             format!("serves on {}:{}", inputs.host, inputs.port),
@@ -210,10 +211,17 @@ async fn handoff_outputs_without_a_database_or_redis() {
 #[tokio::test]
 async fn handoff_outputs_reach_the_server() {
     let seen = Arc::new(Mutex::new(Vec::new()));
+    let listener = ListenerOptions {
+        keep_alive_seconds: 31,
+        limit_concurrency: None,
+        max_requests: None,
+        tls: None,
+    };
     let serve = CapturingServe {
+        listener: listener.clone(),
         seen: Arc::clone(&seen),
     };
-    let pointers = run_with_serve(Arc::new(serve)).await;
+    let pointers = run_with_serve(Arc::new(serve), listener).await;
     let handed = seen.lock().unwrap().clone();
     assert_eq!(handed.len(), 5_usize);
     assert_eq!(handed[0], "serves on 127.0.0.1:4000");
