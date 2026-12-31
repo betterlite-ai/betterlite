@@ -34,8 +34,12 @@ fn set_litellm_param(state: &mut LoggingState, name: &str, value: Json) {
     }
 }
 
-fn record_call(state: &mut LoggingState, call: &PreCall, env: &PrePostEnv<'_>) -> PreCallOutput {
-    let args = &call.additional_args;
+fn record_call(
+    state: &mut LoggingState,
+    call: &PreCall,
+    args: &AdditionalArgs,
+    env: &PrePostEnv<'_>,
+) -> PreCallOutput {
     state
         .model_call_details
         .insert("input".to_owned(), call.input.clone());
@@ -121,10 +125,16 @@ pub fn pre_call(
     call: &PreCall,
     env: &PrePostEnv<'_>,
 ) -> Result<PreCallOutput, PrePostError> {
-    let output = record_call(state, call, env);
-    print_llm_call_debugging_log(state.litellm_request_debug, &call.additional_args, env);
+    let args =
+        call.additional_args
+            .with_masked_body()
+            .map_err(|error| PrePostError::BodyMasking {
+                message: error.to_string(),
+            })?;
+    let output = record_call(state, call, &args, env);
+    print_llm_call_debugging_log(state.litellm_request_debug, &args, env);
     if state.request_logging.log_raw_request_response || env.globals.log_raw_request_response {
-        record_raw_request(state, &call.additional_args, env);
+        record_raw_request(state, &args, env);
     }
     env.run_logger_fn(&state.model_call_details);
     let started = Json::Text(env.now.to_rfc3339());
