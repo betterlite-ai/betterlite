@@ -22,14 +22,14 @@ impl Arguments {
         if matches!(action, Action::Update) {
             return Ok(());
         }
-        let Some(item) = registry.find_credential(name) else {
+        let Some(mut item) = registry.find_credential(name) else {
             tracing::warn!(
                 "litellm_credential_name={name} matched none of the {} loaded credentials; the request runs without it",
                 registry.credential_list().len()
             );
             return Ok(());
         };
-        let values = &item.credential_values;
+        let values = &mut item.credential_values;
         self.fill_secrets(values)?;
         fill(&mut self.api_base, values, "api_base")?;
         fill(&mut self.custom_llm_provider, values, "custom_llm_provider")?;
@@ -46,27 +46,27 @@ impl Arguments {
         Ok(())
     }
 
-    fn fill_secrets(&mut self, values: &CredentialValues) -> Result<(), Failure> {
-        let supplied = |field: &str| {
+    fn fill_secrets(&mut self, values: &mut CredentialValues) -> Result<(), Failure> {
+        let mut take = |field: &str| {
             values
                 .0
-                .get(field)
+                .remove(field)
                 .filter(|value| !matches!(value, CredentialValue::Null))
         };
         if self.api_key.is_none()
-            && let Some(key) = supplied("api_key")
+            && let Some(key) = take("api_key")
         {
-            self.api_key = Some(secret(key, "api_key")?);
+            self.api_key = Some(secret(&key, "api_key")?);
         }
         if self.extra_headers.is_none()
-            && let Some(value) = supplied("extra_headers")
+            && let Some(value) = take("extra_headers")
         {
             let CredentialValue::Object(entries) = value else {
                 return Err(Failure::Expected("extra_headers", "a string map"));
             };
             let mut headers = BTreeMap::new();
             for (name, entry) in entries {
-                headers.insert(name.clone(), secret(entry, "extra_headers")?);
+                headers.insert(name, secret(&entry, "extra_headers")?);
             }
             self.extra_headers = Some(headers);
         }

@@ -100,14 +100,11 @@ impl Arguments {
         })
     }
 
-    fn transport_headers(&self) -> Option<BTreeMap<String, String>> {
-        let headers = self.extra_headers.as_ref()?;
-        Some(
-            headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-                .collect(),
-        )
+    fn transport_headers(headers: BTreeMap<String, SecretString>) -> BTreeMap<String, String> {
+        headers
+            .into_iter()
+            .map(|(name, value)| (name, value.expose_secret().to_owned()))
+            .collect()
     }
 
     pub(super) async fn invoke<Source>(
@@ -120,7 +117,7 @@ impl Arguments {
         Source: ClientSource<Client: WriteTransport>,
     {
         self.fill_credentials(&provider.server.shared.credentials, operation)?;
-        let headers = self.transport_headers();
+        let headers = self.extra_headers.map(Self::transport_headers);
         let params = WriteParams {
             api_key: self.api_key,
             api_base: self.api_base,
