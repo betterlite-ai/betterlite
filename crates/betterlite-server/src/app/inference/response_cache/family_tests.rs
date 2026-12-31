@@ -47,6 +47,8 @@ const TRANSCRIPT: &str = r#"{"text":"Cached hello."}"#;
 const BOUNDARY: &str = "cache-family-boundary";
 const NO_CACHE: &str = r#","cache":{"no-cache":true}"#;
 const NO_STORE: &str = r#","cache":{"no-store":true}"#;
+const GROUP: Option<&str> = Some("reranker");
+const OTHER_GROUP: Option<&str> = Some("other-reranker");
 
 // a provider that answers every request with one reply and keeps each request body
 #[derive(Clone)]
@@ -248,24 +250,28 @@ async fn text_stream_replays_as_sse() {
     assert!(replayed.ends_with("data: [DONE]\n\n"), "{replayed}");
 }
 
+// the key reads metadata.model_group, so a second group over the same deployment model is its own entry
 #[rstest]
-#[case::repeat(false, "", "", 1)]
-#[case::no_cache(false, "", NO_CACHE, 2)]
-#[case::no_store(false, NO_STORE, "", 2)]
-#[case::routed_repeat(true, "", "", 1)]
-#[case::routed_no_cache(true, "", NO_CACHE, 2)]
-#[case::routed_no_store(true, NO_STORE, "", 2)]
+#[case::repeat(None, None, "", "", 1)]
+#[case::no_cache(None, None, "", NO_CACHE, 2)]
+#[case::no_store(None, None, NO_STORE, "", 2)]
+#[case::routed_repeat(GROUP, GROUP, "", "", 1)]
+#[case::routed_no_cache(GROUP, GROUP, "", NO_CACHE, 2)]
+#[case::routed_no_store(GROUP, GROUP, NO_STORE, "", 2)]
+#[case::other_group(GROUP, OTHER_GROUP, "", "", 2)]
 #[tokio::test(flavor = "multi_thread")]
 async fn rerank_second_call(
-    #[case] routed: bool,
+    #[case] first_group: Option<&str>,
+    #[case] second_group: Option<&str>,
     #[case] first_extra: &str,
     #[case] second_extra: &str,
     #[case] calls: usize,
 ) {
-    let gateway = rerank_gateway(routed).await;
-    let group = routed.then_some("reranker");
-    let (first, missed) = gateway.send(gateway.rerank(group, first_extra)).await;
-    let (second, answered) = gateway.send(gateway.rerank(group, second_extra)).await;
+    let gateway = rerank_gateway(first_group.is_some()).await;
+    let (first, missed) = gateway.send(gateway.rerank(first_group, first_extra)).await;
+    let (second, answered) = gateway
+        .send(gateway.rerank(second_group, second_extra))
+        .await;
     let sent = gateway.sent_bodies();
     assert_eq!(sent.len(), calls);
     assert!(!first.contains_key(CACHE_KEY));
@@ -273,20 +279,7 @@ async fn rerank_second_call(
     let answered_answer: JsonValue = serde_json::from_str(&answered).unwrap();
     let missed_answer: JsonValue = serde_json::from_str(&missed).unwrap();
     assert_eq!(answered_answer["results"], missed_answer["results"]);
-    // the cache controls stay at the gateway
     assert!(!sent.concat().contains(r#""cache""#), "{sent:?}");
-}
-
-// the key reads metadata.model_group, so a second group over the same deployment model is its own entry
-#[tokio::test(flavor = "multi_thread")]
-async fn rerank_groups_key_apart() {
-    let gateway = rerank_gateway(true).await;
-    gateway.send(gateway.rerank(Some("reranker"), "")).await;
-    let (other, _answer) = gateway
-        .send(gateway.rerank(Some("other-reranker"), ""))
-        .await;
-    assert!(!other.contains_key(CACHE_KEY));
-    assert_eq!(gateway.sent_bodies().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
