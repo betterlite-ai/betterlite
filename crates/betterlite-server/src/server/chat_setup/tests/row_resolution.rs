@@ -178,12 +178,9 @@ fn assert_model_set_slugs(deployments: &[ChatDeployment]) {
 // startup rows and rows resolved after startup both read the cost map's model sets
 #[test]
 fn model_set_rows() {
-    let entries: String = MODEL_SET_ROWS
-        .iter()
-        .map(|row| format!("  - {{model_name: m, litellm_params: {row}}}\n"))
-        .collect();
+    let entries = MODEL_SET_ROWS.map(|row| format!("  - {{model_name: m, litellm_params: {row}}}"));
     let lookup = BTreeMap::new();
-    let source = format!("model_list:\n{entries}");
+    let source = format!("model_list:\n{}", entries.join("\n"));
     let config = ConfigLoader { lookup }.load(&source).unwrap();
     let environment =
         BTreeMap::from([(String::from("AI21_API_KEY"), String::from("ai21-env-key"))]);
