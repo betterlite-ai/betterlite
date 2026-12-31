@@ -23,13 +23,15 @@ pub async fn with_caller(
     next: Next,
 ) -> Response {
     if request.extensions().get::<AuthContext>().is_none() {
-        let key = match request.extensions().get::<UserAPIKeyAuth>().cloned() {
-            // no master key: the presented key as an internal user, unauthenticated
-            Some(key) => key,
-            None => match public_caller(&mut request).await {
-                Ok(key) => key,
+        let public_key;
+        let key = if let Some(resolved) = request.extensions().get::<UserAPIKeyAuth>() {
+            resolved
+        } else {
+            public_key = match public_caller(&mut request).await {
+                Ok(viewer) => viewer,
                 Err(failure) => return *failure,
-            },
+            };
+            &public_key
         };
         let principal = resolve_request_principal(
             &PrincipalRequest {
@@ -42,7 +44,7 @@ pub async fn with_caller(
                     .trusted_proxy_ranges
                     .as_ref(),
             },
-            &key,
+            key,
         );
         request.extensions_mut().insert(AuthContext { principal });
     }

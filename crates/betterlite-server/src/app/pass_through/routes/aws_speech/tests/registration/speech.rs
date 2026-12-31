@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::Response;
 use axum::routing::post;
+use axum::{Extension, Router};
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_bedrock::embedding_call::Clock;
@@ -51,8 +51,9 @@ use crate::app::pass_through::routes::aws_speech::speech::{
     RequestBodies, RouteRelay, RuntimeRates,
 };
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
+use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match;
-use crate::auth_context::testing::master_caller;
+use crate::auth_context::testing::{caller_through_key_stage, master_caller};
 use crate::bedrock_comprehend_routes::ports::AwsCredentials;
 use crate::pass_through_logging::transcribe_logging::TranscribeRates as _;
 use crate::passthrough_route_factory::state::PassThroughState as RequestState;
@@ -320,6 +321,24 @@ async fn stalled_speech_uploads_expire_at_the_pass_through_deadline(
     let response = answered.unwrap().unwrap();
     assert!(started.elapsed() >= Duration::from_secs(90));
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+}
+
+#[tokio::test]
+async fn the_resolved_key_supplies_the_speech_caller() {
+    let subject =
+        post(|Extension(auth): Extension<AuthContext>| async move { auth.principal.subject });
+    let state = state_for(&loaded(NO_MASTER));
+    let app = Router::new()
+        .route(TRANSCRIBE_SDK, subject)
+        .route_layer(from_fn_with_state(state, with_caller));
+    let caller = caller_through_key_stage(r#"{"user_id":"speech-user"}"#);
+    let request = Request::post(TRANSCRIBE_SDK)
+        .extension(caller.principal.source_key.0.unwrap())
+        .body(Body::empty())
+        .unwrap();
+    let reply = replied(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body.as_slice(), b"speech-user");
 }
 
 // without a master key user_api_key_auth hands the route an internal user, and on a public route the view-only key

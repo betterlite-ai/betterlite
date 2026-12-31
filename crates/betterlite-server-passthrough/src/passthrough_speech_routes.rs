@@ -73,12 +73,9 @@ async fn speech_handler(
     segment: Option<Path<String>>,
     request: Request,
 ) -> Response {
-    let Some((principal, key)) = authenticated(&request) else {
+    let context = request.extensions().get::<AuthContext>().cloned();
+    let Some(caller) = context.as_ref().and_then(authenticated) else {
         return internal_error(MISSING_AUTHENTICATION);
-    };
-    let caller = SpeechCaller {
-        key: &key,
-        principal: &principal,
     };
     let response = Response::new(Body::empty());
     let captured = segment.map(|Path(text)| text);
@@ -94,10 +91,10 @@ async fn speech_handler(
 }
 
 // the auth stage's principal and the key it resolved, the user_api_key_dict LiteLLM passes on
-fn authenticated(request: &Request) -> Option<(Principal, UserAPIKeyAuth)> {
-    let context = request.extensions().get::<AuthContext>()?;
-    let key = context.principal.source_key.0.clone()?;
-    Some((context.principal.clone(), key))
+fn authenticated(context: &AuthContext) -> Option<SpeechCaller<'_>> {
+    let principal = &context.principal;
+    let key = principal.source_key.0.as_ref()?;
+    Some(SpeechCaller { key, principal })
 }
 
 // a secret manager failure escapes LiteLLM's route as an unhandled 500, and a read past the mount's bound answers the same

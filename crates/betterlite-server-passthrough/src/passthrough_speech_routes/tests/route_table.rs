@@ -87,3 +87,14 @@ async fn a_secret_timeout_keeps_the_generic_error_response() {
         )
     );
 }
+
+#[tokio::test]
+async fn a_principal_without_a_source_key_cannot_forward() {
+    let harness = harness(AZURE_ENV);
+    let mut caller = master_caller();
+    caller.principal.source_key.0 = None;
+    let call = request("POST", "/azure_speech/speech/v1", "", caller);
+    let answer = send(&harness, call).await;
+    assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(harness.relay.calls().is_empty());
+}
