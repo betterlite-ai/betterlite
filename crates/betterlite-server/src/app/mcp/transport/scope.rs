@@ -94,9 +94,13 @@ impl LiveScope<'_> {
         let data = callers.sources.snapshot().await?;
         let models = data.models();
         let view = data.view(&models);
+        let base = union(&view);
         let grants = ServerUnion {
+            settings: base.settings,
+            registry: base.registry,
+            reads: base.reads,
             grants: SnapshotGrants(&view),
-            ..union(&view)
+            cache: base.cache,
         };
         let mut ids = Box::pin(grants.allowed_servers(call.auth, None)).await?;
         ids.retain(|id| eligible.contains(id));

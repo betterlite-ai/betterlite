@@ -46,8 +46,9 @@ use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
+use betterlite_server_mcp::mcp::ops_listing::{backend::Backend, credentials::Credentials};
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
-use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
+use betterlite_server_mcp::mcp::tool_listing::{alerts::CatalogAlerts, catalog::CatalogLogging};
 use betterlite_server_mcp::mcp::{
     catalog_guard::{guard::CallerContext, types::MCPTool},
     ops_execution::{
@@ -57,14 +58,12 @@ use betterlite_server_mcp::mcp::{
     },
     ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog},
     tool_precheck::records::RequestLogger,
-    upstream_auth::RawHeaders,
 };
 use betterlite_server_mcp::{
     agent_endpoints::search::index::AgentSearchIndex,
     mcp::upstream_discovery::{Discovery, Lists, client::LiveClients},
 };
 use secrecy::ExposeSecret as _;
-use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
@@ -120,7 +119,11 @@ impl Ports {
     {
         let key = request.headers.auth;
         let hook = guard::Guard(Arc::clone(&self.hooks), key);
-        let headers = catalog_headers(request.headers.raw);
+        let raw = request.headers.raw;
+        let headers = raw
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+            .collect();
         let scan = self.scan().await;
         let facts = key.map(CallerFacts::read).transpose()?;
         let caller = facts.map(|identity| CallerContext {
@@ -134,11 +137,7 @@ impl Ports {
         let store = tokens::rows(self).map_err(OperationsError::Service)?;
         let cipher = &self.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
-        let operations = Operations {
-            access: LiveScope(self),
-            log,
-            ..catalog::catalog(self, db.as_ref(), Some(&logging), request.root_path)
-        };
+        let operations = scoped_catalog(self, db.as_ref(), Some(&logging), request.root_path, log);
         Ok(Box::pin(operations.get_tools(request)).await?.tools)
     }
     pub(in crate::app::mcp) async fn model_post_call(
@@ -223,10 +222,22 @@ impl Ports {
         })
     }
 }
-fn catalog_headers(raw: &RawHeaders) -> BTreeMap<String, String> {
-    raw.iter()
-        .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-        .collect()
+fn scoped_catalog<'request, L>(
+    ports: &'request Ports,
+    db: Option<&'request tokens::Database<'request>>,
+    logging: Option<&'request dyn CatalogLogging>,
+    root: &'request str,
+    log: L,
+) -> Operations<impl Backend + 'request, impl Credentials + 'request, LiveScope<'request>, L> {
+    let catalog = catalog::catalog(ports, db, logging, root);
+    Operations {
+        source: catalog.source,
+        credentials: catalog.credentials,
+        access: LiveScope(ports),
+        log,
+        prefixes: catalog.prefixes,
+        timeout: catalog.timeout,
+    }
 }
 pub(in crate::app::mcp) fn scan_settings(state: &ServerState) -> ScanSettings {
     let sections = &state.config.sections;

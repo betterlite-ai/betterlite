@@ -1,10 +1,11 @@
 use super::{
-    Duration, McpState, ReplicaPair, Router, install, master_key_config, mount_public,
-    mounted_backend, reader, register, state_for, state_over,
+    Duration, McpState, RegistrySettings, ReplicaPair, Router, ServerRegistry, install,
+    master_key_config, mount_public, mounted_backend, reader, register, state_for, state_over,
 };
 use crate::auth_context::testing::caller_through_key_stage;
 use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, ScopedCall};
 use futures_util::FutureExt as _;
+use rstest::rstest;
 use tokio::time::timeout;
 
 #[tokio::test]
@@ -96,4 +97,39 @@ async fn queued_writer_after_scope_read() {
         .unwrap();
     assert_eq!(servers.first().unwrap().fields.server_id, "inventory");
     update.await;
+}
+
+#[rstest]
+#[case::database_group("readers", 1)]
+#[case::shadowed_config_group("former", 0)]
+#[tokio::test]
+async fn group_filter_uses_active_row(#[case] group: &str, #[case] count: usize) {
+    let state = state_for(&master_key_config());
+    let _app = mount_public(Router::new(), &state);
+    let backend = mounted_backend(&McpState::shared(&state).backend).unwrap();
+    let mut configured = reader("127.0.0.1:8000".parse().unwrap());
+    configured.fields.available_on_public_internet = true;
+    configured.fields.allow_all_keys = false;
+    configured.fields.access_groups = Some(vec!["former".to_owned()]);
+    let mut database = configured.clone();
+    database.fields.access_groups = Some(vec!["readers".to_owned()]);
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *state.shared.mcp_registry.servers.write().await =
+        ServerRegistry::new(settings, vec![configured], vec![database]);
+    let caller = caller_through_key_stage(
+        r#"{"user_id":"member","object_permission":{"object_permission_id":"grants","mcp_access_groups":["readers"]}}"#,
+    );
+    let servers = backend
+        .request_scope(ScopedCall {
+            auth: caller.principal.source_key.0.as_ref(),
+            names: Some(&[group.to_owned()]),
+            client_ip: Some("203.0.113.1"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(servers.len(), count);
 }

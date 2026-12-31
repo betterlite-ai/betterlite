@@ -1,12 +1,12 @@
 mod tests;
 use super::{
-    LiveScope, Operations, Ports, call,
-    catalog::{catalog, request, scope},
-    catalog_headers,
+    LiveScope, Ports, call,
+    catalog::{request, scope},
     direct::{Invocation, execute},
     guard::{Guard, catalog_log},
     logs::callback_data,
     pre_call::filter_headers,
+    scoped_catalog,
     tokens::{Database, rows},
 };
 use crate::api::mcp_rest_tool_execution::ports::ToolCallLogs as _;
@@ -41,14 +41,17 @@ use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
 use betterlite_server_mcp::mcp::ops_gateway::error::GatewayError as Error;
 use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
 use betterlite_server_mcp::mcp::ops_listing::backend::{DiscoveryItems, DiscoveryKind};
-use betterlite_server_mcp::mcp::ops_listing::error::OperationsError;
+use betterlite_server_mcp::mcp::ops_listing::{error::OperationsError, logging::Disabled};
 use betterlite_server_mcp::mcp::ops_scoping::denial::Denial;
 use betterlite_server_mcp::mcp::upstream_client::{Caller, ClientRequest as Request};
 use secrecy::ExposeSecret as _;
 use std::{fmt::Display, sync::Arc};
 use url::Url;
 
-fn failure<E: Display>(error: E) -> Error {
+fn failure<E>(error: E) -> Error
+where
+    E: Display,
+{
     Error::Other {
         error_type: "MCPError".to_owned(),
         message: error.to_string(),
@@ -136,8 +139,8 @@ type ResourceReply = Result<ReadResourceResult, Error>;
 #[async_trait]
 impl GatewayBackend for Ports {
     async fn list_tools(&self, call: ListingCall<'_>, _log: bool) -> CatalogReply {
-        self.list_at_root(call, &self.upstream.clients.settings.scalar_root_path)
-            .await
+        let root = &self.upstream.clients.settings.scalar_root_path;
+        self.list_at_root(call, root).await
     }
     async fn list_at_root(&self, call: ListingCall<'_>, root: &str) -> CatalogReply {
         let store = rows(self).map_err(failure)?;
@@ -145,12 +148,14 @@ impl GatewayBackend for Ports {
         let db = store.as_ref().map(|rows| Database { rows, cipher });
         let guard = Guard(Arc::clone(&self.hooks), call.headers.auth);
         let scan = self.scan().await;
-        let headers = catalog_headers(call.headers.raw);
+        let expanded = call
+            .headers
+            .raw
+            .iter()
+            .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()));
+        let headers = expanded.collect();
         let logging = catalog_log(self, &guard, &headers, &scan);
-        let ops = Operations {
-            access: LiveScope(self),
-            ..catalog(self, db.as_ref(), Some(&logging), root)
-        };
+        let ops = scoped_catalog(self, db.as_ref(), Some(&logging), root, Disabled);
         let input = request(root, call);
         Box::pin(ops.tools(&input)).await.map_err(|error| {
             if let OperationsError::Scope(denied) = error {
@@ -162,10 +167,7 @@ impl GatewayBackend for Ports {
     }
     async fn discover(&self, kind: DiscoveryKind, call: ListingCall<'_>) -> DiscoveryItems {
         let root = &self.upstream.clients.settings.scalar_root_path;
-        let ops = Operations {
-            access: LiveScope(self),
-            ..catalog(self, None, None, root)
-        };
+        let ops = scoped_catalog(self, None, None, root, Disabled);
         Box::pin(ops.discover(kind, &request(root, call))).await
     }
     async fn call_scope(&self, mut call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error> {
