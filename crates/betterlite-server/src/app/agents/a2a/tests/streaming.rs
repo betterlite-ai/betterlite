@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::error::Error as _;
-use std::fs::read_to_string;
+use std::io;
 use std::str::from_utf8;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -27,7 +27,6 @@ use betterlite_server_mcp::agent_endpoints::a2a_routes::stream_hooks::FramedMess
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use rstest::rstest;
-use tempfile::NamedTempFile;
 use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 
@@ -195,13 +194,11 @@ async fn disabled_cost_injection_does_not_read_secrets() {
     assert!(built.generator.cost.is_none());
 }
 
-#[tokio::test]
-async fn mounted_stream_retains_the_pydantic_provider_error() {
-    let built = route_state(&keyed_state()).unwrap();
-    let open = StreamOpen {
+fn pydantic_open(api_base: Option<String>) -> StreamOpen {
+    StreamOpen {
         request_id: json("42"),
         params: serde_json::from_str(PARAMS).unwrap(),
-        api_base: None,
+        api_base,
         litellm_params: Some(
             serde_json::from_str(r#"{"custom_llm_provider":"pydantic_ai_agents"}"#).unwrap(),
         ),
@@ -209,8 +206,13 @@ async fn mounted_stream_retains_the_pydantic_provider_error() {
         metadata: None,
         proxy_server_request: None,
         agent_extra_headers: None,
-    };
-    let mut messages = built.upstream.source.messages(open);
+    }
+}
+
+#[tokio::test]
+async fn mounted_stream_retains_the_pydantic_provider_error() {
+    let built = route_state(&keyed_state()).unwrap();
+    let mut messages = built.upstream.source.messages(pydantic_open(None));
     let failure = messages.next().await.unwrap().unwrap_err();
     let MessageError::Bridge(bridge) = &failure else {
         panic!("the Pydantic AI provider needs an API base");
@@ -314,6 +316,45 @@ async fn message_stream_bridge_failure_runs_the_failure_hook_once() {
     assert_eq!(hooks.calls().failures, 1);
 }
 
+#[derive(Clone, Default)]
+struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for CapturedLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_failed_bridge_connection_keeps_the_url_credential_out_of_debug() {
+    let closed = RefusedPort::bind().unwrap();
+    let address = closed.address;
+    let secret = "sk-url-credential-7";
+    let url = format!("http://{address}/agent?api_key={secret}");
+    let built = route_state(&keyed_state()).unwrap();
+    let mut messages = built.upstream.source.messages(pydantic_open(Some(url)));
+    let failure = messages.next().await.unwrap().unwrap_err();
+    assert!(matches!(
+        &failure,
+        MessageError::Bridge(BridgeError::Provider(A2aProviderError::PydanticAI(_)))
+    ));
+    let debug = format!("{failure:?}");
+    assert!(!debug.contains(secret));
+    assert_eq!(debug, "MessageError::Bridge");
+    assert!(
+        failure
+            .source()
+            .unwrap()
+            .source()
+            .unwrap()
+            .is::<A2aProviderError>()
+    );
+}
+
 #[tokio::test]
 async fn a_failed_bridge_connection_keeps_the_url_credential_out_of_logs_and_frames() {
     let closed = RefusedPort::bind().unwrap();
@@ -328,11 +369,12 @@ async fn a_failed_bridge_connection_keeps_the_url_credential_out_of_logs_and_fra
         .agents
         .registry
         .register_agent(agent(&configured));
-    let log = NamedTempFile::new().unwrap();
+    let log = CapturedLog::default();
+    let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
         .with_ansi(false)
-        .with_writer(Arc::new(log.reopen().unwrap()))
+        .with_writer(move || writer.clone())
         .finish();
     let guard = set_default(subscriber);
     let request = Request::post("/a2a/bridge")
@@ -355,7 +397,8 @@ async fn a_failed_bridge_connection_keeps_the_url_credential_out_of_logs_and_fra
     let answer = json(text.strip_prefix("data: ").unwrap());
     assert_eq!(answer["error"]["code"], -32_603_i64);
     assert!(!text.contains(secret));
-    let logged = read_to_string(log.path()).unwrap();
+    let bytes = log.0.lock().unwrap();
+    let logged = from_utf8(&bytes).unwrap();
     assert!(logged.contains("Exception occurred"));
     assert!(!logged.contains(secret));
 }

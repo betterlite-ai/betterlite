@@ -716,6 +716,9 @@ async fn push_urls_follow_the_allowed_hosts(#[case] yaml: &str, #[case] allowed:
 fn stream_failures_are_raised_with_their_text(#[case] error: EntryError, #[case] text: &str) {
     let failed = raised(error);
     assert_eq!(failed.to_string(), text);
+    if matches!(failed, MessageError::Agent(_)) {
+        assert_eq!(format!("{failed:?}"), "MessageError::Agent");
+    }
 }
 
 #[test]

@@ -52,13 +52,16 @@ impl MessageStream for A2aUpstream {
                 dispatch: runtime.as_ref(),
                 max_retained_bytes: DEFAULT_MAX_RETAINED_BYTES,
             };
-            match Box::pin(asend_message_streaming(call, None, deps, &mut bridge)).await {
-                Ok(mut events) => {
-                    while let Some(event) = events.next().await {
-                        yield event.map_err(raised);
-                    }
+            let opened = Box::pin(asend_message_streaming(call, None, deps, &mut bridge)).await;
+            let mut events = match opened {
+                Ok(events) => events,
+                Err(error) => {
+                    yield Err(MessageError::Agent(Box::new(error)));
+                    return;
                 }
-                Err(error) => yield Err(MessageError::Agent(Box::new(error))),
+            };
+            while let Some(event) = events.next().await {
+                yield event.map_err(raised);
             }
         }
         .boxed()
