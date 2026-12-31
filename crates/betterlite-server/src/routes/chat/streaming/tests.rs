@@ -375,14 +375,10 @@ async fn provider_framework_tests_behavior(#[case] failure: ChatFailure) {
     assert_eq!(reply.error.litellm_call_id.as_deref(), Some("call-7"));
 }
 
-fn text_chunk(body: &str) -> StreamChunk {
-    serde_json::from_str(body).expect("text chunk")
-}
-
 async fn bridged(chunks: Vec<&str>, include_usage: bool) -> Vec<Result<Bytes, StreamReadError>> {
     let items: Vec<_> = chunks
         .into_iter()
-        .map(|body| Ok(text_chunk(body)))
+        .map(|body| Ok(serde_json::from_str(body).unwrap()))
         .collect();
     let source = TextSource {
         stream: stream::iter(items).boxed(),
@@ -541,8 +537,10 @@ async fn relayed(stream_options: &str, upstream: Vec<Result<Vec<u8>, StreamReadE
         "{{\"model\":\"g\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}],\"stream\":true{stream_options}}}"
     );
     let request = ChatRequest::parse(body.as_bytes()).expect("the chat request");
-    let source = empty_relay();
-    let mut deployment = source.executor.deployments.first().unwrap().clone();
+    let RelaySource {
+        executor, counter, ..
+    } = empty_relay();
+    let mut deployment = executor.deployments.first().unwrap().clone();
     deployment.provider = Provider::Unsupported {
         model: String::from("amazon_nova/test"),
     };
@@ -551,13 +549,7 @@ async fn relayed(stream_options: &str, upstream: Vec<Result<Vec<u8>, StreamReadE
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::ZERO,
     };
-    let frames = relay_bytes(
-        answer,
-        &request,
-        &deployment,
-        source.executor,
-        source.counter,
-    );
+    let frames = relay_bytes(answer, &request, &deployment, executor, counter);
     frames
         .map(|frame| String::from_utf8(frame.unwrap().to_vec()).unwrap())
         .collect::<String>()
@@ -606,11 +598,17 @@ async fn relay_bytes_ends_on_a_provider_failure(
 ) {
     let later = Ok(LATER.as_bytes().to_vec());
     let written = relayed("", vec![Ok(leading.as_bytes().to_vec()), failure, later]).await;
-    let error = format!(r#"data: {{"error":{{"message":"{STREAM_FAILURE_MESSAGE}",{fields}}}}}"#);
-    let before = written.strip_suffix(&format!("{error}\n\n")).unwrap();
-    let reasoned = before.contains(r#""reasoning_content":"why""#);
-    assert_eq!(reasoned, !leading.is_empty(), "{written}");
-    assert_eq!(before.is_empty(), leading.is_empty(), "{written}");
+    let mut parser = SseParser::default();
+    let frames = parser.push(written.as_bytes()).unwrap();
+    assert!(parser.finish().is_empty(), "{written}");
+    let (last, before) = frames.split_last().unwrap();
+    let error = format!(r#"{{"error":{{"message":"{STREAM_FAILURE_MESSAGE}",{fields}}}}}"#);
+    assert_eq!(last.as_slice(), error.as_bytes(), "{written}");
+    assert_eq!(before.len(), usize::from(!leading.is_empty()), "{written}");
+    if let [delta] = before {
+        let chunk = from_utf8(delta).unwrap();
+        assert!(chunk.contains(r#""reasoning_content":"why""#), "{chunk}");
+    }
 }
 
 // a Vertex read keeps its typed cause, so only a real timeout reads as the read timeout
@@ -655,7 +653,8 @@ async fn answered_text(executor: &ChatExecutor, stream_options: &str) -> String 
     );
     let request = ChatRequest::parse(body.as_bytes()).expect("the chat request");
     let usage = r#"{"id":"cmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
-    let items: Vec<Result<StreamChunk, TextCompletionError>> = vec![Ok(text_chunk(usage))];
+    let items: Vec<Result<StreamChunk, TextCompletionError>> =
+        vec![Ok(serde_json::from_str(usage).unwrap())];
     let answer = CompletionStreamAnswer {
         stream: stream::iter(items).boxed(),
         upstream_headers: HeaderMap::new(),

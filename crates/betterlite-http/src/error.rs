@@ -72,9 +72,8 @@ pub struct ProviderFailure {
 
 // A provider may echo credentials in any of its text fields, including type and param.
 impl fmt::Debug for ProviderFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ProviderFailure")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderFailure")
             .field("status", &self.status)
             .field("mapping", &self.mapping)
             .finish_non_exhaustive()
