@@ -53,13 +53,18 @@ fn server_management(state: &Arc<ServerState>, mcp: &Arc<McpState>) -> Router {
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     let mcp = McpState::shared(state);
-    let oauth = oauth_routes::router(&mcp, state);
-    let serve = from_fn_with_state(mcp.oauth.flows.0.auth.form.deadline, oauth_routes::serve);
-    let auth = from_fn_with_state(Arc::clone(state), oauth_routes::key_for_introspection);
     router
-        .merge(oauth.route_layer(auth).route_layer(serve))
+        .merge(layered_oauth(state, &mcp))
         .merge(oauth_browser::router(&mcp, state))
         .merge(catalog::views::routes(state, &mcp))
+}
+
+fn layered_oauth(state: &Arc<ServerState>, mcp: &Arc<McpState>) -> Router {
+    let serve = from_fn_with_state(mcp.oauth.flows.0.auth.form.deadline, oauth_routes::serve);
+    let auth = from_fn_with_state(Arc::clone(state), oauth_routes::key_for_introspection);
+    oauth_routes::router(mcp, state)
+        .route_layer(auth)
+        .route_layer(serve)
 }
 
 pub async fn start(state: &Arc<ServerState>) {
