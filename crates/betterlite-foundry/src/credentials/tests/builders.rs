@@ -69,17 +69,17 @@ pub(super) fn agent_request<'data>(
 }
 
 // the two steps the async caller runs in order: resolve the config secrets, then read the token
-pub(super) fn agent_token(
+pub(super) async fn agent_token(
     request: &AgentTokenRequest<'_>,
 ) -> Result<SecretString, CredentialsError> {
-    let resolved = AgentSecrets::resolve(request)?;
+    let resolved = AgentSecrets::resolve(request).await?;
     get_azure_ai_agent_entra_token(request, &resolved)
 }
 
-pub(super) fn agent_headers(
+pub(super) async fn agent_headers(
     request: &AgentTokenRequest<'_>,
 ) -> Result<BTreeMap<String, String>, CredentialsError> {
-    let resolved = AgentSecrets::resolve(request)?;
+    let resolved = AgentSecrets::resolve(request).await?;
     resolve_agent_auth_header(request, &resolved)
 }
 

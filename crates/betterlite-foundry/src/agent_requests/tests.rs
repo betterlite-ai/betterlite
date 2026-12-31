@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -33,16 +34,21 @@ static EMPTY_HEADERS: Headers = BTreeMap::new();
 struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "no network in tests".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "no network in tests".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -234,7 +240,7 @@ fn version_defaults() {
     );
 }
 
-fn provider_lookup() {
+async fn provider_lookup() {
     let lookup = secrets();
     let explicit_key = SecretString::from("explicit-key");
     let both = strings(&[
@@ -247,28 +253,33 @@ fn provider_lookup() {
         &lookup,
         &both,
     )
+    .await
     .unwrap();
     assert_eq!(
         explicit.api_base.as_deref(),
         Some("https://explicit.example")
     );
     assert_eq!(shown(explicit.api_key.as_ref()), Some("explicit-key"));
-    let fallback = provider_info(None, None, &lookup, &both).unwrap();
+    let fallback = provider_info(None, None, &lookup, &both).await.unwrap();
     assert_eq!(fallback.api_base.as_deref(), Some("https://env.example"));
     assert_eq!(shown(fallback.api_key.as_ref()), Some("env-key"));
     let empty_key = SecretString::from("");
-    let empty_explicit = provider_info(Some(""), Some(&empty_key), &lookup, &both).unwrap();
+    let empty_explicit = provider_info(Some(""), Some(&empty_key), &lookup, &both)
+        .await
+        .unwrap();
     assert_eq!(
         empty_explicit.api_base.as_deref(),
         Some("https://env.example")
     );
     assert_eq!(shown(empty_explicit.api_key.as_ref()), Some("env-key"));
     let boolean = strings(&[(AZURE_AI_API_BASE_VAR, "TRUE")]);
-    let from_boolean = provider_info(None, None, &lookup, &boolean).unwrap();
+    let from_boolean = provider_info(None, None, &lookup, &boolean).await.unwrap();
     assert_eq!(from_boolean.api_base, None);
     assert_eq!(shown(from_boolean.api_key.as_ref()), None);
     let empty_value = strings(&[(AZURE_AI_API_KEY_VAR, "")]);
-    let from_empty = provider_info(None, None, &lookup, &empty_value).unwrap();
+    let from_empty = provider_info(None, None, &lookup, &empty_value)
+        .await
+        .unwrap();
     assert_eq!(from_empty.api_base, None);
     assert_eq!(shown(from_empty.api_key.as_ref()), Some(""));
 }
@@ -285,9 +296,9 @@ fn url_trimming() {
     assert_eq!(complete_url(Some("")).unwrap(), "");
 }
 
-fn default_api_version() {
+async fn default_api_version() {
     version_defaults();
-    provider_lookup();
+    provider_lookup().await;
     url_trimming();
 }
 
@@ -615,7 +626,6 @@ fn agent_stream_flags() {
 #[rstest]
 #[case::agent_model_id(agent_model_id)]
 #[case::assistant_id_override(assistant_id_override)]
-#[case::default_api_version(default_api_version)]
 #[case::existing_thread(existing_thread)]
 #[case::message_content_conversion(message_content_conversion)]
 #[case::thread_and_run_paths(thread_and_run_paths)]
@@ -624,6 +634,11 @@ fn agent_stream_flags() {
 #[case::agent_stream_flags(agent_stream_flags)]
 fn agent_requests_cases(#[case] check: fn()) {
     check();
+}
+
+#[tokio::test]
+async fn agent_requests_default_api_version() {
+    default_api_version().await;
 }
 
 fn prepared_identity_isolation() {
@@ -654,7 +669,7 @@ fn prepared_identity_isolation() {
     assert!(empty.is_empty());
 }
 
-fn environment_identity_isolation() {
+async fn environment_identity_isolation() {
     let lookup = secrets();
     let first_key = SecretString::from("first-key");
     let env_first = strings(&[
@@ -665,8 +680,12 @@ fn environment_identity_isolation() {
         (AZURE_AI_API_BASE_VAR, "https://env-second.example"),
         (AZURE_AI_API_KEY_VAR, "env-second-key"),
     ]);
-    let from_first = provider_info(None, None, &lookup, &env_first).unwrap();
-    let from_second = provider_info(None, None, &lookup, &env_second).unwrap();
+    let from_first = provider_info(None, None, &lookup, &env_first)
+        .await
+        .unwrap();
+    let from_second = provider_info(None, None, &lookup, &env_second)
+        .await
+        .unwrap();
     assert_eq!(
         from_first.api_base.as_deref(),
         Some("https://env-first.example")
@@ -683,6 +702,7 @@ fn environment_identity_isolation() {
         &lookup,
         &env_second,
     )
+    .await
     .unwrap();
     assert_eq!(
         explicit_key.api_base.as_deref(),
@@ -691,14 +711,14 @@ fn environment_identity_isolation() {
     assert_eq!(shown(explicit_key.api_key.as_ref()), Some("first-key"));
 }
 
-#[test]
-fn foundry_agents_credential_identity_isolation() {
+#[tokio::test]
+async fn foundry_agents_credential_identity_isolation() {
     prepared_identity_isolation();
-    environment_identity_isolation();
+    environment_identity_isolation().await;
 }
 
-#[test]
-fn foundry_agents_secret_safe_failure() {
+#[tokio::test]
+async fn foundry_agents_secret_safe_failure() {
     let key = SecretString::from(SENTINEL);
     let params = object(r#"{"api_version":"2025-05-15-preview"}"#);
     let call = prepared("azure_ai/agents/a", &params, Some(&key)).unwrap();
@@ -713,6 +733,7 @@ fn foundry_agents_secret_safe_failure() {
         &secrets(),
         &BTreeMap::new(),
     )
+    .await
     .unwrap();
     assert_eq!(shown(info.api_key.as_ref()), Some(SENTINEL));
     assert!(!format!("{info:?}").contains(SENTINEL));

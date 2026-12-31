@@ -33,19 +33,24 @@ pub struct AgentSecrets {
 }
 
 impl AgentSecrets {
-    pub fn resolve(request: &AgentTokenRequest<'_>) -> Result<Self, CredentialsError> {
+    pub async fn resolve(request: &AgentTokenRequest<'_>) -> Result<Self, CredentialsError> {
+        let params = request.params;
         Ok(Self {
-            azure_ad_token: resolve_config_secret(request, request.params.get("azure_ad_token"))?,
-            tenant_id: resolve_config_secret(request, request.params.get("tenant_id"))?
+            azure_ad_token: resolve_config_secret(request, params.get("azure_ad_token")).await?,
+            tenant_id: resolve_config_secret(request, params.get("tenant_id"))
+                .await?
                 .map(|secret| secret.expose_secret().to_owned()),
-            client_id: resolve_config_secret(request, request.params.get("client_id"))?
+            client_id: resolve_config_secret(request, params.get("client_id"))
+                .await?
                 .map(|secret| secret.expose_secret().to_owned()),
-            client_secret: resolve_config_secret(request, request.params.get("client_secret"))?,
-            azure_scope: resolve_config_secret(request, request.params.get("azure_scope"))?
+            client_secret: resolve_config_secret(request, params.get("client_secret")).await?,
+            azure_scope: resolve_config_secret(request, params.get("azure_scope"))
+                .await?
                 .map(|secret| secret.expose_secret().to_owned()),
-            azure_username: resolve_config_secret(request, request.params.get("azure_username"))?
+            azure_username: resolve_config_secret(request, params.get("azure_username"))
+                .await?
                 .map(|secret| secret.expose_secret().to_owned()),
-            azure_password: resolve_config_secret(request, request.params.get("azure_password"))?,
+            azure_password: resolve_config_secret(request, params.get("azure_password")).await?,
         })
     }
 
@@ -164,7 +169,7 @@ pub fn has_azure_entra_params(params: Option<&Object>) -> bool {
     })
 }
 
-fn resolve_config_secret(
+async fn resolve_config_secret(
     request: &AgentTokenRequest<'_>,
     value: Option<&Json>,
 ) -> Result<Option<SecretString>, CredentialsError> {
@@ -179,7 +184,8 @@ fn resolve_config_secret(
     }
     Ok(request
         .secrets
-        .get_secret_str(request.environment, text, None)?)
+        .get_secret_str(request.environment, text, None)
+        .await?)
 }
 
 fn invoke(provider: &dyn CallableTokenProvider) -> Result<SecretString, CredentialsError> {

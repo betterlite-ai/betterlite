@@ -17,6 +17,7 @@ use betterlite_foundry::credentials::model_info::ModelInfoAccessors;
 use betterlite_foundry::credentials::native::{foundry_rejects_tools, supports_native_responses};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
+use tokio::runtime::{Builder, Runtime};
 
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
@@ -31,14 +32,15 @@ enum AgentOutput {
 }
 
 pub(super) fn run(input: &Input) -> HelperResult {
+    let runtime = Builder::new_current_thread().build().or_value_error()?;
     let steps = match input {
         Input::AgentHeaders(steps) => steps
             .iter()
-            .map(|step| agent_step(step, AgentOutput::Headers))
+            .map(|step| agent_step(&runtime, step, AgentOutput::Headers))
             .collect(),
         Input::AgentTokens(steps) => steps
             .iter()
-            .map(|step| agent_step(step, AgentOutput::Token))
+            .map(|step| agent_step(&runtime, step, AgentOutput::Token))
             .collect(),
         Input::AuthHeaders(steps) => steps.iter().map(auth_step).collect(),
         Input::HasEntra(steps) => steps
@@ -76,7 +78,7 @@ fn host_step(step: &HostStep) -> Value {
     })
 }
 
-fn agent_step(step: &AgentStep, output: AgentOutput) -> Value {
+fn agent_step(runtime: &Runtime, step: &AgentStep, output: AgentOutput) -> Value {
     let sources = EchoSources;
     let secrets = secrets();
     let request = AgentTokenRequest {
@@ -85,7 +87,7 @@ fn agent_step(step: &AgentStep, output: AgentOutput) -> Value {
         secrets: &secrets,
         sources: &sources,
     };
-    let Ok(resolved) = AgentSecrets::resolve(&request) else {
+    let Ok(resolved) = runtime.block_on(AgentSecrets::resolve(&request)) else {
         return json!({"kind": "error"});
     };
     let reply: Result<Value, CredentialsError> = match output {

@@ -8,21 +8,23 @@ use crate::credentials::{AZURE_AI_AGENTS_SCOPE, AZURE_ENTRA_CREDENTIAL_HELP};
 use super::builders::{agent_headers, agent_request, agent_token, environment, headers, object};
 use super::support::{FixtureSources, Outcome, secrets};
 
-pub(super) fn agent_entra_scope() {
-    client_secret_grant();
-    explicit_agent_scope();
-    configured_grants();
-    provider_outcomes();
-    static_token();
-    unresolved();
+pub(super) async fn agent_entra_scope() {
+    client_secret_grant().await;
+    explicit_agent_scope().await;
+    configured_grants().await;
+    provider_outcomes().await;
+    static_token().await;
+    unresolved().await;
 }
 
-fn client_secret_grant() {
+async fn client_secret_grant() {
     let environment = environment(&[]);
     let secrets = secrets();
     let sources = FixtureSources::new();
     let params = grant_params();
-    let token = agent_token(&agent_request(&params, &environment, &secrets, &sources)).unwrap();
+    let token = agent_token(&agent_request(&params, &environment, &secrets, &sources))
+        .await
+        .unwrap();
     assert_eq!(token.expose_secret(), "client-secret-token");
     assert_eq!(
         sources.calls(),
@@ -30,14 +32,16 @@ fn client_secret_grant() {
             "client_secret tenant=tenant client=client secret=secret scope={AZURE_AI_AGENTS_SCOPE}"
         )]
     );
-    let header = agent_headers(&agent_request(&params, &environment, &secrets, &sources)).unwrap();
+    let header = agent_headers(&agent_request(&params, &environment, &secrets, &sources))
+        .await
+        .unwrap();
     assert_eq!(
         header,
         headers(&[("Authorization", "Bearer client-secret-token")])
     );
 }
 
-fn explicit_agent_scope() {
+async fn explicit_agent_scope() {
     let environment = environment(&[]);
     let secrets = secrets();
     let scoped = object([
@@ -50,7 +54,9 @@ fn explicit_agent_scope() {
         ),
     ]);
     let sources = FixtureSources::new();
-    agent_token(&agent_request(&scoped, &environment, &secrets, &sources)).unwrap();
+    agent_token(&agent_request(&scoped, &environment, &secrets, &sources))
+        .await
+        .unwrap();
     assert!(
         sources.calls()[0].contains("scope=https://custom/.default"),
         "{:?}",
@@ -58,16 +64,18 @@ fn explicit_agent_scope() {
     );
 }
 
-fn assert_grant(params: &Object, expected_token: &str, expected_call: &str) {
+async fn assert_grant(params: &Object, expected_token: &str, expected_call: &str) {
     let environment = environment(&[]);
     let secrets = secrets();
     let sources = FixtureSources::new();
-    let token = agent_token(&agent_request(params, &environment, &secrets, &sources)).unwrap();
+    let token = agent_token(&agent_request(params, &environment, &secrets, &sources))
+        .await
+        .unwrap();
     assert_eq!(token.expose_secret(), expected_token);
     assert_eq!(sources.calls(), vec![expected_call.to_owned()]);
 }
 
-fn configured_grants() {
+async fn configured_grants() {
     let cases = [
         (
             object([
@@ -96,22 +104,24 @@ fn configured_grants() {
         ),
     ];
     for (params, token, call) in &cases {
-        assert_grant(params, token, call);
+        assert_grant(params, token, call).await;
     }
 }
 
-fn provider_outcomes() {
-    non_text_token();
-    provider_failure();
+async fn provider_outcomes() {
+    non_text_token().await;
+    provider_failure().await;
 }
 
-fn non_text_token() {
+async fn non_text_token() {
     let environment = environment(&[]);
     let secrets = secrets();
     let params = grant_params();
     let mut sources = FixtureSources::new();
     sources.client_secret = Ok(Outcome::NonText("dict".to_owned()));
-    let error = agent_token(&agent_request(&params, &environment, &secrets, &sources)).unwrap_err();
+    let error = agent_token(&agent_request(&params, &environment, &secrets, &sources))
+        .await
+        .unwrap_err();
     assert!(matches!(&error, CredentialsError::TokenNotString { .. }));
     assert_eq!(
         error.to_string(),
@@ -119,7 +129,7 @@ fn non_text_token() {
     );
 }
 
-fn provider_failure() {
+async fn provider_failure() {
     let environment = environment(&[]);
     let secrets = secrets();
     let params = grant_params();
@@ -128,7 +138,9 @@ fn provider_failure() {
         class: "ValueError".to_owned(),
         message: "provider refused".to_owned(),
     });
-    let error = agent_token(&agent_request(&params, &environment, &secrets, &sources)).unwrap_err();
+    let error = agent_token(&agent_request(&params, &environment, &secrets, &sources))
+        .await
+        .unwrap_err();
     assert!(matches!(&error, CredentialsError::ProviderFailed { .. }));
     assert_eq!(
         error.to_string(),
@@ -144,12 +156,14 @@ fn grant_params() -> Object {
     ])
 }
 
-fn static_token() {
+async fn static_token() {
     let environment = environment(&[]);
     let secrets = secrets();
     let sources = FixtureSources::new();
     let params = object([("azure_ad_token", Json::Text("static-token".to_owned()))]);
-    let token = agent_token(&agent_request(&params, &environment, &secrets, &sources)).unwrap();
+    let token = agent_token(&agent_request(&params, &environment, &secrets, &sources))
+        .await
+        .unwrap();
     assert_eq!(token.expose_secret(), "static-token");
     assert!(sources.calls().is_empty());
     let with_identity = object([
@@ -163,17 +177,20 @@ fn static_token() {
         &secrets,
         &sources,
     ))
+    .await
     .unwrap();
     assert_eq!(pinned.expose_secret(), "static-token");
     assert!(sources.calls().is_empty());
 }
 
-fn unresolved() {
+async fn unresolved() {
     let environment = environment(&[]);
     let secrets = secrets();
     let sources = FixtureSources::new();
     let empty = object([]);
-    let error = agent_token(&agent_request(&empty, &environment, &secrets, &sources)).unwrap_err();
+    let error = agent_token(&agent_request(&empty, &environment, &secrets, &sources))
+        .await
+        .unwrap_err();
     assert!(matches!(
         error,
         CredentialsError::AgentTokenUnresolved { .. }
@@ -194,6 +211,7 @@ fn unresolved() {
         &secrets,
         &sources,
     ))
+    .await
     .unwrap_err();
     assert!(matches!(
         partial,
@@ -202,13 +220,13 @@ fn unresolved() {
     assert!(sources.calls().is_empty());
 }
 
-pub(super) fn agent_config_only_credentials() {
-    env_references();
-    non_string_values_ignored();
+pub(super) async fn agent_config_only_credentials() {
+    env_references().await;
+    non_string_values_ignored().await;
     entra_param_truthiness();
 }
 
-fn env_references() {
+async fn env_references() {
     let references = environment(&[
         ("TENANT", "tenant-env"),
         ("CLIENT", "client-env"),
@@ -223,7 +241,9 @@ fn env_references() {
         ("client_secret", Json::Text("os.environ/SECRET".to_owned())),
         ("azure_scope", Json::Text("os.environ/SCOPE".to_owned())),
     ]);
-    let token = agent_token(&agent_request(&params, &references, &secrets, &sources)).unwrap();
+    let token = agent_token(&agent_request(&params, &references, &secrets, &sources))
+        .await
+        .unwrap();
     assert_eq!(token.expose_secret(), "client-secret-token");
     assert_eq!(
         sources.calls(),
@@ -236,15 +256,16 @@ fn env_references() {
         "azure_ad_token",
         Json::Text("os.environ/MISSING".to_owned()),
     )]);
-    let missing_error =
-        agent_token(&agent_request(&missing, &references, &secrets, &sources)).unwrap_err();
+    let missing_error = agent_token(&agent_request(&missing, &references, &secrets, &sources))
+        .await
+        .unwrap_err();
     assert!(matches!(
         missing_error,
         CredentialsError::AgentTokenUnresolved { .. }
     ));
 }
 
-fn non_string_values_ignored() {
+async fn non_string_values_ignored() {
     let environment = environment(&[("SECRET", "")]);
     let secrets = secrets();
     let sources = FixtureSources::new();
@@ -259,6 +280,7 @@ fn non_string_values_ignored() {
         &secrets,
         &sources,
     ))
+    .await
     .unwrap_err();
     assert!(matches!(
         ignored,
@@ -276,6 +298,7 @@ fn non_string_values_ignored() {
         &secrets,
         &sources,
     ))
+    .await
     .unwrap_err();
     assert!(matches!(
         empty,
