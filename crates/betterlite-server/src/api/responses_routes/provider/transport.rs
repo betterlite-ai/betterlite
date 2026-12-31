@@ -62,7 +62,7 @@ impl CreateTransport for Provider {
     }
 }
 
-struct Source(BoxStream<'static, Result<Vec<u8>, SourceFailure>>);
+pub(crate) struct Source(pub(crate) BoxStream<'static, Result<Vec<u8>, SourceFailure>>);
 
 #[async_trait]
 impl PayloadSource for Source {

@@ -3,6 +3,8 @@ mod tests;
 
 use std::sync::{Arc, Mutex};
 
+use crate::api::responses_routes::attempt::policy;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -21,7 +23,6 @@ use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
-use opentelemetry::{Context, context::FutureExt as _};
 
 use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
@@ -44,34 +45,26 @@ const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
-    target: Target,
-}
-
-enum Target {
-    Generic(Arc<RouterGeneric>),
-    Responses(Arc<RouterCallTypes>, AttemptScope),
+    generic: Arc<RouterGeneric>,
+    responses: Option<Arc<RouterCallTypes>>,
 }
 
 pub(crate) fn responses_routing(
     handle: Arc<RouterHandle>,
-    table: Arc<RouterCallTypes>,
-    scope: AttemptScope,
+    calls: &RouterCalls,
 ) -> Arc<dyn MessagesRouting> {
     Arc::new(RouterRouting {
         route_type: CALL_TYPE,
         views: RouterViews { handle },
-        target: Target::Responses(table, scope),
+        generic: Arc::clone(&calls.generic),
+        responses: Some(Arc::clone(&calls.call_types)),
     })
 }
 
 type Routed = Result<MessagesOutcome, MessagesCallError>;
 
 // MessagesCallSteps returns UserConfig after it checks explicit credentials and validates the request.
-pub(crate) async fn user_responses(
-    server: &Arc<ServerState>,
-    scope: AttemptScope,
-    source: &JsonMap,
-) -> Routed {
+pub(crate) async fn user_responses(server: &Arc<ServerState>, source: &JsonMap) -> Routed {
     let mock = server.config.sections.mock_testing_params;
     let mut data = shared_steps(CALL_TYPE, source, mock.allowed)?;
     let document = data
@@ -88,7 +81,7 @@ pub(crate) async fn user_responses(
             status: error.status(),
             message: error.to_string(),
         })?;
-    let routing = responses_routing(user.router, Arc::clone(&user.calls.call_types), scope);
+    let routing = responses_routing(user.router, &user.calls);
     routing.route_call(data, false, None).await
 }
 
@@ -102,7 +95,8 @@ pub fn router_routing(
     Arc::new(RouterRouting {
         route_type,
         views: RouterViews { handle: router },
-        target: Target::Generic(generic),
+        generic,
+        responses: None,
     })
 }
 
@@ -189,27 +183,24 @@ impl MessagesRouting for RouterRouting {
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
         }
-        let outcome = match &self.target {
-            Target::Generic(generic) => {
-                let scope = AttemptScope {
-                    logging: logging.map(|state| LoggingHandle {
-                        state,
-                        correlation: Arc::default(),
-                        deferred: Arc::default(),
-                    }),
-                    caller: None,
-                };
-                generic
-                    .dispatch_generic_call_type(self.route_type, request, &scope)
-                    .await
-            }
-            Target::Responses(table, scope) => {
-                let context = Context::current_with_value(scope.clone());
-                table.call(CALL_TYPE, request).with_context(context).await
-            }
+        if let Some(table) = &self.responses {
+            let answer = table.call(CALL_TYPE, request).await;
+            return routed(answer.map_err(generic_failure)?, true).await;
         }
-        .map_err(generic_failure)?;
-        routed(outcome, self.route_type == CALL_TYPE).await
+        let scope = AttemptScope {
+            logging: logging.map(|state| LoggingHandle {
+                state,
+                correlation: Arc::default(),
+                deferred: Arc::default(),
+            }),
+            caller: None,
+        };
+        let outcome = self
+            .generic
+            .dispatch_generic_call_type(self.route_type, request, &scope)
+            .await
+            .map_err(generic_failure)?;
+        routed(outcome, false).await
     }
 
     // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
@@ -223,7 +214,6 @@ impl MessagesRouting for RouterRouting {
     }
 }
 
-// What the router's callable returned, in the shape the messages steps answer
 pub(crate) async fn routed(outcome: GenericOutcome, prefetch: bool) -> Routed {
     match outcome {
         GenericOutcome::Json(Json::Object(mut fields)) => {
@@ -234,7 +224,12 @@ pub(crate) async fn routed(outcome: GenericOutcome, prefetch: bool) -> Routed {
             })
         }
         GenericOutcome::Stream(source) => {
-            let (items, params) = opened(source, prefetch).await;
+            let (items, params) = if prefetch {
+                policy::open(source).await
+            } else {
+                let params = source.hidden_params();
+                (stream_items(source), params)
+            };
             let hidden = converted(params).map_err(|class| class_failure(&class))?;
             Ok(MessagesOutcome::Stream {
                 source: SharedSource {
@@ -253,25 +248,6 @@ pub(crate) async fn routed(outcome: GenericOutcome, prefetch: bool) -> Routed {
             "the router answered with neither a JSON object nor a stream",
         ))),
     }
-}
-
-async fn opened(mut source: Box<dyn GenericStream>, peek: bool) -> (ItemStream, HiddenParams) {
-    // The first pull can adopt another attempt. Read the wrapper's headers only after adoption.
-    let first = if peek {
-        source.next_chunk().await.transpose().map(|item| {
-            item.map(|bytes| StreamItem::Bytes(Bytes::from(bytes)))
-                .map_err(|error| stream_failure(error.to_string()))
-        })
-    } else {
-        None
-    };
-    let hidden = source.hidden_params();
-    let items = if peek && !matches!(first, Some(Ok(_))) {
-        stream::iter(first).boxed()
-    } else {
-        stream::iter(first).chain(stream_items(source)).boxed()
-    };
-    (items, hidden)
 }
 
 // get_hidden_params_dict: the response object's _hidden_params, taken off the body the route sends; any other value carries none

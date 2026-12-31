@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
@@ -7,16 +7,17 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_logging::logging_failure::FailureClock as _;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use betterlite_sdk::router_completion::types::AttemptScope;
-use chrono::Utc;
 use opentelemetry::{Context, context::FutureExt as _};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::answer::{CalledRequest, RequestLog};
-use super::attempt::{Attempts, Shape, events::RoutedSource};
+use super::attempt::{Attempts, Shape, events::routed_source};
 use super::blocked::hook_answer;
 use super::failed::{CreateExit, FailedCreate};
 use super::handler::{CreateState, Planned};
@@ -71,8 +72,8 @@ fn steps(
         }),
     };
     let shared = &server.shared;
-    let table = calls.call_types;
-    let executor = table
+    let executor = calls
+        .call_types
         .executors
         .executor(CALL_TYPE)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
@@ -81,7 +82,7 @@ fn steps(
         .iter()
         .any(|key| hooked.data.contains_key(*key));
     let routing = (shared.router_views.current().is_some() || read_through.is_some() && !direct)
-        .then(|| responses_routing(Arc::clone(&shared.router), table, scope.clone()));
+        .then(|| responses_routing(Arc::clone(&shared.router), &calls));
     let parts = MessagesCallParts {
         dispatch: Arc::new(Direct {
             executor,
@@ -109,22 +110,21 @@ pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &Crea
         cache: Arc::clone(&state.cache),
         logging: Arc::clone(&hooked.logging),
         failure: Arc::clone(&failure.exit),
-        kept: Mutex::default(),
-        outputs: Mutex::default(),
+        state: AsyncMutex::default(),
+        logged: Arc::default(),
+        call_id: id.clone(),
     });
     let streaming = hooked.data.get("stream").and_then(JsonValue::as_bool) == Some(true);
     exit.defer_for_guardrails(&hooked.logging, streaming).await;
     let outcome = invoke(&mut hooked, &id, &failure, &attempts, streaming).await?;
-    let kept = attempts
-        .kept
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .ok_or_else(|| Box::new(internal("missing Responses attempt")))?;
+    let Some(kept) = attempts.state.lock().await.kept.take() else {
+        return Err(Box::new(internal("missing Responses attempt")));
+    };
     let log = RequestLog {
         state: Arc::clone(&hooked.logging),
         exit,
         failure: failure.exit,
+        logged: Arc::clone(&attempts.logged),
         bridged: kept.bridged,
         cache: kept.cache.write,
     };
@@ -146,18 +146,16 @@ async fn invoke(
 ) -> Result<MessagesOutcome, Box<Response>> {
     let (route, scope) = steps(&failure.server, hooked)?;
     let admin = auth_is_proxy_admin(&hooked.hooks.key);
-    let context = Context::current_with_value(Arc::clone(attempts));
+    let context = Context::current_with_value(Arc::clone(attempts)).with_value(scope);
     let data = hooked.data.clone();
     let logging = &hooked.logging;
     let stamped = async {
         let called = route.call(data.clone(), admin, Some(logging)).await;
         let outcome = match called {
-            Err(MessagesCallError::UserConfig) => {
-                user_responses(&failure.server, scope, &data).await?
-            }
+            Err(MessagesCallError::UserConfig) => user_responses(&failure.server, &data).await?,
             result => result?,
         };
-        Ok((outcome, Utc::now().fixed_offset()))
+        Ok((outcome, failure.exit.runtime.clock.now()))
     }
     .with_context(context);
     match hooked.hooks.during(&mut hooked.data, id, stamped).await {
@@ -188,7 +186,7 @@ fn served(
         (Shape::Body(body), MessagesOutcome::Message { hidden, .. }) => Ok((body, called, hidden)),
         (selected, MessagesOutcome::Stream { source, hidden }) => {
             let setup = if let Shape::Stream(live) = selected {
-                *live
+                Arc::unwrap_or_clone(live)
             } else {
                 let name = hidden
                     .get("litellm_model_name")
@@ -205,10 +203,7 @@ fn served(
             };
             let live = CreateLive {
                 setup,
-                source: Box::new(RoutedSource {
-                    items: source.items,
-                    attempts,
-                }),
+                source: routed_source(source.items, attempts),
             };
             Ok((ResponsesResult::Live(Box::new(live)), called, hidden))
         }

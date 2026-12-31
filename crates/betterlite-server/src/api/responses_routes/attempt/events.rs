@@ -1,37 +1,34 @@
 use std::mem::take;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, atomic::Ordering};
 
 use crate::app::inference::sdk_hooks::messages::status_class;
 use async_trait::async_trait;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::responses_create_http::service::CreateLive;
+use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_core::api::responses_stream_primitives::{
     error_fields::StreamErrorObject,
     failure::{map_stream_error_to_exception, mid_stream_fallback_eligible},
 };
-use betterlite_error::error::{
-    ErrorClass, ErrorContext, class_message,
-    details::{MidStreamFallbackDetails, MidStreamStatus},
-};
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_redact::secret::Redactor;
+use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
 use betterlite_router::responses_stream_fallback::events::classify;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream, error::GenericError};
+use betterlite_sdk::router_call_contract::{GenericStream, error::GenericError};
 use futures_util::StreamExt as _;
 use opentelemetry::{Context, context::FutureExt as _};
 
 use super::{Answer, Attempts, Shape, attempt_failed, processing::text};
+use crate::api::responses_routes::provider::transport::Source;
 use crate::sse_data_generator::types::ItemStream;
 use crate::stream_chunks::StreamItem;
-use betterlite_router::fallback_observations::headers::ATTEMPTED_FALLBACKS_HEADER;
 
 pub(crate) struct Events {
     source: Option<Box<dyn PayloadSource>>,
-    model: String,
-    provider: String,
-    hidden: HiddenParams,
+    setup: Arc<StreamSetup>,
+    pub(crate) hidden: HiddenParams,
     redactor: Arc<Redactor>,
     generated: String,
     terminal: bool,
@@ -40,69 +37,52 @@ pub(crate) struct Events {
 
 impl Events {
     pub(super) fn project(live: CreateLive, redactor: Arc<Redactor>) -> (Answer, Shape) {
+        let setup = Arc::new(live.setup);
         let event = Self {
             source: Some(live.source),
-            model: live.setup.model.clone(),
-            provider: live.setup.custom_llm_provider.clone(),
+            setup: Arc::clone(&setup),
             hidden: HiddenParams::new(),
             redactor,
             generated: String::new(),
             terminal: false,
             started: false,
         };
-        (
-            Answer::Events(Box::new(event)),
-            Shape::Stream(Box::new(live.setup)),
-        )
-    }
-
-    pub(crate) fn outcome(
-        mut self: Box<Self>,
-        mut hidden: HiddenParams,
-        depth: Option<&Json>,
-    ) -> GenericOutcome {
-        // The generic fallback walker annotates a marker in place of its live stream.
-        if let Some(count @ Json::Number(_)) = depth
-            && let Some(Json::Object(headers)) = hidden.get_mut("additional_headers")
-        {
-            headers.insert(ATTEMPTED_FALLBACKS_HEADER.to_owned(), count.clone());
-        }
-        self.hidden = hidden;
-        GenericOutcome::Stream(self)
+        (Answer::Events(Box::new(event)), Shape::Stream(setup))
     }
 
     async fn rejected(&mut self, class: ErrorClass) -> GenericError {
-        let status = class.metadata().status_code;
-        let message = class_message(&class);
-        let original = GenericError::from(class);
+        let setup = &self.setup;
+        let text = take(&mut self.generated);
         if let Some(attempts) = Context::current().get::<Arc<Attempts>>() {
+            let original = GenericError::from(class.clone());
             attempt_failed(&attempts.failure, &attempts.logging, &original).await;
+            attempts.logged.store(true, Ordering::Relaxed);
+            if matches!(class, ErrorClass::ContentPolicyViolation(_)) {
+                attempts.state.lock().await.pending = Some((class, text));
+                return original;
+            }
         }
-        let context = ErrorContext {
-            message,
-            model: Some(self.model.clone()),
-            provider: Some(self.provider.clone()),
-            max_retries: None,
-            num_retries: None,
-            body_type: None,
-            body_param: None,
-            body_code: None,
-        };
-        GenericError::from(ErrorClass::MidStreamFallback(Box::new(
-            MidStreamFallbackDetails {
-                context,
-                original_status: MidStreamStatus(status),
-                generated_content: take(&mut self.generated),
-                is_pre_first_chunk: !self.started,
-            },
-        )))
+        let provider = Some(setup.custom_llm_provider.as_str());
+        let failure = mid_stream_failure(class, text, !self.started, &setup.model, provider);
+        GenericError::from(failure.class)
     }
 
     fn provider_error(&mut self, fields: &HiddenParams) -> Option<ErrorClass> {
         let kind = text(fields.get("type"))?;
-        let container = match (kind, fields.get("response")) {
-            ("error", _) => fields,
-            ("response.failed", Some(Json::Object(response))) => response,
+        let object = match (kind, fields.get("response")) {
+            ("error", _) => {
+                if let Some(Json::Object(error)) = fields.get("error") {
+                    error
+                } else {
+                    fields
+                }
+            }
+            ("response.failed", Some(Json::Object(response))) => {
+                let Json::Object(error) = response.get("error")? else {
+                    return None;
+                };
+                error
+            }
             ("response.output_text.delta", _) => {
                 if let Some(Json::Text(delta)) = fields.get("delta")
                     && self.generated.len().saturating_add(delta.len())
@@ -114,17 +94,10 @@ impl Events {
             }
             _ => return None,
         };
-        let object = if let Some(Json::Object(error)) = container.get("error") {
-            error
-        } else if kind == "error" {
-            container
-        } else {
-            return None;
-        };
         let class = map_stream_error_to_exception(
             StreamErrorObject::Mapping(object),
-            &self.model,
-            &self.provider,
+            &self.setup.model,
+            &self.setup.custom_llm_provider,
             &self.redactor,
         );
         mid_stream_fallback_eligible(&class, Some(class.metadata().status_code)).then_some(class)
@@ -143,11 +116,7 @@ impl Events {
         self.terminal |= class.terminal;
         self.started |= !class.pre_output;
         if let Some(attempts) = Context::current().get::<Arc<Attempts>>() {
-            attempts
-                .outputs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push_back(bytes.clone());
+            attempts.state.lock().await.outputs.push_back(bytes.clone());
         }
         Ok(Some(bytes))
     }
@@ -207,43 +176,26 @@ impl GenericStream for Events {
     }
 
     fn model(&self) -> Option<String> {
-        Some(self.model.clone())
+        Some(self.setup.model.clone())
     }
 }
 
-pub(in crate::api::responses_routes) struct RoutedSource {
-    pub(in crate::api::responses_routes) items: ItemStream,
-    pub(in crate::api::responses_routes) attempts: Arc<Attempts>,
-}
-
-#[async_trait]
-impl PayloadSource for RoutedSource {
-    async fn next_payload(&mut self) -> Option<Result<Vec<u8>, SourceFailure>> {
-        // A lazy fallback may call the executor while the client is reading.
-        let context = Context::current_with_value(Arc::clone(&self.attempts));
-        let next = self.items.next().with_context(context).await?;
-        let bytes = match next {
-            Ok(StreamItem::Bytes(bytes)) => bytes,
-            Ok(StreamItem::Text(_) | StreamItem::Chunk(_)) => {
-                return Some(Err(SourceFailure::Decode(
-                    "expected a Responses payload".to_owned(),
-                )));
-            }
-            Err(error) => return Some(Err(SourceFailure::Decode(error.message))),
-        };
-        let original = self
-            .attempts
-            .outputs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front();
-        if let Some(payload) = original {
-            return Some(Ok(payload));
+pub(in crate::api::responses_routes) fn routed_source(
+    mut items: ItemStream,
+    attempts: Arc<Attempts>,
+) -> Box<dyn PayloadSource> {
+    // A lazy fallback may call the executor while the client is reading.
+    let context = Context::current_with_value(Arc::clone(&attempts));
+    let payloads = async_stream::try_stream! {
+        while let Some(item) = items.next().with_context(context.clone()).await {
+            let StreamItem::Bytes(bytes) = item.map_err(|error| SourceFailure::Decode(error.message))? else {
+                Err(SourceFailure::Decode("expected a Responses payload".to_owned()))?;
+                break;
+            };
+            let original = attempts.state.lock().await.outputs.pop_front();
+            // A non-streaming fallback supplies the complete response rather than an event.
+            yield original.unwrap_or_else(|| [br#"{"type":"response.completed","response":"#.as_slice(), &bytes, b"}"].concat());
         }
-        // A non-streaming fallback supplies the complete response rather than an event.
-        let mut event = br#"{"type":"response.completed","response":"#.to_vec();
-        event.extend_from_slice(&bytes);
-        event.push(b'}');
-        Some(Ok(event))
-    }
+    };
+    Box::new(Source(payloads.boxed()))
 }

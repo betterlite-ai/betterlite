@@ -1,3 +1,4 @@
+use super::processing::text;
 use super::provider::Provider;
 use crate::app::inference::sdk_hooks::messages::status_class;
 use async_trait::async_trait;
@@ -18,7 +19,6 @@ use betterlite_logging::logging_pre_post::{
     env::{DebugSettings, GlobalFlags, PrePostEnv, TracingSink},
 };
 use betterlite_logging::{logging_privacy::request::Decision, logging_state::LoggingState};
-use betterlite_models::decisions::Json;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -196,11 +196,7 @@ impl Pipeline {
         ) = error.cause.as_ref()
         {
             let headers = failure.headers.iter().filter_map(|(name, value)| {
-                if let Json::Text(text) = value {
-                    Some((name.clone(), text.clone()))
-                } else {
-                    None
-                }
+                text(Some(value)).map(|item| (name.clone(), item.to_owned()))
             });
             let class = cause.error_class(
                 &error.provider,

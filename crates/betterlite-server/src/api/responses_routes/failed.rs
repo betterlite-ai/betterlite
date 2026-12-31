@@ -3,13 +3,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::error::class_message;
+use betterlite_logging::logging_failure::FailureClock as _;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use chrono::Utc;
 
 use super::handler::CreateState;
 use crate::api::llm_api_exception::convert::RouteCallError;
@@ -132,7 +132,7 @@ pub(super) async fn attempt_failed(
         exception: Arc::new(facts),
         traceback: String::new(),
         start_time: None,
-        end_time: Some(Utc::now().fixed_offset()),
+        end_time: Some(exit.runtime.clock.now()),
     };
     exit.log_call(state, report).await;
 }

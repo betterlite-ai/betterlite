@@ -1,12 +1,15 @@
-use std::collections::VecDeque;
-use std::mem::take;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::{collections::VecDeque, mem::take};
 
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create_http::service::StreamSetup;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -18,6 +21,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::cached::{self, Looked, Lookup, StreamCache};
 use super::chat::BridgedReply;
@@ -36,6 +40,7 @@ use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
 
 pub(super) mod events;
+pub(crate) mod policy;
 mod tests;
 use self::events::Events;
 
@@ -44,9 +49,18 @@ pub(super) struct Attempts {
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
     pub(super) cache: CacheStepSlot,
     pub(super) failure: Arc<FailureExit>,
-    pub(super) kept: Mutex<Option<Kept>>,
+    pub(super) state: AsyncMutex<State>,
+    pub(super) logged: Arc<AtomicBool>,
+    pub(super) call_id: String,
     pub(super) logging: Arc<Mutex<LoggingState>>,
-    pub(super) outputs: Mutex<VecDeque<Vec<u8>>>,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) kept: Option<Kept>,
+    outputs: VecDeque<Vec<u8>>,
+    walk: Option<policy::Walk>,
+    pending: Option<(ErrorClass, String)>,
 }
 
 pub(super) struct Kept {
@@ -57,13 +71,10 @@ pub(super) struct Kept {
 
 pub(super) enum Shape {
     Body(ResponsesResult),
-    Stream(Box<StreamSetup>),
+    Stream(Arc<StreamSetup>),
 }
 
-pub(crate) struct Reply {
-    pub(crate) answer: Answer,
-    pub(crate) hidden: HiddenParams,
-}
+type Reply = Result<(Answer, HiddenParams), GenericError>;
 
 pub(crate) enum Answer {
     Body(Json),
@@ -74,9 +85,21 @@ pub(crate) async fn create(
     server: Arc<ServerState>,
     deployment: ChatDeployment,
     request: &GenericRequest,
-) -> Result<Reply, GenericError> {
+) -> Reply {
     let context = Context::current();
     let attempts = context.get::<Arc<Attempts>>().map(Arc::as_ref);
+    if let Some(steps) = attempts
+        && request.args.contains_key("fallback_depth")
+        && let Some((_, run, _)) = &mut steps.state.lock().await.walk
+    {
+        let group = Json::Text(deployment.model_group.clone());
+        run.request.insert("model".to_owned(), group);
+        for key in ["fallback_depth", "input", "litellm_metadata"] {
+            if let Some(value) = request.args.get(key) {
+                run.request.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
     let caller = request.caller.as_deref();
     let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
         .map_err(|error| plain_error(&error.to_string()))?;
@@ -101,7 +124,7 @@ async fn invoke(
     provider: Provider,
     request: &GenericRequest,
     attempts: Option<&Attempts>,
-) -> Result<Reply, GenericError> {
+) -> Reply {
     let sdk = &provider.sdk;
     let args = pre_call_deployment_hook(&sdk.deployment, &request.args, CALL_TYPE)
         .await
@@ -109,14 +132,18 @@ async fn invoke(
     let call = placed(project(&args)?, &provider.deployment);
     let data = transcode(&args).map_err(|error| plain_error(&error.to_string()))?;
     let logging = request.logging.as_ref().map(|log| Arc::clone(&log.state));
-    let streaming = call.stream == Some(true);
-    let looked = lookup(&provider, request, attempts, &data, streaming).await;
-    let call_id = logging.as_ref().map_or_else(String::new, |log| {
-        log.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .litellm_call_id
-            .clone()
-    });
+    let looked = if let Some(steps) = attempts {
+        let input = Lookup {
+            step: cache_step(&steps.cache, &provider.server).await,
+            deployment: &provider.deployment,
+            data: &data,
+            streaming: call.stream == Some(true),
+        };
+        cached::look_up(input, &steps.logging).await
+    } else {
+        Looked::Call(None)
+    };
+    let call_id = attempts.map_or_else(String::new, |steps| steps.call_id.clone());
     let seed = Continuation {
         provider: provider.clone(),
         call_id,
@@ -131,67 +158,42 @@ async fn invoke(
     finish(provider, result, looked_cache, attempts, &data).await
 }
 
-async fn lookup(
-    provider: &Provider,
-    request: &GenericRequest,
-    attempts: Option<&Attempts>,
-    data: &Object,
-    streaming: bool,
-) -> Looked {
-    let (Some(steps), Some(logging)) = (attempts, &request.logging) else {
-        return Looked::Call(None);
-    };
-    let input = Lookup {
-        step: cache_step(&steps.cache, &provider.server).await,
-        deployment: &provider.deployment,
-        data,
-        streaming,
-    };
-    cached::look_up(input, &logging.state).await
-}
-
 async fn finish(
     provider: Provider,
     result: ResponsesResult,
     cache: StreamCache,
     attempts: Option<&Attempts>,
     data: &Object,
-) -> Result<Reply, GenericError> {
+) -> Reply {
     let row = &provider.deployment;
     let server = &provider.server;
-    let index = server
-        .executor
-        .deployments
+    let deployments = &server.executor.deployments;
+    let index = deployments
         .iter()
         .position(|item| item.model_id == row.model_id);
     let priced = Box::pin(processing::priced(server, result, index, data)).await;
-    let (mut reply, shape) = project_reply(priced, Arc::clone(&server.redactor)).await?;
-    let hidden = &mut reply.hidden;
+    let mut hidden = HiddenParams::new();
+    let (answer, shape) = project_reply(priced, Arc::clone(&server.redactor), &mut hidden).await?;
     if let Some(headers) = provider.stream_headers.get() {
-        hidden.insert(
-            "additional_headers".to_owned(),
-            Json::Object(headers.clone()),
-        );
+        let additional = Json::Object(headers.clone());
+        hidden.insert("additional_headers".to_owned(), additional);
     }
     hidden.insert("model_id".to_owned(), Json::Text(row.model_id.clone()));
     hidden.insert("api_base".to_owned(), Json::Text(row.api_base.clone()));
-    hidden.insert(
-        "timeout".to_owned(),
-        transcode(&row.timeout_seconds).map_err(|error| plain_error(&error.to_string()))?,
-    );
+    let timeout =
+        transcode(&row.timeout_seconds).map_err(|error| plain_error(&error.to_string()))?;
+    hidden.insert("timeout".to_owned(), timeout);
     if let Some(steps) = attempts {
-        steps
-            .outputs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        *steps.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept {
+        let mut state = steps.state.lock().await;
+        state.outputs.clear();
+        steps.logged.store(false, Ordering::Relaxed);
+        state.kept = Some(Kept {
             bridged: provider.bridged,
             cache,
             shape,
         });
     }
-    Ok(reply)
+    Ok((answer, hidden))
 }
 
 fn project(args: &RequestMap) -> Result<ResponsesCreateCall, GenericError> {
@@ -205,37 +207,30 @@ fn project(args: &RequestMap) -> Result<ResponsesCreateCall, GenericError> {
 }
 
 async fn project_reply(
-    created: ResponsesResult,
+    mut created: ResponsesResult,
     redactor: Arc<Redactor>,
-) -> Result<(Reply, Shape), GenericError> {
-    let mut hidden = HiddenParams::new();
-    let (answer, shape) = match created {
-        ResponsesResult::Responses(mut stamped) => {
-            let body =
-                transcode(&stamped.response).map_err(|error| plain_error(&error.to_string()))?;
-            hidden = take(&mut stamped.hidden);
-            (
-                Answer::Body(body),
-                Shape::Body(ResponsesResult::Responses(stamped)),
-            )
+    hidden: &mut HiddenParams,
+) -> Result<(Answer, Shape), GenericError> {
+    let body = match created {
+        ResponsesResult::Responses(ref mut stamped) => {
+            *hidden = take(&mut stamped.hidden);
+            transcode(&stamped.response).map_err(|error| plain_error(&error.to_string()))?
         }
-        ResponsesResult::Raw(raw) => {
-            let body =
-                serde_json::from_str(raw.get()).map_err(|error| plain_error(&error.to_string()))?;
-            (Answer::Body(body), Shape::Body(ResponsesResult::Raw(raw)))
+        ResponsesResult::Raw(ref raw) => {
+            serde_json::from_str(raw.get()).map_err(|error| plain_error(&error.to_string()))?
+        }
+        ResponsesResult::Live(stream) => return Ok(Events::project(*stream, redactor)),
+        ResponsesResult::Synthetic(value) => {
+            let live = stream::synthetic(*value)
+                .await
+                .map_err(|error| plain_error(&error.to_string()))?;
+            return Ok(Events::project(live, redactor));
         }
         ResponsesResult::Chat(_) => {
             return Err(GenericError::from(plain_error(
                 "unexpected unadapted chat response",
             )));
         }
-        ResponsesResult::Live(stream) => Events::project(*stream, redactor),
-        ResponsesResult::Synthetic(value) => {
-            let live = stream::synthetic(*value)
-                .await
-                .map_err(|error| plain_error(&error.to_string()))?;
-            Events::project(live, redactor)
-        }
     };
-    Ok((Reply { answer, hidden }, shape))
+    Ok((Answer::Body(body), Shape::Body(created)))
 }
