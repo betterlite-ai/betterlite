@@ -59,6 +59,7 @@ mod service;
 mod standins;
 pub(crate) mod stream_logging;
 mod tests;
+use bridge::logging::message_exception;
 pub(crate) use chat::GatewayChatCompletion;
 pub(crate) use selector::{GatewayMessagesConfig, gateway_selector};
 
@@ -128,8 +129,9 @@ impl MessagesDispatch for GatewayMessagesDispatch {
             logging.clone(),
         )
         .await;
-        if let (Err(error), Some(state)) = (&sent, logging) {
-            self.parts.log_error(&state, error).await;
+        if let (Err(error), Some(state), Some(log)) = (&sent, logging, self.parts.bridge_logging())
+        {
+            log.log_failure(&state, message_exception(error)).await;
         }
         settle(&hooks, &request, sent).await
     }
@@ -183,9 +185,10 @@ impl GatewayRouterMessages {
             Ok(answer) => answer,
             Err(error) => {
                 let failed = context.dispatch(&error);
-                if let Some(state) = &native.logging {
-                    let error_for_log = render::failure(failed.clone());
-                    self.parts.log_error(state, &error_for_log).await;
+                if let (Some(state), Some(wiring)) = (&native.logging, self.parts.bridge_logging())
+                {
+                    let exception = message_exception(&render::failure(failed.clone()));
+                    wiring.log_failure(state, exception).await;
                 }
                 return Err(failed);
             }
@@ -259,8 +262,9 @@ impl GatewayRouterMessages {
     ) -> Result<MessagesCallAnswer, MessagesFailure> {
         let model = call.model.clone();
         let reply = bridge::chat_entry(&self.parts, &self.host, call, logging.clone()).await;
-        if let (Err(error), Some(state)) = (&reply, logging) {
-            self.parts.log_error(&state, error).await;
+        if let (Err(error), Some(state), Some(log)) = (&reply, logging, self.parts.bridge_logging())
+        {
+            log.log_failure(&state, message_exception(error)).await;
         }
         Ok(MessagesCallAnswer {
             answer: reply.map_err(chat_failure)?,

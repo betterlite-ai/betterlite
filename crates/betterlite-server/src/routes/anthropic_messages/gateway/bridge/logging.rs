@@ -110,28 +110,20 @@ impl ChatLog {
     }
 }
 
-impl GatewayParts {
-    pub(in super::super) async fn log_error(
-        &self,
-        state: &Arc<Mutex<LoggingState>>,
-        error: &MessagesCallError,
-    ) {
-        let Some(logging) = self.bridge_logging() else {
-            return;
-        };
-        let exception = if let MessagesCallError::Context(context) = error {
-            failure_facts(CONTEXT_CLASS, context.message.clone(), Some(context.status))
-        } else if let MessagesCallError::Call(failure) = error
-            && let Some(class) = &failure.error_type
-            && class.starts_with(char::is_uppercase)
-        {
-            failure_facts(class, failure.message.clone(), failure.status)
-        } else {
-            call_exception(&error.to_string(), Some(error.status()), &[])
-        };
-        logging.log_failure(state, exception).await;
+pub(in super::super) fn message_exception(error: &MessagesCallError) -> ExceptionFacts {
+    if let MessagesCallError::Context(context) = error {
+        return failure_facts(CONTEXT_CLASS, context.message.clone(), Some(context.status));
     }
+    if let MessagesCallError::Call(failure) = error
+        && let Some(class) = &failure.error_type
+        && class.starts_with(char::is_uppercase)
+    {
+        return failure_facts(class, failure.message.clone(), failure.status);
+    }
+    call_exception(&error.to_string(), Some(error.status()), &[])
+}
 
+impl GatewayParts {
     pub(in super::super) fn bridge_logging(&self) -> Option<&BridgeLogging> {
         self.polyfill
             .as_ref()

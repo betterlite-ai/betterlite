@@ -21,6 +21,7 @@ use secrecy::SecretString;
 use tower::ServiceExt as _;
 
 use super::super::GatewayRouterMessages;
+use super::super::bridge::logging::message_exception;
 use super::super::port::stream::host_stream;
 use super::bridge_log::{fixture, streamed, summary_fixture};
 use super::{
@@ -34,6 +35,7 @@ use crate::api::anthropic_messages_routes::tests::support::{
 use crate::app::inference::router_completion::proxy_seam;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
+use crate::messages_call::{Context, MessagesCallError};
 use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::state_for;
@@ -196,6 +198,21 @@ async fn gateway_failure_log_a_stream_without_state_keeps_the_read_error() {
     assert_eq!(error.message, HttpError::Timeout.to_string());
     assert_eq!(error.status, Some(500));
     assert_eq!((error.kind, error.param, error.code), (None, None, None));
+}
+
+#[test]
+fn gateway_failure_log_a_context_error_keeps_its_class_and_status() {
+    let error = MessagesCallError::Context(Context {
+        status: 503,
+        message: "context editor unavailable".to_owned(),
+    });
+    let exception = message_exception(&error);
+    assert_eq!(exception.class_name, "AnthropicContextManagementError");
+    assert_eq!(exception.status_code, Some(503));
+    assert_eq!(
+        exception.message.as_deref(),
+        Some("context editor unavailable")
+    );
 }
 
 #[rstest]
