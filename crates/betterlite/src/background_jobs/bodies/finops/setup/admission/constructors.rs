@@ -65,8 +65,27 @@ macro_rules! constructors {
                 CallbackName::DatadogLlmObservability => {
                     DatadogLlmObsSettings::resolve(&DatadogLlmObsInit::default(), env).is_ok()
                 }
-                CallbackName::Zerobus => zerobus_configured(env),
-                CallbackName::Clickhouse => clickhouse_configured(env),
+                CallbackName::Zerobus => {
+                    let server = env.get("ZEROBUS_SERVER_ENDPOINT").and_then(|url| url.parse::<Uri>().ok());
+                    let web = server.filter(|endpoint| matches!(endpoint.scheme_str(), Some("http" | "https")));
+                    let workspace = web.as_ref().and_then(Uri::host).and_then(|host| host.split('.').next());
+                    workspace.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+                        && ["ZEROBUS_WORKSPACE_URL", "ZEROBUS_CLIENT_ID", "ZEROBUS_CLIENT_SECRET"]
+                            .into_iter()
+                            .all(present)
+                        && env.get("ZEROBUS_TABLE_NAME").is_some_and(|table| table.split('.').count() == 3)
+                }
+                // NativeTraceStorage checks the raw database name before opening its HTTP connection.
+                CallbackName::Clickhouse => {
+                    let identifier = |name: &String| {
+                        !name.is_empty() && name.bytes().all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
+                    };
+                    let endpoint = env.get(URL_VARIABLE).and_then(|text| text.parse::<Uri>().ok());
+                    env.get(DATABASE_VARIABLE).is_none_or(identifier)
+                        && endpoint.is_some_and(|parsed| {
+                            matches!(parsed.scheme_str(), Some("http" | "https")) && parsed.host().is_some()
+                        })
+                }
             }
         }
     };
@@ -89,42 +108,4 @@ constructors! {
         Braintrust => "BRAINTRUST_API_KEY", Logfire => "LOGFIRE_TOKEN",
         Langtrace => "LANGTRACE_API_KEY", Signoz => "SIGNOZ_INGESTION_ENDPOINT",
     }
-}
-
-fn clickhouse_configured(env: &Env) -> bool {
-    // NativeTraceStorage checks the raw database name before opening its HTTP connection.
-    if let Some(database) = env.get(DATABASE_VARIABLE)
-        && (database.is_empty()
-            || database.contains(|ch: char| ch != '_' && !ch.is_ascii_alphanumeric()))
-    {
-        return false;
-    }
-    env.get(URL_VARIABLE)
-        .and_then(|url| url.parse::<Uri>().ok())
-        .is_some_and(|endpoint| {
-            matches!(endpoint.scheme_str(), Some("http" | "https")) && endpoint.host().is_some()
-        })
-}
-
-fn zerobus_configured(env: &Env) -> bool {
-    let server = env
-        .get("ZEROBUS_SERVER_ENDPOINT")
-        .and_then(|url| url.parse::<Uri>().ok())
-        .filter(|endpoint| matches!(endpoint.scheme_str(), Some("http" | "https")));
-    let workspace = server
-        .as_ref()
-        .and_then(Uri::host)
-        .and_then(|host| host.split('.').next());
-    let keys = [
-        "ZEROBUS_WORKSPACE_URL",
-        "ZEROBUS_CLIENT_ID",
-        "ZEROBUS_CLIENT_SECRET",
-    ];
-    workspace.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-        && keys
-            .iter()
-            .all(|key| env.get(*key).is_some_and(|value| !value.is_empty()))
-        && env
-            .get("ZEROBUS_TABLE_NAME")
-            .is_some_and(|table| table.split('.').count() == 3)
 }

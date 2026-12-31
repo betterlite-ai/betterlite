@@ -34,7 +34,7 @@ litellm_settings:
     let mut settings = raw.convert(&environment_from(&[])).unwrap();
     settings.max_callbacks = 5;
     let names = r#"{"success_callback":["vantage"]}"#;
-    first_sync_in(&settings, &[], names, registry)
+    first_sync_in(&settings, [&[], &[]], names, registry)
 }
 
 fn observability_state(prior: Prior, name: &str, exports: &TestExports) -> CallbackState {

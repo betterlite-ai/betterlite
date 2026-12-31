@@ -56,19 +56,9 @@ fn admitted_with(
     registry: CallbackRegistry,
     env: &[(&str, &str)],
 ) -> [bool; 2] {
-    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
-    let mut state = limited_state(limit, &exports, registry);
-    let config = serde_json::from_str(names).unwrap();
-    let environment = environment_from(env);
-    state
-        .sync_with_environment(Some(&config), &environment)
-        .unwrap();
-    let loggers = &exports.vantage_loggers;
-    [
-        VantageCallbackList::Success,
-        VantageCallbackList::AsyncSuccess,
-    ]
-    .map(|list| loggers.has_registered_in(list))
+    let mut settings = Settings::default();
+    settings.max_callbacks = limit;
+    first_sync_in(&settings, [&[], env], names, registry)
 }
 
 // LiteLLM keeps athina as a synchronous string and dynamodb as an asynchronous one, while a compatible logger takes both
@@ -527,20 +517,23 @@ fn owned_events_decide_again() {
 
 // The first database sync runs before the server registers anything, against the lists startup left
 fn first_sync(settings: &Settings, bind_env: &[(&str, &str)], names: &str) -> [bool; 2] {
-    first_sync_in(settings, bind_env, names, CallbackRegistry::new(100))
+    first_sync_in(settings, [bind_env, &[]], names, CallbackRegistry::new(100))
 }
 
+// Vantage binds with the first environment and the database sync runs with the second
 fn first_sync_in(
     settings: &Settings,
-    bind_env: &[(&str, &str)],
+    [bind_env, sync_env]: [&[(&str, &str)]; 2],
     names: &str,
     registry: CallbackRegistry,
 ) -> [bool; 2] {
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
     let mut state = bound_state(&exports, registry, settings, &environment_from(bind_env));
     let config = serde_json::from_str(names).unwrap();
-    let env = &exports.environment;
-    state.sync_with_environment(Some(&config), env).unwrap();
+    let environment = environment_from(sync_env);
+    state
+        .sync_with_environment(Some(&config), &environment)
+        .unwrap();
     let loggers = &exports.vantage_loggers;
     [
         VantageCallbackList::Success,
@@ -753,11 +746,11 @@ fn refused_yaml_mavvrik_leaves_slots() {
     let success = r#"{"success_callback":["vantage"]}"#;
     let weekly = [("MAVVRIK_FOCUS_FREQUENCY", "weekly")];
     assert_eq!(
-        first_sync_in(&settings, &weekly, success, catalog()),
+        first_sync_in(&settings, [&weekly, &[]], success, catalog()),
         [true, true]
     );
     assert_eq!(
-        first_sync_in(&settings, &[], success, catalog()),
+        first_sync_in(&settings, [&[], &[]], success, catalog()),
         [false, false]
     );
 }
@@ -775,7 +768,7 @@ fn database_rate_limiter_needs_startup_instance() {
         .push("dynamic_rate_limiter_v3".to_owned());
     assert_eq!(first_sync(&settings, &[], limiter), [false, false]);
     assert_eq!(
-        first_sync_in(&settings, &[], limiter, resolved()),
+        first_sync_in(&settings, [&[], &[]], limiter, resolved()),
         [false, false]
     );
 }
@@ -942,7 +935,7 @@ fn startup_constructor_rules(
     assert_eq!(first_sync(&settings, environment, database), [room; 2]);
     let mut registry = CallbackRegistry::new(100);
     register_logger(&mut registry, name, RegistryList::Callbacks);
-    let with_logger = first_sync_in(&settings, environment, database, registry);
+    let with_logger = first_sync_in(&settings, [environment, &[]], database, registry);
     assert_eq!(with_logger, [false; 2]);
 }
 
@@ -966,7 +959,10 @@ litellm_settings:
     let sink = CallbackSink::Logger(Arc::new(TestLogger("generic_api")));
     let _registered = registry.register(identity, sink, RegistryList::Success);
     let names = r#"{"success_callback":["vantage"]}"#;
-    assert_eq!(first_sync_in(&settings, &[], names, registry), [true; 2]);
+    assert_eq!(
+        first_sync_in(&settings, [&[], &[]], names, registry),
+        [true; 2]
+    );
 }
 
 // A configured webhook no YAML list names still takes the slot the registry holds it in
@@ -981,6 +977,6 @@ fn unlisted_webhook_entry_counts() {
     let mut registry = CallbackRegistry::new(100);
     register_logger(&mut registry, "two", RegistryList::Success);
     let names = r#"{"success_callback":["vantage"]}"#;
-    let lists = first_sync_in(&settings, &[], names, registry);
+    let lists = first_sync_in(&settings, [&[], &[]], names, registry);
     assert_eq!(lists, [false, true]);
 }

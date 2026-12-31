@@ -164,12 +164,9 @@ impl Replay {
     // _safe_add_callback_to_list checks the list's own length first and then skips an entry it already holds
     fn add(&mut self, list: CallbackList, item: CallbackEntry) {
         let held = self.lists.iter().filter(|(at, _)| *at == list).count();
-        let listed = self
-            .lists
-            .iter()
-            .any(|(at, found)| *at == list && *found == item);
-        if held < self.capacity && !listed {
-            self.lists.push((list, item));
+        let pair = (list, item);
+        if held < self.capacity && !self.lists.contains(&pair) {
+            self.lists.push(pair);
         }
     }
 

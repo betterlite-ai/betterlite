@@ -9,7 +9,7 @@ use betterlite_logging::finops::pointfive::logger::client::{
     ENV_REFERENCE_PREFIX, POINTFIVE_API_KEY_VARIABLE,
 };
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use serde::Deserialize as _;
 
 use self::constructors::constructible;
@@ -106,6 +106,11 @@ impl<'env> Pending<'env> {
             .map(|own| replayed(own, &lists.entries()))
             .unwrap_or_default();
         let class = |entry: &CallbackEntry| matches!(entry, CallbackEntry::Logger(found) if found.class_name == name);
+        let in_event = |items: &[(CallbackList, CallbackEntry)]| {
+            items
+                .iter()
+                .any(|(list, item)| event.lists().contains(list) && class(item))
+        };
         let fresh = name == CallbackName::DatadogLlmObservability.as_str();
         let cached =
             !fresh && (self.initialized.contains(name) || startup.initialized.contains(name));
@@ -115,19 +120,14 @@ impl<'env> Pending<'env> {
         }
         lists.add_custom_logger(name, event);
         let entries = lists.entries();
-        let built = entries
-            .iter()
-            .any(|(list, entry)| event.lists().contains(list) && class(entry));
+        let built = in_event(&entries);
         if !built && !starts {
             return;
         }
         if !fresh {
             self.initialized.insert(name.to_owned());
         }
-        let exists = startup
-            .lists
-            .iter()
-            .any(|(list, item)| event.lists().contains(list) && class(item));
+        let exists = in_event(&startup.lists);
         let room = self.room(vantage, &entries, (name, event), built || exists);
         self.hold(name, event, room, marks);
         let removed = (event, name.to_owned());
@@ -201,10 +201,8 @@ pub(crate) fn occupancy(
             };
             holds(vantage, *at, entry, list, event) && !counted && !waiting.contains(&class)
         });
-        let count = registered.count();
-        count
-            .saturating_add(listed.len())
-            .saturating_add(waiting.len())
+        let count = registered.count().saturating_add(listed.len());
+        count.saturating_add(waiting.len())
     })
 }
 
@@ -212,18 +210,13 @@ pub(crate) fn occupancy(
 pub(crate) fn pointfive_key(litellm_settings: Option<&JsonValue>, environment: &Env) -> bool {
     let params = litellm_settings.and_then(|settings| settings.get("pointfive_params"));
     let typed = params.and_then(|value| PointFiveInitParams::deserialize(value).ok());
-    let configured = typed.and_then(|parsed| parsed.api_key).map(|key| {
-        let reference = key.expose_secret().strip_prefix(ENV_REFERENCE_PREFIX);
-        let variable = reference.map(str::to_owned);
-        variable.map_or(key, |name| {
-            SecretString::from(environment.get(&name).map_or("", String::as_str))
-        })
+    let present = |name: &str| environment.get(name).is_some_and(|value| !value.is_empty());
+    let configured = typed.and_then(|parsed| parsed.api_key).is_some_and(|key| {
+        let text = key.expose_secret();
+        text.strip_prefix(ENV_REFERENCE_PREFIX)
+            .map_or(!text.is_empty(), present)
     });
-    let present = |key: &SecretString| !key.expose_secret().is_empty();
-    let variable_key = environment.get(POINTFIVE_API_KEY_VARIABLE);
-    let fallback = variable_key.map(|key| SecretString::from(key.as_str()));
-    let chosen = configured.filter(present).or(fallback);
-    chosen.is_some_and(|key| present(&key))
+    configured || present(POINTFIVE_API_KEY_VARIABLE)
 }
 
 // The merged registry can report an async YAML webhook in the synchronous list too.
