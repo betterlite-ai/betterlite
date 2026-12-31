@@ -16,7 +16,9 @@ use betterlite_config::types::Config;
 use rstest::rstest;
 
 use super::super::mount;
-use super::{UPGRADE, answered, assert_live_forward, bare};
+use super::{
+    GOOGLE_KEY, MASTER_BEARER, UPGRADE, answered, assert_caller_headers, assert_live_forward, bare,
+};
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
@@ -112,6 +114,19 @@ async fn a_live_upgrade_reaches_the_socket_layer() {
     request.extensions_mut().insert(ports::key());
     let (status, _body) = answered(&mounted(), request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn removed_key_mappings_stay_out_of_raw_vertex_headers() {
+    let startup = "general_settings:\n  master_key: sk-b3629-master\n  pass_through_endpoints:\n    - path: /mapped\n      target: http://127.0.0.1:9/mapped\n      headers:\n        litellm_user_api_key: X-Pass-Old-Key\n";
+    let headers = [MASTER_BEARER, ("x-pass-old-key", "sk-mapped"), GOOGLE_KEY];
+    assert_caller_headers(
+        startup,
+        r#"{"pass_through_endpoints":[]}"#,
+        &headers,
+        &["x-pass-old-key", "old-key"],
+    )
+    .await;
 }
 
 // with no auth layer the aiplatform handler refuses for its missing AuthContext, which only that handler extracts

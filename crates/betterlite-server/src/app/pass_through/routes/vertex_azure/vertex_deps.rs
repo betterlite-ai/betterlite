@@ -29,7 +29,13 @@ pub(super) fn vertex_deps(ps: &PassThroughState, relay: Arc<dyn VertexRelay>) ->
     VertexRouteDeps {
         key_auth: Arc::new(CallerKeyAuth {
             server: Arc::clone(&ps.routes.server),
-            startup: sections.auth_headers.custom_key_header_name.clone(),
+            startup: sections
+                .auth_headers
+                .custom_key_header_name
+                .iter()
+                .chain(mapped_names(&sections.auth_headers))
+                .map(|name| name.to_lowercase())
+                .collect(),
             auth: Arc::<KeyAuthAdapter>::clone(&ports.key_auth),
         }),
         store_access: Arc::<VectorAccessAdapter>::clone(&ports.vector_access),
@@ -69,8 +75,8 @@ fn resolution(ps: &PassThroughState) -> VertexResolution {
     }
 }
 
-// operator_caller_key_names reads only the caller key mapping, so the endpoint's literal header values stay behind
-pub(super) fn endpoint_headers(settings: &AuthHeaderSettings) -> Vec<JsonObject> {
+// Both the raw x-pass- forwarder and the Vertex header filter must exclude the startup mappings after reload.
+fn mapped_names(settings: &AuthHeaderSettings) -> impl Iterator<Item = &String> {
     settings
         .pass_through_endpoints
         .iter()
@@ -81,6 +87,11 @@ pub(super) fn endpoint_headers(settings: &AuthHeaderSettings) -> Vec<JsonObject>
                 .as_ref()?
                 .get(MAPPED_ROUTE_CALLER_KEY_HEADER)
         })
+}
+
+// operator_caller_key_names reads only the caller key mapping, so the endpoint's literal header values stay behind
+pub(super) fn endpoint_headers(settings: &AuthHeaderSettings) -> Vec<JsonObject> {
+    mapped_names(settings)
         .map(|name| {
             JsonObject::from([(
                 MAPPED_ROUTE_CALLER_KEY_HEADER.to_owned(),

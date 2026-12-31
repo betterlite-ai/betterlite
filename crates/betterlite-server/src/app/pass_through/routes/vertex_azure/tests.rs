@@ -326,6 +326,15 @@ async fn registration_the_caller_key_headers_stay_home_after_both_key_checks(
     #[case] headers: &[(&str, &str)],
     #[case] dropped: &[&str],
 ) {
+    assert_caller_headers(config, reloaded, headers, dropped).await;
+}
+
+async fn assert_caller_headers(
+    config: &str,
+    reloaded: &str,
+    headers: &[(&str, &str)],
+    dropped: &[&str],
+) {
     let server = server_for(config);
     reload_general(&server, reloaded).await;
     let ps = PassThroughState::new(&server).unwrap();
