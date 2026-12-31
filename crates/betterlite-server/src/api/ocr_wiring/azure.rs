@@ -8,7 +8,7 @@ use betterlite_azure::azure_client_secret::authority::normalize_authority;
 use betterlite_azure::azure_client_secret::provider::ProviderCache;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::azure_default_chain::{
-    environment::ChainEnvironment, native::NativeGrants, provider::ProviderRequest,
+    environment::ChainEnvironment as Env, native::NativeGrants, provider::ProviderRequest,
 };
 use betterlite_azure::azure_hosted_identity::request::HostedIo;
 use betterlite_azure::azure_managed_identity::environment::ManagedIdentityEnvironment;
@@ -36,7 +36,7 @@ use crate::redis_cloud_auth::azure_http::AzureIo;
 use crate::redis_cloud_auth::azure_runtime::ProductionClock;
 use crate::shared_ports::secrets::azure::ProductionAzureTokens;
 use crate::state::ServerState;
-use crate::state::azure_runtime::{Built, ClockedHost, EmbeddingSources, sdk_provider, valid};
+use crate::state::azure_runtime::{Built, ClockedHost, EmbeddingSources, issue, uses_host, valid};
 
 pub(super) struct Azure {
     pub(super) server: Arc<ServerState>,
@@ -168,25 +168,24 @@ impl Sources {
 }
 
 impl EmbeddingSources {
-    fn exchange(&self, environment: &ChainEnvironment) -> Result<AzureOidcExchange, SourceFailure> {
+    fn exchange(&self, env: &Env, active: bool) -> Result<AzureOidcExchange, SourceFailure> {
         let mut settings = Settings::default();
-        if let Some(host) = &environment.authority_host {
-            settings.azure_authority_host = valid(normalize_authority(host))?;
+        if active && let Some(authority) = &env.authority_host {
+            settings.azure_authority_host = valid(normalize_authority(authority))?;
         }
-        let oidc = Arc::clone(&self.grants.http);
-        let time_source = Arc::clone(&self.grants.oidc_clock);
-        let env = BTreeMap::new();
-        valid(AzureOidcExchange::new(settings, env, oidc, time_source))
+        let http = Arc::clone(&self.grants.http);
+        let clock = Arc::clone(&self.grants.oidc_clock);
+        let values = BTreeMap::new();
+        valid(AzureOidcExchange::new(settings, values, http, clock))
     }
     pub(crate) fn refresh(&self, scope: &str, kind: Option<AzureCredentialType>) -> Built<'static> {
         let (grants, live) = (&self.grants, &self.live);
         let sections = &live.server.config.sections;
-        let environment =
-            ChainEnvironment::from_settings(&sections.azure_default_chain, &live.environment);
+        let env = Env::from_settings(&sections.azure_default_chain, &live.environment);
+        let managed = &ManagedIdentityEnvironment::from_lookup(&live.environment);
         let sdk = &grants.sdk;
         let (transport, clock) = (&*grants.http, &*grants.clock);
-        let client = Arc::clone(&grants.http);
-        let time = Arc::clone(&grants.clock);
+        let (client, time) = (Arc::clone(&grants.http), Arc::clone(&grants.clock));
         let cache = ProviderCache::new(client, time, sections.azure_client_secret.clone());
         let native = NativeGrants {
             transport: Arc::<dyn AzureIo>::clone(&grants.http),
@@ -195,8 +194,8 @@ impl EmbeddingSources {
             files: &*sdk.files,
             ids: Arc::clone(&sdk.ids),
             token_files: &*sdk.tokens,
-            exchange: &self.exchange(&environment)?,
-            managed_environment: &ManagedIdentityEnvironment::from_lookup(&live.environment),
+            exchange: &self.exchange(&env, uses_host(&env, managed, kind)?)?,
+            managed_environment: managed,
             host: &ClockedHost((sdk.host)(live.environment.clone()), clock),
             hosted: HostedIo {
                 transport,
@@ -211,12 +210,12 @@ impl EmbeddingSources {
                 clock,
             },
             password_transport: transport,
-            authority_host: environment.authority_host.clone(),
+            authority_host: env.authority_host.clone(),
         };
-        sdk_provider(&ProviderRequest {
+        issue(&ProviderRequest {
             scope: Some(scope),
             credential: kind,
-            environment: &environment,
+            environment: &env,
             grants: &native,
         })
     }
@@ -272,7 +271,6 @@ impl CredentialSources for Sources {
 }
 
 pub(crate) struct TokenGrant<F>(pub(crate) F);
-
 impl<F: Fn() -> Option<SecretString> + Send + Sync> CallableTokenProvider for TokenGrant<F> {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
         let token = (self.0)().ok_or_else(|| ProviderFailure {

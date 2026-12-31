@@ -34,7 +34,6 @@ pub(crate) struct Credentials {
     base: Option<String>,
     azure: Option<Row>,
 }
-
 impl Credentials {
     pub(crate) fn at(index: usize, aws: &Aws, azure: &Azure, base: Option<String>) -> Option<Self> {
         let (region, endpoint) = aws.embedding_targets.get(index)?;
@@ -51,7 +50,6 @@ impl Credentials {
             azure: Some(identity),
         })
     }
-
     pub(crate) async fn apply(
         &self,
         server: &Arc<Server>,
@@ -84,7 +82,6 @@ impl Credentials {
         }
         Ok(aws)
     }
-
     async fn bedrock_base(&self, live: &LiveSecrets, region: &str) -> Result<String, Error> {
         let read = live.secret_str("AWS_BEDROCK_RUNTIME_ENDPOINT");
         let endpoint = read.await.map_err(internal)?;
@@ -119,8 +116,7 @@ async fn foundry(server: &Arc<Server>, params: Row, end: Instant) -> Key {
     let capacity = Arc::clone(&azure.capacity);
     let permit = capacity.acquire_owned().await.map_err(internal)?;
     let init = azure.grants.get_or_try_init(|| async {
-        let client = server.shared.client.clone();
-        let runtime = Handle::current();
+        let (client, runtime) = (server.shared.client.clone(), Handle::current());
         let handle = runtime.clone();
         let http = Arc::new(AzureHttp { runtime, client });
         let sdk = Sdk {
@@ -188,7 +184,6 @@ impl Scheduler for EmbeddingSources {
         }
     }
 }
-
 impl ImdsTransport for EmbeddingSources {
     fn get(&self, request: &MetadataRequest) -> io::Result<MetadataResponse> {
         let left = self.end.saturating_duration_since(Instant::now());

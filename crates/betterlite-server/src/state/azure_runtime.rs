@@ -11,19 +11,21 @@ use betterlite_azure::{
     azure_certificate::{assertion::IdSource, credential::FileReader},
     azure_client_secret::{ClientSecretInput, provider::ProviderCache, transport::Clock},
     azure_default_chain::{
-        chain::Link,
+        environment::ChainEnvironment as Env,
         error::DefaultChainError as ChainError,
-        grant::{ClientSecretRecord, Grant, UsernamePasswordRecord},
-        native::{NativeGrant, NativeGrants},
+        grant::{ClientSecretRecord, Grant, Grants, UsernamePasswordRecord},
+        plan::missing_workload_arguments,
         provider::{ProviderInner, ProviderRequest, get_azure_ad_token_provider},
+        selection::{Selection, selection},
     },
+    azure_managed_identity::environment::ManagedIdentityEnvironment as Managed,
     azure_managed_identity::runtime::{Scheduler, TokenFiles},
     azure_managed_identity::selection::select,
     azure_username_password::{UsernamePasswordInput, provider::UsernamePasswordProvider},
     credentials::source::{CallableTokenProvider, CredentialSources, SourceFailure},
     oidc_exchange::{AzureOidcExchange, OidcExchangeError, OidcExchangeInput, transport as oidc},
 };
-use betterlite_config::sections::azure_default_chain::AzureCredentialType::DefaultAzureCredential;
+use betterlite_config::sections::azure_default_chain::AzureCredentialType as Kind;
 use betterlite_config::sections::foundry_credentials::{
     API_BASE_VAR as FOUNDRY_API_BASE_VARIABLE, API_KEY_VAR as FOUNDRY_API_KEY_VARIABLE,
 };
@@ -135,7 +137,6 @@ pub(crate) struct EmbeddingGrants {
     pub(crate) clock: Arc<dyn Clock>,
     authority: String,
 }
-
 impl EmbeddingGrants {
     pub(crate) fn new<Time: Clock + oidc::Clock + 'static>(
         server: &ServerState,
@@ -144,13 +145,11 @@ impl EmbeddingGrants {
         sdk: Sdk,
     ) -> Result<Self, OidcExchangeError> {
         let sections = &server.config.sections;
-        let settings = sections.azure_oidc_exchange.clone();
-        let authority = settings.azure_authority_host.clone();
+        let settings = &sections.azure_oidc_exchange;
         let env = server.shared.environment.clone();
-        let oidc = Arc::clone(&http);
-        let exchange = AzureOidcExchange::new(settings, env, oidc, Arc::<Time>::clone(&clock))?;
-        let service = sections.azure_client_secret.clone();
-        let transport = Arc::clone(&http);
+        let (oidc, timer) = (Arc::clone(&http), Arc::clone(&clock));
+        let exchange = AzureOidcExchange::new(settings.clone(), env, oidc, timer)?;
+        let (service, transport) = (sections.azure_client_secret.clone(), Arc::clone(&http));
         let cache = ProviderCache::new(transport, Arc::<Time>::clone(&clock), service);
         Ok(Self {
             sdk,
@@ -159,9 +158,27 @@ impl EmbeddingGrants {
             oidc_clock: Arc::<Time>::clone(&clock),
             http,
             clock,
-            authority,
+            authority: settings.azure_authority_host.clone(),
         })
     }
+}
+
+pub(crate) fn uses_host(env: &Env, mi: &Managed, ty: Option<Kind>) -> Result<bool, SourceFailure> {
+    let pick = ty.or(env.credential);
+    let kind = pick.unwrap_or_else(|| env.infer_credential_type());
+    let identity = || valid(select(mi, env.client_id.as_deref(), false));
+    if kind == Kind::DefaultAzureCredential {
+        if let Selection::All = valid(selection(&env.token_credentials))? {
+            identity()?;
+        }
+        return Ok(true);
+    }
+    let deploy = kind == Kind::DeploymentIdentityCredential;
+    if deploy || (kind == Kind::ManagedIdentityCredential && env.client_id.is_some()) {
+        let explicit = deploy && missing_workload_arguments(env).is_empty();
+        return Ok(explicit || identity()?.workload.is_some());
+    }
+    Ok(kind == Kind::WorkloadIdentityCredential)
 }
 
 pub(crate) struct EmbeddingSources {
@@ -169,11 +186,9 @@ pub(crate) struct EmbeddingSources {
     pub(crate) grants: Arc<EmbeddingGrants>,
     pub(crate) end: Instant,
 }
-
 type Provider<'call> = Arc<dyn CallableTokenProvider + 'call>;
 pub(crate) type Built<'call> = Result<Provider<'call>, SourceFailure>;
 const UNAVAILABLE: &str = "Azure credential unavailable";
-
 pub(crate) fn valid<T, E>(result: Result<T, E>) -> Result<T, SourceFailure> {
     result.map_err(|_error| SourceFailure {
         class: "ValueError".to_owned(),
@@ -181,7 +196,6 @@ pub(crate) fn valid<T, E>(result: Result<T, E>) -> Result<T, SourceFailure> {
         message: UNAVAILABLE.to_owned(),
     })
 }
-
 impl CredentialSources for EmbeddingSources {
     fn client_secret(&self, record: &ClientSecretRecord) -> Built<'_> {
         let input = ClientSecretInput {
@@ -222,19 +236,12 @@ impl CredentialSources for EmbeddingSources {
         self.refresh(scope, None)
     }
     fn default_credential<'call>(&'call self, scope: &'call str) -> Option<Provider<'call>> {
-        self.refresh(scope, Some(DefaultAzureCredential)).ok()
+        self.refresh(scope, Some(Kind::DefaultAzureCredential)).ok()
     }
 }
 
-type Request<'call> = ProviderRequest<'call, 'call, NativeGrants<'call, ClockedHost<'call>>>;
-pub(crate) fn sdk_provider(request: &Request<'_>) -> Built<'static> {
+pub(crate) fn issue<G: Grants>(request: &ProviderRequest<'_, '_, G>) -> Built<'static> {
     let provider = get_azure_ad_token_provider(request).map_err(construction)?;
-    if let ProviderInner::Chain(chain) = &provider.inner
-        && let Some(Link::ManagedIdentity(NativeGrant::ManagedIdentity(last))) = chain.links.last()
-    {
-        let id = last.client_id.as_deref();
-        valid(select(last.environment, id, last.exclude_workload_identity))?;
-    }
     let token = sdk_token(provider.inner);
     Ok(Arc::new(TokenGrant(move || token.clone())))
 }
