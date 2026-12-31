@@ -41,6 +41,7 @@ description: >-
   /worker_pid ignored.
 scope:
   paths:
+    - "crates/betterlite-server-mcp/src/mcp_toolsets_and_sessions.rs"
     - crates/betterlite-server/src/app/mcp.rs
     - crates/betterlite-server/src/app/mcp/gateway_sessions.rs
     - crates/betterlite-server/src/app/mcp/gateway_sessions/**
