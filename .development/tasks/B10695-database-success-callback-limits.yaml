@@ -158,5 +158,5 @@ out_of_scope:
 pitfalls:
   - Returning false from initializes for athina loses its synchronous slot unless registration takes the plain name path.
   - Stored Vantage settings let manual exports succeed even when both lists rejected Vantage.
-budget: {max_changed_lines: 1300, max_new_expects: 0}
+budget: {max_changed_lines: 1150, max_new_expects: 0}
 review_level: standard
