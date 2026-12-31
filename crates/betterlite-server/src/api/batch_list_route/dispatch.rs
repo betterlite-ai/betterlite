@@ -58,7 +58,11 @@ pub(super) async fn list_model_or_target(
             match authorized_credentials(Some(&catalog), &grants, model, caller, "batch listing")
                 .await
             {
-                Ok(credentials) => list_model_page(state, input, model, credentials).await,
+                Ok(credentials) => {
+                    let provider = credentials::text_field(&credentials, "custom_llm_provider");
+                    let named = provider.unwrap_or_else(|| String::from("openai"));
+                    list_credential_page(state, input, &named, credentials, Some(model)).await
+                }
                 Err(error) => credentials::failure_response(error, model),
             }
         }
@@ -152,16 +156,6 @@ fn credential_input(
         provider_input.vertex = Some((batch_transport(&state.server, ApiLimits::default()), data));
     }
     provider_input
-}
-async fn list_model_page(
-    state: &BatchListRouteState,
-    input: &BatchListRouteInput,
-    model: &str,
-    credentials: JsonObject,
-) -> Response {
-    let provider = credentials::text_field(&credentials, "custom_llm_provider")
-        .unwrap_or_else(|| String::from("openai"));
-    list_credential_page(state, input, &provider, credentials, Some(model)).await
 }
 pub(super) async fn list_provider_page(
     state: &BatchListRouteState,

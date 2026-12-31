@@ -30,8 +30,7 @@ use betterlite_router::deployment_credentials::selection::{
 };
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::api::proxy_endpoint_support::CREDENTIAL_FIELDS;
 use crate::auth::entity_model_access::EntityModelRule;
@@ -106,12 +105,13 @@ pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box
 
 // the deployment's id inside its own group, so a twin id another group pushed later never answers
 fn group_fields(shared: &Shared, id: &str, group: &str) -> Result<JsonObject, Box<ProxyException>> {
-    let unavailable = || Box::new(failed(&"Vertex deployment no longer active"));
-    let router = shared.router.get().ok_or_else(unavailable)?;
-    let catalog = router.catalog_snapshot();
-    let mut rows = catalog.models.iter().filter(|row| row.id() == Some(id));
-    let row = rows.find(|row| row.model_name == group && !is_deployment_blocked(row));
-    let selected = held_deployment(row.ok_or_else(unavailable)?).map_err(|error| failed(&error))?;
+    let catalog = shared.router.get().map(|router| router.catalog_snapshot());
+    let rows = catalog.iter().flat_map(|live| live.models.iter());
+    let mut pinned = rows.filter(|row| row.id() == Some(id) && row.model_name == group);
+    let Some(row) = pinned.find(|row| !is_deployment_blocked(row)) else {
+        return Err(Box::new(failed(&"Vertex deployment no longer active")));
+    };
+    let selected = held_deployment(row).map_err(|error| failed(&error))?;
     selected_fields(shared, &selected)
 }
 
