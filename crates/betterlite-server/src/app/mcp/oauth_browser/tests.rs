@@ -1,20 +1,24 @@
 #![cfg(test)]
 
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::gateway_dcr::contracts::TOKEN_EXCHANGE_GRANT_TYPE;
+use futures_util::stream;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 use url::Url;
 
@@ -166,7 +170,7 @@ struct AuthError {
     #[serde(rename = "type")]
     kind: String,
     code: String,
-    param: String,
+    param: Option<String>,
 }
 
 #[tokio::test]
@@ -192,7 +196,7 @@ async fn provider_header_alone_returns_the_builders_auth_error() {
     );
     assert_eq!(denial.error.kind, "auth_error");
     assert_eq!(denial.error.code, "401");
-    assert_eq!(denial.error.param, "None");
+    assert_eq!(denial.error.param.as_deref(), Some("None"));
 }
 
 #[tokio::test]
@@ -229,6 +233,30 @@ async fn a_key_created_session_is_visible_to_cookie_authorization() {
             .query_pairs()
             .any(|(key, value)| key == "client_id" && value == "docs-client")
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_session_upload_times_out_during_key_auth() {
+    let state = state_for(&config());
+    let app = mount_public(Router::new(), &state);
+    let request = Request::post(SESSION)
+        .header(header::AUTHORIZATION, format!("Bearer {MASTER}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from_stream(stream::pending::<
+            Result<Bytes, Infallible>,
+        >()))
+        .unwrap();
+    let response = timeout(Duration::from_secs(31), app.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let denial: Denial = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(denial.error.code, "408");
+    assert_eq!(denial.error.kind, "invalid_request_error");
+    assert_eq!(denial.error.message, "request timed out");
+    assert_eq!(denial.error.param, None);
 }
 
 fn location(response: &Response) -> Url {

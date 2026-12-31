@@ -13,7 +13,9 @@ use betterlite_server_mcp::mcp::{
 use self::ports::{Redirects, TemporaryServers};
 use super::oauth_flows::{gateway::claim_authority, request::with_request_context};
 use super::state::McpState;
-use crate::routes::{key_auth::with_key_auth, team_create::engine::fresh_cipher};
+use crate::routes::{
+    key_auth::with_key_auth, team_create::engine::fresh_cipher, with_request_timeout,
+};
 use crate::state::ServerState;
 
 pub(super) fn router(mcp: &McpState, state: &Arc<ServerState>) -> Router {
@@ -38,7 +40,7 @@ pub(super) fn router(mcp: &McpState, state: &Arc<ServerState>) -> Router {
         .route_layer(context)
         .route_layer(Extension(Arc::clone(state)));
     // Only session creation needs the key layer. Browser navigation can authenticate by cookie.
-    with_key_auth(session.router(), state).merge(public)
+    with_request_timeout(with_key_auth(session.router(), state).merge(public))
 }
 
 fn browser(mcp: &McpState, state: &ServerState) -> Router {
