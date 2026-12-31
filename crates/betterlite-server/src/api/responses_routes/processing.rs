@@ -187,8 +187,8 @@ pub(super) async fn answered(
     }
     headers.response_cost =
         header_cost(hidden, &called.hooked.data).filter(|cost| is_truthy(Some(cost)));
-    let state = &called.log.state;
-    let view = header_view(&state.lock().unwrap_or_else(PoisonError::into_inner));
+    let log_state = &called.log.state;
+    let view = header_view(&log_state.lock().unwrap_or_else(PoisonError::into_inner));
     match view {
         Ok(logging) => headers.logging = Some(logging),
         Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
