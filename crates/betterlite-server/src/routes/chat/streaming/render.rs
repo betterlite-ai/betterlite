@@ -208,7 +208,7 @@ pub(super) async fn next_batch(
     let read = match upstream.next().await {
         Some(Err(StreamReadError::Provider(failure))) => return Ok(Batch::Failed(failure)),
         Some(Err(StreamReadError::Transport(error))) => Err(timed_out(error)),
-        Some(Err(StreamReadError::Connection(error))) => Err(io::Error::other(error)),
+        Some(Err(StreamReadError::Connection(error))) => return Err(io::Error::other(error)),
         Some(Ok(bytes)) => Ok(Some(bytes)),
         None => Ok(None),
     };
