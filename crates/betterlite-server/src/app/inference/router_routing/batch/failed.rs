@@ -5,12 +5,19 @@ use betterlite_error::openai::sdk_body;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 
+// an exception attribute's name and its value, in the order vars() lists them
+type Fields = Vec<(&'static str, JsonValue)>;
+
 // jsonable_encoder's vars() of the exception: LiteLLM's and openai's APIError attributes, without httpx's response and request objects
 pub(super) fn failed_item(error: &GenericError) -> Result<JsonMap, serde_json::Error> {
     let class = error.class();
     let message = class_message(&class);
-    let mut item = common_fields(&class, message.clone())?;
-    item.extend(class_fields(&class, message)?);
+    let mut fields = common_fields(&class, message.clone())?;
+    fields.extend(class_fields(&class, message)?);
+    let mut item: JsonMap = fields
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
     let GenericError::Failed(failure) = error else {
         return Ok(item);
     };
@@ -37,10 +44,10 @@ pub(super) fn failed_item(error: &GenericError) -> Result<JsonMap, serde_json::E
 }
 
 // the attributes every LiteLLM exception and openai.APIError set
-fn common_fields(class: &ErrorClass, message: String) -> Result<JsonMap, serde_json::Error> {
+fn common_fields(class: &ErrorClass, message: String) -> Result<Fields, serde_json::Error> {
     let metadata = class.metadata();
     let retry = metadata.retry;
-    let fields = [
+    let mut fields = vec![
         ("status_code", JsonValue::from(metadata.status_code)),
         ("message", JsonValue::String(message)),
         ("model", serde_json::to_value(metadata.model)?),
@@ -51,20 +58,15 @@ fn common_fields(class: &ErrorClass, message: String) -> Result<JsonMap, serde_j
         ("body", provider_body(class)?),
         ("code", serde_json::to_value(metadata.openai_code)?),
     ];
-    let mut item: JsonMap = fields
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect();
     for (name, field) in [("param", metadata.param), ("type", metadata.error_type)] {
-        let value = match field {
-            WireField::Text(text) => JsonValue::String(text),
-            WireField::Null => JsonValue::Null,
+        match field {
+            WireField::Text(text) => fields.push((name, JsonValue::String(text))),
+            WireField::Null => fields.push((name, JsonValue::Null)),
             // an attribute the exception never set is no key of vars()
-            WireField::Missing(_) => continue,
-        };
-        item.insert(name.to_owned(), value);
+            WireField::Missing(_) => {}
+        }
     }
-    Ok(item)
+    Ok(fields)
 }
 
 // openai.APIError's body: the provider's error object, whose type, param and code the class keeps
@@ -75,26 +77,21 @@ fn provider_body(class: &ErrorClass) -> Result<JsonValue, serde_json::Error> {
 }
 
 // what each exception class sets past the common attributes
-fn class_fields(class: &ErrorClass, message: String) -> Result<JsonMap, serde_json::Error> {
-    let mut fields = JsonMap::new();
-    match class {
+fn class_fields(class: &ErrorClass, message: String) -> Result<Fields, serde_json::Error> {
+    let fields = match class {
         ErrorClass::RateLimit(details) => {
-            fields.insert("request_id".to_owned(), JsonValue::Null);
-            fields.insert(
-                "category".to_owned(),
-                serde_json::to_value(details.category)?,
-            );
-            let dimension = serde_json::to_value(details.dimension)?;
-            fields.insert("rate_limit_type".to_owned(), dimension);
             // the headers= the error was raised with, never the provider's answer headers
             let explicit = Some(&details.headers).filter(|headers| !headers.is_empty());
-            fields.insert("headers".to_owned(), serde_json::to_value(explicit)?);
-            fields.insert("detail".to_owned(), JsonValue::String(message));
+            vec![
+                ("request_id", JsonValue::Null),
+                ("category", serde_json::to_value(details.category)?),
+                ("rate_limit_type", serde_json::to_value(details.dimension)?),
+                ("headers", serde_json::to_value(explicit)?),
+                ("detail", JsonValue::String(message)),
+            ]
         }
         // litellm.Timeout keeps the headers= it was handed and, as an openai.APITimeoutError, no request_id
-        ErrorClass::Timeout(_) => {
-            fields.insert("headers".to_owned(), JsonValue::Null);
-        }
+        ErrorClass::Timeout(_) => vec![("headers", JsonValue::Null)],
         // openai.APIStatusError reads x-request-id off its response
         ErrorClass::Authentication(_)
         | ErrorClass::NotFound(_)
@@ -107,9 +104,7 @@ fn class_fields(class: &ErrorClass, message: String) -> Result<JsonMap, serde_js
         | ErrorClass::BadGateway(_)
         | ErrorClass::InternalServer(_)
         | ErrorClass::UnsupportedParams(_)
-        | ErrorClass::MidStreamFallback(_) => {
-            fields.insert("request_id".to_owned(), JsonValue::Null);
-        }
+        | ErrorClass::MidStreamFallback(_) => vec![("request_id", JsonValue::Null)],
         // openai.APIError, APIConnectionError and APIResponseValidationError have no request_id, and the rest are no openai errors
         ErrorClass::Api(_)
         | ErrorClass::ApiConnection(_)
@@ -117,7 +112,7 @@ fn class_fields(class: &ErrorClass, message: String) -> Result<JsonMap, serde_js
         | ErrorClass::JsonSchemaValidation(_)
         | ErrorClass::BudgetExceeded(_)
         | ErrorClass::GuardrailRaised(_)
-        | ErrorClass::Unclassified(_) => {}
-    }
+        | ErrorClass::Unclassified(_) => Vec::new(),
+    };
     Ok(fields)
 }
