@@ -103,9 +103,8 @@ pub struct ChatDeployment {
 
 // Managed bases can carry URL credentials in either the authority or the query.
 impl Debug for ChatDeployment {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
-        formatter
-            .debug_struct("ChatDeployment")
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("ChatDeployment")
             .field("model_group", &self.model_group)
             .field("provider", &self.provider)
             .finish_non_exhaustive()
