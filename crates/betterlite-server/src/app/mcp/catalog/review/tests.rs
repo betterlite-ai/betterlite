@@ -131,6 +131,13 @@ async fn review(app: &Router, method: &str, suffix: &str, body: &'static str) ->
     bytes
 }
 
+async fn reject(app: &Router, body: &'static str) -> McpServerTable {
+    let response = review(app, "PUT", "/docs/reject", body).await;
+    let row: McpServerTable = serde_json::from_slice(&response).unwrap();
+    assert_eq!(row.approval_status.as_deref(), Some("rejected"));
+    row
+}
+
 #[tokio::test]
 async fn review_writes_reload_the_registry_serving_the_catalog() {
     let db = AgentDatabase::start().await;
@@ -155,9 +162,8 @@ async fn review_writes_reload_the_registry_serving_the_catalog() {
     review(&app, "DELETE", "/docs/pin", "").await;
     let unpinned = catalog.server("docs").await.unwrap().unwrap();
     assert!(unpinned.pinned_tools.is_none());
-    let rejected = review(&app, "PUT", "/docs/reject", r#"{"review_notes":"revise"}"#).await;
-    let row: McpServerTable = serde_json::from_slice(&rejected).unwrap();
-    assert_eq!(row.approval_status.as_deref(), Some("rejected"));
+    let rejected = reject(&app, r#"{"review_notes":"revise"}"#).await;
+    assert_eq!(rejected.review_notes.as_deref(), Some("revise"));
     assert!(registry.read().await.server_by_id("docs", None).is_none());
     let approved = review(&app, "PUT", "/docs/approve", "").await;
     let active: McpServerTable = serde_json::from_slice(&approved).unwrap();
@@ -166,6 +172,8 @@ async fn review_writes_reload_the_registry_serving_the_catalog() {
     let result = review(&app, "GET", "", "").await;
     let rows: Vec<McpServerTable> = serde_json::from_slice(&result).unwrap();
     assert_eq!(rows.first().unwrap().server_id, "docs");
+    let retained = reject(&app, "{}").await;
+    assert_eq!(retained.review_notes.as_deref(), Some("revise"));
     db.close().await;
 }
 

@@ -80,13 +80,13 @@ impl DbReads for Catalog {
     async fn get_mcp_submissions(&self) -> Result<MCPSubmissionsSummary, McpTableError> {
         table_access::get_mcp_submissions(&self.table()?, &self.mcp.tokens.credentials.cipher).await
     }
+
     async fn approve_mcp_server(
         &self,
         server_id: &str,
         touched_by: &str,
     ) -> Result<McpServerTable, McpTableError> {
-        let cipher = &self.mcp.tokens.credentials.cipher;
-        table_access::approve_mcp_server(&self.table()?, cipher, server_id, touched_by).await
+        Decision::Approve.apply(self, server_id, touched_by).await
     }
     async fn reject_mcp_server(
         &self,
@@ -94,8 +94,8 @@ impl DbReads for Catalog {
         touched_by: &str,
         review_notes: Option<&str>,
     ) -> Result<McpServerTable, McpTableError> {
-        let cipher = &self.mcp.tokens.credentials.cipher;
-        table_access::reject_mcp_server(&self.table()?, cipher, server_id, touched_by, review_notes)
+        Decision::Reject(review_notes)
+            .apply(self, server_id, touched_by)
             .await
     }
     async fn set_mcp_server_pinned_tools(
@@ -132,5 +132,30 @@ impl DbReads for Catalog {
         let bytes = serde_json::to_vec(payload).map_err(ServerWriteError::Json)?;
         let request = serde_json::from_slice(&bytes).map_err(ServerWriteError::Json)?;
         create_if_free(&writes, &credentials.cipher, &request, touched_by).await
+    }
+}
+
+enum Decision<'review> {
+    Approve,
+    Reject(Option<&'review str>),
+}
+
+impl Decision<'_> {
+    async fn apply(
+        self,
+        catalog: &Catalog,
+        server_id: &str,
+        touched_by: &str,
+    ) -> Result<McpServerTable, McpTableError> {
+        let table = catalog.table()?;
+        let cipher = &catalog.mcp.tokens.credentials.cipher;
+        match self {
+            Self::Approve => {
+                table_access::approve_mcp_server(&table, cipher, server_id, touched_by).await
+            }
+            Self::Reject(notes) => {
+                table_access::reject_mcp_server(&table, cipher, server_id, touched_by, notes).await
+            }
+        }
     }
 }
