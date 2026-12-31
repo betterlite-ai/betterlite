@@ -334,6 +334,11 @@ async fn request_secret(server: &Arc<ServerState>, model: &str) -> (StatusCode, 
         .oneshot(request)
         .await
         .unwrap();
+    if response.status().is_client_error() {
+        assert!(!response.headers().contains_key("x-litellm-version"));
+        assert!(!response.headers().contains_key("x-litellm-response-cost"));
+        assert!(!response.headers().contains_key("x-litellm-model-id"));
+    }
     read_json(response).await
 }
 
@@ -355,6 +360,7 @@ async fn router_retries_client_secret() {
         requests
             .iter()
             .all(|request| request.head.contains("Bearer configured-key")
+                && request.head.to_lowercase().contains("x-tenant: voice")
                 && request.body.contains("gpt-4o-realtime-preview"))
     );
 }

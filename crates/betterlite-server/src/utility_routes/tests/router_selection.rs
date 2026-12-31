@@ -96,7 +96,7 @@ async fn router_absent_counts_locally_even_for_a_configured_group() {
     let state = state_for(&config(
         "model_list:\n  - model_name: group\n    litellm_params:\n      model: openai/gpt-4o\n",
     ));
-    router_calls(&state).unwrap();
+    assert!(state.shared.router_calls.get().is_none());
     let app = routes().with_state(Arc::clone(&state));
     let incoming = Request::post("/utils/token_counter?call_endpoint=true")
         .header("content-type", "application/json")
@@ -107,6 +107,7 @@ async fn router_absent_counts_locally_even_for_a_configured_group() {
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let result: TokenCountResponse = serde_json::from_slice(&bytes).unwrap();
     assert!(state.shared.router.get().is_none());
+    assert!(state.shared.router_calls.get().is_none());
     assert_eq!(result.model_used, "group");
     assert!(result.total_tokens > 0);
 }

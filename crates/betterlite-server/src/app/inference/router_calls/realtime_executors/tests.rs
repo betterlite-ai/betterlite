@@ -3,11 +3,15 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
-use betterlite_http_fixture::server::{Serving, serve_each};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use secrecy::SecretString;
@@ -18,16 +22,19 @@ use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::chat_target::tests::upsert;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::app::inference::router_routing::realtime;
-use crate::routes::tests::{empty_config, state_for};
+use crate::proxy_router::handle::RouterHandle;
+use crate::route_read_through::ModelReadThrough;
+use crate::routes::tests::{empty_config, executor_and_shared, state_for};
 use crate::state::ServerState;
 
-pub(crate) fn configured(address: SocketAddr) -> Arc<ServerState> {
+fn voice_config(address: SocketAddr) -> Config {
     let source = format!(
         "model_list:
   - model_name: voice
     litellm_params:
       model: openai/gpt-4o-realtime-preview
       api_key: configured-key
+      extra_headers: {{X-Tenant: voice}}
       api_base: http://{address}
 router_settings:
   retry_after: 0
@@ -41,7 +48,11 @@ router_settings:
     .unwrap();
     config.general_settings.cipher.signing_key =
         Some(SecretString::from("realtime-test".to_owned()));
-    let state = state_for(&config);
+    config
+}
+
+pub(crate) fn configured(address: SocketAddr) -> Arc<ServerState> {
+    let state = state_for(&voice_config(address));
     assert!(install_router(&state, false));
     router_calls(&state).unwrap();
     state
@@ -50,11 +61,15 @@ router_settings:
 pub(crate) fn add_live(state: &ServerState, address: SocketAddr, model: &str) {
     let params =
         format!(r#"{{"model":"{model}","api_key":"live-key","api_base":"http://{address}"}}"#);
+    add_deployment(state, serde_json::from_str(&params).unwrap());
+}
+
+pub(crate) fn add_deployment(state: &ServerState, params: JsonObject) {
     upsert(
         &state.shared.router,
         DeploymentSpec {
             model_name: String::from("fresh"),
-            litellm_params: serde_json::from_str(&params).unwrap(),
+            litellm_params: params,
             model_info: serde_json::from_str(r#"{"id":"live-deployment"}"#).unwrap(),
             extra: JsonObject::new(),
         },
@@ -114,4 +129,146 @@ async fn explicit_credentials_dispatch_directly_without_a_router() {
     let request = upstream.finish().unwrap();
     assert!(request.line.contains("/v1/realtime/transcription_sessions"));
     assert!(request.head.contains("Bearer direct-key"));
+}
+
+struct FirstRouter {
+    handle: Arc<RouterHandle>,
+    config: Config,
+}
+
+#[async_trait]
+impl ModelReadThrough for FirstRouter {
+    async fn attempt_model(&self, model: &str) -> bool {
+        assert_eq!(model, "voice");
+        self.handle
+            .install_from_config(&self.config, false, RouterConstruction::default())
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn first_router_from_read_through_serves_the_retry() {
+    let upstream = answering_upstream(r#"{"value":"found"}"#);
+    let mut server = state_for(&empty_config());
+    let reader = FirstRouter {
+        handle: Arc::clone(&server.shared.router),
+        config: voice_config(upstream.address),
+    };
+    Arc::get_mut(&mut server)
+        .unwrap()
+        .model_read_through
+        .read_through = Some(Arc::new(reader));
+    assert!(server.shared.router.get().is_none());
+    let fields = serde_json::from_str(r#"{"model":"voice","session":{}}"#).unwrap();
+    let route = Route::ClientSecret.call_type();
+    let answer = realtime::send(&server, route, &fields, None).await.unwrap();
+    assert_eq!(answer.status, 200);
+    assert!(server.shared.router.get().is_some());
+    assert!(
+        upstream
+            .finish()
+            .unwrap()
+            .head
+            .contains("Bearer configured-key")
+    );
+}
+
+#[tokio::test]
+async fn user_model_dispatches_with_environment_credentials() {
+    let upstream = answering_upstream(r#"{"value":"direct"}"#);
+    let config = empty_config();
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    shared.cli.user_model = Some(String::from("openai/gpt-realtime"));
+    shared.live_secrets.environment.lock().await.extend([
+        ("OPENAI_API_KEY".to_owned(), "env-key".to_owned()),
+        (
+            "OPENAI_API_BASE".to_owned(),
+            format!("http://{}", upstream.address),
+        ),
+    ]);
+    let server = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    assert!(server.shared.router.get().is_none());
+    let fields = serde_json::from_str(r#"{"model":"openai/gpt-realtime","session":{}}"#).unwrap();
+    let route = Route::ClientSecret.call_type();
+    let answer = realtime::send(&server, route, &fields, None).await.unwrap();
+    assert_eq!(answer.status, 200);
+    assert!(upstream.finish().unwrap().head.contains("Bearer env-key"));
+}
+
+#[tokio::test]
+async fn named_credentials_are_loaded_after_startup_without_overriding_the_base() {
+    let upstream = answering_upstream(r#"{"value":"temporary"}"#);
+    let server = configured("127.0.0.1:1".parse().unwrap());
+    let params = format!(
+        r#"{{"model":"openai/gpt-realtime","api_base":"http://{}","litellm_credential_name":"session"}}"#,
+        upstream.address
+    );
+    add_deployment(&server, serde_json::from_str(&params).unwrap());
+    let item = serde_json::from_str(
+        r#"{"credential_name":"session","credential_info":{},"credential_values":{"api_key":"late-key","api_base":"http://127.0.0.1:1"}}"#,
+    ).unwrap();
+    server.shared.credentials.upsert_credentials(vec![item]);
+    let fields = serde_json::from_str(r#"{"model":"fresh","session":{}}"#).unwrap();
+    let route = Route::ClientSecret.call_type();
+    let answer = realtime::send(&server, route, &fields, None).await.unwrap();
+    assert_eq!(answer.status, 200);
+    assert!(upstream.finish().unwrap().head.contains("Bearer late-key"));
+}
+
+#[tokio::test]
+async fn rate_limited_attempt_cools_before_a_successful_retry() {
+    let limited = serve(
+        reply(
+            "429 Too Many Requests",
+            &[("content-type", "application/json")],
+            r#"{"error":{"message":"slow down"}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let available = answering_upstream(r#"{"value":"ok"}"#);
+    let source = retry_group(limited.address, available.address);
+    let server = installed(&source);
+    let fields = serde_json::from_str(r#"{"model":"voice","session":{}}"#).unwrap();
+    let route = Route::ClientSecret.call_type();
+    let answer = realtime::send(&server, route, &fields, None).await.unwrap();
+    assert_eq!(answer.status, 200);
+    assert!(limited.finish().unwrap().head.contains("Bearer first"));
+    assert!(available.finish().unwrap().head.contains("Bearer second"));
+    let runtime = server.token_limits.as_ref().unwrap();
+    let ids = ["limited".to_owned(), "available".to_owned()];
+    assert_eq!(
+        runtime.cooldowns.local_cooling_ids(&ids).unwrap(),
+        vec!["limited"]
+    );
+}
+
+fn retry_group(limited: SocketAddr, available: SocketAddr) -> String {
+    format!(
+        "model_list:
+  - model_name: voice
+    model_info: {{id: limited}}
+    litellm_params:
+      model: openai/gpt-realtime
+      api_key: first
+      api_base: http://{}
+      weight: 1
+  - model_name: voice
+    model_info: {{id: available}}
+    litellm_params:
+      model: openai/gpt-realtime
+      api_key: second
+      api_base: http://{}
+router_settings:
+  num_retries: 1
+  retry_after: 0
+  cooldown_time: 120
+  allowed_fails: 0
+",
+        limited, available
+    )
 }

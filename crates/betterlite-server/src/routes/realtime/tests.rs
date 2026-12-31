@@ -9,6 +9,7 @@ use axum::response::Response;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_secrets::secret_codec::StoredValue;
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
@@ -46,6 +47,7 @@ async fn router_retries_webrtc() {
         requests
             .iter()
             .all(|request| request.head.contains("Bearer ephemeral")
+                && request.head.to_lowercase().contains("x-tenant: voice")
                 && request.body.contains("gpt-4o-realtime-preview")
                 && request.body.contains("v=0"))
     );
@@ -73,10 +75,13 @@ async fn router_webrtc_live_deployment() {
     assert!(request.head.contains("Bearer ephemeral"));
 }
 
+#[rstest]
+#[case::text(b"v=0\r\n")]
+#[case::invalid_utf8(&[255_u8])]
 #[tokio::test]
-async fn router_unknown_webrtc_model() {
+async fn router_unknown_webrtc_model(#[case] offer_bytes: &'static [u8]) {
     let state = configured("127.0.0.1:1".parse().unwrap());
-    let response = offer(&state, "unknown", Body::from("v=0\r\n")).await;
+    let response = offer(&state, "unknown", Body::from(offer_bytes)).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let body = str::from_utf8(&bytes).unwrap();
