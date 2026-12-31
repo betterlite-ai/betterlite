@@ -1,0 +1,22 @@
+name: bedrock-comprehend-body-not-object
+# A JSON array body answers 400 with the object-shape detail once the region is known.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  AWS_REGION_NAME: us-east-1
+request:
+  method: POST
+  path: /comprehendmedical/DetectPHI
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    - Text
+    - not an object
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

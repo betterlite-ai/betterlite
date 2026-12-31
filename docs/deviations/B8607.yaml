@@ -1,0 +1,9 @@
+task: B8607
+deviations:
+  - what: When the secret manager fails while the AWS region is read, the region counts as unset, so Comprehend Medical answers its no-region 400 and the agent-runtime host uses None.
+    why: LiteLLM's get_secret raises out of the route as a 500; the failure is logged with the variable name instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L139-L150
+  - what: disable_bedrock_agent_runtime_passthrough and the caller-header filter settings (master key, litellm_key_header_name, pass_through_endpoints headers, auth mode flags, custom auth) are read once when the routes are mounted.
+    why: LiteLLM reads proxy_server.general_settings on every request, so a general_settings change written through the config API takes effect at once; betterlite picks it up on the next start.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2497-L2513
+kept_bugs: []
