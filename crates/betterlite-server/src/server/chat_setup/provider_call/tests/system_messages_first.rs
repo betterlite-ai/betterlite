@@ -63,6 +63,7 @@ async fn send_after(router: &Router, overrides: &RuntimeOverrides, stored: Optio
 // the startup value answers the first call, then each stored row answers the call after it, all on one router
 #[rstest]
 #[case::openai_stored_bools("openai/up", "false", SENT_ORDER, ("true", SYSTEM_FIRST), ("false", SENT_ORDER))]
+#[case::openai_stored_false_over_config_true("openai/up", "true", SYSTEM_FIRST, ("false", SENT_ORDER), ("true", SYSTEM_FIRST))]
 #[case::openai_stored_numbers("openai/up", "true", SYSTEM_FIRST, ("0", SENT_ORDER), ("1", SYSTEM_FIRST))]
 #[case::openai_stored_text_false_is_truthy("openai/up", "false", SENT_ORDER, (r#""false""#, SYSTEM_FIRST), ("false", SENT_ORDER))]
 #[case::openai_stored_empty_text_is_falsy("openai/up", "true", SYSTEM_FIRST, (r#""""#, SENT_ORDER), ("true", SYSTEM_FIRST))]
