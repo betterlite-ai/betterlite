@@ -39,9 +39,13 @@ pub(super) struct Pinning {
 
 pub(super) async fn pin_state<'call>(
     ports: &Arc<Ports>,
+    server: &MCPServer,
     auth: &'call Auth,
 ) -> ToolListState<Pinning, impl GuardrailHook + Send + Sync + 'call> {
-    let scan = ports.scan().await;
+    let mut scan = ports.scan().await;
+    // A reload between lookup and scanning can change which credentials the selected server forwards.
+    scan.upstream_credential_names
+        .extend(server.fields.extra_headers.iter().flatten().cloned());
     let base = list_state(Arc::clone(ports), Some(auth));
     let pinning = Pinning {
         inner: base.ports,
@@ -93,8 +97,7 @@ pub(super) async fn fetch<H: GuardrailHook + Send + Sync>(
     Box::pin(fetch_pinnable_tool_catalog(state, server, input, auth)).await
 }
 
-// The REST catalog helper also requires its acting-user, OAuth and filtering ports.
-// Only list_server_tools needs pin-specific handling. Keep every other operation on the shared ports.
+// Only list_server_tools needs pin-specific handling. Keep the other operations on the shared ports.
 macro_rules! forward {
     (async $name:ident($($arg:ident: $ty:ty),*) -> $result:ty) => {
         async fn $name(&self, $($arg: $ty),*) -> $result {

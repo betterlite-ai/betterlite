@@ -18,7 +18,7 @@ use betterlite_server_mcp::mcp::catalog_guard::guard::{
     GuardrailCallContext, GuardrailFailure, GuardrailHook,
 };
 use betterlite_server_mcp::mcp::catalog_views::ports::CatalogHealth as _;
-use betterlite_server_mcp::mcp::submission_review::RegistryView as _;
+use betterlite_server_mcp::mcp::submission_review::{RegistryReload as _, RegistryView as _};
 use rmcp::{
     RoleServer, ServerHandler,
     model::{
@@ -106,7 +106,7 @@ impl GuardrailHook for Scan {
     }
 }
 
-fn pin_request(specific: Option<&str>) -> Request {
+fn pin_request(specific: Option<&str>, rotated: bool) -> Request {
     let mut request = HttpRequest::post("/v1/mcp/server/docs/pin")
         .header("authorization", "Bearer admission")
         .header("x-proxy-key", "admission")
@@ -117,16 +117,21 @@ fn pin_request(specific: Option<&str>) -> Request {
     if let Some(value) = specific {
         request = request.header("x-mcp-docs-authorization", value);
     }
+    if rotated {
+        request = request.header("x-live-token", "new-credential");
+    }
     request.body(Body::empty()).unwrap()
 }
 
 #[rstest]
-#[case::configured(None, "Bearer shared")]
-#[case::specific(Some("Bearer override"), "Bearer override")]
+#[case::configured(None, "Bearer shared", false)]
+#[case::specific(Some("Bearer override"), "Bearer override", false)]
+#[case::rotated(None, "Bearer shared", true)]
 #[tokio::test]
 async fn pin_forwards_credentials_only_to_upstream(
     #[case] specific: Option<&str>,
     #[case] expected: &str,
+    #[case] rotated: bool,
 ) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -137,11 +142,15 @@ async fn pin_forwards_credentials_only_to_upstream(
     let catalog = services(&state, &McpState::shared(&state));
     let seen = Upstream::default();
     let mut tasks = JoinSet::new();
-    let row = docs_server(Arc::clone(&seen), &mut tasks).await;
+    let mut row = docs_server(Arc::clone(&seen), &mut tasks).await;
     catalog.add_server(&row).await.unwrap();
     let server = catalog.server_by_id("docs").await.unwrap();
+    if rotated {
+        row.extra_headers = vec!["X-Live-Token".to_owned()];
+        catalog.update(&row).await.unwrap();
+    }
     let auth = master_caller().principal.source_key.0.unwrap();
-    let active = pin_state(catalog.tools.as_ref().unwrap(), &auth).await;
+    let active = pin_state(catalog.tools.as_ref().unwrap(), &server, &auth).await;
     let listing = ToolListState {
         ports: active.ports,
         hook: Arc::new(Scan::default()),
@@ -151,7 +160,7 @@ async fn pin_forwards_credentials_only_to_upstream(
         catalog_prefix: active.catalog_prefix,
         scan: active.scan,
     };
-    let (parts, _body) = pin_request(specific).into_parts();
+    let (parts, _body) = pin_request(specific, rotated).into_parts();
     let result = fetch(&listing, &server, &parts, &auth).await.unwrap();
     tasks.shutdown().await;
     assert!(result.contains_key("lookup"));
@@ -163,6 +172,7 @@ fn check_headers(seen: &Upstream, hook: &Scan, expected: &str) {
     let headers = requests.last().unwrap();
     assert_eq!(headers["authorization"], expected);
     assert_eq!(headers["x-docs-token"], "forwarded");
+    assert!(!headers.contains_key("x-live-token"));
     assert!(!headers.contains_key("x-proxy-key"));
     assert!(!headers.contains_key("x-mcp-auth"));
     assert!(!headers.contains_key("x-docs-auth"));

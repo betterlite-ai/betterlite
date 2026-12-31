@@ -109,7 +109,7 @@ impl CatalogFetcher for Catalog {
             .ok_or_else(|| CatalogFetchError::Failed {
                 source: ListFailure::Failed("MCP discovery unavailable".to_owned()),
             })?;
-        let state = pinning::pin_state(ports, auth).await;
+        let state = pinning::pin_state(ports, server, auth).await;
         pinning::fetch(&state, server, request, auth)
             .await
             .map_err(fetch_failure)
