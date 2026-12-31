@@ -1,15 +1,37 @@
 #![cfg(test)]
 
 use super::Answer;
-use super::events::Events;
+use super::events::{Events, combine};
 use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_stream_driver::errors::{TransportFailure, TransportKind};
 use betterlite_core::api::responses_stream_driver::source::{PrefetchedSource, SourceFailure};
 use betterlite_error::error::ErrorClass;
+use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_redact::secret::Redactor;
+use betterlite_router::chat_stream_fallback::usage::UsageError;
 use betterlite_sdk::router_call_contract::GenericStream as _;
 use rstest::rstest;
+use serde_json::Number;
 use std::sync::Arc;
+
+#[rstest]
+#[case::input("input_tokens")]
+#[case::output("output_tokens")]
+#[case::total("total_tokens")]
+fn fallback_usage_reports_the_overflowing_counter(#[case] key: &str) {
+    let mut usage =
+        HiddenParams::from([(key.to_owned(), Json::Number(Number::from(i64::MAX - 1)))]);
+    let prior = HiddenParams::from([(key.to_owned(), Json::Number(Number::from(1_i64)))]);
+    combine(&mut usage, &prior).unwrap();
+    assert_eq!(usage[key], Json::Number(Number::from(i64::MAX)));
+    assert_eq!(
+        combine(&mut usage, &prior),
+        Err(UsageError::Overflow {
+            field: key.to_owned()
+        })
+    );
+    assert_eq!(usage[key], Json::Number(Number::from(i64::MAX)));
+}
 
 #[rstest]
 #[case::before_output("response.created", TransportKind::ReadError, Some(true))]

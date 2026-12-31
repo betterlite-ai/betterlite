@@ -17,7 +17,7 @@ use betterlite_logging::payload::response::object_or_empty;
 use betterlite_logging::prometheus_usage::usage_object::integer;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_redact::secret::Redactor;
-use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
+use betterlite_router::chat_stream_fallback::{ports::mid_stream_failure, usage::UsageError};
 use betterlite_router::responses_stream_fallback::events::classify;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericStream, error::GenericError};
@@ -150,19 +150,20 @@ async fn error_body(
             bill_partial_usage(&mut log, costs, &Json::Object(response));
         }
         let mut state = attempts.state.lock().await;
-        combine(&mut usage, &state.usage).map_err(plain_error)?;
+        combine(&mut usage, &state.usage).map_err(|error| plain_error(&error.to_string()))?;
         state.usage = usage;
     }
     Ok(error)
 }
 
-pub(crate) fn combine(usage: &mut HiddenParams, prior: &HiddenParams) -> Result<(), &'static str> {
+pub(crate) fn combine(usage: &mut HiddenParams, prior: &HiddenParams) -> Result<(), UsageError> {
     for key in ["input_tokens", "output_tokens", "total_tokens"] {
         if let (Some(count), Some(earlier)) = (integer(usage.get(key)), integer(prior.get(key))) {
-            let sum = count
-                .checked_add(earlier)
-                .ok_or("Responses usage overflow")?;
-            usage.insert(key.to_owned(), Json::Number(Number::from(sum)));
+            let field = key.to_owned();
+            let Some(sum) = count.checked_add(earlier) else {
+                return Err(UsageError::Overflow { field });
+            };
+            usage.insert(field, Json::Number(Number::from(sum)));
         }
     }
     Ok(())

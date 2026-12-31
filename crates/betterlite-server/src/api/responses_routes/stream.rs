@@ -166,7 +166,7 @@ fn events(
                 if let Some(Json::Object(response)) = body.get_mut("response")
                     && let Some(Json::Object(usage)) = response.get_mut("usage")
                     && let Err(error) = combine(usage, &log.attempts.state.lock().await.usage)
-                { broken = Some(error.to_owned()); break; }
+                { broken = Some(error.to_string()); break; }
             }
             yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden }));
         }
