@@ -1,13 +1,13 @@
 id: B10716
 milestone: M2 routing
 title: Strategy registration validates adaptive routers in LiteLLM's order
-status: todo
+status: done
 depends_on: [B10635]
 file: tasks/B10716-adaptive-router-validation-order.yaml
 covers: []
 parent: null
 split_from: B10635
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4987
