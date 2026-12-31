@@ -3,4 +3,7 @@ deviations:
   - what: "A Parse or InvalidUrl error from validate_url on a dynamic Langfuse host is answered 400 with Invalid Langfuse host: <text>. LiteLLM catches only SSRFError there, so a ValueError from urlparse would end as a 500."
     why: B8292's UrlGuardPort has one error arm, which UrlGuardAdapter fills with B5082's UserUrlError unchanged. The URL it checks is the url crate's own serialization of an http or https URL with a host, so neither error is expected to occur.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L135-L142
+  - what: A rejection by the dynamic callback resolver, such as an unknown variable in legacy team callback settings, receives the handler's 400 for incomplete dynamic credentials. LiteLLM lets the validation exception produce a 500.
+    why: The logging port can only supply callback variables or indicate their absence. An incomplete dynamic destination stops the handler before a failed tenant lookup can select the proxy's own project and keys.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1022
 kept_bugs: []

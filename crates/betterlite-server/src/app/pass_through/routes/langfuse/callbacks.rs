@@ -1,14 +1,17 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::types::Config;
 use betterlite_core::api::request_principal_metadata::team_callbacks::DefaultTeamSettings;
 use betterlite_core::api::request_principal_metadata::{Metadata, PrincipalFacts};
-use betterlite_core::api::request_setup_options::callbacks::CallbackSettings;
+use betterlite_core::api::request_setup_options::callbacks::{
+    CallbackSettings, DYNAMIC_PARAM_NAMES,
+};
 use betterlite_core::api::request_setup_options::error::RequestSetupOptionsError;
 use betterlite_core::api::request_setup_options::{
     CallbackVarsDecryption, RequestSetupOptions, RequestSetupSettings,
 };
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
-use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
@@ -16,7 +19,9 @@ use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as 
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
-use super::adapters::{CallbackVarsAdapter, LoggingSettings, SecretAdapter};
+use super::adapters::{
+    CallbackError, CallbackVarsAdapter, LoggingSettings, incomplete_destination,
+};
 use crate::app::callbacks::telemetry::otel_v2_enabled;
 
 pub(super) struct Decryption(DbCipher);
@@ -34,13 +39,7 @@ impl CallbackVarsDecryption for Decryption {
     }
 }
 
-impl EnvironmentLookup for SecretAdapter {
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.environment.get(name).cloned()
-    }
-}
-
-type Setup = RequestSetupOptions<(), Decryption, SecretAdapter>;
+type Setup = RequestSetupOptions<(), Decryption, BTreeMap<String, String>>;
 
 impl LoggingSettings for Setup {
     fn settings(
@@ -52,14 +51,14 @@ impl LoggingSettings for Setup {
 }
 
 impl CallbackVarsAdapter<Setup> {
-    pub(super) fn from_config(config: &Config, environment: SecretAdapter) -> Self {
+    pub(super) fn from_config(config: &Config, environment: &BTreeMap<String, String>) -> Self {
         let sections = &config.sections;
         let settings = RequestSetupSettings {
             default_team_settings: team_defaults(config),
             callback_disabling: sections.request_setup_options.callback_disabling,
             missing_session_id: sections.request_metadata_safety.missing_session_id.clone(),
             allowed_hosts: sections.provider_url_destination.allowed_hosts.clone(),
-            otel_v2_enabled: otel_v2_enabled(&environment.environment),
+            otel_v2_enabled: otel_v2_enabled(environment),
         };
         let cipher = DbCipher {
             settings: config.general_settings.cipher.clone(),
@@ -70,7 +69,7 @@ impl CallbackVarsAdapter<Setup> {
             source: RequestSetupOptions {
                 settings,
                 decryption: Decryption(cipher),
-                environment,
+                environment: environment.clone(),
                 session_ids: (),
             },
         }
@@ -92,23 +91,23 @@ fn team_defaults(config: &Config) -> Vec<DefaultTeamSettings> {
             let ConfigValue::Object(fields) = entry else {
                 return None;
             };
-            let callback_vars = match fields.get("callback_vars") {
-                Some(ConfigValue::Object(vars)) => Some(variables(vars)),
-                None | Some(ConfigValue::Null) => None,
+            let (callback_vars, defaults) = match fields.get("callback_vars") {
+                Some(ConfigValue::Object(vars)) => (Some(variables(vars)), IndexMap::new()),
+                None | Some(ConfigValue::Null) => (None, variables(fields)),
                 Some(
                     ConfigValue::Bool(_)
                     | ConfigValue::Number(_)
                     | ConfigValue::Text(_)
                     | ConfigValue::List(_),
-                ) => {
-                    tracing::warn!("default_team_settings.callback_vars must be a mapping");
-                    return None;
-                }
+                ) => (
+                    Some(incomplete_destination(&CallbackError::TeamVariables)),
+                    IndexMap::new(),
+                ),
             };
             Some(DefaultTeamSettings {
                 team_id: team.team_id.clone(),
                 callback_vars,
-                settings: variables(fields),
+                settings: defaults,
                 success_callback: None,
                 failure_callback: None,
             })
@@ -117,13 +116,15 @@ fn team_defaults(config: &Config) -> Vec<DefaultTeamSettings> {
 }
 
 fn variables(fields: &ConfigObject) -> IndexMap<String, SecretString> {
-    fields
-        .iter()
-        .filter_map(|(name, value)| {
-            let ConfigValue::Text(text) = value else {
-                return None;
-            };
-            Some((name.clone(), SecretString::from(text.as_str())))
-        })
-        .collect()
+    let mut vars = IndexMap::new();
+    for (name, value) in fields {
+        if let ConfigValue::Text(text) = value {
+            vars.insert(name.clone(), SecretString::from(text.as_str()));
+        } else if DYNAMIC_PARAM_NAMES.contains(&name.as_str())
+            && !matches!(value, ConfigValue::Null)
+        {
+            return incomplete_destination(&CallbackError::TeamVariables);
+        }
+    }
+    vars
 }

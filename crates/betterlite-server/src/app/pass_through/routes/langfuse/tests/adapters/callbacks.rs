@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
@@ -8,7 +7,6 @@ use betterlite_core::api::request_setup_options::error::RequestSetupOptionsError
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
@@ -16,7 +14,7 @@ use betterlite_server_passthrough::langfuse_passthrough::LoggingSettingsPort as 
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::super::super::adapters::{CallbackVarsAdapter, LoggingSettings, SecretAdapter};
+use super::super::super::adapters::{CallbackVarsAdapter, LoggingSettings};
 use super::super::loaded;
 
 const TEAM_KEY: &str = r#"{"team_id":"blue"}"#;
@@ -80,16 +78,6 @@ litellm_settings:
         langfuse_public_key: os.environ/BLUE_KEY
 ";
 
-fn secrets() -> SecretAdapter {
-    SecretAdapter {
-        secrets: Arc::new(SecretLookup::environment_only()),
-        environment: Arc::new(BTreeMap::from([(
-            "BLUE_KEY".to_owned(),
-            "pk-blue".to_owned(),
-        )])),
-    }
-}
-
 #[rstest]
 #[case::key(
     r#"{"team_id":"blue","metadata":{"logging":[{"callback_name":"langfuse","callback_vars":{"langfuse_public_key":"pk-key"}}]},"team_metadata":{"logging":[{"callback_name":"langfuse","callback_vars":{"langfuse_public_key":"pk-team"}}]}}"#,
@@ -109,7 +97,8 @@ fn secrets() -> SecretAdapter {
 #[case::no_identity("{}", None)]
 #[case::empty_key_list(r#"{"team_id":"blue","metadata":{"logging":[]}}"#, None)]
 fn callback_source_precedence(#[case] data: &str, #[case] expected: Option<&str>) {
-    let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), secrets());
+    let env = BTreeMap::from([("BLUE_KEY".to_owned(), "pk-blue".to_owned())]);
+    let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), &env);
     let vars = adapter.callback_vars(&auth(data));
 
     assert_eq!(
@@ -137,7 +126,7 @@ fn stored_callback_credentials_are_decrypted_with_the_config_cipher() {
         values,
     )])))
     .unwrap();
-    let adapter = CallbackVarsAdapter::from_config(&config, secrets());
+    let adapter = CallbackVarsAdapter::from_config(&config, &BTreeMap::new());
 
     assert_eq!(
         adapter.callback_vars(&key).unwrap()["langfuse_secret_key"],

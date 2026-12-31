@@ -1,4 +1,5 @@
 mod callbacks;
+mod mount;
 mod relay;
 
 use std::collections::BTreeMap;
@@ -13,6 +14,11 @@ use betterlite_config::tls::Verification;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server_passthrough::langfuse_passthrough::{
     KeyAuthPort as _, SecretPort as _, UrlGuardPort as _,
 };
@@ -150,6 +156,31 @@ fn secret_adapter_keeps_the_lookup_error() {
         .unwrap_err();
 
     assert!(matches!(failure, SecretLookupError::CircleCiTokenMissing));
+}
+
+struct Vault;
+
+impl SyncSecretReader for Vault {
+    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
+        assert_eq!(secret_name, "LANGFUSE_PUBLIC_KEY");
+        Some(SecretString::from("pk-managed"))
+    }
+}
+
+#[test]
+fn configured_manager_precedes_the_environment() {
+    let adapter = secret_adapter();
+    let manager = ManagerState {
+        client: SecretManagerClient::Vault(Arc::new(Vault)),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::HashicorpVault),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    };
+    *adapter.secrets.manager.write().unwrap() = Some(Arc::new(manager));
+    let value = adapter.get_secret("LANGFUSE_PUBLIC_KEY").unwrap();
+    assert_eq!(value.as_deref(), Some("pk-managed"));
 }
 
 #[rstest]

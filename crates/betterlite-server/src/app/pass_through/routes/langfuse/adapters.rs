@@ -19,6 +19,7 @@ use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use betterlite_server_passthrough::langfuse_passthrough::{
     KeyAuthPort, LangfuseRelay, LangfuseRelayCall, LoggingSettingsPort, SecretPort, UrlGuardPort,
 };
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::app::pass_through::ports::vertex::RelayAdapter;
@@ -81,25 +82,41 @@ pub(super) struct CallbackVarsAdapter<S> {
     pub(super) source: S,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CallbackError {
+    #[error("could not read the authenticated Langfuse principal")]
+    Principal(#[source] serde_json::Error),
+    #[error("invalid Langfuse callback settings")]
+    Settings(#[source] RequestSetupOptionsError),
+    #[error("default_team_settings.callback_vars must be a mapping of strings")]
+    TeamVariables,
+}
+
+// This port has no error arm. An incomplete dynamic destination makes the handler reject before reading proxy keys.
+pub(super) fn incomplete_destination(error: &CallbackError) -> IndexMap<String, SecretString> {
+    tracing::warn!(%error, "refusing to fall back to the proxy's Langfuse credentials");
+    IndexMap::from([("langfuse_host".to_owned(), SecretString::from(""))])
+}
+
 impl<S: LoggingSettings> LoggingSettingsPort for CallbackVarsAdapter<S> {
     fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
-        let principal = serde_json::to_value(key)
+        let resolved = serde_json::to_value(key)
             .and_then(serde_json::from_value)
-            .inspect_err(|_error| {
-                tracing::error!("could not read the authenticated Langfuse principal")
-            })
-            .ok()?;
-        let settings = self
-            .source
-            .settings(&principal)
-            .inspect_err(|_error| tracing::warn!("invalid Langfuse team callback settings"))
-            .ok()??;
-        if settings.callback_vars.is_empty() {
+            .map_err(CallbackError::Principal)
+            .and_then(|principal| {
+                self.source
+                    .settings(&principal)
+                    .map_err(CallbackError::Settings)
+            });
+        let variables = match resolved {
+            Ok(found) => found?.callback_vars,
+            Err(error) => incomplete_destination(&error),
+        };
+        if variables.is_empty() {
             return None;
         }
         Some(
-            settings
-                .callback_vars
+            variables
                 .into_iter()
                 .map(|(name, value)| (name, value.expose_secret().to_owned()))
                 .collect(),
@@ -108,7 +125,6 @@ impl<S: LoggingSettings> LoggingSettingsPort for CallbackVarsAdapter<S> {
 }
 
 // litellm.utils.get_secret over the server's one lookup, so a key management system answers before the environment
-#[derive(Clone)]
 pub struct SecretAdapter {
     pub secrets: Arc<SecretLookup>,
     pub environment: Arc<BTreeMap<String, String>>,
