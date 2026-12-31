@@ -216,6 +216,16 @@ async fn mock_controls_are_rejected() {
     untouched(direct).await;
 }
 
+#[tokio::test]
+async fn mock_controls_allow_opt_in() {
+    let direct = upstream();
+    let source =
+        "model_list: []\ngeneral_settings: {dangerously_allow_mock_testing_request_params: true}";
+    let app = installed(source, &direct, master_caller());
+    let body = r#"{"name":"renamed","mock_testing_fallbacks":false}"#;
+    renamed(app, body, direct, "sk-direct").await;
+}
+
 #[rstest]
 #[case::ordinary(r#"{"enable_tag_filtering":true}"#, None)]
 #[case::key_policy(
@@ -234,6 +244,27 @@ fn tag_policy_precedes_caller(#[case] body: &str, #[case] expected: Option<bool>
         fields.get("enable_tag_filtering"),
         expected.map(JsonValue::Bool).as_ref()
     );
+}
+
+#[tokio::test]
+async fn caller_cannot_force_tag_filter() {
+    let deployed = upstream();
+    let direct = upstream();
+    let source = format!(
+        "router_settings: {{enable_tag_filtering: false, num_retries: 0}}
+model_list:
+  - model_name: vs-group
+    litellm_params:
+      model: openai/text-embedding-3-small
+      api_base: 'http://{}/v1'
+      api_key: sk-deployment
+      tags: [blue]",
+        deployed.address
+    );
+    let app = installed(&source, &direct, master_caller());
+    let body = r#"{"name":"renamed","model":"vs-group","enable_tag_filtering":true,"metadata":{"tags":["red"]}}"#;
+    renamed(app, body, deployed, "sk-deployment").await;
+    untouched(direct).await;
 }
 
 #[rstest]

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::vector_store_http_write::error::HeaderMap;
 use betterlite_core::api::vector_store_search::error::raised_exception;
 use betterlite_error::error::details::{ResponseDetails, TimeoutDetails, TimeoutStatus};
@@ -61,6 +62,7 @@ pub(crate) trait VectorStoreRouter: Send + Sync {
         &self,
         data: &Object,
         input: &MessagesRouteInput,
+        caller: &UserAPIKeyAuth,
     ) -> Option<Result<Json, GenericError>>;
 }
 

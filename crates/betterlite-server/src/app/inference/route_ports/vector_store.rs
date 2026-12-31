@@ -12,9 +12,10 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::{Answer, Engine, Executor};
-use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
 
 use super::blocked_model;
 use crate::api::vector_search_routes::router_port::{CREATE, SEARCH, UPDATE, VectorStoreRouter};
@@ -42,6 +43,35 @@ struct VectorCalls {
     batch: Arc<RouterBatchCalls>,
     // A user router runs without the proxy's team mapping and deployment plan.
     routing: Option<Arc<dyn MessagesRouting>>,
+}
+
+impl VectorCalls {
+    // The proxy table is shared. Only the update executor and this caller's engine
+    // are needed for a request-local view of the same deployments and counters.
+    fn update_table(&self, caller: &UserAPIKeyAuth) -> Result<Arc<RouterCallTypes>, GenericError> {
+        let table = &self.call_types;
+        if self.routing.is_none() {
+            // user_vector_stores already bound this request's caller.
+            return Ok(Arc::clone(table));
+        }
+        let name = UPDATE.as_str();
+        let executor = table.executors.executor(name)?;
+        let executors = GenericExecutors::new(vec![(name.to_owned(), executor)])
+            .map_err(|error| plain_error(&error.to_string()))?;
+        Ok(Arc::new(RouterCallTypes {
+            generic: Arc::new(CallerEngine {
+                inner: Arc::clone(&table.generic),
+                caller: Arc::new(caller.clone()),
+            }),
+            executors,
+            moderation: Arc::clone(&table.moderation),
+            responses: Arc::clone(&table.responses),
+            search: Arc::clone(&table.search),
+            container: Arc::clone(&table.container),
+            assistants: Arc::clone(&table.assistants),
+            embeddings: Arc::clone(&table.embeddings),
+        }))
+    }
 }
 
 // _route_user_config_request's Router(**config): the call runs on the user router's own calls and catalog
@@ -125,6 +155,12 @@ pub(crate) fn vector_store_router(state: &Arc<ServerState>) -> Arc<dyn VectorSto
     })
 }
 
+enum VectorCall<'key> {
+    Search,
+    Create,
+    Update(&'key UserAPIKeyAuth),
+}
+
 #[async_trait]
 impl VectorStoreRouter for RouterVectorStores {
     async fn search(
@@ -132,15 +168,16 @@ impl VectorStoreRouter for RouterVectorStores {
         data: Object,
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
-        self.call(SEARCH, &data, input).await
+        self.call(VectorCall::Search, &data, input).await
     }
 
     async fn update(
         &self,
         data: &Object,
         input: &MessagesRouteInput,
+        caller: &UserAPIKeyAuth,
     ) -> Option<Result<Json, GenericError>> {
-        self.call(UPDATE, data, input).await
+        self.call(VectorCall::Update(caller), data, input).await
     }
 
     async fn create(
@@ -148,24 +185,25 @@ impl VectorStoreRouter for RouterVectorStores {
         data: Object,
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
-        self.call(CREATE, &data, input).await
+        self.call(VectorCall::Create, &data, input).await
     }
 }
 
 impl RouterVectorStores {
     async fn call(
         &self,
-        route: RouterCallType,
+        operation: VectorCall<'_>,
         data: &Object,
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        Some(self.execute(route, data, input).await.and_then(json_answer))
+        let answer = self.execute(operation, data, input).await;
+        Some(answer.and_then(json_answer))
     }
 
     async fn execute(
         &self,
-        route: RouterCallType,
+        operation: VectorCall<'_>,
         data: &Object,
         input: &MessagesRouteInput,
     ) -> Answer {
@@ -174,12 +212,17 @@ impl RouterVectorStores {
             .as_ref()
             .map_err(|error| plain_error(&error.to_string()))?;
         let mut args: RequestMap = converted(data)?;
+        let (route, call_types) = match operation {
+            VectorCall::Search => (SEARCH, Some(Arc::clone(&calls.call_types))),
+            VectorCall::Update(key) => (UPDATE, Some(calls.update_table(key)?)),
+            VectorCall::Create => (CREATE, None),
+        };
         if let Some(routing) = calls.routing.as_deref() {
             Self::apply_plan(route.as_str(), routing, input, &mut args)?;
         }
-        if route != CREATE {
+        if let Some(table) = call_types {
             // The table installs the embedding executor only for search.
-            return Box::pin(calls.call_types.call(route.as_str(), args)).await;
+            return Box::pin(table.call(route.as_str(), args)).await;
         }
         // Create binds the group separately so it cannot overwrite the deployment model.
         let model = match args.shift_remove(MODEL) {

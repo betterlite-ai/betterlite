@@ -1,16 +1,14 @@
-use super::router_port::dispatch::{router_failure, router_for, take_user_config};
+use super::router_port::dispatch::{check_mock, router_failure, router_for, take_user_config};
 use super::sdk::{Arguments, InvokeError};
 use super::{Routes, Stores, sdk, timeout_response};
 use crate::api::responses_read_routes::error::pre_call_failure;
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_store_routes::projection::{self, FailureReply, error_response};
-use crate::messages_call::MessagesCallError;
 use crate::messages_call::plan::route_input;
-use crate::messages_call::steps::mock_params_disallowed;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
-use crate::sse_error_frames::{ErrorFields, exception_detail_parts};
+use crate::sse_error_frames::ErrorFields;
 use crate::state::ServerState;
 use axum::http::request::Parts;
 use axum::response::Response;
@@ -97,21 +95,8 @@ fn arguments(
     stores: &Stores,
     prepared: &Object,
 ) -> Result<(Arguments, Object, Option<JsonValue>), Box<Response>> {
-    let sections = &reply.state.server.config.sections;
-    let allowed = sections.mock_testing_params.allowed;
-    if let Err(error) = mock_params_disallowed(prepared, allowed) {
-        let failure = MessagesCallError::Steps(error);
-        let (message, fields) = exception_detail_parts(&failure.http_detail().unwrap_or_default());
-        return Err(Box::new(error_response(
-            reply,
-            request,
-            &ProviderFailure::status(failure.status(), message),
-            None,
-            fields.unwrap_or_default(),
-        )));
-    }
+    check_mock(reply, request, prepared)?;
     let mut data = prepared.clone();
-    data.remove("enable_tag_filtering");
     let user_config = take_user_config(&mut data);
     match stores.credentials.fill_missing(&mut data) {
         Ok(Some(name)) => tracing::debug!(credential = %name, "the credential matched none"),

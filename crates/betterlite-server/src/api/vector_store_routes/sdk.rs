@@ -1,6 +1,7 @@
 mod tests;
 
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Mutex;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -66,8 +67,9 @@ struct Arguments {
 
 #[derive(Debug, Error)]
 pub(super) enum BindingError {
+    // The registry keeps CredentialFieldError private. Preserve it and its source chain.
     #[error("{0}")]
-    Credential(String),
+    Credential(#[source] Box<dyn StdError + Send + Sync>),
     #[error("invalid vector store field: {field}")]
     Field {
         field: String,
@@ -81,7 +83,7 @@ impl Arguments {
         if let Some(name) = stores
             .credentials
             .fill_missing(&mut fields)
-            .map_err(|error| BindingError::Credential(error.to_string()))?
+            .map_err(|error| BindingError::Credential(Box::new(error)))?
         {
             tracing::debug!(credential = %name, "unknown vector store credential");
         }

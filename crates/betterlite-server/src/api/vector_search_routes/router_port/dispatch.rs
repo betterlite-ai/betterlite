@@ -15,11 +15,33 @@ use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::vector_search_routes::Routes;
 use crate::api::vector_store_routes::projection::{FailureReply, error_response};
 use crate::app::inference::route_ports::vector_store::user_vector_stores;
-use crate::messages_call::merge_overrides;
-use crate::sse_error_frames::ErrorFields;
+use crate::messages_call::steps::mock_params_disallowed;
+use crate::messages_call::{MessagesCallError, merge_overrides};
+use crate::sse_error_frames::{ErrorFields, exception_detail_parts};
 
-// route_request's api_key branch comes first and hands user_config to the router with the rest
+pub(in crate::api) fn check_mock(
+    reply: &FailureReply<'_>,
+    request: &Parts,
+    fields: &Object,
+) -> Result<(), Box<Response>> {
+    let settings = &reply.state.server.config.sections;
+    mock_params_disallowed(fields, settings.mock_testing_params.allowed).map_err(|error| {
+        let failure = MessagesCallError::Steps(error);
+        let (message, detail) = exception_detail_parts(&failure.http_detail().unwrap_or_default());
+        Box::new(error_response(
+            reply,
+            request,
+            &ProviderFailure::status(failure.status(), message),
+            None,
+            detail.unwrap_or_default(),
+        ))
+    })
+}
+
 pub(in crate::api) fn take_user_config(data: &mut Object) -> Option<JsonValue> {
+    // Only the router or the key's override may set this flag.
+    data.remove("enable_tag_filtering");
+    // route_request's api_key branch hands user_config to the router with the rest.
     if data.contains_key("api_key") || data.contains_key("api_base") {
         return None;
     }

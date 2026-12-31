@@ -6,11 +6,10 @@ use super::Call;
 use super::projection::{self, FailureReply};
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::api::vector_search_routes::router_port::dispatch::{
-    router_failure, router_for, take_user_config,
+    check_mock, router_failure, router_for, take_user_config,
 };
 use crate::messages_call::merge_overrides;
 use crate::messages_call::plan::route_input;
-use crate::messages_call::steps::mock_params_disallowed;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallOutput;
 
@@ -21,9 +20,13 @@ impl Call<'_> {
         prepared: &PreCallOutput,
         fields: &mut Object,
     ) -> Option<Response> {
-        let sections = &self.state.server.config.sections;
-        if let Err(error) = mock_params_disallowed(fields, sections.mock_testing_params.allowed) {
-            return Some(detail_response(400, &error.to_string()));
+        let reply = FailureReply {
+            state: self.state,
+            key: self.key,
+            id: &prepared.logging.litellm_call_id,
+        };
+        if let Err(response) = check_mock(&reply, self.request, fields) {
+            return Some(*response);
         }
         let input = route_input(
             <&str>::from(route),
@@ -42,12 +45,7 @@ impl Call<'_> {
             Ok(router) => router?,
             Err(refusal) => return Some(detail_response(refusal.status(), &refusal.to_string())),
         };
-        let result = router.update(fields, &input).await?;
-        let reply = FailureReply {
-            state: self.state,
-            key: self.key,
-            id: &prepared.logging.litellm_call_id,
-        };
+        let result = router.update(fields, &input, self.key).await?;
         Some(match result {
             Ok(body) => projection::success(self.state, self.key, route, prepared, body),
             Err(error) => router_failure(&reply, self.request, &error),
