@@ -77,8 +77,8 @@ fn assert_state(usage: &Accumulator, state: State) {
         Pending(reason) => (true, false, Some(reason)),
         Stopped(reason) => (true, true, Some(reason)),
     };
-    let reason = usage.finish_reason.as_deref();
-    let actual = (usage.sent_first_chunk, usage.sent_last_chunk, reason);
+    let stored = usage.finish_reason.as_deref();
+    let actual = (usage.sent_first_chunk, usage.sent_last_chunk, stored);
     assert_eq!(actual, flags, "{state:?}");
 }
 
