@@ -17,7 +17,9 @@ use tower::ServiceExt as _;
 
 use super::{PATH, STORE, assert_error, finish, request, send};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
+use crate::api::vector_search_routes::router_port::dispatch::take_user_config;
 use crate::api::vector_search_routes::routes;
+use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -33,7 +35,7 @@ fn upstream() -> Serving {
     .unwrap()
 }
 
-fn installed(source: &str, environment: &Serving) -> Router {
+fn installed(source: &str, environment: &Serving, caller: AuthContext) -> Router {
     let lookup = BTreeMap::from([
         ("OPENAI_API_KEY".to_owned(), "sk-direct".to_owned()),
         (
@@ -50,7 +52,7 @@ fn installed(source: &str, environment: &Serving) -> Router {
             .install_from_config(&config, false, RouterConstruction::default())
             .unwrap()
     );
-    routes(&state, ProcessorSettings::default()).layer(Extension(master_caller()))
+    routes(&state, ProcessorSettings::default()).layer(Extension(caller))
 }
 
 fn proxy(deployed: &Serving, direct: &Serving, user: &Serving) -> Router {
@@ -66,7 +68,7 @@ credential_list:
     credential_values: {{api_base: 'http://{}/v1'}}",
         deployed.address, direct.address, user.address
     );
-    installed(&source, user)
+    installed(&source, user, master_caller())
 }
 
 async fn renamed(app: Router, body: &str, target: Serving, key: &str) {
@@ -133,7 +135,7 @@ async fn user_row_overrides_proxy() {
 #[tokio::test]
 async fn user_row_without_startup_rows() {
     let user = upstream();
-    let app = installed("model_list: []", &user);
+    let app = installed("model_list: []", &user, master_caller());
     let body = format!(
         r#"{{"name":"renamed","model":"vs-group","user_config":{USER_CONFIG},"router_settings_override":{{"timeout":"invalid"}}}}"#
     );
@@ -160,7 +162,7 @@ vector_store_registry:
     litellm_params: {{vector_store_id: vs_path, custom_llm_provider: openai, api_base: 'http://{}/v1'}}",
         direct.address
     );
-    let app = installed(&source, &direct);
+    let app = installed(&source, &direct, master_caller());
     let body = r#"{"name":"renamed","vector_store_id":"another","user_config":[]}"#;
     renamed(app, body, direct, "sk-direct").await;
 }
@@ -195,11 +197,46 @@ async fn invalid_config_stops_update(#[case] config: &str, #[case] detail: &str)
     untouched(direct).await;
 }
 
+#[tokio::test]
+async fn mock_controls_are_rejected() {
+    let deployed = upstream();
+    let direct = upstream();
+    let app = proxy(&deployed, &direct, &direct);
+    let body = r#"{"model":"vs-group","mock_testing_fallbacks":true,"user_config":[]}"#;
+    let call = request(Method::POST, PATH, body);
+    let (_, answer) = send(app, call, StatusCode::BAD_REQUEST).await;
+    assert_error(&answer, "invalid_request_error", "400", &JsonValue::Null);
+    let message = answer.pointer("/error/message").unwrap();
+    assert!(message.as_str().unwrap().contains("mock_testing_fallbacks"));
+    assert_eq!(
+        answer.pointer("/error/provider_specific_fields/error"),
+        Some(message)
+    );
+    untouched(deployed).await;
+    untouched(direct).await;
+}
+
 #[rstest]
-#[case::mock(
-    r#"{"model":"vs-group","mock_testing_fallbacks":true}"#,
-    "mock_testing_fallbacks"
+#[case::ordinary(r#"{"enable_tag_filtering":true}"#, None)]
+#[case::key_policy(
+    r#"{"enable_tag_filtering":false,"router_settings_override":{"enable_tag_filtering":true}}"#,
+    Some(true)
 )]
+#[case::api_key(r#"{"enable_tag_filtering":true,"api_key":"sk-caller"}"#, None)]
+#[case::user(
+    r#"{"enable_tag_filtering":true,"user_config":{"model_list":[]}}"#,
+    None
+)]
+fn tag_policy_precedes_caller(#[case] body: &str, #[case] expected: Option<bool>) {
+    let mut fields = serde_json::from_str(body).unwrap();
+    let _config = take_user_config(&mut fields);
+    assert_eq!(
+        fields.get("enable_tag_filtering"),
+        expected.map(JsonValue::Bool).as_ref()
+    );
+}
+
+#[rstest]
 #[case::timeout(r#"{"router_settings_override":{"timeout":"invalid"}}"#, "timeout")]
 #[case::invalid_id(r#"{"vector_store_id":null}"#, "vector_store_id")]
 #[case::credential(r#"{"litellm_credential_name":false}"#, "litellm_credential_name")]
@@ -252,7 +289,7 @@ async fn attempt_stamps_hidden_timing() {
         Duration::ZERO,
     )
     .unwrap();
-    let app = installed("model_list: []", &direct);
+    let app = installed("model_list: []", &direct, master_caller());
     let call = request(Method::POST, PATH, "{}");
     let (headers, answer) = send(app, call, StatusCode::OK).await;
     assert!(headers.contains_key("x-litellm-response-duration-ms"));
@@ -263,7 +300,7 @@ async fn attempt_stamps_hidden_timing() {
 #[tokio::test]
 async fn custom_provider_is_preserved() {
     let direct = upstream();
-    let app = installed("model_list: []", &direct);
+    let app = installed("model_list: []", &direct, master_caller());
     let call = request(Method::POST, PATH, r#"{"custom_llm_provider":"azure"}"#);
     let (_, answer) = send(app, call, StatusCode::INTERNAL_SERVER_ERROR).await;
     assert_error(&answer, "internal_server_error", "500", &JsonValue::Null);
@@ -280,8 +317,31 @@ async fn user_router_is_request_local() {
     renamed(app, RENAME, deployed, "sk-deployment").await;
 }
 
+fn fallback_proxy(primary: &Serving, backup: &Serving, direct: &Serving, identity: &str) -> Router {
+    let source = format!(
+        "general_settings: {{enforce_fallback_model_access: true, enforce_fallback_budget: true}}
+model_list:
+  - model_name: vs-group
+    litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: sk-primary}}
+  - model_name: backup
+    litellm_params: {{model: openai/text-embedding-3-large, api_base: 'http://{}/v1', api_key: sk-backup}}
+router_settings:
+  num_retries: 0
+  fallbacks: [{{vs-group: [backup]}}]",
+        primary.address, backup.address
+    );
+    installed(&source, direct, caller_through_key_stage(identity))
+}
+
+#[rstest]
+#[case::restricted(r#"{"api_key":"fixture","models":["vs-group"]}"#, false)]
+#[case::spent(
+    r#"{"api_key":"fixture","models":["vs-group","backup"],"max_budget":1,"spend":2}"#,
+    false
+)]
+#[case::permitted(r#"{"api_key":"fixture","models":["vs-group","backup"]}"#, true)]
 #[tokio::test]
-async fn failed_group_uses_fallback() {
+async fn failed_group_uses_fallback(#[case] identity: &str, #[case] allowed: bool) {
     let primary = serve(
         reply(
             "500 Internal Server Error",
@@ -293,19 +353,17 @@ async fn failed_group_uses_fallback() {
     .unwrap();
     let backup = upstream();
     let direct = upstream();
-    let source = format!(
-        "model_list:
-  - model_name: vs-group
-    litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: sk-primary}}
-  - model_name: backup
-    litellm_params: {{model: openai/text-embedding-3-large, api_base: 'http://{}/v1', api_key: sk-backup}}
-router_settings:
-  num_retries: 0
-  fallbacks: [{{vs-group: [backup]}}]",
-        primary.address, backup.address
-    );
-    let app = installed(&source, &direct);
-    renamed(app, RENAME, backup, "sk-backup").await;
+    let app = fallback_proxy(&primary, &backup, &direct, identity);
+    if allowed {
+        renamed(app, RENAME, backup, "sk-backup").await;
+    } else {
+        let response = app
+            .oneshot(request(Method::POST, PATH, RENAME))
+            .await
+            .unwrap();
+        assert!(response.status().is_server_error());
+        untouched(backup).await;
+    }
     let failed = finish(primary).await.unwrap();
     assert_eq!(failed.line, "POST /v1/vector_stores/vs_path HTTP/1.1");
     assert!(

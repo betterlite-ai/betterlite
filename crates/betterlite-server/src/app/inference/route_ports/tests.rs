@@ -49,6 +49,7 @@ use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
+use crate::api::vector_store_routes::tests::finish;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::{calls_over, router_calls};
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
@@ -757,7 +758,8 @@ async fn vector_attempt_uses_log(#[case] name: &str, #[case] args: &str, #[case]
             .response_timing_metrics
             .contains_key("_response_ms")
     );
-    assert!(upstream.finish().unwrap().line.contains("/vector_stores"));
+    let sent = finish(upstream).await.unwrap();
+    assert!(sent.line.contains("/vector_stores"));
 }
 
 #[tokio::test]
@@ -775,7 +777,7 @@ async fn vector_update_call_type() {
         .unwrap();
     let expected = serde_json::from_str::<Json>(CREATED).unwrap();
     assert!(matches!(answer, GenericOutcome::Json(body) if body == expected));
-    let sent = mock.finish().unwrap();
+    let sent = finish(mock).await.unwrap();
     assert_eq!(sent.line, "POST /vector_stores/vs_a HTTP/1.1");
     assert!(sent.body.contains("notes"));
 }

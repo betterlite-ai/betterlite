@@ -4,7 +4,7 @@ mod provider;
 mod reply;
 mod routing;
 mod sdk;
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};

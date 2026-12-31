@@ -65,7 +65,7 @@ vector_store_registry:
     (app, server)
 }
 
-async fn finish(server: Serving) -> Result<Captured, FixtureError> {
+pub(crate) async fn finish(server: Serving) -> Result<Captured, FixtureError> {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
     tasks.join_next().await.unwrap().unwrap()
