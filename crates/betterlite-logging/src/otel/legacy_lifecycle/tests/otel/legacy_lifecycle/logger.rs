@@ -299,6 +299,9 @@ async fn excluded_embedding_privacy(#[case] redacted: bool) {
     let payload = Arc::make_mut(&mut request.payload);
     payload.call_type = "aembedding".to_owned();
     payload.response = None;
+    payload
+        .model_parameters
+        .insert("query".to_owned(), Json::Text("private query".to_owned()));
     let details = SuccessCall {
         call_details: IndexMap::new(),
         response: serde_json::from_str(
@@ -318,7 +321,11 @@ async fn excluded_embedding_privacy(#[case] redacted: bool) {
     assert!(!output.contains("hidden-value"));
     assert_eq!(output.contains("vector-one"), !redacted);
     assert_eq!(output.contains("vector-two"), !redacted);
-    assert_eq!(output.contains(r#""data":[]"#), redacted);
+    assert_eq!(output.contains(r#""data":"#), !redacted);
+    assert_eq!(
+        format!("{:?}", span.attributes).contains("private query"),
+        !redacted
+    );
 }
 
 #[test]

@@ -25,16 +25,11 @@ use last_wins::LastWins;
 use response::private_response;
 
 mod last_wins;
+mod private;
 mod response;
 mod tests;
 
-const VENDOR_NAMES: [&str; 5] = [
-    "langtrace",
-    "langfuse_otel",
-    "weave_otel",
-    "arize",
-    "arize_phoenix",
-];
+pub(crate) const CALL_DETAIL_VENDORS: [&str; 3] = ["arize", "arize_phoenix", "weave_otel"];
 
 pub fn set_attributes<S>(
     span: &mut S,
@@ -65,9 +60,9 @@ where
     S: Span,
 {
     let redact = redact_messages(kwargs, global);
-    let vendor = context
-        .callback_name
-        .filter(|name| VENDOR_NAMES.contains(name));
+    let vendor = context.callback_name.filter(|name| {
+        CALL_DETAIL_VENDORS.contains(name) || matches!(*name, "langtrace" | "langfuse_otel")
+    });
     if let Some(name) = vendor {
         if redact {
             return write_private_attributes(span, name, kwargs, response);
@@ -127,10 +122,29 @@ fn write_private_attributes<S>(
 where
     S: Span,
 {
-    let mut request = kwargs.clone();
-    if let Some(messages) = request.get_mut("messages") {
-        *messages = serde_json::from_value(serde_json::to_value(redacted_messages_json())?)?;
+    let (mut request, reply) = if CALL_DETAIL_VENDORS.contains(&name) {
+        (
+            private::request(kwargs),
+            response.and_then(private::response),
+        )
+    } else {
+        let redacted = response
+            .map(|value| private_response(kwargs, value))
+            .transpose()?;
+        (redacted_prompt(kwargs), redacted)
+    };
+    if kwargs.contains_key("messages") {
+        let messages = serde_json::from_value(serde_json::to_value(redacted_messages_json())?)?;
+        request.insert("messages".to_owned(), messages);
     }
+    LastWins::write(span, |buffered| {
+        write_vendor_attributes(buffered, name, &request, reply.as_ref(), true);
+    });
+    Ok(())
+}
+
+fn redacted_prompt(kwargs: &MetadataMap) -> MetadataMap {
+    let mut request = kwargs.clone();
     if let Some(OtelModelValue::Object(options)) = request.get_mut("optional_params") {
         options.remove("messages");
     }
@@ -144,13 +158,7 @@ where
             tool.remove("arguments");
         }
     }
-    let reply = response
-        .map(|value| private_response(kwargs, value))
-        .transpose()?;
-    LastWins::write(span, |buffered| {
-        write_vendor_attributes(buffered, name, &request, reply.as_ref(), true);
-    });
-    Ok(())
+    request
 }
 
 fn write_vendor_attributes<S>(

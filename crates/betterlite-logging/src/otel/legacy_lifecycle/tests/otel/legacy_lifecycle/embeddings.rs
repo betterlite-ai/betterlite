@@ -139,13 +139,8 @@ async fn deliver(
         privacy,
         cost: None,
     };
-    Box::pin(dispatch_success_handlers(
-        &handler,
-        &mut state,
-        &mut context,
-        call,
-    ))
-    .await;
+    let delivery = dispatch_success_handlers(&handler, &mut state, &mut context, call);
+    Box::pin(delivery).await;
     standard_logging_object(&state).unwrap().unwrap()
 }
 
@@ -194,7 +189,7 @@ async fn redacted_embedding_delivery(
     assert!(attribute(&span, "embedding.vector.0").is_none());
     if vendor == "weave_otel" {
         let output = text_attribute(&span, "output.value");
-        assert!(output.contains(r#""data":[]"#));
+        assert!(!output.contains(r#""data":"#));
         assert!(output.contains(r#""object":"list""#));
     }
 }
@@ -216,7 +211,7 @@ async fn null_embedding_model(#[case] call_type: &str) {
     );
     let output = text_attribute(&span, "output.value");
     assert!(output.contains(r#""model":null"#));
-    assert!(output.contains(r#""data":[]"#));
+    assert!(!output.contains(r#""data":"#));
     assert!(!output.contains("private-vector"));
 }
 

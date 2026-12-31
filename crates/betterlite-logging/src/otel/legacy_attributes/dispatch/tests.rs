@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_models::decisions::Json;
 use opentelemetry::Value;
 use opentelemetry::trace::{Span as _, Tracer as _, TracerProvider as _};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
@@ -329,26 +330,18 @@ fn private_chat_keeps_choice_metadata(#[case] vendor: &str) {
     assert!(!all.contains("hello"));
     assert!(!all.contains("private reply"));
     assert!(!all.contains("private reasoning"));
-    let marker = Value::from("redacted-by-litellm");
-    assert_eq!(
-        attributes.get("llm.output_messages.0.message.role"),
-        Some(&Value::from("assistant"))
-    );
-    assert_eq!(
-        attributes.get("llm.output_messages.0.message.content"),
-        Some(&marker)
-    );
     let input = attributes["input.value"].to_string();
     assert!(input.contains("redacted-by-litellm"));
+    assert!(!all.contains("assistant"));
     if vendor == "weave_otel" {
-        let output = attributes["output.value"].to_string();
-        assert!(output.contains(r#""finish_reason":"length""#));
-        assert!(output.contains(r#""role":"assistant""#));
-        assert!(output.contains(r#""reasoning_content":"redacted-by-litellm""#));
+        assert_json(
+            &attributes["output.value"].to_string(),
+            r#"{"id":"chatcmpl-1","choices":[{"index":0,"finish_reason":"length"}]}"#,
+        );
     } else {
         assert_eq!(
             attributes.get("llm.input_messages.0.message.content"),
-            Some(&marker)
+            Some(&Value::from("redacted-by-litellm"))
         );
     }
 }
@@ -389,8 +382,8 @@ fn private_custom_input(#[case] field: &str) {
     ));
     let output = private_weave_output("acompletion", &response);
     assert!(output.contains(r#""finish_reason":"tool_calls""#));
-    assert!(output.contains(r#""name":"lookup""#));
-    assert!(output.contains(r#""id":"call-1""#));
+    assert!(!output.contains("lookup"));
+    assert!(!output.contains("call-1"));
 }
 
 #[test]
@@ -421,9 +414,10 @@ fn private_weave_clears_reasoning() {
     result_hidden.unwrap();
     let output = hidden["output.value"].to_string();
     assert!(!output.contains("private"));
-    assert!(output.contains(r#""reasoning":null"#));
-    assert!(output.contains(r#""id":"resp-1""#));
-    assert!(output.contains("redacted-by-litellm"));
+    assert_json(
+        &output,
+        r#"{"id":"resp-1","output":[{"type":"reasoning"},{"type":"message"}]}"#,
+    );
 }
 
 #[rstest]
@@ -463,19 +457,16 @@ fn private_embedding_keeps_usage(#[case] vendor: &str, #[case] call_type: &str) 
     assert_eq!(hidden.get("llm.token_count.total"), Some(&Value::I64(7)));
     if vendor == "weave_otel" {
         let output = hidden["output.value"].to_string();
-        assert!(output.contains(r#""data":[]"#));
+        assert!(!output.contains(r#""data":"#));
         assert!(output.contains(r#""object":"list""#));
     }
 }
 
 #[rstest]
-#[case::sync(r#"{"call_type":"embedding","standard_logging_object":{}}"#, true)]
-#[case::async_call(r#"{"standard_logging_object":{"call_type":"aembedding"}}"#, true)]
-#[case::images(
-    r#"{"standard_logging_object":{"call_type":"image_generation"}}"#,
-    false
-)]
-fn empty_data_uses_the_call_type(#[case] fields: &str, #[case] embedding: bool) {
+#[case::sync(r#"{"call_type":"embedding","standard_logging_object":{}}"#)]
+#[case::async_call(r#"{"standard_logging_object":{"call_type":"aembedding"}}"#)]
+#[case::images(r#"{"standard_logging_object":{"call_type":"image_generation"}}"#)]
+fn private_reply_omits_empty_data(#[case] fields: &str) {
     let config = OpenTelemetryConfig::default();
     let mut kwargs = map(fields);
     kwargs.insert(
@@ -490,9 +481,10 @@ fn empty_data_uses_the_call_type(#[case] fields: &str, #[case] embedding: bool) 
     );
     result.unwrap();
     let output = attributes["output.value"].to_string();
-    assert_eq!(output.contains(r#""data":[]"#), embedding);
-    assert_eq!(output.contains("response-model"), embedding);
-    assert_eq!(output.contains("redacted-by-litellm"), !embedding);
+    assert_json(
+        &output,
+        r#"{"model":"response-model","usage":{"total_tokens":1}}"#,
+    );
 }
 
 #[test]
@@ -564,32 +556,128 @@ fn redacted_attributes(
     hidden
 }
 
-#[rstest]
-#[case::arize("arize")]
-#[case::weave("weave_otel")]
-fn private_model_parameters(#[case] vendor: &str) {
-    let kwargs = map(r#"{"standard_logging_object":{"call_type":"aresponses",
-        "model_parameters":{"instructions":"private prompt","max_output_tokens":32}}}"#);
-    let key = "llm.invocation_parameters";
-    let hidden = redacted_attributes(vendor, &kwargs, None, key);
+fn assert_json(actual: &str, expected: &str) {
     assert_eq!(
-        hidden.get(key),
-        Some(&Value::from(r#"{"max_output_tokens":32}"#))
+        serde_json::from_str::<Json>(actual).unwrap(),
+        serde_json::from_str::<Json>(expected).unwrap()
     );
 }
 
 #[rstest]
 #[case::arize("arize")]
+#[case::phoenix("arize_phoenix")]
 #[case::weave("weave_otel")]
-fn private_mcp_arguments(#[case] vendor: &str) {
-    let kwargs = map(r#"{"standard_logging_object":{"call_type":"call_mcp_tool",
-        "metadata":{"trace_name":"demo","mcp_tool_call_metadata":{
-            "name":"lookup","arguments":{"query":"private input"}}}}}"#);
+fn private_model_parameters(#[case] vendor: &str) {
+    let kwargs = map(r#"{
+        "optional_params":{"user":"private user","functions":[{"description":"private function"}],
+            "tools":[{"function":{"name":"private tool","description":"private description"}}]},
+        "standard_logging_object":{"call_type":"rerank","model_parameters":{
+            "instructions":"private prompt","prediction":{"content":"private prediction"},
+            "query":"private query","documents":["private document"],"stop":["private stop"],
+            "tool_choice":{"function":{"name":"private choice"}},"reasoning_effort":["private effort"],
+            "response_format":{"type":"json_schema","json_schema":{"description":"private schema"}},
+            "unknown":"private string","unknown_list":[42],"unknown_object":{"value":true},
+            "max_output_tokens":32,"stream":false,"seed":null}}}"#);
+    let key = "llm.invocation_parameters";
+    let hidden = redacted_attributes(vendor, &kwargs, None, key);
+    assert_json(
+        &hidden[key].to_string(),
+        r#"{"max_output_tokens":32,"stream":false,"seed":null,"response_format":{"type":"json_schema"}}"#,
+    );
+}
+
+#[rstest]
+#[case::arize("arize")]
+#[case::phoenix("arize_phoenix")]
+#[case::weave("weave_otel")]
+fn private_metadata(#[case] vendor: &str) {
+    let kwargs = map(r#"{"metadata":{"display_name":"private display"},
+        "standard_logging_object":{"call_type":"call_mcp_tool","metadata":{
+            "trace_name":"private trace","mcp_tool_call_metadata":{"name":"private name",
+                "arguments":{"query":"private input"},"result":"private result"},
+            "prompt_management_metadata":{"prompt_variables":{"topic":"private topic"}},
+            "vector_store_request_metadata":[{"query":"private query","results":["private match"]}],
+            "llm":{"tools":[{"name":"private tool"}]},"unknown":"private metadata","extra":42,
+            "session_id":{"content":"private nested"},"user_api_key_team_id":"team-1","cache_hit":true}}}"#);
     let hidden = redacted_attributes(vendor, &kwargs, None, "metadata");
-    let metadata = hidden["metadata"].to_string();
-    assert!(metadata.contains(r#""trace_name":"demo""#));
-    assert!(metadata.contains(r#""name":"lookup""#));
-    assert_eq!(hidden.get("tool.name"), Some(&Value::from("lookup")));
+    assert_json(
+        &hidden["metadata"].to_string(),
+        r#"{"user_api_key_team_id":"team-1","cache_hit":true}"#,
+    );
+    assert!(!hidden.contains_key("tool.name"));
+}
+
+#[rstest]
+#[case::arize("arize")]
+#[case::phoenix("arize_phoenix")]
+#[case::weave("weave_otel")]
+fn private_response_output(#[case] vendor: &str) {
+    let kwargs = map(r#"{"standard_logging_object":{"call_type":"aresponses"}}"#);
+    let response = value(
+        r#"{"id":"resp-1","unknown":"private top","provider_specific_fields":{
+        "reasoningContentBlocks":[{"text":"private reasoning"}],"citationsContent":["private citation"]},
+        "usage":{"total_tokens":4,"provider_specific_fields":{"text":"private usage"},
+            "input_tokens_details":{"cached_tokens":2,"extra":"private detail"}},
+        "output":[{"type":"message","content":[{"type":"output_text","text":"private reply"}]},
+            {"type":"mcp_call","id":"mcp-1","status":"completed",
+            "arguments":"private arguments","output":"private result"},
+            {"type":"web_search_call","action":{"query":"private query"}},
+            {"type":"file_search_call","queries":["private search"],"results":[{"text":"private match"}]},
+            {"type":"function_call","arguments":"private input"},
+            {"type":"unknown","content":"private extra","id":{"text":"private nested"}}]}"#,
+    );
+    let hidden = redacted_attributes(vendor, &kwargs, Some(&response), "output.value");
+    assert_eq!(
+        hidden["llm.token_count.prompt_details.cache_read"],
+        Value::I64(2)
+    );
+    if vendor == "weave_otel" {
+        assert_json(
+            &hidden["output.value"].to_string(),
+            r#"{"id":"resp-1","usage":{"total_tokens":4,"input_tokens_details":{"cached_tokens":2}},
+        "output":[{"type":"message"},{"type":"mcp_call","id":"mcp-1","status":"completed"},{"type":"web_search_call"},
+        {"type":"file_search_call"},{"type":"function_call"},{"type":"unknown"}]}"#,
+        );
+    } else {
+        assert!(!hidden.contains_key("output.value"));
+    }
+}
+
+#[rstest]
+#[case::arize("arize")]
+#[case::phoenix("arize_phoenix")]
+#[case::weave("weave_otel")]
+fn private_safe_fields(#[case] vendor: &str) {
+    let kwargs = map(
+        r#"{"standard_callback_dynamic_params":{"turn_off_message_logging":true},
+        "standard_logging_object":{"model_parameters":{"tool_choice":"auto",
+            "reasoning_effort":"low","service_tier":"default","instructions":"private prompt"},
+            "metadata":{"user_api_key_hash":"hash","model_group":"group","deployment":"west",
+                "api_base":"https://example.org","total_tokens":4,"response_time":2,"status":"success"}}}"#,
+    );
+    let response = value(
+        r#"{"id":"resp-1","model":"model-1","object":"chat.completion",
+        "created":123,"system_fingerprint":"fp-1","usage":{"total_tokens":4,
+        "server_tool_use":{"web_search_requests":1},"completion_tokens_details":null}}"#,
+    );
+    let attributes = vendor_attributes(vendor, &kwargs, Some(&response), false);
+    assert_json(
+        &attributes["llm.invocation_parameters"].to_string(),
+        r#"{"tool_choice":"auto","reasoning_effort":"low","service_tier":"default"}"#,
+    );
+    assert_json(
+        &attributes["metadata"].to_string(),
+        r#"{"user_api_key_hash":"hash","model_group":"group","deployment":"west",
+            "api_base":"https://example.org","total_tokens":4,"response_time":2,"status":"success"}"#,
+    );
+    assert_eq!(attributes["llm.response.model"], Value::from("model-1"));
+    assert_eq!(attributes["llm.token_count.total"], Value::I64(4));
+    if vendor == "weave_otel" {
+        assert_json(
+            &attributes["output.value"].to_string(),
+            &serde_json::to_string(&response).unwrap(),
+        );
+    }
 }
 
 fn private_weave_output(call_type: &str, response: &OtelModelValue) -> String {
@@ -608,10 +696,11 @@ fn private_provider_fields(#[case] field: &str) {
         r#"{{"choices":[{{"{field}":{{"role":"assistant","provider_specific_fields":{{
             "refusal":"private refusal","reasoning_content":"private reasoning",
             "thinking_blocks":[{{"type":"thinking","thinking":"private thought"}}],
+            "reasoningContentBlocks":["private block"],"citationsContent":["private citation"],
             "request_id":"req-1"}}}}}}]}}"#
     ));
     let output = private_weave_output("acompletion", &response);
-    assert!(output.contains(r#""request_id":"req-1""#));
+    assert_json(&output, r#"{"choices":[{}]}"#);
 }
 
 #[rstest]

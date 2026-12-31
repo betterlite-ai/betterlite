@@ -13,6 +13,7 @@ use crate::callback_logger::event::{LoggerEvent, SuccessCall};
 use crate::callback_logger::hook_call::LoggingHookCall;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_privacy::PrivacySource;
+use crate::otel::legacy_attributes::dispatch::CALL_DETAIL_VENDORS;
 use crate::otel::legacy_policy::capture::LoggingFlags;
 use crate::otel::legacy_policy::error_recording::RecordedException;
 use crate::otel::legacy_policy::span_time::SpanTime;
@@ -81,6 +82,8 @@ impl LegacyOtelLogger {
         let kwargs = self.event_kwargs(event)?;
         let response = self.event_response(&event.payload, delivery)?;
         let exception = failure_exception(event, kind == LifecycleEvent::Failure);
+        // The success handler may have redacted the call before the live setting changed.
+        let already_redacted = matches!(delivery, Delivery::AsyncSuccess(Some(details)) if details.message_logging_redacted);
         let call = LifecycleCall {
             kwargs: &kwargs,
             response: response.as_ref(),
@@ -96,7 +99,8 @@ impl LegacyOtelLogger {
                 .map_or(SpanTime::Missing, SpanTime::Seconds),
             exception: exception.as_ref(),
             flags: LoggingFlags {
-                turn_off_message_logging: self.privacy.current().turn_off_message_logging,
+                turn_off_message_logging: self.privacy.current().turn_off_message_logging
+                    || (self.reads_call_details() && already_redacted),
                 // CustomLogger's deprecated flag defaults to true, and the class never overrides it
                 message_logging: true,
             },
@@ -208,10 +212,7 @@ impl CallbackLogger for LegacyOtelLogger {
     }
 
     fn reads_call_details(&self) -> bool {
-        matches!(
-            self.callback_name.as_str(),
-            "arize" | "arize_phoenix" | "weave_otel"
-        )
+        CALL_DETAIL_VENDORS.contains(&self.callback_name.as_str())
     }
 
     async fn async_log_success_call(
