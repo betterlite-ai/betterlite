@@ -930,9 +930,11 @@ fn xai_preserves_refusals_and_service_tiers() {
     assert_eq!(tiered["service_tier"], "priority");
 }
 
-// the effort selector reads the live map, so each swap's reasoning_effort_levels decide the rounded effort
-#[test]
-fn mistral_effort_follows_a_swapped_cost_map() {
+// the effort selector reads the live map with its aliases expanded, so each swap's reasoning_effort_levels decide the rounded effort
+#[rstest]
+#[case::own_key("mistral/mistral-live", "")]
+#[case::alias("mistral/mistral-canonical", r#","aliases":["mistral/mistral-live"]"#)]
+fn mistral_effort_follows_a_swapped_cost_map(#[case] key: &str, #[case] aliases: &str) {
     let (config, client, _catalog) = shared_environment(BTreeMap::new());
     let store = Arc::new(CatalogStore::default());
     let secrets = || environment_secrets(BTreeMap::new());
@@ -952,7 +954,7 @@ fn mistral_effort_follows_a_swapped_cost_map() {
     }));
     let sent = |levels: &str| {
         let source = format!(
-            r#"{{"mistral/mistral-live":{{"litellm_provider":"mistral","mode":"chat","supports_reasoning":true,"reasoning_effort_levels":{levels}}}}}"#
+            r#"{{"{key}":{{"litellm_provider":"mistral","mode":"chat","supports_reasoning":true,"reasoning_effort_levels":{levels}{aliases}}}}}"#
         );
         store.store(Arc::new(CatalogSnapshot {
             catalog: Arc::new(

@@ -167,7 +167,7 @@ impl Adapter for BedrockChat {
         let (shared, runtime, index) = deployment.bedrock()?;
         let mut input = request::parameters(chat, deployment, stream, *self)?;
         let snapshot = shared.model_cost.load();
-        request::configure(&snapshot.cost_map, runtime, index, deployment, &mut input)?;
+        request::configure(&shared.catalogs.model_cost(&snapshot).map, runtime, index, deployment, &mut input)?;
         let mut completion = request::resolve(input, runtime, catalog)?;
         if *self == Self::Nova {
             return nova::prepare(chat, deployment, &completion);

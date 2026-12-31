@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::prompt_cache_accounting::{CacheTtl, Settings, ttl_from_setting};
 use betterlite_context::anthropic_catalog_lookup::exact_capability;
@@ -18,6 +18,7 @@ use betterlite_prompts::cache_defaults::messages::{MessagesInjection, maybe_inje
 use betterlite_prompts::cache_defaults::{CacheFacts, CachePolicy};
 use betterlite_prompts::cache_placement::system::SystemPrompt as CacheSystemPrompt;
 use betterlite_prompts::message_content::Message;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::LiveCostMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::AnthropicMessagesHost;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use futures_util::FutureExt as _;
@@ -29,6 +30,7 @@ use super::host::{self, GatewayHost};
 
 struct CallFacts<'call> {
     host: &'call AnthropicMessagesHost,
+    keys: &'call Mutex<ModelCostKeys>,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +62,8 @@ impl ModelFacts for CallFacts<'_> {
 
 impl CacheFacts for CallFacts<'_> {
     fn supports_prompt_caching(&self, model: &str, provider: &str) -> bool {
-        let (resolution, mut keys) = (host::resolution(self.host), ModelCostKeys::default());
+        let resolution = host::resolution(self.host);
+        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
         let mut capabilities = host::capabilities(self.host, &mut keys, &resolution);
         let request = CapabilityRequest {
             model,
@@ -78,6 +81,8 @@ pub(super) struct GatewayCache {
     pub(super) startup: Settings,
     pub(super) overrides: Arc<RuntimeOverrides>,
     pub(super) environment: BTreeMap<String, String>,
+    // the snapshot's alias-expanded map, whose case-folded key index lives until the next swap
+    pub(super) cost: Arc<LiveCostMap>,
 }
 
 impl GatewayCache {
@@ -108,6 +113,7 @@ impl CacheControlHook for GatewayHost {
     ) -> Result<CacheControlOutcome, MessagesExecuteError> {
         let facts = CallFacts {
             host: &self.anthropic,
+            keys: &self.cache.cost.keys,
         };
         let messages: Vec<Message> = as_json(request.messages)?;
         let system: Option<CacheSystemPrompt> = as_json(request.system)?;

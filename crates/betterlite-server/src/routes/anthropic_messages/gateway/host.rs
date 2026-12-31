@@ -37,7 +37,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
-use betterlite_provider::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::{CapabilityCatalogs, LiveCostMap};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::AnthropicMessagesHost;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -81,12 +81,14 @@ impl GatewayHosts {
     pub(super) fn current(&self) -> Arc<GatewayHost> {
         let snapshot = self.model_cost.load();
         self.current.get(&snapshot, |_loaded, _previous| {
-            let anthropic = self.provider(&snapshot);
+            let cost = self.catalogs.model_cost(&snapshot);
+            let anthropic = self.provider(&snapshot, &cost);
             GatewayHost {
                 cache: GatewayCache {
                     startup: self.startup,
                     overrides: Arc::clone(&self.overrides),
                     environment: self.environment.clone(),
+                    cost,
                 },
                 anthropic,
                 hosts: self.hosts.clone(),
@@ -105,13 +107,17 @@ impl GatewayHosts {
         })
     }
 
-    fn provider(&self, snapshot: &Arc<CatalogSnapshot>) -> AnthropicMessagesHost {
+    fn provider(
+        &self,
+        snapshot: &Arc<CatalogSnapshot>,
+        cost: &LiveCostMap,
+    ) -> AnthropicMessagesHost {
         let source = self.catalogs.current(snapshot);
         AnthropicMessagesHost {
             client: self.client.clone(),
             redactor: Redactor::clone(&self.redactor),
             catalog: Arc::clone(&snapshot.catalog),
-            map: Arc::clone(&snapshot.cost_map),
+            map: Arc::clone(&cost.map),
             source,
             packaged: Arc::clone(&self.catalogs.packaged),
             patterns: Arc::clone(&self.patterns),

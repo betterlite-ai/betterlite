@@ -8,6 +8,7 @@ use betterlite_context::anthropic_catalog_lookup::model_capability;
 use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook as _, CacheControlRequest,
 };
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
@@ -212,7 +213,36 @@ async fn qualified_cache_policy_follows_a_swapped_cost_map() {
     assert!(!marked());
 }
 
+// LiteLLM expands a reloaded alias into a key of its own, so automatic caching marks it like its canonical entry
+#[tokio::test]
+async fn automatic_caching_marks_an_alias_a_reload_declares() {
+    let state = state_for(&load(
+        "litellm_settings: {enable_anthropic_prompt_caching: true}",
+    ));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let hosts = dispatch.parts.host.as_ref().unwrap();
+    let reload = |aliases: &str| {
+        let source = format!(
+            r#"{{"anthropic/claude-canonical":{{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":true{aliases}}}}}"#
+        );
+        state.shared.model_cost.store(Arc::new(CatalogSnapshot {
+            catalog: Arc::new(
+                ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap(),
+            ),
+            cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+            provenance: CatalogProvenance::default(),
+        }));
+        marks_for(&hosts.current(), "anthropic/claude-live").contains("cache_control")
+    };
+    assert!(!reload(""));
+    assert!(reload(r#","aliases":["anthropic/claude-live"]"#));
+}
+
 pub(super) fn cache_control_marks(host: &GatewayHost) -> String {
+    marks_for(host, "anthropic/claude-sonnet-4-5")
+}
+
+fn marks_for(host: &GatewayHost, model: &str) -> String {
     let messages: Vec<Json> =
         serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
     let mut kwargs = IndexMap::new();
@@ -221,7 +251,7 @@ pub(super) fn cache_control_marks(host: &GatewayHost) -> String {
             messages: &messages,
             system: None,
             kwargs: &mut kwargs,
-            model: "anthropic/claude-sonnet-4-5",
+            model,
             custom_llm_provider: None,
             tools: None,
             api_base: None,

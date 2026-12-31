@@ -3,7 +3,10 @@ use std::sync::{Arc, PoisonError, RwLock};
 use chrono::{DateTime, Utc};
 
 use crate::catalog::{BundledCatalog, CatalogEntry, CatalogError, ModelCatalog};
+use crate::entry::ModelFields;
+use crate::metadata::MetadataFields;
 use crate::model_metadata_resolution::names::ModelCostMap;
+use crate::price_fields::PriceFields;
 use crate::provider_defaults_a::policies::ModelSets;
 use crate::provider_model_sets::ProviderModelSets;
 use crate::source::derived::CatalogDerived;
@@ -159,16 +162,26 @@ impl CatalogStore {
     }
 }
 
-// LiteLLM expands each alias into a key of its own, so the model sets name an alias beside its canonical entry
+// LiteLLM expands each alias into a key of its own; a model set reads only its name, provider and mode
 fn alias_rows(catalog: &ModelCatalog) -> ModelCatalog {
     let mut aliases = ModelCatalog::default();
     for (alias, canonical) in &catalog.lookup {
         if alias.as_str() != canonical.as_ref()
             && let Some(entry) = catalog.entries.get(canonical.as_ref())
         {
+            let source = &entry.fields.metadata;
+            let metadata = MetadataFields {
+                litellm_provider: source.litellm_provider.clone(),
+                mode: source.mode,
+                ..MetadataFields::default()
+            };
             let row = CatalogEntry {
                 name: alias.clone(),
-                ..entry.clone()
+                fields: ModelFields {
+                    metadata,
+                    ..ModelFields::default()
+                },
+                prices: PriceFields::default(),
             };
             aliases.entries.insert(alias.clone(), row);
         }

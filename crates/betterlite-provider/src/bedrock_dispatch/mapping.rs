@@ -2,8 +2,9 @@ use super::config_params::{ConfigParams, config_params};
 use super::{
     Completion,
     gateway::{classified, rejected},
-    transform::{CatalogLookup, Environment, Inputs},
+    transform::{Environment, Inputs},
 };
+use crate::anthropic_dispatch::gateway::context::CatalogLookup;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
 use crate::prepared::body::{
@@ -79,7 +80,7 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
 }
 
 #[rustfmt::skip]
-pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, ) -> Result<Completion, OperationError> {
+pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, lookup: &'env CatalogLookup<'env>, ) -> Result<Completion, OperationError> {
     // Direct Mantle maps max_completion_tokens to max_tokens and extends the GPT list with model capabilities.
     let direct_mantle = input.call.tag == Tag::Mantle && input.call.target.is_none();
     let config = MantleChatConfig::new(None).openai;
@@ -88,11 +89,11 @@ pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env Ant
     let names = supported(input, &parent, env, catalogs).await;
     #[rustfmt::skip]
     let Requested { selected, mut existing, policy, drop_flags, extra_body } = split(input, &names)?;
-    let (model, lookup, models) = (&input.call.model, CatalogLookup(env.metadata.model_cost), env.metadata.resolution.catalog);
+    let (model, models) = (&input.call.model, env.metadata.resolution.catalog);
     #[rustfmt::skip]
     let mapped = match input.call.mapping_tag {
         Tag::Converse|Tag::Nova=>{
-            let request=ConverseParamsRequest{model,drop:drop_flags,non_default_params:&selected,catalogs,budgets:&shared.budgets,lookup:&lookup,packaged:&shared.catalogs.packaged_snapshot.catalog};
+            let request=ConverseParamsRequest{model,drop:drop_flags,non_default_params:&selected,catalogs,budgets:&shared.budgets,lookup,packaged:&shared.catalogs.packaged_snapshot.catalog};
             map_openai_params(&request,&mut existing,env,&mut IndexMap::new()).await.map_err(|error|classified(error.status_code(),error))?;
             existing
         }
@@ -108,7 +109,7 @@ pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env Ant
             convert(options)?
         }
         Tag::AnthropicClaude | Tag::Mantle => {
-            let request=claude::MapParamsRequest{model,drop:drop_flags,budgets:&shared.budgets,default_max_tokens:shared.max_tokens,catalogs,packaged:&shared.catalogs.packaged_snapshot.catalog,lookup:&lookup};
+            let request=claude::MapParamsRequest{model,drop:drop_flags,budgets:&shared.budgets,default_max_tokens:shared.max_tokens,catalogs,packaged:&shared.catalogs.packaged_snapshot.catalog,lookup};
             let mut options=convert(existing)?;
             claude::map_openai_params(&request,&convert(selected)?,&mut options,env).await.map_err(|error|classified(error.status_code(),error))?;
             convert(options)?

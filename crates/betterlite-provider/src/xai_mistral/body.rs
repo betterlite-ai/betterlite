@@ -15,14 +15,18 @@ use betterlite_context::non_default_params::pre_process::{
 };
 use betterlite_core::xai_mistral::Efforts;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::lookup::{info::ModelQuery, resolve::find_info};
 use betterlite_models::params::ParameterMapping;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat_content::{ChatContent, RefuseDownloads};
 use betterlite_openai::mistral_chat::request;
 use betterlite_openai::mistral_options;
 use betterlite_openai::xai_chat::{params, request as grok};
 use betterlite_prompts::arguments::json::Json;
+use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::prepared::body::{drop_nested_paths, listed_parameters, parameter_policy};
 use crate::provider::subscription::provider_error;
@@ -37,17 +41,28 @@ pub(super) fn optional_params(
     let xai = deployment.model.starts_with("xai/");
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _call_drop) = parameter_policy(&fields, deployment)?;
-    let supports = deployment.regional.as_deref().is_some_and(|runtime| {
-        runtime
-            .reasoning_flags(model, if xai { "xai" } else { "mistral" })
-            .supports_reasoning
+    // One snapshot answers both the reasoning check and the effort rounding, so a swap never splits them.
+    let snapshot = deployment
+        .regional
+        .as_deref()
+        .map(|runtime| runtime.model_cost.load());
+    let query = ModelQuery {
+        model,
+        provider: Some(if xai { "xai" } else { "mistral" }),
+    };
+    let found = snapshot.as_deref().and_then(|loaded| {
+        find_info(&loaded.catalog, &BEDROCK_NAMES, &query)
+            .ok()
+            .flatten()
     });
+    let supports =
+        found.is_some_and(|info| info.capabilities.supports_reasoning.unwrap_or_default());
     let mut supported = supported_names(deployment, model, supports);
     supported.extend(extra_allowed.iter().copied());
     let mapping = listed_parameters(&fields, &supported, model, deployment)?;
     // _apply_openai_param_overrides reads the values as the caller sent them, before the provider map renames a name
     let mut non_default: Params = convert(&mapping.standard)?;
-    let optional = map_params(mapping, model, supports, deployment)?;
+    let optional = map_params(mapping, model, supports, deployment, snapshot.as_ref())?;
     let slug = deployment
         .model
         .split_once('/')
@@ -110,6 +125,7 @@ fn map_params(
     model: &str,
     supports: bool,
     deployment: &Deployment,
+    snapshot: Option<&Arc<CatalogSnapshot>>,
 ) -> Result<Params, OperationError> {
     let mut standard = mapping.standard;
     // LiteLLM reads max_tokens before max_completion_tokens, so the latter wins; a BTreeMap orders them the other way
@@ -123,11 +139,9 @@ fn map_params(
         return convert(optional);
     }
     let ordered = standard.into_iter().collect::<Vec<_>>();
-    let snapshot = deployment
-        .anthropic
-        .as_deref()
-        .map(|runtime| runtime.model_cost.load());
-    let selector = Efforts(snapshot.as_ref().map(|loaded| loaded.cost_map.as_ref()));
+    let live = deployment.anthropic.as_deref().zip(snapshot);
+    let cost = live.map(|(runtime, loaded)| runtime.catalogs.model_cost(loaded));
+    let selector = Efforts(cost.as_ref().map(|expanded| &*expanded.map));
     let mut optional = Object::new();
     mistral_options::map_openai_params(
         &ordered,

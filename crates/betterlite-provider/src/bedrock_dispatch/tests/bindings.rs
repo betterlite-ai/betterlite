@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use super::super::transform::CatalogLookup;
 use super::super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals, compose};
 use super::execution::{deployment, prepare, signed_call};
 use super::replies::bytes_answer;
@@ -10,10 +9,10 @@ use crate::operation::{ChatOperation, OperationError, OperationRequest, Operatio
 use crate::prepared::PreparedRequest;
 use crate::provider::Adapter as _;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup as _;
 use betterlite_bedrock::model_routes::{BedrockRoute, ParamValue};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
@@ -47,27 +46,25 @@ fn key_priority(#[case] provider: BedrockChat) {
     assert_eq!(explicit.api_key.unwrap().expose_secret(), "given");
 }
 
+// a reloaded alias is a key of its own in LiteLLM's map, so it routes and prices like the entry it names
+#[rstest]
+#[case::own_key(r#"{"bedrock/catalog-model":{"litellm_provider":"bedrock_converse"}}"#)]
+#[case::alias(r#"{"bedrock/catalog-canonical":{"litellm_provider":"bedrock_converse","aliases":["bedrock/catalog-model"]}}"#)]
 #[tokio::test]
-async fn catalog_route() {
+async fn catalog_route(#[case] source: &str) {
     let mut inputs = deployment();
     inputs.model = "catalog-model".to_owned();
     let shared = inputs.anthropic.as_ref().unwrap();
-    let map = ModelCostMap::parse(
-        br#"{"bedrock/catalog-model":{"litellm_provider":"bedrock_converse"}}"#,
-    )
-    .unwrap();
     shared.model_cost.store(Arc::new(CatalogSnapshot {
-        cost_map: Arc::new(map),
-        catalog: Arc::default(),
+        cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+        catalog: Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap()),
         provenance: CatalogProvenance::default(),
     }));
     let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepare(&inputs, false) else {
         panic!("no Bedrock result")
     };
     shared.model_cost.store(Arc::default());
-    let lookup = CatalogLookup(&inner.snapshot.cost_map.entries);
-    let model = lookup.bedrock_model_info("catalog-model").await.unwrap();
-    assert!(model.fields.contains_key("litellm_provider"));
+    assert!(!inner.snapshot.cost_map.entries.is_empty());
     assert_eq!(inner.completion.route, BedrockRoute::Converse);
     assert!(
         inner

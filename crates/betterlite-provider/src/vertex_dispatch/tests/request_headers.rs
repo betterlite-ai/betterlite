@@ -52,6 +52,12 @@ async fn gemini_dispatch_follows_a_swapped_cost_map() {
         r#"{"vertex_ai/Gemini-Live":{"supports_system_messages":true}}"#,
     ));
     assert!(sends_instruction().await);
+    let canonical = r#"{"vertex_ai/gemini-canonical":{"supports_system_messages":true}}"#;
+    runtime.capabilities.catalog.store(snapshot(canonical));
+    assert!(!sends_instruction().await);
+    let aliased = r#"{"vertex_ai/gemini-canonical":{"supports_system_messages":true,"aliases":["vertex_ai/gemini-live"]}}"#;
+    runtime.capabilities.catalog.store(snapshot(aliased));
+    assert!(sends_instruction().await);
 }
 
 #[tokio::test]

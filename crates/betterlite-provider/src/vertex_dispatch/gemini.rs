@@ -6,7 +6,6 @@ use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::vertex_completion_dispatch::Resolution;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexRejection,
 };
@@ -35,7 +34,7 @@ use super::error::{envelope, warn_rejection};
 use super::execution::{read_failure, rejected};
 use super::frames;
 use super::options::mapped_options;
-use super::runtime::{CatalogLookup, VertexChatRuntime};
+use super::runtime::{LiveLookup, VertexChatRuntime};
 
 pub(crate) async fn dispatch<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
@@ -52,10 +51,10 @@ where
     let non_default: Object =
         serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
     let (model, capability_provider) = studio_capability(&request.model, request.entry);
-    let lookup = CatalogLookup {
-        catalog: runtime.capabilities.catalog.load(),
-    };
-    let optional_params = mapped_options(&non_default, model, settings, &lookup.catalog.catalog)?;
+    let snapshot = runtime.capabilities.catalog.load();
+    #[rustfmt::skip]
+    let lookup = LiveLookup { cost: runtime.partner.catalogs.model_cost(&snapshot), snapshot };
+    let optional_params = mapped_options(&non_default, model, settings, &lookup.snapshot.catalog)?;
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     litellm_params.insert(String::from("model"), Json::Text(model.to_owned()));
@@ -86,7 +85,7 @@ async fn run_call<Fetch>(
     client: &ProxiedClient,
     request: &VertexChatRequest,
     call: &GeminiCall<'_>,
-    lookup: &CatalogLookup<CatalogSnapshot>,
+    lookup: &LiveLookup,
 ) -> Result<VertexChatAnswer, VertexChatFailure>
 where
     Fetch: RemoteMediaFetcher + Sync,
@@ -101,7 +100,7 @@ where
         pooled: Arc::clone(&runtime.clients.pooled),
     };
     let deps = CallDeps {
-        catalog: &lookup.catalog.catalog,
+        catalog: &lookup.snapshot.catalog,
         llm: &runtime.llm,
         clients: &clients,
         capabilities: lookup,

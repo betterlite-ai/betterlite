@@ -1,36 +1,55 @@
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
+use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_context::anthropic_catalog_lookup::{CatalogRecord, RawCatalog};
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::full_model_metadata::error::ModelRecordError;
+use betterlite_models::full_model_metadata::record::ModelInfo;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::model_metadata_resolution::names::NameNormalizers;
+use betterlite_models::model_metadata_resolution::error::ModelMetadataError;
+use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
+use betterlite_models::model_metadata_resolution::names::{
+    ModelCostMap, NameNormalizers, VertexModelSets,
+};
+use betterlite_models::model_metadata_resolution::{
+    MetadataEnvironment, MetadataRequest, get_model_info_helper,
+};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
+use futures_util::FutureExt as _;
+use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
-use std::sync::Arc;
+use std::future::{Future, ready};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, CapabilityCatalogs};
+use crate::anthropic_dispatch::gateway::runtime::{
+    AnthropicRuntime, CapabilityCatalogs, LiveCostMap,
+};
 
 pub(super) struct Catalogs<'call> {
     pub(super) runtime: &'call AnthropicRuntime,
     snapshot: Arc<CatalogSnapshot>,
+    pub(super) cost: Arc<LiveCostMap>,
     source: Arc<RawCatalog>,
 }
 
 pub(super) fn catalogs(runtime: &AnthropicRuntime, snapshot: Arc<CatalogSnapshot>) -> Catalogs<'_> {
-    let source = runtime.catalogs.current(&snapshot);
+    let (cost, source) = (
+        runtime.catalogs.model_cost(&snapshot),
+        runtime.catalogs.current(&snapshot),
+    );
     Catalogs {
         runtime,
         snapshot,
+        cost,
         source,
     }
 }
@@ -72,13 +91,13 @@ impl Catalogs<'_> {
         }
     }
 
-    fn metadata<'call>(
+    pub(super) fn metadata<'call>(
         &'call self,
         resolution: &'call ResolutionContext<'call>,
     ) -> MetadataEnvironment<'call> {
         MetadataEnvironment {
-            model_cost: &self.snapshot.cost_map.entries,
-            vertex: &self.snapshot.cost_map.vertex,
+            model_cost: &self.cost.map.entries,
+            vertex: &self.cost.map.vertex,
             generalizations: &self.snapshot.catalog.generalizations,
             resolution,
             normalizers: NameNormalizers {
@@ -90,10 +109,62 @@ impl Catalogs<'_> {
     }
 }
 
+// get_model_info(model, custom_llm_provider="bedrock"): the qualified name first, the provider match and the matched key
+pub(crate) struct CatalogLookup<'call> {
+    pub(crate) metadata: MetadataEnvironment<'call>,
+    pub(crate) hf: &'call HfConfigClient<NoHfConfig>,
+    pub(crate) keys: &'call Mutex<ModelCostKeys>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ModelInfoError {
+    #[error(transparent)]
+    Metadata(#[from] ModelMetadataError),
+    #[error(transparent)]
+    Record(#[from] ModelRecordError),
+    #[error("the model metadata lookup for {model} waited on a live read")]
+    Pending { model: String },
+}
+
+impl ModelInfoLookup for CatalogLookup<'_> {
+    type Error = ModelInfoError;
+    fn bedrock_model_info(
+        &self,
+        model: &str,
+    ) -> impl Future<Output = Result<ModelInfo, Self::Error>> + Send {
+        let request = MetadataRequest {
+            model,
+            custom_llm_provider: Some("bedrock"),
+            api_base: None,
+            api_key: None,
+        };
+        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        // Without live metadata or HF reads the helper finishes on its first poll.
+        let found = get_model_info_helper(
+            &request,
+            &self.metadata,
+            &mut keys,
+            &NoDynamicMetadata,
+            self.hf,
+        )
+        .now_or_never();
+        drop(keys);
+        let pending = || ModelInfoError::Pending {
+            model: model.to_owned(),
+        };
+        ready(
+            found
+                .ok_or_else(pending)
+                .and_then(|raw| Ok(ModelInfo::parse(&raw?)?)),
+        )
+    }
+}
+
 impl From<Arc<CatalogSnapshot>> for CapabilityCatalogs {
     fn from(snapshot: Arc<CatalogSnapshot>) -> Self {
         Self {
             raw: CatalogDerived::default(),
+            cost: CatalogDerived::default(),
             packaged: Arc::new(records(snapshot.cost_map.entries.iter())),
             packaged_snapshot: snapshot,
         }
@@ -126,20 +197,44 @@ impl Default for CapabilityCatalogs {
 impl CapabilityCatalogs {
     #[must_use]
     pub fn current(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<RawCatalog> {
-        self.raw.get(snapshot, |loaded, _previous| {
-            let entries = &loaded.cost_map.entries;
-            // The catalog has already resolved conflicting aliases in favor of literal entries.
-            let aliases = loaded
-                .catalog
-                .lookup
-                .iter()
-                .filter_map(|(name, canonical)| {
-                    if name == canonical.as_ref() {
-                        return None;
-                    }
-                    entries.get(canonical.as_ref()).map(|raw| (name, raw))
-                });
-            records(entries.iter().chain(aliases))
+        self.raw.get(snapshot, |_loaded, _previous| {
+            records(self.model_cost(snapshot).map.entries.iter())
         })
     }
+
+    // LiteLLM's _expand_model_aliases: the aliases follow every canonical entry, in the order each entry lists them
+    #[must_use]
+    pub fn model_cost(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<LiveCostMap> {
+        self.cost.get(snapshot, |loaded, _previous| {
+            let source = &loaded.cost_map.entries;
+            let mut entries = source.clone();
+            for (name, raw) in source {
+                let declared: Option<Declared> = serde_json::from_str(raw.get()).ok();
+                for alias in declared
+                    .and_then(|listed| listed.aliases)
+                    .unwrap_or_default()
+                {
+                    // The catalog already gave a contested alias to its first claimant and kept literal entries.
+                    if loaded
+                        .catalog
+                        .lookup
+                        .get(&alias)
+                        .is_some_and(|owner| owner.as_ref() == name)
+                    {
+                        entries.entry(alias).or_insert_with(|| raw.clone());
+                    }
+                }
+            }
+            let vertex = VertexModelSets::build(&entries);
+            LiveCostMap {
+                map: Arc::new(ModelCostMap { entries, vertex }),
+                keys: Mutex::default(),
+            }
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Declared {
+    aliases: Option<Vec<String>>,
 }

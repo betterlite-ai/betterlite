@@ -3,7 +3,6 @@
 use super::super::gateway::service_failure;
 use super::super::platform::live_platform_environment;
 use super::super::runtime;
-use super::super::transform::CatalogLookup;
 use super::super::{BedrockChat, BedrockChatPrepared, transform::Inputs, wire};
 use super::catalog;
 use super::execution::{deployment, prepare, signed_call};
@@ -12,12 +11,10 @@ use crate::prepared::{PreparedRequest, deployment::Deployment};
 use crate::provider::Adapter as _;
 use betterlite_anthropic::stream_state::state;
 use betterlite_bedrock::agentcore_stream;
-use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup as _;
 use betterlite_bedrock::claude_platform::error::{ChatValidationError, WorkspaceError};
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::sections::claude_platform_inputs::{PlatformValue, UnsupportedParams};
 use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::params::ParameterError;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
@@ -795,39 +792,21 @@ async fn moonshot_invoke_body() {
     assert_eq!(body["messages"], expected);
 }
 
-// the packaged fallbacks read the cost-map key the live lookup matched, as LiteLLM's model info names it
-#[tokio::test]
-async fn the_live_lookup_names_the_matched_cost_map_key() {
-    let map = ModelCostMap::parse(
-        br#"{"bedrock/anthropic.claude-opus-4-7":{"litellm_provider":"bedrock","mode":"chat"}}"#,
-    )
-    .unwrap();
-    let lookup = CatalogLookup(&map.entries);
-    let info = lookup
-        .bedrock_model_info("anthropic.claude-opus-4-7")
-        .await
-        .unwrap();
-    assert_eq!(
-        info.fields.get("key"),
-        Some(&Json::Text(String::from(
-            "bedrock/anthropic.claude-opus-4-7"
-        )))
-    );
-    let missing = lookup.bedrock_model_info("unknown").await.unwrap();
-    assert!(missing.fields.is_empty());
-}
+const BARE: &str =
+    r#""anthropic.claude-opus-4-7":{"litellm_provider":"bedrock_converse","mode":"chat"}"#;
+const QUALIFIED: &str = r#""bedrock/anthropic.claude-opus-4-7":{"litellm_provider":"bedrock","mode":"chat","bedrock_converse_supports_strict_tools":true}"#;
 
-// a reloaded entry without the strict flag reads the packaged one under the key the live lookup matched
+// get_model_info tries bedrock/<model> before the bare name, and a flagless match reads the packaged entry under its key
 #[rstest]
-#[case::packaged_off("anthropic.claude-opus-4-7", false)]
-#[case::unknown_default("anthropic.claude-unlisted", true)]
+#[case::packaged_off("anthropic.claude-opus-4-7", BARE.to_owned(), false)]
+#[case::qualified_first("anthropic.claude-opus-4-7", format!("{BARE},{QUALIFIED}"), true)]
+#[case::unknown_default("anthropic.claude-unlisted", BARE.replace("opus-4-7", "unlisted"), true)]
 #[tokio::test]
-async fn reloaded_strict_tools(#[case] model: &str, #[case] strict: bool) {
+async fn reloaded_strict_tools(#[case] model: &str, #[case] entries: String, #[case] strict: bool) {
     let mut inputs = deployment();
     inputs.model = format!("converse/{model}");
     let shared = inputs.anthropic.as_ref().unwrap();
-    let source =
-        format!(r#"{{"{model}":{{"litellm_provider":"bedrock_converse","mode":"chat"}}}}"#);
+    let source = format!("{{{entries}}}");
     shared.model_cost.store(Arc::new(CatalogSnapshot {
         cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
         catalog: Arc::default(),

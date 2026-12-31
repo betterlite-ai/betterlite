@@ -19,6 +19,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::reload::CatalogInput;
@@ -38,7 +39,7 @@ use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
-use super::context;
+use super::context::{self, CatalogLookup};
 use crate::anthropic_dispatch::base::Globals;
 use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
 use crate::bedrock_dispatch::runtime::BedrockRuntime;
@@ -72,8 +73,16 @@ pub struct RequestFlags {
     pub disable_add_prefix_to_prompt: bool,
 }
 
+// LiteLLM's finalized litellm.model_cost, each alias a key of its own, and the case-folded key index it keeps until the next swap
+#[derive(Debug, Default)]
+pub struct LiveCostMap {
+    pub map: Arc<ModelCostMap>,
+    pub keys: Mutex<ModelCostKeys>,
+}
+
 pub struct CapabilityCatalogs {
     pub raw: CatalogDerived<RawCatalog>,
+    pub cost: CatalogDerived<LiveCostMap>,
     pub packaged: Arc<RawCatalog>,
     pub packaged_snapshot: Arc<CatalogSnapshot>,
 }
@@ -137,8 +146,9 @@ impl AnthropicRuntime {
         resolution.policies.mantle = mantle;
         let mut keys = ModelCostKeys::default();
         let catalogs = loaded.sources();
+        let lookup = CatalogLookup { metadata: loaded.metadata(&resolution), hf: &self.hf, keys: &loaded.cost.keys };
         let mut capabilities = loaded.capability_environment(&resolution, &mut keys);
-        assemble(inputs, self, &mut capabilities, &catalogs).await
+        assemble(inputs, self, &mut capabilities, &catalogs, &lookup).await
     }
 
     pub fn new<Source>(

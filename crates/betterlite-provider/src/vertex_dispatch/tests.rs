@@ -57,13 +57,14 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use url::Url;
 
+use crate::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
 use crate::vertex_dispatch::convert;
 use crate::vertex_dispatch::gemini;
-use crate::vertex_dispatch::runtime::CatalogLookup;
+use crate::vertex_dispatch::runtime::{CatalogLookup, LiveLookup};
 use crate::vertex_dispatch::{VertexAi, VertexAiRequest, VertexAiResult};
 
 #[derive(Clone)]
@@ -832,8 +833,16 @@ fn snapshot(source: &str) -> Arc<CatalogSnapshot> {
     })
 }
 
+fn live(loaded: Arc<CatalogSnapshot>) -> LiveLookup {
+    let catalogs = CapabilityCatalogs::from(Arc::<CatalogSnapshot>::default());
+    LiveLookup {
+        cost: catalogs.model_cost(&loaded),
+        snapshot: loaded,
+    }
+}
+
 fn system_messages(loaded: Arc<CatalogSnapshot>, model: &str) -> bool {
-    CatalogLookup { catalog: loaded }
+    live(loaded)
         .supports(CapabilityKind::SystemMessages, model, "vertex_ai")
         .expect("the factory answers")
 }
@@ -890,11 +899,9 @@ fn the_snapshot_lookup_strips_a_stable_vertex_version() {
 
 #[test]
 fn the_snapshot_lookup_reads_response_schema_through_its_own_check() {
-    let lookup = CatalogLookup {
-        catalog: snapshot(
-            r#"{"vertex_ai/added":{"supports_system_messages":false,"supports_response_schema":true}}"#,
-        ),
-    };
+    let lookup = live(snapshot(
+        r#"{"vertex_ai/added":{"supports_system_messages":false,"supports_response_schema":true}}"#,
+    ));
     let schema = lookup.supports(CapabilityKind::ResponseSchema, "added", "vertex_ai");
     let system = lookup.supports(CapabilityKind::SystemMessages, "added", "vertex_ai");
     assert!(schema.expect("the factory answers"));

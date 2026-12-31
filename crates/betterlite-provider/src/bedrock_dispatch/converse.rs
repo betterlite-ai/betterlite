@@ -1,7 +1,8 @@
 use super::gateway::{classified, malformed, unavailable};
 use super::runtime::{call_values, regions};
-use super::transform::{CatalogLookup, Environment, Inputs};
+use super::transform::{Environment, Inputs};
 use super::wire::{Signed, signing};
+use crate::anthropic_dispatch::gateway::context::CatalogLookup;
 use betterlite_bedrock::{
     converse_call::{
         ConverseOutput, PendingCall, buffered::BufferedTail, error::ConverseCallError, finish,
@@ -127,7 +128,7 @@ impl RerankTransport for Buffered {
     }
 }
 #[rustfmt::skip]
-pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<Signed, OperationError> {
+pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, lookup: &CatalogLookup<'_>, ) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
     let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
     let sources=runtime.sources; let now=(sources.now)();
@@ -142,9 +143,8 @@ pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime
     let headers: Vec<_> = call.headers.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
     let messages:Vec<_>=convert(&input.chat.request.messages)?;
     let mut request=call_input(input, settings,&messages,&headers)?;
-    let lookup = CatalogLookup(environment.metadata.model_cost);
     let assembly = ConverseAssembly {
-        environment, lookup: &lookup, catalogs, packaged: &shared.catalogs.packaged_snapshot.catalog, model_cost: &call.price_map,
+        environment, lookup, catalogs, packaged: &shared.catalogs.packaged_snapshot.catalog, model_cost: &call.price_map,
         media: ConverseMedia { remote: &runtime.remote, new_id: &|| (sources.clock.next_id)().to_string() },
     };
     let plan=converse_call(&mut request,&deps,assembly).await.map_err(failure)?;

@@ -29,6 +29,7 @@ use betterlite_vertex::model_policy::capabilities::{
 };
 
 use crate::adapters::vertex_agent_stream::transport::StreamTransport;
+use crate::anthropic_dispatch::gateway::runtime::LiveCostMap;
 use crate::vertex_partner_dispatch::ProductionHandlers;
 use crate::vertex_partner_dispatch::claude::request::Runtime;
 
@@ -65,8 +66,14 @@ impl ModelCapabilityLookup for CatalogLookup {
     }
 }
 
+// One call's snapshot beside the alias-expanded map derived from it
+pub struct LiveLookup {
+    pub snapshot: Arc<CatalogSnapshot>,
+    pub cost: Arc<LiveCostMap>,
+}
+
 // supports_system_messages and supports_response_schema over one call's snapshot, through B2221's _supports_factory port
-impl ModelCapabilityLookup for CatalogLookup<CatalogSnapshot> {
+impl ModelCapabilityLookup for LiveLookup {
     fn supports(
         &self,
         kind: CapabilityKind,
@@ -77,7 +84,7 @@ impl ModelCapabilityLookup for CatalogLookup<CatalogSnapshot> {
             model,
             custom_llm_provider: Some(provider),
         };
-        Ok(Runtime::new(&self.catalog).supports(&request, kind))
+        Ok(Runtime::new(&self.snapshot, &self.cost).supports(&request, kind))
     }
 }
 

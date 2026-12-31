@@ -1,5 +1,6 @@
 use super::super::http::{convert, internal_error};
 use crate::anthropic_dispatch::gateway::files::{Files, prefetch};
+use crate::anthropic_dispatch::gateway::runtime::LiveCostMap;
 use betterlite_anthropic::request::PreparedRequest;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::image_url_download::Settings as ImageSettings;
@@ -11,7 +12,7 @@ use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_vertex::vertex_claude_chat::request::prepare as vertex_prepare;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
@@ -49,8 +50,11 @@ pub(super) async fn prepare(
     call: &HandlerCall,
     handlers: &ProductionHandlers,
 ) -> Result<PreparedRequest, VertexAiError> {
-    let runtime = Runtime::new(&call.snapshot);
-    let source = handlers.catalogs.current(&call.snapshot);
+    let (cost, source) = (
+        handlers.catalogs.model_cost(&call.snapshot),
+        handlers.catalogs.current(&call.snapshot),
+    );
+    let runtime = Runtime::new(&call.snapshot, &cost);
     let mut keys = ModelCostKeys::default();
     let resolution = runtime.resolution();
     let mut capabilities = runtime.capabilities(&mut keys, &resolution);
@@ -87,6 +91,7 @@ pub(super) async fn prepare(
 // The tables a capability check reads beside one snapshot, with no configured names, live metadata or HF reads
 pub(crate) struct Runtime<'call> {
     snapshot: &'call CatalogSnapshot,
+    cost: &'call LiveCostMap,
     provider_catalog: Catalog,
     empty_names: BTreeSet<String>,
     empty_environment: BTreeMap<String, String>,
@@ -113,8 +118,8 @@ impl<'call> Runtime<'call> {
     ) -> CapabilityEnvironment<'stack, NoDynamicMetadata, NoHfConfig> {
         CapabilityEnvironment {
             metadata: MetadataEnvironment {
-                model_cost: &self.snapshot.cost_map.entries,
-                vertex: &self.snapshot.cost_map.vertex,
+                model_cost: &self.cost.map.entries,
+                vertex: &self.cost.map.vertex,
                 generalizations: &self.snapshot.catalog.generalizations,
                 resolution,
                 normalizers: NameNormalizers {
@@ -133,7 +138,12 @@ impl<'call> Runtime<'call> {
 
     // Without live metadata or HF reads the lookup finishes on its first poll.
     pub(crate) fn supports(&self, request: &CapabilityRequest<'_>, kind: CapabilityKind) -> bool {
-        let (resolution, mut keys) = (self.resolution(), ModelCostKeys::default());
+        let resolution = self.resolution();
+        let mut keys = self
+            .cost
+            .keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut capabilities = self.capabilities(&mut keys, &resolution);
         let answer = match kind {
             CapabilityKind::SystemMessages => capabilities
@@ -146,9 +156,10 @@ impl<'call> Runtime<'call> {
         answer.unwrap_or(false)
     }
 
-    pub(crate) fn new(snapshot: &'call CatalogSnapshot) -> Self {
+    pub(crate) fn new(snapshot: &'call CatalogSnapshot, cost: &'call LiveCostMap) -> Self {
         Self {
             snapshot,
+            cost,
             provider_catalog: Catalog::new(),
             empty_names: BTreeSet::new(),
             empty_environment: BTreeMap::new(),
