@@ -16,6 +16,7 @@ use betterlite_server_passthrough::passthrough_processor::{
     BaseProcessCall, LlmRequestProcessor as _, ProcessedReply,
 };
 use indexmap::IndexMap;
+use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 
 use super::support::{
@@ -261,8 +262,11 @@ async fn pipeline_user_config_refusal_reaches_no_upstream() {
     };
     assert_eq!(plain.status, Some(400));
     assert_eq!(plain.param.as_deref(), Some("user_config"));
-    assert!(matches!(primary.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
+    let answered = spawn_blocking(move || (primary.finish(), backup.finish()))
+        .await
+        .unwrap();
+    assert!(matches!(answered.0, Err(FixtureError::NoRequest)));
+    assert!(matches!(answered.1, Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

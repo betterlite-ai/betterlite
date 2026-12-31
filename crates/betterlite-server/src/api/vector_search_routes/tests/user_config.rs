@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::Router;
@@ -12,6 +13,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{Serving, serve_each};
 use rstest::rstest;
+use tokio::task::spawn_blocking;
 use tower::ServiceExt as _;
 
 use super::{CREATE, RESULT, master_caller, reply, routes, serve, state_for};
@@ -30,13 +32,19 @@ fn user_upstream() -> Serving<Vec<CapturedRequest>> {
     .unwrap()
 }
 
-fn proxy_upstream() -> Serving {
+// an upstream that answers one search, so finish reports the first request it got
+fn one_answer() -> Serving {
     serve(reply("200 OK", &JSON_HEADERS, RESULT), Duration::ZERO).unwrap()
 }
 
+async fn untouched(upstream: Serving) {
+    let answered = spawn_blocking(move || upstream.finish()).await.unwrap();
+    assert!(matches!(answered, Err(FixtureError::NoRequest)));
+}
+
 // config.yaml's rows under the router startup installs, with OPENAI_API_BASE at the user's upstream for a row that names no base
-fn routes_for(model_list: &str, user: &Serving<Vec<CapturedRequest>>) -> Router {
-    let base = format!("http://{}/v1", user.address);
+fn routes_for(model_list: &str, user: SocketAddr, settings: ProcessorSettings) -> Router {
+    let base = format!("http://{user}/v1");
     let lookup = BTreeMap::from([("OPENAI_API_BASE".to_owned(), base)]);
     let config = ConfigLoader { lookup }
         .load(&format!("model_list:{model_list}"))
@@ -49,7 +57,7 @@ fn routes_for(model_list: &str, user: &Serving<Vec<CapturedRequest>>) -> Router 
             .install_from_config(&config, false, RouterConstruction::default())
             .unwrap()
     );
-    routes(&state, ProcessorSettings::default())
+    routes(&state, settings)
 }
 
 fn proxy_rows(proxy: &Serving) -> String {
@@ -86,8 +94,11 @@ async fn search_and_create(app: &Router, fields: &str) {
 }
 
 // the search and then the create reached the user's upstream with the user's key and no user_config
-fn assert_user_calls(user: Serving<Vec<CapturedRequest>>) {
-    let calls = user.finish().unwrap();
+async fn assert_user_calls(user: Serving<Vec<CapturedRequest>>) {
+    let calls = spawn_blocking(move || user.finish())
+        .await
+        .unwrap()
+        .unwrap();
     let [search, create] = calls.as_slice() else {
         panic!("the user's upstream got {} calls", calls.len());
     };
@@ -110,37 +121,53 @@ fn assert_user_calls(user: Serving<Vec<CapturedRequest>>) {
     }
 }
 
+// the proxy's upstream got the one search, and the user's upstream got nothing
+async fn assert_proxy_search(proxy: Serving, user: Serving) {
+    let sent = spawn_blocking(move || proxy.finish())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        sent.line.starts_with("POST /v1/vector_stores/vs_a/search "),
+        "{}",
+        sent.line
+    );
+    untouched(user).await;
+}
+
 #[tokio::test]
 async fn user_config_search_and_create_reach_the_users_row() {
     let user = user_upstream();
-    let proxy = proxy_upstream();
-    let app = routes_for(&proxy_rows(&proxy), &user);
+    let proxy = one_answer();
+    let settings = ProcessorSettings::default();
+    let app = routes_for(&proxy_rows(&proxy), user.address, settings);
     search_and_create(&app, &format!(r#","user_config":{USER_ROW}"#)).await;
-    assert_user_calls(user);
-    assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
+    assert_user_calls(user).await;
+    untouched(proxy).await;
 }
 
 #[tokio::test]
 async fn user_config_runs_with_no_startup_rows() {
     let user = user_upstream();
-    let app = routes_for(" []\n", &user);
+    let app = routes_for(" []\n", user.address, ProcessorSettings::default());
     search_and_create(&app, &format!(r#","user_config":{USER_ROW}"#)).await;
-    assert_user_calls(user);
+    assert_user_calls(user).await;
 }
 
 #[tokio::test]
 async fn user_config_environment_reference_is_refused() {
-    let user = user_upstream();
-    let proxy = proxy_upstream();
-    let app = routes_for(&proxy_rows(&proxy), &user);
+    let user = one_answer();
+    let proxy = one_answer();
+    let settings = ProcessorSettings::default();
+    let app = routes_for(&proxy_rows(&proxy), user.address, settings);
     let config = r#"{"model_list":[{"model_name":"vs-group","litellm_params":{"model":"openai/text-embedding-3-small","api_key":"os.environ/OPENAI_API_KEY"}}]}"#;
     let body = format!(r#"{{"query":"hello","model":"vs-group","user_config":{config}}}"#);
     let (status, answer) = called(&app, SEARCH_PATH, &body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     let kind = answer.pointer("/error/type").and_then(JsonValue::as_str);
     assert_eq!(kind, Some("invalid_request_error"), "{answer}");
-    assert!(matches!(user.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
+    untouched(user).await;
+    untouched(proxy).await;
 }
 
 // the refusal answers as the route's other failures do, naming the field it refused as param
@@ -152,9 +179,10 @@ async fn user_config_environment_reference_is_refused() {
 )]
 #[tokio::test]
 async fn user_config_refusal_names_its_field(#[case] config: &str, #[case] param: &str) {
-    let user = user_upstream();
-    let proxy = proxy_upstream();
-    let app = routes_for(&proxy_rows(&proxy), &user);
+    let user = one_answer();
+    let proxy = one_answer();
+    let settings = ProcessorSettings::default();
+    let app = routes_for(&proxy_rows(&proxy), user.address, settings);
     let body = format!(r#"{{"name":"notes","model":"vs-group","user_config":{config}}}"#);
     let (status, answer) = called(&app, "/v1/vector_stores", &body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
@@ -162,41 +190,36 @@ async fn user_config_refusal_names_its_field(#[case] config: &str, #[case] param
     assert_eq!(named, Some(param), "{answer}");
     let code = answer.pointer("/error/code").and_then(JsonValue::as_str);
     assert_eq!(code, Some("400"), "{answer}");
-    assert!(matches!(user.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
+    untouched(user).await;
+    untouched(proxy).await;
 }
 
 #[tokio::test]
 async fn user_config_loses_to_a_caller_api_key() {
-    let user = user_upstream();
-    let proxy = proxy_upstream();
-    let app = routes_for(&proxy_rows(&proxy), &user);
+    let user = one_answer();
+    let proxy = one_answer();
+    let settings = ProcessorSettings::default();
+    let app = routes_for(&proxy_rows(&proxy), user.address, settings);
     let body = format!(
         r#"{{"query":"hello","model":"vs-group","api_key":"sk-caller","user_config":{USER_ROW}}}"#
     );
     let (status, answer) = called(&app, SEARCH_PATH, &body).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let sent = proxy.finish().unwrap();
-    assert!(
-        sent.line.contains("/vector_stores/vs_a/search"),
-        "{}",
-        sent.line
-    );
-    assert!(matches!(user.finish(), Err(FixtureError::NoRequest)));
+    assert_proxy_search(proxy, user).await;
 }
 
+// the proxy's api_base override lands in the data, so a user_config the user router would refuse is never read
 #[tokio::test]
-async fn user_config_loses_to_a_caller_api_base() {
-    let user = user_upstream();
-    let proxy = proxy_upstream();
-    let app = routes_for(&proxy_rows(&proxy), &user);
-    let base = format!("http://{}/v1", proxy.address);
-    let body = format!(
-        r#"{{"query":"hello","model":"vs-group","api_base":"{base}","user_config":{USER_ROW}}}"#
-    );
-    let (_, answer) = called(&app, SEARCH_PATH, &body).await;
-    assert!(
-        matches!(user.finish(), Err(FixtureError::NoRequest)),
-        "{answer}"
-    );
+async fn user_config_loses_to_an_api_base() {
+    let user = one_answer();
+    let proxy = one_answer();
+    let settings = ProcessorSettings {
+        user_api_base: Some(format!("http://{}/v1", proxy.address)),
+        ..ProcessorSettings::default()
+    };
+    let app = routes_for(&proxy_rows(&proxy), user.address, settings);
+    let body = r#"{"query":"hello","model":"vs-group","user_config":[]}"#;
+    let (status, answer) = called(&app, SEARCH_PATH, body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_proxy_search(proxy, user).await;
 }
