@@ -69,7 +69,7 @@ where
         let scoped = Arc::new(lookup);
         let result = work(Arc::clone(&scoped), env).await;
         if let Some(finished) = Arc::into_inner(scoped) {
-            remember(&source.oidc_cache, finished.oidc_cache);
+            remember(&source.oidc_cache, &finished.oidc_cache);
         }
         drop(slot);
         result
@@ -79,11 +79,11 @@ where
         .map_err(|_elapsed| ConfigFieldError::Internal)?
 }
 
-fn remember(source: &OidcTokenCache, finished: OidcTokenCache) {
+fn remember(source: &OidcTokenCache, finished: &OidcTokenCache) {
     let fetched = finished
-        .into_inner()
+        .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .into_iter()
+        .drain()
         .collect::<BTreeMap<_, _>>();
     let mut cache = source.lock().unwrap_or_else(PoisonError::into_inner);
     for (key, token) in fetched {

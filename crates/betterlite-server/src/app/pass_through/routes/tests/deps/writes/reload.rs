@@ -206,6 +206,39 @@ impl OidcHttp for Stalled {
 
 const STALLED: &str = r#"{"path":"/slow","target":"http://127.0.0.1:9","headers":{"Authorization":"Bearer os.environ/oidc/google/relay"}}"#;
 
+struct RelayToken;
+
+impl OidcHttp for RelayToken {
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async {
+            Ok(OidcResponse {
+                status: 200,
+                body: b"relay-token".to_vec(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_completed_header_lookup_caches_its_token_for_later_writes() {
+    let (fixture, store) = database().await;
+    let state = configured_state(&store, |shared| {
+        let mut lookup = SecretLookup::environment_only();
+        lookup.oidc_http = Arc::new(RelayToken);
+        shared.live_secrets.lookup = Arc::new(lookup);
+    });
+    let writer = Arc::new(Writer::new(Arc::clone(&state)));
+    let response = routes(Arc::clone(&writer))
+        .oneshot(create_request(STALLED))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    drained(&writer).await;
+    let cache = &state.shared.live_secrets.lookup.oidc_cache;
+    assert!(cache.lock().unwrap().contains_key("oidc/google/relay"));
+    fixture.close_async().await.unwrap();
+}
+
 fn stalled_writer(store: &Arc<PostgresStore>) -> (Arc<Writer>, Arc<Stalled>) {
     let stalled = Arc::new(Stalled(Notify::new()));
     let state = configured_state(store, |shared| {

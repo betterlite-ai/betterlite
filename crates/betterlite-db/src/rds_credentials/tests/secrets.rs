@@ -1,12 +1,13 @@
 #![cfg(test)]
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
+    OidcTokenCache,
 };
 use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -55,7 +56,7 @@ async fn environment_secrets_reads_b8500_values() {
         oidc_http: Arc::new(NoOidcHttp),
         azure_tokens: Arc::new(NoAzureTokens),
         clock: Arc::new(FixedClock),
-        oidc_cache: Mutex::new(HashMap::new()),
+        oidc_cache: OidcTokenCache::default(),
     };
     let mut environment = BTreeMap::new();
     environment.insert("REGION".to_owned(), "eu-west-1".to_owned());

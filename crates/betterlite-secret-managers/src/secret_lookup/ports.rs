@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use secrecy::SecretString;
@@ -8,7 +8,7 @@ use thiserror::Error;
 use crate::oidc::http_timeouts::OidcHttpTimeouts;
 use crate::secret_contracts::SecretFuture;
 
-pub type OidcTokenCache = Mutex<HashMap<String, (SecretString, Instant)>>;
+pub type OidcTokenCache = Arc<Mutex<HashMap<String, (SecretString, Instant)>>>;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct OidcRequest {

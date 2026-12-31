@@ -19,7 +19,7 @@ use super::first::First;
 use super::guardrails::{self, Guardrails, StartupConfig};
 use super::redis::redis_wiring;
 use super::shared::{Resolved, Shared};
-use crate::db_config_overlay::environ::{Workers, restore_oidc_tokens};
+use crate::db_config_overlay::environ::Workers;
 use crate::db_config_overlay::port::normalize_storage;
 use crate::db_config_overlay::reload::{
     PendingReload, finish_reload, reload_stores, resolve_reload,
@@ -194,13 +194,11 @@ async fn file_state(
     // start has no database-owned values yet, so the reload scrub gets an empty set
     let pending = PendingReload {
         config: raw,
-        lookup: runner.secrets.as_ref().clone(),
         owned: Vec::new(),
     };
-    let (mut file, oidc_cache) = resolve_reload(pending, reference_environment.clone())
+    let mut file = resolve_reload(pending, &runner.secrets, reference_environment)
         .await
         .map_err(|error| StepError::new("proxy_config", error))?;
-    restore_oidc_tokens(runner.secrets.as_ref(), oidc_cache);
     normalize_storage(&state, &mut file)?;
     let mut routes = finish_reload(&mut state, file).values;
     state.store_model_in_db = state.store_model_in_db_enabled();

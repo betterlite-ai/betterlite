@@ -38,7 +38,7 @@ use crate::cleanup_schedule::ports::{CacheMaxSize, CleanupScheduler};
 use crate::cleanup_schedule::trigger::ScheduleContext;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
 use crate::config_boot::test_support::secret_lookup;
-use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers, restore_oidc_tokens};
+use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers};
 use crate::db_config_overlay::error::{EndpointInstallError, OverlayError};
 use crate::db_config_overlay::general::{
     CleanupInputs, CleanupTarget, EffectPorts, apply_general_settings_row,
@@ -390,11 +390,9 @@ pub(super) async fn reload_config(
     let mut staged = live.settings_snapshot().await;
     reload_stores(&mut staged, &file_config)?;
     let _written = apply_db_rows(overlay, &mut staged, stored, env);
-    let pending = prepare_reload(overlay, &staged, &file_config, source, env).await?;
-    let resolved = resolve_reload(pending, env.clone()).await?;
+    let pending = prepare_reload(&mut overlay.secrets, &staged, &file_config, source, env).await?;
+    let resolved_config = resolve_reload(pending, &overlay.secrets.lookup, env).await?;
     workers.shutdown().await?;
-    let (resolved_config, oidc_cache) = resolved;
-    restore_oidc_tokens(&overlay.secrets.lookup, oidc_cache);
     let finished = finish_reload(&mut staged, resolved_config);
     *live.lock().await = staged;
     Ok(finished)

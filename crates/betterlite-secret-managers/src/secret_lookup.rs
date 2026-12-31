@@ -61,6 +61,12 @@ pub struct SecretRequest<'request> {
 
 pub type SecretResult = Result<Option<SecretValue>, SecretLookupError>;
 
+#[derive(Clone, Copy)]
+pub enum TokenScope {
+    Shared,
+    Snapshot,
+}
+
 pub struct SecretLookup {
     pub manager: SharedManager,
     pub oidc_http: Arc<dyn OidcHttp>,
@@ -71,22 +77,32 @@ pub struct SecretLookup {
 
 impl Clone for SecretLookup {
     fn clone(&self) -> Self {
-        let tokens = self
-            .oidc_cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        self.with_tokens(TokenScope::Snapshot)
+    }
+}
+
+impl SecretLookup {
+    #[must_use]
+    pub fn with_tokens(&self, scope: TokenScope) -> Self {
+        let oidc_cache = match scope {
+            TokenScope::Shared => Arc::clone(&self.oidc_cache),
+            TokenScope::Snapshot => {
+                let cache = self
+                    .oidc_cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                Arc::new(Mutex::new(cache.clone()))
+            }
+        };
         Self {
             manager: Arc::clone(&self.manager),
             oidc_http: Arc::clone(&self.oidc_http),
             azure_tokens: Arc::clone(&self.azure_tokens),
             clock: Arc::clone(&self.clock),
-            oidc_cache: Mutex::new(tokens),
+            oidc_cache,
         }
     }
-}
 
-impl SecretLookup {
     // an os.environ/ name reads the given environment and an oidc/ name fails
     #[must_use]
     pub fn environment_only() -> Self {

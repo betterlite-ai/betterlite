@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_router::search_tool_routing::entry::SearchToolList;
+use betterlite_secret_managers::secret_lookup::TokenScope;
 
 use super::merge::{MergedSearchTool, merge_search_tools, router_entries};
 use super::parse::parse_search_tools;
@@ -21,11 +22,9 @@ pub(crate) async fn load_search_tools(sync: &DbObjectSync, db: &dyn DbObjectStor
     let (config, secrets) = {
         let state = sync.overlay.lock().await;
         let live = state.live_config();
-        let held = live.lock().await;
-        let snapshot = held.snapshot();
-        let lookup = state.secrets.lookup.clone();
-        drop(held);
+        let lookup = state.secrets.lookup.with_tokens(TokenScope::Shared);
         drop(state);
+        let snapshot = live.lock().await.snapshot();
         (snapshot, lookup)
     };
     let environment = sync.environment.lock().await.clone();

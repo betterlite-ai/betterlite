@@ -8,6 +8,7 @@ use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::{includes::IncludeError, settings::JsonValue};
 use betterlite_env::EnvError;
+use betterlite_secret_managers::secret_lookup::TokenScope;
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -17,7 +18,7 @@ use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_util::task::TaskTracker;
 
-use super::environ::{ENVIRONMENT_PREFIX, Workers, restore_oidc_tokens};
+use super::environ::{ENVIRONMENT_PREFIX, Workers};
 use super::error::OverlayError;
 use super::pass_through::{
     PassThroughInstaller, install_pass_through_endpoints, publish_pass_through,
@@ -29,6 +30,7 @@ use super::runtime_sink::is_row_transport_failure;
 use super::source::{ConfigSource, read_config};
 use super::state::{OverlayDatabase, OverlayState, STORE_SECTIONS};
 use super::tracebacks::follow_tracebacks;
+use crate::config_boot::raw_secret_manager::RawSecretManager;
 
 const RELOAD_ATTEMPTS: u32 = 3;
 
@@ -143,8 +145,15 @@ async fn stage_reload(
     let mut shared = parts.environment.lock().await.clone();
     let mut state = parts.state.lock().await;
     let written = apply_db_rows(&mut state, staged, stored, &mut shared);
-    let pending = prepare_reload(&mut state, staged, &file_config, &parts.source, &shared).await;
+    // The queue serializes changes to settings, but bootstrap can await a manager or OIDC provider.
+    let mut secrets = RawSecretManager {
+        lookup: state.secrets.lookup.with_tokens(TokenScope::Shared),
+        settings: state.secrets.settings.clone(),
+        python_hooks: Arc::clone(&state.secrets.python_hooks),
+    };
     drop(state);
+    let pending = prepare_reload(&mut secrets, staged, &file_config, &parts.source, &shared).await;
+    parts.state.lock().await.secrets.settings = secrets.settings;
     let preserved = startup.map(|before| (before, yaml_exports(staged, &written)));
     let merged = {
         let mut current = parts.environment.lock().await;
@@ -152,10 +161,7 @@ async fn stage_reload(
         current.clone()
     };
     follow_tracebacks(&parts.tracebacks, &merged);
-    let (mut resolved_config, oidc_cache) = resolve_reload(pending?, merged).await?;
-    let settled = parts.state.lock().await;
-    restore_oidc_tokens(&settled.secrets.lookup, oidc_cache);
-    drop(settled);
+    let mut resolved_config = resolve_reload(pending?, &secrets.lookup, &merged).await?;
     if let Some((before, exports)) = preserved {
         keep_startup_references(before, &exports, &file_config, &mut resolved_config);
     }

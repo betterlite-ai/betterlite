@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use betterlite_config::types::Config;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, TokenScope};
 use betterlite_server_management::python_hooks::PythonHooks;
 
 use super::error::ConfigLoadError;
@@ -17,7 +17,7 @@ pub async fn bootstrap_secrets(
     python_hooks: &Arc<PythonHooks>,
 ) -> Result<Arc<SecretLookup>, ConfigLoadError> {
     let mut manager = RawSecretManager {
-        lookup: SecretLookup::clone(secrets.as_ref()),
+        lookup: secrets.with_tokens(TokenScope::Shared),
         settings: None,
         python_hooks: Arc::clone(python_hooks),
     };

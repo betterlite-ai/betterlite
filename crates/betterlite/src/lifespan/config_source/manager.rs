@@ -14,8 +14,7 @@ use betterlite_secret_managers::secret_helpers::{
     SecretManagerReadState, manager_read_is_consulted,
 };
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
-use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
-use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
+use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue, TokenScope};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -23,7 +22,7 @@ use secrecy::ExposeSecret as _;
 
 use crate::config_boot::raw_secret_manager::{RawSecretManager, RawSecretManagerError};
 use crate::db_config_overlay::environ::{
-    ENVIRONMENT_PREFIX, ReferenceVisit, collect_references, restore_oidc_tokens, walk_entries,
+    ENVIRONMENT_PREFIX, ReferenceVisit, collect_references, walk_entries,
 };
 use crate::lifespan::config_load::error::ConfigLoadError;
 
@@ -40,7 +39,6 @@ pub(super) struct PreparedLoad {
     pub(super) environment: BTreeMap<String, String>,
 }
 
-// The raw-config initialization and walk await the manager reads on the runtime, over a clone whose OIDC tokens come back into the shared lookup.
 pub(super) async fn prepare(
     config: ConfigMap,
     config_path: &Path,
@@ -48,29 +46,11 @@ pub(super) async fn prepare(
     secrets: &SecretLookup,
     python_hooks: &Arc<PythonHooks>,
 ) -> Result<PreparedLoad, ConfigLoadError> {
-    let lookup = SecretLookup::clone(secrets);
-    let hooks = Arc::clone(python_hooks);
-    let (outcome, cache) =
-        resolve_references(config, config_path, environment, lookup, hooks).await;
-    restore_oidc_tokens(secrets, cache);
-    outcome
-}
-
-async fn resolve_references(
-    config: ConfigMap,
-    path: &Path,
-    environment: &BTreeMap<String, String>,
-    lookup: SecretLookup,
-    python_hooks: Arc<PythonHooks>,
-) -> (Result<PreparedLoad, ConfigLoadError>, OidcTokenCache) {
-    let mut manager = RawSecretManager {
-        lookup,
-        settings: None,
-        python_hooks,
-    };
-    let outcome = initialize_and_resolve(&mut manager, config, path, environment).await;
-    let RawSecretManager { lookup: loaded, .. } = manager;
-    (outcome, loaded.oidc_cache)
+    let mut manager = RawSecretManager::new(
+        secrets.with_tokens(TokenScope::Shared),
+        Arc::clone(python_hooks),
+    );
+    initialize_and_resolve(&mut manager, config, config_path, environment).await
 }
 
 async fn initialize_and_resolve(

@@ -47,6 +47,28 @@ async fn secret_lookup_clone_keeps_the_manager_and_the_tokens() {
 }
 
 #[tokio::test]
+async fn shared_lookup_publishes_new_tokens_without_copying_the_cache() {
+    let clock = Arc::new(ManualClock::at(1_700_000_000));
+    let (lookup, http) = scripted_lookup(vec![answer("new-token")], &clock);
+    let reload = lookup.with_tokens(TokenScope::Shared);
+    assert!(Arc::ptr_eq(&lookup.manager, &reload.manager));
+    assert!(Arc::ptr_eq(&lookup.oidc_cache, &reload.oidc_cache));
+    let variables = BTreeMap::new();
+    let reference = "os.environ/oidc/google/app";
+    let fetched = reload
+        .get_secret(&variables, reference, None)
+        .await
+        .unwrap();
+    assert_eq!(text_value(fetched.as_ref()).as_deref(), Some("new-token"));
+    let reused = lookup
+        .get_secret(&variables, reference, None)
+        .await
+        .unwrap();
+    assert_eq!(text_value(reused.as_ref()).as_deref(), Some("new-token"));
+    assert_eq!(http.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn a_clone_reads_a_manager_installed_after_it() {
     let original = base_lookup();
     let mirror = original.clone();
