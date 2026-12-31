@@ -103,19 +103,21 @@ pub fn batch_call<'port>(
         return Ok(None);
     }
     let mut data = shared_steps(route_type, source, mock.allowed)?;
-    // LiteLLM strips every name and keeps an empty one, whose call then fails in its slot
-    let models: Vec<String> = model
-        .split(',')
-        .map(|name| name.trim().to_owned())
-        .collect();
     let fastest = fastest_flag(data.get(FASTEST_RESPONSE))?;
     let lists = if fastest { 1 } else { message_lists(&data) };
-    bounded(models.len().saturating_mul(lists))?;
+    // the names are counted before any is copied, so a refused fan-out allocates none
+    bounded(model.split(',').count().saturating_mul(lists))?;
     let names = if fastest {
         None
     } else {
         data.remove("model");
-        Some(models)
+        // LiteLLM strips every name and keeps an empty one, whose call then fails in its slot
+        Some(
+            model
+                .split(',')
+                .map(|name| name.trim().to_owned())
+                .collect(),
+        )
     };
     Ok(Some(BatchCall {
         port: batch,
