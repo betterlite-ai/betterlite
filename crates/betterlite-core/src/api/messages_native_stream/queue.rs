@@ -7,8 +7,7 @@ use futures_util::future::select;
 use tokio::sync::{Notify, oneshot};
 use tokio::time::timeout;
 
-// Match the gateway's outbound write deadline. A reader that stops polling without
-// dropping the body must not keep the upstream and its retained chunks alive.
+// Match the gateway's outbound write deadline so a stalled reader cannot retain the pump.
 const CLIENT_WAIT: Duration = Duration::from_secs(30);
 
 pub(super) enum QueueItem<E> {
@@ -47,12 +46,11 @@ impl<E> ClientQueue<E> {
             .closed = true;
         self.data.notify_one();
     }
+}
 
+impl<E: Send + Sync> ClientQueue<E> {
     // The guard lives in the block, so its storage ends before the wait and the future stays Send
-    pub(super) async fn next(&self) -> Option<QueueItem<E>>
-    where
-        E: Send + Sync,
-    {
+    pub(super) async fn next(&self) -> Option<QueueItem<E>> {
         loop {
             let (item, closed) = {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -70,10 +68,7 @@ impl<E> ClientQueue<E> {
     }
 
     // Python's _enqueue_for_client: a full queue waits on space or detach, and a completed put wins
-    pub(super) async fn enqueue(&self, mut item: QueueItem<E>) -> bool
-    where
-        E: Send + Sync,
-    {
+    pub(super) async fn enqueue(&self, mut item: QueueItem<E>) -> bool {
         if self.client_detached.load(Ordering::SeqCst) {
             return false;
         }
@@ -100,46 +95,38 @@ impl<E> ClientQueue<E> {
         Ok(())
     }
 
-    pub(super) async fn send_http_chunk(&self, bytes: Vec<u8>) -> bool
-    where
-        E: Send + Sync,
-    {
-        match timeout(CLIENT_WAIT, self.enqueue(QueueItem::Chunk(bytes))).await {
-            Ok(enqueued) => enqueued,
-            Err(_) => {
-                self.detach();
-                false
-            }
-        }
-    }
-
     // One deadline covers both finding queue space and waiting for acknowledgement.
-    async fn until_deadline(&self, work: impl Future<Output = ()>) {
+    async fn until_deadline<Work>(&self, work: Work)
+    where
+        Work: Future<Output = ()>,
+    {
         if timeout(CLIENT_WAIT, work).await.is_err() {
             self.detach();
         }
     }
 
-    // A provider can finish while the router is still deciding whether to replace the last chunk.
-    pub(super) async fn flush(&self)
-    where
-        E: Send + Sync,
-    {
+    // At EOF the router must decide whether to replace the last chunk before billing.
+    pub(super) async fn write_http(&self, chunk: Option<Vec<u8>>) -> bool {
+        let (item, acknowledgement) = match chunk {
+            Some(bytes) => (QueueItem::Chunk(bytes), None),
+            None => {
+                let (ready, consumed) = oneshot::channel();
+                (QueueItem::Flush(ready), Some(consumed))
+            }
+        };
+        let mut queued = false;
         self.until_deadline(async {
-            let (ready, consumed) = oneshot::channel();
-            if self.enqueue(QueueItem::Flush(ready)).await {
+            queued = self.enqueue(item).await;
+            if queued && let Some(consumed) = acknowledgement {
                 let _settled = select(consumed, Box::pin(self.wait_detached())).await;
             }
         })
         .await;
+        queued
     }
 
-    // Removing the exception under the same queue lock as next() gives it exactly
-    // one owner, even if a reader resumes at the deadline.
-    pub(super) async fn failure_consumed(&self, error: &Arc<E>, http: bool) -> bool
-    where
-        E: Send + Sync,
-    {
+    // Taking the exception under the reader's lock gives it one owner even at the deadline.
+    pub(super) async fn failure_consumed(&self, error: &Arc<E>, http: bool) -> bool {
         let mut queued = false;
         let delivery = async {
             queued = self.enqueue(QueueItem::Failed(Arc::clone(error))).await;
@@ -155,10 +142,7 @@ impl<E> ClientQueue<E> {
         queued && !self.take_all_contains(error)
     }
 
-    async fn wait_detached(&self)
-    where
-        E: Send + Sync,
-    {
+    async fn wait_detached(&self) {
         let notified = self.detach.notified();
         if self.client_detached.load(Ordering::SeqCst) {
             return;

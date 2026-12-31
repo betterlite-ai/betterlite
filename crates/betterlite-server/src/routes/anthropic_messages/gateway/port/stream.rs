@@ -84,8 +84,7 @@ impl MessagesProviderStream for Upstream {
     }
 }
 
-// Body reads have no HTTP status just because the response head did. Preserve only a
-// status on the exception itself. The pump forwards the class and message separately.
+// A failed body read can have no status even when the response head was successful.
 fn read_failure(error: &HttpError, status: &OnceCell<u16>) -> ReportedFailure {
     let class = match error {
         HttpError::Timeout => "ReadTimeout",

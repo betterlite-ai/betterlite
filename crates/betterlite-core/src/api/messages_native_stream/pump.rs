@@ -135,7 +135,7 @@ where
             return self.detached_chunk(registry);
         }
         if self.http.is_some() {
-            if !queue.send_http_chunk(encoded).await {
+            if !queue.write_http(Some(encoded)).await {
                 return self.detached_chunk(registry);
             }
         } else {
@@ -188,7 +188,7 @@ where
             return;
         }
         if self.http.is_some() {
-            queue.flush().await;
+            let _queued = queue.write_http(None).await;
             self.bill(queue.client_detached.load(Ordering::SeqCst));
             return;
         }

@@ -48,8 +48,7 @@ pub(in super::super) struct Pending {
 #[async_trait]
 impl PostCallFailureHook for GatewayStreamSeams {
     async fn post_call_failure(&self, error: &ReportedFailure) -> Result<(), HookFailure> {
-        // The scheduled callbacks can need the reactor. Wait asynchronously for this
-        // stream's worker to release the request lock, even if its queue dropped the job.
+        // The worker holding the request lock may need this reactor to finish its callbacks.
         self.failure.jobs.close();
         self.failure.jobs.wait().await;
         let hook = self

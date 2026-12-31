@@ -215,8 +215,8 @@ async fn http_error_delivery_has_one_owner_when_the_client_stalls(
 #[tokio::test(start_paused = true)]
 async fn full_http_queue_detaches_only_at_the_write_deadline() {
     let queue = queue_of(1);
-    assert!(queue.send_http_chunk(frame("first")).await);
-    let mut second = Box::pin(queue.send_http_chunk(frame("second")));
+    assert!(queue.write_http(Some(frame("first"))).await);
+    let mut second = Box::pin(queue.write_http(Some(frame("second"))));
     assert!(poll!(second.as_mut()).is_pending());
     tokio::task::yield_now().await;
     advance(Duration::from_secs(29)).await;
@@ -228,5 +228,23 @@ async fn full_http_queue_detaches_only_at_the_write_deadline() {
         panic!("lost the chunk that fit");
     };
     assert_eq!(kept, frame("first"));
-    assert!(!queue.send_http_chunk(frame("late")).await);
+    assert!(!queue.write_http(Some(frame("late"))).await);
+}
+
+#[tokio::test]
+async fn http_eof_waits_for_the_client_to_accept_the_last_chunk() {
+    let queue = queue_of(2);
+    assert!(queue.write_http(Some(frame("last"))).await);
+    let mut eof = Box::pin(queue.write_http(None));
+    assert!(poll!(eof.as_mut()).is_pending());
+    let Some(QueueItem::Chunk(bytes)) = queue.next().await else {
+        panic!("lost the final chunk");
+    };
+    assert_eq!(bytes, frame("last"));
+    assert!(poll!(eof.as_mut()).is_pending());
+    let Some(QueueItem::Flush(ready)) = queue.next().await else {
+        panic!("missing the final acknowledgement");
+    };
+    ready.send(()).unwrap();
+    assert!(eof.await);
 }
