@@ -19,14 +19,16 @@ use futures_util::{StreamExt as _, stream};
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
-use super::failure::{class_failure, stream_failure};
-use super::{routed, take_hidden_params};
+use super::failure::{class_failure, router_failure, stream_failure};
+use super::{SPECIFIC_DEPLOYMENT, routed, take_hidden_params};
 use crate::app::inference::google_sdk_call::converted;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::{FailureParam, FailureType, ItemStream, StreamFailure};
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 
 #[derive(Clone)]
 pub struct CompletionCall {
@@ -36,6 +38,32 @@ pub struct CompletionCall {
     pub(crate) caller: Option<UserAPIKeyAuth>,
     pub(crate) tasks: TaskTracker,
     pub(crate) redactor: Arc<Redactor>,
+}
+
+impl CompletionCall {
+    // getattr(llm_router, route_type): Router.acompletion is its own method, every other call type is the generic dispatch
+    pub(super) async fn route(
+        &self,
+        mut request: RequestMap,
+        specific_deployment: bool,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        if specific_deployment {
+            let model = request.get("model").cloned();
+            let pinned = model.ok_or(MessagesCallError::MissingModel)?;
+            request.insert(SPECIFIC_DEPLOYMENT.to_owned(), pinned);
+        }
+        let handle = logging.map(|state| LoggingHandle {
+            state,
+            correlation: Arc::default(),
+            deferred: Arc::default(),
+        });
+        let call = self
+            .router
+            .acompletion(request, handle.as_ref(), self.caller.as_ref());
+        let answer = Box::pin(call).await.map_err(router_failure)?;
+        completion_outcome(answer, &self.tasks, &self.redactor)
+    }
 }
 
 pub fn completion_outcome(
