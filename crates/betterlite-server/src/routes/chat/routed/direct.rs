@@ -1,14 +1,18 @@
 use std::sync::{Arc, Mutex};
+use std::vec::IntoIter;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router_ports::completion_ports::stream_codec::stream_items;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::completion_request::ports::ProviderLookup;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
+use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, RouterStream};
 use secrecy::SecretString;
 
 use crate::app::inference::completion_target::Client;
@@ -18,8 +22,6 @@ use crate::app::inference::router_routing::failure::{class_failure, router_failu
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::state::ServerState;
-
-const UNBUILT_STREAM: &str = "a streamed chat call without a router is not built";
 
 // litellm.acompletion(**data) with no router: the client's own model, api_base and api_key
 pub(super) struct ChatDirect {
@@ -50,14 +52,45 @@ impl MessagesDispatch for ChatDirect {
         let outcome = Box::pin(client.invoke_with(&lookup, request, calls))
             .await
             .map_err(|error| router_failure(RouterError::from(CallError::from(error))))?;
-        let tasks = &self.server.shared.http.tracker;
-        match outcome {
-            CallOutcome::Response(body) => {
-                completion_outcome(AsyncAnswer::Response(Box::new(body)), tasks)
+        let answer = match outcome {
+            CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => {
+                AsyncAnswer::Response(Box::new(body))
             }
-            CallOutcome::ChatStream(_) | CallOutcome::ResponsesStream(_) => {
-                Err(class_failure(&plain_error(UNBUILT_STREAM)))
+            CallOutcome::ChatStream(streamed) => {
+                let mut hidden = JsonObject::new();
+                hidden.insert(
+                    "litellm_model_name".to_owned(),
+                    Json::Text(lookup.model.to_owned()),
+                );
+                let headers = Json::Object(streamed.additional_headers);
+                hidden.insert("additional_headers".to_owned(), headers);
+                AsyncAnswer::Stream(Box::new(DirectChunks {
+                    items: stream_items(streamed.model_response).into_iter(),
+                    hidden,
+                }))
             }
-        }
+        };
+        completion_outcome(answer, &self.server.shared.http.tracker)
+    }
+}
+
+// CustomStreamWrapper over the chunks litellm.acompletion read, with the model it called as its hidden params
+struct DirectChunks {
+    items: IntoIter<Json>,
+    hidden: JsonObject,
+}
+
+#[async_trait]
+impl RouterStream for DirectChunks {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
+        Ok(self.items.next())
+    }
+
+    async fn close(&mut self) {
+        self.items = Vec::new().into_iter();
+    }
+
+    fn hidden_params(&self) -> JsonObject {
+        self.hidden.clone()
     }
 }

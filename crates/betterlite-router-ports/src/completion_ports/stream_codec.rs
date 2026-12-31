@@ -56,7 +56,9 @@ pub(super) fn router_failure(error: RouterError) -> StreamFailure {
     }
 }
 
-pub(super) fn stream_items(response: Json) -> Vec<Json> {
+// the chunks a ChatStream's model_response holds: its list, or the one value it is
+#[must_use]
+pub fn stream_items(response: Json) -> Vec<Json> {
     match response {
         Json::List(chunks) => chunks,
         single @ (Json::Null
