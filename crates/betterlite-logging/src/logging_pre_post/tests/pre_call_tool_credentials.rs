@@ -17,29 +17,36 @@ fn call() -> String {
     )
 }
 
+const MASKED_AUTH_TOKEN: &str = r#""extra_body": {"auth_token": "sent*****0005"}"#;
+// the curl text then passes the regex redactor, which takes the whole auth_token pair
+const REDACTED_AUTH_TOKEN: &str = r#""extra_body": {"REDACTED"}"#;
+
 #[rstest]
-#[case::additional_args("", &[], Look::Detail(&["additional_args", "complete_input_dict"]))]
-#[case::raw_request_body(RAW_FLAG, &[], Look::Detail(&["raw_request_typed_dict", "raw_request_body"]))]
-#[case::metadata_curl(METADATA, &[Knob::GlobalRawLogging], Look::Param("metadata"))]
-#[case::debug_record("", &[Knob::RequestDebug], Look::Record(0))]
+#[case::additional_args("", &[], Look::Detail(&["additional_args", "complete_input_dict"]), MASKED_AUTH_TOKEN)]
+#[case::raw_request_body(RAW_FLAG, &[], Look::Detail(&["raw_request_typed_dict", "raw_request_body"]), MASKED_AUTH_TOKEN)]
+#[case::metadata_curl(METADATA, &[Knob::GlobalRawLogging], Look::Param("metadata"), REDACTED_AUTH_TOKEN)]
+#[case::debug_record("", &[Knob::RequestDebug], Look::Record(0), REDACTED_AUTH_TOKEN)]
 fn recorded_body_masks_tool_credentials(
     #[case] extra: &str,
     #[case] knobs: &[Knob],
     #[case] what: Look<'_>,
+    #[case] auth_token: &str,
 ) {
     let run = run_pre(extra, &call(), knobs);
     let shown = look(&run, &what).replace('\\', "");
-    for expected in [
+    let missing: Vec<_> = [
         r#""Authorization": "Bear************0001""#,
         r#""authorization": "sent*****0002""#,
         r#""authorization_token": "sent*****0004""#,
-        r#""auth_token": "sent*****0005""#,
+        auth_token,
         r#""server_url": "https://mcp.example.test/sse""#,
         r#""model": "gpt-4o""#,
         FUNCTION_TOOL,
-    ] {
-        assert!(shown.contains(expected), "{expected} in {shown}");
-    }
+    ]
+    .into_iter()
+    .filter(|expected| !shown.contains(expected))
+    .collect();
+    assert_eq!(missing, Vec::<&str>::new(), "{shown}");
     assert!(!shown.contains("sentinel"), "{shown}");
     assert_eq!(look(&run, &Look::Leaks("sentinel")), "clean");
 }

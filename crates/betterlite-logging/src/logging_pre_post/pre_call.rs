@@ -8,7 +8,7 @@ use super::debug_log::print_llm_call_debugging_log;
 use super::env::PrePostEnv;
 use super::error::PrePostError;
 use super::hooks::{Phase, run_input_callbacks};
-use super::masking::{mask_api_base, masked_headers, masked_tool_credentials};
+use super::masking::{mask_api_base, masked_headers};
 use super::request::{CurlRequest, curl_command, raw_request_body};
 use crate::exporter_options::redaction::REDACTED_TEXT;
 use crate::logging_state::LoggingState;
@@ -125,14 +125,12 @@ pub fn pre_call(
     call: &PreCall,
     env: &PrePostEnv<'_>,
 ) -> Result<PreCallOutput, PrePostError> {
-    // only the provider request needs the clear tool credentials, so every recorded copy reads the masked body
-    let mut args = call.additional_args.clone();
-    if let Some(RawBody::Object(body)) = &call.additional_args.complete_input_dict {
-        let masked = masked_tool_credentials(body).map_err(|error| PrePostError::BodyMasking {
-            message: error.to_string(),
-        })?;
-        args.complete_input_dict = Some(RawBody::Object(masked));
-    }
+    let args =
+        call.additional_args
+            .with_masked_body()
+            .map_err(|error| PrePostError::BodyMasking {
+                message: error.to_string(),
+            })?;
     let output = record_call(state, call, &args, env);
     print_llm_call_debugging_log(state.litellm_request_debug, &args, env);
     if state.request_logging.log_raw_request_response || env.globals.log_raw_request_response {

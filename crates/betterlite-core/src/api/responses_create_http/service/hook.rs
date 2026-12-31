@@ -3,7 +3,7 @@ use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call as log_pr
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_input::ResponsesInput;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
-use betterlite_redact::structured::mask_credentials_in_payload;
+use betterlite_redact::structured::{REDACTED, mask_credentials_in_payload};
 use indexmap::IndexMap;
 
 use crate::api::responses_hook_policy::callbacks::{
@@ -152,23 +152,32 @@ pub(super) fn pre_call(
     Ok(())
 }
 
-// The provider gets extra_body's keys at the top level, so the recorded copy masks each one that held a credential
+// The provider gets extra_body's keys at the top level after its own transform, so the recorded copy masks those final values
 pub(super) fn recorded_body(
     data: &Object,
     extra_body: Option<&Object>,
 ) -> Result<Object, CreateError> {
     let mut recorded = data.clone();
-    let Some(extra) = extra_body else {
-        return Ok(recorded);
-    };
-    let encoded = serde_json::to_value(extra).map_err(CreateError::Encode)?;
-    let masked: Object = serde_json::from_value(mask_credentials_in_payload(&encoded))
-        .map_err(CreateError::Encode)?;
-    for (name, value) in masked {
-        if extra.get(&name) != Some(&value)
-            && let Some(slot) = recorded.get_mut(&name)
-        {
-            *slot = value;
+    for name in extra_body.into_iter().flat_map(Object::keys) {
+        let Some(slot) = recorded.get_mut(name) else {
+            continue;
+        };
+        let field = Object::from([(name.clone(), slot.clone())]);
+        let encoded = serde_json::to_value(&field).map_err(CreateError::Encode)?;
+        let masked: PromptJson = serde_json::from_value(mask_credentials_in_payload(&encoded))
+            .map_err(CreateError::Encode)?;
+        // past its work budget the masker answers REDACTED for the whole field instead of an object
+        let shown = match masked {
+            PromptJson::Object(mut fields) => fields.shift_remove(name),
+            PromptJson::Null
+            | PromptJson::Bool(_)
+            | PromptJson::Number(_)
+            | PromptJson::Text(_)
+            | PromptJson::List(_) => None,
+        }
+        .unwrap_or_else(|| PromptJson::Text(REDACTED.to_owned()));
+        if shown != *slot {
+            *slot = shown;
         }
     }
     Ok(recorded)
