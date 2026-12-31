@@ -26,7 +26,6 @@ use crate::middleware::request_root_paths::RootPaths;
 use crate::passthrough::route_registration::{
     PassThroughEndpoint, initialize_pass_through_endpoints,
 };
-use crate::passthrough_saas_routes::deps::ProviderCredentials as _;
 use crate::routes::tests::{router, state_in};
 use crate::server::listener::RequestScheme;
 use crate::state::ServerState;
@@ -114,18 +113,18 @@ async fn set_secret(state: &ServerState, name: &str, value: &str) {
 
 async fn call(application: Router, request: Request<Body>) -> Reply {
     let response = application.oneshot(request).await.unwrap();
-    let status = response.status();
+    let (parts, content) = response.into_parts();
     let text = |name: header::HeaderName| {
-        response
-            .headers()
+        parts
+            .headers
             .get(name)
             .map(|value| value.to_str().unwrap().to_owned())
     };
     let allow = text(header::ALLOW);
     let location = text(header::LOCATION);
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body = to_bytes(content, usize::MAX).await.unwrap();
     Reply {
-        status,
+        status: parts.status,
         allow,
         location,
         body: body.to_vec(),
