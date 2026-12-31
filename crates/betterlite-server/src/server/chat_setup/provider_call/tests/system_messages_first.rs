@@ -44,50 +44,48 @@ fn booted(source: &str) -> (Router, Arc<RuntimeOverrides>) {
     (router, Arc::clone(&held.config_sync.runtime_overrides))
 }
 
-// Each step stores its row, if any, on the running server and then sends the next chat completion through the same router.
+// stores the row, when there is one, on the running server and sends the next chat completion through the same router
+async fn send_after(router: &Router, overrides: &RuntimeOverrides, stored: Option<&str>) {
+    if let Some(row) = stored {
+        overrides.set(
+            "openai_system_messages_first",
+            serde_json::from_str(row).unwrap(),
+        );
+    }
+    let request = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(MIXED))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+}
+
+// the startup value answers the first call, then each stored row answers the call after it, all on one router
 #[rstest]
-#[case::openai_config_false("openai/up", "false", &[
-    (None, SENT_ORDER),
-    (Some("true"), SYSTEM_FIRST),
-    (Some("false"), SENT_ORDER),
-    (Some(r#""false""#), SYSTEM_FIRST),
-    (Some("0"), SENT_ORDER),
-])]
-#[case::openai_config_true("openai/up", "true", &[
-    (None, SYSTEM_FIRST),
-    (Some("false"), SENT_ORDER),
-    (Some(r#""""#), SENT_ORDER),
-    (Some("1"), SYSTEM_FIRST),
-])]
-#[case::azure_config_false(AZURE, "false", &[(None, SENT_ORDER), (Some("true"), SYSTEM_FIRST)])]
-#[case::azure_text_never_reorders(AZURE_TEXT, "true", &[(None, SENT_ORDER), (Some("true"), SENT_ORDER)])]
+#[case::openai_stored_bools("openai/up", "false", SENT_ORDER, ("true", SYSTEM_FIRST), ("false", SENT_ORDER))]
+#[case::openai_stored_numbers("openai/up", "true", SYSTEM_FIRST, ("0", SENT_ORDER), ("1", SYSTEM_FIRST))]
+#[case::openai_stored_text_false_is_truthy("openai/up", "false", SENT_ORDER, (r#""false""#, SYSTEM_FIRST), ("false", SENT_ORDER))]
+#[case::openai_stored_empty_text_is_falsy("openai/up", "true", SYSTEM_FIRST, (r#""""#, SENT_ORDER), ("true", SYSTEM_FIRST))]
+#[case::azure_stored_bools(AZURE, "false", SENT_ORDER, ("true", SYSTEM_FIRST), ("false", SENT_ORDER))]
+#[case::azure_text_never_reorders(AZURE_TEXT, "true", SENT_ORDER, ("true", SENT_ORDER), ("1", SENT_ORDER))]
 #[tokio::test]
 async fn db_override_openai_system_messages_first_per_call(
     #[case] model: &str,
     #[case] configured: &str,
-    #[case] steps: &[(Option<&str>, [&str; 2])],
+    #[case] startup_order: [&str; 2],
+    #[case] first_row: (&str, [&str; 2]),
+    #[case] second_row: (&str, [&str; 2]),
 ) {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
-    let serving = serve_each(vec![answer; steps.len()]).unwrap();
+    let serving = serve_each(vec![answer; 3]).unwrap();
     let source = format!(
         "litellm_settings:\n  openai_system_messages_first: {configured}\nmodel_list:\n  - {{model_name: g, litellm_params: {{model: {model}, api_base: 'http://{}', api_key: own-key}}, model_info: {{id: dep-1}}}}\n",
         serving.address
     );
     let (router, overrides) = booted(&source);
-    for (stored, _expected) in steps {
-        if let Some(row) = stored {
-            overrides.set(
-                "openai_system_messages_first",
-                serde_json::from_str(row).unwrap(),
-            );
-        }
-        let request = Request::post("/v1/chat/completions")
-            .header("content-type", "application/json")
-            .body(Body::from(MIXED))
-            .unwrap();
-        let response = router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status().as_u16(), 200);
-    }
+    send_after(&router, &overrides, None).await;
+    send_after(&router, &overrides, Some(first_row.0)).await;
+    send_after(&router, &overrides, Some(second_row.0)).await;
     let sent = serving.finish().unwrap();
     let orders: Vec<Vec<String>> = sent
         .iter()
@@ -99,9 +97,9 @@ async fn db_override_openai_system_messages_first_per_call(
                 .collect()
         })
         .collect();
-    let expected: Vec<Vec<String>> = steps
+    let expected: Vec<Vec<String>> = [startup_order, first_row.1, second_row.1]
         .iter()
-        .map(|(_stored, order)| order.iter().map(|text| (*text).to_owned()).collect())
+        .map(|order| order.iter().map(|text| (*text).to_owned()).collect())
         .collect();
     assert_eq!(orders, expected);
 }
