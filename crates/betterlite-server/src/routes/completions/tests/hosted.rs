@@ -787,6 +787,8 @@ async fn chat_bridge_keeps_only_the_prompt_cache_key() {
 #[rstest]
 #[case::response_format("openai/gpt-4", "response_format", r#"{"type":"json_object"}"#)]
 #[case::verbosity("openai/gpt-4o", "verbosity", r#""low""#)]
+#[case::azure("azure/chat-up", "verbosity", r#""low""#)]
+#[case::nvidia_nim("nvidia_nim/meta/llama3-8b-instruct", "verbosity", r#""low""#)]
 #[tokio::test]
 async fn chat_bridge_allowlist(
     #[values("", r#","allowed_openai_params":[]"#)] supplied: &str,
@@ -797,36 +799,71 @@ async fn chat_bridge_allowlist(
     let body = format!(
         r#"{{"model":"routed","prompt":"hello","{param}":{value},"drop_params":false{supplied}}}"#
     );
-    let extra = format!("      allowed_openai_params: [{param}]\n");
+    let (settings, path) = if model.starts_with("azure/") {
+        (AZURE_SETTINGS, "/chat/completions?api-version=2024-06-01 ")
+    } else {
+        ("", "POST /v1/chat/completions ")
+    };
+    let extra = format!("      allowed_openai_params: [{param}]\n{settings}");
     let (result, _test) = text_exchange("stepped", model, &extra, &body, HOSTED_CHAT_REPLY).await;
-    match result {
-        Ok(sent) => {
-            assert!(
-                supplied.is_empty(),
-                "the caller's [] still sent {}",
-                sent.body
-            );
-            assert!(sent.line.starts_with("POST /v1/chat/completions "));
-            let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
-            let expected: JsonValue = serde_json::from_str(value).unwrap();
-            assert_eq!(payload[param], expected, "{payload}");
-            assert!(payload.get("allowed_openai_params").is_none(), "{payload}");
-        }
+    if supplied.is_empty() {
+        let sent = result.unwrap();
+        assert!(sent.line.contains(path), "{}", sent.line);
+        let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
+        let expected: JsonValue = serde_json::from_str(value).unwrap();
+        assert_eq!(payload[param], expected, "{payload}");
+        assert!(payload.get("allowed_openai_params").is_none(), "{payload}");
+    } else {
         // exchange answers Err only for a 400 that never reached the provider
-        Err(answer) => {
-            assert!(
-                !supplied.is_empty(),
-                "the deployment allowlist was ignored: {answer}"
-            );
-            let refused: JsonValue = serde_json::from_str(&answer).unwrap();
-            let error = &refused["error"];
-            let message = error["message"].as_str().unwrap();
-            assert!(message.contains(param), "{answer}");
-            assert_eq!(error["type"], "None", "{answer}");
-            assert_eq!(error.get("param"), Some(&JsonValue::Null), "{answer}");
-            assert_eq!(error["code"], "400", "{answer}");
-        }
+        let Err(answer) = result else {
+            panic!("the caller's [] still reached the provider");
+        };
+        let refused: JsonValue = serde_json::from_str(&answer).unwrap();
+        let error = &refused["error"];
+        assert!(
+            error["message"].as_str().unwrap().contains(param),
+            "{answer}"
+        );
+        assert_eq!(error["type"], "None", "{answer}");
+        assert_eq!(error.get("param"), Some(&JsonValue::Null), "{answer}");
+        assert_eq!(error["code"], "400", "{answer}");
     }
+}
+
+#[rstest]
+#[case::azure("azure/chat-up", AZURE_SETTINGS)]
+#[case::nvidia_nim("nvidia_nim/meta/llama3-8b-instruct", "")]
+#[tokio::test]
+async fn chat_bridge_named_drop_precedes_validation_and_restoration(
+    #[case] model: &str,
+    #[case] settings: &str,
+    #[values("", r#","allowed_openai_params":[]"#)] supplied: &str,
+) {
+    let extra = format!("      allowed_openai_params: [verbosity]\n{settings}");
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","verbosity":"low","drop_params":false,"additional_drop_params":["verbosity"]{supplied}}}"#
+    );
+    let (result, _test) = text_exchange("stepped", model, &extra, &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert!(payload.get("verbosity").is_none(), "{payload}");
+    assert!(payload.get("allowed_openai_params").is_none(), "{payload}");
+    assert!(payload.get("additional_drop_params").is_none(), "{payload}");
+}
+
+#[tokio::test]
+async fn nvidia_restores_allowed_response_format_before_nested_drops() {
+    let model = "nvidia_nim/nvidia/nemotron-4-340b-instruct";
+    let extra = "      allowed_openai_params: [response_format]\n";
+    let body = r#"{
+        "model":"routed","prompt":"hello",
+        "response_format":{"type":"json_schema","json_schema":{"name":"answer","description":"remove","schema":{"type":"object"}}},
+        "additional_drop_params":["response_format.json_schema.description"]
+    }"#;
+    let (result, _test) = text_exchange("stepped", model, extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    let schema = &payload["response_format"]["json_schema"];
+    assert_eq!(schema["name"], "answer", "{payload}");
+    assert!(schema.get("description").is_none(), "{payload}");
 }
 
 // count items of width bytes, or for a provider count scopes of one header closed by x-scope: end
