@@ -1,4 +1,3 @@
-mod errors;
 mod generation;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,30 +12,20 @@ use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_c
 use betterlite_core::api::videos_http_transport::client::ClientError;
 use betterlite_core::operation::video_content::Direct;
 use betterlite_core::operation::video_generation::Job;
-use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::proxy::limits::check_headers;
-use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::pool::ClientPool;
 use betterlite_http::url_policy::origin::assert_same_origin;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
 use betterlite_openai::videos::VideoOptions;
-use betterlite_vertex::studio_identity::Headers;
 use betterlite_vertex::studio_veo_operation::download::{
-    ContentLookup, DownloadTransport, content_request, download_content,
+    ContentLookup, content_request, download_content,
 };
 use betterlite_vertex::studio_veo_operation::error::StudioVeoOperationError;
-use betterlite_vertex::studio_veo_operation::records::{status_request, status_response};
 use betterlite_vertex::studio_veo_operation::unsupported::UnsupportedOperation;
-use betterlite_vertex::studio_veo_request::environment::{KeySources, validate_environment};
-use betterlite_vertex::studio_veo_request::error::StudioVeoError;
-use betterlite_vertex::studio_veo_request::url::complete_url;
-use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::Deserialize;
-use url::Url;
 
 use self::generation::Creation;
 use super::log::AttemptLog;
@@ -122,118 +111,6 @@ pub(super) fn client(
     selected.tracker.clone_from(&base.tracker);
     selected.network_mock = base.network_mock;
     Ok(selected)
-}
-
-impl Providers {
-    fn headers(
-        &self,
-        key: Option<&SecretString>,
-        extra: &BTreeMap<String, String>,
-        top_level: Option<BTreeMap<String, String>>,
-    ) -> Result<HeaderMap, VideoRouterError> {
-        let keys = KeySources {
-            api_key: key,
-            litellm_params_api_key: None,
-        };
-        let mut values =
-            validate_environment(extra, keys, &self.state.config.sections.studio_identity)
-                .map_err(|error| match error {
-                    StudioVeoError::MissingApiKey => {
-                        let message = error.to_string();
-                        let details =
-                            ResponseDetails::for_provider(message.clone(), None, "gemini");
-                        VideoRouterError::Mapped {
-                            class: ErrorClass::BadRequest(Box::new(details)),
-                            message,
-                        }
-                    }
-                    StudioVeoError::ImageNotAFile
-                    | StudioVeoError::ImageRead(_)
-                    | StudioVeoError::Parameters { .. } => {
-                        self.failure(error, "ValueError", Some(400))
-                    }
-                })?;
-        for (name, value) in top_level.unwrap_or_default() {
-            values.insert(name, SecretString::from(value));
-        }
-        self.checked_headers(values)
-    }
-
-    fn checked_headers(&self, values: Headers) -> Result<HeaderMap, VideoRouterError> {
-        if values.len() > 100 {
-            return Err(self.failure(
-                "extra_headers exceeds the header limit",
-                "ValueError",
-                Some(400),
-            ));
-        }
-        let mut headers = HeaderMap::new();
-        for (name, value) in values {
-            let header = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
-            let mut field = HeaderValue::from_str(value.expose_secret())
-                .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
-            field.set_sensitive(true);
-            let previous = headers
-                .try_insert(header, field)
-                .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
-            if previous.is_some() {
-                return Err(self.failure("duplicate extra_headers", "ValueError", Some(400)));
-            }
-        }
-        check_headers(&headers, self.state.shared.http.limits.header_bytes)
-            .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
-        Ok(headers)
-    }
-
-    fn lookup(
-        &self,
-        fields: VideoOptions,
-    ) -> Result<(String, String, HeaderMap, ProxiedClient), VideoRouterError> {
-        let input: Lookup = serde_json::from_value(JsonValue::Object(fields))
-            .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
-        let base = complete_url(
-            "",
-            input.api_base.as_deref(),
-            &self.state.config.sections.studio_identity,
-        );
-        let headers = self.headers(
-            input.api_key.as_ref(),
-            &input.extra_headers.unwrap_or_default(),
-            None,
-        )?;
-        let selected = client(&self.state, &self.pool, input.ssl_verify)
-            .map_err(|error| self.failure(error, "RequestError", None))?;
-        Ok((input.video_id, base, headers, selected))
-    }
-
-    async fn poll(&self, fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
-        let (id, base, headers, selected) = self.lookup(fields)?;
-        let status = status_request(&id, &base);
-        let url =
-            Url::parse(&status.url).map_err(|error| self.failure(error, "ValueError", None))?;
-        let request = OutboundRequest {
-            url,
-            method: Method::GET,
-            headers,
-            deadline: selected.limits.read_timeout,
-            body: RequestBody::Empty,
-            query: Vec::new(),
-        };
-        let response = DownloadTransport::send(&selected, request)
-            .await
-            .map_err(|error| self.failure(error, "RequestError", None))?;
-        if !(200..300).contains(&response.status) {
-            return Err(self.failure(
-                str::from_utf8(&response.body).unwrap_or("invalid Studio error body"),
-                "HTTPStatusError",
-                Some(response.status),
-            ));
-        }
-        let record = status_response(&response.body, Some("gemini"))
-            .map_err(|error| self.operation_error(&error))?;
-        serde_json::to_value(record).map_err(|error| self.failure(error, "ValueError", None))
-    }
 }
 
 #[async_trait]

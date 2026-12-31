@@ -55,7 +55,7 @@ fn services(
         resolve: Arc::new(move |id| {
             resolver
                 .as_ref()
-                .map_or(Ok(None), |active| active.resolve(id))
+                .map_or(Ok(None), |active| active.resolve_model_name(id))
         }),
         bind: Arc::new(move |output, key| {
             let Some(caller) = sdk.as_ref() else {

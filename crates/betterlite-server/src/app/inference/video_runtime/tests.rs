@@ -196,7 +196,10 @@ async fn shared_view_reload(#[case] kind: VideoCallKind, #[case] id: &str, #[cas
     *current.catalog.write().unwrap() = replacement.shared.router.get().unwrap().catalog_snapshot();
     assert!(!runtime.view.model_names_has("first"));
     assert!(runtime.view.model_names_has("cinema"));
-    assert_eq!(runtime.resolve("fixed").unwrap().as_deref(), Some("cinema"));
+    assert_eq!(
+        runtime.resolve_model_name("fixed").unwrap().as_deref(),
+        Some("cinema")
+    );
     let response = app.oneshot(request(kind)).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
