@@ -117,6 +117,10 @@ description: >-
   scenario, so the existing decoders replay them.
 scope:
   paths:
+    - "tools/oracle/fixtures/multipart-oracle/mcp-auth-parity/**"
+    - "tools/oracle/src/runner/config.rs"
+    - "tools/oracle/src/runner/config/**"
+    - "tools/oracle/src/http/postgres/tests/corpus.rs"
     - tools/oracle/cases/http/mcp-auth-parity/**
     - tools/oracle/fuzz/corpus/http_case/mcp-auth-parity-*
     - tools/oracle/fuzz/corpus/http_scenarios/mcp-auth-parity-*
