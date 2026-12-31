@@ -1,12 +1,13 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_context::chat_config_selection::azure::is_o_series_model;
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::model_capability_predicates::CapabilityRequest;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_catalog_keys::strip_dated_snapshot_suffix;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_models::source::derived::CatalogDerived;
-use indexmap::IndexMap;
+use betterlite_models::source::{CatalogSnapshot, derived::CatalogDerived};
+use indexmap::IndexSet;
 use serde::Deserialize;
 
 use crate::openai_base_config::{CatalogCapabilities, ModelFamily, Object, azure_model_family};
@@ -25,10 +26,7 @@ pub struct Capabilities<'catalog> {
 
 pub type KeyCache = CatalogDerived<Mutex<Option<OrderedKeys>>>;
 
-pub struct OrderedKeys {
-    names: IndexMap<String, ()>,
-    keys: ModelCostKeys,
-}
+type OrderedKeys = HashMap<String, String>;
 
 #[derive(Deserialize)]
 struct Aliases {
@@ -48,15 +46,26 @@ impl<'call> Reasoning<'call> {
         if !is_o_series_model(model) && azure_model_family(model) != ModelFamily::GptReasoning {
             return None;
         }
-        let sets = CompletionCatalog::new(flags.catalog);
-        Some(Self {
+        Some(Self::for_model(model, flags, None))
+    }
+
+    #[must_use]
+    pub fn for_model(
+        model: &'call str,
+        flags: Capabilities<'call>,
+        known: Option<&CompletionCatalog>,
+    ) -> Self {
+        let sets = known
+            .cloned()
+            .unwrap_or_else(|| CompletionCatalog::new(flags.catalog));
+        Self {
             model,
             flags,
             catalog: CatalogCapabilities {
                 chat_models: sets.chat_models,
                 text_models: sets.text_models,
             },
-        })
+        }
     }
 
     pub fn map_gpt<Mapper, Error>(
@@ -117,23 +126,32 @@ impl<'call> Reasoning<'call> {
 }
 
 impl<'catalog> Capabilities<'catalog> {
+    #[must_use]
+    pub fn live(snapshot: &'catalog Arc<CatalogSnapshot>, cache: &KeyCache) -> Self {
+        Self {
+            catalog: &snapshot.catalog,
+            source: Some(&snapshot.cost_map),
+            index: cache.get(snapshot, |_, _| Mutex::default()),
+        }
+    }
+
     fn ordered(&self) -> OrderedKeys {
         // LiteLLM appends aliases after the canonical rows, preserving declaration order in both.
-        let mut names = IndexMap::new();
+        let mut names = IndexSet::new();
         if let Some(source) = self.source.filter(|source| !source.entries.is_empty()) {
-            names.extend(source.entries.keys().map(|name| (name.clone(), ())));
+            names.extend(source.entries.keys().cloned());
             for row in source.entries.values() {
                 if let Ok(Aliases { aliases }) = serde_json::from_str(row.get()) {
-                    names.extend(aliases.into_iter().map(|alias| (alias, ())));
+                    names.extend(aliases);
                 }
             }
         } else {
-            names.extend(self.catalog.lookup.keys().map(|name| (name.clone(), ())));
+            names.extend(self.catalog.lookup.keys().cloned());
         }
-        OrderedKeys {
-            names,
-            keys: ModelCostKeys::default(),
-        }
+        names
+            .into_iter()
+            .map(|name| (name.to_lowercase(), name))
+            .collect()
     }
 
     fn entry(&self, name: &str) -> Option<&'catalog CatalogEntry> {
@@ -141,8 +159,7 @@ impl<'catalog> Capabilities<'catalog> {
         let canonical = lookup.get(name).or_else(|| {
             let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
             let ordered = index.get_or_insert_with(|| self.ordered());
-            let found = ordered.keys.get_model_cost_key(&ordered.names, name)?;
-            lookup.get(&found)
+            lookup.get(ordered.get(&name.to_lowercase())?)
         })?;
         self.catalog.entries.get(canonical.as_ref())
     }
@@ -151,34 +168,27 @@ impl<'catalog> Capabilities<'catalog> {
     where
         Read: Fn(&CatalogEntry) -> Option<Value>,
     {
-        let Some(name) = model.strip_prefix("azure/") else {
+        let Some((provider, name)) = model.split_once('/') else {
             return read(self.entry(model)?);
         };
-        let bare = self.entry(name);
-        // Only a compatible primary entry may inherit a missing flag from the bare name.
-        let primary = self.entry(model).into_iter().chain(bare).find(|entry| {
-            let provider = &entry.fields.metadata.litellm_provider;
-            provider.is_empty() || provider == "azure"
-        })?;
-        read(primary).or_else(|| bare.and_then(read))
+        let stripped = strip_dated_snapshot_suffix(name);
+        let qualified = format!("{provider}/{stripped}");
+        let candidates = [model, name, &qualified, &stripped];
+        let primary = candidates
+            .into_iter()
+            .filter_map(|key| self.entry(key))
+            .find(|entry| {
+                let declared = &entry.fields.metadata.litellm_provider;
+                declared.is_empty() || declared == provider
+            })?;
+        read(primary).or_else(|| self.entry(name).and_then(read))
     }
 
     fn flag(&self, model: &str, key: &str) -> Option<bool> {
         self.declared(model, |entry| {
-            let reasoning = &entry.fields.capabilities.reasoning;
-            let tools = &entry.fields.capabilities.tooling;
-            match key {
-                "supports_reasoning" => reasoning.supports_reasoning,
-                "supports_none_reasoning_effort" => reasoning.supports_none_reasoning_effort,
-                "supports_minimal_reasoning_effort" => reasoning.supports_min_reasoning_effort,
-                "supports_low_reasoning_effort" => reasoning.supports_low_reasoning_effort,
-                "supports_xhigh_reasoning_effort" => reasoning.supports_xhigh_reason_effort,
-                "supports_function_calling" => tools.supports_function_calling,
-                "supports_parallel_function_calling" => tools.supports_parallel_calls,
-                "supports_tool_choice" => tools.supports_tool_choice,
-                "supports_response_schema" => tools.supports_response_schema,
-                _ => None,
-            }
+            // The typed flags already declare their wire keys and omit absent values.
+            let flags = serde_json::to_value(&entry.fields.capabilities).ok()?;
+            flags.get(key)?.as_bool()
         })
     }
 }
