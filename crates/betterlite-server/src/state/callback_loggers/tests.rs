@@ -19,8 +19,10 @@ use betterlite_logging::dynamic_callbacks::resolve::resolve_callback_string;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_privacy::PrivacySource;
 use betterlite_logging::logging_privacy::callbacks::TrustedCallbacks;
+use betterlite_logging::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
 use betterlite_logging::otel_provider_assembly::legacy_otel_init::{
-    LegacyOtelEnvironment, LegacyOtelInit, init_legacy_otel,
+    InjectedProviders, LegacyOtelEnvironment, LegacyOtelInit, MetadataKeyOverrides,
+    init_legacy_otel,
 };
 use betterlite_logging::otel_provider_assembly::opentelemetry_legacy_provider::GlobalProviders;
 use betterlite_logging::payload::redaction::redact_standard_payload;
@@ -144,8 +146,11 @@ fn payload_driven_logger(
         proxy: None,
     };
     let init = LegacyOtelInit {
+        config: None,
         callback_name: Some("langfuse_otel".to_owned()),
-        ..LegacyOtelInit::default()
+        overrides: MetadataKeyOverrides::default(),
+        injected: InjectedProviders::default(),
+        max_dynamic_tracer_providers: MAX_DYNAMIC_TRACER_PROVIDERS,
     };
     let initialized = init_legacy_otel(init, &environment).unwrap();
     legacy::complete(&inputs, &otel, initialized).unwrap()
