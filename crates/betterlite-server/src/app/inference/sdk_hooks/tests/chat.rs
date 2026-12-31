@@ -16,6 +16,7 @@ use betterlite_context::agentic_callback::{
 use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap};
 use betterlite_core::api::skills::wiring::request::SKILLS_STATE_KEY;
 use betterlite_core::routes::CallType;
+use betterlite_http_fixture::{reply::reply as fixture_reply, server::serve};
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
@@ -666,7 +667,8 @@ async fn messages_skills_followup(#[case] kind: CallType, #[case] status: Status
     let deployment = SkillsDeployment {
         hook: test.state.shared.proxy_logging.skills_hook().unwrap(),
     };
-    let mut request:RequestMap=serde_json::from_str(r#"{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"start"}],"max_tokens":12}"#).unwrap();
+    let source = r#"{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"start"}],"max_tokens":12}"#;
+    let mut request: RequestMap = serde_json::from_str(source).unwrap();
     request.insert(SKILLS_STATE_KEY.to_owned(), json(SKILL_STATE));
     let tool = if status == Status::OK {
         json(
@@ -688,4 +690,31 @@ async fn messages_skills_followup(#[case] kind: CallType, #[case] status: Status
     }
     assert_eq!(test.sent.lock().unwrap().len(), 1);
     drain_tasks(&test.state).await;
+}
+
+#[rstest]
+#[case::success("200 OK", FIRST, Status::OK)]
+#[case::failure("400 Bad Request", ERROR, Status::BAD_REQUEST)]
+#[tokio::test]
+async fn chat_result_headers(#[case] status: &str, #[case] body: &str, #[case] expected: Status) {
+    let headers = [
+        ("content-type", "application/json"),
+        ("x-request-id", "provider-call"),
+        ("x-ratelimit-remaining-requests", "17"),
+        ("set-cookie", "private"),
+    ];
+    let server = serve(fixture_reply(status, &headers, body), Duration::ZERO).unwrap();
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", server.address, "").await;
+    install(&state, Script::Listen);
+    let response = app.oneshot(posted(PATH, ASK)).await.unwrap();
+    assert_eq!(response.status(), expected);
+    let returned = response.headers();
+    assert_eq!(returned["llm_provider-x-request-id"], "provider-call");
+    assert_eq!(returned["x-ratelimit-remaining-requests"], "17");
+    if expected.is_client_error() {
+        assert!(!returned.contains_key("llm_provider-set-cookie"));
+    }
+    assert!(!returned.contains_key("set-cookie"));
+    server.finish().unwrap();
+    drain_tasks(&state).await;
 }
