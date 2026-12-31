@@ -39,7 +39,7 @@ use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -488,23 +488,28 @@ async fn per_stream_hooks_hand_a_stream_failure_to_the_proxy_hooks() {
 }
 
 #[tokio::test]
-async fn per_stream_cleanup_runs_on_the_server_tracker() {
+async fn per_stream_cleanup_releases_the_stash_of_the_call_its_request_data_names() {
     let state = state_for(&empty_config());
-    let tracker = state.shared.http.tracker.clone();
-    let before = tracker.len();
+    let stashes = &state.shared.proxy_logging.dynamic_stashes;
+    let _slot = stashes.claim(Some("call-7"));
     let cleanup = PerStreamCleanup {
         state: Arc::clone(&state),
     };
     cleanup.finalize(CleanupOutcome {
         request: None,
-        request_data: JsonObject::new(),
+        request_data: serde_json::from_str(r#"{"litellm_call_id":"call-7"}"#).unwrap(),
         key: key(),
         response: None,
-        stream_completed: true,
-        client_disconnected: false,
+        stream_completed: false,
+        client_disconnected: true,
     });
-    // the current-thread runtime has not run the spawned cleanup yet
-    assert_eq!(tracker.len(), before.saturating_add(1_usize));
+    timeout(Duration::from_secs(5), async {
+        while !stashes.is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 // the edge layer's releaser, counting what it releases
