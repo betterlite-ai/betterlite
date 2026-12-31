@@ -152,7 +152,7 @@ async fn finish(
         call_id: incoming.call_id.as_str(),
         entry: "image_edit",
     };
-    let dispatched = answer.dispatch(&state.dispatch, operation).await;
+    let dispatched = state.dispatch_image(&answer, operation).await;
     // Compatible providers can put arbitrary fields in the body. Only the edit port supplies trusted headers.
     let (headers, price) = edit_headers(&calls, deployment);
     let result = dispatched.map(|(body, _metadata)| (body, price));

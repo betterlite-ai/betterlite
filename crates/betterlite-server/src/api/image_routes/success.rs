@@ -10,7 +10,6 @@ use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
-use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_core::operation::{CallResult, Entry, Operation};
@@ -67,7 +66,7 @@ pub(super) async fn execute(
     operation: Operation,
     answer: &Answer<'_>,
 ) -> Response {
-    let dispatched = answer.dispatch(&state.dispatch, operation).await;
+    let dispatched = state.dispatch_image(answer, operation).await;
     let result = dispatched.map(|(reply, metadata)| {
         // Generation exposes only the price from its additional headers.
         let price = if let Some(Json::Object(mut hidden)) = metadata
@@ -83,10 +82,10 @@ pub(super) async fn execute(
     respond(state, answer, result, &headers, CallType::AimageGeneration).await
 }
 
-impl Answer<'_> {
-    pub(super) async fn dispatch(
+impl ImageState {
+    pub(super) async fn dispatch_image(
         &self,
-        dispatch: &Dispatch,
+        answer: &Answer<'_>,
         mut operation: Operation,
     ) -> Result<(Json, Option<Json>), DispatchError> {
         let context = CallContext::start(CallInputs {
@@ -95,19 +94,23 @@ impl Answer<'_> {
             deadline: None,
             privacy: false,
         });
-        if self.deployment.litellm_model.starts_with("openrouter/") {
+        if answer.deployment.litellm_model.starts_with("openrouter/") {
             if let Operation::ImageGeneration(call) = &mut operation {
-                self.apply_defaults(&mut call.optional_params);
+                answer.apply_defaults(&mut call.optional_params);
             } else if let Operation::ImageEdit(call) = &mut operation {
-                self.apply_defaults(&mut call.options);
+                answer.apply_defaults(&mut call.options);
             }
         }
         let entry = operation.entry();
-        let result = dispatch.execute(operation, &context).await?;
+        let result = self.dispatch.execute(operation, &context).await?;
         let mut reply = match (entry, result) {
             (Entry::ImageGeneration, CallResult::ImageGeneration(generated)) => generated.body,
             (Entry::ImageEdit, CallResult::ImageEdit(edited)) => edited.body,
-            _other => return Err(DispatchError::NotBuilt { entry: self.entry }),
+            _other => {
+                return Err(DispatchError::NotBuilt {
+                    entry: answer.entry,
+                });
+            }
         };
         // Both the success hooks and the client must see only the public reply.
         let metadata = if let Json::Object(body) = &mut reply {
