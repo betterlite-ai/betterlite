@@ -1,7 +1,8 @@
 mod retrieve;
 use super::creation::{Creator, Creators, HostedVllm};
 use super::openai::{AuthorizationError, Failure, OpenAi, form_parts, params_api_key};
-use betterlite_config::types::Config;
+use super::sdk::rejected;
+use super::{Calls, eden_failure};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::fal::video_prepare::{create, decode, params, settings, urls};
 use betterlite_core::api::fal::video_results::{
@@ -14,20 +15,24 @@ use betterlite_core::api::runway::video_lifecycle::{self, LifecycleOperation, li
 use betterlite_core::api::video_content_call::providers::{Selection, VideoContentProviders};
 use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders;
 use betterlite_core::api::video_records::VideoObject;
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_selection::{
     VideoConfigTag, error::VideoSelectionError, get_provider_video_config,
 };
+use betterlite_core::api::videos_http_transport::params as video_params;
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, RequestFiles, VideoEnvironment, VideoReply,
 };
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_openai::edenai_common::{EdenAiEnv, endpoint_url, require_api_key};
+use betterlite_openai::edenai_common::{EdenAiEnv, PROVIDER, endpoint_url, require_api_key};
 use betterlite_openai::edenai_videos::{self, EdenAiVideoError, PlanInput};
+use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
 use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
-use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
-use secrecy::{ExposeSecret as _, SecretString};
+use betterlite_provider::gateway_provider_dispatch::context::EdenLookup;
+use secrecy::SecretString;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::OnceCell;
 
@@ -210,23 +215,50 @@ pub(super) struct Eden {
     pub(super) env: EdenAiEnv,
 }
 
-impl Eden {
-    pub(super) fn configured(openai: &OpenAi, config: &Config) -> Self {
-        let settings = DispatchSettings::from(&config.sections.gateway_provider_keys);
-        let mut env = EdenAiEnv::from(settings);
-        let configured = &config.environment_variables;
-        if let Some(key) = configured.get("EDENAI_API_KEY") {
-            env.api_key.clone_from(key);
-        }
-        if let Some(base) = configured.get("EDENAI_API_BASE") {
-            env.api_base = base.as_ref().map(|value| value.expose_secret().to_owned());
-        }
-        Self {
-            openai: openai.clone(),
-            env,
+pub(super) fn eden_id(provider: Option<&str>, id: &str) -> bool {
+    match provider {
+        Some(name) => name == PROVIDER,
+        None => {
+            let decoded = decode_video_id_with_provider(id);
+            decoded.custom_llm_provider.as_deref() == Some(PROVIDER)
         }
     }
+}
 
+impl Calls {
+    pub(super) async fn eden(
+        &self,
+        selected: bool,
+        params: &Params,
+        key: Option<&SecretString>,
+        mock: Option<&Json>,
+    ) -> Result<Eden, VideoRouterError> {
+        let env = if selected && matches!(mock, None | Some(Json::Null)) {
+            let passed =
+                video_params::api_key(key, params).map_err(|error| rejected(error.to_string()))?;
+            let base =
+                video_params::api_base(params).map_err(|error| rejected(error.to_string()))?;
+            let settings = &self.state.config.sections.gateway_provider_keys;
+            EdenLookup::Authenticated
+                .environment(
+                    &self.state.shared.live_secrets,
+                    passed.as_ref(),
+                    settings.api_key.as_ref(),
+                    base,
+                )
+                .await
+                .map_err(|error| eden_failure(&error))?
+        } else {
+            EdenAiEnv::default()
+        };
+        Ok(Eden {
+            openai: self.caller.providers.clone(),
+            env,
+        })
+    }
+}
+
+impl Eden {
     pub(super) fn video_form(
         &self,
         model: &str,

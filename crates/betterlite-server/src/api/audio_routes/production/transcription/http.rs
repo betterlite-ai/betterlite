@@ -15,7 +15,6 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::{AudioFile, AudioTuple, TupleContent};
-use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_openai::edenai_image::media::{PlanInput, embedded_error_status};
 use betterlite_openai::hosted_vllm_media::resolved_api_key;
 use betterlite_openai::openai_base_config::Object;
@@ -34,7 +33,7 @@ use betterlite_provider::api::transcription_http::{
 use betterlite_provider::dispatch::deepgram::DeepgramTranscription;
 use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
 use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
-use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
+use betterlite_provider::gateway_provider_dispatch::context::EdenLookup;
 use betterlite_provider::gateway_provider_dispatch::media::{
     TranscriptionError, transcription_reply, transcription_request,
 };
@@ -174,7 +173,14 @@ async fn edenai(
         api_base: input.api_base,
         api_key: input.api_key,
         headers: &BTreeMap::new(),
-        env: &EdenAiEnv::from(DispatchSettings::from(settings)),
+        env: &EdenLookup::Authenticated
+            .environment(
+                &server.state.shared.live_secrets,
+                input.api_key,
+                settings.api_key.as_ref(),
+                input.api_base,
+            )
+            .await?,
     };
     let audio = AudioFile::Tuple(AudioTuple {
         filename: &input.file.filename,

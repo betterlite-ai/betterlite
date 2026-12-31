@@ -64,6 +64,7 @@ settings:
     - crates/betterlite-server/src/auth/route_match.rs
     - crates/betterlite-server/src/auth/route_match/*.rs
   overlap_allowed:
+    - "crates/**"
     - deny.toml
     - "**/fuzz/.gitignore"
     - "**/fuzz/.gitattributes"

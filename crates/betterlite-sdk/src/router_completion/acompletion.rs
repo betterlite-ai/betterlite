@@ -121,8 +121,7 @@ pub(crate) async fn complete_attempt(
         return Err(error);
     }
     let target = parts.async_target.as_ref();
-    let logging = context.scope.logging.as_ref();
-    let answered = match timed_call(parts, target, ASYNC_CALL, arguments, logging).await {
+    let answered = match timed_call(parts, target, ASYNC_CALL, arguments, &context.scope).await {
         Ok(answered) => answered,
         Err(error) => {
             release_slot(slot);

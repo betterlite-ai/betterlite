@@ -3,13 +3,15 @@ import json
 from contextlib import closing
 from http import HTTPStatus
 from threading import Event
-from typing import Final
+from typing import ClassVar, Final, TypedDict
 
 import pytest
 import test_text_completion as text
+from httpx2 import Headers
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from typing_extensions import override
 
+import betterlite
 from betterlite._native import NativeRouter, NativeRouterEndpoints
 from betterlite._router.endpoint_table import Answer
 from betterlite._router.endpoints import RouterEndpoints
@@ -28,6 +30,12 @@ from betterlite.router import Router
 from betterlite.types.utils import ModelResponseStream, TextCompletionResponse, Usage
 
 REASONING_TOKENS: Final = 4
+SERVER_ERROR: Final = "The server had an error processing your request."
+BAD_TOKENS: Final = "invalid_request_error: max_tokens too large"
+REJECTED: Final = "provider rejected request"
+ADJUSTED_USAGE: Final[dict[str, JsonValue]] = {
+    "prompt_tokens": 3, "completion_tokens": 9, "total_tokens": 12,
+}
 
 
 class StreamMetadata(BaseModel):
@@ -59,7 +67,7 @@ class ChatUsageHandler(UsageHandler):
         delta = text.chat_frame("hi", None)
         delta["service_tier"] = "priority"
         self.send_choices(delta, text.chat_frame(None, text.FINISH_REASON))
-        report = text.usage_frame()
+        report = dict(text.USAGE_FRAME)
         report.update(
             model=text.CHAT_MODEL, object="chat.completion.chunk", id=text.CHAT_ID,
             service_tier="default",
@@ -140,7 +148,7 @@ def test_chat_stream_extensions() -> None:
         asyncio.run(read_chat_extensions(router))
         (sent,) = server.calls
     assert sent["path"] == text.CHAT_PATH
-    assert text.header_of(sent, "X-Test") == "works"
+    assert Headers(sent["headers"]).get("X-Test") == "works"
     assert sent["body"]["extension"] == "test"
     assert "extra_headers" not in sent["body"]
     assert "extra_body" not in sent["body"]
@@ -329,7 +337,7 @@ class LateUsageHandler(UsageHandler):
                     return
             case text.TextServer():
                 raise AssertionError("LateUsageHandler requires a LateUsageServer")
-        report = text.usage_frame()
+        report = dict(text.USAGE_FRAME)
         report["usage"] = {
             "prompt_tokens": 3, "completion_tokens": 9, "total_tokens": 12,
             "completion_tokens_details": {"reasoning_tokens": REASONING_TOKENS}, "cost": 0.25,
@@ -368,22 +376,29 @@ async def check_late_usage(server: LateUsageServer) -> None:
             assert usage.cost == pytest.approx(0.25)
 
 
+class OpeningErrorServer(text.TextServer):
+    def __init__(self, sent: JsonValue) -> None:
+        super().__init__()
+        self.RequestHandlerClass = OpeningErrorHandler
+        OpeningErrorHandler.rejection = json.dumps(sent).encode()
+
+
 class OpeningErrorHandler(text.TextHandler):
+    rejection: ClassVar[bytes]
+
     @override
-    def reply(self, status: int, payload: dict[str, JsonValue]) -> None:
+    def reply(self, status: int, encoded: bytes) -> None:
         rejected = self.headers.get("Authorization")
         if rejected is None or not rejected.startswith("Bearer sk-rejected-"):
-            super().reply(status, payload)
+            super().reply(status, encoded)
             return
-        code = int(rejected.rsplit("-", 1)[1])
-        body = b'{"error":{"message":"provider rejected request","code":"sse:400"}}'
-        self.send_response(code)
+        self.send_response(int(rejected.rsplit("-", 1)[1]))
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(self.rejection)))
         self.send_header("Retry-After", "7")
         self.send_header("X-Vendor", "vendor")
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(self.rejection)
 
 
 class ErrorHeaders(BaseModel):
@@ -398,14 +413,11 @@ class ErrorHeaders(BaseModel):
     (HTTPStatus.SERVICE_UNAVAILABLE, ServiceUnavailableError),
 ])
 def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusError]) -> None:
-    with closing(text.TextServer()) as server:
-        server.RequestHandlerClass = OpeningErrorHandler
+    with closing(OpeningErrorServer({"error": {"message": REJECTED, "code": "sse:400"}})) as server:
         router = text_router(server, {"api_key": f"sk-rejected-{status.value}"})
         error = asyncio.run(read_opening_error(router, error_type))
         assert len(server.calls) == 1
     assert error.status_code == status
-    if status == HTTPStatus.BAD_REQUEST:
-        assert error.code == "sse:400"
     assert error.response is not None
     assert error.response.headers["retry-after"] == "7"
     assert error.response.headers["x-vendor"] == "vendor"
@@ -415,10 +427,180 @@ def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusErr
 
 
 async def read_opening_error(
-    router: RouterEndpoints, error_type: type[APIStatusError],
+    router: RouterEndpoints, error_type: type[APIStatusError], message: str | None = REJECTED,
 ) -> APIStatusError:
     answer = await router.atext_completion("public", "hello", stream=True, max_retries=0)
     stream = require_text_stream(answer)
-    with pytest.raises(error_type, match="provider rejected request") as raised:
+    with pytest.raises(error_type, match=message) as raised:
         await anext(stream)
     return raised.value
+
+
+def opening_error(
+    sent: JsonValue, status: HTTPStatus, error_type: type[APIStatusError], message: str | None,
+) -> APIStatusError:
+    with closing(OpeningErrorServer(sent)) as server:
+        router = text_router(server, {"api_key": f"sk-rejected-{status.value}"})
+        return asyncio.run(read_opening_error(router, error_type, message))
+
+
+@pytest.mark.parametrize("code", ["sse:400", "\u0000sse-json:400", 400, "400"])
+def test_text_literal_error_code(code: JsonValue) -> None:
+    sent: dict[str, JsonValue] = {"message": REJECTED, "code": code}
+    error = opening_error({"error": sent}, HTTPStatus.BAD_REQUEST, BadRequestError, REJECTED)
+    assert error.status_code == HTTPStatus.BAD_REQUEST
+    assert json.dumps(error.code) == json.dumps(code)
+    assert error.body == sent
+
+
+@pytest.mark.parametrize("sent", [{"error": None}, None], ids=["error_member", "whole_body"])
+def test_null_error_body(sent: JsonValue) -> None:
+    error = opening_error(sent, HTTPStatus.INTERNAL_SERVER_ERROR, InternalServerError, None)
+    match error:
+        case InternalServerError(status_code=500, body=None, code=None, type=kind):
+            assert kind == "internal_server_error"
+        case object():
+            pytest.fail("expected an InternalServerError without a body")
+
+
+def test_chat_server_error_code() -> None:
+    failure: dict[str, JsonValue] = {"error": {"message": SERVER_ERROR, "code": "server_error"}}
+    with closing(ChatFailureServer([failure])) as server:
+        error = asyncio.run(read_chat_failure(server, []))
+    assert error.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert (error.generated_content, error.is_pre_first_chunk) == ("", True)
+    match error.original_exception:
+        case InternalServerError(status_code=status, code=code, body=body):
+            assert status == HTTPStatus.INTERNAL_SERVER_ERROR
+            assert code == "server_error"
+            assert body == failure["error"]
+        case object():
+            pytest.fail("expected an InternalServerError cause")
+
+
+@pytest.mark.parametrize(("parts", "first"), [([], True), (["hi"], False)])
+def test_chat_rate_limit_cause(parts: list[str], *, first: bool) -> None:
+    frames = [text.chat_frame(part, None) for part in parts]
+    failure: dict[str, JsonValue] = {"error": {
+        "message": "Rate limit reached", "type": "rate_limit_error", "code": "over_quota",
+    }}
+    with closing(ChatFailureServer([*frames, failure])) as server:
+        error = asyncio.run(read_chat_failure(server, parts))
+    assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert error.response is not None
+    assert error.response.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert (error.generated_content, error.is_pre_first_chunk) == ("".join(parts), first)
+    match error.original_exception:
+        case RateLimitError(status_code=status, body=body, code=code, type=kind):
+            assert status == HTTPStatus.TOO_MANY_REQUESTS
+            assert body == failure["error"]
+            assert (code, kind) == ("429", "throttling_error")
+        case object():
+            pytest.fail("expected a RateLimitError cause")
+
+
+@pytest.mark.parametrize("code", [400, "400", "\u0000sse-json:400"])
+def test_chat_bad_request_fields(code: int | str) -> None:
+    failure: dict[str, JsonValue] = {"error": {
+        "message": BAD_TOKENS, "type": "invalid_request_error", "param": "max_tokens", "code": code,
+    }}
+    with closing(ChatFailureServer([failure])) as server:
+        error = asyncio.run(read_bad_request(server))
+        assert len(server.calls) == 1
+    assert error.status_code == HTTPStatus.BAD_REQUEST
+    assert (error.type, error.param) == ("invalid_request_error", "max_tokens")
+    assert json.dumps(error.code) == json.dumps(code)
+    assert error.body == failure["error"]
+
+
+async def read_bad_request(server: ChatFailureServer) -> BadRequestError:
+    stream = await chat_failure_stream(server)
+    with pytest.raises(BadRequestError, match="max_tokens too large") as raised:
+        await anext(stream)
+    return raised.value
+
+
+class AdjustedUsageHandler(UsageHandler):
+    @override
+    def chat_stream(self) -> None:
+        self.send_choices(text.chat_frame("hi", None), text.chat_frame(None, text.FINISH_REASON))
+        report = dict(text.USAGE_FRAME)
+        report.update(
+            model=text.CHAT_MODEL, object="chat.completion.chunk", id=text.CHAT_ID,
+            service_tier="default", usage=ADJUSTED_USAGE,
+        )
+        self.finish_with_usage(report)
+
+
+@pytest.mark.parametrize(("rates", "expected"), [
+    ({"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}, 1.94),
+    ({}, 0.05008775),
+])
+def test_text_stream_adjustments(rates: dict[str, JsonValue], expected: float) -> None:
+    saved = (betterlite.cost_discount_config, betterlite.cost_margin_config)
+    betterlite.cost_discount_config = {"openai": 0.1}
+    betterlite.cost_margin_config = {"openai": {"fixed_amount": 0.05}}
+    try:
+        with closing(text.TextServer()) as server:
+            server.RequestHandlerClass = AdjustedUsageHandler
+            usage = asyncio.run(adjusted_usage(server, rates))
+    finally:
+        betterlite.cost_discount_config, betterlite.cost_margin_config = saved
+    assert (usage.prompt_tokens, usage.completion_tokens) == (3, 9)
+    assert usage.cost == pytest.approx(expected)
+
+
+def priced_deployment(server: text.TextServer, rates: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    params: dict[str, JsonValue] = {
+        "model": f"openai/{text.CHAT_MODEL}", "api_base": server.url, "api_key": text.GOOD_KEY,
+        "stream_options": {"include_usage": True}, **rates,
+    }
+    return {"model_name": "public", "litellm_params": params, "model_info": {"id": "east"}}
+
+
+async def final_usage(stream: TextCompletionStreamWrapper) -> Usage:
+    chunks = [chunk async for chunk in stream]
+    usage = chunks[-1].usage
+    assert usage is not None
+    return usage
+
+
+async def adjusted_usage(server: text.TextServer, rates: dict[str, JsonValue]) -> Usage:
+    router = Router(model_list=[priced_deployment(server, rates)], num_retries=0)
+    answer = await router.atext_completion("public", "hello", stream=True)
+    return await final_usage(require_text_stream(answer))
+
+
+class RequestRates(TypedDict, total=False):
+    input_cost_per_token: float
+    output_cost_per_token: float
+
+
+@pytest.mark.parametrize(("overrides", "update", "expected"), [
+    ({}, {"input_cost_per_token": 0.3, "output_cost_per_token": 0.4}, 4.5),
+    (
+        {"input_cost_per_token": 0.3, "output_cost_per_token": 0.4},
+        {"input_cost_per_token": 0.5}, 5.1,
+    ),
+])
+def test_stream_rerated_deployment(
+    overrides: RequestRates, update: dict[str, JsonValue], expected: float,
+) -> None:
+    with closing(text.TextServer()) as server:
+        server.RequestHandlerClass = AdjustedUsageHandler
+        usage = asyncio.run(updated_usage(server, overrides, update))
+    assert (usage.prompt_tokens, usage.completion_tokens) == (3, 9)
+    assert usage.cost == pytest.approx(expected)
+
+
+async def updated_usage(
+    server: text.TextServer, overrides: RequestRates, update: dict[str, JsonValue],
+) -> Usage:
+    low: dict[str, JsonValue] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
+    router = Router(model_list=[priced_deployment(server, low)], num_retries=0)
+    answer = await router.atext_completion("public", "hello", stream=True, **overrides)
+    stream = require_text_stream(answer)
+    first = await anext(stream)
+    assert first.choices[0].text == "hi"
+    router.set_model_list([priced_deployment(server, update)])
+    return await final_usage(stream)

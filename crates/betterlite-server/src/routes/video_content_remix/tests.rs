@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod live;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,6 +54,7 @@ use secrecy::SecretString;
 use serde_json::Number;
 use tower::ServiceExt as _;
 
+use self::live::{eden_media_router, eden_video_router};
 use super::creation::{Creator, Creators, HostedVllm};
 use super::queue::Eden;
 use super::{caller, openai::Failure, sdk::NoBlockingClient, services};
@@ -61,7 +64,7 @@ use crate::app::inference::video_runtime::tests::{record_secret_reads, video_rou
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::proxy_router::router::ProxyRouter;
-use crate::routes::tests::{router, state_for, state_in};
+use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 use betterlite_http_fixture::error::FixtureError;
 
@@ -792,18 +795,6 @@ fn eden_video_json_preserves_openai_multipart() {
     assert!(!Creator::Eden(eden).use_multipart_form_data());
 }
 
-fn eden_video_router(base: &str) -> Router {
-    let source = format!(
-        "general_settings: {{master_key: sk-test}}\nenvironment_variables: {{EDENAI_API_BASE: '{base}', EDENAI_API_KEY: eden-key}}\n"
-    );
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source)
-    .unwrap();
-    eden_app(state_for(&config))
-}
-
 fn eden_app(state: Arc<ServerState>) -> Router {
     assert!(state.shared.router.install(video_router(&state.config)));
     router(state, Router::new(), Router::new())
@@ -907,23 +898,6 @@ fn eden_post(path: &str, body: String) -> Request<Body> {
         .header("content-type", "application/json")
         .body(Body::from(body))
         .unwrap()
-}
-
-fn eden_media_router(model: &str, base: &str) -> Router {
-    let source = format!(
-        "general_settings: {{master_key: sk-test}}\nenvironment_variables: {{EDENAI_API_BASE: '{base}', EDENAI_API_KEY: sk-eden-test}}\nmodel_list:\n  - model_name: media\n    litellm_params: {{model: edenai/{model}, api_key: sk-eden-test}}\n",
-    );
-    let pairs = [
-        ("EDENAI_API_BASE", base),
-        ("EDENAI_API_KEY", "sk-other-key"),
-    ];
-    let environment = pairs.map(|(key, value)| (key.to_owned(), value.to_owned()));
-    let config = ConfigLoader {
-        lookup: BTreeMap::from(environment.clone()),
-    }
-    .load(&source)
-    .unwrap();
-    eden_app(state_in(&config, BTreeMap::from(environment)))
 }
 
 async fn assert_eden_generation(response: Response, video: bool) {
