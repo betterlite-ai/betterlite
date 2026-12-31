@@ -3,6 +3,7 @@
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 use async_trait::async_trait;
 use axum::http::{HeaderMap, Method, StatusCode};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -12,9 +13,7 @@ use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::{
     MessagesNativeCallInput, MessagesNativeCallResult,
 };
-use betterlite_core::api::messages_native_execute::entry::{
-    MessagesEntryResult, MessagesExecuteStream as _,
-};
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream as _;
 use betterlite_core::api::messages_stream_logging::Logged;
 use betterlite_core::caching::hit_callbacks::context::CACHING_DETAILS;
@@ -49,11 +48,12 @@ use futures_util::stream;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use url::Url;
 
 use super::super::port::NativeRequest;
-use super::super::port::stream::HostSseStream;
+use super::super::port::stream::host_stream;
 use super::super::{GatewayMessagesDispatch, GatewayRouterMessages};
 use super::{StreamLog, replay::from_events};
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
@@ -147,7 +147,7 @@ fn logged(server: &Arc<ServerState>) -> (Arc<PassThroughRuntime>, Arc<Recorder>)
     (shared_runtime(server).unwrap(), recorder)
 }
 
-fn gateway(server: &ServerState) -> GatewayMessagesDispatch {
+fn gateway(server: &Arc<ServerState>) -> GatewayMessagesDispatch {
     GatewayMessagesDispatch::new(
         server,
         Arc::from(Vec::new()),
@@ -172,12 +172,13 @@ fn native_request(server: &Arc<ServerState>, model: &str) -> NativeRequest {
         headers: HeaderMap::new(),
         body: Vec::new(),
     });
-    NativeRequest {
-        host: gateway(server).parts.host.clone().unwrap(),
-        logging: Some(Arc::new(Mutex::new(state))),
-        superseded: Arc::default(),
-        shared: Arc::downgrade(&server.shared),
-    }
+    let dispatch = gateway(server);
+    NativeRequest::new(
+        &dispatch.parts,
+        dispatch.parts.host.clone().unwrap(),
+        Some(Arc::new(Mutex::new(state))),
+        Arc::default(),
+    )
 }
 
 fn logged_response(call: &SuccessCall) -> JsonValue {
@@ -612,10 +613,10 @@ async fn stream_logging_a_superseded_stream_cannot_bill_on_late_eof() {
     let primary = native_request(&fixture.server, MODEL);
     let active = ActiveStream::default();
     active.supersede(Some(&primary.superseded));
-    let mut body = HostSseStream {
-        inner: stream::iter([Ok(OVERLOADED.as_bytes().to_vec())]).boxed(),
-        log: StreamLog::start(&primary),
-    };
+    let mut body = host_stream(
+        stream::iter([Ok(OVERLOADED.as_bytes().to_vec())]).boxed(),
+        StreamLog::start(&primary),
+    );
     assert_eq!(
         body.next_chunk().await.unwrap(),
         Some(OVERLOADED.as_bytes().to_vec())
@@ -634,39 +635,35 @@ async fn stream_logging_a_superseded_stream_cannot_bill_on_late_eof() {
 }
 
 #[tokio::test]
-async fn stream_logging_a_client_drop_after_two_chunks_bills_them_once() {
+async fn stream_logging_a_client_drop_after_two_chunks_bills_the_drained_stream_once() {
     let fixture = fixture();
     let (runtime, recorder) = logged(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
     let (start, delta) = HEAD.as_bytes().split_at(32);
-    let reads = [
-        Ok(start.to_vec()),
-        Ok(delta.to_vec()),
-        Ok(TAIL.as_bytes().to_vec()),
-    ];
-    let mut body = HostSseStream {
-        inner: stream::iter(reads).boxed(),
-        log: StreamLog::start(&native),
-    };
+    let (release, wait) = oneshot::channel();
+    let reads =
+        stream::iter([Ok(start.to_vec()), Ok(delta.to_vec())]).chain(stream::once(async move {
+            wait.await.unwrap();
+            Ok(TAIL.as_bytes().to_vec())
+        }));
+    let mut body = host_stream(reads.boxed(), StreamLog::start(&native));
     assert_eq!(body.next_chunk().await.unwrap(), Some(start.to_vec()));
     assert_eq!(body.next_chunk().await.unwrap(), Some(delta.to_vec()));
     assert_eq!(runtime.messages_worker.stats().accepted, 0);
-    let tracker = &fixture.server.shared.http.tracker;
-    let previous = tracker.len();
     drop(body);
-    assert_eq!(tracker.len(), previous.saturating_add(1));
+    release.send(()).unwrap();
+    drain_tasks(&fixture.server).await;
     runtime.messages_worker.flush().await;
-    assert_eq!(tracker.len(), previous);
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
     let (event, call) = recorder.only_call();
     assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
     assert_eq!(event.payload.prompt_tokens, 10);
-    assert!(event.payload.completion_tokens > 0);
+    assert_eq!(event.payload.completion_tokens, 5);
     let response = logged_response(&call);
     assert_eq!(response["choices"][0]["message"]["content"], "hello world");
     assert_eq!(
         call.call_details.get("prompt_cache_response_complete"),
-        Some(&Json::Bool(false))
+        Some(&Json::Bool(true))
     );
 }
 
@@ -676,28 +673,29 @@ async fn stream_logging_a_finished_stream_is_not_billed_again_when_dropped() {
     let (runtime, recorder) = logged(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
     let whole = format!("{HEAD}{TAIL}");
-    let mut body = HostSseStream {
-        inner: stream::iter([Ok(whole.as_bytes().to_vec())]).boxed(),
-        log: StreamLog::start(&native),
-    };
+    let mut body = host_stream(
+        stream::iter([Ok(whole.as_bytes().to_vec())]).boxed(),
+        StreamLog::start(&native),
+    );
     assert_eq!(body.next_chunk().await.unwrap(), Some(whole.into_bytes()));
     assert_eq!(body.next_chunk().await.unwrap(), None);
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
     drop(body);
     runtime.messages_worker.flush().await;
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
-    assert_eq!(recorder.count(), 1);
+    let (event, _) = recorder.only_call();
+    assert_eq!(event.payload.completion_tokens, 5);
 }
 
 #[tokio::test]
-async fn stream_logging_an_upstream_error_mid_stream_logs_nothing() {
+async fn stream_logging_an_upstream_error_mid_stream_logs_no_success() {
     let fixture = fixture();
     let (runtime, recorder) = logged(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
-    let mut body = HostSseStream {
-        inner: stream::iter([Ok(HEAD.as_bytes().to_vec()), Err(HttpError::Timeout)]).boxed(),
-        log: StreamLog::start(&native),
-    };
+    let mut body = host_stream(
+        stream::iter([Ok(HEAD.as_bytes().to_vec()), Err(HttpError::Timeout)]).boxed(),
+        StreamLog::start(&native),
+    );
     assert_eq!(
         body.next_chunk().await.unwrap(),
         Some(HEAD.as_bytes().to_vec())
@@ -835,17 +833,18 @@ async fn stream_logging_the_seams_answer_the_anthropic_endpoint_with_the_message
     let native = native_request(&fixture.server, MODEL);
     let first_chunk = DateTime::parse_from_rfc3339(FIRST_CHUNK).unwrap();
     if fallback {
-        let mut primary = StreamLog::start(&native).unwrap();
-        primary.collect(OVERLOADED.as_bytes());
+        let primary = StreamLog::start(&native).unwrap();
+        primary.seams.first_chunk();
         *clock.0.lock().unwrap() = first_chunk;
     }
-    let mut log = StreamLog::start(&native).unwrap();
+    let log = StreamLog::start(&native).unwrap();
     *clock.0.lock().unwrap() = first_chunk;
-    log.collect(HEAD.as_bytes());
+    log.seams.first_chunk();
     let finished = DateTime::parse_from_rfc3339(FINISHED).unwrap();
     *clock.0.lock().unwrap() = finished;
-    log.collect(TAIL.as_bytes());
-    let routed = log.logging.handle_streaming_logging(log.chunks, false);
+    let routed = log
+        .logging
+        .handle_streaming_logging(vec![format!("{HEAD}{TAIL}").into_bytes()], false);
     assert_eq!(routed, Ok(Logged::Enqueued(Admission::Accepted)));
     runtime.stop_workers().await;
     let handed = probe.0.lock().unwrap();
@@ -867,12 +866,13 @@ async fn stream_logging_preserves_the_first_chunk_time_and_late_request_writes()
     let (runtime, recorder) = logged(&fixture.server);
     let requested = "claude-sonnet-4-5-20250929";
     let native = native_request(&fixture.server, requested);
-    let mut log = StreamLog::start(&native).unwrap();
-    log.collect(HEAD.as_bytes());
+    let log = StreamLog::start(&native).unwrap();
+    log.seams.first_chunk();
     let state = native.logging.as_ref().unwrap();
     let first = state.lock().unwrap().completion_start_time.unwrap();
-    log.collect(TAIL.as_bytes());
-    let routed = log.logging.handle_streaming_logging(log.chunks, false);
+    let routed = log
+        .logging
+        .handle_streaming_logging(vec![format!("{HEAD}{TAIL}").into_bytes()], false);
     assert_eq!(routed, Ok(Logged::Enqueued(Admission::Accepted)));
     {
         let mut held = state.lock().unwrap();
@@ -914,9 +914,11 @@ async fn stream_logging_a_sent_body_that_is_no_json_object_logs_the_streamed_mod
         held.upstream_request.as_mut().unwrap().body = b"not json".to_vec();
         let _fallback = held.model_call_details.shift_remove("model");
     }
-    let mut log = StreamLog::start(&native).unwrap();
-    log.collect(format!("{HEAD}{TAIL}").as_bytes());
-    let routed = log.logging.handle_streaming_logging(log.chunks, false);
+    let log = StreamLog::start(&native).unwrap();
+    log.seams.first_chunk();
+    let routed = log
+        .logging
+        .handle_streaming_logging(vec![format!("{HEAD}{TAIL}").into_bytes()], false);
     assert_eq!(routed, Ok(Logged::Enqueued(Admission::Accepted)));
     runtime.messages_worker.flush().await;
     let (_event, call) = recorder.only_call();
@@ -928,10 +930,7 @@ async fn stream_logging_a_stream_that_ends_without_chunks_runs_its_log_once() {
     let fixture = fixture();
     let (probe, _clock, runtime) = probed(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
-    let mut body = HostSseStream {
-        inner: stream::empty().boxed(),
-        log: StreamLog::start(&native),
-    };
+    let mut body = host_stream(stream::empty().boxed(), StreamLog::start(&native));
     assert_eq!(body.next_chunk().await.unwrap(), None);
     drop(body);
     runtime.stop_workers().await;
@@ -958,23 +957,19 @@ async fn stream_logging_limits_the_log_copy_and_keeps_forwarding(
     let (runtime, recorder) = logged(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
     let mut log = StreamLog::start(&native).unwrap();
-    let budget = log.budget.as_mut().unwrap();
+    let budget = &mut log.boundaries;
     let limits = ApiLimits::default();
-    assert_eq!(budget.max_bytes, limits.max_json_bytes);
-    assert_eq!(budget.max_chunks, limits.max_items);
-    budget.max_bytes = bytes;
-    budget.max_chunks = chunks;
+    assert_eq!(budget.max_json_bytes, limits.max_json_bytes);
+    assert_eq!(budget.max_items, limits.max_items);
+    budget.max_json_bytes = bytes;
+    budget.max_items = chunks;
     let head = HEAD.as_bytes().to_vec();
     let tail = TAIL.as_bytes().to_vec();
     let reads = [Ok(head.clone()), Ok(tail.clone()), Ok(Vec::new())];
-    let mut body = HostSseStream {
-        inner: stream::iter(reads).boxed(),
-        log: Some(log),
-    };
-    assert_eq!(body.next_chunk().await.unwrap(), Some(head.clone()));
+    let mut body = host_stream(stream::iter(reads).boxed(), Some(log));
+    assert_eq!(body.next_chunk().await.unwrap(), Some(head));
     assert_eq!(body.next_chunk().await.unwrap(), Some(tail));
     assert_eq!(body.next_chunk().await.unwrap(), Some(Vec::new()));
-    assert_eq!(body.log.as_ref().unwrap().chunks, [head]);
     assert_eq!(body.next_chunk().await.unwrap(), None);
     runtime.messages_worker.flush().await;
     let (_event, call) = recorder.only_call();

@@ -1,20 +1,25 @@
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::super::GatewayParts;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::logging_failure::FailureReport;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
 use betterlite_redact::secret::Redactor;
+use betterlite_router_ports::call_ports::messages_call::CONTEXT_CLASS;
 use uuid::Uuid;
 
 use super::super::host::{self, GatewayHost};
+use super::super::port::stream::StreamServices;
 use super::super::render;
-use crate::app::inference::failure_logging::FailureExit;
+use crate::app::inference::failure_logging::{FailureExit, call_exception};
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::messages_call::MessagesCallError;
 
 pub(in super::super) struct BridgeLogging {
+    pub(in super::super) streams: Arc<StreamServices>,
     pub(in super::super) success: SuccessExit,
     // the wrapper's except branch: a failed call logs on the request's state, a failed summary on its own
     pub(in super::super) failure: Arc<FailureExit>,
@@ -104,4 +109,45 @@ impl ChatLog {
             exit.log_full_reply(&self.state, reply);
         }
     }
+}
+
+impl GatewayParts {
+    pub(in super::super) async fn log_native_error(
+        &self,
+        state: &Arc<Mutex<LoggingState>>,
+        failed: &MessagesFailure,
+    ) {
+        if let Ok(polyfill) = &self.polyfill
+            && let Some(logging) = &polyfill.logging
+        {
+            let facts = failure_facts(&failed.class, failed.message.clone(), failed.status);
+            logging.log_failure(state, facts).await;
+        }
+    }
+
+    pub(in super::super) async fn log_error(
+        &self,
+        state: &Arc<Mutex<LoggingState>>,
+        error: &MessagesCallError,
+    ) {
+        if let Ok(polyfill) = &self.polyfill
+            && let Some(logging) = &polyfill.logging
+        {
+            let exception = message_exception(error);
+            logging.log_failure(state, exception).await;
+        }
+    }
+}
+
+fn message_exception(error: &MessagesCallError) -> ExceptionFacts {
+    if let MessagesCallError::Context(context) = error {
+        return failure_facts(CONTEXT_CLASS, context.message.clone(), Some(context.status));
+    }
+    if let MessagesCallError::Call(failure) = error
+        && let Some(class) = &failure.error_type
+        && class.starts_with(char::is_uppercase)
+    {
+        return failure_facts(class, failure.message.clone(), failure.status);
+    }
+    call_exception(&error.to_string(), Some(error.status()), &[])
 }

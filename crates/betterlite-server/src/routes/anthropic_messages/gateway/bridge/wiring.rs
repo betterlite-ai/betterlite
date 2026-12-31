@@ -5,6 +5,7 @@ use crate::app::inference::router_completion::RouterSeam;
 use crate::state::ServerState;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
+use betterlite_core::api::messages_native_stream::RelayLimits;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget, from_config};
 use betterlite_vertex::credential_sources::sdk::{
@@ -13,6 +14,7 @@ use betterlite_vertex::credential_sources::sdk::{
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::super::port::stream::StreamServices;
 use super::super::standins::SummaryTarget;
 use super::super::{
     GatewayMessagesDispatch, GatewayParts, GatewayRouterMessages, GatewaySetupError, host, parts,
@@ -74,12 +76,21 @@ impl GatewayParts {
             if let Some(state) = server.logging_server() {
                 let success = SuccessExit::for_server(state)
                     .map_err(|error| GatewaySetupError::Success(Box::new(error)))?;
-                let failure = FailureExit::for_server(state).map_err(|error| {
+                let exit = FailureExit::for_server(state).map_err(|error| {
                     GatewaySetupError::Success(Box::new(ServerError::from(error)))
                 })?;
+                let failure = Arc::new(exit);
+                let limits =
+                    RelayLimits::from_settings(&state.config.sections.messages_native_stream)
+                        .map_err(GatewaySetupError::Relay)?;
                 polyfill.logging = Some(BridgeLogging {
+                    streams: Arc::new(StreamServices {
+                        failure: Arc::clone(&failure),
+                        registry: Arc::default(),
+                        limits,
+                    }),
                     success,
-                    failure: Arc::new(failure),
+                    failure,
                     loggers: state.callback_loggers.resolver(),
                     redactor: Arc::clone(&state.redactor),
                     next_id: Uuid::new_v4,

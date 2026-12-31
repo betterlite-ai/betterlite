@@ -3,7 +3,4 @@ deviations:
   - what: A failed compaction summary logs its failure with the class the message alone gives (Exception unless the text names a status), not the provider exception's own class and status.
     why: The summary completion port answers only a message on failure, so the status and provider error body LiteLLM's exception carries do not reach the gateway.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2208-L2224
-  - what: A native /v1/messages stream that breaks upstream records its partial usage and runs the failure handlers before the error reaches the client, instead of scheduling both as a background task.
-    why: The gateway pulls the upstream stream itself and runs no background pump, so the stream's wrapper writes the usage into the request's own state and the failure row is complete before the route's failure handling reads that state.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/streaming_iterator.py#L669-L720
 kept_bugs: []

@@ -20,6 +20,7 @@ use betterlite_core::api::messages_native_call::records::{
     BehaviorSettings, CallSettings, MessagesForwardCall,
 };
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
+use betterlite_core::api::messages_native_stream::RelayConfigError;
 use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
@@ -76,6 +77,8 @@ pub(crate) enum GatewaySetupError {
     Counter(#[source] CountError),
     #[error("the chat calls could not be built")]
     Chat(#[source] Arc<ChatCallsError>),
+    #[error(transparent)]
+    Relay(#[from] RelayConfigError),
     #[error("the logging state is invalid")]
     Logging(#[source] LoggingStateError),
     #[error("the success logger could not be built: {0}")]
@@ -120,9 +123,17 @@ impl MessagesDispatch for GatewayMessagesDispatch {
             interceptors: self.interceptors.as_ref(),
             sdk: &hooks,
         };
-        let sent =
-            service::dispatch_with(&self.parts, entry, &policies::GatewayMcp, hooked, logging)
-                .await;
+        let sent = service::dispatch_with(
+            &self.parts,
+            entry,
+            &policies::GatewayMcp,
+            hooked,
+            logging.clone(),
+        )
+        .await;
+        if let (Err(error), Some(state)) = (&sent, logging) {
+            self.parts.log_error(&state, error).await;
+        }
         settle(&hooks, &request, sent).await
     }
 }
@@ -162,16 +173,25 @@ impl GatewayRouterMessages {
             provider: bound.and_then(|request| request.custom_llm_provider.as_deref()),
             redactor: self.redactor(),
         };
-        let native = port::NativeRequest {
-            host: Arc::clone(&self.host),
-            logging: log.map(|binding| Arc::clone(&binding.logging.state)),
-            superseded: log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
-            shared: Weak::clone(&self.parts.shared),
-        };
-        let result = native
+        let native = port::NativeRequest::new(
+            &self.parts,
+            Arc::clone(&self.host),
+            log.map(|binding| Arc::clone(&binding.logging.state)),
+            log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
+        );
+        let result = match native
             .dispatch(&self.parts, &policies::GatewayMcp, &input)
             .await
-            .map_err(|error| context.dispatch(&error))?;
+        {
+            Ok(answer) => answer,
+            Err(error) => {
+                let failed = context.dispatch(&error);
+                if let Some(state) = &native.logging {
+                    self.parts.log_native_error(state, &failed).await;
+                }
+                return Err(failed);
+            }
+        };
         Ok(RouterDispatch {
             result,
             source: Arc::new(StreamFacts { model }),
@@ -194,7 +214,9 @@ impl MessagesDispatcher for LoggedMessages {
     }
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
-        self.gateway.chat(call).await
+        self.gateway
+            .chat_with(call, Some(Arc::clone(&self.log.logging.state)))
+            .await
     }
 
     fn redactor(&self) -> &Redactor {
@@ -223,18 +245,29 @@ impl MessagesDispatcher for GatewayRouterMessages {
     }
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
-        let model = call.model.clone();
-        let answer = bridge::chat_entry(&self.parts, &self.host, call, None)
-            .await
-            .map_err(chat_failure)?;
-        Ok(MessagesCallAnswer {
-            answer,
-            source: Arc::new(StreamFacts { model }),
-        })
+        self.chat_with(call, None).await
     }
 
     fn redactor(&self) -> &Redactor {
         &self.host.anthropic.redactor
+    }
+}
+
+impl GatewayRouterMessages {
+    async fn chat_with(
+        &self,
+        call: MessagesForwardCall,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesCallAnswer, MessagesFailure> {
+        let model = call.model.clone();
+        let reply = bridge::chat_entry(&self.parts, &self.host, call, logging.clone()).await;
+        if let (Err(error), Some(state)) = (&reply, logging) {
+            self.parts.log_error(&state, error).await;
+        }
+        Ok(MessagesCallAnswer {
+            answer: reply.map_err(chat_failure)?,
+            source: Arc::new(StreamFacts { model }),
+        })
     }
 }
 

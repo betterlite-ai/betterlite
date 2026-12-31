@@ -35,7 +35,6 @@ use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata}
 use super::{GatewayMessagesConfig, GatewayParts};
 use crate::state::shared::Shared;
 
-pub(super) mod failure;
 mod logging;
 mod prepare;
 pub(super) mod stream;
@@ -49,6 +48,7 @@ pub(super) struct NativeRequest {
     pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
     pub(super) shared: Weak<Shared>,
     pub(super) superseded: Arc<AtomicBool>,
+    pub(super) streams: Option<Arc<stream::StreamServices>>,
 }
 
 enum Reply<'config> {
@@ -117,7 +117,7 @@ impl NativeRequest {
         }
         .dispatch::<GatewayMessagesConfig, Self>(input, self)
         .await;
-        failure::logged(self, parts, input, answered.map(|answer| answer.outcome)).await
+        answered.map(|answer| answer.outcome)
     }
 
     async fn exchange(

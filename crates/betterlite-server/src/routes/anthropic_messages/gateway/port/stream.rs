@@ -1,72 +1,129 @@
 use std::str::from_utf8;
-use std::sync::PoisonError;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
+use betterlite_core::api::messages_native_stream::registry::StreamRegistry;
+use betterlite_core::api::messages_native_stream::{ClientRelay, MessagesChunkSource, RelayLimits};
+use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream;
+use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
-use super::super::stream_logging::StreamLog;
+use super::super::GatewayParts;
+use super::super::host::GatewayHost;
+use super::super::stream_logging::{GatewayStreamSeams, StreamLog};
 use super::{NativeRequest, PortError};
+use crate::app::inference::failure_logging::FailureExit;
 
-// The upstream bytes as received; the log is taken by whichever of the clean end and the drop comes first.
-pub(in super::super) struct HostSseStream {
-    pub(in super::super) inner: BoxStream<'static, Result<Vec<u8>, HttpError>>,
-    pub(in super::super) log: Option<StreamLog>,
+pub(in super::super) struct StreamServices {
+    pub(in super::super) failure: Arc<FailureExit>,
+    pub(in super::super) registry: Arc<StreamRegistry>,
+    pub(in super::super) limits: RelayLimits,
 }
 
-impl HostSseStream {
-    // A fallback can replace a live primary before either EOF or teardown takes its log.
-    fn bill(&mut self, teardown: bool) {
-        if let Some(log) = self.log.take()
-            && !log.superseded.load(Ordering::Acquire)
-        {
-            let _billed = log.logging.bill_collected_chunks(log.chunks, teardown);
+impl NativeRequest {
+    pub(in super::super) fn new(
+        parts: &GatewayParts,
+        host: Arc<GatewayHost>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+        superseded: Arc<AtomicBool>,
+    ) -> Self {
+        let streams = parts
+            .polyfill
+            .as_ref()
+            .ok()
+            .and_then(|polyfill| polyfill.logging.as_ref())
+            .map(|wiring| Arc::clone(&wiring.streams));
+        Self {
+            host,
+            logging,
+            shared: Weak::clone(&parts.shared),
+            superseded,
+            streams,
         }
+    }
+}
+
+type Reads = BoxStream<'static, Result<Vec<u8>, HttpError>>;
+
+struct Upstream {
+    inner: Reads,
+    first: Option<Arc<GatewayStreamSeams>>,
+}
+
+impl MessagesChunkSource for Upstream {}
+
+#[async_trait]
+impl MessagesProviderStream for Upstream {
+    type Error = ReportedFailure;
+
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, Self::Error> {
+        let bytes = self
+            .inner
+            .next()
+            .await
+            .transpose()
+            .map_err(|error| ReportedFailure {
+                kind: "InternalServerError".to_owned(),
+                message: error.to_string(),
+            })?;
+        if bytes.is_some()
+            && let Some(seams) = self.first.take()
+        {
+            seams.first_chunk();
+        }
+        Ok(bytes)
+    }
+}
+
+enum HostSseStream {
+    Logged(ClientRelay<GatewayStreamSeams, ReportedFailure>),
+    Unlogged(Upstream),
+}
+
+pub(in super::super) fn host_stream(
+    inner: Reads,
+    log: Option<StreamLog>,
+) -> Box<dyn MessagesExecuteStream> {
+    let source = Upstream {
+        inner,
+        first: log.as_ref().map(|logging| Arc::clone(&logging.seams)),
+    };
+    match log {
+        Some(logging) => Box::new(HostSseStream::Logged(logging.relay().start(source).relay)),
+        None => Box::new(HostSseStream::Unlogged(source)),
     }
 }
 
 #[async_trait]
 impl MessagesExecuteStream for HostSseStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
-        match self.inner.next().await {
-            None => {
-                self.bill(false);
-                Ok(None)
-            }
-            Some(Ok(bytes)) => {
-                if let Some(log) = &mut self.log {
-                    log.collect(&bytes);
-                }
-                Ok(Some(bytes))
-            }
-            Some(Err(error)) => {
-                // B10355 owns the failure log; a broken stream logs no success
-                self.log = None;
-                Err(MessagesExecuteError::Raised(Box::new(RaisedException {
-                    class: "InternalServerError".to_owned(),
-                    message: error.to_string(),
-                    status: Some(500_u16),
-                    kind: None,
-                    param: None,
-                    code: None,
-                })))
-            }
-        }
-    }
-}
-
-// A client that leaves first is still billed from what was collected
-impl Drop for HostSseStream {
-    fn drop(&mut self) {
-        self.bill(true);
+        let next = match self {
+            Self::Logged(relay) => relay
+                .next_client_chunk()
+                .await
+                .map_err(Arc::unwrap_or_clone),
+            Self::Unlogged(source) => source.next_chunk().await,
+        };
+        next.map_err(|error| {
+            MessagesExecuteError::Raised(Box::new(RaisedException {
+                class: error.kind,
+                message: error.message,
+                status: Some(500_u16),
+                kind: None,
+                param: None,
+                code: None,
+            }))
+        })
     }
 }
 
@@ -102,8 +159,8 @@ where
             .unwrap_or_else(PoisonError::into_inner)
             .httpx_response = Some(head);
     }
-    Ok(MessagesEntryResult::Stream(Box::new(HostSseStream {
-        inner: response.body_stream(),
-        log: StreamLog::start(request),
-    })))
+    Ok(MessagesEntryResult::Stream(host_stream(
+        response.body_stream(),
+        StreamLog::start(request),
+    )))
 }

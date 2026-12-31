@@ -3,18 +3,24 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::body::to_bytes;
+use axum::http::{Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use futures_util::StreamExt as _;
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::bridge_log::{fixture, streamed, summary_fixture};
 use super::{
     COMPLETION, GatewayMessagesDispatch, answer_of, answering, anthropic_config, anthropic_request,
     chat_config, clock, error_of, no_interceptors, object, openai_request, text_of,
 };
-use crate::api::anthropic_messages_routes::tests::support::{CALL_ID, logging_state};
+use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
+use crate::api::anthropic_messages_routes::tests::support::{
+    CALL_ID, DispatchReply, harness, hidden, logging_state, message_body, request,
+};
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::proxy_logging::failure_ports::tests::record_failures;
@@ -38,13 +44,9 @@ const BRIDGED_CUT: &str = concat!(
     "data: invalid\n\n"
 );
 
-fn rejecting(body: &str) -> Serving {
+fn rejecting(status: &str, body: &str) -> Serving {
     serve(
-        reply(
-            "400 Bad Request",
-            &[("content-type", "application/json")],
-            body,
-        ),
+        reply(status, &[("content-type", "application/json")], body),
         Duration::ZERO,
     )
     .unwrap()
@@ -57,14 +59,14 @@ fn rejecting(body: &str) -> Serving {
 async fn gateway_failure_log_a_failed_native_call_logs_once_on_the_requests_state(
     #[case] supplied: bool,
 ) {
-    let upstream = rejecting(ANTHROPIC_ERROR);
+    let upstream = rejecting("500 Internal Server Error", ANTHROPIC_ERROR);
     let base = format!("http://{}", upstream.address);
     let server = state_for(&anthropic_config(&base));
     let seen = record_failures(&server);
     let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
     let state = supplied.then(|| Arc::new(Mutex::new(logging_state())));
     let failure = error_of(dispatch.dispatch(anthropic_request(&base, ""), state).await);
-    assert_eq!(failure.status(), 400);
+    assert_eq!(failure.status(), 500);
     upstream.finish().unwrap();
     drain_tasks(&server).await;
     let expected = if supplied {
@@ -77,13 +79,10 @@ async fn gateway_failure_log_a_failed_native_call_logs_once_on_the_requests_stat
 
 #[tokio::test]
 async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage() {
-    let cut = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 8192\r\nconnection: close\r\n\r\n{CUT_STREAM}"
-    );
-    let upstream = serve(cut.into_bytes(), Duration::ZERO).unwrap();
+    let upstream = broken_stream();
     let base = format!("http://{}", upstream.address);
     let server = state_for(&anthropic_config(&base));
-    let _runtime = shared_runtime(&server).unwrap();
+    let runtime = shared_runtime(&server).unwrap();
     let seen = record_failures(&server);
     let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
     let state = Arc::new(Mutex::new(logging_state()));
@@ -97,7 +96,14 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
     let MessagesOutcome::Stream { mut source, .. } = answer else {
         panic!("expected a stream");
     };
-    while source.items.next().await.is_some() {}
+    let mut chunks = 0_usize;
+    while let Some(Ok(_chunk)) = source.items.next().await {
+        chunks = chunks.saturating_add(1);
+    }
+    assert!(chunks > 0);
+    drop(source);
+    runtime.worker.flush().await;
+    assert_eq!(runtime.worker.stats().accepted, 1);
     upstream.finish().unwrap();
     drain_tasks(&server).await;
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
@@ -125,7 +131,7 @@ async fn gateway_failure_log_a_failed_bridged_call_logs_once_on_the_requests_sta
     #[case] extra: &str,
     #[case] reaches_upstream: bool,
 ) {
-    let upstream = rejecting(OPENAI_ERROR);
+    let upstream = rejecting("500 Internal Server Error", OPENAI_ERROR);
     let base = format!("http://{}/v1", upstream.address);
     let run = fixture(&chat_config(&base));
     let failure = error_of(
@@ -133,7 +139,7 @@ async fn gateway_failure_log_a_failed_bridged_call_logs_once_on_the_requests_sta
             .dispatch(openai_request(extra), Some(Arc::clone(&run.state)))
             .await,
     );
-    assert_eq!(failure.status(), 400);
+    assert_eq!(failure.status(), if reaches_upstream { 500 } else { 400 });
     // a call refused before the upstream leaves the fixture waiting, so only a sent request is read back
     if reaches_upstream {
         assert!(upstream.finish().unwrap().body.contains("gpt-4o-mini"));
@@ -154,7 +160,7 @@ async fn gateway_failure_log_a_bridged_stream_cut_after_two_chunks_logs_their_us
 #[tokio::test]
 async fn gateway_failure_log_a_failed_summary_logs_its_own_row_and_the_request_answers() {
     let main = answering(COMPLETION);
-    let summary = rejecting(OPENAI_ERROR);
+    let summary = rejecting("400 Bad Request", OPENAI_ERROR);
     let base = format!("http://{}/v1", main.address);
     let summary_base = format!("http://{}/v1", summary.address);
     let run = summary_fixture(&base, &summary_base, Some(&summary_base), None);
@@ -172,4 +178,56 @@ async fn gateway_failure_log_a_failed_summary_logs_its_own_row_and_the_request_a
     assert_eq!(failed.len(), 1);
     assert_ne!(failed[0].as_deref(), Some(CALL_ID));
     assert!(failed[0].is_some());
+}
+
+fn broken_stream() -> Serving {
+    let cut = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 8192\r\nconnection: close\r\n\r\n{CUT_STREAM}"
+    );
+    serve(cut.into_bytes(), Duration::ZERO).unwrap()
+}
+
+#[rstest]
+#[case::gone(true)]
+#[case::attached(false)]
+#[tokio::test]
+async fn gateway_failure_log_only_a_lost_error_runs_the_detached_route_hook(#[case] gone: bool) {
+    let upstream = broken_stream();
+    let base = format!("http://{}", upstream.address);
+    let mut fixture = harness(DispatchReply::Message {
+        body: message_body("unused"),
+        hidden: hidden(),
+    });
+    let server = &fixture.server;
+    let seen = record_failures(server);
+    let runtime = shared_runtime(server).unwrap();
+    let dispatch = GatewayMessagesDispatch::new(server, no_interceptors(), clock());
+    let services = Arc::get_mut(&mut fixture.services).unwrap();
+    Arc::get_mut(&mut services.pipeline).unwrap().calls.dispatch = Arc::new(dispatch);
+    let data = anthropic_request(&base, r#","stream":true"#);
+    let incoming = request(Method::POST, MESSAGES_PATH, Some(&data), true);
+    let response = fixture.router().oneshot(incoming).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    if gone {
+        drop(response);
+    } else {
+        let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(String::from_utf8_lossy(&wire).contains("error"));
+    }
+    upstream.finish().unwrap();
+    drain_tasks(server).await;
+    runtime.worker.flush().await;
+    assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+    assert!(seen.total_tokens()[0] >= 7_i64);
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
+    // The test generator has no B8632 callback, so these are exclusively detached calls.
+    if gone {
+        assert_eq!(
+            fixture.hooks.failure_states(),
+            vec![Some(CALL_ID.to_owned())]
+        );
+        assert_eq!(fixture.hooks.failures()[0]["model"], data["model"]);
+    } else {
+        assert!(fixture.hooks.failure_states().is_empty());
+    }
 }

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::port::NativeRequest;
@@ -73,12 +73,7 @@ pub(super) async fn dispatch_with(
     };
     let call = GatewayCall {
         parts,
-        native: NativeRequest {
-            host: Arc::clone(host),
-            logging,
-            superseded: Arc::default(),
-            shared: Weak::clone(&parts.shared),
-        },
+        native: NativeRequest::new(parts, Arc::clone(host), logging, Arc::default()),
     };
     let dispatch_result = dispatch_outcome(&call, mcp, &context, &continuation.dispatch).await?;
     let resumed = continuation

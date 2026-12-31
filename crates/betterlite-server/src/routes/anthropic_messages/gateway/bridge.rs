@@ -11,7 +11,6 @@ use super::policies::{
 };
 use super::standins::GatewayCompletion;
 use super::{GatewayParts, render};
-use crate::app::inference::failure_logging::call_exception;
 use crate::messages_call::MessagesCallError;
 use async_trait::async_trait;
 use betterlite_anthropic::stream_state::state::UuidV4;
@@ -66,11 +65,6 @@ pub(super) async fn chat_entry(
     };
     let outcome = run_chat(parts, host, &call, &chat, &editor).await;
     if let Some(log) = chat.context.and_then(|context| context.logging) {
-        // the inner acompletion logs the failure on the shared logging object before it raises
-        if let (Err(error), Some(bridge)) = (&outcome, services) {
-            let exception = call_exception(&error.to_string(), Some(error.status()), &[]);
-            bridge.log_failure(&log.state, exception).await;
-        }
         log.finish();
     }
     outcome
