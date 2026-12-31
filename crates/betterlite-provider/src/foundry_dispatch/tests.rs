@@ -38,7 +38,7 @@ async fn text_headers(#[case] base: &str, #[case] auth: &str, #[case] expected: 
         text_models: BTreeSet::new(),
     };
     let provider = Provider::from_slug("azure_ai", &Arc::default()).unwrap();
-    let input = CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{"x-trace":"visible","CoOkIe":"credential-sentinel","Content-Type":"text/plain"},"provider_specific_header":{"custom_llm_provider":"azure_ai","extra_headers":{"api-key":"caller-key","Authorization":"Bearer caller"}}}"#).unwrap();
+    let input = CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{"x-trace":"visible","x-scope":"first","X-Scope":"second","CoOkIe":"credential-sentinel","Content-Type":"text/plain"},"provider_specific_header":{"custom_llm_provider":"azure_ai","extra_headers":{"api-key":"caller-key","Authorization":"Bearer caller"}}}"#).unwrap();
     let headers = TextHeaders::prepare(&input, &Params::new(), "azure_ai", None).unwrap();
     fixture::attach(&mut request, headers);
     let OperationRequest::Chat(operation) = &request else {
@@ -54,4 +54,6 @@ async fn text_headers(#[case] base: &str, #[case] auth: &str, #[case] expected: 
     assert_eq!(sent.http.headers.get_all(auth).iter().count(), 1);
     assert!(!format!("{sent:?}").contains("caller"));
     assert_eq!(sent.http.headers["content-type"], "application/json");
+    let scopes: Vec<_> = sent.http.headers.get_all("x-scope").iter().collect();
+    assert_eq!(scopes, ["first", "second"]);
 }

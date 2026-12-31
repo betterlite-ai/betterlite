@@ -16,6 +16,7 @@ use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::request::HeaderEntries;
 use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use http::HeaderMap;
+use secrecy::ExposeSecret as _;
 use serde_json::Error as JsonError;
 
 pub(crate) fn insert_compatible(
@@ -45,6 +46,23 @@ pub(crate) fn text_sources(text: &TextHeaders) -> OrderedHeaders<'static> {
         .iter()
         .map(|(name, value)| (name.clone(), HeaderSource::Secret(value.0.clone())))
         .collect()
+}
+
+// A configured entry that only echoes a caller's text entry would collapse its case variants, so it is left out.
+pub(crate) fn seed_text(
+    text: Option<&TextHeaders>,
+    configured: &Headers,
+) -> Result<(HeaderMap, Headers), OperationError> {
+    let mut map = HeaderMap::new();
+    let mut kept = configured.clone();
+    if let Some(protected) = text {
+        insert_sources(&mut map, text_sources(protected))?;
+        kept.retain(|name, value| {
+            let caller = protected.merged.get(name);
+            caller.is_none_or(|secret| secret.0.expose_secret() != value.as_str())
+        });
+    }
+    Ok((map, kept))
 }
 
 // Both views resolve the request's own text attempt. Direct chat requests keep their existing readers.
