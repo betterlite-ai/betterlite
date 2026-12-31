@@ -35,6 +35,6 @@ call:
     mode: sequential
     turns:
       - {"model": "member", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "Refused."}], "input": null}
-      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}, "proxy_server_request": {"body": {"model": "smart", "messages": [{"role": "user", "content": "Allowed."}]}}}, "messages": [{"role": "user", "content": "Allowed."}], "input": null}
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}, "litellm_session_id": "parent", "litellm_trace_id": "root", "proxy_server_request": {"body": {"model": "smart", "api_key": "sk-oracle", "messages": [{"role": "user", "content": "Allowed."}]}}}, "messages": [{"role": "user", "content": "Allowed."}], "input": null}
 env: {}
 compare: {ignore: []}

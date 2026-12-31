@@ -149,16 +149,24 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
     async fn authorize(
         &self,
         marker: Option<&DeploymentSpec>,
-        kwargs: &JsonMap,
+        _kwargs: &JsonMap,
     ) -> Result<(), ErrorClass> {
         let Some(selected) = marker
             .filter(|row| row.model_info.get("member_auto_router") == Some(&Json::Bool(true)))
         else {
             return Ok(());
         };
+        // A JSON object in caller-supplied metadata cannot establish a trusted identity.
+        let mut metadata = JsonMap::new();
+        if let Some(auth) = self.service.caller {
+            let mut fields: JsonMap = transcode(auth).map_err(internal)?;
+            fields.retain(|_, value| !matches!(value, Json::Null));
+            metadata.insert("user_api_key_auth".to_owned(), Json::Object(fields));
+        }
+        let trusted = JsonMap::from([("metadata".to_owned(), Json::Object(metadata))]);
         check(
             self.service.state,
-            Check::Inference(&selected.to_json(), kwargs),
+            Check::Inference(&selected.to_json(), &trusted),
         )
         .await
         .map_err(|error| failure(error.rejection().status.as_u16(), error.to_string()))

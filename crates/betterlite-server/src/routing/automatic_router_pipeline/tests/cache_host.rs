@@ -9,6 +9,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::message_content::Message;
 use betterlite_router::automatic_router_pipeline::HookCall;
+use betterlite_router::automatic_router_pipeline::error::HookError;
 use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
@@ -203,7 +204,7 @@ async fn automatic_router_pipeline_behaviors(#[case] proxy: Proxy, #[case] expec
         host.has_request_transforms(),
         host.capacity_limiter().is_some(),
         host.compaction_pending(&kwargs),
-        host.can_key_call_model(&caller(proxy.key()), "chat")
+        host.can_key_call_model(&caller(OPEN_KEY), "chat")
             .await
             .is_ok(),
     ];
@@ -320,4 +321,62 @@ async fn live_hook_routes_each_surface(#[case] surface: Surface) {
     );
     assert_eq!(decision["tier"], Json::Text("SIMPLE".to_owned()));
     assert_eq!(selected.messages, (!responses).then_some(messages));
+}
+
+#[rstest]
+#[case::anonymous(None, 403)]
+#[case::wrong_team(
+    Some(r#"{"api_key":"sk-other","user_id":"viewer","team_id":"other"}"#),
+    403
+)]
+#[case::missing_database(
+    Some(r#"{"api_key":"sk-matching","user_id":"viewer","team_id":"owner"}"#),
+    503
+)]
+#[tokio::test]
+async fn trusted_member_identity(#[case] actor: Option<&str>, #[case] status: u16) {
+    let state = state_for(&empty_config());
+    let entries = serde_json::from_str(r#"[
+      {"model_name":"smart","model_info":{"member_auto_router":true,"team_id":"owner"},"litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"fast","MEDIUM":"big"}}}},
+      {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
+      {"model_name":"big","litellm_params":{"model":"openai/gpt-4o"}}
+    ]"#).unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+    start(&state).await.unwrap();
+    let router = state.shared.router.get().unwrap();
+    let auth = actor.map(caller);
+    let hook = ServerHook {
+        state: &state,
+        router: &router,
+        caller: auth.as_ref(),
+        eligibility: &Probe(Some(true)),
+        surface: Surface::Chat,
+        compaction: None,
+        model_hop_armed: false,
+    };
+    let mut kwargs: JsonMap = serde_json::from_str(
+        r#"{"metadata":{"user_api_key_auth":{"team_id":"owner","user_id":"forged"}}}"#,
+    )
+    .unwrap();
+    let original = kwargs.clone();
+    let request = Request::default();
+    let call = HookCall {
+        model: "smart",
+        request_kwargs: &mut kwargs,
+        messages: None,
+        input: None,
+        specific_deployment: false,
+        request: &request,
+    };
+    let error = hook.hook(call, None).await.unwrap_err();
+    let HookError::Raised { class } = error else {
+        panic!("expected a member access refusal")
+    };
+    assert_eq!(class.metadata().status_code, status);
+    assert_eq!(kwargs, original);
 }
