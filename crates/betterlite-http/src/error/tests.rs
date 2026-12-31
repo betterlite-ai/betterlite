@@ -15,6 +15,7 @@ use crate::proxy::transport_error::TransportError;
 
 fn provider(status: Option<u16>) -> StreamReadError {
     let failure = ProviderFailure {
+        code: None,
         status,
         error_type: WireField::MISSING,
         param: WireField::MISSING,
@@ -62,6 +63,7 @@ async fn read_sources_stay_typed() {
 #[test]
 fn provider_debug_hides_text() {
     let failure = ProviderFailure {
+        code: Some("private code".to_owned()),
         status: Some(429),
         error_type: WireField::Text("private type".to_owned()),
         param: WireField::Text("private param".to_owned()),

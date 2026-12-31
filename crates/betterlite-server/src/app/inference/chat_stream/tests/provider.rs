@@ -129,6 +129,7 @@ async fn chat_provider_failure(
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let message = format!("upstream refused {PRIVATE}");
     let failure = ProviderFailure {
+        code: None,
         status: Some(status),
         error_type: WireField::Text(reported.to_owned()),
         param: WireField::Text(param.to_owned()),
@@ -234,7 +235,7 @@ async fn chat_error_event_fields(#[case] reported: &str, #[case] fields: &str) {
 
 // before the first delta a provider failure still answers as the relay's 500, typed or as an event, and ProxyException's routing phrases set no code there
 #[rstest]
-#[case::typed(vec![Err(StreamReadError::Provider(Box::new(ProviderFailure { status: Some(429), error_type: WireField::MISSING, param: WireField::MISSING, message: String::from("upstream refused"), mapping: FailureMapping::Raw })))])]
+#[case::typed(vec![Err(StreamReadError::Provider(Box::new(ProviderFailure { code: None, status: Some(429), error_type: WireField::MISSING, param: WireField::MISSING, message: String::from("upstream refused"), mapping: FailureMapping::Raw })))])]
 #[case::in_band(sse(&[REFUSED]))]
 #[case::no_healthy_deployment(sse(&[NO_HEALTHY]))]
 #[case::tag_routing(sse(&[TAG_ROUTING]))]

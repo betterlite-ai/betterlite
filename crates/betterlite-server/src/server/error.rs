@@ -142,7 +142,7 @@ pub(crate) fn stream_error_envelope(
     let body = RawExceptionBody {
         kind: reported_text(fields.get("type")),
         param: reported_text(fields.get("param")),
-        code: None,
+        code: reported_text(fields.get("code")),
         message: Some(message.clone()),
         error: None,
     };
@@ -173,7 +173,7 @@ pub(crate) fn failure_envelope(
             let body = RawExceptionBody {
                 kind: wire_text(&failure.error_type),
                 param: wire_text(&failure.param),
-                code: None,
+                code: failure.code.clone(),
                 message: Some(message.clone()),
                 error: None,
             };
@@ -262,7 +262,15 @@ fn redacted(field: WireField, redactor: &Redactor) -> WireField {
 // extract_error_from_chunk reads error.message; the dispatcher classifies on it and nothing else reads it.
 fn reported_message(reported: &Json) -> String {
     match reported {
-        Json::Object(fields) => reported_text(fields.get("message")).unwrap_or_default(),
+        Json::Object(fields) => fields
+            .get("message")
+            .and_then(|message| match message {
+                Json::Text(text) => Some(text.clone()),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                    None
+                }
+            })
+            .unwrap_or_default(),
         Json::Text(text) => text.clone(),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => {
             serde_json::to_string(reported).unwrap_or_default()

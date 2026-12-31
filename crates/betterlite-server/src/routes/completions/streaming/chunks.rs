@@ -18,6 +18,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider as ChatProvid
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_stream::{TextStreamDecodeError, decode_chat_events};
+use betterlite_openai::text_completion_transport::stream::TEXT_COMPLETION_PROVIDER as OPENAI_TEXT;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame};
 use betterlite_provider::bedrock_dispatch::{BedrockChat, BedrockChatResult, gateway::frame_bytes};
@@ -101,21 +102,18 @@ pub(crate) enum Origin {
 impl From<&ChatDeployment> for Origin {
     fn from(deployment: &ChatDeployment) -> Self {
         let composition = Arc::new(Composition::default());
-        match DispatchProvider::from_deployment(deployment, &composition) {
+        let provider = DispatchProvider::from_deployment(deployment, &composition);
+        let slug = DispatchProvider::slug(deployment);
+        // Inception and unprefixed native completions use the OpenAI text handler.
+        let unprefixed = matches!(&deployment.provider, ChatProvider::Unsupported { model } if !model.contains('/'));
+        let native = slug == "text-completion-inception" || (unprefixed && provider.is_err());
+        match provider {
             Ok(
                 DispatchProvider::Bedrock(_)
                 | DispatchProvider::BedrockChat(BedrockChat::Runtime | BedrockChat::Mantle),
             ) => Self::Bedrock,
-            Ok(_) => Self::Provider(ProviderOrigin::new(DispatchProvider::slug(deployment))),
-            // only a native text deployment streams with no chat adapter, and route_for sends an unprefixed one to text-completion-openai
-            Err(_) => Self::Provider(ProviderOrigin::new(match &deployment.provider {
-                ChatProvider::Unsupported { model } if !model.contains('/') => {
-                    "text-completion-openai"
-                }
-                ChatProvider::Unsupported { .. } | ChatProvider::OpenAi { .. } => {
-                    DispatchProvider::slug(deployment)
-                }
-            })),
+            Ok(_) | Err(_) if native => Self::Provider(ProviderOrigin::new(OPENAI_TEXT)),
+            Ok(_) | Err(_) => Self::Provider(ProviderOrigin::new(slug)),
         }
     }
 }

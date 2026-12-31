@@ -1,9 +1,11 @@
 #![cfg(test)]
 
+use betterlite_core::operation::chat::provider_refusal;
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::{FailureMapping, ProviderFailure};
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use http::HeaderMap;
 use rstest::rstest;
 
 use super::{STREAM_FAILURE_MESSAGE, failure_envelope, reported_status, stream_error_envelope};
@@ -43,6 +45,7 @@ fn failure(
     let (error_type, param) = fields;
     let message = String::from("upstream refused sk-private-provider-text");
     ProviderFailure {
+        code: None,
         status,
         error_type,
         param,
@@ -194,4 +197,17 @@ fn stream_error_envelope_reads_the_event(
     let parsed: Json = serde_json::from_str(reported).unwrap();
     let envelope = stream_error_envelope("openai", "chat", &parsed, &redactor, started);
     assert_eq!(serde_json::to_string(&envelope).unwrap(), wire(fields));
+}
+
+#[test]
+fn azure_refusal_keeps_the_symbolic_code_and_http_status() {
+    let body = br#"{"error":{"code":"content_policy_violation","message":"refused"}}"#;
+    let cause = provider_refusal(500, &HeaderMap::new(), body);
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let origin = Origin::Provider(ProviderOrigin::new("azure"));
+    let envelope = failure_envelope(&cause, "chat", &origin, Some(&redactor)).unwrap();
+    assert_eq!(
+        envelope,
+        wire(r#""type":"invalid_request_error","param":null,"code":"500""#)
+    );
 }

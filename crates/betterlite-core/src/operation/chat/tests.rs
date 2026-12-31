@@ -15,7 +15,8 @@ use betterlite_openai::stream::SseError;
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError,
 };
-use betterlite_openai::text_completion_transport::sdk::SdkError;
+use betterlite_openai::text_completion_transport::sdk::{SdkError, StatusError};
+use betterlite_openai::text_completion_transport::stream::{PumpError, text_completion_error};
 use http::{HeaderMap, HeaderValue, header::CONTENT_TYPE};
 use rstest::rstest;
 use tokio::time::error::Elapsed;
@@ -46,6 +47,7 @@ fn read_error(read: SseError) -> TextCompletionError {
 #[case::null(ErrorStatus::Null, None)]
 fn text_failure_keeps_the_status(#[case] status: ErrorStatus, #[case] expected: Option<u16>) {
     let failure = ProviderFailure {
+        code: None,
         status: expected,
         error_type: WireField::MISSING,
         param: WireField::MISSING,
@@ -57,6 +59,28 @@ fn text_failure_keeps_the_status(#[case] status: ErrorStatus, #[case] expected: 
         matches!(&read, StreamReadError::Provider(got) if **got == failure),
         "{read:?}"
     );
+}
+
+#[test]
+fn text_failure_keeps_the_sdk_body() {
+    let details = StatusError {
+        status: Some(429),
+        message: "refused".to_owned(),
+        headers: HeaderMap::new(),
+        error_type: Some("requests".to_owned()),
+        param: Some("model".to_owned()),
+        code: Some("rate_limit_exceeded".to_owned()),
+    };
+    let sdk = SdkError::Status(Box::new(details));
+    let failure = text_completion_error(PumpError::Sdk(Box::new(sdk)));
+    let StreamReadError::Provider(cause) = text_failure(failure) else {
+        panic!("expected provider status error");
+    };
+    assert_eq!(cause.status, Some(429));
+    assert_eq!(cause.message, "refused");
+    assert_eq!(cause.error_type, WireField::Text("requests".to_owned()));
+    assert_eq!(cause.param, WireField::Text("model".to_owned()));
+    assert_eq!(cause.code.as_deref(), Some("rate_limit_exceeded"));
 }
 
 #[test]

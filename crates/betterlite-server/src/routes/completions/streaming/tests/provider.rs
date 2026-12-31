@@ -40,7 +40,7 @@ use super::{
     read_request, rendered, text_field,
 };
 use crate::routes::completions::streaming::chunks::{
-    ChatChunks, ChunkUsage, Origin, frames_answer,
+    ChatChunks, ChunkUsage, Origin, ProviderOrigin, frames_answer,
 };
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 
@@ -52,6 +52,14 @@ const NATIVE: &str = "text-completion-openai/gpt-3.5-turbo-instruct";
 const NATIVE_SETUP: (&str, &str, bool) = (NATIVE, "", false);
 const EXPLICIT_SETUP: (&str, &str, bool) =
     ("gpt-3.5-turbo-instruct", "text-completion-openai", false);
+const INCEPTION_SETUP: (&str, &str, bool) = ("text-completion-inception/mercury-coder", "", false);
+const THROTTLED: &str = r#""type":"throttling_error","param":null,"code":"429""#;
+const RATE_MODEL: &str = r#""type":"throttling_error","param":"model","code":"429""#;
+const BAD_PROMPT: &str = r#""type":"invalid_request_error","param":"prompt","code":"400""#;
+const NUMERIC: &str = "data: {\"error\":{\"message\":\"refused\",\"type\":\"invalid_request_error\",\"param\":\"prompt\",\"code\":400}}\n\n";
+const DECIMAL: &str =
+    "data: {\"error\":{\"message\":\"refused\",\"param\":\"model\",\"code\":\"429\"}}\n\n";
+const MESSAGE_ONLY: &str = "data: {\"error\":{\"message\":\"Rate limit reached\"}}\n\n";
 const BARE_429: &str = "data: {\"error\":{\"message\":\"429\"}}\n\n";
 const NATIVE_FIRST: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"created\":1700000000,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{\"text\":\" good\",\"index\":0,\"logprobs\":null,\"finish_reason\":null}]}\n\n";
 const NATIVE_ERROR: &str = "data: {\"error\":{\"message\":\"Rate limit reached sk-private-provider-text\",\"type\":\"requests\",\"param\":\"model\",\"code\":\"rate_limit_exceeded\"}}\n\n";
@@ -152,6 +160,7 @@ async fn completion_provider_failure(
 ) {
     let message = format!("upstream refused {PRIVATE}");
     let failure = ProviderFailure {
+        code: None,
         status: Some(status),
         error_type: WireField::Text(reported.to_owned()),
         param: WireField::Text(param.to_owned()),
@@ -208,6 +217,20 @@ async fn completion_error_event_fields(#[case] reported: &str, #[case] fields: &
     assert_terminal(answered, &terminal(fields));
 }
 
+#[rstest]
+#[case::symbolic(r#"{"message":"refused","code":"content_policy_violation"}"#, "400")]
+#[case::explicit(
+    r#"{"message":"refused","code":"content_policy_violation","status_code":500}"#,
+    "500"
+)]
+#[tokio::test]
+async fn azure_content_policy_event(#[case] reported: &str, #[case] status: &str) {
+    let origin = Origin::Provider(ProviderOrigin::new("azure"));
+    let answered = streamed(ChunkUsage::Direct(false, origin), in_band(reported)).await;
+    let fields = format!(r#""type":"invalid_request_error","param":null,"code":"{status}""#);
+    assert_terminal(answered, &terminal(&fields));
+}
+
 // the slug dispatch resolves from the custom_llm_provider override classifies the event: OpenAI keeps the body's type and param, and amazon_nova's catch-all drops them
 #[rstest]
 #[case::openai(
@@ -240,6 +263,7 @@ async fn completion_failure_uses_the_resolved_slug(#[case] custom: &str, #[case]
     "text-completion-codestral/codestral-latest",
     "text-completion-codestral"
 )]
+#[case::inception_text("text-completion-inception/mercury-coder", "text-completion-openai")]
 #[case::unprefixed_text("gpt-3.5-turbo-instruct", "text-completion-openai")]
 fn origin_names_the_mapper_slug(#[case] model: &str, #[case] slug: &str) {
     let mut listed = deployment();
@@ -256,6 +280,7 @@ fn origin_names_the_mapper_slug(#[case] model: &str, #[case] slug: &str) {
 #[tokio::test]
 async fn completion_failure_before_content() {
     let failure = ProviderFailure {
+        code: None,
         status: Some(429),
         error_type: WireField::MISSING,
         param: WireField::MISSING,
@@ -290,23 +315,79 @@ async fn completion_first_frame_event(#[case] event: &str) {
     assert!(text.contains(r#""code":"500""#), "{text}");
 }
 
-// a native text deployment's error event after its first chunk ends both routes on the OpenAI-mapped frame, prefixed or declared by custom_llm_provider; the text decoder keeps only the message, so a bare 429 with no status still reads as a rate limit
+// The native text SDK feeds both routes. A neutral message forces classification to use the provider fields.
 #[rstest]
-#[case::completions("/v1/completions", TEXT_REQUEST, NATIVE_SETUP, NATIVE_ERROR)]
-#[case::chat("/v1/chat/completions", CHAT_REQUEST, NATIVE_SETUP, NATIVE_ERROR)]
-#[case::explicit_completions("/v1/completions", TEXT_REQUEST, EXPLICIT_SETUP, NATIVE_ERROR)]
-#[case::explicit_chat("/v1/chat/completions", CHAT_REQUEST, EXPLICIT_SETUP, NATIVE_ERROR)]
-#[case::bare_429("/v1/completions", TEXT_REQUEST, EXPLICIT_SETUP, BARE_429)]
+#[case::completions(
+    "/v1/completions",
+    TEXT_REQUEST,
+    NATIVE_SETUP,
+    NATIVE_ERROR,
+    RATE_MODEL
+)]
+#[case::chat(
+    "/v1/chat/completions",
+    CHAT_REQUEST,
+    NATIVE_SETUP,
+    NATIVE_ERROR,
+    RATE_MODEL
+)]
+#[case::explicit_completions(
+    "/v1/completions",
+    TEXT_REQUEST,
+    EXPLICIT_SETUP,
+    NATIVE_ERROR,
+    RATE_MODEL
+)]
+#[case::explicit_chat(
+    "/v1/chat/completions",
+    CHAT_REQUEST,
+    EXPLICIT_SETUP,
+    NATIVE_ERROR,
+    RATE_MODEL
+)]
+#[case::bare_429("/v1/completions", TEXT_REQUEST, EXPLICIT_SETUP, BARE_429, THROTTLED)]
+#[case::numeric_text("/v1/completions", TEXT_REQUEST, NATIVE_SETUP, NUMERIC, BAD_PROMPT)]
+#[case::numeric_chat(
+    "/v1/chat/completions",
+    CHAT_REQUEST,
+    NATIVE_SETUP,
+    NUMERIC,
+    BAD_PROMPT
+)]
+#[case::decimal_text("/v1/completions", TEXT_REQUEST, NATIVE_SETUP, DECIMAL, RATE_MODEL)]
+#[case::decimal_chat(
+    "/v1/chat/completions",
+    CHAT_REQUEST,
+    NATIVE_SETUP,
+    DECIMAL,
+    RATE_MODEL
+)]
+#[case::inception_text(
+    "/v1/completions",
+    TEXT_REQUEST,
+    INCEPTION_SETUP,
+    MESSAGE_ONLY,
+    THROTTLED
+)]
+#[case::inception_chat(
+    "/v1/chat/completions",
+    CHAT_REQUEST,
+    INCEPTION_SETUP,
+    MESSAGE_ONLY,
+    THROTTLED
+)]
 #[tokio::test]
 async fn native_text_provider_failure(
     #[case] path: &str,
     #[case] request: &str,
     #[case] setup: (&str, &str, bool),
     #[case] error: &str,
+    #[case] fields: &str,
 ) {
     let body = format!("{NATIVE_FIRST}{error}{NATIVE_LAST}");
     let reply = provider_reply("200 OK", "text/event-stream", &body);
-    let (code, headers, bytes, _) = provider_answer(request, &reply, path, setup).await;
+    let answer = provider_answer(request, &reply, path, setup);
+    let (code, headers, bytes, _) = timeout(Duration::from_secs(10), answer).await.unwrap();
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(code, StatusCode::OK, "{text}");
     assert!(
@@ -323,8 +404,7 @@ async fn native_text_provider_failure(
             .contains(" good"),
         "{text}"
     );
-    let last = terminal(r#""type":"throttling_error","param":null,"code":"429""#);
-    assert_eq!(written[1], last, "{text}");
+    assert_eq!(written[1], terminal(fields), "{text}");
     assert!(!text.contains(PRIVATE), "{text}");
 }
 

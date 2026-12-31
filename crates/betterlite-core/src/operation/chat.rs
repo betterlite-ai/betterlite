@@ -20,6 +20,7 @@ use betterlite_openai::text_completion_transport::sdk::SdkError;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
 use serde::Deserialize;
+use serde_with::{As, DefaultOnError};
 use thiserror::Error;
 
 use crate::api::chat_mcp_loop::error::ChatMcpError;
@@ -124,26 +125,27 @@ pub fn text_failure(error: TextCompletionError) -> StreamReadError {
         ErrorStatus::Code(status) => Some(status),
         ErrorStatus::Missing | ErrorStatus::Null => None,
     };
-    match *error.source {
+    let (kind, param, code) = match *error.source {
         ErrorSource::Serialize(source) => return StreamReadError::Encode(source),
         ErrorSource::Sdk(sdk) => match *sdk {
             SdkError::Sse(SseError::Body(source)) => return StreamReadError::Transport(source),
             SdkError::Sse(SseError::Timeout(source)) => return StreamReadError::Timeout(source),
-            SdkError::Sse(SseError::TooLarge)
-            | SdkError::Status(_)
-            | SdkError::Decode(_)
-            | SdkError::Other { .. } => {}
+            SdkError::Status(details) => (details.error_type, details.param, details.code),
+            SdkError::Sse(SseError::TooLarge) | SdkError::Decode(_) | SdkError::Other { .. } => {
+                (None, None, None)
+            }
         },
         ErrorSource::Transform(_)
         | ErrorSource::Logging(_)
         | ErrorSource::Chunk(_)
         | ErrorSource::Raised
-        | ErrorSource::Invalid { .. } => {}
-    }
+        | ErrorSource::Invalid { .. } => (None, None, None),
+    };
     let failure = ProviderFailure {
         status,
-        error_type: WireField::MISSING,
-        param: WireField::MISSING,
+        code,
+        error_type: kind.map_or(WireField::MISSING, WireField::Text),
+        param: param.map_or(WireField::MISSING, WireField::Text),
         message: error.message,
         mapping: FailureMapping::Raw,
     };
@@ -155,6 +157,8 @@ struct RefusalFields {
     #[serde(rename = "type")]
     kind: Option<String>,
     param: Option<String>,
+    #[serde(default, deserialize_with = "As::<DefaultOnError>::deserialize")]
+    code: Option<String>,
     message: Option<String>,
 }
 
@@ -171,15 +175,18 @@ enum Refusal {
 #[must_use]
 pub fn provider_refusal(status: u16, headers: &HeaderMap, body: &[u8]) -> ProviderFailure {
     let decoded = body_text(headers, body).unwrap_or_default();
-    let (kind, param, message) = match serde_json::from_str(&decoded) {
+    let (kind, param, code, message) = match serde_json::from_str(&decoded) {
         Ok(Refusal::Nested { error: fields } | Refusal::Flat(fields)) => {
-            (fields.kind, fields.param, fields.message)
+            (fields.kind, fields.param, fields.code, fields.message)
         }
-        Ok(Refusal::Message { error: text } | Refusal::Text(text)) => (None, None, Some(text)),
-        Err(_) => (None, None, Some(decoded)),
+        Ok(Refusal::Message { error: text } | Refusal::Text(text)) => {
+            (None, None, None, Some(text))
+        }
+        Err(_) => (None, None, None, Some(decoded)),
     };
     ProviderFailure {
         status: Some(status),
+        code,
         error_type: kind.map_or(WireField::Null, WireField::Text),
         param: param.map_or(WireField::Null, WireField::Text),
         message: message.unwrap_or_default(),

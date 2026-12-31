@@ -64,6 +64,7 @@ impl StreamReadError {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProviderFailure {
     pub status: Option<u16>,
+    pub code: Option<String>,
     pub error_type: WireField,
     pub param: WireField,
     pub message: String,

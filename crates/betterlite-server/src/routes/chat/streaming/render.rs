@@ -286,6 +286,7 @@ pub(super) fn vertex_failure(failure: VertexChatFailure) -> StreamReadError {
     };
     let refused = ProviderFailure {
         status: Some(status),
+        code: None,
         error_type: WireField::MISSING,
         param: WireField::MISSING,
         message,
