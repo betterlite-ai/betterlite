@@ -4,7 +4,7 @@ use std::sync::Arc;
 use betterlite_env::EnvError;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
+use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretResult, SecretValue};
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
@@ -87,15 +87,16 @@ pub async fn initialize_from_block(
 ) {
     // a null block is an absent one, so it skips without the failure line
     let present = block.filter(|value| !matches!(value, ConfigValue::Null));
-    let settings = match present {
+    let read = match present {
+        Some(value) => Some(filter_config(value, sources).await),
         None => None,
-        Some(value) => match filter_config(value, sources).await {
-            Ok(parsed) => Some(parsed),
-            Err(error) => {
-                tracing::error!("Semantic filter init failed: {error}");
-                return;
-            }
-        },
+    };
+    let settings = match read.transpose() {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            tracing::error!("Semantic filter init failed: {error}");
+            return;
+        }
     };
     start_semantic_filter(settings.as_ref(), router, slot).await;
 }
@@ -190,27 +191,14 @@ async fn field<T>(
     let value = match fields.get(rule.name) {
         None | Some(ConfigValue::Null) => return Ok(None),
         Some(ConfigValue::Text(reference)) if reference.starts_with(ENVIRON_PREFIX) => {
-            let secret = sources
+            let result = sources
                 .secrets
                 .get_secret(&sources.environment, reference, None)
-                .await
-                .map_err(|source| FilterBlockError::Lookup {
-                    field: rule.name,
-                    source,
-                })?;
-            let name = reference.strip_prefix(ENVIRON_PREFIX).unwrap_or(reference);
-            // get_secret answers true and false as a bool, and any other text goes through the field's own parser
-            let resolved = match secret {
-                None => None,
-                Some(SecretValue::Bool(flag)) => Some(ConfigValue::Bool(flag)),
-                Some(SecretValue::Text(text)) => {
-                    (rule.from_environment)(name, text.expose_secret())?
-                }
-            };
-            let Some(given) = resolved else {
+                .await;
+            let Some(resolved) = environment_value(reference, result, rule)? else {
                 return Ok(None);
             };
-            given
+            resolved
         }
         Some(given) => given.clone(),
     };
@@ -220,4 +208,22 @@ async fn field<T>(
             field: rule.name,
             expected: rule.expected,
         })
+}
+
+// get_secret answers true and false as a bool, and any other text goes through the field's own parser
+fn environment_value<T>(
+    reference: &str,
+    result: SecretResult,
+    rule: &FieldRule<T>,
+) -> Result<Option<ConfigValue>, FilterBlockError> {
+    let secret = result.map_err(|source| FilterBlockError::Lookup {
+        field: rule.name,
+        source,
+    })?;
+    let name = reference.strip_prefix(ENVIRON_PREFIX).unwrap_or(reference);
+    match secret {
+        None => Ok(None),
+        Some(SecretValue::Bool(flag)) => Ok(Some(ConfigValue::Bool(flag))),
+        Some(SecretValue::Text(text)) => Ok((rule.from_environment)(name, text.expose_secret())?),
+    }
 }

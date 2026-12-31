@@ -7,28 +7,28 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::{
     ManagerSecretReader, ReaderFuture,
 };
+use secrecy::SecretString;
 
 struct HttpReader(Arc<dyn StoredKeyWriter>);
 
 impl ManagerSecretReader for HttpReader {
-    fn read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-    ) -> ReaderFuture<'borrowed> {
-        Box::pin(async move {
-            let read = self
-                .0
-                .async_read_secret(secret_name, SecretOptions::default());
-            match read.await {
-                Ok(value) => value,
-                Err(_error) => {
-                    tracing::error!(
-                        "failed to read Messages setting {secret_name} from the manager"
-                    );
-                    None
-                }
+    fn read_secret<'call>(&'call self, name: &'call str) -> ReaderFuture<'call> {
+        Box::pin(self.read(name))
+    }
+}
+
+impl HttpReader {
+    async fn read(&self, secret_name: &str) -> Option<SecretString> {
+        let read = self
+            .0
+            .async_read_secret(secret_name, SecretOptions::default());
+        match read.await {
+            Ok(value) => value,
+            Err(_error) => {
+                tracing::error!("failed to read Messages setting {secret_name} from the manager");
+                None
             }
-        })
+        }
     }
 }
 

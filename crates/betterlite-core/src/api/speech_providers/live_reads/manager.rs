@@ -7,32 +7,32 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::{
     ManagerSecretReader, ReaderFuture,
 };
+use secrecy::SecretString;
 
 struct HttpReader(Arc<dyn StoredKeyWriter>);
 
 impl ManagerSecretReader for HttpReader {
-    fn read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-    ) -> ReaderFuture<'borrowed> {
-        Box::pin(async move {
-            let read = self
-                .0
-                .async_read_secret(secret_name, SecretOptions::default());
-            match read.await {
-                Ok(answer) => answer,
-                Err(error) => {
-                    tracing::error!(
-                        "Failed to read {secret_name} from the secret manager: {error}"
-                    );
-                    None
-                }
-            }
-        })
+    fn read_secret<'call>(&'call self, name: &'call str) -> ReaderFuture<'call> {
+        Box::pin(self.read(name))
     }
 }
 
-// Vault and CyberArk expose the same manager's async read on their writer until B10205 makes the lookup async.
+impl HttpReader {
+    async fn read(&self, secret_name: &str) -> Option<SecretString> {
+        let read = self
+            .0
+            .async_read_secret(secret_name, SecretOptions::default());
+        match read.await {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::error!("Failed to read {secret_name} from the secret manager: {error}");
+                None
+            }
+        }
+    }
+}
+
+// Use the current writer and its cache for the lifetime of this speech request.
 pub(super) fn http_reader(secrets: &LiveSecrets) -> Option<LiveSecrets> {
     let mut manager = secrets
         .lookup
