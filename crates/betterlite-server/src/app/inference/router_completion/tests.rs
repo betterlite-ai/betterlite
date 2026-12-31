@@ -8,7 +8,7 @@ pub(crate) mod cooldown_selection;
 mod fallback_errors;
 mod runtime_settings;
 pub(crate) mod startup;
-mod strategy_seeded;
+mod strategy_seeded_picks;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
