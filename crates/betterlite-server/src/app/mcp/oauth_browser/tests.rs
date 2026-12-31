@@ -2,6 +2,7 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,13 +12,16 @@ use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_config::types::Config;
+use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::gateway_dcr::contracts::TOKEN_EXCHANGE_GRANT_TYPE;
-use futures_util::stream;
+use betterlite_mcp::registry::servers::SharedRegistry;
+use futures_util::{FutureExt as _, stream};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
+use tokio::task::yield_now;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 use url::Url;
@@ -27,6 +31,7 @@ use crate::app::mcp::oauth_flows::request::take_router;
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, router, state_for, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
+use crate::state::ServerState;
 
 const MASTER: &str = "sk-browser-master";
 const SESSION: &str = "/v1/mcp/server/oauth/session";
@@ -59,11 +64,11 @@ struct Login {
     exp: i64,
 }
 
-pub(super) fn login() -> HeaderValue {
+pub(super) fn login(key: &'static str) -> HeaderValue {
     let claims = Login {
         login_method: "sso",
         user_id: "amy",
-        key: MASTER,
+        key,
         exp: 4_102_444_800,
     };
     let signing = EncodingKey::from_secret(MASTER.as_bytes());
@@ -151,7 +156,7 @@ async fn only_browser_navigation_accepts_the_cookie_in_place_of_a_key(
     let request = Request::builder()
         .method(method)
         .uri(path)
-        .header(header::COOKIE, login())
+        .header(header::COOKIE, login(MASTER))
         .header(header::CONTENT_TYPE, FORM)
         .body(Body::empty())
         .unwrap();
@@ -221,7 +226,7 @@ async fn a_key_created_session_is_visible_to_cookie_authorization() {
     assert_eq!(cached.fields.server_name.as_deref(), Some("docs"));
     let request = Request::get(format!("{AUTHORIZE}?redirect_uri=http://localhost/cb"))
         .header(header::HOST, "gateway.test")
-        .header(header::COOKIE, login())
+        .header(header::COOKIE, login(MASTER))
         .body(Body::empty())
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
@@ -474,7 +479,7 @@ async fn register_client(app: &Router) -> Client {
     serde_json::from_slice(&bytes).unwrap()
 }
 
-async fn start_connect(app: &Router) -> (String, String) {
+async fn start_connect(app: &Router, resource: &str) -> (String, String) {
     let client = register_client(app).await;
     let mut endpoint = Url::parse("http://gateway.test/authorize/mcp-session").unwrap();
     endpoint.query_pairs_mut().extend_pairs([
@@ -484,8 +489,9 @@ async fn start_connect(app: &Router) -> (String, String) {
         ("response_type", "code"),
         ("code_challenge", CHALLENGE),
         ("code_challenge_method", "S256"),
+        ("resource", resource),
     ]);
-    let session = login();
+    let session = login("ui-session");
     let request = Request::get(endpoint.as_str())
         .header(header::HOST, "gateway.test")
         .header(header::COOKIE, &session)
@@ -517,7 +523,7 @@ struct Connect {
 async fn cookie_only_connect_flow_can_be_read_and_completed_once() {
     let state = state_for(&config());
     let app = mount_public(Router::new(), &state);
-    let (handle, cookies) = start_connect(&app).await;
+    let (handle, cookies) = start_connect(&app, "http://gateway.test/mcp").await;
     let read = Request::get(format!("/authorize/flow?flow={handle}"))
         .header(header::HOST, "gateway.test")
         .header(header::COOKIE, cookies.as_str())
@@ -549,4 +555,162 @@ async fn cookie_only_connect_flow_can_be_read_and_completed_once() {
     let replay = app.oneshot(finish()).await.unwrap();
     assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
     assert!(!replay.headers().contains_key(header::LOCATION));
+}
+
+struct ScopedFlow {
+    app: Router,
+    handle: String,
+    cookies: String,
+}
+
+impl ScopedFlow {
+    async fn start(state: &Arc<ServerState>) -> Self {
+        let mcp = McpState::shared(state);
+        let data = r#"{"docs":{
+            "url":"https://docs.example.test/mcp","transport":"http",
+            "auth_type":"oauth2","oauth2_flow":"authorization_code",
+            "client_id":"docs-client","allow_all_keys":true,
+            "authorization_url":"https://idp.example.test/authorize",
+            "token_url":"https://idp.example.test/token"
+        }}"#;
+        let servers = serde_json::from_str(data).unwrap();
+        mcp.core
+            .registry
+            .load_servers_from_config(&servers, None)
+            .await
+            .unwrap();
+        let app = mount_public(Router::new(), state);
+        let (handle, cookies) = start_connect(&app, "http://gateway.test/docs/mcp").await;
+        Self {
+            app,
+            handle,
+            cookies,
+        }
+    }
+
+    async fn describe(&self) -> Response {
+        let request = Request::get(format!("/authorize/flow?flow={}", self.handle))
+            .header(header::HOST, "gateway.test")
+            .header(header::COOKIE, self.cookies.as_str())
+            .body(Body::empty())
+            .unwrap();
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn complete(&self) -> Response {
+        let request = Request::post("/authorize/complete")
+            .header(header::HOST, "gateway.test")
+            .header(header::COOKIE, self.cookies.as_str())
+            .header(header::CONTENT_TYPE, FORM)
+            .body(Body::from(format!("flow={}&decision=approve", self.handle)))
+            .unwrap();
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+}
+
+#[derive(Deserialize)]
+struct ReloadFailure {
+    detail: String,
+}
+
+async fn assert_reload_failure(reply: Response, status: StatusCode, detail: &str) {
+    assert_eq!(reply.status(), status);
+    assert!(!reply.headers().contains_key(header::LOCATION));
+    let bytes = to_bytes(reply.into_body(), 4096).await.unwrap();
+    let failure: ReloadFailure = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(failure.detail, detail);
+}
+
+#[tokio::test]
+async fn scoped_flow_propagates_database_outage_on_read_and_approval() {
+    let db = AgentDatabase::start().await;
+    let stores = RoutedStores::writer_only(Arc::new(db.store()));
+    let state = state_over(&config(), Some(stores));
+    let flow = ScopedFlow::start(&state).await;
+    db.store().pool.unwrap().close();
+    assert_reload_failure(
+        flow.describe().await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        TRANSIENT_MESSAGE,
+    )
+    .await;
+    assert_reload_failure(
+        flow.complete().await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        TRANSIENT_MESSAGE,
+    )
+    .await;
+    drop(flow);
+    drop(state);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn scoped_flow_preserves_missing_database_status_and_detail() {
+    let state = state_for(&config());
+    let flow = ScopedFlow::start(&state).await;
+    assert_reload_failure(
+        flow.describe().await,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Server misconfigured: no database connection",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_denied_user_sees_a_stale_flow() {
+    let db = AgentDatabase::start().await;
+    let stores = RoutedStores::writer_only(Arc::new(db.store()));
+    let state = state_over(&config(), Some(stores));
+    let flow = ScopedFlow::start(&state).await;
+    let reply = flow.describe().await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let bytes = to_bytes(reply.into_body(), 4096).await.unwrap();
+    let description: Connect = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(description.state, "stale");
+    assert_eq!(flow.complete().await.status(), StatusCode::BAD_REQUEST);
+    drop(flow);
+    drop(state);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn queued_registry_writer_proceeds_during_user_reload() {
+    let db = AgentDatabase::start().await;
+    db.run(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('amy','proxy_admin')"#)
+        .await;
+    let stores = RoutedStores::writer_only(Arc::new(db.store()));
+    let state = state_over(&config(), Some(stores));
+    let flow = ScopedFlow::start(&state).await;
+    let mcp = McpState::shared(&state);
+    let pool = db.store().pool.unwrap();
+    let connections = (pool.get().await.unwrap(), pool.get().await.unwrap());
+    let mut request = pin!(flow.describe());
+    timeout(Duration::from_secs(5), async {
+        while pool.status().waiting == 0 {
+            assert!(request.as_mut().now_or_never().is_none());
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_writer_ready(&mcp.core.registry.servers);
+    drop(connections);
+    let reply = request.await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let bytes = to_bytes(reply.into_body(), 4096).await.unwrap();
+    let description: Connect = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(description.state, "interactive");
+    drop(mcp);
+    drop(state);
+    db.close().await;
+}
+
+fn assert_writer_ready(registry: &SharedRegistry) {
+    let reader = registry.try_read().unwrap();
+    let mut writer = pin!(registry.write());
+    assert!(writer.as_mut().now_or_never().is_none());
+    drop(reader);
+    // Only the test reader can delay this writer, even while the database is blocked.
+    drop(writer.as_mut().now_or_never().unwrap());
 }

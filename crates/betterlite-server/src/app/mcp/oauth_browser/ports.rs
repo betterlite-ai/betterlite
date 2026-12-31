@@ -12,6 +12,7 @@ use betterlite_mcp::{
     gateway_dcr::ports::{
         ConsentTeam, LookupConsentTeams, LookupServerReachability, ReloadUserFailure,
     },
+    gateway_dcr::single_use::{ClaimAuthority, ClaimBackend, ClaimBackendError},
     oauth_resource::base_url::RequestOrigin,
     redirect_trust::{RedirectAllowlists, trusted::validate_trusted_redirect_uri},
     registry::servers::SharedRegistry,
@@ -23,10 +24,13 @@ use betterlite_server_mcp::mcp::{
     oauth_browser::ports::{
         CredentialRead, ReadFailure, RedirectTrust, SessionReader, TrustRejection,
     },
-    oauth_routes::ports::{RequestParts, SessionLookup},
+    oauth_routes::ports::{FlowError, RequestParts, SessionLookup},
 };
+use tokio::sync::OnceCell;
 
-use crate::app::mcp::oauth_flows::{request::Base, shared_flows::Flows, users::Users};
+use crate::app::mcp::oauth_flows::{
+    gateway::RedisClaims, request::Base, shared_flows::Flows, users::Users,
+};
 use crate::app::mcp::tokens::sessions::Sessions;
 
 impl SessionReader for Flows {
@@ -35,16 +39,42 @@ impl SessionReader for Flows {
     }
 }
 
-impl LookupServerReachability for Flows {
+// The replay record must outlive the request's registry snapshot, including without Redis.
+#[derive(Clone)]
+pub(super) struct Claims(pub(super) Arc<ClaimAuthority<RedisClaims>>);
+
+impl ClaimBackend for Claims {
+    async fn increment(&self, key: &str, ttl_seconds: i64) -> Result<u64, ClaimBackendError> {
+        match self.0.as_ref() {
+            ClaimAuthority::Local(store) => Ok(store.increment(key, ttl_seconds)),
+            ClaimAuthority::Shared(redis) => redis.increment(key, ttl_seconds).await,
+        }
+    }
+
+    async fn read(&self, key: &str) -> Result<Option<u64>, ClaimBackendError> {
+        match self.0.as_ref() {
+            ClaimAuthority::Local(store) => Ok(store.read(key)),
+            ClaimAuthority::Shared(redis) => redis.read(key).await,
+        }
+    }
+}
+
+pub(super) struct Reachability {
+    pub(super) flows: Flows,
+    pub(super) failure: Arc<OnceCell<FlowError>>,
+}
+
+impl LookupServerReachability for Reachability {
     async fn reachable(&self, user_id: &str, server_id: &str) -> bool {
-        let users = &self.0.auth.users;
-        users
-            .user_can_reach(user_id, server_id)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(status = %error.status, "MCP server access check failed");
+        let users = &self.flows.0.auth.users;
+        match users.user_can_reach(user_id, server_id).await {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                // The gateway's boolean port must stop approval before the request returns the reload error.
+                self.failure.get_or_init(async || error).await;
                 false
-            })
+            }
+        }
     }
 }
 

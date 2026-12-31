@@ -7,7 +7,9 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::gateway_dcr::ports::{
     ConsentTeam, LookupConsentTeams as _, LookupServerReachability as _, ReloadUserFailure,
 };
+use betterlite_mcp::gateway_dcr::single_use::ClaimBackend as _;
 use betterlite_models::decisions::Json;
+use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_server_mcp::mcp::{
     auth_flows::{StoredToken, TokenWrite, UserTokenStore as _},
     oauth_browser::ports::{
@@ -17,12 +19,14 @@ use betterlite_server_mcp::mcp::{
 };
 use secrecy::SecretString;
 
-use super::Redirects;
+use super::{Claims, Reachability, Redirects};
 use crate::app::mcp::oauth_browser::tests::{config, login};
+use crate::app::mcp::oauth_flows::gateway::claim_authority;
 use crate::app::mcp::oauth_flows::users::Users;
 use crate::app::mcp::state::McpState;
+use crate::proxy_logging::v3_limiter::tests::support::redis_cache;
 use crate::routes::tests::{state_for, state_over};
-use crate::shared_ports::tests::support::AgentDatabase;
+use crate::shared_ports::tests::support::{AgentDatabase, standalone_cache};
 
 fn callback() -> RequestParts {
     RequestParts {
@@ -34,13 +38,45 @@ fn callback() -> RequestParts {
 }
 
 #[tokio::test]
+async fn request_snapshots_share_the_same_claim_records() {
+    let first = Claims(Arc::new(claim_authority(None)));
+    let second = first.clone();
+    assert_eq!(first.read("flow").await.unwrap(), None);
+    assert_eq!(first.increment("flow", 60).await.unwrap(), 1);
+    assert_eq!(second.read("flow").await.unwrap(), Some(1));
+    assert_eq!(second.increment("flow", 60).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn independent_mounts_share_redis_claims() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let redis = redis_cache(&fixture).await;
+    let first = Claims(Arc::new(claim_authority(Some(&redis))));
+    let second = Claims(Arc::new(claim_authority(Some(&redis))));
+    assert_eq!(first.read("flow").await.unwrap(), None);
+    assert_eq!(first.increment("flow", 60).await.unwrap(), 1);
+    assert_eq!(second.read("flow").await.unwrap(), Some(1));
+    assert_eq!(second.increment("flow", 60).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn redis_failure_does_not_fall_back_to_local_claims() {
+    let (redis, _refused) = standalone_cache().await;
+    let claims = Claims(Arc::new(claim_authority(Some(&redis))));
+    claims.increment("flow", 60).await.unwrap_err();
+    claims.read("flow").await.unwrap_err();
+}
+
+#[tokio::test]
 async fn session_reader_requires_a_signed_cookie() {
     let state = state_for(&config());
     let mcp = McpState::shared(&state);
     let flows = &mcp.oauth.flows;
     let mut parts = callback();
     assert_eq!(flows.session_user_id(&parts).await, None);
-    parts.headers.insert(header::COOKIE, login());
+    parts
+        .headers
+        .insert(header::COOKIE, login("sk-browser-session"));
     assert_eq!(flows.session_user_id(&parts).await.as_deref(), Some("amy"));
     parts
         .headers
@@ -96,7 +132,15 @@ async fn missing_database_cannot_supply_a_token_or_grant_access() {
         flows.credential("amy", "docs").await,
         Err(ReadFailure::NoDatabase)
     ));
-    assert!(!flows.reachable("amy", "docs").await);
+    let access = Reachability {
+        flows: flows.clone(),
+        failure: Arc::default(),
+    };
+    assert!(!access.reachable("amy", "docs").await);
+    assert_eq!(
+        access.failure.get().unwrap().status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
     let users = &flows.0.auth.users;
     assert_eq!(
         users.consent_teams("amy").await,
@@ -165,17 +209,16 @@ async fn consent_and_reachability_use_the_active_user_and_live_registry() {
         .load_servers_from_config(&servers, None)
         .await
         .unwrap();
-    let server = registry
-        .config_servers
-        .read()
-        .unwrap()
-        .values()
-        .next()
-        .unwrap()
-        .clone();
-    assert!(flows.reachable("amy", &server.fields.server_id).await);
-    assert!(!flows.reachable("amy", "missing").await);
-    assert!(!flows.reachable("ben", &server.fields.server_id).await);
+    let configured = &registry.config_servers;
+    let server = configured.read().unwrap().values().next().unwrap().clone();
+    let access = Reachability {
+        flows: flows.clone(),
+        failure: Arc::default(),
+    };
+    assert!(access.reachable("amy", &server.fields.server_id).await);
+    assert!(!access.reachable("amy", "missing").await);
+    assert!(!access.reachable("ben", &server.fields.server_id).await);
+    assert!(access.failure.get().is_none());
     drop(mcp);
     drop(state);
     db.close().await;
