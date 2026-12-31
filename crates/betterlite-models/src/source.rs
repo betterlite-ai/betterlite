@@ -4,7 +4,6 @@ use chrono::{DateTime, Utc};
 
 use crate::catalog::{BundledCatalog, CatalogEntry, CatalogError, ModelCatalog};
 use crate::entry::ModelFields;
-use crate::metadata::MetadataFields;
 use crate::model_metadata_resolution::names::ModelCostMap;
 use crate::price_fields::PriceFields;
 use crate::provider_defaults_a::policies::ModelSets;
@@ -170,19 +169,16 @@ fn alias_rows(catalog: &ModelCatalog) -> ModelCatalog {
             && let Some(entry) = catalog.entries.get(canonical.as_ref())
         {
             let source = &entry.fields.metadata;
-            let metadata = MetadataFields {
-                litellm_provider: source.litellm_provider.clone(),
-                mode: source.mode,
-                ..MetadataFields::default()
-            };
-            let row = CatalogEntry {
+            let mut row = CatalogEntry {
                 name: alias.clone(),
-                fields: ModelFields {
-                    metadata,
-                    ..ModelFields::default()
-                },
+                fields: ModelFields::default(),
                 prices: PriceFields::default(),
             };
+            let metadata = &mut row.fields.metadata;
+            metadata
+                .litellm_provider
+                .clone_from(&source.litellm_provider);
+            metadata.mode = source.mode;
             aliases.entries.insert(alias.clone(), row);
         }
     }
