@@ -6,21 +6,19 @@ use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
-use crate::app::mcp::server_admin;
-use crate::app::pass_through::configured::matching::RouteMatch;
+use crate::app::mcp::{server_admin, user_routes};
 use crate::app::pass_through::routes::openai_common::native::ROUTE_METHODS;
 use crate::app::pass_through::routes::openai_common::sockets::{native_intake, shares_intake};
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
 use crate::app::pass_through::routes::{saas_vgw, vertex_azure};
-use crate::app::pass_through::{self, IntakeDone};
+use crate::app::pass_through::{self, IntakeDone, configured::matching::RouteMatch};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 use axum::extract::{MatchedPath, Request};
-use axum::http::Method;
-use axum::http::header::ALLOW;
+use axum::http::{Method, header::ALLOW};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, body::Body, http::StatusCode, middleware::Next};
 pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;
@@ -137,7 +135,10 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
     }
     let method = request.method().as_str().to_owned();
     let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
-        server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
+        server_admin::is_admin_write(pattern, &method)
+            || pass_through::PATHS.contains(&pattern)
+            || user_routes::SERVER_PATHS.contains(&pattern)
+            || user_routes::LIST_PATHS.contains(&pattern)
     });
     dispatch_admitted(request, next, route, &method, deadline).await
 }
