@@ -799,6 +799,40 @@ async fn blocked_database_publication_fails_within_the_lock_deadline(#[case] sec
     fixture.close_async().await.unwrap();
 }
 
+// PostgreSQL answers this COMMIT with an error, so the write certainly rolled back.
+const REFUSE_COMMIT: &str = r#"
+    CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        RAISE EXCEPTION 'refused at commit';
+    END $$;
+    CREATE CONSTRAINT TRIGGER refuse_at_commit AFTER INSERT OR UPDATE ON "LiteLLM_Config"
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_commit();"#;
+
+#[tokio::test]
+async fn a_commit_the_database_refuses_keeps_the_cached_settings() {
+    let (fixture, pool) = database().await;
+    let writer = writer_over(&reloading_state(pool.clone(), STALE).await);
+    let cache = &writer.shared.config_sync.config_cache;
+    cache
+        .async_set_cache(CACHED, &Json::Bool(true), LOCAL)
+        .await;
+    let client = pool.get().await.unwrap();
+    client.batch_execute(REFUSE_COMMIT).await.unwrap();
+    drop(client);
+    let running = PublicAgentGroups::default();
+    let save = writer.append_public_group(appending("agent-1"), Arc::new(running));
+    let error = timeout(LIMIT, save).await.unwrap().unwrap_err();
+    let refused = error.source.downcast_ref::<ConfigStateError>();
+    assert!(matches!(refused, Some(ConfigStateError::Database { .. })));
+    assert_eq!(
+        cache.async_get_cache(CACHED, true).await,
+        Some(Json::Bool(true))
+    );
+    assert_eq!(persisted(&pool).await, names(&["old"]));
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
 // Hold COMMIT past the client deadline without PostgreSQL ending the statement first.
 const STALL_COMMIT: &str = r#"
     CREATE FUNCTION stall_commit() RETURNS trigger LANGUAGE plpgsql AS $$
