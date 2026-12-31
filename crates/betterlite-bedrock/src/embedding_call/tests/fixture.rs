@@ -669,6 +669,7 @@ pub(super) fn run_with_source(probe: &Probe, source: &Source) -> Run {
 }
 
 struct Fixture<'source> {
+    clock: Arc<dyn Clock>,
     factory: Factory,
     cohere_client: FixtureClient,
     supplied_client: Option<FixtureClient>,

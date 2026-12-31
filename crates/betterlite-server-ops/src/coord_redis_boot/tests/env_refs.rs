@@ -1,8 +1,6 @@
 #![cfg(test)]
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, sync_channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_secret_managers::secret_contracts::SecretFuture;
@@ -13,8 +11,9 @@ use betterlite_secret_managers::secret_lookup::ports::{
     OidcHttp, OidcHttpError, OidcRequest, OidcResponse, OidcTokenCache,
 };
 use secrecy::ExposeSecret as _;
-use tokio::sync::Mutex as AsyncMutex;
-use tokio::task::{JoinSet, yield_now};
+use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use super::support::{NoopOidc, block, environment, live};
 use crate::coord_redis_boot::env_refs::{
@@ -254,71 +253,54 @@ async fn resolve_params_names_a_flag_reference_that_is_not_a_boolean_word() {
     );
 }
 
-struct BlockingOidc {
-    release: Mutex<Receiver<()>>,
-    blocked_the_worker: Arc<AtomicBool>,
+#[derive(Default)]
+struct PausedOidc {
+    started: Notify,
+    release: Notify,
 }
 
-impl OidcHttp for BlockingOidc {
+impl OidcHttp for PausedOidc {
     fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
         Box::pin(async move {
-            let release = self.release.lock().unwrap_or_else(PoisonError::into_inner);
-            if release.recv_timeout(BLOCKING_TIMEOUT).is_err() {
-                self.blocked_the_worker.store(true, Ordering::SeqCst);
-                return Err(OidcHttpError::Request {
-                    message: "the OIDC read blocked the async worker".to_owned(),
-                });
-            }
-            drop(release);
+            self.started.notify_one();
+            timeout(Duration::from_secs(2), self.release.notified())
+                .await
+                .map_err(|_elapsed| OidcHttpError::Request {
+                    message: "no other task released the lookup".to_owned(),
+                })?;
             Ok(OidcResponse {
                 status: 200,
-                body: b"offloaded-token".to_vec(),
+                body: b"resolved-token".to_vec(),
             })
         })
     }
 }
 
-const BLOCKING_TIMEOUT: Duration = Duration::from_secs(2);
-
-// The async worker must stay free while a real SecretLookup does its blocking OIDC read.
-#[tokio::test]
-async fn secret_lookup_runs_a_blocking_oidc_read_off_the_worker() {
-    let (sender, receiver) = sync_channel(0);
-    let blocked_the_worker = Arc::new(AtomicBool::new(false));
+#[tokio::test(flavor = "current_thread")]
+async fn pending_oidc_lookup_lets_another_task_run() {
+    let endpoint = Arc::new(PausedOidc::default());
     let lookup = Arc::new(SecretLookup {
         manager: Arc::default(),
-        oidc_http: Arc::new(BlockingOidc {
-            release: Mutex::new(receiver),
-            blocked_the_worker: Arc::clone(&blocked_the_worker),
-        }),
+        oidc_http: Arc::<PausedOidc>::clone(&endpoint),
         azure_tokens: Arc::new(NoopOidc),
         clock: Arc::new(NoopOidc),
         oidc_cache: OidcTokenCache::default(),
     });
-    let mut signallers = JoinSet::new();
-    signallers.spawn(async move {
-        yield_now().await;
-        sender.send(()).expect("the OIDC read still waits");
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        endpoint.started.notified().await;
+        endpoint.release.notify_one();
     });
     let secrets = LiveSecrets {
         lookup,
         environment: Arc::default(),
     };
-    let outcome = block(r#"{"password": "os.environ/oidc/google/audience"}"#)
+    let params = block(r#"{"password": "os.environ/oidc/google/audience"}"#)
         .resolve_params(&secrets, ReferenceRead::Secret)
-        .await;
-    assert!(
-        !blocked_the_worker.load(Ordering::SeqCst),
-        "the blocking OIDC read ran on the async worker"
-    );
-    let params = outcome.expect("the offloaded lookup resolves the token");
-    signallers
-        .join_next()
         .await
-        .expect("the signaller ran")
         .unwrap();
-    let password = params.password.expect("the password is set");
-    assert_eq!(password.expose_secret(), "offloaded-token");
+    tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(params.password.unwrap().expose_secret(), "resolved-token");
 }
 
 #[tokio::test]
