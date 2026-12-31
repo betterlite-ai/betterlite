@@ -164,9 +164,15 @@ async fn setup_waits_for_each_push_url_before_forwarding(
         let Ok(_prepared) = Box::pin(prepare(&built, &mut call, &rpc)).await else {
             panic!("agent preparation failed");
         };
-        for _ in 0..callbacks {
+        let validate = async || {
             assert!(done.notified().now_or_never().is_none());
             validate_push_url(&built.push_urls, CALLBACK).await.unwrap();
+        };
+        if callbacks > 0 {
+            validate().await;
+        }
+        if callbacks == 2 {
+            validate().await;
         }
         done.notified().now_or_never().unwrap();
     }
