@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::details::{ApiDetails, ResponseDetails};
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -44,17 +44,28 @@ const BACKUP: &str = "dep-backup";
 const CHAIN: &str = r#"[{"chat":["backup"]}]"#;
 
 fn logged_walks() -> LoggedFallbacks {
+    configured_walks("", None)
+}
+
+fn configured_walks(settings: &str, policy: Option<Json>) -> LoggedFallbacks {
     let mut primary = entry("chat", PRIMARY, "openai/gpt-4o");
     primary.model_info.insert(
         "cooldown_time".to_owned(),
         Json::Number(Number::from(12_u32)),
     );
-    let backup = entry("backup", BACKUP, "openai/gpt-4o-mini");
+    let mut backup = entry("backup", BACKUP, "openai/gpt-4o-mini");
+    if let Some(value) = policy {
+        backup
+            .model_info
+            .insert("allowed_fails_policy".to_owned(), value);
+    }
     let router = ProxyRouter::build(parts(vec![primary, backup])).unwrap();
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("router_settings: {cooldown_time: 30, num_retries: 0}")
+    .load(&format!(
+        "router_settings:\n  cooldown_time: 30\n  num_retries: 0\n{settings}"
+    ))
     .unwrap();
     let caches = RouterCaches::new(&config, None, Arc::new(|| 0.0_f64)).unwrap();
     let mut walk = fallbacks_adapter(Arc::new(router));
@@ -277,15 +288,7 @@ async fn cools_only_the_error_id_with_deployment_header_router_precedence(
     }
 }
 
-#[rstest]
-#[case::connection_wrapper(ErrorClass::Api(Box::new(ApiDetails {
-    context: context("wrapped APIConnectionError".to_owned(), None, None),
-    status: 401,
-})))]
-#[case::no_status(ErrorClass::Unclassified(Box::new(context("unknown".to_owned(), None, None))))]
-#[tokio::test]
-async fn ignored_provider_errors_count_once_without_cooling(#[case] error: ErrorClass) {
-    let walks = logged_walks();
+async fn assert_class_cooldown(walks: &LoggedFallbacks, error: ErrorClass, cooled: bool) {
     let logging = handle(LoggingEvent::AsyncFailure, false);
     let failure = FallbackError::Provider(Box::new(ProviderFailure {
         error,
@@ -293,15 +296,43 @@ async fn ignored_provider_errors_count_once_without_cooling(#[case] error: Error
         deployment_num_retries: None,
         retry_after: None,
     }));
-    failed(&walks, Some(logging), &chat_request("backup"), &failure).await;
+    failed(walks, Some(logging), &chat_request("backup"), &failure).await;
     assert_eq!(walks.service.counters.failures_for_minute(BACKUP), 1);
-    assert!(
-        walks
-            .service
-            .local_cooling_ids(&[BACKUP.to_owned()])
-            .unwrap()
-            .is_empty()
-    );
+    let cooling = walks
+        .service
+        .local_cooling_ids(&[BACKUP.to_owned()])
+        .unwrap();
+    assert_eq!(cooling.len(), usize::from(cooled));
+}
+
+#[rstest]
+#[case::connection_wrapper(ErrorClass::Api(Box::new(ApiDetails {
+    context: context("wrapped APIConnectionError".to_owned(), None, None),
+    status: 401,
+})), false)]
+#[case::no_status(ErrorClass::Unclassified(Box::new(context("unknown".to_owned(), None, None))), false)]
+#[case::server_error(server_error(), true)]
+#[tokio::test]
+async fn only_a_real_server_status_cools_at_zero_allowed_fails(
+    #[case] error: ErrorClass,
+    #[case] cooled: bool,
+) {
+    let walks = configured_walks("  allowed_fails: 0", None);
+    assert_class_cooldown(&walks, error, cooled).await;
+}
+
+#[rstest]
+#[case::ordinary(None, false)]
+#[case::explicit(Some(serde_json::from_str(r#"{"BadRequestErrorAllowedFails":0}"#).unwrap()), true)]
+#[tokio::test]
+async fn typed_bad_request_obeys_the_deployment_policy(
+    #[case] policy: Option<Json>,
+    #[case] cooled: bool,
+) {
+    let walks = configured_walks("", policy);
+    let details = context("bad input".to_owned(), None, None);
+    let error = ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::from(details)));
+    assert_class_cooldown(&walks, error, cooled).await;
 }
 
 struct FailingAttempt(LoggingHandle);
