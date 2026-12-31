@@ -832,8 +832,8 @@ fn snapshot(source: &str) -> Arc<CatalogSnapshot> {
     })
 }
 
-fn system_messages(snapshot: Arc<CatalogSnapshot>, model: &str) -> bool {
-    CatalogLookup { catalog: snapshot }
+fn system_messages(loaded: Arc<CatalogSnapshot>, model: &str) -> bool {
+    CatalogLookup { catalog: loaded }
         .supports(CapabilityKind::SystemMessages, model, "vertex_ai")
         .expect("the factory answers")
 }
