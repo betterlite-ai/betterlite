@@ -189,7 +189,7 @@ fn buffered_result(
     }))
 }
 
-pub(super) fn streamed_result(
+pub(in crate::routes) fn streamed_result(
     answer: CompletionStreamAnswer,
     model: String,
     include_usage: bool,

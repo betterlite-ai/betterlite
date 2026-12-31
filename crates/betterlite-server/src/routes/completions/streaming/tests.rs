@@ -13,7 +13,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::message_utilities::response_streams::StreamError;
-use betterlite_core::operation::text_stream::TextStreamResult;
+use betterlite_core::operation::text_stream::{TextStreamFailure, TextStreamResult};
 use betterlite_error::envelope::WireField;
 use betterlite_http_fixture::{reply::reply as upstream_reply, server::serve};
 use betterlite_models::controls::control_options::ControlOptions;
@@ -28,8 +28,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::{StreamExt as _, stream};
 use http::HeaderMap;
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
+use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -75,7 +74,7 @@ fn chunk(text: &str) -> Json {
     serde_json::from_str(text).expect("chunk")
 }
 
-fn result(items: Vec<Result<Json, StreamError>>) -> TextStreamResult {
+fn result(items: Vec<Result<Json, TextStreamFailure>>) -> TextStreamResult {
     TextStreamResult {
         body: stream::iter(items).boxed(),
         upstream_headers: HeaderMap::new(),
@@ -150,7 +149,8 @@ async fn done_last() {
 }
 
 async fn error_truncates() {
-    let answer = result(vec![Err(StreamError::MissingChunk)]);
+    let missing = TextStreamFailure::Chunk(StreamError::MissingChunk);
+    let answer = result(vec![Err(missing)]);
     let response = rendered(answer).await;
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX)
@@ -167,7 +167,7 @@ async fn error_truncates() {
 
 // a chunk's frame leaves the route as soon as the provider produces it, not when the stream ends
 async fn incremental() {
-    let (release, released) = oneshot::channel::<Result<Json, StreamError>>();
+    let (release, released) = oneshot::channel::<Result<Json, TextStreamFailure>>();
     let first = r#"{"choices":[{"index":0,"text":" Hello"}],"created":1,"id":"cmpl-1","model":"text-model","object":"text_completion"}"#;
     let second = r#"{"choices":[{"index":0,"text":" there"}],"created":2,"id":"cmpl-2","model":"text-model","object":"text_completion"}"#;
     let body = stream::once(async { Ok(chunk(first)) })

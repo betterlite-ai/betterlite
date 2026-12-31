@@ -1,20 +1,29 @@
+use std::future::pending;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::routes::chat::streaming::relay::streamed_result;
+use crate::routes::completions::bridge::native_stream;
 use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_core::message_utilities::response_streams::text_completion::TextCompletionStreamWrapper;
-use betterlite_core::operation::text_completion::TextCompletionFailure;
-use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamResult};
+use betterlite_core::operation::chat::ChatResult;
+use betterlite_core::operation::text_stream::{
+    TextStreamAnswer, TextStreamFailure, TextStreamResult,
+};
 use betterlite_error::envelope::WireField;
-use betterlite_http::error::{FailureMapping, ProviderFailure, StreamReadError};
+use betterlite_http::error::{FailureMapping, HttpError, ProviderFailure, StreamReadError};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::Provider;
-use betterlite_openai::stream::SseParser;
-use futures_util::stream::{self, StreamExt as _};
+use betterlite_openai::stream::{SseError, SseParser};
+use betterlite_openai::text_completion_execution::CompletionStreamAnswer;
+use betterlite_openai::text_completion_transport::sdk::SdkError;
+use betterlite_openai::text_completion_transport::stream::{PumpError, text_completion_error};
+use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use http::HeaderMap;
 use rstest::rstest;
+use tokio::time::timeout;
 
 use super::{
     CHAT_REQUEST, TEXT_REQUEST, chat_setup, deployment, provider_answer, provider_reply, rendered,
@@ -64,7 +73,7 @@ async fn streamed(
         stream_options: None,
     };
     let result = TextStreamResult {
-        body: wrapper.boxed(),
+        body: wrapper.map_err(TextStreamFailure::from).boxed(),
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::ZERO,
     };
@@ -233,7 +242,7 @@ fn origin_names_the_mapper_slug(#[case] model: &str, #[case] slug: &str) {
     assert_eq!(origin.slug, slug);
 }
 
-// before the first text chunk a typed provider failure still aborts as the stream's first error, under the route's 500
+// before the first text chunk a typed provider failure stays an error for first_answer to abort
 #[tokio::test]
 async fn completion_failure_before_content() {
     let failure = ProviderFailure {
@@ -249,7 +258,7 @@ async fn completion_failure_before_content() {
         .next()
         .await;
     assert!(
-        matches!(first, Some(Err(TextCompletionFailure { status: 500, .. }))),
+        matches!(&first, Some(Err(TextStreamFailure::Read(StreamReadError::Provider(cause)))) if cause.status == Some(429)),
         "{first:?}"
     );
 }
@@ -334,4 +343,59 @@ fn assert_terminal((answered, content_type, text): (StatusCode, String, String),
     assert!(!text.contains("bye"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
     assert!(!text.contains(PRIVATE), "{text}");
+}
+
+// Both routes consume native text SDK errors after a successful chunk. A string or missing chunk loses the cause.
+#[rstest]
+#[case::chat_body(true, false)]
+#[case::chat_timeout(true, true)]
+#[case::text_body(false, false)]
+#[case::text_timeout(false, true)]
+#[tokio::test]
+async fn native_text_transport_failure(#[case] chat: bool, #[case] late: bool) {
+    let answer = native_read(late).await;
+    let model = String::from("text-model");
+    let read = if chat {
+        let ChatResult::Stream(mut result) = streamed_result(answer, model, false) else {
+            panic!("expected chat stream");
+        };
+        let first = result.body.next().await.unwrap().unwrap();
+        assert!(String::from_utf8(first).unwrap().contains("good"));
+        result.body.next().await.unwrap().unwrap_err()
+    } else {
+        let executor = Arc::new(chat_setup(SocketAddr::from(([127_u8, 0, 0, 1], 9_u16))));
+        let mut result = native_stream(answer, model, &deployment(), executor);
+        let first = result.body.next().await.unwrap().unwrap();
+        assert!(serde_json::to_string(&first).unwrap().contains("good"));
+        let TextStreamFailure::Read(error) = result.body.next().await.unwrap().unwrap_err() else {
+            panic!("the native read lost its cause");
+        };
+        error
+    };
+    assert_eq!(
+        matches!(read, StreamReadError::Transport(HttpError::Timeout)),
+        late
+    );
+    assert_eq!(
+        matches!(
+            read,
+            StreamReadError::Transport(HttpError::TooLarge { limit: 47 })
+        ),
+        !late
+    );
+}
+
+async fn native_read(late: bool) -> CompletionStreamAnswer {
+    let source = if late {
+        SseError::Timeout(timeout(Duration::ZERO, pending::<()>()).await.unwrap_err())
+    } else {
+        SseError::Body(HttpError::TooLarge { limit: 47 })
+    };
+    let failed = text_completion_error(PumpError::Sdk(Box::new(SdkError::Sse(source))));
+    let chunk = serde_json::from_str(FIRST.strip_prefix("data: ").unwrap()).unwrap();
+    CompletionStreamAnswer {
+        stream: stream::iter([Ok(chunk), Err(failed)]).boxed(),
+        upstream_headers: HeaderMap::new(),
+        upstream_time: Duration::ZERO,
+    }
 }

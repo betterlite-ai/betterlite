@@ -15,13 +15,13 @@ use crate::dispatch::error::DispatchError;
 use crate::dispatch::log::{CallOutcome, TracingCallLog};
 use crate::dispatch::tests::support::{MODEL_ID, RecordingLog, Trace, context, deployment};
 use crate::dispatch::{Dispatch, NoRules};
-use crate::message_utilities::response_streams::StreamError;
 use crate::operation::text_completion::{
     ChatCallAnswer, ChatCallMode, TextCompletionCall, TextCompletionCallInput,
     TextCompletionFailure, TextCompletionRequest, TextCompletionResult,
 };
-use crate::operation::text_stream::TextStreamAnswer;
+use crate::operation::text_stream::{TextStreamAnswer, TextStreamFailure};
 use crate::operation::{CallResult, Operation};
+use betterlite_http::error::{HttpError, StreamReadError};
 
 const FIRST_CHUNK: &str = r#"{"id":"cmpl-1","object":"chat.completion.chunk","created":1,"model":"client","choices":[{"index":0,"delta":{"content":"hi"}}]}"#;
 
@@ -109,7 +109,11 @@ impl TextCompletionCall for Fails {
         &self,
         _call: TextCompletionCallInput<'_>,
     ) -> Result<TextStreamAnswer, TextCompletionFailure> {
-        Ok(answer(vec![Err(unused())]))
+        let error = StreamReadError::Transport(HttpError::TooLarge { limit: 47 });
+        Ok(answer(vec![
+            Ok(chunk(FIRST_CHUNK)),
+            Err(TextStreamFailure::Read(error)),
+        ]))
     }
 }
 
@@ -119,7 +123,7 @@ fn streamed_request(call: &TextCompletionCallInput<'_>) -> TextStreamAnswer {
     answer(vec![Ok(chunk(FIRST_CHUNK)), Ok(chunk(LAST_CHUNK))])
 }
 
-fn answer(items: Vec<Result<Json, TextCompletionFailure>>) -> TextStreamAnswer {
+fn answer(items: Vec<Result<Json, TextStreamFailure>>) -> TextStreamAnswer {
     TextStreamAnswer {
         body: stream::iter(items).boxed(),
         upstream_headers: HeaderMap::new(),
@@ -163,7 +167,7 @@ fn request(
 async fn collected(
     calls: Arc<dyn TextCompletionCall>,
     body: &str,
-) -> Vec<Result<Json, StreamError>> {
+) -> Vec<Result<Json, TextStreamFailure>> {
     let (dispatch, request) = request(calls, body);
     let result = dispatch
         .execute(
@@ -289,13 +293,23 @@ async fn a_chat_deployment_streams_through_the_chat_branch() {
 }
 
 #[tokio::test]
-async fn a_failed_chunk_is_the_wrapper_missing_chunk() {
+async fn a_failed_read_keeps_its_transport_source_through_text_conversion() {
     let body = collected(
         Arc::new(Fails),
         r#"{"model":"g","prompt":"hello","stream":true}"#,
     )
     .await;
-    assert!(matches!(body[0], Err(StreamError::MissingChunk)));
+    assert_eq!(body.len(), 2);
+    assert_eq!(
+        json_field(body[0].as_ref().unwrap(), "object"),
+        Some(&Json::Text("text_completion".to_owned()))
+    );
+    assert!(matches!(
+        body[1],
+        Err(TextStreamFailure::Read(StreamReadError::Transport(
+            HttpError::TooLarge { limit: 47 }
+        )))
+    ));
 }
 
 // the provider holds its stream open after the first chunk, so the client leaves it unfinished

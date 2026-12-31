@@ -290,6 +290,6 @@ fn completion_failure(failure: CompletionFailure) -> ChatFailure {
 pub(crate) mod items;
 mod mock;
 pub(crate) mod recovery;
-mod relay;
+pub(in crate::routes) mod relay;
 pub(super) mod render;
 mod tests;

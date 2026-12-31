@@ -7,15 +7,17 @@ use betterlite_core::operation::text_completion::{
     ChatCallAnswer, ChatCallMode, TextCompletionCallInput, TextCompletionFailure,
     TextCompletionResult,
 };
-use betterlite_core::operation::text_stream::TextStreamAnswer;
+use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamFailure};
 use betterlite_http::error::StreamReadError;
-use betterlite_models::{controls::control_options::ControlOptions, decisions::Json};
-use betterlite_openai::chat::{ChatRequest, response::ChatResponse};
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_openai::chat::{
+    ChatRequest, deployment::ChatDeployment, execution::ChatExecutor, response::ChatResponse,
+};
 use betterlite_openai::completion_chat_bridge::answer::text_completion_response;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
-    CompletionAnswer, CompletionCallAnswer, CompletionSend, failure::CompletionFailure,
-    log::TracingCompletionLog,
+    CompletionAnswer, CompletionCallAnswer, CompletionSend, CompletionStreamAnswer,
+    failure::CompletionFailure, log::TracingCompletionLog,
 };
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_provider::anthropic_dispatch::{AnthropicResult, gateway::reply::AnthropicReply};
@@ -221,40 +223,41 @@ pub(super) async fn text_stream(
     let CompletionCallAnswer::Streamed(answer) = text_send(calls, call, true).await? else {
         return Err(TextCompletionFailure::internal(MISMATCHED));
     };
-    let named = call.request.model.as_deref().unwrap_or_default().to_owned();
-    let origin = Origin::from(&call.deployment);
+    let named = call.request.model.clone().unwrap_or_default();
     let executor = Arc::clone(&calls.state.executor);
+    Ok(native_stream(answer, named, &call.deployment, executor))
+}
+
+pub(super) fn native_stream(
+    answer: CompletionStreamAnswer,
+    named: String,
+    deployment: &ChatDeployment,
+    executor: Arc<ChatExecutor>,
+) -> TextStreamAnswer {
+    let origin = Origin::from(deployment);
     let mut sent = false;
     let body = answer
         .stream
         .map(move |item| {
-            let chunk = match item {
+            let chunk = match item.map_err(text_failure) {
                 Ok(chunk) => chunk,
-                Err(error) => {
-                    let text = error.to_string();
-                    // after the first chunk a provider failure ends the stream on its mapped error frame, as a chat stream's does
-                    let (StreamReadError::Provider(cause), true) = (text_failure(error), sent)
-                    else {
-                        return Err(TextCompletionFailure::new(500, None, text));
-                    };
+                Err(StreamReadError::Provider(cause)) if sent => {
                     let redactor = Some(&executor.redactor);
-                    return failure_envelope(&cause, &named, &origin, redactor)
-                        .and_then(|envelope| serde_json::from_str(&envelope))
-                        .map_err(|source| TextCompletionFailure::internal(&source.to_string()));
+                    let frame = failure_envelope(&cause, &named, &origin, redactor)?;
+                    return serde_json::from_str(&frame).map_err(TextStreamFailure::from);
                 }
+                Err(error) => return Err(TextStreamFailure::Read(error)),
             };
+            let converted = serde_json::from_value(shaped_chunk(chunk, &named)?)?;
             sent = true;
-            let value = shaped_chunk(chunk, &named)
-                .map_err(|source| TextCompletionFailure::new(500, None, source.to_string()))?;
-            serde_json::from_value::<Json>(value)
-                .map_err(|source| TextCompletionFailure::new(500, None, source.to_string()))
+            Ok(converted)
         })
         .boxed();
-    Ok(TextStreamAnswer {
+    TextStreamAnswer {
         body,
         upstream_headers: answer.upstream_headers,
         upstream_time: answer.upstream_time,
-    })
+    }
 }
 
 async fn text_send(
@@ -263,12 +266,8 @@ async fn text_send(
     streamed: bool,
 ) -> Result<CompletionCallAnswer, TextCompletionFailure> {
     let execution = &calls.execution;
-    let agent_hosts = &calls
-        .state
-        .config
-        .sections
-        .compatible_provider_settings
-        .agent_hosts;
+    let settings = &calls.state.config.sections.compatible_provider_settings;
+    let agent_hosts = &settings.agent_hosts;
     let transport = execution.text_transport(&call.deployment, call.request, streamed, agent_hosts);
     let built = transport.await.map_err(bridge_failure)?;
     let mut logger = TracingCompletionLog;

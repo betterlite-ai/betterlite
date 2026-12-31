@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::body::Bytes;
-use betterlite_core::message_utilities::response_streams::StreamError;
+use betterlite_core::operation::text_stream::TextStreamFailure;
 use betterlite_models::decisions::Json;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
 use futures_util::StreamExt as _;
@@ -17,7 +17,7 @@ use super::pump::FrameSource;
 
 // the text wrapper's chunks as the route's SSE frames
 pub(super) struct ChunkFrames {
-    pub(super) body: BoxStream<'static, Result<Json, StreamError>>,
+    pub(super) body: BoxStream<'static, Result<Json, TextStreamFailure>>,
     // a stepped call's end of stream, logged once the body drains without an error
     pub(super) end: Option<Arc<StreamExits>>,
 }
