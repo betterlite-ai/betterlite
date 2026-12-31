@@ -332,24 +332,55 @@ async fn default_key_azure_bridge_uses_resolved_provider(
     assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }
 
+const DIRECT: &str = r#""api_base":"BASE","#;
+
 #[rstest]
-#[case::direct("mistral-large-latest", r#""api_base":"BASE","#)]
-#[case::fixed("gpt-4o", ROUTED)]
+#[case::direct("gpt-4o", "mistral-large-latest", DIRECT, "azure", false)]
+#[case::fixed("gpt-4o", "gpt-4o", ROUTED, "azure", false)]
+#[case::direct_flag("gpt-4o", "mistral-large-latest", DIRECT, "azure_ai", true)]
+#[case::fixed_flag("azure/gpt-4o", "azure/gpt-4o", ROUTED, "openai", true)]
 #[tokio::test]
-async fn default_key_explicit_azure_dispatch(#[case] model: &str, #[case] fields: &str) {
+async fn default_key_explicit_azure_dispatch(
+    #[case] startup: &str,
+    #[case] model: &str,
+    #[case] fields: &str,
+    #[case] provider: &str,
+    #[case] azure: bool,
+) {
     let mock = upstream();
     let base = format!("http://{}", mock.address);
-    let state = server(&format!("model: gpt-4o, api_base: '{base}'"), &[]);
+    let state = server(&format!("model: {startup}, api_base: '{base}'"), &[]);
     let parts = router_completion(&state).unwrap().completion.parts;
     let extra = fields.replace("BASE", &base);
     let request = serde_json::from_str(&format!(
-        r#"{{"model":"{model}",{extra}"custom_llm_provider":"azure","api_key":"own","api_version":"2024-06-01","messages":[{{"role":"user","content":"hi"}}]}}"#
+        r#"{{"model":"{model}",{extra}"azure":{azure},"custom_llm_provider":"{provider}","api_key":"own","api_version":"2024-06-01","messages":[{{"role":"user","content":"hi"}}]}}"#
     )).unwrap();
     parts.async_target.call(request, None).await.unwrap();
     let sent = mock.finish().unwrap();
-    let path = format!("POST /openai/deployments/{model}/chat/completions");
+    let name = model.strip_prefix("azure/").unwrap_or(model);
+    let path = format!("POST /openai/deployments/{name}/chat/completions");
     assert!(sent.line.starts_with(&path), "{}", sent.line);
     assert_header(&sent.head, "api-key: own");
+}
+
+#[tokio::test]
+async fn default_key_openai_override_drops_xai_oauth() {
+    let mock = upstream();
+    let params = format!(
+        "model: xai/grok-4, use_xai_oauth: true, api_key: own, api_base: 'http://{}/v1'",
+        mock.address
+    );
+    let state = server(&params, &[]);
+    assert!(state.executor.deployments[0].use_xai_oauth);
+    let parts = router_completion(&state).unwrap().completion.parts;
+    let request = serde_json::from_str(
+        r#"{"model":"xai/grok-4","custom_llm_provider":"openai","model_info":{"id":"startup"},"messages":[{"role":"user","content":"hi"}]}"#,
+    ).unwrap();
+    parts.async_target.call(request, None).await.unwrap();
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert_header(&sent.head, "Authorization: Bearer own");
+    assert!(!sent.body.contains("use_xai_oauth"));
 }
 
 #[rstest]

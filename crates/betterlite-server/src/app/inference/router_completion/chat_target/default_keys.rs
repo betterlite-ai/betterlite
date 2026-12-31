@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
-use std::slice;
 use std::sync::Arc;
 
-use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_config::types::ModelDeployment;
 use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
@@ -18,10 +16,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::JoinSet;
 
 use super::super::identity::r#override;
-use super::{ChatTarget, model_info_id, row_error, row_of};
+use super::{ChatTarget, model_info_id, row_error};
 use crate::app::inference::completion_target::targets::Attempt;
-use crate::server::chat_setup::entry::EntrySections;
-use crate::server::chat_setup::vertex_embedding::apply_pins;
+use crate::server::chat_setup::entry::{EntrySections, RowError};
 
 mod tests;
 
@@ -65,6 +62,11 @@ impl ChatTarget {
     async fn prepare(mut self, mut request: RequestMap) -> Result<(Self, RequestMap), CallError> {
         let mut jobs = JoinSet::new();
         jobs.spawn_blocking(move || {
+            let azure = matches!(request.get("azure"), Some(Json::Bool(true)));
+            if azure || text(&request, "deployment_id").is_some() {
+                let provider = Json::Text("azure".to_owned());
+                request.insert("custom_llm_provider".to_owned(), provider);
+            }
             if let Some(Json::Text(org)) = request.get("organization") {
                 Arc::make_mut(&mut self.rows).defaults.organization = Some(org.clone());
             }
@@ -93,14 +95,18 @@ impl ChatTarget {
     }
 
     // Only the original row distinguishes configured credentials from the environment defaults filled at startup.
-    pub(super) fn refresh(
+    pub(super) fn startup_attempt(
         &self,
-        picked: &mut ChatDeployment,
-        original: &(ModelDeployment, EntrySections),
+        found: &ChatDeployment,
         request: &RequestMap,
-        environment: &dyn EnvironmentLookup,
-    ) -> Result<(), CallError> {
-        let (mut row, mut sections) = original.clone();
+        original: Option<&(ModelDeployment, EntrySections)>,
+        environment: Option<&dyn EnvironmentLookup>,
+    ) -> Result<ChatDeployment, CallError> {
+        let mut picked = r#override::for_attempt(found, request)?;
+        let (Some(inputs), Some(lookup)) = (original, environment) else {
+            return Ok(picked);
+        };
+        let (mut row, mut sections) = inputs.clone();
         if let Some(provider) = text(request, "custom_llm_provider") {
             provider.clone_into(sections.custom_llm_provider.get_or_insert_default());
         }
@@ -110,47 +116,30 @@ impl ChatTarget {
         }
         let fresh = self
             .rows
-            .resolve_in(&row, sections, environment)
+            .resolve_in(&row, sections, lookup)
             .map_err(|error| row_error(&self.client, &row.model_name, error, true))?;
         picked.provider = fresh.provider;
+        picked.use_xai_oauth = fresh.use_xai_oauth;
         picked.api_key = fresh.api_key;
         picked.organization = fresh.organization;
         // The validated base has already lost its query and userinfo. Keep both with their new endpoint.
         picked.api_base = fresh.api_base;
         picked.endpoint = fresh.endpoint;
         picked.authorization = fresh.authorization;
-        Ok(())
+        Ok(picked)
     }
 
-    pub(super) fn rebuild(
+    pub(super) fn resolve_row(
         &self,
-        request: &RequestMap,
-        change: Option<(String, RequestMap)>,
-        matching: Option<&ChatDeployment>,
+        row: &ModelDeployment,
+        params: &RequestMap,
         environment: Option<&dyn EnvironmentLookup>,
-    ) -> Result<ChatDeployment, CallError> {
-        let wanted = model_info_id(request);
-        let (model, arguments) = change.unzip();
-        let params = arguments.as_ref().unwrap_or(request);
-        let mut row = row_of(request, wanted, model);
-        // An object without an id leaves generation to ChatDeployment, even when it is empty.
-        if !matches!(request.get("model_info"), Some(Json::Object(_))) {
-            row.model_info.id = Some(self.direct_key(params, &row.litellm_params)?);
-        }
-        let result = match environment {
+    ) -> Result<ChatDeployment, RowError> {
+        match environment {
             Some(lookup) => EntrySections::of_row(params, &self.rows.environment)
-                .and_then(|sections| self.rows.resolve_in(&row, sections, lookup)),
-            None => self.rows.resolve(&row, params),
-        };
-        let mut rebuilt = result
-            .map_err(|error| row_error(&self.client, &row.model_name, error, wanted.is_some()))?;
-        if let Some(found) = matching {
-            r#override::apply_parameters(&mut rebuilt, found, request)?;
-            let mut pins = VertexPins::default();
-            pins.deployments.push(PinParams(request.clone()));
-            apply_pins(slice::from_mut(&mut rebuilt), &pins);
+                .and_then(|sections| self.rows.resolve_in(row, sections, lookup)),
+            None => self.rows.resolve(row, params),
         }
-        Ok(rebuilt)
     }
 }
 

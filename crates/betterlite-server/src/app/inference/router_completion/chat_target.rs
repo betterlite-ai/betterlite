@@ -2,10 +2,12 @@ mod default_keys;
 mod sdk;
 pub(crate) mod tests;
 
+use std::slice;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
@@ -26,6 +28,7 @@ use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick,
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
+use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
 use crate::state::ServerState;
 
@@ -162,13 +165,26 @@ impl ChatTarget {
         let declared = original.and_then(|(_, sections)| sections.custom_llm_provider.as_deref());
         let change = r#override::resolution_override(self, request, matching, declared);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
-            let mut copy = r#override::for_attempt(found, request)?;
-            if let (Some(lookup), Some(inputs)) = (environment, original) {
-                self.refresh(&mut copy, inputs, request, lookup)?;
-            }
-            copy
+            self.startup_attempt(found, request, original, environment)?
         } else {
-            self.rebuild(request, change, matching, environment)?
+            let (model, arguments) = change.unzip();
+            let params = arguments.as_ref().unwrap_or(request);
+            let mut row = row_of(request, wanted, model);
+            // An object without an id leaves generation to ChatDeployment, even when it is empty.
+            if !matches!(request.get("model_info"), Some(Json::Object(_))) {
+                row.model_info.id = Some(self.direct_key(params, &row.litellm_params)?);
+            }
+            let result = self.resolve_row(&row, params, environment);
+            let mut rebuilt = result.map_err(|error| {
+                row_error(&self.client, &row.model_name, error, wanted.is_some())
+            })?;
+            if let Some(found) = matching {
+                r#override::apply_parameters(&mut rebuilt, found, request)?;
+                let mut pins = VertexPins::default();
+                pins.deployments.push(PinParams(request.clone()));
+                apply_pins(slice::from_mut(&mut rebuilt), &pins);
+            }
+            rebuilt
         };
         if wanted.is_some() {
             sdk::apply_timeout(request, &mut picked)?;
