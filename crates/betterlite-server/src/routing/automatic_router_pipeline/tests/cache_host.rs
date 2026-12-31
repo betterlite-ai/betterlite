@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::proxy_router::router::ProxyRouter;
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -54,17 +55,27 @@ const OPEN_KEY: &str = r#"{"api_key":"sk-open"}"#;
 const LIMITED_KEY: &str = r#"{"api_key":"sk-limited","models":["other"]}"#;
 const ADMIN: &str = r#"{"api_key":"sk-admin","user_role":"proxy_admin"}"#;
 
-// can_serve's answer; None is a probe the router fails
+// Fixed answers one verdict, and None is a probe the router fails. Team and Other script the shadowed-group and collision cases.
 #[derive(Clone, Copy)]
-struct Probe(Option<bool>);
+enum Probe {
+    Fixed(Option<bool>),
+    Team { team_available: bool },
+    Other,
+}
 
 #[async_trait]
 impl GroupEligibility for Probe {
     async fn can_serve(&self, probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
-        self.0.ok_or_else(|| EligibilityError::Unknown {
-            model_group: probe.model_group.to_owned(),
-            message: "the probe failed".to_owned(),
-        })
+        match self {
+            Self::Fixed(verdict) => verdict.ok_or_else(|| EligibilityError::Unknown {
+                model_group: probe.model_group.to_owned(),
+                message: "the probe failed".to_owned(),
+            }),
+            Self::Team { team_available } => {
+                Ok(probe.model_group != "shadowed" || !*team_available)
+            }
+            Self::Other => Ok(true),
+        }
     }
 }
 
@@ -76,11 +87,33 @@ impl DeploymentHealth for Probe {
         caller: &UserAPIKeyAuth,
         probe: EligibilityProbe<'_>,
     ) -> Result<Vec<DeploymentSpec>, RouterError> {
-        match self.0 {
-            Some(true) => deployments_for_request(router, probe.model_group, caller)
+        match self {
+            Self::Fixed(Some(false)) => Ok(Vec::new()),
+            Self::Fixed(None) => Err(RouterError::from("failed probe".to_owned())),
+            Self::Fixed(Some(true)) => deployments_for_request(router, probe.model_group, caller)
                 .map_err(|error| RouterError::from(error.to_string())),
-            Some(false) => Ok(Vec::new()),
-            None => Err(RouterError::from("failed probe".to_owned())),
+            Self::Team { team_available } => {
+                assert!(probe.health_check_probe);
+                let mut rows = deployments_for_request(router, probe.model_group, caller).unwrap();
+                if probe.model_group == "shadowed" {
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0].id(), Some("team"));
+                    if !*team_available {
+                        rows.clear();
+                    }
+                }
+                Ok(rows)
+            }
+            Self::Other => {
+                assert_eq!(team_id(caller), Some("t1"));
+                let target = match probe.model_group {
+                    "shadowed" => "global",
+                    "collision" => "collision",
+                    _ => panic!("unexpected health probe"),
+                };
+                let catalog = router.catalog_snapshot();
+                Ok(vec![catalog.models[catalog.id_index[target]].clone()])
+            }
         }
     }
 }
@@ -204,7 +237,7 @@ async fn automatic_router_pipeline_behaviors(#[case] proxy: Proxy, #[case] expec
     let config = loaded();
     let gathered = sources(proxy, &config).await;
     let tiers = tiers();
-    let probe = Probe(Some(true));
+    let probe = Probe::Fixed(Some(true));
     let marked: &dyn CallCompaction = &Marked;
     let request = CallContext {
         routing: CacheRoutingConfig {
@@ -234,26 +267,26 @@ async fn automatic_router_pipeline_behaviors(#[case] proxy: Proxy, #[case] expec
 
 // deployments_for_request's alias, team and admin scopes, and the health probe over the same scope
 #[rstest]
-#[case::global(OPEN_KEY, Probe(Some(true)), "chat", &["chat"], &["chat"])]
-#[case::alias_target(OPEN_KEY, Probe(Some(true)), "alias", &["chat"], &["chat"])]
-#[case::admin_keeps_global(ADMIN, Probe(Some(true)), "chat", &["chat"], &["chat"])]
-#[case::team_model_hidden(OPEN_KEY, Probe(Some(true)), "team-only", &[], &[])]
+#[case::global(OPEN_KEY, Probe::Fixed(Some(true)), "chat", &["chat"], &["chat"])]
+#[case::alias_target(OPEN_KEY, Probe::Fixed(Some(true)), "alias", &["chat"], &["chat"])]
+#[case::admin_keeps_global(ADMIN, Probe::Fixed(Some(true)), "chat", &["chat"], &["chat"])]
+#[case::team_model_hidden(OPEN_KEY, Probe::Fixed(Some(true)), "team-only", &[], &[])]
 #[case::admin_across_teams(
     r#"{"api_key":"sk-admin","team_id":"","user_role":"proxy_admin"}"#,
-    Probe(Some(true)),
+    Probe::Fixed(Some(true)),
     "team-only",
     &["team-internal"],
     &["team-internal"],
 )]
 #[case::other_team_admin(
     r#"{"api_key":"sk-admin","team_id":"t2","user_role":"proxy_admin"}"#,
-    Probe(Some(true)),
+    Probe::Fixed(Some(true)),
     "team-only",
     &[],
     &[],
 )]
-#[case::refused_probe(OPEN_KEY, Probe(Some(false)), "chat", &["chat"], &[])]
-#[case::failed_probe(OPEN_KEY, Probe(None), "chat", &["chat"], &[])]
+#[case::refused_probe(OPEN_KEY, Probe::Fixed(Some(false)), "chat", &["chat"], &[])]
+#[case::failed_probe(OPEN_KEY, Probe::Fixed(None), "chat", &["chat"], &[])]
 #[tokio::test]
 async fn automatic_router_pipeline_boundaries(
     #[case] identity: &str,
@@ -296,7 +329,7 @@ pub(super) fn hook<'call>(
         router,
         caller,
         surface,
-        eligibility: &Probe(Some(true)),
+        eligibility: &Probe::Fixed(Some(true)),
         compaction: None,
         model_hop_armed: false,
         on_decision: None,
@@ -429,7 +462,7 @@ async fn cache_checks_share_the_authenticated_caller(#[case] bucket: &str) {
             tiers: &tiers,
             features: &[],
         },
-        eligibility: &Probe(Some(true)),
+        eligibility: &Probe::Fixed(Some(true)),
         compaction: None,
     };
     let host = ProxyCacheHost::new(&gathered, context);
@@ -565,38 +598,6 @@ async fn live_hook_compares_authenticated_cache_costs(
     assert_eq!(decision["cause"], Json::Text(cause.to_owned()));
 }
 
-struct TeamHealth {
-    team_available: bool,
-}
-
-#[async_trait]
-impl GroupEligibility for TeamHealth {
-    async fn can_serve(&self, probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
-        Ok(probe.model_group != "shadowed" || !self.team_available)
-    }
-}
-
-#[async_trait]
-impl DeploymentHealth for TeamHealth {
-    async fn healthy_for(
-        &self,
-        router: &ProxyRouter,
-        auth: &UserAPIKeyAuth,
-        probe: EligibilityProbe<'_>,
-    ) -> Result<Vec<DeploymentSpec>, RouterError> {
-        assert!(probe.health_check_probe);
-        let mut rows = deployments_for_request(router, probe.model_group, auth).unwrap();
-        if probe.model_group == "shadowed" {
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].id(), Some("team"));
-            if !self.team_available {
-                rows.clear();
-            }
-        }
-        Ok(rows)
-    }
-}
-
 #[rstest]
 #[case::unhealthy_team_healthy_global(false, "fallback")]
 #[case::healthy_team_unhealthy_global(true, "shadowed")]
@@ -611,7 +612,7 @@ async fn placement_uses_the_callers_team_health(#[case] team_available: bool, #[
     let router = state.shared.router.get().unwrap();
     let auth = caller(r#"{"api_key":"sk-open","team_id":"t1"}"#);
     let mut service = hook(&state, &router, Surface::Chat, Some(&auth));
-    let health = TeamHealth { team_available };
+    let health = Probe::Team { team_available };
     service.eligibility = &health;
     let messages: Vec<Message> =
         serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
@@ -629,36 +630,6 @@ async fn placement_uses_the_callers_team_health(#[case] team_available: bool, #[
         .unwrap()
         .unwrap();
     assert_eq!(pick.model, model);
-}
-
-struct OtherHealthy;
-
-#[async_trait]
-impl GroupEligibility for OtherHealthy {
-    async fn can_serve(&self, _probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
-        Ok(true)
-    }
-}
-
-#[async_trait]
-impl DeploymentHealth for OtherHealthy {
-    async fn healthy_for(
-        &self,
-        router: &ProxyRouter,
-        auth: &UserAPIKeyAuth,
-        probe: EligibilityProbe<'_>,
-    ) -> Result<Vec<DeploymentSpec>, RouterError> {
-        use betterlite_auth::resolved_key::auth::readers::team_id;
-
-        assert_eq!(team_id(auth), Some("t1"));
-        let target = match probe.model_group {
-            "shadowed" => "global",
-            "collision" => "collision",
-            _ => panic!("unexpected health probe"),
-        };
-        let catalog = router.catalog_snapshot();
-        Ok(vec![catalog.models[catalog.id_index[target]].clone()])
-    }
 }
 
 #[rstest]
@@ -690,7 +661,7 @@ router_settings:
                 tiers: &tiers,
                 features: &[],
             },
-            eligibility: &OtherHealthy,
+            eligibility: &Probe::Other,
             compaction: None,
         },
     );
