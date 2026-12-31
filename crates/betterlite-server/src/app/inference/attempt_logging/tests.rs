@@ -207,7 +207,11 @@ fn stamp_masks_a_query_key_without_a_picked_deployment(#[case] call_type: Option
 #[case::generate_content("agenerate_content", Some("agenerate_content"))]
 #[case::generate_stream("agenerate_content_stream", Some("agenerate_content_stream"))]
 #[case::passthrough("allm_passthrough_route", Some("allm_passthrough_route"))]
+#[case::realtime("_arealtime", Some("_arealtime"))]
+#[case::websocket("_aresponses_websocket", None)]
 #[case::blocking_embedding("embedding", None)]
+#[case::image_generation("aimage_generation", None)]
+#[case::rerank("arerank", None)]
 #[case::file_delete("afile_delete", None)]
 fn stamp_marks_the_async_call_types(#[case] call_type: &str, #[case] flag: Option<&str>) {
     let (attempts, _) = recording(&state_for(&empty_config()));
@@ -221,6 +225,33 @@ fn stamp_marks_the_async_call_types(#[case] call_type: &str, #[case] flag: Optio
     }
     assert_eq!(is_sync_litellm_request(params), flag.is_none());
     assert_eq!(sent, attempt());
+}
+
+#[test]
+fn async_text_completion_sets_its_own_marker() {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let mut sent = attempt();
+    sent.insert("acompletion".to_owned(), Json::Bool(false));
+    attempts
+        .stamp(&handle, &sent, Some("atext_completion"))
+        .unwrap();
+    let state = handle.state.lock().unwrap();
+    assert_eq!(
+        state.litellm_params.get("acompletion"),
+        Some(&Json::Bool(true))
+    );
+}
+
+#[test]
+fn an_unknown_call_type_is_rejected_before_stamping() {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let failure = attempts
+        .stamp(&handle, &attempt(), Some("unknown_call"))
+        .unwrap_err();
+    assert!(class_message(&failure.class).contains("unknown_call"));
+    assert_eq!(handle.state.lock().unwrap().model, "gpt-4o");
 }
 
 #[rstest]

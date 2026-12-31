@@ -1,3 +1,4 @@
+mod call;
 pub(crate) mod tests;
 
 use std::sync::{Arc, PoisonError};
@@ -19,8 +20,10 @@ use betterlite_sdk::call_wrapper::error::{
 };
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::router_call_types::RouterCallType;
 use chrono::{DateTime, FixedOffset};
 
+use self::call::AttemptCall;
 use crate::app::inference::failure_logging::FailureExit;
 
 // The @client wrapper's two steps around one router attempt, over the failure exit the router assembly holds.
@@ -37,7 +40,8 @@ impl AttemptLogging {
         call_type: Option<&str>,
     ) -> Result<DateTime<FixedOffset>, CallError> {
         let started = self.exit.runtime.clock.now();
-        write_attempt(handle, request, call_type)?;
+        let called = call_type.map(AttemptCall::from_name).transpose()?;
+        write_attempt(handle, request, called)?;
         Ok(started)
     }
 
@@ -83,7 +87,7 @@ pub(in crate::app::inference) fn record_attempt(
 fn write_attempt(
     handle: &LoggingHandle,
     request: &RequestMap,
-    call_type: Option<&str>,
+    call_type: Option<AttemptCall>,
 ) -> Result<(), CallError> {
     // update_environment_variables keeps the object's model when a direct call, such as a vector store call, passes none
     let model = match request.get("model") {
@@ -108,28 +112,18 @@ fn write_attempt(
         .map_err(|error| CallError::from(plain_error(&error.to_string())))
 }
 
-// the flag each async litellm function sets before its sync body runs, so a failure skips the sync custom loggers
-fn async_flag(call_type: &str) -> Option<&'static str> {
-    match call_type {
-        "aembedding" => Some("aembedding"),
-        "acompletion" | "atext_completion" => Some("acompletion"),
-        "aresponses" => Some("aresponses"),
-        "atranscription" => Some("atranscription"),
-        "agenerate_content" => Some("agenerate_content"),
-        "agenerate_content_stream" => Some("agenerate_content_stream"),
-        "allm_passthrough_route" => Some("allm_passthrough_route"),
-        _ => None,
-    }
-}
-
 // what a generic call type's litellm function passes update_environment_variables beside the router's merged kwargs
-fn generic_attempt(environment: &mut SetupEnvironment, request: &RequestMap, call_type: &str) {
+fn generic_attempt(
+    environment: &mut SetupEnvironment,
+    request: &RequestMap,
+    call_type: AttemptCall,
+) {
     let params = &mut environment.litellm_params;
-    if let Some(flag) = async_flag(call_type) {
+    if let Some(flag) = call_type.async_flag() {
         params.insert(flag.to_owned(), Json::Bool(true));
     }
     // responses/main.py logs the router's litellm_metadata in place of the caller's metadata
-    if matches!(call_type, "aresponses" | "responses")
+    if let AttemptCall::Routed(RouterCallType::Aresponses | RouterCallType::Responses) = call_type
         && let Some(routed @ Json::Object(_)) = request.get("litellm_metadata")
     {
         params.insert("metadata".to_owned(), routed.clone());
@@ -183,7 +177,7 @@ fn logged_proxy_request(request: &RequestMap) -> Json {
 fn attempt_environment(
     model: Option<String>,
     request: &RequestMap,
-    call_type: Option<&str>,
+    call_type: Option<AttemptCall>,
 ) -> SetupEnvironment {
     let missing_model = model.is_none();
     let mut environment = setup_environment(model.unwrap_or_default(), request);
@@ -204,6 +198,11 @@ fn attempt_environment(
     // Chat provider resolution can fail before the SDK has an environment to log.
     if call_type.is_none() {
         set_provider(&mut environment, Json::Null);
+        if let Some(value) = request.get("acompletion") {
+            environment
+                .litellm_params
+                .insert("acompletion".to_owned(), value.clone());
+        }
     }
     let private = matches!(request.get("no-log"), Some(Json::Bool(true)));
     let params = &mut environment.litellm_params;
@@ -212,9 +211,6 @@ fn attempt_environment(
         "proxy_server_request".to_owned(),
         logged_proxy_request(request),
     );
-    if let Some(value) = request.get("acompletion") {
-        params.insert("acompletion".to_owned(), value.clone());
-    }
     environment
 }
 
