@@ -37,6 +37,7 @@ description: |-
   parameters and headers survive for requests within the limits.
 scope:
   paths:
+    - "crates/betterlite-openai/src/chat/deployment/tests.rs"
     - "crates/betterlite-provider/src/azure_dispatch.rs"
     - "crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs"
     - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway/params.rs"
