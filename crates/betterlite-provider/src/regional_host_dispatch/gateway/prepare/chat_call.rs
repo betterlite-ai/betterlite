@@ -25,19 +25,16 @@ pub(super) fn gateway_chat(
     let messages: Vec<Message> = convert(&operation.request.messages).map_err(dispatch_error)?;
     let optional = options(regional, &fields.params, deployment, catalog, stream)?;
     let named = stream.unwrap_or(false);
-    let supplied = if matches!(regional, Regional::Gigachat) {
-        operation.request.supplied_headers()
-    } else {
-        operation.request.caller_headers()
-    }
-    .map_err(supplied_error)?;
+    let delayed = matches!(regional, Regional::Gigachat);
+    let request_headers = operation.request.immediate_headers(delayed);
+    let supplied = request_headers.map_err(supplied_error)?;
     let input = DispatchedInput {
         messages: &messages,
         optional: &optional,
         headers: supplied.as_ref(),
     };
     let mut call = dispatched(regional, &input, deployment, named)?;
-    let prepared = if matches!(regional, Regional::Gigachat) {
+    let prepared = if delayed {
         let text_headers = TextHeaders::current().filter(|text| !text.merged.is_empty());
         if text_headers.is_some() {
             // Explicit caller headers take the place of the configured fallback.

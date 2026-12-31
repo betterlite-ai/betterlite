@@ -26,7 +26,7 @@ use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::operation::OperationError;
 use crate::prepared::TextHeaders;
 use crate::prepared::body;
-use crate::prepared::body::headers::insert_sources;
+use crate::prepared::body::headers::{insert_sources, mark_sensitive};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::regional_host_dispatch::context::CallLogging;
@@ -35,7 +35,6 @@ use crate::regional_host_dispatch::gigachat::{
     self, GigachatFilesSettings, GigachatTokenBearer, LiveCall, live_call,
 };
 use crate::regional_host_dispatch::logging as regional_logging;
-use betterlite_openai::request::is_credential_header;
 
 use self::posting::{Posted, logged};
 use super::runtime::RegionalRuntime;
@@ -183,15 +182,15 @@ pub(super) fn build_outbound(
         let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
             failure(format!("the header name {name} cannot be sent: {source}"))
         })?;
-        let mut header_value = HeaderValue::try_from(value.as_str()).map_err(|source| {
+        let header_value = HeaderValue::try_from(value.as_str()).map_err(|source| {
             OperationError::InvalidHeader {
                 name: name.clone(),
                 source,
             }
         })?;
-        header_value.set_sensitive(is_credential_header(header_name.as_str()));
         headers.insert(header_name, header_value);
     }
+    mark_sensitive(&mut headers);
     let body =
         serde_json::to_vec(&request.body).map_err(|source| OperationError::Encode { source })?;
     Ok(OutboundRequest {

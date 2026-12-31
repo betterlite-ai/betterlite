@@ -1,4 +1,5 @@
-use crate::prepared::body::headers::OrderedHeaders;
+use crate::prepared::TextHeaders;
+use crate::prepared::body::headers::{OrderedHeaders, sources::generated_sources};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Error as IoError;
@@ -58,6 +59,16 @@ pub struct ChatCall {
     // the text route names itself in the passthrough, and the Ollama prompt then comes from the messages' text
     pub(super) text_completion: bool,
     pub(super) request: ChatRequest,
+}
+
+pub(super) fn chat_headers(resolved: Option<BTreeMap<String, String>>) -> OrderedHeaders<'static> {
+    let mut headers = TextHeaders::current()
+        .map(|text| text.sources())
+        .unwrap_or_default();
+    for (name, value) in generated_sources(resolved.unwrap_or_default()) {
+        headers.entry(name).or_insert(value);
+    }
+    headers
 }
 
 impl fmt::Debug for ChatCall {

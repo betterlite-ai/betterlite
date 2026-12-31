@@ -23,10 +23,9 @@ use betterlite_openai::text_completion_execution::http::headers::{HeaderSecret, 
 use betterlite_openai::text_completion_execution::request::check_size;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use http::HeaderMap;
+use opentelemetry::{Context, context::FutureExt as _};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Error as JsonError;
-
-use opentelemetry::{Context, context::FutureExt as _};
 use std::sync::{Arc, Weak};
 
 // A delayed send can keep its headers alive without extending the lifetime of a saved context.
@@ -75,26 +74,24 @@ impl TextHeaders {
         defaults: Option<&Headers>,
     ) -> Result<Self, CompletionFailure> {
         let provided = request.extra_headers.as_ref();
+        let scoped = &request.scoped_headers;
         let merged = if let Some(headers) = defaults
             && params.contains_key("provider_affinity_header")
             && provider != "text-completion-inception"
-            && request
-                .scoped_headers
+            && scoped
                 .prepare(provided, &Params::new(), provider)?
                 .is_empty()
         {
             configured(headers, params)?
         } else {
-            request.scoped_headers.prepare(provided, params, provider)?
+            scoped.prepare(provided, params, provider)?
         };
         let mut lengths = merged
             .iter()
             .map(|(name, value)| name.len().saturating_add(value.0.expose_secret().len()));
         check_size("extra_headers", lengths.clone())?;
-        if lengths
-            .try_fold(0x0000_F000_usize, usize::checked_sub)
-            .is_none()
-        {
+        let remaining = lengths.try_fold(0x0000_F000_usize, usize::checked_sub);
+        if remaining.is_none() {
             return Err(CompletionFailure {
                 status: 400,
                 error_type: Some(String::from("invalid_request_error")),
@@ -157,9 +154,17 @@ impl TextHeaders {
 pub(crate) trait CallerHeaders {
     fn caller_entries(&self) -> Result<HeaderEntries, JsonError>;
     fn caller_headers(&self) -> Result<Option<Headers>, JsonError>;
+    fn immediate_headers(&self, delayed: bool) -> Result<Option<Headers>, JsonError>;
 }
 
 impl CallerHeaders for ChatRequest {
+    fn immediate_headers(&self, delayed: bool) -> Result<Option<Headers>, JsonError> {
+        if delayed {
+            return self.supplied_headers();
+        }
+        self.caller_headers()
+    }
+
     fn caller_entries(&self) -> Result<HeaderEntries, JsonError> {
         let Some(text) = TextHeaders::current() else {
             return self.supplied_header_entries();

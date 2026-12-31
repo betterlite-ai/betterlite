@@ -38,14 +38,10 @@ pub(super) fn text_headers(
     provider: &str,
     defaults: Option<&Headers>,
 ) -> Result<TextHeaders, TextCompletionFailure> {
+    const AFFINITY_FIELDS: &str =
+        "session_id litellm_session_id provider_affinity_header metadata litellm_metadata";
     let mut params = Params::new();
-    for key in [
-        "session_id",
-        "litellm_session_id",
-        "provider_affinity_header",
-        "metadata",
-        "litellm_metadata",
-    ] {
+    for key in AFFINITY_FIELDS.split_whitespace() {
         if let Some(value) = request.passthrough.get(key) {
             let item = serde_json::from_value(value.clone())
                 .map_err(|error| TextCompletionFailure::new(400, None, error.to_string()))?;

@@ -102,10 +102,9 @@ fn prepared(
         insert_sources(&mut plan.http.headers, headers.sources())?;
         return Ok(compose::prepared_request(plan));
     }
-    Ok(compose::prepared_request(compose::prepare(
-        composition,
-        request,
-    )?))
+    compose::prepare(composition, request)
+        .map(compose::prepared_request)
+        .map_err(OperationError::from)
 }
 // LiteLLM's router passes its own stream default to a routed chat, so the chat body always carries the key
 fn call_request(

@@ -1,5 +1,4 @@
-use crate::prepared::TextHeaders;
-use crate::prepared::body::headers::{CallerHeaders as _, sources::generated_sources};
+use crate::prepared::body::headers::CallerHeaders as _;
 use betterlite_openai::request::HeaderEntries;
 use std::collections::BTreeMap;
 
@@ -30,7 +29,7 @@ use crate::self_hosted_dispatch::context::{
 };
 use crate::self_hosted_dispatch::handler::{ChatCompletionHandler, HandlerError};
 use crate::self_hosted_dispatch::logging;
-use crate::self_hosted_dispatch::native::{ChatCall, NativeCall};
+use crate::self_hosted_dispatch::native::{ChatCall, NativeCall, chat_headers};
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::transform_retry::TransformRetry;
 
@@ -71,12 +70,9 @@ pub(super) fn prepare(
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let request = &operation.request;
-    let caller_headers = if member.is_native() {
-        request.supplied_headers()
-    } else {
-        request.caller_headers()
-    }
-    .map_err(supplied_error)?;
+    let caller_headers = request
+        .immediate_headers(member.is_native())
+        .map_err(supplied_error)?;
     let resolved = prepare.resolved(&optional, &messages, caller_headers.as_ref())?;
     if member.is_native() {
         return Ok(native_request(prepare, operation, messages, resolved));
@@ -106,19 +102,13 @@ fn native_request(
     messages: Vec<Message>,
     resolved: Resolved,
 ) -> PreparedRequest {
-    let mut headers = TextHeaders::current()
-        .map(|text| text.sources())
-        .unwrap_or_default();
-    for (name, value) in generated_sources(resolved.headers.unwrap_or_default()) {
-        headers.entry(name).or_insert(value);
-    }
     let call = ChatCall {
         member: prepare.member,
         model: prepare.deployment.model.clone(),
         client_model: operation.request.model.clone(),
         stream: prepare.stream,
         api_base: resolved.api_base,
-        headers,
+        headers: chat_headers(resolved.headers),
         optional_params: resolved.optional_params,
         messages,
         timeout: prepare.deployment.timeout,

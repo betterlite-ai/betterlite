@@ -59,14 +59,11 @@ impl Prepared {
         let mut call = self.completion.clone();
         call.headers = TextHeaders::wire_values(&text.merged).into_iter().collect();
         environment::validate(&mut call, inputs.runtime, inputs.index, inputs.deployment)?;
-        wire::request(
-            &self.shared,
-            &Inputs {
-                call: &call,
-                ..*inputs
-            },
-        )
-        .await
+        let signing = Inputs {
+            call: &call,
+            ..*inputs
+        };
+        wire::request(&self.shared, &signing).await
     }
 
     pub(crate) fn buffered_result(
