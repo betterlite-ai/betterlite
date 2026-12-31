@@ -1,19 +1,25 @@
+use std::collections::BTreeMap;
+
 use betterlite_context::non_default_params::Params;
-use betterlite_openai::openai_base_config::Headers;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::embedding::EmbeddingRequest;
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use betterlite_openai::request::passthrough_headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::operation::OperationError;
+use crate::azure_dispatch::{call_environment::PrepareWithSecrets as _, prepare_with_deployment};
+use crate::embedding_rerank_providers::{Common, embedding};
 use crate::operation::embedding::RowOptions;
+use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::body::authorization_value;
 use crate::prepared::body::convert;
 use crate::prepared::body::headers::supplied_error;
 use crate::prepared::body::headers::{deployment_source_headers, insert_headers, merged_sources};
 use crate::prepared::deployment::Deployment;
-use betterlite_openai::embedding::EmbeddingRequest;
-use betterlite_openai::request::passthrough_headers;
+use crate::provider::Provider;
 
 use super::call::{Composition, Resolved};
 use super::error::OpenAiProviderError;
@@ -144,6 +150,60 @@ impl Transport {
         })
     }
 
+    pub async fn prepare(
+        self,
+        (provider, slug): (&Provider, &str),
+        operation: &OperationRequest,
+        deployment: &mut Deployment,
+        catalog: &CatalogCapabilities,
+    ) -> Result<PreparedRequest, OperationError> {
+        if let Provider::Azure(adapter) = provider {
+            return prepare_with_deployment(adapter, operation, deployment, self).await;
+        }
+        if let Ok(id @ (ProviderId::Cohere | ProviderId::CohereChat)) = slug.parse()
+            && let OperationRequest::Embedding(input) = operation
+        {
+            provider.credentials(operation, deployment).await?;
+            return self.cohere(id, &input.request, deployment);
+        }
+        let prepared = provider
+            .prepare_with_secrets(operation, deployment, catalog)
+            .await?;
+        self.apply(prepared)
+    }
+
+    // Cohere consumes the headers while building its own request, before the HTTP call is sealed.
+    fn cohere(
+        &self,
+        provider: ProviderId,
+        request: &EmbeddingRequest,
+        deployment: &Deployment,
+    ) -> Result<PreparedRequest, OperationError> {
+        let runtime =
+            deployment
+                .regional
+                .as_ref()
+                .ok_or_else(|| OperationError::UnavailableAdapter {
+                    provider: provider.to_string(),
+                })?;
+        let settings = &runtime.embedding_rerank;
+        let common = Common {
+            provider,
+            model: &deployment.model,
+            api_key: deployment.api_key.as_ref(),
+            api_base: Some(deployment.api_base.as_str()).filter(|base| !base.is_empty()),
+            headers: Some(&self.headers),
+            extra_headers: &Headers::new(),
+            settings: &settings.provider,
+            host: &settings.host,
+            environment: &BTreeMap::new(),
+            timeout: deployment.timeout,
+        };
+        Ok(PreparedRequest::EmbeddingRerank(embedding::prepare(
+            &common, request,
+        )?))
+    }
+
     // main.py hands the OpenAI SDK the headers with extra_headers merged over them, which replace the SDK's own
     pub fn apply(self, mut prepared: PreparedRequest) -> Result<PreparedRequest, OperationError> {
         if let PreparedRequest::Embedding(chat) = &mut prepared {
@@ -161,6 +221,8 @@ const TYPED: [&str; 5] = ["model", "input", "dimensions", "user", "encoding_form
 pub(crate) enum Wire {
     OpenAi,
     Azure,
+    Cohere,
+    Mistral,
     Vertex,
     Standard,
 }
@@ -169,6 +231,9 @@ impl Wire {
     const fn passthrough(self) -> &'static [&'static str] {
         match self {
             Self::OpenAi => &["headers", "extra_headers", "encoding_format"],
+            Self::Cohere => &["encoding_format"],
+            // The Mistral adapter reads this list again, so a call override must still shadow the deployment list.
+            Self::Mistral => &["additional_drop_params"],
             Self::Azure => &[
                 "api_base",
                 "api_key",
@@ -198,6 +263,7 @@ impl Wire {
         sent.user = sent.user.filter(|_| returned.contains_key("user"));
         if !openai && !returned.contains_key("encoding_format") {
             sent.encoding_format = None;
+            sent.passthrough.shift_remove("encoding_format");
         }
         for (name, value) in returned {
             if !TYPED.contains(&name.as_str()) {

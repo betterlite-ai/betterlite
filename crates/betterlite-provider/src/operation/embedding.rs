@@ -8,7 +8,7 @@ use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::filters::filter_out_litellm_params;
 use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::cohere_embedding::SUPPORTED_OPENAI_PARAMS as COHERE;
@@ -19,6 +19,7 @@ use betterlite_openai::fireworks_ai_embedding::supported_openai_params as firewo
 use betterlite_openai::gigachat_embedding::SUPPORTED_OPENAI_PARAMS as GIGACHAT;
 use betterlite_openai::infinity_embedding::SUPPORTED_OPENAI_PARAMS as INFINITY;
 use betterlite_openai::jina_embedding::SUPPORTED_OPENAI_PARAMS as JINA;
+use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::nvidia_nim_embedding::SUPPORTED_OPENAI_PARAMS as NVIDIA_NIM;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::openrouter_embedding::SUPPORTED_OPENAI_PARAMS as OPENROUTER;
@@ -36,8 +37,9 @@ use serde_json::Error as JsonError;
 
 use self::Validation::{Config, Native};
 use super::OperationError;
-use crate::openai_dispatch::headers::Wire::{Azure, OpenAi, Standard, Vertex};
+use crate::openai_dispatch::headers::Wire::{Azure, Cohere, Mistral, OpenAi, Standard, Vertex};
 use crate::openai_dispatch::headers::{Transport, Wire};
+use crate::prepared::body::headers::supplied_error;
 use crate::prepared::body::{convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
 
@@ -49,6 +51,7 @@ const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api
     headers extra_headers drop_params additional_drop_params allowed_openai_params";
 
 // The model_list entry's embedding options; router.py spreads them under the call's kwargs, so a key the call sent wins.
+#[serde_with::skip_serializing_none]
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct RowOptions {
     #[serde(skip_serializing)]
@@ -57,7 +60,6 @@ pub struct RowOptions {
     pub encoding_format: Option<String>,
     #[serde(skip)]
     pub user: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_openai_params: Option<Vec<String>>,
     #[serde(skip_serializing)]
     pub default_headers: Option<Headers>,
@@ -65,12 +67,13 @@ pub struct RowOptions {
     pub headers: Option<Headers>,
     #[serde(skip_serializing)]
     pub extra_headers: Option<Headers>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub api_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub extra_body: Option<Json>,
     #[serde(skip)]
     pub azure_ad_token: Option<SecretString>,
+    // The config section already typed the remaining provider defaults, including input_type and truncate.
+    #[serde(flatten)]
+    pub passthrough: Extra,
 }
 
 pub fn merged_request(
@@ -96,12 +99,10 @@ fn fill_typed(merged: &mut EmbeddingRequest, row: &RowOptions) -> Result<(), Ope
     if merged.dimensions.is_none()
         && let Some(value) = row.dimensions
     {
-        let sized = u32::try_from(value).map_err(|_error| OperationError::Parameters {
-            source: ParameterError::Encode {
-                source: JsonError::custom(format!(
-                    "model_list dimensions {value} is outside 0 to 4294967295"
-                )),
-            },
+        let sized = u32::try_from(value).map_err(|_error| {
+            supplied_error(JsonError::custom(format!(
+                "invalid model_list dimensions {value}"
+            )))
         })?;
         merged.dimensions = Some(sized);
     }
@@ -140,7 +141,7 @@ macro_rules! outside_gateway {
             AnthropicText, Bytez, Replicate, Reducto, AwsTextract, Runwayml, AwsPolly, Transcribe,
             Huggingface, Datarobot, VertexAiBeta, Gemini, Ai21, Baseten, BlackForestLabs, AzureText,
             AzureAi, Sagemaker, SagemakerChat, SagemakerNova, Bedrock, Vllm, NlpCloud, Petals,
-            Oobabooga, Ollama, OllamaChat, Deepinfra, Typesafe, StrandsDecider, Mistral, Milvus,
+            Oobabooga, Ollama, OllamaChat, Deepinfra, Typesafe, StrandsDecider, Milvus,
             Groq, A2a, NvidiaRiva, Soniox, Cerebras, Nadir, Ai21Chat, Codestral,
             TextCompletionCodestral, Modelscope, Moonshot, Publicai, V0, Morph, LambdaAi, Inception,
             TextCompletionInception, Deepseek, Maritalk, Cloudflare, Xinference, Friendliai,
@@ -173,18 +174,17 @@ impl Supported {
             }
             ProviderId::VertexAi => Self(&VERTEX, Native, Vertex),
             ProviderId::Infinity => Self(&INFINITY, Native, Standard),
-            ProviderId::Voyage => {
-                let names: &[&str] = match VoyageEmbeddingVariant::for_model(model) {
-                    VoyageEmbeddingVariant::Multimodal => &["dimensions"],
-                    VoyageEmbeddingVariant::Text | VoyageEmbeddingVariant::Contextual => {
-                        &["dimensions", "encoding_format"]
-                    }
-                };
-                Self(names, Native, Standard)
+            ProviderId::Voyage
+                if VoyageEmbeddingVariant::for_model(model)
+                    == VoyageEmbeddingVariant::Multimodal =>
+            {
+                Self(&["dimensions"], Native, Standard)
             }
+            ProviderId::Voyage => Self(&["dimensions", "encoding_format"], Native, Standard),
             ProviderId::NvidiaNim => Self(&NVIDIA_NIM, Config, OpenAi),
             ProviderId::Ovhcloud => Self(&OVHCLOUD, Config, Standard),
-            ProviderId::Cohere | ProviderId::CohereChat => Self(&COHERE, Config, Standard),
+            ProviderId::Cohere | ProviderId::CohereChat => Self(&COHERE, Config, Cohere),
+            ProviderId::Mistral => Self(&MistralEmbeddingConfig::SUPPORTED_PARAMS, Native, Mistral),
             ProviderId::JinaAi => Self(&JINA, Config, Standard),
             ProviderId::Perplexity => Self(&PERPLEXITY, Config, Standard),
             ProviderId::Volcengine => Self(&VOLCENGINE, Config, Standard),

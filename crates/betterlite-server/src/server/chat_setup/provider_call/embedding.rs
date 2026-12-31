@@ -16,8 +16,6 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
-use betterlite_provider::azure_dispatch::prepare_with_deployment;
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::openai_dispatch::{OpenAi, headers::Transport};
 use betterlite_provider::operation::embedding::{
@@ -169,17 +167,12 @@ pub(crate) async fn provider_embedding_with(
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     }
     let (checked, transport) = embedding_operation(deployment, &inputs, request, row)?;
+    let adapter = (&provider, Provider::slug(deployment));
     let operation = OperationRequest::Embedding(Box::new(checked));
-    let prepared = if let Provider::Azure(adapter) = &provider {
-        prepare_with_deployment(adapter, &operation, &inputs, transport).await
-    } else {
-        let catalog = &executor.catalog;
-        provider
-            .prepare_with_secrets(&operation, &mut inputs, catalog)
-            .await
-            .and_then(|sent| transport.apply(sent))
-    }
-    .map_err(embedding_error)?;
+    let prepared = transport
+        .prepare(adapter, &operation, &mut inputs, &executor.catalog)
+        .await
+        .map_err(embedding_error)?;
     let started = Instant::now();
     let upstream = provider
         .execute(client, &prepared, &inputs)

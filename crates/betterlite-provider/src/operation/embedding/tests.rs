@@ -7,6 +7,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
 use betterlite_openai::openai_base_config::Headers;
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
@@ -186,6 +187,7 @@ fn extra_body_stays_whole_without_its_model_or_foreign_provider_kwargs(#[case] p
 
 fn row() -> RowOptions {
     RowOptions {
+        passthrough: IndexMap::new(),
         default_headers: None,
         allowed_openai_params: None,
         dimensions: Some(8),
@@ -471,6 +473,7 @@ fn explicit_format_text_precedes_even_a_typed_row_default(#[case] text: &str) {
 }
 
 #[rstest]
+#[case::mistral("mistral", "mistral-embed", None, Some(EncodingFormat::Base64))]
 #[case::cohere_chat("cohere_chat", "embed-v4.0", Some(8), Some(EncodingFormat::Base64))]
 #[case::voyage_context("voyage", "voyage-context-3", Some(8), Some(EncodingFormat::Base64))]
 #[case::voyage_multimodal("voyage", "voyage-multimodal-3", Some(8), None)]

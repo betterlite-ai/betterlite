@@ -78,6 +78,7 @@ fn token_only_deployment() -> Deployment {
 
 fn row_options() -> RowOptions {
     RowOptions {
+        passthrough: IndexMap::new(),
         allowed_openai_params: None,
         default_headers: Some(support::headers(&[
             ("x-default", "default"),

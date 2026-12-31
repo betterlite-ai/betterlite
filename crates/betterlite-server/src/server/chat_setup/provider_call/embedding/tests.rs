@@ -613,10 +613,124 @@ async fn catalog_dimensions_permission_yields_to_an_explicit_empty_call_list() {
 const COHERE_ANSWER: &str =
     r#"{"embeddings":{"float":[[0.1,0.2]]},"meta":{"billed_units":{"input_tokens":2}}}"#;
 
+#[rstest]
+#[case::unsupported("", StatusCode::BAD_REQUEST)]
+#[case::drop(", drop_params: true", StatusCode::OK)]
+#[case::remove(", additional_drop_params: [user]", StatusCode::OK)]
+#[tokio::test]
+async fn mistral_checks_the_row_before_answering_a_mock(
+    #[case] policy: &str,
+    #[case] expected: StatusCode,
+    #[values(false, true)] routed: bool,
+) {
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: mistral/mistral-embed, mock_response: [0.1], user: row{policy}}}\n"
+    );
+    let body = r#"{"model":"emb","input":"hello"}"#;
+    let response = posted(&list, routed, body).await;
+    assert_eq!(response.status(), expected);
+}
+
+#[rstest]
+#[case::row_drops_format(
+    r#"{"model":"emb","input":"hello","user":"u","drop_params":true}"#,
+    false
+)]
+#[case::call_replaces_list(
+    r#"{"model":"emb","input":"hello","user":"u","additional_drop_params":["user"]}"#,
+    true
+)]
+#[tokio::test]
+async fn mistral_applies_the_effective_drop_list_once(
+    #[case] body: &str,
+    #[case] kept: bool,
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = serve(reply("200 OK", &[], AZURE_ANSWER), Duration::ZERO).unwrap();
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: mistral/mistral-embed, api_base: 'http://{}/v1', api_key: own, encoding_format: float, additional_drop_params: [encoding_format]}}\n",
+        upstream.address
+    );
+    assert_eq!(posted(&list, routed, body).await.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap().body;
+    assert!(sent.contains(r#""model":"mistral-embed""#), "{sent}");
+    assert_eq!(
+        sent.contains(r#""encoding_format":"float""#),
+        kept,
+        "{sent}"
+    );
+    assert!(!sent.contains("user"), "{sent}");
+    assert!(!sent.contains("drop_params"), "{sent}");
+}
+
 fn cohere_row(address: SocketAddr, extra: &str) -> String {
     format!(
         "- model_name: emb\n  litellm_params: {{model: cohere/embed-v4.0, api_base: 'http://{address}', api_key: own{extra}}}\n"
     )
+}
+
+#[rstest]
+#[case::row(r#"{"model":"emb","input":"hi"}"#, "int8")]
+#[case::call(r#"{"model":"emb","input":"hi","encoding_format":"uint8"}"#, "uint8")]
+#[case::drop(
+    r#"{"model":"emb","input":"hi","additional_drop_params":["encoding_format"]}"#,
+    ""
+)]
+#[tokio::test]
+async fn cohere_receives_merged_headers_and_maps_the_retained_format(
+    #[case] body: &str,
+    #[case] format: &str,
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = serve(reply("200 OK", &[], COHERE_ANSWER), Duration::ZERO).unwrap();
+    let list = cohere_row(
+        upstream.address,
+        ", encoding_format: int8, headers: {x-row: base, x-shared: base}, extra_headers: {x-shared: extra}",
+    );
+    assert_eq!(posted(&list, routed, body).await.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("x-row: base"), "{head}");
+    assert!(head.contains("x-shared: extra"), "{head}");
+    assert!(head.contains("authorization: bearer own"), "{head}");
+    let data = sent.body;
+    assert!(!data.contains("headers"), "{data}");
+    assert!(!data.contains("encoding_format"), "{data}");
+    if format.is_empty() {
+        assert!(!data.contains("embedding_types"), "{data}");
+    } else {
+        assert!(
+            data.contains(&format!(r#""embedding_types":["{format}"]"#)),
+            "{data}"
+        );
+    }
+}
+
+#[rstest]
+#[case::defaults(r#"{"model":"emb","input":"hi"}"#, "passage", "END")]
+#[case::call_overrides(
+    r#"{"model":"emb","input":"hi","input_type":"query","truncate":"START"}"#,
+    "query",
+    "START"
+)]
+#[tokio::test]
+async fn nvidia_supplies_input_type_and_truncate_under_the_call(
+    #[case] body: &str,
+    #[case] input_type: &str,
+    #[case] truncate: &str,
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = serve(reply("200 OK", &[], AZURE_ANSWER), Duration::ZERO).unwrap();
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: nvidia_nim/embed-up, api_base: 'http://{}/v1', api_key: own, input_type: passage, truncate: END}}\n",
+        upstream.address
+    );
+    assert_eq!(posted(&list, routed, body).await.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap().body;
+    let fields: BTreeMap<String, String> = serde_json::from_str(&sent).unwrap();
+    assert_eq!(fields.get("input_type").unwrap(), input_type);
+    assert_eq!(fields.get("truncate").unwrap(), truncate);
+    assert!(!fields.contains_key("extra_body"));
 }
 
 #[rstest]
