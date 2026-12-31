@@ -24,23 +24,32 @@ pub(crate) struct RouteAccess<'state> {
 
 impl RouteAccess<'_> {
     // _get_models_from_access_groups: every listed group's models, an unreadable group skipped.
-    async fn models_for_groups(&self, group_ids: &[String]) -> Vec<String> {
+    pub(super) async fn models_for_groups(
+        &self,
+        group_ids: &[String],
+        include: impl Fn(&AccessGroupRecord) -> bool,
+    ) -> Vec<String> {
         let Some(stores) = self.state.stores.as_ref() else {
             return Vec::new();
         };
-        let Ok(session) = stores.read_target().session().await else {
-            return Vec::new();
-        };
-        let tables = PgAccessGroupTables { client: &session };
         let mut models = Vec::new();
         for group_id in group_ids {
-            let Ok(Some(record)) = tables.find_by_id(group_id).await else {
+            let Some(record) = read_group(stores, group_id).await else {
                 continue;
             };
-            models.extend(record.access_model_names.unwrap_or_default());
+            if include(&record) {
+                models.extend(record.access_model_names.unwrap_or_default());
+            }
         }
         models
     }
+}
+
+// A probe can change the target between two grants, so each lookup owns just one checkout.
+async fn read_group(stores: &RoutedStores, group_id: &str) -> Option<AccessGroupRecord> {
+    let session = stores.read_target().session().await.ok()?;
+    let tables = PgAccessGroupTables { client: &session };
+    tables.find_by_id(group_id).await.ok().flatten()
 }
 
 #[async_trait]
@@ -108,7 +117,8 @@ impl AccessLookups for RouteAccess<'_> {
         let Some(listed) = team else {
             return Vec::new();
         };
-        self.models_for_groups(&listed.access_group_ids).await
+        self.models_for_groups(&listed.access_group_ids, |_| true)
+            .await
     }
 
     // get_authorized_resources_from_key_access_groups: a group counts only for its owning team or this key.
@@ -128,23 +138,10 @@ impl AccessLookups for RouteAccess<'_> {
             .as_deref()
             .or_else(|| team.map(|listed| listed.team_id.as_str()));
         let token = fields.token.as_deref();
-        let Some(stores) = self.state.stores.as_ref() else {
-            return Vec::new();
-        };
-        let Ok(session) = stores.read_target().session().await else {
-            return Vec::new();
-        };
-        let tables = PgAccessGroupTables { client: &session };
-        let mut models = Vec::new();
-        for group_id in &group_ids {
-            let Ok(Some(record)) = tables.find_by_id(group_id).await else {
-                continue;
-            };
-            if group_grants_key(&record, key_team, token) {
-                models.extend(record.access_model_names.unwrap_or_default());
-            }
-        }
-        models
+        self.models_for_groups(&group_ids, |record| {
+            group_grants_key(record, key_team, token)
+        })
+        .await
     }
 
     // resolve_agent_access_group_ceiling: None when the agent has no groups, else their union.
@@ -159,7 +156,7 @@ impl AccessLookups for RouteAccess<'_> {
             return None;
         }
         Some(
-            self.models_for_groups(&group_ids)
+            self.models_for_groups(&group_ids, |_| true)
                 .await
                 .into_iter()
                 .collect(),

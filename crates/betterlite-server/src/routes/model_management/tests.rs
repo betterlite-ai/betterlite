@@ -247,6 +247,33 @@ fn stored_dates(bytes: &Bytes) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn group_reads_release_the_session_and_recheck_health_between_grants() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_AccessGroupTable"
+               (access_group_id, access_group_name, access_model_names)
+           VALUES ('one', 'First', ARRAY['SIDE-first']), ('two', 'Second', ARRAY['SIDE-second'])"#,
+    )
+    .await;
+    let server = state_over(&empty_config(), Some(pair.stores.clone()));
+    let state = RouteState::from_state(&server);
+    let access = RouteAccess { state: &state };
+    let ids = ["missing".to_owned(), "one".to_owned(), "two".to_owned()];
+    let models = access
+        .models_for_groups(&ids, |group| {
+            if group.access_group_id == "one" {
+                let reader = pair.stores.reader.pool.as_ref().unwrap().status();
+                assert_eq!(reader.available, reader.size);
+                pair.degrade();
+            }
+            true
+        })
+        .await;
+    assert_eq!(models, ["replica-first", "writer-second"]);
+    pair.close().await;
+}
+
+#[tokio::test]
 async fn model_grants_and_agent_ceiling_follow_replica_availability() {
     let pair = ReplicaPair::open().await;
     pair.seed(
@@ -286,6 +313,7 @@ async fn assert_grants(
         access.key_access_group_models(key, Some(team)).await,
         expected
     );
+    assert!(access.key_access_group_models(key, None).await.is_empty());
     let ceiling = access.agent_ceiling(&format!("{side}-bot")).await;
     assert_eq!(ceiling, Some(BTreeSet::from(expected)));
 }
