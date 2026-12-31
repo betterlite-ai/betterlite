@@ -1,11 +1,13 @@
 use std::num::TryFromIntError;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::types::ModelDeployment;
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams, ImageResponse};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::openrouter_chat::error::OpenRouterError;
 use betterlite_openai::openrouter_image::generation::{
@@ -19,8 +21,11 @@ use betterlite_provider::api::image_contracts::generation::{
     BaseImageGenerationConfig, ImageGenerationReply, ImageGenerationRequest,
 };
 use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
+use serde_json::Number;
 
+use super::super::super::{Incoming, success::ImageMetadata};
 use super::super::seam::{Kept, RouteImageOperations, configured_secret, outbound_base};
+use crate::state::ServerState;
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::api::image_routes::operations) enum OpenRouterCallError {
@@ -95,22 +100,32 @@ impl BaseImageGenerationConfig for OpenRouterGeneration<'_> {
         let empty = ImageHiddenParams::default();
         let (response, hidden) =
             transform_response(reply.raw_response, model_response, empty, reply.model)?;
-        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept::Hidden(hidden));
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Kept::Hidden(ImageMetadata {
+                hidden,
+                optional_params: ImageParams::new(),
+            }));
         Ok(response)
     }
 }
 
 // Generation exposes only the price, and usage.cost takes precedence over a provider header.
-pub(super) fn keep_price(kept: &Mutex<Option<Kept>>, mut projected: AdditionalHeaders) {
-    let Some(price) = projected.shift_remove(RESPONSE_COST_HEADER) else {
-        return;
-    };
-    if let Some(Kept::Hidden(hidden)) = kept.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+pub(super) fn keep_metadata(
+    kept: &Mutex<Option<Kept>>,
+    mut projected: AdditionalHeaders,
+    options: &ImageParams,
+) {
+    if let Some(Kept::Hidden(metadata)) =
+        kept.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
     {
-        hidden
-            .additional_headers
-            .entry(RESPONSE_COST_HEADER.to_owned())
-            .or_insert(price);
+        let headers = &mut metadata.hidden.additional_headers;
+        if let Some(price) = projected.shift_remove(RESPONSE_COST_HEADER) {
+            headers
+                .entry(RESPONSE_COST_HEADER.to_owned())
+                .or_insert(price);
+        }
+        // The mapper has already folded size and quality into image_config.
+        metadata.optional_params.clone_from(options);
     }
 }
 
@@ -136,4 +151,84 @@ pub(super) async fn resolved_config<'call>(
         kept: &operations.kept,
         clock: operations.calls.executor.clock,
     })
+}
+
+impl Incoming {
+    // Config rows and the executor's deployments have the same order, including fallback targets.
+    pub(in crate::api::image_routes) fn deployment_slot(
+        &self,
+        deployment: &ChatDeployment,
+    ) -> Option<(&ServerState, usize)> {
+        let server = self.parts.extensions.get::<Arc<ServerState>>()?;
+        let slot = server
+            .executor
+            .deployments
+            .iter()
+            .position(|row| row.model_id == deployment.model_id)?;
+        Some((server, slot))
+    }
+
+    // Only the image options enter the SDK. Credentials come from the selected deployment.
+    pub(in crate::api::image_routes) fn apply_defaults(
+        &self,
+        deployment: &ChatDeployment,
+        options: &mut ImageParams,
+        edit: bool,
+    ) {
+        if !deployment.litellm_model.starts_with("openrouter/") {
+            return;
+        }
+        apply_policy(deployment, options);
+        let Some((server, slot)) = self.deployment_slot(deployment) else {
+            return;
+        };
+        let config = &server.config;
+        let identity = &config.sections.deployment_identity;
+        let Some(mut loaded) = identity.loaded_params(&config.document, slot) else {
+            return;
+        };
+        for name in [
+            "size",
+            "quality",
+            "response_format",
+            "headers",
+            "extra_headers",
+        ] {
+            if !edit && matches!(name, "headers" | "extra_headers") {
+                continue;
+            }
+            if let Some(value) = loaded.shift_remove(name) {
+                fill_default(options, name, || value);
+            }
+        }
+    }
+}
+
+fn apply_policy(deployment: &ChatDeployment, options: &mut ImageParams) {
+    let params = &deployment.request_params;
+    if let Some(count) = params.choice_count {
+        fill_default(options, "n", || Json::Number(Number::from(count)));
+    }
+    if let Some(user) = &params.user {
+        fill_default(options, "user", || Json::Text(user.clone()));
+    }
+    let policy = &deployment.drop_policy;
+    if let Some(drop) = policy.drop_params {
+        fill_default(options, "drop_params", || Json::Bool(drop));
+    }
+    let names = &policy.additional_drop_params;
+    if !names.is_empty() {
+        fill_default(options, "additional_drop_params", || {
+            Json::List(names.iter().cloned().map(Json::Text).collect())
+        });
+    }
+}
+
+fn fill_default<Make>(options: &mut ImageParams, name: &str, default: Make)
+where
+    Make: FnOnce() -> Json,
+{
+    if matches!(options.get(name), None | Some(Json::Null)) {
+        options.insert(name.to_owned(), default());
+    }
 }

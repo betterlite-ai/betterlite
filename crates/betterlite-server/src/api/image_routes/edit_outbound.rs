@@ -2,13 +2,18 @@ use std::borrow::Borrow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_core::dispatch::{Dispatch, error::DispatchError};
+use betterlite_core::operation::Operation;
 use betterlite_core::operation::image_edit::{
-    ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
+    ImageEditCall as EditPort, ImageEditFiles, ImageEditRequest as DispatchEditRequest,
+    ImageEditResult,
 };
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::file::ImageEditFile;
@@ -20,10 +25,19 @@ use betterlite_provider::api::image_edit_http::service::{
 };
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::studio_dispatch::media;
+use betterlite_router::deployment_identity::stable_id::generated_ids;
+use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_sdk::router_call_contract::{
+    GenericCallExecutor, GenericOutcome, GenericRequest, error::GenericError,
+};
+use serde::de::DeserializeOwned;
 
-use super::success::now_seconds;
-use super::{ImageCalls, edit_providers, error};
+use super::edit::Uploads;
+use super::success::{ImageMetadata, dispatch_image, now_seconds};
+use super::{ImageCalls, Incoming, edit_providers, error};
 use crate::api::responses_read_routes::processor::{ProxiedSource, ServerProcessor};
+use crate::app::inference::router_calls::router_calls;
+use crate::state::ServerState;
 
 // a form upload as image_edit receives it: the bytes the route read, under the name the form gave
 pub(super) fn uploaded(file: &ImageEditFile) -> ImageFile {
@@ -37,7 +51,7 @@ pub(super) fn uploaded(file: &ImageEditFile) -> ImageFile {
 // Dispatch returns only the edit body and parsed reply. Each HTTP call keeps its own provider headers.
 pub(super) struct EditCall<Calls = Arc<ImageCalls>> {
     pub(super) calls: Calls,
-    pub(super) headers: Mutex<AdditionalHeaders>,
+    pub(super) metadata: Mutex<Option<(ChatDeployment, ImageMetadata)>>,
 }
 
 impl ImageCalls {
@@ -73,7 +87,7 @@ impl EditPort for ImageCalls {
     ) -> Result<ImageEditResult, ImageRouteFailure> {
         let call = EditCall {
             calls: self,
-            headers: Mutex::new(AdditionalHeaders::new()),
+            metadata: Mutex::default(),
         };
         call.edit(deployment, prompt, files, options).await
     }
@@ -103,8 +117,8 @@ where
         let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) else {
             let (result, metadata) =
                 edit_providers::edit(calls, &deployment, prompt, files, options).await?;
-            *self.headers.lock().unwrap_or_else(PoisonError::into_inner) =
-                metadata.additional_headers;
+            *self.metadata.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((deployment, metadata));
             return Ok(result);
         };
         let input = media::StudioImageEditInput {
@@ -126,5 +140,153 @@ where
         .await
         .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
         Ok(ImageEditResult { reply, body })
+    }
+}
+
+// Bind declared fields before the SDK filters kwargs, including its separate extra_headers argument.
+pub(super) fn chosen<Choice>(
+    kwargs: &mut ImageParams,
+    name: &str,
+) -> Result<Option<Choice>, ImageRouteFailure>
+where
+    Choice: DeserializeOwned,
+{
+    let Some(value) = kwargs.shift_remove(name) else {
+        return Ok(None);
+    };
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(|source| error::provider_failure(400, format!("{name}: {source}")))
+}
+
+// The router can repeat the provider operation. The uploads and original options survive every attempt.
+pub(super) struct EditAttempts {
+    pub(super) incoming: Incoming,
+    pub(super) files: Uploads,
+    pub(super) prompt: Option<String>,
+    pub(super) options: ImageParams,
+    pub(super) dispatch: Arc<Dispatch>,
+    pub(super) port: Arc<EditCall>,
+}
+
+impl EditAttempts {
+    async fn attempt(&self, deployment: &ChatDeployment) -> Result<Json, DispatchError> {
+        let mut options = self.options.clone();
+        self.incoming.apply_defaults(deployment, &mut options, true);
+        let files = &self.files;
+        let operation = Operation::ImageEdit(DispatchEditRequest {
+            call_id: self.incoming.call_id.clone(),
+            model_id: deployment.model_id.clone(),
+            prompt: self.prompt.clone(),
+            image: (!files.image.is_empty()).then(|| files.image.clone()),
+            mask: (!files.mask.is_empty()).then(|| files.mask.clone()),
+            options,
+            dispatch: Arc::clone(&self.dispatch),
+            calls: Arc::<EditCall>::clone(&self.port),
+        });
+        // The provider body has no authority to set router headers.
+        let (body, _untrusted) = dispatch_image(&self.dispatch, operation, "image_edit").await?;
+        Ok(body)
+    }
+
+    pub(super) async fn execute(
+        self: &Arc<Self>,
+        deployment: &ChatDeployment,
+    ) -> Result<(Json, AdditionalHeaders), DispatchError> {
+        let server = self.incoming.parts.extensions.get::<Arc<ServerState>>();
+        let Some(active) = server.filter(|state| {
+            deployment.litellm_model.starts_with("openrouter/")
+                && state.shared.router.get().is_some()
+        }) else {
+            // A standalone image mount has no router and makes just this one call.
+            let body = self.attempt(deployment).await?;
+            let headers = [
+                "x-litellm-attempted-retries",
+                "x-litellm-attempted-fallbacks",
+            ]
+            .map(|name| (name.to_owned(), Json::Text(String::from("0"))));
+            return Ok((body, AdditionalHeaders::from(headers)));
+        };
+        let calls = router_calls(active)
+            .map_err(|source| error::provider_failure(500, source.to_string()))?;
+        let model = Json::Text(deployment.model_group.clone());
+        let request = GenericRequest {
+            call_type: String::from("aimage_edit"),
+            args: ImageParams::from([(String::from("model"), model)]),
+            logging: None,
+            caller: Some(Arc::new(self.incoming.auth.clone())),
+        };
+        let result =
+            calls
+                .generic
+                .generic_call_with_fallbacks(Arc::<Self>::clone(self), None, request);
+        let outcome = Box::pin(result).await.map_err(|source| {
+            error::provider_failure(source.class().metadata().status_code, source.to_string())
+        })?;
+        Self::routed_reply(outcome)
+    }
+
+    fn routed_reply(outcome: GenericOutcome) -> Result<(Json, AdditionalHeaders), DispatchError> {
+        let GenericOutcome::Json(Json::Object(mut body)) = outcome else {
+            return Err(DispatchError::NotBuilt {
+                entry: "image_edit",
+            });
+        };
+        let headers = if let Some(Json::Object(mut hidden)) = body.shift_remove("_hidden_params")
+            && let Some(Json::Object(values)) = hidden.shift_remove("additional_headers")
+        {
+            values
+        } else {
+            AdditionalHeaders::new()
+        };
+        Ok((Json::Object(body), headers))
+    }
+
+    fn selected(&self, args: &ImageParams) -> Option<&ChatDeployment> {
+        let Json::Object(info) = args.get("model_info")? else {
+            return None;
+        };
+        let deployments = &self.port.calls.executor.deployments;
+        let server = self.incoming.parts.extensions.get::<Arc<ServerState>>()?;
+        let ids = generated_ids(&server.config);
+        // The router hashes all loaded parameters for unnamed rows, while chat has a narrower id.
+        ["id", "original_model_id"]
+            .into_iter()
+            .filter_map(|name| text(info, name))
+            .find_map(|id| {
+                deployments
+                    .iter()
+                    .find(|row| row.model_id == id)
+                    .or_else(|| {
+                        let index = ids.iter().position(|value| value.as_deref() == Some(id))?;
+                        deployments.get(index)
+                    })
+            })
+    }
+}
+
+#[async_trait]
+impl GenericCallExecutor for EditAttempts {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let selection = self.selected(&request.args);
+        let model = text(&request.args, "model").unwrap_or_default();
+        let failure = if let Some(deployment) = selection {
+            match self.attempt(deployment).await {
+                Ok(reply) => return Ok(GenericOutcome::Json(reply)),
+                Err(source) => error::dispatch_failure(&source),
+            }
+        } else {
+            error::unknown_model(model)
+        };
+        let class = map_openai_exception(&OpenaiExceptionInput {
+            model: model.to_owned(),
+            custom_llm_provider: String::from("openrouter"),
+            error_str: failure.message.clone(),
+            message: Some(failure.message),
+            status_code: Some(failure.status),
+            status_code_is_synthesized: false,
+            body: None,
+        });
+        Err(GenericError::from(class))
     }
 }

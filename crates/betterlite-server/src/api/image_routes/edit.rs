@@ -1,4 +1,3 @@
-use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::{Extension, Request};
@@ -6,8 +5,6 @@ use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_form::values::{FormParts, PartValue, UploadFile};
-use betterlite_core::operation::Operation;
-use betterlite_core::operation::image_edit::ImageEditRequest as DispatchEditRequest;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_core::routes::CallType;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
@@ -25,7 +22,7 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::request_form::decode_request_form;
 
-use super::edit_outbound::EditCall;
+use super::edit_outbound::{EditAttempts, EditCall};
 use super::success::{
     Answer, deployment_or_failure, failure_response, optional_fields, reported_cost, respond,
 };
@@ -67,7 +64,7 @@ pub(super) async fn handle(
         Ok(data) => data,
         Err(response) => return *response,
     };
-    finish(state, data, &uploads, incoming).await
+    finish(state, data, uploads, incoming).await
 }
 
 async fn decode_form(
@@ -118,70 +115,75 @@ async fn run_pre_call(
     }
 }
 
-async fn finish(
-    state: &ImageState,
-    data: JsonMap,
-    files: &Uploads,
-    incoming: Incoming,
-) -> Response {
-    let deployment = match deployment_or_failure(state, &data, &incoming.call_id).await {
+async fn finish(state: &ImageState, data: JsonMap, files: Uploads, incoming: Incoming) -> Response {
+    let primary = match deployment_or_failure(state, &data, &incoming.call_id).await {
         Ok(deployment) => deployment,
         Err(response) => return *response,
     };
-    let calls = Arc::new(EditCall {
-        calls: Arc::clone(&state.calls),
-        headers: Mutex::new(AdditionalHeaders::new()),
-    });
-    let operation = Operation::ImageEdit(DispatchEditRequest {
-        call_id: incoming.call_id.clone(),
-        model_id: deployment.model_id.clone(),
-        prompt: data
-            .get("prompt")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned),
-        image: (!files.image.is_empty()).then_some(files.image.clone()),
-        mask: (!files.mask.is_empty()).then_some(files.mask.clone()),
-        options: optional_fields(&data),
-        dispatch: Arc::clone(&state.dispatch),
-        calls: Arc::<EditCall>::clone(&calls),
-    });
+    let attempts = edit_attempts(state, &data, incoming, files);
+    let outcome = attempts.execute(primary).await;
+    let (selected, projected) = attempts
+        .port
+        .metadata
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unzip();
+    let deployment = selected.as_ref().unwrap_or(primary);
+    let mut metadata = projected.unwrap_or_default();
     let answer = Answer {
-        incoming: &incoming,
+        incoming: &attempts.incoming,
         deployment,
         data,
-        call_id: incoming.call_id.as_str(),
+        call_id: &attempts.incoming.call_id,
         entry: "image_edit",
     };
-    let dispatched = state.dispatch_image(&answer, operation).await;
-    // Compatible providers can put arbitrary fields in the body. Only the edit port supplies trusted headers.
-    let (headers, price) = edit_headers(&calls, deployment);
-    let result = dispatched.map(|(body, _metadata)| (body, price));
-    respond(state, &answer, result, &headers, CallType::AimageEdit).await
+    let result = outcome.map(|(body, router)| {
+        let headers = &mut metadata.hidden.additional_headers;
+        headers.extend(router);
+        (body, edit_headers(headers, deployment))
+    });
+    respond(state, &answer, result, metadata, CallType::AimageEdit).await
 }
 
-fn edit_headers(
-    calls: &EditCall,
-    deployment: &ChatDeployment,
-) -> (AdditionalHeaders, Option<JsonValue>) {
-    let mut headers = mem::take(&mut *calls.headers.lock().unwrap_or_else(PoisonError::into_inner));
-    // Edits forward the original provider header too, even when the gateway normalizes its price.
-    let price = headers
+fn edit_attempts(
+    state: &ImageState,
+    data: &JsonMap,
+    incoming: Incoming,
+    files: Uploads,
+) -> Arc<EditAttempts> {
+    let port = Arc::new(EditCall {
+        calls: Arc::clone(&state.calls),
+        metadata: Mutex::default(),
+    });
+    let prompt = data
+        .get("prompt")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    Arc::new(EditAttempts {
+        incoming,
+        files,
+        prompt,
+        options: optional_fields(data),
+        dispatch: Arc::clone(&state.dispatch),
+        port,
+    })
+}
+
+fn edit_headers(headers: &mut AdditionalHeaders, deployment: &ChatDeployment) -> Option<JsonValue> {
+    headers.insert(
+        "x-litellm-model-name".to_owned(),
+        Json::Text(deployment.litellm_model.clone()),
+    );
+    headers.insert(
+        "x-litellm-model-group".to_owned(),
+        Json::Text(deployment.model_group.clone()),
+    );
+    // The original price also reaches the client under its provider header.
+    headers
         .get(RESPONSE_COST_HEADER)
         .cloned()
-        .and_then(reported_cost);
-    // The image route dispatches once to the selected deployment.
-    let router = [
-        ("x-litellm-model-name", deployment.litellm_model.as_str()),
-        ("x-litellm-model-group", deployment.model_group.as_str()),
-        ("x-litellm-attempted-retries", "0"),
-        ("x-litellm-attempted-fallbacks", "0"),
-    ];
-    headers.extend(
-        router
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), Json::Text(value.to_owned()))),
-    );
-    (headers, price)
+        .and_then(reported_cost)
 }
 
 fn upload_field(name: &str) -> Option<&'static str> {

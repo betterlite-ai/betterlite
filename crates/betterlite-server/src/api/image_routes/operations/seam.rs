@@ -23,12 +23,12 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::edenai_image::ImageReply;
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
-use betterlite_openai::openrouter_image::shared::{ImageHiddenParams, resolved_key};
+use betterlite_openai::openrouter_image::shared::resolved_key;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::{ImageCalls, error};
+use super::super::{ImageCalls, error, success::ImageMetadata};
 use super::answer::{answered, generated};
 use super::mapper::RouteMapper;
 use super::{GenerationSetup, azure, bedrock, bfl, generic, openai};
@@ -39,7 +39,7 @@ pub(super) enum Kept {
     Reply(ImageGenerationReply),
     Eden(ImageReply),
     // the hidden params an arm's reply set beside the ImageResponse B998 answers, such as OpenRouter's reported cost
-    Hidden(ImageHiddenParams),
+    Hidden(ImageMetadata),
 }
 
 // B998's operations for one route call; the OpenAI arm's own reply and raw body wait here for the route's answer

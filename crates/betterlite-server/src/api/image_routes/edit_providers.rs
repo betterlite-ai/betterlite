@@ -23,11 +23,9 @@ use betterlite_openai::api::image_contracts::records::{ImageParams, ImageRespons
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::family::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::image_edits::file::ImageEditFile;
-use betterlite_openai::openrouter_image::shared::ImageHiddenParams;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
-use serde::de::DeserializeOwned;
 
 use self::azure::AzureEdits;
 use self::bedrock::BedrockEdits;
@@ -38,9 +36,9 @@ use self::hosted_vllm::HostedVllmEdits;
 use self::recraft::RecraftEdits;
 use self::stability::StabilityEdits;
 use self::{openai::OpenAiEdits, openrouter::OpenRouterEdits};
-use super::edit_outbound::uploaded;
+use super::edit_outbound::{chosen, uploaded};
 use super::operations::{answer::generated, count, seam::outbound_base, text};
-use super::{ImageCalls, error};
+use super::{ImageCalls, error, success::ImageMetadata};
 
 mod azure;
 mod bedrock;
@@ -99,7 +97,7 @@ impl<'call> RouteEditProviders<'call> {
             bfl: BflEdits { calls },
             openrouter: OpenRouterEdits {
                 calls,
-                outcome: Mutex::new(Ok(ImageHiddenParams::default())),
+                outcome: Mutex::new(Ok(ImageMetadata::default())),
             },
         }
     }
@@ -192,7 +190,7 @@ pub(super) async fn edit(
     prompt: Option<&str>,
     files: ImageEditFiles<'_>,
     options: &ImageParams,
-) -> Result<(ImageEditResult, ImageHiddenParams), ImageRouteFailure> {
+) -> Result<(ImageEditResult, ImageMetadata), ImageRouteFailure> {
     let setup = &calls.generation;
     let (entry, azure) = setup.entry(&calls.executor.deployments, deployment).unzip();
     let call = edit_call(deployment, prompt, &files, options, entry)?;
@@ -266,7 +264,7 @@ fn edit_call(
         response_format,
         size,
         user,
-        extra_headers: None,
+        extra_headers: chosen(&mut kwargs, "extra_headers")?,
         extra_query: None,
         extra_body: None,
         timeout: Some(deployment.timeout_seconds),
@@ -274,20 +272,6 @@ fn edit_call(
         kwargs,
         client: None,
     })
-}
-
-// a declared option image_edit types as str: a known value takes its variant and any other text reaches the provider as given
-fn chosen<Choice>(kwargs: &mut ImageParams, name: &str) -> Result<Option<Choice>, ImageRouteFailure>
-where
-    Choice: DeserializeOwned,
-{
-    let Some(value) = text(kwargs, name)? else {
-        return Ok(None);
-    };
-    serde_json::to_value(value)
-        .and_then(serde_json::from_value)
-        .map(Some)
-        .map_err(|source| error::provider_failure(400, format!("{name}: {source}")))
 }
 
 // OpenAI preserves the raw SDK reply. Other providers return the transformed ImageResponse.

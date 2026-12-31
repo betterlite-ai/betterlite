@@ -19,8 +19,8 @@ use betterlite_provider::api::image_contracts::shared::base_exception;
 use betterlite_provider::api::image_edit_http::error::{ImageEditHttpError, RequestError};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 
-use super::super::edit;
 use super::super::openrouter::{EditFailure, OpenRouterEdit, OpenRouterEdits};
+use super::super::{ImageMetadata, edit};
 use super::{
     ImageCalls, ImageEditError, ImageEditFiles, ImageEditResult, ImageHeaders, ImageParams, Json,
     OPENAI_ANSWER, OPENAI_REPLY, answering, body, edited, field, loaded, one_image, parsed,
@@ -35,7 +35,7 @@ async fn openrouter_edit_configs_answer_their_params() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
-        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
+        outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let model = "google/gemini-2.5-flash-image";
     assert_eq!(
@@ -65,7 +65,7 @@ async fn edit_keeps_contract_source() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
-        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
+        outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let cause = ImageContractError::ApiBaseRequired;
     let error = ImageEditHttpError::Config(EditFailure::from(cause));
@@ -89,7 +89,7 @@ async fn edit_keeps_reply_status() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
-        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
+        outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let reply = OpenRouterError {
         message: String::from("invalid reply"),
@@ -114,7 +114,7 @@ async fn edit_handler_error_sources() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
-        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
+        outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let mut transport = base_exception("client closed", 500, &ImageHeaders::new());
     transport.status_code_is_synthesized = true;
@@ -151,7 +151,7 @@ async fn openrouter_keeps_typed_causes() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
-        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
+        outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let source = SecretLookupError::EnvironmentVariableMissing {
         name: String::from("OPENROUTER_API_KEY"),
@@ -171,7 +171,7 @@ async fn openrouter_keeps_typed_causes() {
 
     let missing = OpenRouterEdits {
         calls: &route,
-        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
+        outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let cause = EditFailure::Config(ImageConfigError::MissingApiKey);
     let _error = missing.handler_failure(ImageEditHttpError::Config(cause));
@@ -216,7 +216,7 @@ fn assert_bearer(head: &str, key: &str) {
 async fn edit_with_metadata(
     route: &ImageCalls,
     options: &ImageParams,
-) -> (ImageEditResult, ImageHiddenParams) {
+) -> (ImageEditResult, ImageMetadata) {
     let deployment = pick_deployment(&route.executor, "image-model").unwrap();
     let images = [ImageEditFile {
         name: None,
@@ -251,7 +251,12 @@ async fn edit_route_openrouter_edit_posts_one_chat_body() {
     let mut options = one_image();
     options.insert(String::from("size"), Json::Text(String::from("1792x1024")));
     options.insert(String::from("quality"), Json::Text(String::from("high")));
-    let (answer, hidden) = edit_with_metadata(&route, &options).await;
+    let (answer, metadata) = edit_with_metadata(&route, &options).await;
+    assert_eq!(
+        metadata.optional_params["image_config"],
+        body(r#"{"aspect_ratio":"16:9","image_size":"4K"}"#)
+    );
+    let hidden = metadata.hidden;
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
     assert_bearer(&sent.head, "sk-OpenRouter");
@@ -306,7 +311,8 @@ async fn edit_route_openrouter_edit_reads_its_key_and_base() {
         ("OPENROUTER_API_BASE", base.as_str()),
     ];
     let (route, reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &answers);
-    let (answer, hidden) = edit_with_metadata(&route, &one_image()).await;
+    let (answer, metadata) = edit_with_metadata(&route, &one_image()).await;
+    let hidden = metadata.hidden;
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
     assert_bearer(&sent.head, "sk-Env");

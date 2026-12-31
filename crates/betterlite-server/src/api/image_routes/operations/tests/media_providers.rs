@@ -80,7 +80,7 @@ async fn route_openrouter_generation_posts_the_chat_body() {
     assert_field(
         &answer.body,
         &["_hidden_params"],
-        r#"{"additional_headers":{"llm_provider-x-litellm-response-cost":0.0774},"model":"google/gemini-2.5-flash-image"}"#,
+        r#"{"additional_headers":{"llm_provider-x-litellm-response-cost":0.0774},"model":"google/gemini-2.5-flash-image","optional_params":{"n":1,"image_config":{"aspect_ratio":"16:9","image_size":"4K"}}}"#,
     );
     assert!(reads(&reader).is_empty());
 }

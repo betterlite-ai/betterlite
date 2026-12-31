@@ -17,8 +17,7 @@ use betterlite_foundry::image_generation::config::FoundryImageConfig;
 use betterlite_foundry::image_generation::flux::supported_params as flux_supported_params;
 use betterlite_foundry::image_generation::params::map_openai_params as map_flux_params;
 use betterlite_foundry::mai_images::params as mai;
-use betterlite_models::{decisions::Json, source::CatalogStore};
-use betterlite_openai::api::image_contracts::records::ImageParams;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::dashscope_image::params as dashscope;
 use betterlite_openai::edenai_image;
 use betterlite_openai::image_generation::family::{
@@ -31,44 +30,10 @@ use betterlite_provider::gateway_provider_dispatch::images::{
     ImageConfig, ImageTag, openrouter_config,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Number;
 
 use self::media::MediaMapper;
-use super::super::success::Answer;
 
 mod media;
-
-impl Answer<'_> {
-    // The router merges deployment defaults under request values before either SDK validates options.
-    pub(in crate::api::image_routes) fn apply_defaults(&self, options: &mut ImageParams) {
-        let defaults = &self.deployment.request_params;
-        if let Some(count) = defaults.choice_count {
-            fill_default(options, "n", || Json::Number(Number::from(count)));
-        }
-        if let Some(user) = &defaults.user {
-            fill_default(options, "user", || Json::Text(user.clone()));
-        }
-        let policy = &self.deployment.drop_policy;
-        if let Some(drop) = policy.drop_params {
-            fill_default(options, "drop_params", || Json::Bool(drop));
-        }
-        let names = &policy.additional_drop_params;
-        if !names.is_empty() {
-            fill_default(options, "additional_drop_params", || {
-                Json::List(names.iter().cloned().map(Json::Text).collect())
-            });
-        }
-    }
-}
-
-fn fill_default<Make>(options: &mut ImageParams, name: &str, default: Make)
-where
-    Make: FnOnce() -> Json,
-{
-    if matches!(options.get(name), None | Some(Json::Null)) {
-        options.insert(name.to_owned(), default());
-    }
-}
 
 // The config classes whose map_openai_params the route's wired tags run, each over its existing port
 pub(super) enum RouteMapper<'store> {

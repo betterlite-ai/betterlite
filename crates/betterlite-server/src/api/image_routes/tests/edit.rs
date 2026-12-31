@@ -478,16 +478,7 @@ async fn edit_deployment_headers() {
     assert_eq!(head_value(&head, "x-view"), "custom");
 }
 
-#[tokio::test]
-async fn edit_fallback_after_503() {
-    let headers = [("content-type", "application/json")];
-    let failure = r#"{"error":{"message":"unavailable","code":503}}"#;
-    let serving = serve_each(vec![
-        http_reply("503 Service Unavailable", &headers, failure),
-        http_reply("200 OK", &headers, HEADER_PRICED),
-    ])
-    .unwrap();
-    let base = format!("http://{}", serving.address);
+async fn fallback_proxy(base: &str) -> Router {
     let yaml = format!(
         r#"model_list:
   - model_name: openrouter-image
@@ -512,6 +503,19 @@ router_settings:
             .install_from_config(&server.config, false, setup)
             .unwrap()
     );
+    app
+}
+
+#[tokio::test]
+async fn edit_fallback_after_503() {
+    let headers = [("content-type", "application/json")];
+    let failure = r#"{"error":{"message":"unavailable","code":503}}"#;
+    let serving = serve_each(vec![
+        http_reply("503 Service Unavailable", &headers, failure),
+        http_reply("200 OK", &headers, HEADER_PRICED),
+    ])
+    .unwrap();
+    let app = fallback_proxy(&format!("http://{}", serving.address)).await;
     let response = app.oneshot(image_request(true, &[])).await.unwrap();
     let answered = answer(response).await;
     assert_eq!(answered.status, 200, "{:?}", answered.body);

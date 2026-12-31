@@ -38,13 +38,13 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::operations::seam::openrouter_secrets;
-use super::super::{ImageCalls, error};
+use super::super::{ImageCalls, error, success::ImageMetadata};
 use super::handler::{OwnedEdit, duration};
 use super::openai::upstream;
 
 pub(super) struct OpenRouterEdits<'call> {
     pub(super) calls: &'call ImageCalls,
-    pub(super) outcome: Mutex<Result<ImageHiddenParams, EditFailure>>,
+    pub(super) outcome: Mutex<Result<ImageMetadata, EditFailure>>,
 }
 
 impl ImageEditProvider for OpenRouterEdits<'_> {
@@ -90,17 +90,10 @@ impl OpenRouterEdits<'_> {
         edit: OwnedEdit,
         body: ImageParams,
     ) -> Result<ImageResponse, ImageEditError> {
-        let (auth, url) = self
-            .environment(&edit)
+        let config = self
+            .environment(&edit, body)
             .await
             .map_err(|source| self.handler_failure(HttpError::Config(source)))?;
-        let config = OpenRouterEdit {
-            body,
-            auth,
-            url,
-            clock: self.calls.executor.clock,
-            hidden: Mutex::new(ImageHiddenParams::default()),
-        };
         let seconds = edit.timeout.ok_or_else(|| {
             ImageEditError::Invalid(String::from("the image edit handler needs a timeout"))
         })?;
@@ -127,7 +120,10 @@ impl OpenRouterEdits<'_> {
         let mut headers = answer.provider_headers.additional_headers;
         headers.extend(hidden.additional_headers);
         hidden.additional_headers = headers;
-        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Ok(hidden);
+        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Ok(ImageMetadata {
+            hidden,
+            optional_params: edit.optional_params,
+        });
         Ok(answer.response)
     }
 
@@ -159,7 +155,7 @@ impl OpenRouterEdits<'_> {
     pub(super) fn metadata(
         self,
         exception: Option<&ImageEditException>,
-    ) -> Result<ImageHiddenParams, ImageRouteFailure> {
+    ) -> Result<ImageMetadata, ImageRouteFailure> {
         self.outcome
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
@@ -169,7 +165,11 @@ impl OpenRouterEdits<'_> {
             })
     }
 
-    async fn environment(&self, edit: &OwnedEdit) -> Result<(ImageHeaders, String), EditFailure> {
+    async fn environment(
+        &self,
+        edit: &OwnedEdit,
+        body: ImageParams,
+    ) -> Result<OpenRouterEdit, EditFailure> {
         let setup = &self.calls.generation;
         let base = edit.api_base.as_deref();
         let (global_key, found) = openrouter_secrets(setup, edit.api_key.as_ref(), base).await?;
@@ -180,7 +180,13 @@ impl OpenRouterEdits<'_> {
             found.key.as_ref(),
         )?;
         let found_base = found.base.as_ref().map(SecretString::expose_secret);
-        Ok((auth, complete_url(base, found_base)))
+        Ok(OpenRouterEdit {
+            body,
+            auth,
+            url: complete_url(base, found_base),
+            clock: self.calls.executor.clock,
+            hidden: Mutex::default(),
+        })
     }
 }
 
