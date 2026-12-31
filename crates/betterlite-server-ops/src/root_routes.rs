@@ -37,7 +37,6 @@ pub trait AdaptiveRouterSnapshots: Send + Sync {
     }
 }
 
-// a router nothing has observed yet: LiteLLM's counters start at zero and its update queue is empty
 pub const FRESH_ROUTER: RouterLive = RouterLive {
     feedback: FeedbackCounters {
         attributed: 0,
@@ -54,7 +53,6 @@ pub const FRESH_ROUTER: RouterLive = RouterLive {
     },
 };
 
-// get_state_snapshot's post-call hook counters and update queue, read beside the bandit state
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RouterLive {
     pub feedback: FeedbackCounters,

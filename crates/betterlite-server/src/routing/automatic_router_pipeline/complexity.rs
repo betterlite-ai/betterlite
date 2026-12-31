@@ -224,7 +224,6 @@ impl<'call> Attempt<'call> {
         let (instructions, system, body_tools) =
             (field("instructions"), field("system"), field("tools"));
         let tools = kwargs.get("tools").cloned();
-
         let request = SessionRequest {
             model: call.model,
             messages: call.messages,

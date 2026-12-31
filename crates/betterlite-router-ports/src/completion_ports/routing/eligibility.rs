@@ -88,7 +88,6 @@ pub fn deployments_for_request(
     })
 }
 
-// A cache observation belongs to a deployment ID. The group's Boolean verdict cannot identify it.
 #[async_trait]
 pub trait DeploymentHealth: GroupEligibility {
     async fn healthy_for(

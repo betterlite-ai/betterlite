@@ -47,7 +47,6 @@ use crate::routing::semantic_router::decide;
 use crate::routing::strategy_registration::LiveStrategies;
 use crate::state::ServerState;
 
-// One attempt borrows its authenticated context and the same compaction handle selection will use.
 pub struct ServerHook<'call> {
     pub state: &'call Arc<ServerState>,
     pub router: &'call Arc<ProxyRouter>,
@@ -194,7 +193,6 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
     }
 }
 
-// Only this copy reaches member checks or the cache chooser. Caller-supplied metadata cannot establish identity.
 fn trusted(auth: &UserAPIKeyAuth, mut kwargs: JsonMap) -> Result<JsonMap, ErrorClass> {
     let metadata = routing_metadata(&mut kwargs)?;
     let mut fields: JsonMap = transcode(auth).map_err(internal)?;

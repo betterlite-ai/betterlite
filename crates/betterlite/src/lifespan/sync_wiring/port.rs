@@ -29,7 +29,6 @@ impl DeploymentSyncPort for SyncPortAdapter {
         Box::pin(self.sync.add_deployment(Some(database.client())))
     }
 
-    // clear_cache already holds MODEL_RECONCILE_LOCK, so the public wrapper would deadlock.
     fn add_deployment_locked(&self) -> Pin<Box<dyn Future<Output = ReconcileOutcome> + Send + '_>> {
         match &self.database {
             Some(database) => Box::pin(self.sync.add_deployment_locked(Some(database.client()))),

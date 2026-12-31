@@ -54,7 +54,6 @@ pub(crate) trait RequestTransforms {
     fn request_transforms(&self, sdk: &SdkCallbacks) -> Vec<LoggerTransforms<'static>>;
 }
 
-// _choose_cached_model's proxy reads, taken once per call before the comparison starts
 pub struct CacheRoutingSources {
     shared_router: bool,
     request_transforms: bool,
@@ -74,7 +73,6 @@ pub struct CacheRoutingSources {
 }
 
 impl CacheRoutingSources {
-    // the router the hook runs on, the internal usage cache, the v3 limiter, the caller's access rule and the routing clock
     pub async fn gather(
         state: &Arc<ServerState>,
         router: Arc<ProxyRouter>,
@@ -124,7 +122,6 @@ impl CacheRoutingSources {
     }
 }
 
-// the request context the hook holds: the complexity router's tiers, the caller's team scope, the router's health probe and the routed call's compaction handle
 #[derive(Clone, Copy)]
 pub struct CallContext<'call> {
     pub routing: CacheRoutingConfig<'call>,
@@ -132,7 +129,6 @@ pub struct CallContext<'call> {
     pub compaction: Option<&'call dyn CallCompaction>,
 }
 
-// the production CacheRoutingHost: CacheAlternatives { host } is the chooser B337's CacheCostRoutingService takes
 pub struct ProxyCacheHost<'frame> {
     sources: &'frame CacheRoutingSources,
     resolution: ResolutionContext<'frame>,

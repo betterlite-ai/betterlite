@@ -26,7 +26,6 @@ use betterlite_server_ops::root_routes::{FRESH_ROUTER, RouterLive};
 
 pub(in crate::routing) type Installed = Arc<AdaptivePersistence<QueueStore>>;
 
-// The bounded aggregators exist even without a writer. At capacity a local drain has no database work.
 pub(in crate::routing) struct QueueStore(Option<PostgresAdaptiveStore>);
 
 #[async_trait]
@@ -83,7 +82,6 @@ pub(super) struct Binding {
 }
 
 impl LiveStrategies {
-    // A replacement may have the same model and tags while the old service is still draining.
     pub(in crate::routing) fn observations(
         &self,
         key: &StrategyKey,

@@ -45,7 +45,6 @@ pub struct PromptCacheHook {
     logger: PromptCacheLogger,
 }
 
-// the internal usage cache the prompt cache observer and cache-aware routing both read
 pub(crate) struct UsageObservationCache {
     pub(crate) cache: Arc<DualCache<LocalMemoryOps>>,
 }

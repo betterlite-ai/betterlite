@@ -50,7 +50,6 @@ impl ServingRouter for Serving<'_> {
         self.0.model_sync.eviction.delete_deployment(model_id);
     }
 
-    // The catalog delete already releases the exact tagged slot, preserving config siblings with the same name.
     fn drop_strategy_routers(&mut self, _names: &BTreeSet<String>) {}
 
     async fn reload(

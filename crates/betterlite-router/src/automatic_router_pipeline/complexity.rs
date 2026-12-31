@@ -48,7 +48,6 @@ pub struct ComplexityCall<'call, E> {
     pub random: &'call mut (dyn Rng + Send),
 }
 
-// Cache costing and the placement gates must read the same tier configuration and output limits.
 #[must_use]
 pub const fn placement<'deps>(
     strategy: &'deps ComplexityStrategy,
@@ -68,7 +67,6 @@ pub const fn placement<'deps>(
     }
 }
 
-// ComplexityRouter.async_pre_routing_hook: B366's pipeline over one registered strategy and the ports
 pub async fn decide<E>(
     strategy: &ComplexityStrategy,
     ports: &ComplexityPorts<'_>,
@@ -134,7 +132,6 @@ where
     }
 }
 
-// only a classifier that calls a model reads image parts, under that model's own vision settings
 fn classifier_vision(strategy: &ComplexityStrategy) -> Option<&VisionSettings> {
     match &strategy.classifier {
         Built::Llm(service) => Some(&service.settings.vision),

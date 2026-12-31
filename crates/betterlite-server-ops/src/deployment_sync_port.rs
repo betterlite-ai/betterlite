@@ -32,7 +32,6 @@ pub trait DeploymentSyncPort: Send + Sync {
 
 pub const RELOAD_DEADLINE: Duration = Duration::from_secs(60);
 
-// Bound the entire post-write reconcile, including time spent waiting for the lock.
 pub async fn bounded_reload<F>(reload: F) -> ReconcileOutcome
 where
     F: Future<Output = ReconcileOutcome>,

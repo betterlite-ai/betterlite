@@ -19,7 +19,6 @@ use tokio::sync::OnceCell;
 
 use super::{Attempt, LiveStrategies, RouterRouteEmbedder, internal};
 
-// A catalog edit preserves untouched strategy Arcs. A replacement gets new prices and a new keyword index.
 #[derive(Default)]
 pub(in crate::routing) struct Slots(Vec<(Weak<ComplexityStrategy>, Arc<Resources>)>);
 

@@ -102,9 +102,7 @@ impl Feedback {
         response: Option<AssistantObservation>,
         status: i64,
     ) {
-        let Some(live) = self.0.get() else {
-            return;
-        };
+        let Some(live) = self.0.get() else { return };
         let Some((entry, binding)) = selected(live, params) else {
             return;
         };
@@ -129,7 +127,6 @@ impl Feedback {
     }
 }
 
-// Use the logical pick and the selected marker's tags, never the upstream model ID.
 fn selected(
     live: &LiveStrategies,
     params: &JsonMap,
