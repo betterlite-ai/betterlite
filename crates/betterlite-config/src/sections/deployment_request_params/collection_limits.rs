@@ -140,29 +140,28 @@ impl Scan<'_> {
     }
 
     fn value(&mut self, byte: u8, place: Place) -> Scanned<Option<Frame>> {
+        use Place::{Envelope, Headers, Name, Names, Request, Scope, Skip, Text};
+
         match (place, byte) {
-            (Place::Request | Place::Envelope | Place::Headers, b'{') => {
-                Ok(Some(Frame(place, true, None)))
-            }
+            (Request | Envelope | Headers, b'{') => Ok(Some(Frame(place, true, None))),
             // serde reads a positional call as its arguments and then its settings
-            (Place::Envelope, b'[') => Ok(Some(Frame(Place::Skip, false, Some(Place::Request)))),
-            (Place::Names(field), b'[') => {
-                let entry = Place::Name(field);
+            (Envelope, b'[') => Ok(Some(Frame(Skip, false, Some(Request)))),
+            (Names(field), b'[') => {
+                let entry = Name(field);
                 Ok(Some(Frame(entry, false, Some(entry))))
             }
-            (Place::Names(Collection::Scopes) | Place::Name(Collection::Scopes), b'{') => {
+            (Names(Collection::Scopes) | Name(Collection::Scopes), b'{') => {
                 self.charge(Collection::Scopes, (1, 0))?;
-                Ok(Some(Frame(Place::Scope, true, None)))
+                Ok(Some(Frame(Scope, true, None)))
             }
             // a derived ProviderHeader decodes from a list too, so a list or a provider string here is one
-            (Place::Name(Collection::Scopes), b'[' | b'"') => Err(CollectionError::Positional),
-            (Place::Name(field), _) => {
+            (Name(Collection::Scopes), b'[' | b'"') => Err(CollectionError::Positional),
+            (Name(field), _) => {
                 self.charge(field, (1, 0))?;
                 self.other(byte, Some(field))
             }
-            (Place::Text, _) => self.other(byte, Some(Collection::Scopes)),
-            (Place::Request | Place::Envelope | Place::Names(_), _)
-            | (Place::Scope | Place::Headers | Place::Skip, _) => self.other(byte, None),
+            (Text, _) => self.other(byte, Some(Collection::Scopes)),
+            (Request | Envelope | Names(_) | Scope | Headers | Skip, _) => self.other(byte, None),
         }
     }
 
