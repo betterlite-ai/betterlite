@@ -49,9 +49,14 @@ pub(super) fn configured_executor(config: &Config) -> (ChatExecutor, BTreeMap<St
 }
 
 pub(super) fn routed_state(config: Config, cached: Option<ProxiedClient>) -> AudioState {
-    let (executor, environment) = configured_executor(&config);
+    let server = configured_server(&config, cached);
+    fixture(config, server, true)
+}
+
+pub(super) fn configured_server(config: &Config, cached: Option<ProxiedClient>) -> ServerState {
+    let (executor, environment) = configured_executor(config);
     let mut shared = shared_for(
-        &config,
+        config,
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
@@ -65,8 +70,7 @@ pub(super) fn routed_state(config: Config, cached: Option<ProxiedClient>) -> Aud
         assert_eq!(first.model_id, second.model_id);
         shared.client.deployments = Arc::new(BTreeMap::from([(first.model_id.clone(), client)]));
     }
-    let server = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
-    fixture(config, server, true)
+    ServerState::new(config, Arc::new(executor), Arc::new(shared))
 }
 
 pub(super) fn fixture(config: Config, server: ServerState, routed: bool) -> AudioState {

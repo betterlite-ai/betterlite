@@ -1,4 +1,6 @@
+use std::str;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -15,13 +17,17 @@ use betterlite_http_fixture::server::{Serving, serve_each};
 use futures_util::future::join;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpListener;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
-use super::provider_fixture::routed_state;
+use super::provider_fixture::{configured_server, routed_state};
 use super::support::{
     Part, SPEECH_BODY, authenticated_request, body_bytes, body_json, config_with, key_caller,
-    multipart, post, transcription_form,
+    multipart, post, receive, speech_tls, speech_tunnel, transcription_form,
 };
+use crate::api::audio_routes::production::upstream::{Upstream, serve};
 use crate::api::audio_routes::router as audio_router;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
@@ -194,22 +200,35 @@ async fn router_speech_cooldown() {
     assert_eq!(body["error"]["param"], "None");
 }
 
+#[rstest]
+#[case::group(unavailable(), "fallbacks: [{tts: [backup]}]", "alloy")]
+#[case::parameters(
+    unavailable(),
+    "fallbacks: [{tts: [{model: backup, voice: echo}]}]",
+    "echo"
+)]
+#[case::policy(
+    reply("400 Bad Request", &JSON, r#"{"error":{"message":"blocked","type":"invalid_request_error","code":"content_policy_violation"}}"#),
+    "content_policy_fallbacks: [{tts: [backup]}]", "alloy"
+)]
 #[tokio::test]
-async fn router_speech_fallback() {
+async fn router_speech_fallback(#[case] first: Vec<u8>, #[case] rule: &str, #[case] voice: &str) {
     let upstream = serve_each(vec![
-        unavailable(),
+        first,
         reply("200 OK", &[("content-type", "audio/mpeg")], "backup"),
     ])
     .unwrap();
     let (_state, routes) = app(
         &format!("http://{}/v1", upstream.address),
-        "num_retries: 0, fallbacks: [{tts: [backup]}]",
+        &format!("num_retries: 0, {rule}"),
     );
     let response = routes
         .oneshot(authenticated_request(SPEECH, AUTH))
         .await
         .unwrap();
     let requests = upstream.finish().unwrap();
+    assert!(requests[0].body.contains("alloy"));
+    assert!(requests[1].body.contains(voice));
     assert!(requests[1].body.contains("tts-1-hd"));
     assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
     assert_eq!(response.headers()["x-litellm-model-id"], "spare");
@@ -598,19 +617,35 @@ model_list:
     }
 }
 
+#[rstest]
+#[case::no_duration(r#"{"text":"one second"}"#, 1, None)]
+#[case::rounded(
+    r#"{"text":"one second","usage":{"type":"duration","seconds":2}}"#,
+    1,
+    None
+)]
+#[case::reported(
+    r#"{"text":"one second","duration":3,"usage":{"type":"duration","seconds":2}}"#,
+    3,
+    Some(3)
+)]
 #[tokio::test]
-async fn router_measures_wav() {
-    let upstream = serve_each(vec![reply("200 OK", &JSON, r#"{"text":"one second"}"#)]).unwrap();
+async fn router_measures_wav(
+    #[case] transcript: &str,
+    #[case] seconds: i64,
+    #[case] reported: Option<u64>,
+) {
+    let upstream = serve_each(vec![reply("200 OK", &JSON, transcript)]).unwrap();
     let (_state, routes) = app(&format!("http://{}/v1", upstream.address), "num_retries: 0");
     // Mono 8-bit PCM at 1024 Hz, with 1024 samples.
     let mut clip = b"RIFF\x24\x04\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\0\x04\0\0\0\x04\0\0\x01\0\x08\0data\0\x04\0\0".to_vec();
     clip.extend([0_u8; 1024]);
     let response = routes.oneshot(upload(&clip)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(price(&response), Decimal::new(1, 4));
+    assert_eq!(price(&response), Decimal::new(seconds, 4));
     let body = body_json(response).await;
     assert_eq!(body["text"], "one second");
-    assert!(body.get("duration").is_none_or(JsonValue::is_null));
+    assert_eq!(body.get("duration").and_then(JsonValue::as_u64), reported);
     assert!(body.get("_hidden_params").is_none());
     assert_eq!(upstream.finish().unwrap().len(), 1);
 }
@@ -685,4 +720,104 @@ router_settings: {{num_retries: 0, fallbacks: [{{whisper: [backup]}}]}}"
     assert!(sent[1].body.contains("name=\"diarize\"\r\n\r\ntrue"));
     assert!(sent[1].body.contains("name=\"max_speakers\"\r\n\r\n2"));
     assert!(sent[1].body.contains("RIFF-wav"));
+}
+
+#[tokio::test]
+async fn router_registry_provider_override() {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source = format!(
+        "general_settings: {{master_key: sk-test}}
+litellm_settings: {{ssl_verify: false, disable_aiohttp_transport: true, api_key: fallback}}
+environment_variables: {{HTTPS_PROXY: 'http://{}'}}",
+        proxy.local_addr().unwrap()
+    );
+    let mut server = configured_server(&config_with(&source, &[]), None);
+    server.model_read_through.read_through = Some(Arc::new(Registry {
+        handle: Arc::clone(&server.shared.router),
+        config: config_with(
+            "model_list:
+  - model_name: tts
+    model_info: {id: late}
+    litellm_params: {model: tts-1, api_key: private-key, extra_headers: {X-Private: deployed}}",
+            &[],
+        ),
+    }));
+    let routes = router(Arc::new(server), Router::new(), Router::new());
+    let mut request = authenticated_request(SPEECH, AUTH);
+    *request.body_mut() =
+        Body::from(r#"{"model":"tts","input":"hello","custom_llm_provider":"runwayml"}"#);
+    let submit = Box::pin(async {
+        let socket = speech_tunnel(&proxy, "api.dev.runwayml.com", true).await;
+        let mut tls = speech_tls(b"http/1.1").accept(socket).await.unwrap();
+        let sent = receive(&mut tls).await;
+        assert!(sent.contains("authorization: Bearer fallback"));
+        assert!(!sent.contains("private-key"));
+        assert!(!sent.contains("x-private"));
+        tls.write_all(&reply("400 Bad Request", &JSON, "{}"))
+            .await
+            .unwrap();
+    });
+    let (answer, ()) = timeout(
+        Duration::from_secs(5),
+        join(routes.oneshot(request), submit),
+    )
+    .await
+    .unwrap();
+    assert!(!answer.unwrap().status().is_success());
+}
+
+#[tokio::test]
+async fn router_soniox_job_headers() {
+    let upstream = Upstream {
+        calls: Arc::default(),
+        status: StatusCode::OK,
+        body: r#"{"tokens":[{"text":"hello"}]}"#,
+        media: "application/json",
+        location: None,
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let source = format!(
+        "model_list:
+  - model_name: whisper
+    litellm_params: {{model: soniox/soniox, api_key: managed, api_base: '{base}', extra_headers: {{X-Project: chosen}}}}"
+    );
+    let response = audio_router(routed_state(config_with(&source, &[]), None))
+        .oneshot(authenticated_request(TRANSCRIPT, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    server.shutdown().await;
+    let sent = upstream.calls.lock().unwrap();
+    let job = sent
+        .iter()
+        .find(|call| call.path == "/v1/transcriptions")
+        .unwrap();
+    assert_eq!(job.headers["authorization"], "Bearer managed");
+    assert_eq!(job.headers["x-project"], "chosen");
+    assert!(!str::from_utf8(&job.body).unwrap().contains("extra_headers"));
+    drop(sent);
+}
+
+#[tokio::test]
+async fn router_speech_fallback_credentials() {
+    let upstream = serve_each(vec![unavailable(), reply("200 OK", &[], "second")]).unwrap();
+    let (state, routes) = app(
+        &format!("http://{}/v1", upstream.address),
+        "num_retries: 0, fallbacks: [{tts: [{model: backup, api_key: replacement, extra_headers: {X-Source: backup}, voice: echo}]}]",
+    );
+    let mut request = authenticated_request(SPEECH, AUTH);
+    *request.body_mut() = Body::from(
+        r#"{"model":"tts","input":"hello","voice":"alloy","api_key":"caller","extra_headers":{"X-Source":"primary"}}"#,
+    );
+    let response = routes.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_released(&state, &response);
+    let sent = upstream.finish().unwrap();
+    let first = sent[0].head.to_ascii_lowercase();
+    assert!(first.contains("authorization: bearer caller"));
+    assert!(first.contains("x-source: primary"));
+    let second = sent[1].head.to_ascii_lowercase();
+    assert!(second.contains("authorization: bearer replacement"));
+    assert!(second.contains("x-source: backup"));
+    assert!(sent[1].body.contains("echo"));
 }
