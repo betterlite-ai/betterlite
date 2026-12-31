@@ -519,15 +519,18 @@ fn a_successful_call_logs_post_call_with_the_messages() {
     assert_eq!(input.len(), 1);
 }
 
-#[test]
-fn both_arms_hand_the_request_fields_through_unchanged() {
+#[rstest]
+#[case::openrouter(ChatConfigTag::Openrouter)]
+#[case::vercel(ChatConfigTag::VercelAiGateway)]
+#[case::edenai(ChatConfigTag::EdenAiChat)]
+fn chat_preserves_request_fields(#[case] tag: ChatConfigTag) {
     let mut fixture = Fixture::new();
     fixture.model = String::from("anthropic/claude-3.5-sonnet");
     fixture.stream = Some(true);
     fixture.timeout = Some(Duration::from_secs(30));
     fixture.litellm_params = object(r#"{"custom": "value"}"#);
     fixture.optional_params = object(r#"{"top_p": 1}"#);
-    let call = openrouter(&fixture);
+    let call = arm_call(tag, &fixture);
     assert_eq!(call.model, "anthropic/claude-3.5-sonnet");
     assert_eq!(call.stream, Some(true));
     assert_eq!(call.timeout, Some(Duration::from_secs(30)));

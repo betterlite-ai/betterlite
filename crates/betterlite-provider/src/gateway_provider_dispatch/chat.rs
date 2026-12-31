@@ -30,10 +30,10 @@ pub async fn resolve(
     tag: ChatConfigTag,
     context: &DispatchContext<'_>,
 ) -> Option<Result<CompletionCall, DispatchError>> {
-    match tag {
-        ChatConfigTag::EdenAiChat => Some(edenai(context).await),
-        ChatConfigTag::Openrouter => Some(complete(context, &Chains::OPENROUTER).await),
-        ChatConfigTag::VercelAiGateway => Some(complete(context, &Chains::VERCEL).await),
+    let arm = match tag {
+        ChatConfigTag::EdenAiChat => ChatArm::EdenAi,
+        ChatConfigTag::Openrouter => ChatArm::Gateway(&Chains::OPENROUTER),
+        ChatConfigTag::VercelAiGateway => ChatArm::Gateway(&Chains::VERCEL),
         ChatConfigTag::A2a | ChatConfigTag::Ai21Chat | ChatConfigTag::AiohttpOpenAiChat | ChatConfigTag::AmazonNovaChat | ChatConfigTag::Anthropic | ChatConfigTag::AnthropicText
         | ChatConfigTag::AzureAiStudio | ChatConfigTag::AzureAnthropic | ChatConfigTag::AzureModelRouter | ChatConfigTag::AzureOpenAi | ChatConfigTag::AzureOpenAiGpt5
         | ChatConfigTag::AzureOpenAiO1 | ChatConfigTag::AzureOpenAiText | ChatConfigTag::Baseten | ChatConfigTag::Bedrock(_) | ChatConfigTag::BedrockMantleChat
@@ -57,8 +57,9 @@ pub async fn resolve(
         | ChatConfigTag::SailChat | ChatConfigTag::Sambanova | ChatConfigTag::Snowflake | ChatConfigTag::TencentChat | ChatConfigTag::TogetherAiChat
         | ChatConfigTag::Triton | ChatConfigTag::V0Chat | ChatConfigTag::VertexAiAi21 | ChatConfigTag::VertexAiAnthropic | ChatConfigTag::VertexAiGptOss
         | ChatConfigTag::VertexAiLlama3 | ChatConfigTag::VertexAiMistral | ChatConfigTag::VertexGemini | ChatConfigTag::Vllm | ChatConfigTag::VolcEngine
-        | ChatConfigTag::Wandb | ChatConfigTag::XaiChat | ChatConfigTag::ZaiChat => None,
-    }
+        | ChatConfigTag::Wandb | ChatConfigTag::XaiChat | ChatConfigTag::ZaiChat => return None,
+    };
+    Some(complete(context, &arm).await)
 }
 
 pub(super) struct Chains {
@@ -134,37 +135,81 @@ impl Chains {
     }
 }
 
+enum ChatArm {
+    Gateway(&'static Chains),
+    EdenAi,
+}
+
+impl ChatArm {
+    async fn identity(
+        &self,
+        context: &DispatchContext<'_>,
+    ) -> Result<(&'static str, Resolved), SecretTextError> {
+        let passed = Passed {
+            api_base: context.api_base,
+            api_key: context.api_key,
+        };
+        match self {
+            Self::Gateway(gateway) => {
+                let credentials = gateway
+                    .credentials(passed, context.settings, context.secrets, Purpose::Chat)
+                    .await?;
+                Ok((gateway.provider, credentials))
+            }
+            Self::EdenAi => {
+                let env = EdenLookup::Chat
+                    .environment(
+                        context.secrets,
+                        passed.api_key,
+                        context.settings.api_key,
+                        passed.api_base,
+                    )
+                    .await?;
+                let credentials = Resolved {
+                    api_base: Some(resolve_api_base(passed.api_base, &env)),
+                    api_key: require_api_key(passed.api_key, context.model, &env).ok(),
+                };
+                Ok((PROVIDER, credentials))
+            }
+        }
+    }
+}
+
 async fn complete(
     context: &DispatchContext<'_>,
-    gateway: &Chains,
+    arm: &ChatArm,
 ) -> Result<CompletionCall, DispatchError> {
-    let passed = Passed {
-        api_base: context.api_base,
-        api_key: context.api_key,
-    };
-    let Resolved { api_base, api_key } = gateway
-        .credentials(passed, context.settings, context.secrets, Purpose::Chat)
-        .await?;
-    let mut call = CompletionCall {
-        api_base,
-        api_key,
-        custom_llm_provider: gateway.provider.to_owned(),
-        ..CompletionCall::from_context(context)
-    };
-    call.headers = match gateway.which {
-        Which::Openrouter => {
-            let headers =
+    let (provider, credentials) = arm.identity(context).await?;
+    let mut optional_params = context.optional_params.clone();
+    let headers = match arm {
+        ChatArm::Gateway(Chains {
+            which: Which::Openrouter,
+            ..
+        }) => {
+            let merged =
                 referer_headers(context.secrets, context.headers, context.settings.headers).await?;
-            merge_config(
-                &mut call.optional_params,
-                context.class_config,
-                gateway.provider,
-            )?;
-            Some(headers)
+            merge_config(&mut optional_params, context.class_config, provider)?;
+            Some(merged)
         }
-        Which::Vercel => headers_or_global(context.headers.cloned(), context.settings.headers),
+        ChatArm::Gateway(Chains {
+            which: Which::Vercel,
+            ..
+        })
+        | ChatArm::EdenAi => headers_or_global(context.headers.cloned(), context.settings.headers),
     };
-    Ok(call)
+    Ok(CompletionCall {
+        model: context.model.to_owned(),
+        stream: context.stream,
+        acompletion: context.acompletion,
+        api_base: credentials.api_base,
+        api_key: credentials.api_key,
+        custom_llm_provider: provider.to_owned(),
+        headers,
+        litellm_params: context.litellm_params.clone(),
+        optional_params,
+        messages: context.messages.to_vec(),
+        timeout: context.timeout,
+    })
 }
 
 // extra_body is updated key by key, or set when the request has none; every other key is added only when optional_params lacks it
@@ -194,24 +239,6 @@ pub(super) fn merge_config(
         }
     }
     Ok(())
-}
-
-async fn edenai(context: &DispatchContext<'_>) -> Result<CompletionCall, DispatchError> {
-    let env = EdenLookup::Chat
-        .environment(
-            context.secrets,
-            context.api_key,
-            context.settings.api_key,
-            context.api_base,
-        )
-        .await?;
-    Ok(CompletionCall {
-        api_base: Some(resolve_api_base(context.api_base, &env)),
-        api_key: require_api_key(context.api_key, context.model, &env).ok(),
-        custom_llm_provider: PROVIDER.to_owned(),
-        headers: headers_or_global(context.headers.cloned(), context.settings.headers),
-        ..CompletionCall::from_context(context)
-    })
 }
 
 pub fn dispatch<R>(
