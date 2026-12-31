@@ -1,13 +1,12 @@
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use super::transport::RecordingClient;
 use std::sync::{Mutex, PoisonError};
-use tokio::sync::OnceCell;
 
 use betterlite_config::sections::azure_url_policy::AzureCredentials;
 use betterlite_config::types::ModelDeployment;
 use betterlite_context::media_config_selection::image_edit::ImageEditConfigTag;
 use betterlite_core::api::image_edit_call::call::{ImageEditCall, ImageInput};
 use betterlite_core::api::image_edit_call::entry::ImageEditEntry;
-use betterlite_core::api::image_edit_call::error::{ImageEditError, ImageEditException};
+use betterlite_core::api::image_edit_call::error::ImageEditError;
 use betterlite_core::api::image_edit_call::logging::{ImageEditLogger, PreCallRecord};
 use betterlite_core::api::image_edit_call::send::{
     CustomEditLookup, CustomEditProviders, ImageEditProvider, ImageEditProviderSource,
@@ -21,7 +20,7 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{self, CallUpdate};
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
+use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::family::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::image_edits::file::ImageEditFile;
@@ -65,35 +64,48 @@ struct RouteEditProviders<'call> {
 
 impl<'call> RouteEditProviders<'call> {
     const fn new(
-        port: (&'call ImageCalls, &'call OnceCell<ResponseHeaders>),
+        port: (&'call ImageCalls, &'call RecordingClient),
         deployment: &'call ChatDeployment,
         azure: Option<&'call AzureCredentials>,
         catalog: EditCatalog<'call>,
         kept: &'call Mutex<Option<ImageEditResult>>,
     ) -> Self {
-        let (calls, headers) = port;
+        let (calls, client) = port;
         Self {
             openai: OpenAiEdits {
-                headers,
-                calls,
+                client,
                 deployment,
                 kept,
             },
             azure: AzureEdits {
+                client,
                 calls,
                 credentials: azure,
                 kept,
             },
-            stability: StabilityEdits { calls, catalog },
-            bedrock: BedrockEdits { calls, catalog },
-            hosted_vllm: HostedVllmEdits { calls, kept },
-            recraft: RecraftEdits { calls },
+            stability: StabilityEdits {
+                client,
+                calls,
+                catalog,
+            },
+            bedrock: BedrockEdits {
+                client,
+                calls,
+                catalog,
+            },
+            hosted_vllm: HostedVllmEdits {
+                client,
+                calls,
+                kept,
+            },
+            recraft: RecraftEdits { client, calls },
             fal: FalEdits {
+                client,
                 calls,
                 kept,
                 catalog,
             },
-            bfl: BflEdits { calls },
+            bfl: BflEdits { client, calls },
         }
     }
 }
@@ -180,7 +192,7 @@ impl ImageEditLogger for RouteEditLogger {
 
 // litellm.aimage_edit for the picked deployment: its model, key, base and timeout, the form's uploads and its options
 pub(super) async fn edit(
-    port: (&ImageCalls, &OnceCell<ResponseHeaders>),
+    port: (&ImageCalls, &RecordingClient),
     deployment: &ChatDeployment,
     prompt: Option<&str>,
     files: ImageEditFiles<'_>,
@@ -207,20 +219,24 @@ pub(super) async fn edit(
     };
     let redactor = &calls.executor.redactor;
     let model = &deployment.litellm_model;
-    let state = logging_state(redactor, "aimage_edit", model, "", &call.kwargs)
+    let kwargs = call.kwargs.clone();
+    let state = logging_state(redactor, "aimage_edit", model, "", &kwargs)
         .map_err(|source| error::provider_failure(500, source.to_string()))?;
-    let mut logger = RouteEditLogger {
-        state,
-        kwargs: call.kwargs.clone(),
-    };
+    let mut logger = RouteEditLogger { state, kwargs };
     let operation = ImageEditEntry {
         operation: &edits,
         logger: &mut logger,
         redactor,
     };
-    let answer = operation.aimage_edit(&call).await;
-    let sdk = kept.lock().unwrap_or_else(PoisonError::into_inner).take();
-    finish(answer, sdk)
+    let response = operation
+        .aimage_edit(&call)
+        .await
+        .map_err(|exception| port.1.mapped(exception.class, exception.message))?;
+    if let Some(result) = kept.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        return Ok(result);
+    }
+    let ImageGenerationResult { reply, body } = generated(response)?;
+    Ok(ImageEditResult { reply, body })
 }
 
 // the declared fields leave the kwargs, and the deployment's litellm_params join them as the router hands both to aimage_edit
@@ -259,9 +275,9 @@ fn edit_call(
         response_format,
         size,
         user,
-        extra_headers: None,
+        extra_headers: chosen(&mut kwargs, "extra_headers")?,
         extra_query: None,
-        extra_body: None,
+        extra_body: chosen(&mut kwargs, "extra_body")?,
         timeout: Some(deployment.timeout_seconds),
         custom_llm_provider: None,
         kwargs,
@@ -269,17 +285,13 @@ fn edit_call(
     })
 }
 
-// a declared option image_edit types as str: a known value takes its variant and any other text reaches the provider as given
+// Declared options leave kwargs before the SDK collects non-default form fields.
 fn chosen<Choice>(kwargs: &mut ImageParams, name: &str) -> Result<Option<Choice>, ImageRouteFailure>
 where
     Choice: DeserializeOwned,
 {
-    let Some(value) = text(kwargs, name)? else {
-        return Ok(None);
-    };
-    serde_json::to_value(value)
+    serde_json::to_value(kwargs.shift_remove(name))
         .and_then(serde_json::from_value)
-        .map(Some)
         .map_err(|source| error::provider_failure(400, format!("{name}: {source}")))
 }
 
@@ -289,23 +301,5 @@ fn uploaded(file: &ImageEditFile) -> ImageFile {
         filename: file.name.clone(),
         content: file.content.clone(),
         content_type: None,
-    }
-}
-
-// the route answers the SDK's own body when the OpenAI edit ran, and B999's response for every other provider
-fn finish(
-    answer: Result<ImageResponse, ImageEditException>,
-    sdk: Option<ImageEditResult>,
-) -> Result<ImageEditResult, ImageRouteFailure> {
-    match (answer, sdk) {
-        (Ok(_response), Some(result)) => Ok(result),
-        (Ok(response), None) => {
-            let ImageGenerationResult { reply, body } = generated(response)?;
-            Ok(ImageEditResult { reply, body })
-        }
-        (Err(exception), _sdk) => Err(error::provider_failure(
-            exception.class.metadata().status_code,
-            exception.message,
-        )),
     }
 }

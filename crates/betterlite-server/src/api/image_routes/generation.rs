@@ -1,4 +1,5 @@
 use super::provider::Attempt;
+use super::transport::RecordingClient;
 use std::borrow::Borrow;
 use std::sync::Arc;
 
@@ -182,7 +183,10 @@ impl GenerationPort for ImageCalls {
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
         Attempt {
             calls: self,
-            headers: Arc::default(),
+            client: RecordingClient {
+                inner: self.executor.client.clone(),
+                record: Arc::default(),
+            },
         }
         .generate(deployment, prompt, optional_params)
         .await
@@ -213,7 +217,7 @@ impl<C: Borrow<ImageCalls> + Send + Sync> GenerationPort for Attempt<C> {
                 studio_image(calls, &input).await
             }
             None => {
-                operations::generate(calls, &deployment, prompt, optional_params, &self.headers)
+                operations::generate(calls, &deployment, prompt, optional_params, &self.client)
                     .await
             }
         }

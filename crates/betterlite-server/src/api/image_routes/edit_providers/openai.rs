@@ -1,6 +1,5 @@
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use super::super::transport::RecordingClient;
 use std::sync::{Mutex, PoisonError};
-use tokio::sync::OnceCell;
 
 use betterlite_core::api::image_edit_call::call::ImageEditStep;
 use betterlite_core::api::image_edit_call::error::{ImageEditError, ProviderFailure};
@@ -33,14 +32,13 @@ use betterlite_openai::openai_base_config::Headers;
 use http::Method;
 use uuid::Uuid;
 
+use super::super::error;
 use super::super::success::now_seconds;
-use super::super::{ImageCalls, error};
 use super::OpenAiOptions;
 
 // the OpenAI SDK's edit for the picked deployment: its multipart request at the deployment's base, key and organization
 pub(super) struct OpenAiEdits<'call> {
-    pub(super) calls: &'call ImageCalls,
-    pub(super) headers: &'call OnceCell<ResponseHeaders>,
+    pub(super) client: &'call RecordingClient,
     pub(super) deployment: &'call ChatDeployment,
     // the SDK's own reply and raw body, which the route answers instead of B999's response
     pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
@@ -73,7 +71,7 @@ impl ImageEditProvider for OpenAiEdits<'_> {
 
 impl OpenAiEdits<'_> {
     async fn sent(&self, outbound: OutboundRequest) -> Result<ImageResponse, ImageEditError> {
-        let client = &self.calls.executor.client;
+        let client = &self.client.inner;
         let stream = client
             .send_following(outbound)
             .await
@@ -82,7 +80,7 @@ impl OpenAiEdits<'_> {
             .buffered(client.limits.body_bytes)
             .await
             .map_err(|source| upstream(500, source.to_string()))?;
-        let _previous = self.headers.set(ResponseHeaders::from(&response.headers));
+        self.client.openai(&response);
         if !(200..=299).contains(&response.status) {
             return Err(upstream(
                 response.status,
@@ -152,7 +150,8 @@ fn edit_request(
         api_key: deployment.api_key.clone(),
         organization: deployment.organization.clone(),
     };
-    let headers = validate_environment(&Headers::default(), &credentials)
+    let extra = Headers::new();
+    let headers = validate_environment(request.extra_headers.unwrap_or(&extra), &credentials)
         .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
     let mut parts = Vec::new();
     for (name, value) in &form.data {

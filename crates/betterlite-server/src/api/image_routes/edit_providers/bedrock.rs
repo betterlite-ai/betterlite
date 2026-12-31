@@ -1,5 +1,5 @@
 use std::mem;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::SystemTime;
 
 use base64::Engine as _;
@@ -37,6 +37,7 @@ use betterlite_provider::bedrock_image_dispatch::{BedrockImageRequest, BedrockIm
 use betterlite_provider::operation::{OperationRequest, OperationResult};
 
 use super::super::ImageCalls;
+use super::super::transport::RecordingClient;
 use super::EditCatalog;
 use super::handler::{OwnedEdit, duration};
 use super::openai::upstream;
@@ -45,6 +46,7 @@ use crate::api::responses_read_routes::processor::ServerProcessor;
 // bedrock_image_edit.image_edit: B634 and B638's Stability and Nova Canvas edits, signed with the process's AWS credential chain
 pub(super) struct BedrockEdits<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) client: &'call RecordingClient,
     pub(super) catalog: EditCatalog<'call>,
 }
 
@@ -184,18 +186,23 @@ impl BedrockEdits<'_> {
             BedrockImageOperation::Edit(operation),
             &self.calls.generation.aws_credentials,
             Transport {
-                factory: &self.calls.executor.client,
+                factory: self.client,
                 supplied: None,
             },
             &mut log,
         ))
         .await
         .map_err(|error| failed(&error))?;
-        // the reply's price header has no place in the route's answer yet, see docs/deviations/B10534.yaml
         let OperationResult::BedrockImage(BedrockImageResult::Edit(reply)) = result else {
             let message = "the Bedrock image leaf answered another operation";
             return Err(ImageEditError::Raised(String::from(message)));
         };
+        let mut recorded = self
+            .client
+            .record
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        recorded.additional = reply.additional_headers;
         Ok(reply.response)
     }
 }

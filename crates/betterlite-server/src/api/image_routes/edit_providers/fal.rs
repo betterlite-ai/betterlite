@@ -32,6 +32,7 @@ use super::super::ImageCalls;
 use super::super::operations::answer::answered;
 use super::super::operations::seam::{SecretNames, config_secrets};
 use super::super::success::now_seconds;
+use super::super::transport::RecordingClient;
 use super::edit_catalog::EditCatalog;
 use super::handler::{OwnedEdit, handled};
 
@@ -43,6 +44,7 @@ const FAL_SECRETS: SecretNames<'static> = SecretNames {
 // get_fal_ai_image_edit_config's two configs through B2451's handler; the reply's provider fields wait here for the route's answer
 pub(super) struct FalEdits<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) client: &'call RecordingClient,
     pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
     pub(super) catalog: EditCatalog<'call>,
 }
@@ -77,7 +79,7 @@ impl ImageEditProvider for FalEdits<'_> {
         let mask = request.mask.cloned();
         Ok(ImageEditStep::Pending(Box::pin(async move {
             let config = self.config(&edit, images, mask).await?;
-            handled(self.calls, &config, &edit).await
+            handled(self.calls, self.client, &config, &edit).await
         })))
     }
 }

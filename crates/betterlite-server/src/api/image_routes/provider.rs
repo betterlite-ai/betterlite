@@ -1,6 +1,12 @@
-use std::sync::Arc;
+use super::operations::answer::answered;
+use super::transport::RecordingClient;
+use crate::api::rerank_routes::direct::environment;
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
+use crate::state::ServerState;
+use betterlite_provider::vertex_media_dispatch::image_media::{VertexImages, identity_settings};
+use betterlite_vertex::credential_sources::sdk::SystemClock;
+use std::sync::{Arc, Weak};
 use std::time::SystemTime;
-use tokio::sync::OnceCell;
 
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::batch_create_route::text_of;
@@ -12,7 +18,6 @@ use betterlite_core::operation::{CallResult, Operation};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use uuid::Uuid;
 
 use super::edit::Uploads;
@@ -25,11 +30,12 @@ pub(crate) const RAW_PROMPT: &str = "_betterlite_image_prompt";
 pub(crate) struct ImageProvider {
     pub(crate) calls: Arc<ImageCalls>,
     pub(crate) dispatch: Arc<Dispatch>,
+    pub(crate) server: Weak<ServerState>,
 }
 
 pub(super) struct Attempt<C> {
     pub(super) calls: C,
-    pub(super) headers: Arc<OnceCell<ResponseHeaders>>,
+    pub(super) client: RecordingClient,
 }
 
 impl ImageProvider {
@@ -38,7 +44,7 @@ impl ImageProvider {
         deployment: &ChatDeployment,
         args: &RequestMap,
         files: Option<&Uploads>,
-        headers: Arc<OnceCell<ResponseHeaders>>,
+        client: RecordingClient,
     ) -> Result<Json, ImageRouteFailure> {
         let context = CallContext::start(CallInputs {
             now: SystemTime::now,
@@ -46,20 +52,49 @@ impl ImageProvider {
             deadline: None,
             privacy: false,
         });
+        let dispatch = self.dispatcher(&deployment.litellm_model, &client)?;
         let calls = Arc::new(Attempt {
             calls: Arc::clone(&self.calls),
-            headers,
+            client,
         });
         let operation = operation(calls, deployment, args, files);
-        match self.dispatch.execute(operation, &context).await {
-            Ok(CallResult::ImageGeneration(result)) => Ok(result.body),
-            Ok(CallResult::ImageEdit(result)) => Ok(result.body),
+        let reply = match dispatch.execute(operation, &context).await {
+            Ok(CallResult::ImageGeneration(result)) => Ok(result.reply),
+            Ok(CallResult::ImageEdit(result)) => Ok(result.reply),
             Ok(_other) => Err(error::provider_failure(
                 500,
                 "unexpected image result".to_owned(),
             )),
             Err(source) => Err(error::dispatch_failure(&source)),
+        }?;
+        Ok(answered(reply)?.body)
+    }
+
+    // Vertex bypasses the route's SDK adapters, so its media port needs the same attempt transport.
+    fn dispatcher(
+        &self,
+        model: &str,
+        client: &RecordingClient,
+    ) -> Result<Arc<Dispatch>, ImageRouteFailure> {
+        if !model.starts_with("vertex_ai/") && !model.starts_with("vertex_ai_beta/") {
+            return Ok(Arc::clone(&self.dispatch));
         }
+        let state = self
+            .server
+            .upgrade()
+            .ok_or_else(|| error::provider_failure(500, "missing image server".to_owned()))?;
+        let sections = &state.config.sections;
+        let images = VertexImages {
+            identity: sections
+                .vertex_image_identity_settings(&environment(&state))
+                .map(|settings| identity_settings(&settings)),
+            shaping: sections.vertex_schema_shaping.clone(),
+            cache: vertex_credential_cache(&state),
+            transport: client.clone(),
+            clock: Arc::new(SystemClock),
+        };
+        let dispatch = Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog));
+        Ok(Arc::new(dispatch.with_image_media(Arc::new(images))))
     }
 }
 

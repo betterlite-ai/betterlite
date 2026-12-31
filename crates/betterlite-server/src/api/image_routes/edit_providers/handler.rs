@@ -17,7 +17,8 @@ use betterlite_provider::api::rerank_operations::logging::logging_state;
 use secrecy::SecretString;
 
 use super::super::ImageCalls;
-use crate::api::responses_read_routes::processor::{ProxiedSource, ServerProcessor};
+use super::super::transport::RecordingClient;
+use crate::api::responses_read_routes::processor::ServerProcessor;
 
 // one edit as B2451's handler takes it, owned, so the pending edit borrows only the route
 pub(super) struct OwnedEdit {
@@ -73,6 +74,7 @@ pub(super) fn duration(seconds: f64) -> Result<Duration, ImageEditError> {
 // llm_http_handler.async_image_edit_handler with the provider's config, over the route's pooled client
 pub(super) async fn handled<Config>(
     calls: &ImageCalls,
+    client: &RecordingClient,
     config: &Config,
     edit: &OwnedEdit,
 ) -> Result<ImageResponse, ImageEditError>
@@ -93,9 +95,7 @@ where
     };
     let deps = ImageEditDeps {
         config,
-        source: &ProxiedSource {
-            client: calls.executor.client.clone(),
-        },
+        source: client,
         supplied: None,
     };
     // the handler's transforms take one image; the configs that send more hold the list themselves

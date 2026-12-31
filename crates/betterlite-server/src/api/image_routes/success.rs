@@ -113,6 +113,7 @@ fn steps(
             provider: ImageProvider {
                 calls: Arc::clone(&state.calls),
                 dispatch: Arc::clone(&state.dispatch),
+                server: Arc::downgrade(server),
             },
         }),
         mock: server.config.sections.mock_testing_params,

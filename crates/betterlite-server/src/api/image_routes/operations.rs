@@ -1,7 +1,6 @@
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use super::transport::RecordingClient;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use tokio::sync::OnceCell;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::model_routes::ParamMap;
@@ -151,7 +150,7 @@ pub(super) async fn generate(
     deployment: &ChatDeployment,
     prompt: &str,
     optional_params: &IndexMap<String, Json>,
-    headers: &OnceCell<ResponseHeaders>,
+    client: &RecordingClient,
 ) -> Result<ImageGenerationResult, ImageRouteFailure> {
     let setup = &calls.generation;
     let redactor = &calls.executor.redactor;
@@ -164,7 +163,7 @@ pub(super) async fn generate(
     let context = setup.context(&snapshot.catalog);
     let identity = CatalogIdentity { context: &context };
     let operations = RouteImageOperations {
-        headers,
+        client,
         calls,
         entry,
         prompt_override,

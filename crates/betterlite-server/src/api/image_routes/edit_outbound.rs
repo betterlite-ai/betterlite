@@ -1,4 +1,5 @@
 use super::provider::Attempt;
+use super::transport::RecordingClient;
 use async_trait::async_trait;
 use betterlite_core::operation::image_edit::{
     ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
@@ -25,7 +26,10 @@ impl EditPort for ImageCalls {
     ) -> Result<ImageEditResult, ImageRouteFailure> {
         Attempt {
             calls: self,
-            headers: Arc::default(),
+            client: RecordingClient {
+                inner: self.executor.client.clone(),
+                record: Arc::default(),
+            },
         }
         .edit(deployment, prompt, files, options)
         .await
@@ -51,7 +55,7 @@ impl<C: Borrow<ImageCalls> + Send + Sync> EditPort for Attempt<C> {
             ));
         };
         let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) else {
-            let port = (calls, self.headers.as_ref());
+            let port = (calls, &self.client);
             return edit_providers::edit(port, &deployment, prompt, files, options).await;
         };
         let input = media::StudioImageEditInput {
@@ -65,7 +69,7 @@ impl<C: Borrow<ImageCalls> + Send + Sync> EditPort for Attempt<C> {
             timeout: deployment.timeout,
         };
         let (reply, body) = media::image_answer(
-            &calls.executor.client,
+            &self.client,
             &calls.executor.vertex_dispatch_settings,
             &input,
             input.timeout,

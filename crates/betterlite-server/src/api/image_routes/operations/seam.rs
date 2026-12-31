@@ -1,6 +1,5 @@
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use super::super::transport::RecordingClient;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::OnceCell;
 
 use betterlite_azure::credentials::source::CallableTokenProvider;
 use betterlite_config::types::ModelDeployment;
@@ -42,7 +41,7 @@ pub(super) enum Kept {
 // B998's operations for one route call; the OpenAI arm's own reply and raw body wait here for the route's answer
 pub(super) struct RouteImageOperations<'call> {
     pub(super) calls: &'call ImageCalls,
-    pub(super) headers: &'call OnceCell<ResponseHeaders>,
+    pub(super) client: &'call RecordingClient,
     // the picked deployment's model_list entry, which tells a key or base the deployment set from one resolution filled
     pub(super) entry: Option<&'call ModelDeployment>,
     pub(super) prompt_override: Option<Json>,
@@ -76,20 +75,22 @@ impl RouteImageOperations<'_> {
                 }
             }
             (Ok(_answer), Some(Kept::Reply(reply))) => answered(reply),
-            (Ok(_answer), Some(Kept::Eden(image))) => {
-                let mut result = answered(image.reply)?;
-                if let Json::Object(body) = &mut result.body {
-                    body.insert(
-                        "_hidden_params".to_owned(),
-                        Json::Object(image.hidden_params),
-                    );
+            (Ok(_answer), Some(Kept::Eden(mut image))) => {
+                if let Some(Json::Object(headers)) =
+                    image.hidden_params.shift_remove("additional_headers")
+                {
+                    self.client
+                        .record
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .additional = headers;
                 }
-                Ok(result)
+                answered(image.reply)
             }
             (Ok(planned), None) => generated(planned.response),
-            (Err(ImageGenerationException::Mapped { class, message }), _kept) => Err(
-                error::provider_failure(class.metadata().status_code, message),
-            ),
+            (Err(ImageGenerationException::Mapped { class, message }), _kept) => {
+                Err(self.client.mapped(class, message))
+            }
             (Err(ImageGenerationException::UnknownProvider { message }), _kept) => {
                 Err(error::provider_failure(400, message))
             }
