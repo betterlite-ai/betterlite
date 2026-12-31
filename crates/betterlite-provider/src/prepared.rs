@@ -1,3 +1,4 @@
+use betterlite_openai::text_completion_execution::http::headers::Headers as Protected;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -232,4 +233,12 @@ impl Upstream {
 pub(crate) mod body;
 pub mod deployment;
 
-mod tests;
+pub(crate) mod tests;
+
+// Each attempt owns its header values, including while an adapter waits for credentials.
+// The poll context holds only a weak reference, so a saved trace cannot retain secrets.
+pub struct TextHeaders {
+    pub merged: Protected,
+    pub(crate) extra: Option<Protected>,
+    pub(crate) provider: String,
+}

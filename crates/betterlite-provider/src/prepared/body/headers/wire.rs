@@ -8,6 +8,7 @@ use http::header::AUTHORIZATION;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::operation::OperationError;
+use crate::prepared::TextHeaders;
 use crate::prepared::body::authorization_value;
 use crate::prepared::deployment::Deployment;
 
@@ -30,20 +31,21 @@ pub(crate) fn openai_headers(
     deployment: &Deployment,
     request: Option<&ChatRequest>,
 ) -> Result<HeaderMap, OperationError> {
-    let entries = match request {
-        Some(chat) => chat.supplied_header_entries().map_err(supplied_error)?,
-        None => HeaderEntries::new(),
+    let entries;
+    let supplied = match (request, TextHeaders::current()) {
+        (Some(_), Some(text)) => text.sources(),
+        (Some(chat), None) => {
+            entries = chat.supplied_header_entries().map_err(supplied_error)?;
+            merged_sources(Headers::new(), &entries)
+        }
+        (None, _) => OrderedHeaders::new(),
     };
     let experimental = request.is_some()
         && deployment
             .regional
             .as_deref()
             .is_some_and(|runtime| runtime.hosted.experimental_handler);
-    deployment_source_headers(
-        deployment,
-        merged_sources(Headers::new(), &entries),
-        experimental,
-    )
+    deployment_source_headers(deployment, supplied, experimental)
 }
 
 fn sdk_defaults<'text>(
@@ -169,7 +171,20 @@ pub(crate) fn wire_headers(
     entries: &HeaderEntries,
     deployment: &Deployment,
 ) -> Result<HeaderMap, OperationError> {
-    let merged = merged_sources(Headers::new(), entries);
+    // EdenAI reaches this helper after resolving global defaults. Explicit headers replace
+    // those defaults, with authorization reserved for a configured API key.
+    let merged = if let Some(text) = TextHeaders::current()
+        && text.provider == "edenai"
+        && !text.merged.is_empty()
+    {
+        let mut sources = text.sources();
+        if matches!(auth, HostedAuth::Keyed(Some(_))) {
+            sources.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+        }
+        sources
+    } else {
+        merged_sources(Headers::new(), entries)
+    };
     let sources = match auth {
         HostedAuth::Raw => merged,
         HostedAuth::Keyed(api_key) => validated_sources(*api_key, merged),

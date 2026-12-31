@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::routes::completions::options::text_headers;
 use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
@@ -12,6 +13,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use tower::ServiceExt as _;
 
 use super::{ANSWER, CHAT_ANSWER, CHAT_STREAM, STREAM};
@@ -511,13 +513,98 @@ async fn text_validates_before_send(#[case] config: &str, #[case] body: &str) {
 #[test]
 fn bridge_keeps_intake_fields() {
     let request: CompletionRequest = serde_json::from_str(
-        r#"{"model":"routed","prompt":"hi","ttl":"45","drop_params":false,"api_version":"v1","extra_headers":{"x-client":"yes"},"private":"ignored"}"#,
+        r#"{"model":"routed","prompt":"hi","ttl":"45","drop_params":false,"api_version":"v1","extra_headers":{"x-client":"yes","Cookie":"credential-sentinel"},"private":"ignored"}"#,
     )
     .unwrap();
     let chat = chat_input(&request).unwrap();
     assert_eq!(chat.passthrough["ttl"], "45");
     assert_eq!(chat.passthrough["drop_params"], JsonValue::Bool(false));
     assert_eq!(chat.passthrough["api_version"], "v1");
-    assert_eq!(chat.passthrough["extra_headers"]["x-client"], "yes");
+    let protected = text_headers(&request, "openai").unwrap();
+    assert_eq!(protected.merged["x-client"].0.expose_secret(), "yes");
+    assert_eq!(
+        protected.merged["Cookie"].0.expose_secret(),
+        "credential-sentinel"
+    );
+    assert!(!chat.passthrough.contains_key("extra_headers"));
+    assert!(!chat.passthrough.contains_key("headers"));
+    let encoded = serde_json::to_string(&chat).unwrap();
+    for forbidden in ["headers", "x-client", "Cookie", "credential-sentinel"] {
+        assert!(!encoded.contains(forbidden));
+    }
     assert!(!chat.passthrough.contains_key("private"));
+}
+
+#[rstest]
+#[case::global(
+    false,
+    "application/json",
+    CHAT_ANSWER,
+    "general_settings: {forward_client_headers_to_llm_api: true}\n"
+)]
+#[case::group(
+    true,
+    "text/event-stream",
+    CHAT_STREAM,
+    "litellm_settings:\n  model_group_settings:\n    forward_client_headers_to_llm_api: [routed]\n"
+)]
+#[tokio::test]
+async fn private_text_headers(
+    #[case] stream: bool,
+    #[case] mime: &str,
+    #[case] reply_body: &str,
+    #[case] config: &str,
+) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", mime)], reply_body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (app, _state, _test) = hooked_app("openai/gpt-4", upstream.address, config).await;
+    let input = r#"{"model":"routed","prompt":"hi","stream":STREAM,"session_id":"session-123","provider_affinity_header":"x-session","extra_headers":{"x-scope":"extra","X-Scope":"second","x-extra":"winner","Cookie":"credential-sentinel"},"provider_specific_header":[{"custom_llm_provider":"mistral, openai","extra_headers":{"x-scope":"first"}},{"custom_llm_provider":"openai","extra_headers":{"x-scope":"last"}},{"custom_llm_provider":"mistral","extra_headers":{"x-scope":"wrong"}}]}"#.replace("STREAM", &stream.to_string());
+    let mut request = posted("/v1/completions", &input);
+    for name in [
+        "x-trace",
+        "x-stainless-lang",
+        "anthropic-beta",
+        "x-scope",
+        "x-extra",
+    ] {
+        request
+            .headers_mut()
+            .insert(name, "forwarded".parse().unwrap());
+    }
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let sent = upstream.finish().unwrap();
+    check_private_request(&sent.head, &sent.body);
+}
+
+fn check_private_request(raw: &str, body: &str) {
+    let head = raw.to_ascii_lowercase();
+    for expected in [
+        "x-trace: forwarded",
+        "anthropic-beta: forwarded",
+        "x-extra: winner",
+        "x-session: session-123",
+        "cookie: credential-sentinel",
+    ] {
+        assert!(head.contains(expected), "{head}");
+    }
+    assert!(!head.contains("x-stainless-lang: forwarded"));
+    let scopes: Vec<_> = head
+        .lines()
+        .filter_map(|line| line.strip_prefix("x-scope: "))
+        .collect();
+    assert_eq!(scopes, ["last", "second"]);
+    for forbidden in [
+        "cookie",
+        "credential-sentinel",
+        "extra_headers",
+        "provider_specific_header",
+    ] {
+        assert!(!body.to_ascii_lowercase().contains(forbidden));
+    }
 }

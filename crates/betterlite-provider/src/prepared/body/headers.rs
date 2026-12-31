@@ -8,3 +8,113 @@ pub(crate) use self::wire::{
     HostedAuth, compatible_headers, deployment_source_headers, openai_headers, sdk_accept,
     sdk_headers_from_entries, url_authorization, validated_wire_headers, wire_headers,
 };
+
+use crate::prepared::TextHeaders;
+use betterlite_context::non_default_params::Params;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::request::{HeaderEntries, is_credential_header};
+use betterlite_openai::text_completion_execution::failure::CompletionFailure;
+use betterlite_openai::text_completion_execution::http::headers::Headers as Protected;
+use betterlite_openai::text_completion_execution::http::headers::ScopedHeaders;
+use betterlite_openai::text_completion_request::CompletionRequest;
+use secrecy::ExposeSecret as _;
+use serde_json::Error as JsonError;
+
+use opentelemetry::{Context, context::FutureExt as _};
+use std::sync::{Arc, Weak};
+
+struct Attempt(Weak<TextHeaders>);
+
+impl TextHeaders {
+    /// Attach only while polling the selected provider's preparation and send.
+    pub async fn scope<F: Future>(self, call: F) -> F::Output {
+        let headers = Arc::new(self);
+        let context = Context::current_with_value(Attempt(Arc::downgrade(&headers)));
+        call.with_context(context).await
+    }
+
+    pub(crate) fn current() -> Option<Arc<Self>> {
+        Context::map_current(|context| {
+            let attempt = context.get::<Attempt>()?;
+            attempt.0.upgrade()
+        })
+    }
+
+    pub fn prepare(
+        request: &CompletionRequest,
+        params: &Params,
+        provider: &str,
+    ) -> Result<Self, CompletionFailure> {
+        let provided = request.extra_headers.as_ref();
+        let merged = request.scoped_headers.prepare(provided, params, provider)?;
+        // The text reader limits the count to 256. The chat transport also budgets 60 KiB.
+        let left = merged
+            .iter()
+            .try_fold(0x0000_F000_usize, |bytes, (key, value)| {
+                bytes
+                    .checked_sub(key.len())?
+                    .checked_sub(value.0.expose_secret().len())
+            });
+        if left.is_none() {
+            return Err(CompletionFailure {
+                status: 400,
+                error_type: Some(String::from("invalid_request_error")),
+                param: None,
+                message: String::from("the request headers exceed the size limit"),
+            });
+        }
+        let extra = provided
+            .map(|values| ScopedHeaders::default().prepare(Some(values), &Params::new(), provider))
+            .transpose()?;
+        Ok(Self {
+            merged,
+            extra,
+            provider: provider.to_owned(),
+        })
+    }
+
+    pub(crate) fn public_values(headers: &Protected) -> Headers {
+        headers
+            .iter()
+            .filter(|(name, _)| !is_credential_header(&name.to_ascii_lowercase()))
+            .map(|(name, value)| (name.clone(), value.0.expose_secret().to_owned()))
+            .collect()
+    }
+
+    pub(crate) fn sources(&self) -> OrderedHeaders<'static> {
+        self.merged
+            .iter()
+            .map(|(name, value)| (name.clone(), HeaderSource::Secret(value.0.clone())))
+            .collect()
+    }
+}
+
+// Both views resolve the same attempt. Direct chat requests keep their existing readers.
+pub(crate) trait CallerHeaders {
+    fn caller_entries(&self) -> Result<HeaderEntries, JsonError>;
+    fn caller_headers(&self) -> Result<Option<Headers>, JsonError>;
+}
+
+impl CallerHeaders for ChatRequest {
+    fn caller_entries(&self) -> Result<HeaderEntries, JsonError> {
+        let Some(text) = TextHeaders::current() else {
+            return self.supplied_header_entries();
+        };
+        Ok(text
+            .merged
+            .iter()
+            .map(|(key, value)| (key.clone(), value.0.expose_secret().to_owned()))
+            .collect())
+    }
+
+    fn caller_headers(&self) -> Result<Option<Headers>, JsonError> {
+        let Some(text) = TextHeaders::current() else {
+            return self.supplied_headers();
+        };
+        if text.merged.is_empty() && text.extra.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(self.caller_entries()?.into_iter().collect()))
+    }
+}

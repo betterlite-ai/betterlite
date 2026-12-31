@@ -4,6 +4,8 @@ use betterlite_openai::completion_chat_bridge::chat_request;
 use betterlite_openai::text_completion_request::{CompletionRequest, CompletionRequestError};
 
 use super::bridge::bridge_failure;
+use betterlite_context::non_default_params::Params;
+use betterlite_provider::prepared::TextHeaders;
 
 // With drop_params the text transport's optional_params selects supported fields after typed decoding.
 pub(super) fn parse_input(
@@ -27,11 +29,26 @@ pub(super) fn chat_input(
             chat.passthrough.insert(key.to_owned(), value.clone());
         }
     }
-    if let Some(headers) = &request.extra_headers {
-        let value = serde_json::to_value(headers)
-            .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
-        chat.passthrough
-            .insert(String::from("extra_headers"), value);
-    }
     Ok(chat)
+}
+
+pub(super) fn text_headers(
+    request: &CompletionRequest,
+    provider: &str,
+) -> Result<TextHeaders, TextCompletionFailure> {
+    let mut params = Params::new();
+    for key in [
+        "session_id",
+        "litellm_session_id",
+        "provider_affinity_header",
+        "metadata",
+        "litellm_metadata",
+    ] {
+        if let Some(value) = request.passthrough.get(key) {
+            let item = serde_json::from_value(value.clone())
+                .map_err(|error| TextCompletionFailure::new(400, None, error.to_string()))?;
+            params.insert(key.to_owned(), item);
+        }
+    }
+    TextHeaders::prepare(request, &params, provider).map_err(bridge_failure)
 }

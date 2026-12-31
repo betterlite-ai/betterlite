@@ -918,3 +918,17 @@ fn priced_content_omits_null_and_unknown_delta_fields() {
     assert_eq!(logged.pointer("/choices/0/delta").unwrap(), delta);
     assert_eq!(logged.pointer("/usage/cost").unwrap().to_string(), "0.2");
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use crate::prepared::PreparedRequest;
+    let model = "gpt-4o";
+    let request = fixture::chat(model);
+    let target = fixture::target(model);
+    let PreparedRequest::Chat(sent) = fixture::prepare("openai", target, &request).await else {
+        panic!("expected chat")
+    };
+    fixture::http(&sent.http);
+}
