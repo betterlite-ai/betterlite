@@ -1,0 +1,6 @@
+task: B10446
+deviations:
+  - what: A router_settings update or database row that switches routing_strategy to anything but simple-shuffle fails its pair with "router_settings.routing_strategy '<name>' is not supported, only simple-shuffle is", and the router keeps the strategy it had.
+    why: Startup refuses the same strategies (B008), and a switch the running router can't apply would report success while routing stays on the old strategy. B10431 widens the one accept rule both paths call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1446-L1474
+kept_bugs: []
