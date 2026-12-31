@@ -15,7 +15,10 @@ use crate::state::ServerState;
 
 pub(crate) struct ReplayLog {
     state: Option<Arc<Mutex<LoggingState>>>,
-    port: Option<MessagesStreamLogging<GatewayStreamSeams>>,
+    port: Option<(
+        Arc<GatewayStreamSeams>,
+        MessagesStreamLogging<GatewayStreamSeams>,
+    )>,
 }
 
 // A cached refusal can hand the same request log to a billable provider attempt.
@@ -46,8 +49,8 @@ impl CachedStreamLogging for ReplayLog {
     }
 
     fn bill_cached_chunks(&self, collected_chunks: Vec<Vec<u8>>) {
-        if let Some(port) = &self.port {
-            let _logged = port.bill_collected_chunks(collected_chunks, false);
+        if let Some((seams, port)) = &self.port {
+            seams.bill(port, collected_chunks, false);
         }
     }
 }
@@ -68,7 +71,6 @@ pub(crate) fn from_events(
             Arc::clone(&server.redactor),
             body,
         )
-        .map(|(_, stream)| stream)
     });
     let log = ReplayLog { state, port };
     log.stamp_cache_hit();
