@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod team;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -16,10 +18,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_provider::bedrock_dispatch::runtime::identity;
-use betterlite_router::deployment_catalog::error::CatalogLookupError;
-use betterlite_router::deployment_catalog::lookup::CatalogResolver;
-use betterlite_router::deployment_catalog::types::{Authority, CandidateView, LookupRequest};
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -31,6 +29,7 @@ use betterlite_sdk::router_completion::types::{Deployment, Selection};
 use rstest::rstest;
 use serde_json::Number;
 
+use self::team::resolve_for_team;
 use super::identities::assert_provider_reply;
 use super::{answering, attempt, target};
 use crate::app::inference::attempt_metadata::tests::logging;
@@ -805,67 +804,6 @@ async fn team_wildcard_keeps_its_startup_runtime() {
             .body
             .contains(r#""model":"gpt-4o""#)
     );
-}
-
-fn resolve_for_team(proxy: &ProxyRouter, model: &str) -> Deployment {
-    let catalog = proxy.catalog_snapshot();
-    let resolver = CatalogResolver {
-        catalog: &catalog,
-        model_group_alias: &BTreeMap::new(),
-        model_alias_map: &BTreeMap::new(),
-        view: &TeamLookup(proxy),
-    };
-    let matched = resolver
-        .resolve(&LookupRequest {
-            model,
-            specific_deployment: false,
-            authority: Authority {
-                team_id: Some("owner"),
-                proxy_admin: false,
-            },
-        })
-        .unwrap();
-    let [row] = matched.candidates.deployments() else {
-        panic!("expected one team row");
-    };
-    Deployment {
-        model_name: row.model_name.clone(),
-        model_info: row.model_info.clone(),
-        litellm_params: row.litellm_params.clone(),
-    }
-}
-
-struct TeamLookup<'router>(&'router ProxyRouter);
-
-impl CandidateView for TeamLookup<'_> {
-    fn routing_group(&self, _model: &str, _team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
-        None
-    }
-
-    fn filter_access_groups(
-        &self,
-        _model: &str,
-        deployments: Vec<DeploymentSpec>,
-        _team_id: Option<&str>,
-    ) -> Vec<DeploymentSpec> {
-        deployments
-    }
-
-    fn filter_reserved(
-        &self,
-        deployments: Vec<DeploymentSpec>,
-        _team_id: Option<&str>,
-    ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        Ok(deployments)
-    }
-
-    fn default_fallback(&self) -> Option<String> {
-        None
-    }
-
-    fn inferred_provider(&self, model: &str) -> Option<String> {
-        (self.0.inferred)(model)
-    }
 }
 
 #[rstest]
