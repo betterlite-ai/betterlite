@@ -1,13 +1,12 @@
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::http::HeaderMap;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_core::operation::chat::{
     ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatResult, ChatStreamAnswer,
     TextCallMode,
 };
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_failure::FailureClock;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -17,24 +16,29 @@ use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::{ChatRequest, RequestError, client_mock};
 use betterlite_openai::completion_chat_bridge::ChatEndpoint;
-use betterlite_provider::openai_dispatch::OpenAi;
+use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::openai_dispatch::transport::{ClientAnswer, ProviderAnswer as _};
-use betterlite_provider::operation::{
-    ChatOperation, OperationError, OperationRequest, OperationResult,
-};
+use betterlite_provider::operation::{ChatOperation, OperationError, OperationRequest};
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::prepared::{PreparedRequest, Upstream};
-use betterlite_provider::provider::{Adapter as _, Provider};
-use betterlite_provider::transform_retry::{TransformOnUnprocessable as _, TransformRetry};
+use betterlite_provider::provider::Provider;
+use betterlite_provider::transform_retry::{TransformOnUnprocessable, TransformRetry};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::completion_call::target::CompletionTarget;
 use chrono::{DateTime, FixedOffset};
 
 use crate::proxy_logging::failure_ports::runtime::FailureRuntime;
-use crate::routes::chat::streaming::{ChatCalls, recovery};
-use crate::server::chat_setup::provider_call::chat_error;
+use crate::routes::chat::streaming::ChatCalls;
+use crate::server::chat_setup::provider_call::{
+    Runtimes, chat_error, posted_error, vertex_operation,
+};
 use crate::server::error::chat_failure;
+
+mod reply;
+mod text;
+
+use self::reply::Reply;
 
 impl FailureClock for FailureRuntime {
     fn now(&self) -> DateTime<FixedOffset> {
@@ -64,12 +68,6 @@ struct TimedProvider {
     timer: Arc<dyn WrapperClock>,
 }
 
-struct OpenAiReply {
-    result: OperationResult,
-    headers: HeaderMap,
-    elapsed: Duration,
-}
-
 impl TimedProvider {
     fn record_start(&self) {
         let started = Json::Text(self.clock.now().to_rfc3339());
@@ -79,81 +77,130 @@ impl TimedProvider {
             .insert("api_call_start_time".to_owned(), started);
     }
 
-    async fn timed_reply(
+    fn inputs(&self, call: &ChatCallInput<'_>) -> Deployment {
+        let calls = &self.calls;
+        let runtimes = Runtimes {
+            anthropic: Some(&calls.anthropic),
+            regional: Some(&calls.regional),
+            self_hosted: Some(&calls.self_hosted),
+            subscription: Some(&calls.subscription),
+            azure: &calls.azure,
+            logging: call.logging,
+            legacy: Some(&calls.legacy),
+            system_messages_first: calls.system_messages_first,
+        };
+        runtimes.inputs(&call.deployment)
+    }
+
+    fn operation(
         &self,
         call: &ChatCallInput<'_>,
+        model: &str,
         control: ControlOptions,
-        operation: fn(Box<ChatOperation>) -> OperationRequest,
-    ) -> Result<Option<OpenAiReply>, ChatFailure> {
-        let deployment = &call.deployment;
-        if Provider::slug(deployment) != OpenAi::NAME {
-            self.record_start();
-            return Ok(None);
-        }
+    ) -> OperationRequest {
+        let request = merged_request(&call.deployment, call.request);
         let executor = &self.calls.executor;
-        let mocks = &executor.mock;
+        if let Some(vertex) =
+            vertex_operation(executor, &call.deployment, &request, model.to_owned())
+        {
+            return vertex;
+        }
+        let chat = Box::new(ChatOperation {
+            model: model.to_owned(),
+            request,
+            control,
+        });
+        if call.request.stream {
+            OperationRequest::Stream(chat)
+        } else {
+            OperationRequest::Chat(chat)
+        }
+    }
+
+    fn mocked(&self, call: &ChatCallInput<'_>) -> Result<bool, ChatFailure> {
+        let mocks = &self.calls.executor.mock;
         let (response, tools) = client_mock(&call.request.passthrough, mocks.permission)
             .map_err(|source| ChatFailure::Route(ChatError::from(RequestError::Body { source })))?;
-        let configured = mocks.responses.get(&deployment.model_id);
+        let configured = mocks.responses.get(&call.deployment.model_id);
         let count = call.request.choice_count;
-        if resolve_mock(configured, response.as_ref(), tools.as_deref(), count).is_some() {
+        Ok(resolve_mock(configured, response.as_ref(), tools.as_deref(), count).is_some())
+    }
+
+    async fn timed_reply(
+        &self,
+        call: &mut ChatCallInput<'_>,
+        control: ControlOptions,
+    ) -> Result<Option<Reply>, ChatFailure> {
+        if let Some(key) = &self.calls.bedrock_key {
+            call.deployment.model_id.clone_from(key);
+        }
+        if self.mocked(call)? {
             return Ok(None);
         }
+        let deployment = &call.deployment;
+        let executor = &self.calls.executor;
+        // Unregistered providers go through ChatCalls' custom handler instead of the adapter pipeline.
+        let Ok(provider) = Provider::from_deployment(deployment, &self.calls.azure) else {
+            return Ok(None);
+        };
+        let mut inputs = self.inputs(call);
+        let operation = self.operation(call, &inputs.model, control);
+        let prepared = provider
+            .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
+            .await
+            .map_err(chat_error)
+            .map_err(chat_failure)?;
         let root = &executor.client;
         let client = root.deployments.get(&deployment.model_id).unwrap_or(root);
-        let transport = ClientAnswer {
-            client: client.clone(),
-        };
-        let mut inputs = Deployment::from_chat(deployment);
-        inputs.openai_system_messages_first = self.calls.system_messages_first;
-        inputs.regional = Some(Arc::clone(&self.calls.regional));
-        let request = operation(Box::new(ChatOperation {
-            model: inputs.model.clone(),
-            request: merged_request(deployment, call.request),
-            control,
-        }));
-        self.openai(&transport, &inputs, &request)
-            .await
-            .map(Some)
-            .map_err(chat_error)
-            .map_err(chat_failure)
-    }
-
-    async fn send(
-        &self,
-        client: &ClientAnswer,
-        request: &PreparedRequest,
-    ) -> Result<Upstream, OperationError> {
-        self.record_start();
-        client.answer(request).await
-    }
-
-    async fn openai(
-        &self,
-        client: &ClientAnswer,
-        inputs: &Deployment,
-        request: &OperationRequest,
-    ) -> Result<OpenAiReply, OperationError> {
-        let prepared = OpenAi.prepare(request, inputs, &self.calls.executor.catalog)?;
+        let logging = call.logging;
+        let failed = |error| chat_failure(posted_error(&prepared, error, logging));
         let started = self.timer.monotonic();
-        let mut upstream = self.send(client, &prepared).await?;
-        // OpenAI allows one transformed resend. Its timeout starts after the rejected fields are removed.
-        if prepared.retry() != TransformRetry::DISABLED
-            && let Upstream::Buffered(response) = &upstream
-            && OpenAi.should_retry(response, inputs)
-        {
-            let mut resend = prepared.clone();
-            OpenAi.transform_request(&mut resend, response, inputs)?;
-            upstream = self.send(client, &resend).await?;
-        }
+        let upstream = self
+            .execute(&provider, client, &prepared, &inputs)
+            .await
+            .map_err(failed)?;
         let elapsed = self.timer.monotonic().saturating_sub(started);
         let headers = upstream.headers().clone();
-        let result = OpenAi.decode(&prepared, upstream)?;
-        Ok(OpenAiReply {
+        let result = provider.decode(&prepared, upstream).map_err(failed)?;
+        Ok(Some(Reply {
             result,
             headers,
             elapsed,
-        })
+        }))
+    }
+
+    async fn execute(
+        &self,
+        provider: &Provider,
+        client: &ProxiedClient,
+        prepared: &PreparedRequest,
+        inputs: &Deployment,
+    ) -> Result<Upstream, OperationError> {
+        let hook: &dyn TransformOnUnprocessable = if let Provider::OpenAi(openai) = provider {
+            openai
+        } else if let Provider::AzureAi(foundry) = provider {
+            foundry
+        } else {
+            self.record_start();
+            return provider.execute(client, prepared, inputs).await;
+        };
+        // OpenAI and Foundry can resend once after their provider-specific request repair.
+        let transport = ClientAnswer {
+            client: client.clone(),
+        };
+        self.record_start();
+        let upstream = transport.answer(prepared).await?;
+        if prepared.retry() != TransformRetry::DISABLED
+            && let Upstream::Buffered(response) = &upstream
+            && response.status >= 400
+            && hook.should_retry(response, inputs)
+        {
+            let mut resend = prepared.clone();
+            hook.transform_request(&mut resend, response, inputs)?;
+            self.record_start();
+            return transport.answer(&resend).await;
+        }
+        Ok(upstream)
     }
 }
 
@@ -169,49 +216,26 @@ impl ChatCall for TimedProvider {
 
     async fn complete(
         &self,
-        call: ChatCallInput<'_>,
+        mut call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatCompletionAnswer, ChatFailure> {
-        let Some(reply) = self
-            .timed_reply(&call, control, OperationRequest::Chat)
-            .await?
-        else {
+        let Some(reply) = self.timed_reply(&mut call, control).await? else {
             return self.calls.complete(call, control).await;
         };
-        let model = call.request.model.as_deref();
-        let (completion, upstream_headers) =
-            recovery::completed(&self.calls, reply.result, reply.headers, model).await?;
-        let body = serde_json::to_vec(&completion)
-            .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
-        Ok(ChatCompletionAnswer {
-            body,
-            upstream_headers,
-            upstream_time: reply.elapsed,
-        })
+        reply
+            .completed(&self.calls, call.request.model.as_deref())
+            .await
     }
 
     async fn stream(
         &self,
-        call: ChatCallInput<'_>,
+        mut call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatStreamAnswer, ChatFailure> {
-        let Some(reply) = self
-            .timed_reply(&call, control, OperationRequest::Stream)
-            .await?
-        else {
-            return self.calls.stream(call, control).await;
-        };
-        if let OperationResult::OutputLimit { sent } = &reply.result {
-            return recovery::stream(&self.calls, sent, reply.headers, reply.elapsed).await;
+        if let Some(answer) = self.timed_reply(&mut call, control).await? {
+            return answer.streamed(&self.calls).await;
         }
-        let OperationResult::Stream(stream) = reply.result else {
-            return Err(ChatFailure::Mismatched);
-        };
-        Ok(ChatStreamAnswer {
-            body: stream.body_stream(),
-            upstream_headers: reply.headers,
-            upstream_time: reply.elapsed,
-        })
+        self.calls.stream(call, control).await
     }
 
     async fn text(
@@ -219,7 +243,6 @@ impl ChatCall for TimedProvider {
         call: ChatCallInput<'_>,
         mode: TextCallMode,
     ) -> Result<ChatResult, ChatFailure> {
-        self.record_start();
-        self.calls.text(call, mode).await
+        text::dispatch(self, call, mode).await
     }
 }
