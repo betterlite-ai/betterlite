@@ -5,7 +5,7 @@ use crate::app::inference::router_calls::router_calls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
-use crate::server::shared_state::tests::{serving_database, shared_for};
+use crate::server::shared_state::tests::shared_for;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 use axum::Router;
@@ -13,6 +13,10 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::auth_reconnect::clock::SystemClock;
+use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
+use betterlite_db::database_refresh::handle::PoolProvider as _;
+use betterlite_db::database_refresh::native::NativePoolProvider;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
@@ -99,15 +103,41 @@ pub(crate) fn executor_and_shared(
     routed_db: Option<RoutedStores>,
 ) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let values = shared_for(
+    let (stores, reconnect) = match routed_db {
+        Some(given) => (Some(given), None),
+        None => auth_database(config).unzip(),
+    };
+    let mut values = shared_for(
         config,
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
-        routed_db,
+        stores,
     )
     .unwrap();
+    values.db_reconnect = reconnect;
     (executor, values)
+}
+
+// Route fixtures opt into database key authentication with a master key and an explicit writer URL.
+// Invalid configurations exercise the disconnected server. Injected stores never come through here.
+fn auth_database(config: &Config) -> Option<(RoutedStores, Arc<ServingReconnect>)> {
+    config.general_settings.master_key.as_ref()?;
+    let url = config.sections.database_urls.config_url.as_ref()?;
+    let pool = NativePoolProvider.build(url, None).ok()?;
+    let stores = RoutedStores::writer_only(Arc::new(pool.store()));
+    let engine = ServingEngine {
+        pool: Arc::new(pool),
+        availability: Arc::clone(&stores.availability),
+        reader: None,
+    };
+    let reconnect = ServingReconnect::new(
+        engine,
+        config.sections.auth_reconnect,
+        Arc::new(SystemClock),
+        Some(url.clone()),
+    );
+    Some((stores, Arc::new(reconnect)))
 }
 
 #[derive(Parser)]
@@ -196,10 +226,7 @@ impl ReplicaPair {
 }
 
 // a state over outputs a test filled first (its hooks, database or audit service), built as the server's start builds it
-pub(crate) async fn state_from(config: &Config, mut startup: StartupOutputs) -> Arc<ServerState> {
-    if startup.db_reconnect.is_none() {
-        serving_database(&mut startup, config, &BTreeMap::new());
-    }
+pub(crate) async fn state_from(config: &Config, startup: StartupOutputs) -> Arc<ServerState> {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let shared = shared_from_startup(config, &executor, startup, &TaskTracker::new(), false)
         .await

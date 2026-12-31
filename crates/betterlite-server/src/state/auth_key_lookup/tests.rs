@@ -19,6 +19,7 @@ use betterlite_auth::identity_store::IdentityStore;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::team_rows::membership::{LiteLLMTeamMembership, MembershipBudget};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -42,6 +43,7 @@ use crate::app::mcp::state::McpState;
 use crate::auth::master_database_auth::DatabaseTeams;
 use crate::routes;
 use crate::routes::tests::{ReplicaPair, executor_and_shared, state_for, state_over};
+use crate::shared_ports::tests::support::dead_store;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 
@@ -522,16 +524,23 @@ async fn no_database_installs_nothing() {
 }
 
 #[tokio::test]
+async fn invalid_database_configuration_leaves_the_test_server_disconnected() {
+    let mut settings = shared_config();
+    settings.sections.database_urls.config_url = Some(SecretString::from("not a database url"));
+    let state = state_for(&settings);
+    assert!(state.shared.db.is_none());
+    assert!(state.shared.db_reconnect.is_none());
+    assert!(Slot::install(&state).await.is_none());
+}
+
+#[tokio::test]
 async fn a_store_without_its_reconnect_cannot_install_key_auth() {
     let settings = shared_config();
-    let (executor, mut shared) = executor_and_shared(&settings, BTreeMap::new(), None);
-    assert!(shared.db.is_some());
-    shared.db_reconnect = None;
-    let state = Arc::new(ServerState::new(
-        &settings,
-        Arc::new(executor),
-        Arc::new(shared),
-    ));
+    let writer = Arc::new(dead_store());
+    let stores = RoutedStores::writer_only(Arc::clone(&writer));
+    let state = state_over(&settings, Some(stores));
+    assert!(Arc::ptr_eq(state.shared.db.as_ref().unwrap(), &writer));
+    assert!(state.shared.db_reconnect.is_none());
     let result = compose(&state, &state.auth_key_lookup.tasks);
     assert!(matches!(result, Err(InstallError::NoDatabase)));
     assert!(state.identity_store.store().is_none());
@@ -581,7 +590,7 @@ const TRANSPORT_FAILURES: &str = r#"
 CREATE SEQUENCE key_reads;
 CREATE FUNCTION read_key() RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
-    IF nextval('key_reads') IN (1, 3, 4, 5) THEN
+    IF nextval('key_reads') IN (FAILED_READS) THEN
         RAISE EXCEPTION 'transient database failure' USING ERRCODE = '08006';
     END IF;
     RETURN true;
@@ -597,7 +606,8 @@ async fn composed_key_read_retries_a_transport_fault_through_the_shared_reconnec
     seed(&fixture, &[member_key()]).await;
     let state = state_for(&config(Some(&fixture.options.url)));
     let client = state.shared.db.as_ref().unwrap().session().await.unwrap();
-    client.batch_execute(TRANSPORT_FAILURES).await.unwrap();
+    let faults = TRANSPORT_FAILURES.replace("FAILED_READS", "1, 3, 4, 5");
+    client.batch_execute(&faults).await.unwrap();
     let reconnect = state.shared.db_reconnect.as_ref().unwrap();
     let unavailable = &reconnect.policy.engine().availability.writer_unavailable;
     unavailable.store(true, Ordering::SeqCst);
@@ -623,6 +633,36 @@ async fn composed_key_read_retries_a_transport_fault_through_the_shared_reconnec
     assert!(!unavailable.load(Ordering::SeqCst));
     let total = client.query_one(counter, &[]).await.unwrap();
     assert_eq!(total.get::<_, i64>(0), 6);
+    drop(client);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn deprecated_key_reconnects_after_the_active_read_exhausts_its_retries() {
+    let fixture = database().await;
+    seed(&fixture, &[member_key()]).await;
+    let mut settings = config(Some(&fixture.options.url));
+    settings.sections.database_failures.deadline_seconds = 30.0;
+    let state = state_for(&settings);
+    let client = state.shared.db.as_ref().unwrap().session().await.unwrap();
+    let old = "sk-deprecated";
+    let grace = r#"INSERT INTO "LiteLLM_DeprecatedVerificationToken" (id, token, active_token_id, revoke_at)
+        SELECT 'old', $1, token, now() + interval '1 hour' FROM "LiteLLM_VerificationToken""#;
+    client.execute(grace, &[&hash_token(old)]).await.unwrap();
+    // Both the deprecated lookup and its active-key hop make up to three attempts.
+    let faults = TRANSPORT_FAILURES.replace("FAILED_READS", "1,2,3,4,5,6,7,8,9");
+    client.batch_execute(&faults).await.unwrap();
+    let keys = Slot::install(&state).await.unwrap();
+    let recovered = keys.authenticate(old).await.unwrap();
+    assert_eq!(
+        key_identity(&recovered.auth).user_id.as_deref(),
+        Some(member_key().user_id)
+    );
+    let reads = client
+        .query_one("SELECT last_value FROM key_reads", &[])
+        .await
+        .unwrap();
+    assert_eq!(reads.get::<_, i64>(0), 10);
     drop(client);
     fixture.close_async().await.unwrap();
 }
@@ -847,6 +887,20 @@ async fn team_source_reports_a_plain_failure_without_a_database() {
     assert!(error.to_string().contains("No DB Connected"), "{error}");
 }
 
+fn replica_keys(pair: &ReplicaPair) -> InstalledKeys {
+    let settings = config(Some(&pair.writer.options.url));
+    let (executor, mut shared) = executor_and_shared(&settings, BTreeMap::new(), None);
+    let stores = shared.routed_db.as_mut().unwrap();
+    stores.reader = Arc::clone(&pair.stores.reader);
+    InstalledKeys {
+        state: Arc::new(ServerState::new(
+            &settings,
+            Arc::new(executor),
+            Arc::new(shared),
+        )),
+    }
+}
+
 // LiteLLM's get_key_object reads prisma_client.db, so a key only the replica holds authenticates as its owner there until a probe marks the replica down
 #[tokio::test]
 async fn key_lookup_reads_the_replica() {
@@ -863,10 +917,7 @@ async fn key_lookup_reads_the_replica() {
         ..member_key()
     };
     seed(&pair.writer, &[writer_key]).await;
-    let settings = config(Some(&pair.writer.options.url));
-    let keys = InstalledKeys {
-        state: state_over(&settings, Some(pair.stores.clone())),
-    };
+    let keys = replica_keys(&pair);
     let replica = keys
         .authenticate("sk-replica-token")
         .await
@@ -875,7 +926,11 @@ async fn key_lookup_reads_the_replica() {
         key_identity(&replica.auth).user_id.as_deref(),
         Some("replica-owner")
     );
-    pair.degrade();
+    let stores = routed_stores(&keys.state).unwrap();
+    stores
+        .availability
+        .reader_unavailable
+        .store(true, Ordering::SeqCst);
     let writer = keys
         .authenticate("sk-writer-token")
         .await
