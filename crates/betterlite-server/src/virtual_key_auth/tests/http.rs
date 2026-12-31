@@ -781,7 +781,7 @@ async fn overflow_keeps_the_failure_body_unread(
         body: JsonObject::new(),
         parse_failure,
     };
-    let failure = StageFailure::AuthRequestPolicy(no_db_exception());
+    let failure = StageFailure::AuthRequestPolicy(Box::new(no_db_exception()));
     let bytes = Bytes::from(text);
     let denied = deny(parts, &bytes, parsed, failure, stage_failure_response).await;
     assert!(denied.failure.is_some());
