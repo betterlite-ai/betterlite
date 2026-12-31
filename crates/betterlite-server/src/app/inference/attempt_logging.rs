@@ -192,11 +192,11 @@ fn attempt_environment(
     environment
         .litellm_params
         .insert("model_info".to_owned(), info);
-    if model_info_id(request).is_none() {
-        return environment;
-    }
-    // Chat provider resolution can fail before the SDK has an environment to log.
     if call_type.is_none() {
+        if model_info_id(request).is_none() {
+            return environment;
+        }
+        // Chat provider resolution can fail before the SDK has an environment to log.
         set_provider(&mut environment, Json::Null);
         if let Some(value) = request.get("acompletion") {
             environment

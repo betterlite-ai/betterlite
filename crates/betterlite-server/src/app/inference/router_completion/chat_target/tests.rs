@@ -547,10 +547,17 @@ async fn no_log_also_applies_before_provider_resolution() {
     assert!(seen.asynchronous.lock().unwrap().is_empty());
     let current = handle.state.lock().unwrap();
     let params = &current.litellm_params;
-    let recorded = serde_json::to_string(params).unwrap();
-    assert!(recorded.contains("invalid?key=*****1234"));
-    assert!(recorded.contains("invalid?key=*****5678"));
-    assert!(!recorded.contains("key=hidden"));
+    let masked = Json::Text("invalid?key=*****".to_owned());
+    assert_eq!(params.get("api_base"), Some(&masked));
+    let Some(Json::Object(routed)) = params.get("litellm_metadata") else {
+        panic!("missing litellm_metadata");
+    };
+    assert_eq!(routed.get("api_base"), Some(&masked));
+    assert!(
+        !serde_json::to_string(params)
+            .unwrap()
+            .contains("key=hidden")
+    );
     assert_eq!(params.get("no-log"), Some(&Json::Bool(true)));
     assert_eq!(params.get("acompletion"), Some(&Json::Bool(true)));
     assert!(!should_run_logging(&current, LoggingEvent::AsyncFailure));
@@ -950,7 +957,7 @@ async fn failure_callback_masks_the_provider_resolved_base() {
     chat.call(request, Some(&handle)).await.unwrap_err();
     let events = seen.asynchronous.lock().unwrap();
     let failed = &events[0];
-    assert_eq!(failed.api_base, format!("{base}*****1234"));
+    assert_eq!(failed.api_base, format!("{base}*****"));
     let payload = serde_json::to_string(failed.as_ref()).unwrap();
     assert!(!payload.contains("hidden1234"));
 }

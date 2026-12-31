@@ -196,6 +196,11 @@ fn stamp_masks_a_query_key_without_a_picked_deployment(#[case] call_type: Option
     };
     assert_eq!(metadata.get("api_base"), Some(&masked));
     assert_eq!(routed.get("api_base"), Some(&masked));
+    assert!(
+        !serde_json::to_string(params)
+            .unwrap()
+            .contains("key=hidden")
+    );
 }
 
 #[rstest]
@@ -302,6 +307,28 @@ fn passthrough_clears_the_previous_attempts_provider_and_deployment() {
     assert_eq!(
         state.litellm_params.get("litellm_metadata"),
         Some(&Json::Null)
+    );
+}
+
+#[test]
+fn passthrough_keeps_no_log_and_limits_the_logged_proxy_fields() {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let direct = request(
+        r#"{"model":"unrouted","no-log":true,"proxy_server_request":{
+        "body":{"user":"viewer","input":"private"},
+        "headers":{"user-agent":"widget","authorization":"private"}}}"#,
+    );
+    attempts
+        .stamp(&handle, &direct, Some("allm_passthrough_route"))
+        .unwrap();
+    let state = handle.state.lock().unwrap();
+    let params = &state.litellm_params;
+    assert_eq!(params.get("no-log"), Some(&Json::Bool(true)));
+    let safe = request(r#"{"body":{"user":"viewer"},"headers":{"user-agent":"widget"}}"#);
+    assert_eq!(
+        params.get("proxy_server_request"),
+        Some(&Json::Object(safe))
     );
 }
 
