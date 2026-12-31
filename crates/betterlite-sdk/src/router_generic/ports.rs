@@ -1,5 +1,6 @@
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::mem;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
@@ -85,6 +86,22 @@ pub struct MessagesLog {
     pub superseded: Arc<AtomicBool>,
 }
 
+// A fallback can keep its primary alive until after the replacement stream closes.
+#[derive(Default)]
+pub struct ActiveStream(Mutex<Weak<AtomicBool>>);
+
+impl ActiveStream {
+    pub fn supersede(&self, next: Option<&Arc<AtomicBool>>) {
+        let previous = mem::replace(
+            &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner),
+            next.map_or_else(Weak::new, Arc::downgrade),
+        );
+        if let Some(old) = previous.upgrade() {
+            old.store(true, Ordering::Release);
+        }
+    }
+}
+
 // B982's anthropic_messages handler, composed to its final response or stream by the server adapter.
 #[async_trait]
 pub trait MessagesCall: Send + Sync {
@@ -129,6 +146,11 @@ pub trait MessagesAttempt: Send + Sync {
 // B312's _aanthropic_messages_with_streaming_fallbacks: the entry every anthropic_messages dispatch reaches.
 #[async_trait]
 pub trait MessagesEntry: Send + Sync {
+    // An entry that can answer without calling the provider must invalidate the previous stream itself.
+    fn bind_streams(&self, _active: Arc<ActiveStream>) -> Option<Arc<dyn MessagesEntry>> {
+        None
+    }
+
     async fn with_streaming_fallbacks(
         &self,
         call: MessagesEntryCall<'_>,

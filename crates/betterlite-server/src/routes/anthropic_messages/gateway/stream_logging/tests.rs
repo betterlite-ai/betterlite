@@ -17,6 +17,7 @@ use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream as _,
 };
 use betterlite_core::api::messages_stream_logging::Logged;
+use betterlite_core::caching::hit_callbacks::context::CACHING_DETAILS;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http_fixture::reply::reply;
@@ -36,7 +37,11 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_generic::ports::{MessagesCall, MessagesCallAnswer, MessagesLog};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
+use betterlite_sdk::router_generic::ports::{
+    ActiveStream, MessagesCall, MessagesCallAnswer, MessagesLog,
+};
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -55,9 +60,12 @@ use crate::api::anthropic_messages_routes::tests::support::{
     CALL_ID, DispatchReply, Harness, config, harness, hidden, logging_state, message_body,
     messages_body, request, send,
 };
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::proxy_seam;
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
+use crate::cache_settings_update::manager::CacheParams;
 use crate::passthrough_runtime::tests::base;
 use crate::passthrough_runtime::{PassThroughRuntime, RuntimeInputs};
 use crate::routes::anthropic_messages::messages_routing;
@@ -65,6 +73,7 @@ use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 const MODEL: &str = "claude-haiku-4-5-20251001";
+const OVERLOADED: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n";
 const HEAD: &str = concat!(
     "event: message_start\n",
     r#"data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5-20251001","content":[],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":1}}}"#,
@@ -246,9 +255,9 @@ fn routed_server(fixture: &mut Harness, yaml: &str) -> Arc<ServerState> {
     server
 }
 
-fn deployment(group: &str, provider: &Serving<Vec<Request>>) -> String {
+fn deployment(group: &str, model: &str, provider: &Serving<Vec<Request>>) -> String {
     format!(
-        "  - model_name: {group}\n    model_info: {{id: {group}-one}}\n    litellm_params:\n      model: anthropic/{MODEL}\n      api_base: http://{}\n      api_key: sk-provider\n",
+        "  - model_name: {group}\n    model_info: {{id: {group}-one}}\n    litellm_params:\n      model: anthropic/{model}\n      api_base: http://{}\n      api_key: sk-provider\n",
         provider.address
     )
 }
@@ -257,7 +266,7 @@ fn deployment(group: &str, provider: &Serving<Vec<Request>>) -> String {
 async fn stream_logging_a_routed_stream_keeps_the_request_state() {
     let provider = serve_each(vec![stream_reply(&format!("{HEAD}{TAIL}"))]).unwrap();
     let mut fixture = fixture();
-    let row = deployment("messages-test", &provider);
+    let row = deployment("messages-test", MODEL, &provider);
     let server = routed_server(&mut fixture, &format!("model_list:\n{row}"));
     assert_native_success(&fixture, &server, &messages_body(Some(true)), provider).await;
 }
@@ -381,20 +390,132 @@ async fn stream_logging_binding_preserves_chat_dispatch_and_redaction() {
     );
 }
 
+fn fallback_config(first: &Serving<Vec<Request>>, second: &Serving<Vec<Request>>) -> String {
+    let primary = deployment("messages-test", "claude-sonnet-4-20250514", first);
+    let backup = deployment("backup", MODEL, second);
+    format!(
+        "model_list:\n{primary}{backup}router_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  fallbacks: [{{messages-test: [backup]}}]\n"
+    )
+}
+
 #[tokio::test]
 async fn stream_logging_a_streaming_fallback_bills_only_the_adopted_source() {
-    let first = stream_reply(
-        "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n",
-    );
+    let first = stream_reply(OVERLOADED);
     let provider = serve_each(vec![first, stream_reply(&format!("{HEAD}{TAIL}"))]).unwrap();
     let mut fixture = fixture();
-    let primary = deployment("messages-test", &provider);
-    let backup = deployment("backup", &provider);
-    let yaml = format!(
-        "model_list:\n{primary}{backup}router_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  fallbacks: [{{messages-test: [backup]}}]\n"
-    );
+    let yaml = fallback_config(&provider, &provider);
     let server = routed_server(&mut fixture, &yaml);
     assert_native_success(&fixture, &server, &messages_body(Some(true)), provider).await;
+}
+
+async fn read_routed_stream(
+    server: &Arc<ServerState>,
+    group: &str,
+    logging: Option<LoggingHandle>,
+) -> String {
+    let mut data = messages_body(Some(true));
+    data.insert("model".to_owned(), JsonValue::String(group.to_owned()));
+    let request = GenericRequest {
+        call_type: ANTHROPIC_MESSAGES.to_owned(),
+        args: converted(data).unwrap(),
+        logging,
+        caller: None,
+    };
+    let router = router_calls(server).unwrap().generic;
+    let outcome = router.generic_call(request).await.unwrap();
+    let GenericOutcome::Stream(mut body) = outcome else {
+        panic!("expected a routed stream");
+    };
+    let mut received = Vec::new();
+    while let Some(chunk) = body.next_chunk().await.unwrap() {
+        received.extend(chunk);
+    }
+    body.close().await;
+    String::from_utf8(received).unwrap()
+}
+
+fn cached_server(yaml: &str) -> Arc<ServerState> {
+    let loaded = config(yaml);
+    let server = state_for(&loaded);
+    let construction = RouterConstruction::default();
+    assert!(
+        server
+            .shared
+            .router
+            .install_from_config(&loaded, true, construction)
+            .unwrap()
+    );
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    let opened = server
+        .shared
+        .cache_reinit
+        .init_cache_usage(&params)
+        .unwrap();
+    assert!(opened.is_none());
+    server
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_logging_cached_fallback_submits_no_job_for_the_failed_primary() {
+    let primary = serve_each(vec![stream_reply(OVERLOADED)]).unwrap();
+    let backup = serve_each(vec![stream_reply(&format!("{HEAD}{TAIL}"))]).unwrap();
+    let server = cached_server(&fallback_config(&primary, &backup));
+    let (runtime, recorder) = logged(&server);
+    // Warm the fallback without a log, then take its provider offline so only a replay can answer.
+    let warm = read_routed_stream(&server, "backup", None).await;
+    assert!(warm.contains("hello world"), "{warm}");
+    server.shared.cache_writes.wait_idle().await;
+    assert!(last_request(backup).await.body.contains(MODEL));
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
+
+    let handle = attempt_log().logging;
+    let state = Arc::clone(&handle.state);
+    let replay = read_routed_stream(&server, "messages-test", Some(handle)).await;
+    assert!(
+        last_request(primary)
+            .await
+            .body
+            .contains("claude-sonnet-4-20250514")
+    );
+    assert!(replay.contains("hello world"), "{replay}");
+    assert!(!replay.contains("overloaded_error"), "{replay}");
+    runtime.stop_workers().await;
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
+    assert_eq!(recorder.count(), 0);
+    let held = state.lock().unwrap();
+    assert_eq!(held.litellm_call_id, CALL_ID);
+    let Some(Json::Object(details)) = held.model_call_details.get(CACHING_DETAILS) else {
+        panic!("the fallback did not hit the cache");
+    };
+    assert_eq!(details.get("cache_hit"), Some(&Json::Bool(true)));
+}
+
+#[tokio::test]
+async fn stream_logging_a_superseded_stream_cannot_bill_on_late_eof() {
+    let fixture = fixture();
+    let (runtime, recorder) = logged(&fixture.server);
+    let primary = native_request(&fixture.server, MODEL);
+    let active = ActiveStream::default();
+    active.supersede(Some(&primary.superseded));
+    let mut body = HostSseStream {
+        inner: stream::iter([Ok(OVERLOADED.as_bytes().to_vec())]).boxed(),
+        log: StreamLog::start(&primary),
+    };
+    assert_eq!(
+        body.next_chunk().await.unwrap(),
+        Some(OVERLOADED.as_bytes().to_vec())
+    );
+    let next = Arc::default();
+    active.supersede(Some(&next));
+    assert_eq!(body.next_chunk().await.unwrap(), None);
+    drop(body);
+    runtime.stop_workers().await;
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
+    assert_eq!(recorder.count(), 0);
+    assert_eq!(
+        primary.logging.unwrap().lock().unwrap().litellm_call_id,
+        CALL_ID
+    );
 }
 
 #[tokio::test]

@@ -16,7 +16,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
 };
-use betterlite_sdk::router_generic::ports::{MessagesEntry, MessagesEntryCall};
+use betterlite_sdk::router_generic::ports::{ActiveStream, MessagesEntry, MessagesEntryCall};
 use tokio::sync::{Mutex, OnceCell};
 
 use super::{CachedOutcome, answered};
@@ -37,6 +37,7 @@ type SharedProvider = Arc<Mutex<Box<dyn GenericStream>>>;
 pub(crate) struct CachedMessagesEntry {
     entry: Arc<dyn MessagesEntry>,
     slot: CacheStepSlot,
+    active: Option<Arc<ActiveStream>>,
     // held weakly, as the router's access and budget checks hold it, so the router keeps no cycle
     state: Weak<ServerState>,
 }
@@ -49,6 +50,7 @@ impl CachedMessagesEntry {
         Arc::new(Self {
             entry: Arc::new(entry),
             slot: Arc::new(OnceCell::new()),
+            active: None,
             state: Arc::downgrade(state),
         })
     }
@@ -56,6 +58,15 @@ impl CachedMessagesEntry {
 
 #[async_trait]
 impl MessagesEntry for CachedMessagesEntry {
+    fn bind_streams(&self, active: Arc<ActiveStream>) -> Option<Arc<dyn MessagesEntry>> {
+        Some(Arc::new(Self {
+            entry: Arc::clone(&self.entry),
+            slot: Arc::clone(&self.slot),
+            active: Some(active),
+            state: Weak::clone(&self.state),
+        }))
+    }
+
     async fn with_streaming_fallbacks(
         &self,
         mut call: MessagesEntryCall<'_>,
@@ -73,6 +84,7 @@ impl MessagesEntry for CachedMessagesEntry {
             slot: Arc::clone(&self.slot),
             state: Weak::clone(&self.state),
             hooks: Arc::new(hooks),
+            active: self.active.as_ref().map(Arc::clone),
         });
         self.entry.with_streaming_fallbacks(call).await
     }
@@ -84,11 +96,16 @@ struct CachedMessagesCall {
     slot: CacheStepSlot,
     state: Weak<ServerState>,
     hooks: Arc<SdkHooks>,
+    active: Option<Arc<ActiveStream>>,
 }
 
 #[async_trait]
 impl GenericCallExecutor for CachedMessagesCall {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        // A replay skips the provider executor and writes cache-hit metadata into the shared logging state.
+        if let Some(active) = &self.active {
+            active.supersede(None);
+        }
         // the pre-call hooks run before the lookup, so the key is built from the kwargs they leave
         let sent = pre_called(&self.hooks, request).await?;
         let attempt = self.begin(&sent).await;

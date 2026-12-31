@@ -22,14 +22,23 @@ pub(in super::super) struct HostSseStream {
     pub(in super::super) log: Option<StreamLog>,
 }
 
+impl HostSseStream {
+    // A fallback can replace a live primary before either EOF or teardown takes its log.
+    fn bill(&mut self, teardown: bool) {
+        if let Some(log) = self.log.take()
+            && !log.superseded.load(Ordering::Acquire)
+        {
+            let _billed = log.logging.bill_collected_chunks(log.chunks, teardown);
+        }
+    }
+}
+
 #[async_trait]
 impl MessagesExecuteStream for HostSseStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
         match self.inner.next().await {
             None => {
-                if let Some(log) = self.log.take() {
-                    let _logged = log.logging.bill_collected_chunks(log.chunks, false);
-                }
+                self.bill(false);
                 Ok(None)
             }
             Some(Ok(bytes)) => {
@@ -57,12 +66,7 @@ impl MessagesExecuteStream for HostSseStream {
 // A client that leaves first is still billed from what was collected
 impl Drop for HostSseStream {
     fn drop(&mut self) {
-        // A primary replaced by a fallback also drops before EOF. Only the live source owns the bill.
-        if let Some(log) = self.log.take()
-            && !log.superseded.load(Ordering::Acquire)
-        {
-            let _billed = log.logging.bill_collected_chunks(log.chunks, true);
-        }
+        self.bill(true);
     }
 }
 
