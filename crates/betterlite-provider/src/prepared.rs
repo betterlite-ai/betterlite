@@ -235,8 +235,7 @@ pub mod deployment;
 
 pub(crate) mod tests;
 
-// Each attempt owns its header values, including while an adapter waits for credentials.
-// The poll context holds only a weak reference, so a saved trace cannot retain secrets.
+// The selected provider can keep the protected values while it waits for credentials.
 pub struct TextHeaders {
     pub merged: Protected,
     pub(crate) extra: Option<Protected>,

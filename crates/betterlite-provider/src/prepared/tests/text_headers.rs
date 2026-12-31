@@ -2,7 +2,7 @@
 
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use crate::operation::{ChatOperation, OperationRequest, RequestKind};
-use crate::prepared::{PreparedHttp, TextHeaders};
+use crate::prepared::TextHeaders;
 use crate::prepared::{PreparedRequest, deployment::Deployment};
 use crate::provider::Provider;
 use betterlite_context::non_default_params::Params;
@@ -13,6 +13,7 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use http::HeaderMap;
 use indexmap::IndexMap;
+use rstest::rstest;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -26,10 +27,6 @@ pub(crate) fn clean(body: &[u8]) {
     let text = String::from_utf8_lossy(body).to_ascii_lowercase();
     assert!(!text.contains("cookie"));
     assert!(!text.contains("credential-sentinel"));
-}
-
-pub(crate) fn http(sent: &PreparedHttp) {
-    wire(&sent.headers, &sent.body);
 }
 
 pub(crate) fn wire(headers: &HeaderMap, body: &[u8]) {
@@ -60,13 +57,13 @@ fn from_text(slug: &str) -> TextHeaders {
 }
 
 pub(crate) fn chat(model: &str) -> OperationRequest {
+    let request =
+        ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hi"}]}"#)
+            .unwrap();
     OperationRequest::Chat(Box::new(ChatOperation {
         model: model.to_owned(),
         control: ControlOptions::default(),
-        request: ChatRequest::parse(
-            br#"{"model":"alias","messages":[{"role":"user","content":"hi"}]}"#,
-        )
-        .unwrap(),
+        request,
     }))
 }
 
@@ -110,27 +107,27 @@ async fn edenai_uses_caller_headers_before_provider_auth() {
     else {
         panic!("expected EdenAI chat")
     };
-    http(&plan.http);
+    wire(&plan.http.headers, &plan.http.body);
     assert_eq!(plan.http.headers["authorization"], "Bearer provider-key");
 }
 
-#[test]
-fn text_header_byte_budget() {
-    for size in [61_439_usize, 61_440_usize] {
-        let value = "a".repeat(size);
-        let source = format!(r#"{{"prompt":"hi","extra_headers":{{"X":"{value}"}}}}"#);
-        let request = CompletionRequest::parse(source.as_bytes()).unwrap();
-        let result = TextHeaders::prepare(&request, &Params::new(), "openai");
-        if size == 61_439 {
-            assert_eq!(result.unwrap().merged.len(), 1);
-        } else {
-            let Err(error) = result else {
-                panic!("oversized headers")
-            };
-            assert_eq!(error.status, 400);
-            assert_eq!(error.error_type.as_deref(), Some("invalid_request_error"));
-            assert_eq!(error.message, "the request headers exceed the size limit");
-        }
+#[rstest]
+#[case::limit(61_439, true)]
+#[case::exceeded(61_440, false)]
+fn text_header_byte_budget(#[case] size: usize, #[case] accepted: bool) {
+    let value = "a".repeat(size);
+    let source = format!(r#"{{"prompt":"hi","extra_headers":{{"X":"{value}"}}}}"#);
+    let request = CompletionRequest::parse(source.as_bytes()).unwrap();
+    let result = TextHeaders::prepare(&request, &Params::new(), "openai");
+    if accepted {
+        assert_eq!(result.unwrap().merged.len(), 1);
+    } else {
+        let Err(error) = result else {
+            panic!("oversized headers")
+        };
+        assert_eq!(error.status, 400);
+        assert_eq!(error.error_type.as_deref(), Some("invalid_request_error"));
+        assert_eq!(error.message, "the request headers exceed the size limit");
     }
 }
 
@@ -142,7 +139,7 @@ async fn headers_live_only_for_the_polled_attempt() {
     let request = ChatRequest::parse(br#"{"messages":[],"headers":{"x-direct":"ok"}}"#).unwrap();
     let first = TextHeaders::prepare(&text, &Params::new(), "mistral").unwrap();
     let second = TextHeaders::prepare(&text, &Params::new(), "openai").unwrap();
-    let saved = first
+    let (saved, retained) = first
         .scope(async {
             assert_eq!(request.caller_entries().unwrap()["x-scope"], "yes");
             second
@@ -152,9 +149,10 @@ async fn headers_live_only_for_the_polled_attempt() {
                 })
                 .await;
             assert_eq!(request.caller_headers().unwrap().unwrap()["x-scope"], "yes");
-            Context::current()
+            (Context::current(), TextHeaders::current().unwrap())
         })
         .await;
+    assert!(retained.merged.contains_key("x-scope"));
     assert_eq!(request.caller_entries().unwrap()["x-direct"], "ok");
     async {
         assert!(TextHeaders::current().is_none());

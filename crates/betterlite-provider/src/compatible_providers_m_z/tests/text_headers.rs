@@ -15,6 +15,6 @@ async fn text_headers() {
     let PreparedRequest::Chat(sent) = fixture::prepare("zai", target, &request).await else {
         panic!("expected chat")
     };
-    fixture::http(&sent.http);
+    fixture::wire(&sent.http.headers, &sent.http.body);
     assert_eq!(sent.http.headers["authorization"], "Bearer zai-key");
 }

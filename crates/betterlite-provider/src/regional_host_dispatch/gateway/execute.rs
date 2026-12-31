@@ -24,7 +24,9 @@ use crate::anthropic_dispatch::gateway::logging as call_logging;
 use crate::anthropic_dispatch::gateway::logging::TracingSink;
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::operation::OperationError;
+use crate::prepared::TextHeaders;
 use crate::prepared::body;
+use crate::prepared::body::headers::insert_sources;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::regional_host_dispatch::context::CallLogging;
@@ -33,6 +35,7 @@ use crate::regional_host_dispatch::gigachat::{
     self, GigachatFilesSettings, GigachatTokenBearer, LiveCall, live_call,
 };
 use crate::regional_host_dispatch::logging as regional_logging;
+use betterlite_openai::request::is_credential_header;
 
 use self::posting::{Posted, logged};
 use super::runtime::RegionalRuntime;
@@ -88,10 +91,24 @@ async fn gigachat(
     stream: bool,
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
-    let (Some(runtime), Some(model_id)) = (
-        deployment.regional.as_deref(),
-        deployment.model_id.as_deref(),
-    ) else {
+    let runtime = deployment
+        .regional
+        .as_deref()
+        .ok_or_else(|| unavailable(Regional::Gigachat))?;
+    let request = gigachat_request(runtime, call, deployment).await?;
+    let response = client
+        .send_following(request)
+        .await
+        .map_err(OperationError::from)?;
+    answer(client, runtime, call, response, stream).await
+}
+
+pub(super) async fn gigachat_request(
+    runtime: &RegionalRuntime,
+    call: &GigachatCall,
+    deployment: &Deployment,
+) -> Result<OutboundRequest, OperationError> {
+    let Some(model_id) = deployment.model_id.as_deref() else {
         return Err(unavailable(Regional::Gigachat));
     };
     let live = live_call(
@@ -112,12 +129,7 @@ async fn gigachat(
     };
     let config = gigachat::chat_config(&bearer, &*uploader);
     let built = build_completion(&config, runtime, call, &live).await?;
-    let request = build_outbound(&built, deployment.timeout)?;
-    let response = client
-        .send_following(request)
-        .await
-        .map_err(OperationError::from)?;
-    answer(client, runtime, call, response, stream).await
+    build_outbound(&built, call.text_headers.as_deref(), deployment.timeout)
 }
 
 // The completion request B8177 builds from the captured call, with the error posted as the arm's own does.
@@ -162,6 +174,7 @@ pub(super) fn header_map(headers: &HeaderMap) -> Headers {
 
 fn build_outbound(
     request: &CompletionRequest,
+    text_headers: Option<&TextHeaders>,
     deadline: Duration,
 ) -> Result<OutboundRequest, OperationError> {
     let url = Url::parse(&request.url).map_err(|source| {
@@ -171,16 +184,21 @@ fn build_outbound(
         ))
     })?;
     let mut headers = HeaderMap::new();
+    if let Some(text) = text_headers {
+        insert_sources(&mut headers, text.sources())?;
+    }
+    // The provider owns Authorization, Accept and Content-Type.
     for (name, value) in &request.headers {
         let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
             failure(format!("the header name {name} cannot be sent: {source}"))
         })?;
-        let header_value = HeaderValue::try_from(value.as_str()).map_err(|source| {
+        let mut header_value = HeaderValue::try_from(value.as_str()).map_err(|source| {
             OperationError::InvalidHeader {
                 name: name.clone(),
                 source,
             }
         })?;
+        header_value.set_sensitive(is_credential_header(header_name.as_str()));
         headers.insert(header_name, header_value);
     }
     let body =

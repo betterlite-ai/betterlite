@@ -9,7 +9,7 @@ use crate::operation::{
     ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind, success,
 };
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, Upstream};
+use crate::prepared::{PreparedRequest, TextHeaders, Upstream};
 use crate::provider::Adapter;
 use betterlite_bedrock::agentcore_stream::transport::StreamHead;
 use betterlite_bedrock::converse_call::prepare::CallPlan;
@@ -24,6 +24,7 @@ use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
+use secrecy::ExposeSecret as _;
 use std::sync::{Mutex, PoisonError};
 use std::{error::Error as Cause, io::Error, sync::Arc};
 use std::{fmt, ptr};
@@ -32,6 +33,7 @@ use std::{fmt, ptr};
 #[rustfmt::skip]
 pub(crate) struct Prepared {
     pub(crate) completion: Completion, pub(crate) chat: ChatOperation, pub(crate) shared: Arc<AnthropicRuntime>, pub(crate) index: usize,
+    text_headers: Option<Arc<TextHeaders>>,
     // The signed plan and mapped JSON mode reach decode, which runs after execute returned.
     pub(crate) carried: Arc<Mutex<Carried>>,
 }
@@ -50,6 +52,28 @@ impl fmt::Debug for Prepared {
     }
 }
 impl Prepared {
+    // Only the signing input gets plaintext caller headers. Decode keeps the original plan.
+    pub(super) async fn sign(&self, inputs: &Inputs<'_>) -> Result<wire::Signed, OperationError> {
+        let Some(text) = &self.text_headers else {
+            return wire::request(&self.shared, inputs).await;
+        };
+        let mut call = self.completion.clone();
+        call.headers = text
+            .merged
+            .iter()
+            .map(|(name, value)| (name.clone(), value.0.expose_secret().to_owned()))
+            .collect();
+        environment::validate(&mut call, inputs.runtime, inputs.index, inputs.deployment)?;
+        wire::request(
+            &self.shared,
+            &Inputs {
+                call: &call,
+                ..*inputs
+            },
+        )
+        .await
+    }
+
     pub(crate) fn buffered_result(
         &self,
         body: Vec<u8>,
@@ -169,11 +193,15 @@ impl Adapter for BedrockChat {
         if *self == Self::Nova {
             return nova::prepare(chat, deployment, &completion);
         }
-        environment::validate(&mut completion, runtime, index, deployment)?;
+        let text_headers = TextHeaders::current().filter(|text| !text.merged.is_empty());
+        if text_headers.is_none() {
+            environment::validate(&mut completion, runtime, index, deployment)?;
+        }
         if matches!(completion.tag, Tag::AgentCore | Tag::InvokeAgent) {
             environment::agent(&mut completion, chat, deployment)?;
         }
         let prepared = Prepared {
+            text_headers,
             completion,
             chat: chat.clone(),
             shared: deployment.anthropic.clone().ok_or_else(unavailable)?,
@@ -202,7 +230,7 @@ impl Adapter for BedrockChat {
         if inner.index != index || !ptr::addr_eq(shared, inner.shared.as_ref()) { return Err(unavailable()); }
         let live = platform::live_platform_environment(&shared.secrets, &inner.completion, runtime, index).await?;
         let inputs = Inputs { runtime, index, chat: &inner.chat, call: &inner.completion, deployment, platform: &live };
-        let signed = wire::request(shared, &inputs).await?;
+        let signed = inner.sign(&inputs).await?;
         let request = wire::http(signed.request, deployment.timeout)?;
         let mut state = Carried { plan: signed.plan, json_mode: signed.json_mode, fake: None };
         let mut upstream = if simulation::uses_invoke(inputs.call) {

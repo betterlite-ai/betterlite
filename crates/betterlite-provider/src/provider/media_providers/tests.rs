@@ -38,6 +38,6 @@ async fn text_headers() {
     else {
         panic!("expected Fal")
     };
-    fixture::http(&sent.chat.http);
+    fixture::wire(&sent.chat.http.headers, &sent.chat.http.body);
     assert_eq!(sent.chat.http.headers["authorization"], "Key provider-key");
 }

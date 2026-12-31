@@ -995,5 +995,6 @@ async fn text_headers() {
                 .unwrap()
         })
         .await;
-    fixture::http(http_of(&prepared));
+    let sent = http_of(&prepared);
+    fixture::wire(&sent.headers, &sent.body);
 }

@@ -171,8 +171,7 @@ pub(crate) fn wire_headers(
     entries: &HeaderEntries,
     deployment: &Deployment,
 ) -> Result<HeaderMap, OperationError> {
-    // EdenAI reaches this helper after resolving global defaults. Explicit headers replace
-    // those defaults, with authorization reserved for a configured API key.
+    // EdenAI has already resolved its global defaults here, which explicit headers replace.
     let merged = if let Some(text) = TextHeaders::current()
         && text.provider == "edenai"
         && !text.merged.is_empty()

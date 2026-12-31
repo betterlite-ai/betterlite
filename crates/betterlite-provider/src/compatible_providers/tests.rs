@@ -259,6 +259,6 @@ async fn text_headers() {
     let PreparedRequest::Chat(sent) = *binding.inner else {
         panic!("expected chat")
     };
-    fixture::http(&sent.http);
+    fixture::wire(&sent.http.headers, &sent.http.body);
     assert_eq!(sent.http.headers["authorization"], "Bearer fixture-key");
 }

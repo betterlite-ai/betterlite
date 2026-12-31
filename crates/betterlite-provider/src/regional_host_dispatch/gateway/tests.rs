@@ -368,6 +368,11 @@ fn a_minimax_choice_keeps_the_empty_provider_specific_fields() {
 
 #[tokio::test]
 async fn text_headers() {
+    gigachat_headers().await;
+    dashscope_headers().await;
+}
+
+async fn dashscope_headers() {
     use crate::prepared::tests::text_headers as fixture;
 
     use super::{Call, RegionalRequest};
@@ -400,9 +405,50 @@ async fn text_headers() {
     let Call::Compatible(sent) = plan.call else {
         panic!("expected compatible chat")
     };
-    fixture::http(&sent.chat.http);
+    fixture::wire(&sent.chat.http.headers, &sent.chat.http.body);
     let RegionalRequest::Chat(copy) = plan.request else {
         panic!("expected retained chat")
     };
     fixture::private(&copy);
+}
+
+async fn gigachat_headers() {
+    use super::{Call, RegionalRequest, execute::gigachat_request};
+    use crate::prepared::{TextHeaders, tests::text_headers as fixture};
+    use betterlite_context::non_default_params::Params;
+    use betterlite_http::proxy::outbound::RequestBody;
+    use betterlite_openai::text_completion_request::CompletionRequest;
+    let runtime = regional_calls::token_runtime();
+    let target = regional_calls::regional_entry("GigaChat-2", "https://host", Arc::clone(&runtime));
+    let operation = regional_calls::chat_request(regional_calls::CHAT, false);
+    let text = CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{"x-trace":"visible","CoOkIe":"credential-sentinel","X-McP-AuTh":"mcp-secret","authorization":"untrusted"}}"#).unwrap();
+    let headers = TextHeaders::prepare(&text, &Params::new(), "gigachat").unwrap();
+    let prepared = headers
+        .scope(async {
+            Provider::Regional(Regional::Gigachat)
+                .prepare(&operation, &target, &catalog())
+                .unwrap()
+        })
+        .await;
+    let PreparedRequest::Regional(plan) = prepared else {
+        panic!("expected regional call")
+    };
+    let RegionalRequest::Chat(copy) = plan.request else {
+        panic!("expected retained chat")
+    };
+    fixture::private(&copy);
+    let Call::Gigachat(call) = plan.call else {
+        panic!("expected GigaChat")
+    };
+    assert!(call.call.headers.is_none());
+    let sent = gigachat_request(&runtime, &call, &target).await.unwrap();
+    let RequestBody::Json(body) = sent.body else {
+        panic!("expected a JSON request")
+    };
+    fixture::wire(&sent.headers, &body);
+    assert_eq!(sent.headers["x-mcp-auth"], "mcp-secret");
+    assert!(sent.headers["x-mcp-auth"].is_sensitive());
+    assert_eq!(sent.headers["authorization"], "Bearer route-token");
+    assert!(sent.headers["authorization"].is_sensitive());
+    assert!(!String::from_utf8_lossy(&body).contains("mcp-secret"));
 }

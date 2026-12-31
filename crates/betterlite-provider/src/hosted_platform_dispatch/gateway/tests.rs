@@ -988,7 +988,7 @@ async fn text_headers() {
     let PreparedRequest::HostedPlatform(sent) = prepared else {
         panic!("expected hosted chat")
     };
-    fixture::http(&sent.chat.http);
+    fixture::wire(&sent.chat.http.headers, &sent.chat.http.body);
     let HostedAnswer::Chat { request, .. } = sent.answer else {
         panic!("expected chat")
     };

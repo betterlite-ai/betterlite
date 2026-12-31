@@ -318,7 +318,7 @@ pub(super) async fn signed_call(
             .await
             .unwrap(),
     };
-    let signed = wire::request(shared, &request).await.unwrap().request;
+    let signed = inner.sign(&request).await.unwrap().request;
     let body = serde_json::from_slice(&signed.body).unwrap();
     let outbound = wire::http(signed, inputs.timeout).unwrap();
     let headers = outbound.http.headers;

@@ -438,9 +438,15 @@ async fn text_headers() {
     use crate::prepared::tests::text_headers as fixture;
 
     use crate::prepared::PreparedRequest;
+    use betterlite_openai::text_completion_execution::http::headers::HeaderSecret;
     let inputs = execution::deployment();
     let operation = fixture::chat(&inputs.model);
-    let prepared = fixture::supplied(&operation)
+    let mut supplied = fixture::supplied(&operation);
+    supplied.merged.insert(
+        String::from("x-amzn-trace-id"),
+        HeaderSecret(SecretString::from("signed-trace")),
+    );
+    let prepared = supplied
         .scope(async {
             BedrockChat::Runtime
                 .prepare(&operation, &inputs, &catalog())
@@ -452,6 +458,12 @@ async fn text_headers() {
     };
     fixture::private(&retained.0.chat.request);
     assert!(!retained.0.completion.optional.contains_key("extra_headers"));
+    fixture::clean(&serde_json::to_vec(&retained.0.completion.headers).unwrap());
+    assert!(!retained.0.completion.headers.contains_key("x-trace"));
     let (_url, headers, body) = execution::signed_call(&inputs, prepared).await;
+    let signature = headers["authorization"].to_str().unwrap();
+    assert!(signature.contains("Credential=first-access/"));
+    assert!(signature.contains("x-amzn-trace-id"));
+    assert_eq!(headers["x-amzn-trace-id"], "signed-trace");
     fixture::wire(&headers, &serde_json::to_vec(&body).unwrap());
 }

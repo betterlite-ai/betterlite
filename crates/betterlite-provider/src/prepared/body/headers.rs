@@ -24,20 +24,20 @@ use serde_json::Error as JsonError;
 use opentelemetry::{Context, context::FutureExt as _};
 use std::sync::{Arc, Weak};
 
-struct Attempt(Weak<TextHeaders>);
+// A delayed send can keep its headers alive without extending the lifetime of a saved context.
+struct Attempt(Arc<TextHeaders>);
 
 impl TextHeaders {
-    /// Attach only while polling the selected provider's preparation and send.
     pub async fn scope<F: Future>(self, call: F) -> F::Output {
-        let headers = Arc::new(self);
-        let context = Context::current_with_value(Attempt(Arc::downgrade(&headers)));
+        let attempt = Arc::new(Attempt(Arc::new(self)));
+        let context = Context::current_with_value(Arc::downgrade(&attempt));
         call.with_context(context).await
     }
 
     pub(crate) fn current() -> Option<Arc<Self>> {
         Context::map_current(|context| {
-            let attempt = context.get::<Attempt>()?;
-            attempt.0.upgrade()
+            let attempt = context.get::<Weak<Attempt>>()?.upgrade()?;
+            Some(Arc::clone(&attempt.0))
         })
     }
 
