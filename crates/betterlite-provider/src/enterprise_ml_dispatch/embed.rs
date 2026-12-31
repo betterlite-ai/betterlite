@@ -64,6 +64,7 @@ pub async fn dispatch(
             let reply = sagemaker::embedding(
                 &context.sagemaker,
                 &SagemakerEmbedding {
+                    // The runtime would encode the provider prefix's slash as part of the endpoint name.
                     model: endpoint_name(&call.model),
                     input: &input,
                     optional_params: &call.optional_params,
