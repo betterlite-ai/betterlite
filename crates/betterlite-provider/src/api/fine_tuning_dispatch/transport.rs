@@ -126,7 +126,7 @@ pub(super) async fn follow<Client: HopClient>(
         })?;
     let mut remaining = 0..MAX_REDIRECTS;
     loop {
-        let mut stream = client.hop(request.clone()).await?;
+        let mut stream = client.hop(request.clone()).await.map_err(without_url)?;
         let response = &mut stream.response;
         if has_redirect_location(response)
             && let Some(destination) = location(response.headers())
@@ -144,8 +144,52 @@ pub(super) async fn follow<Client: HopClient>(
             )?;
             let _drained = read_bounded(response, REDIRECT_BODY_BYTES).await;
         } else {
-            let answer = stream.buffered(limit).await?;
+            let answer = stream.buffered(limit).await.map_err(without_url)?;
             return Ok((answer, WireResponse::from(&request)));
         }
+    }
+}
+
+// The source chain is visible in Debug, even when the outer error hides the signed URL.
+fn without_url(error: TransportError) -> TransportError {
+    match error {
+        TransportError::Build(source) => TransportError::Build(source.without_url()),
+        TransportError::Connect(source) => TransportError::Connect(source.without_url()),
+        TransportError::ConnectTimeout(source) => {
+            TransportError::ConnectTimeout(source.without_url())
+        }
+        TransportError::Deadline(source) => TransportError::Deadline(source.without_url()),
+        TransportError::Request(source) => TransportError::Request(source.without_url()),
+        TransportError::Body(source) => TransportError::Body(source.without_url()),
+        TransportError::Rejected(cause) => TransportError::Rejected(strip_http_url(cause)),
+        TransportError::HeadersTooLarge { .. }
+        | TransportError::BodyTooLarge { .. }
+        | TransportError::InvalidHeader { .. }
+        | TransportError::MultipartContentType { .. }
+        | TransportError::MultipartBoundaryHeader { .. }
+        | TransportError::MultipartBoundary { .. }
+        | TransportError::Mock(_)
+        | TransportError::Closed
+        | TransportError::DrainTimeout { .. }
+        | TransportError::TooManyRedirects { .. }
+        | TransportError::RedirectTarget { .. }
+        | TransportError::RedirectUrl { .. }
+        | TransportError::RedirectUserinfo
+        | TransportError::RedirectScheme { .. }
+        | TransportError::InsecureRedirect
+        | TransportError::RedirectBody => error,
+    }
+}
+
+fn strip_http_url(error: HttpError) -> HttpError {
+    match error {
+        HttpError::Client(source) => HttpError::Client(source.without_url()),
+        HttpError::Request(source) => HttpError::Request(source.without_url()),
+        HttpError::Required { .. }
+        | HttpError::DotSegment { .. }
+        | HttpError::UnsupportedProxyScheme { .. }
+        | HttpError::InvalidProxyUrl { .. }
+        | HttpError::Timeout
+        | HttpError::TooLarge { .. } => error,
     }
 }

@@ -22,6 +22,7 @@ use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::fine_tuning::job::JobStatus;
+use betterlite_test_ports::refused_port::RefusedPort;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::endpoint_target::error::EndpointTargetError;
 use betterlite_vertex::token_cache::CredentialCache;
@@ -42,7 +43,7 @@ use super::super::failure::{ClassResponse, FailureView, dispatch_view};
 use super::super::provider_error::{masked_content, provider_error, response_headers};
 use super::super::transport::HopClient;
 use super::dispatch::{client, request_header};
-use super::{body_of, data, field, openai_timeout};
+use super::{body_of, data, field, openai_create, openai_timeout};
 use crate::api::fine_tuning_dispatch::error::{
     FineTuningDispatchError, ResponseOrigin, WireResponse,
 };
@@ -592,5 +593,42 @@ async fn vertex_forbids_unsafe_redirect_targets(#[case] location: &str, #[case] 
         .await
         .unwrap_err();
     assert!(error.to_string().contains(reason), "{error}");
+    upstream.finish().unwrap();
+}
+
+async fn sdk_rejection(dispatch: &CreateDispatch, base: String) -> FineTuningDispatchError {
+    let mut call = openai_create();
+    call.api_base = base;
+    dispatch
+        .create(FineTuningCreateTarget::OpenAi(call))
+        .await
+        .unwrap_err()
+}
+
+#[tokio::test]
+async fn vertex_shared_transport_strips_signed_urls_from_failed_hops() {
+    let refused = RefusedPort::bind().unwrap();
+    let next = format!("http://{}/errors?sig=private-value", refused.address);
+    let upstream = serve(
+        reply("303 See Other", &[("location", &next)], ""),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let dispatch = CreateDispatch {
+        inner: WireDispatch { client: client() },
+        vertex: tuning(None),
+        integrations: None,
+    };
+    let error = sdk_rejection(&dispatch, format!("http://{}/v1", upstream.address)).await;
+    assert!(!error.to_string().contains("private-value"));
+    assert!(!format!("{error:?}").contains("private-value"));
+    let FineTuningDispatchError::Transport { source } = error else {
+        panic!("the redirect should have reached a refused port");
+    };
+    let TransportError::Connect(cause) = *source else {
+        panic!("the typed connection failure should be preserved");
+    };
+    assert!(cause.is_connect());
+    assert_eq!(cause.url(), None);
     upstream.finish().unwrap();
 }
