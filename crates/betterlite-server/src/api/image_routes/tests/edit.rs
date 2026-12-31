@@ -373,15 +373,27 @@ const REGISTERED_PRICES: &str = r#"[
      "model_info":{"id":"selected","output_cost_per_image":0.16}}
 ]"#;
 
+const TWO_IMAGES: &str = r#"{"choices":[{"message":{"images":[
+    {"image_url":{"url":"data:image/png;base64,QUJD"}},
+    {"image_url":{"url":"https://images.example.test/second.png"}}
+]}}]}"#;
+
 #[rstest]
-#[case::generation(false, Some(REGISTERED_PRICES))]
-#[case::edit(true, Some(REGISTERED_PRICES))]
-#[case::generation_params(false, None)]
-#[case::edit_params(true, None)]
+#[case::generation(false, Some(REGISTERED_PRICES), HEADER_PRICED, "0.16")]
+#[case::edit(true, Some(REGISTERED_PRICES), HEADER_PRICED, "0.16")]
+#[case::generation_params(false, None, HEADER_PRICED, "0.16")]
+#[case::edit_params(true, None, HEADER_PRICED, "0.16")]
+#[case::returned_count(false, Some(REGISTERED_PRICES), TWO_IMAGES, "0.32")]
+#[case::provider_price(true, Some(REGISTERED_PRICES), OPENROUTER_REPLY, "0.0774")]
 #[tokio::test]
-async fn unpriced_image_uses_model_rate(#[case] edit: bool, #[case] registered: Option<&str>) {
+async fn unpriced_image_uses_model_rate(
+    #[case] edit: bool,
+    #[case] registered: Option<&str>,
+    #[case] body: &str,
+    #[case] price: &str,
+) {
     let headers = [("content-type", "application/json")];
-    let reply = http_reply("200 OK", &headers, HEADER_PRICED);
+    let reply = http_reply("200 OK", &headers, body);
     let serving = serve(reply, Duration::ZERO).unwrap();
     let base = format!("http://{}/api/v1", serving.address);
     let router = priced_router(&base, registered).await;
@@ -405,7 +417,7 @@ async fn unpriced_image_uses_model_rate(#[case] edit: bool, #[case] registered: 
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     serving.finish().unwrap();
     assert_eq!(answered.headers["x-litellm-model-id"], "selected");
-    assert_eq!(answered.headers["x-litellm-response-cost"], "0.16");
+    assert_eq!(answered.headers["x-litellm-response-cost"], price);
 }
 
 // an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params

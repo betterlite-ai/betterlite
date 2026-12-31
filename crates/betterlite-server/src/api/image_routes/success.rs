@@ -208,9 +208,11 @@ async fn deployment_cost(
             params.insert(field.to_owned(), Json::Text(value.to_owned()));
         }
     }
-    let inputs = CostInputs::new(params, reply.clone(), view);
+    // Borrow the response for billing so inline images stay in the single body owned by the route.
+    let inputs = CostInputs::new(params, Json::Null, view);
     let empty = IndexMap::new();
-    let bill = cost_request(deployment, &hidden, &inputs, &empty, call_type);
+    let mut bill = cost_request(deployment, &hidden, &inputs, &empty, call_type);
+    bill.body = Some(reply);
     let price = calculate(server, slot, bill).await?;
     reported_cost(decimal_json(price.amount))
 }
