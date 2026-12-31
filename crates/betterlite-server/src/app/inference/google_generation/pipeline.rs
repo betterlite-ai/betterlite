@@ -1,3 +1,4 @@
+use betterlite_provider::ollama_chat::ids::RandomIds;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -131,7 +132,10 @@ impl GoogleGeneration {
         let agents = AgentRoute {
             services: self.state.jwt_team_authorization.agents.clone(),
             key: Some(key.clone()),
-            bridge: Arc::new(AgentCompletion(Arc::clone(&self.sdk_call))),
+            bridge: Arc::new(AgentCompletion(
+                Arc::clone(&self.sdk_call),
+                Arc::new(RandomIds),
+            )),
         };
         let routing = agents.routing(shared, route_type, Arc::clone(&self.generic), None);
         let steps = MessagesCallSteps::new(

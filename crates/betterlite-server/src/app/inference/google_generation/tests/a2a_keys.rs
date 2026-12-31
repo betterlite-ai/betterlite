@@ -1,4 +1,11 @@
+use super::super::agent::AgentCompletion;
+use super::generation;
+use crate::messages_call::outcome::MessagesDispatch as _;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_provider::ollama_chat::ids::IdSource;
 use std::str;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -59,5 +66,42 @@ async fn a2a_route_checks_the_callers_key(#[case] fields: &str, #[case] refused:
         assert!(sent.body.contains("hi"), "{}", sent.body);
     }
     assert_eq!(text.contains(REFUSAL), refused, "{text}");
+    assert!(matches!(gemini.finish(), Err(FixtureError::NoRequest)));
+}
+
+struct FixedIds(AtomicUsize);
+
+impl IdSource for FixedIds {
+    fn next_id(&self) -> String {
+        format!("test-{}", self.0.fetch_add(1, Ordering::SeqCst))
+    }
+}
+
+#[rstest]
+#[case::camel("systemInstruction")]
+#[case::snake("system_instruction")]
+#[tokio::test]
+async fn a2a_bridge_keeps_instructions_and_uses_supplied_ids(#[case] field: &str) {
+    let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = installed(&gemini);
+    let fixture = upstream(
+        "200 OK",
+        &JSON_HEADERS,
+        r#"{"jsonrpc":"2.0","id":"test-0","result":{"kind":"message","role":"agent","parts":[{"kind":"text","text":"ok"}]}}"#,
+    );
+    let sdk = generation(&state, &Arc::new(FakePreCall::passing(LOGGING))).sdk_call;
+    let bridge = AgentCompletion(sdk, Arc::new(FixedIds(AtomicUsize::new(0))));
+    let extra = format!(
+        r#","model":"a2a/support","api_base":"http://{}/a2a","{field}":{{"parts":[{{"text":"be concise"}}]}}"#,
+        fixture.address
+    );
+    let data = serde_json::from_str(&plain_body(&extra)).unwrap();
+    bridge.dispatch(data, None).await.unwrap();
+    let sent = fixture.finish().unwrap();
+    let request: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(request["id"], "test-0");
+    let message = &request["params"]["message"];
+    assert_eq!(message["messageId"], "test-1");
+    assert_eq!(message["parts"][0]["text"], "system: be concise\nuser: hi");
     assert!(matches!(gemini.finish(), Err(FixtureError::NoRequest)));
 }
