@@ -11,8 +11,8 @@ use betterlite_core::api::genai::chat_call::{
     CompletionCall, CompletionExecutor, CompletionOutput,
 };
 use betterlite_foundry::credentials::error::CredentialsError;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_headers};
+use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::stream::chunk::Delta;
@@ -115,6 +115,101 @@ struct Completed<'reply> {
     created: u64,
 }
 
+impl A2aCompletion {
+    // A2AConfig.transform_request posted to the agent's URL, and whether the mapped params ask the agent for a stream
+    async fn send(
+        &self,
+        call: &CompletionCall,
+        name: &str,
+        messages: &[Message],
+    ) -> Result<(StreamResponse, bool), A2aCallError> {
+        let mut requested = Object::new();
+        requested.insert(STREAM.to_owned(), Json::Bool(call.request.stream));
+        let mut optional = Object::new();
+        map_openai_params(&requested, &mut optional);
+        let params = call.litellm_params.as_ref();
+        let extra: Option<BTreeMap<String, String>> =
+            call.forwarded.extra_headers.as_ref().map(|headers| {
+                headers
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            });
+        let input = RegistryInput {
+            agent_name: name,
+            api_base: params.and_then(|given| given.api_base.as_deref()),
+            api_key: params.and_then(|given| given.api_key.as_ref()),
+            headers: extra.as_ref(),
+        };
+        let resolved = resolve_agent_config(&input, &mut optional, Some(&self.agents), &NoEntra)?;
+        let headers = resolved.headers.unwrap_or_default();
+        let body = transform_request(messages, &optional, self.ids.as_ref())?;
+        let request = OutboundRequest {
+            method: Method::POST,
+            url: Url::parse(&get_complete_url(resolved.api_base.as_deref())?)?,
+            query: Vec::new(),
+            headers: header_map(&validate_environment(&headers, resolved.api_key.as_ref()))?,
+            body: RequestBody::Json(serde_json::to_vec(&body)?),
+            deadline: self.client.limits.read_timeout,
+        };
+        let sent = self.client.send_following(request).await?;
+        Ok((sent, optional.get(STREAM) == Some(&Json::Bool(true))))
+    }
+
+    // A2AConfig.transform_response over the whole reply, or the agent's error class for a status outside 2xx
+    async fn reply(
+        &self,
+        sent: StreamResponse,
+        name: &str,
+        messages: &[Message],
+    ) -> Result<ChatResponse, A2aCallError> {
+        let answer = sent.buffered(self.client.limits.body_bytes).await?;
+        let answer_headers: BTreeMap<String, String> = text_headers(&answer.headers);
+        if !(200..300).contains(&answer.status) {
+            let text = str::from_utf8(&answer.body).unwrap_or_default();
+            let error = get_error_class(text, answer.status, answer_headers);
+            return Err(A2aCallError::Reply(error));
+        }
+        let reply_input = ReplyInput {
+            model: name,
+            status: answer.status,
+            headers: &answer_headers,
+            body: &answer.body,
+            messages,
+        };
+        let reply = transform_response(&reply_input, self.ids.as_ref(), self).await?;
+        let completed = Completed {
+            reply: &reply,
+            object: "chat.completion",
+            created: u64::try_from(Timestamp::now().as_second()).unwrap_or(0),
+        };
+        Ok(serde_json::from_slice(&serde_json::to_vec(&completed)?)?)
+    }
+}
+
+// fake_stream: an agent whose card turns streaming off answers the whole reply as one chunk
+fn one_chunk(response: ChatResponse) -> CompletionOutput {
+    let usage = Some(response.usage.clone());
+    let first = response.choices.into_iter().next();
+    let delta = Delta {
+        role: Some("assistant".to_owned()),
+        content: first
+            .as_ref()
+            .and_then(|choice| choice.message.content.clone()),
+        ..Delta::default()
+    };
+    let finish = first.and_then(|choice| choice.finish_reason);
+    let piece = chunk(
+        response.id,
+        response.created,
+        response.model,
+        delta,
+        finish,
+        usage,
+    );
+    CompletionOutput::Stream(stream::iter([piece]).boxed())
+}
+
 impl CompletionExecutor for A2aCompletion {
     type Error = A2aCallError;
 
@@ -131,81 +226,14 @@ impl CompletionExecutor for A2aCompletion {
             let name = model.strip_prefix(A2A_PREFIX).unwrap_or(&model);
             let messages: Vec<Message> =
                 serde_json::from_slice(&serde_json::to_vec(&call.request.messages)?)?;
-            let mut requested = Object::new();
-            requested.insert(STREAM.to_owned(), Json::Bool(call.request.stream));
-            let mut optional = Object::new();
-            map_openai_params(&requested, &mut optional);
-            let params = call.litellm_params.as_ref();
-            let extra: Option<BTreeMap<String, String>> = call
-                .forwarded
-                .extra_headers
-                .map(|headers| headers.into_iter().collect());
-            let input = RegistryInput {
-                agent_name: name,
-                api_base: params.and_then(|given| given.api_base.as_deref()),
-                api_key: params.and_then(|given| given.api_key.as_ref()),
-                headers: extra.as_ref(),
-            };
-            let resolved =
-                resolve_agent_config(&input, &mut optional, Some(&self.agents), &NoEntra)?;
-            let headers = resolved.headers.unwrap_or_default();
-            let body = transform_request(&messages, &optional, self.ids.as_ref())?;
-            let request = OutboundRequest {
-                method: Method::POST,
-                url: Url::parse(&get_complete_url(resolved.api_base.as_deref())?)?,
-                query: Vec::new(),
-                headers: header_map(&validate_environment(&headers, resolved.api_key.as_ref()))?,
-                body: RequestBody::Json(serde_json::to_vec(&body)?),
-                deadline: self.client.limits.read_timeout,
-            };
-            let sent = self.client.send_following(request).await?;
-            let streaming = optional.get(STREAM) == Some(&Json::Bool(true));
+            let (sent, streaming) = self.send(&call, name, &messages).await?;
             if streaming && sent.response.status().is_success() {
                 let chunks = agent_chunks(sent.body_stream(), self.ids.next_id(), name);
                 return Ok(CompletionOutput::Stream(chunks));
             }
-            let answer = sent.buffered(self.client.limits.body_bytes).await?;
-            let answer_headers: BTreeMap<String, String> = text_headers(&answer.headers);
-            if !(200..300).contains(&answer.status) {
-                let text = str::from_utf8(&answer.body).unwrap_or_default();
-                let error = get_error_class(text, answer.status, answer_headers);
-                return Err(A2aCallError::Reply(error));
-            }
-            let reply_input = ReplyInput {
-                model: name,
-                status: answer.status,
-                headers: &answer_headers,
-                body: &answer.body,
-                messages: &messages,
-            };
-            let reply = transform_response(&reply_input, self.ids.as_ref(), self).await?;
-            let completed = Completed {
-                reply: &reply,
-                object: "chat.completion",
-                created: u64::try_from(Timestamp::now().as_second()).unwrap_or(0),
-            };
-            let response: ChatResponse = serde_json::from_slice(&serde_json::to_vec(&completed)?)?;
-            // fake_stream: an agent whose card turns streaming off answers the whole reply as one chunk
+            let response = self.reply(sent, name, &messages).await?;
             if call.request.stream {
-                let usage = Some(response.usage.clone());
-                let first = response.choices.into_iter().next();
-                let delta = Delta {
-                    role: Some("assistant".to_owned()),
-                    content: first
-                        .as_ref()
-                        .and_then(|choice| choice.message.content.clone()),
-                    ..Delta::default()
-                };
-                let finish = first.and_then(|choice| choice.finish_reason);
-                let piece = chunk(
-                    response.id,
-                    response.created,
-                    response.model,
-                    delta,
-                    finish,
-                    usage,
-                );
-                return Ok(CompletionOutput::Stream(stream::iter([piece]).boxed()));
+                return Ok(one_chunk(response));
             }
             Ok(CompletionOutput::Response(Box::new(response)))
         }

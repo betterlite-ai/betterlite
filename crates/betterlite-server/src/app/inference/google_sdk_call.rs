@@ -139,11 +139,6 @@ impl GoogleSdkCall {
             executor: Arc::clone(&self.executor),
             deployment: routed_deployment(&self.executor, &data),
         };
-        let agent = data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .and_then(|model| model.strip_prefix(A2A_PREFIX))
-            .map(str::to_owned);
         let call = genai_call(data)?;
         let timeout = call
             .timeout()
@@ -155,19 +150,15 @@ impl GoogleSdkCall {
             env: &env,
         };
         let request = call.request(timeout);
-        let answer = match agent {
+        let answer = match call.model.strip_prefix(A2A_PREFIX) {
             Some(name) => Box::pin(self.session.run(&request, &self.a2a, &mut log, entry))
                 .await
-                .map_err(|failure| a2a_class(failure, &name, &self.session.redactor))?,
+                .map_err(|failure| a2a_class(failure, name, &self.session.redactor))?,
             None => Box::pin(self.session.run(&request, &adapter, &mut log, entry))
                 .await
                 .map_err(|failure| failure.class)?,
         };
-        let mut hidden = JsonMap::new();
-        if let Some(id) = model_id {
-            hidden.insert("model_id".to_owned(), JsonValue::String(id));
-        }
-        answered(answer, hidden)
+        answered(answer, model_id)
     }
 }
 
@@ -211,8 +202,12 @@ fn genai_call(mut data: JsonMap) -> Result<GenaiCall, ErrorClass> {
 
 fn answered(
     answer: GenerateContentAnswer<GenerateContentResponse>,
-    hidden: JsonMap,
+    model_id: Option<String>,
 ) -> Result<MessagesOutcome, ErrorClass> {
+    let mut hidden = JsonMap::new();
+    if let Some(id) = model_id {
+        hidden.insert("model_id".to_owned(), JsonValue::String(id));
+    }
     let body = match answer {
         GenerateContentAnswer::Mock(json) => converted(json)?,
         GenerateContentAnswer::Adapter(AdapterOutcome::Response(response)) => converted(response)?,

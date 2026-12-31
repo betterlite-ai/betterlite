@@ -127,7 +127,7 @@ fn stepped_prepared(
     // _override_openai_response_model stamps the model the client asked for, not the alias the step routed on
     replayed.model.clone_from(&client_model);
     let exit = SuccessExit::for_server(&server).map_err(|error| internal(&error, call))?;
-    let prepared = PreparedChat {
+    Ok(PreparedChat {
         request: replayed,
         has_content: first_message_has_content(&encoded),
         stream: None,
@@ -141,8 +141,7 @@ fn stepped_prepared(
             cache: None,
             routed: None,
         }),
-    };
-    Ok(prepared)
+    })
 }
 
 // replay and the edge overrides read an intake result; the step's data carries what they read
