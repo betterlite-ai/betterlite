@@ -36,7 +36,7 @@ fn moderation_executor(
     );
     let client = outbound_client(&env).unwrap();
     let tools = NativeToolCalls::new().unwrap();
-    let costs = SettingsWire::default();
+    let costs = (SettingsWire::default(), Arc::default());
     let mut ports =
         provider::entries(&client, Arc::new(EndpointClock), env, tools.cache, costs).unwrap();
     super::destination::guard(&mut ports.entries, [], &FallbackSettings::default());

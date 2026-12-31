@@ -6,4 +6,7 @@ deviations:
   - what: A cost_discount_config or cost_margin_config value that is not a provider adjustment map stops the Router from being built with an error that names the setting. LiteLLM accepts any map and reads its values only when a cost is computed.
     why: The maps are read when the Router is built, and a wrong type is an error that names the field, as docs/compatibility.md says.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1193-L1207
+  - what: A routed text stream whose base_model names another deployment's id prices with that deployment's registered rates only when base_model is exactly that id. LiteLLM looks base_model up through its whole name ladder in litellm.model_cost, so a bare base_model can also match a registered provider/base id.
+    why: The stream reads the router's registered prices for one key per call, the same per-key lookup routed completions use, and the router registers every deployment under its exact id.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6031-L6060
 kept_bugs: []

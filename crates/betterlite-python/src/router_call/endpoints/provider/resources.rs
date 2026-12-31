@@ -1,17 +1,16 @@
-use super::error::provider_status;
-use super::text_stream::pricing::Route;
 use super::{
     Answer, Executor, GenericCallExecutor, GenericError, GenericOutcome, GenericRequest, Json,
-    RequestMap, SessionState, async_trait,
+    RequestMap, RouteMetadata, RuntimeApiBase, SessionState, async_trait,
     batches::Batches,
     convert,
-    error::{EndpointError, internal, status},
+    error::{EndpointError, internal, provider_status, status},
     fields::take_text_map,
-    files,
+    files, media,
     relay::Relay,
     response_usage::ResponseTokens,
+    text_options, text_reply, text_stream,
+    text_stream::pricing::Route,
 };
-use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply, text_stream};
 use crate::cost::engine::Engine;
 use crate::cost::settings::{Settings, SettingsWire};
 use crate::embeddings::{
@@ -35,6 +34,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::error::StatusError;
+use betterlite_sdk::completion_request::ports::RetainedPricing;
 use betterlite_sdk::router_container::{
     client::ContainerClient,
     container_executors,
@@ -47,11 +47,13 @@ use std::{sync::Arc, time::Duration};
 pub(super) struct Resources {
     text: TextSession,
     costs: Arc<Engine>,
+    registered: Arc<RetainedPricing>,
     embeddings: EmbeddingSession,
     images: ImageSession,
     batches: Batches,
     tokens: Arc<ResponseTokens>,
 }
+pub(in crate::router_call) type Costs =(SettingsWire, Arc<RetainedPricing>);
 pub(super) fn cost_engine(
     snapshot: Arc<CatalogSnapshot>,
     wire: SettingsWire,
@@ -64,25 +66,24 @@ impl Resources {
     pub(super) fn build(
         settings: &str,
         state: &SessionState,
-        costs: SettingsWire,
+        (wire, registered): Costs,
     ) -> Result<Self, GenericError> {
         let mut embeddings = EmbeddingSession::build(settings).map_err(internal)?;
         embeddings.client = state.client.clone();
         let mut text = TextSession::build(settings).map_err(internal)?;
         text.client = state.client.clone();
         text.executor.client = state.client.clone();
-        let batches = Batches::build(settings, state)?;
-        let images = ImageSession {
-            environment: state.environment.clone(),
-            client: state.client.clone(),
-            redactor: state.redactor.clone(),
-        };
         Ok(Self {
-            costs: Arc::new(cost_engine(text.model_cost.load(), costs)?),
+            costs: Arc::new(cost_engine(text.model_cost.load(), wire)?),
+            registered,
             text,
             embeddings,
-            images,
-            batches,
+            images: ImageSession {
+                environment: state.environment.clone(),
+                client: state.client.clone(),
+                redactor: state.redactor.clone(),
+            },
+            batches: Batches::build(settings, state)?,
             tokens: Arc::new(ResponseTokens::build(state).map_err(internal)?),
         })
     }
@@ -129,7 +130,7 @@ impl Resources {
     }
     async fn text(&self, mut args: RequestMap, asynchronous: bool) -> Answer {
         let complete_response = text_reply::take_complete_response(&mut args)?;
-        let route = Route::take(&mut args, &self.text, Utc::now)?;
+        let route = Route::take(&mut args, &self.text, &self.registered, Utc::now)?;
         let original_messages = text_options::project_prompt(&mut args)?;
         let mut wire = text_options::prepare(args, &self.text).await?;
         if route.as_ref().is_some_and(|plan| plan.chat.is_some()) {

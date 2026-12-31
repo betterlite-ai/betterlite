@@ -192,7 +192,7 @@ fn executors_with(env: BTreeMap<String, String>) -> GenericExecutors {
     let client = outbound_client(&env).unwrap();
     let clock = Arc::new(SystemClock::new());
     let tools = NativeToolCalls::new().unwrap();
-    let costs = SettingsWire::default();
+    let costs = (SettingsWire::default(), Arc::default());
     let ports = provider::entries(&client, clock, env, tools.cache, costs).unwrap();
     GenericExecutors::new(ports.entries).unwrap()
 }
@@ -762,7 +762,10 @@ fn endpoint_direct() {
     let env = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "key".to_owned())]);
     let client = outbound_client(&env).unwrap();
     let tools = NativeToolCalls::new().unwrap();
-    let (clock, costs) = (Arc::new(SystemClock::new()), SettingsWire::default());
+    let (clock, costs) = (
+        Arc::new(SystemClock::new()),
+        (SettingsWire::default(), Arc::default()),
+    );
     let entries = provider::entries(&client, clock, env, tools.cache, costs).unwrap();
     let adapter = direct(&entries.state);
     assert!(Arc::ptr_eq(&adapter.catalog, &entries.state.catalog));

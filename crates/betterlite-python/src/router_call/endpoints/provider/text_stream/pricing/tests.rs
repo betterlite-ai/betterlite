@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use super::{
-    Arc, ChatResponse, Engine, Moment, RequestMap, Route, SettingsWire, TextSession, cost_engine,
+    Arc, ChatResponse, Engine, Moment, RequestMap, RetainedPricing, Route, SettingsWire,
+    TextSession, cost_engine,
 };
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
@@ -36,7 +37,9 @@ async fn requested_model_fallback() {
         r#"{"model":"openai/gpt-3.5-turbo-instruct","base_model":"missing-base","_router_text_pricing":{}}"#,
     )
     .unwrap();
-    let route = Route::take(&mut args, &session, Utc::now).unwrap().unwrap();
+    let route = Route::take(&mut args, &session, &RetainedPricing::default(), Utc::now)
+        .unwrap()
+        .unwrap();
     let engine = shared(&session);
     let mut input = response("missing-reply");
     let requested = route.cost(&engine, &input).await.unwrap();
@@ -57,9 +60,11 @@ async fn off_peak_requested_model_fallback() {
     .unwrap();
     let engine = shared(&session);
     let input = response("davinci-002");
-    let route = Route::take(&mut args, &session, || DateTime::UNIX_EPOCH)
-        .unwrap()
-        .unwrap();
+    let route = Route::take(&mut args, &session, &RetainedPricing::default(), || {
+        DateTime::UNIX_EPOCH
+    })
+    .unwrap()
+    .unwrap();
     // The registered deployment holds the schedule alone, so no flat rate can carry it.
     assert!(route.prices.contains_key("off_peak_pricing"));
     assert!(!route.prices.contains_key("input_cost_per_token"));
@@ -78,7 +83,7 @@ async fn duration_requested_model_fallback() {
     )
     .unwrap();
     let engine = shared(&session);
-    let mut route = Route::take(&mut args, &session, || {
+    let mut route = Route::take(&mut args, &session, &RetainedPricing::default(), || {
         DateTime::from_timestamp_millis(1_250).unwrap()
     })
     .unwrap()

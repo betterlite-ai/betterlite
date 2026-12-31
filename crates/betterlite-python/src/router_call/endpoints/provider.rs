@@ -13,8 +13,7 @@ mod vector;
 mod video;
 use self::error::{EndpointError, internal};
 use self::media::{Exchange, SdkExchange};
-use self::resources::Resources;
-use crate::cost::settings::SettingsWire;
+use self::resources::{Costs, Resources};
 use crate::responses::session::SessionState;
 use crate::router_call::native::video_usage::List;
 use async_trait::async_trait;
@@ -115,7 +114,7 @@ pub(in crate::router_call) fn entries(
     clock: Arc<dyn WrapperClock>,
     env: BTreeMap<String, String>,
     tools: Arc<DualLocalCache>,
-    costs: SettingsWire,
+    costs: Costs,
 ) -> Result<Registry, GenericError> {
     let settings = serde_json::to_string(&BTreeMap::from([("environment", &env)]))
         .map_err(EndpointError::Invalid)?;

@@ -84,7 +84,10 @@ pub(super) fn assemble(mut input: AssemblyInput) -> Result<Assembled, BuildError
         Arc::clone(&input.clock),
         input.config.environment.clone(),
         input.tool_calls.view(None),
-        mem::take(&mut input.config.costs),
+        (
+            mem::take(&mut input.config.costs),
+            Arc::clone(&input.pricing),
+        ),
     )
     .map_err(|source| BuildError::Endpoint(Box::new(source)))?;
     let session = Arc::clone(&registry.state);
