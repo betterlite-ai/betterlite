@@ -407,8 +407,14 @@ async fn registered_final_calls_update_only_the_selected_router(#[case] phase: C
     use tower::ServiceExt as _;
 
     let state = super::installed(super::ADAPTIVE).await;
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    let entries = &published.adaptive.entries["smart"];
+    let prior = entries[1].strategy.snapshot().unwrap();
     notify_final(&state, phase).await;
     notify_final(&state, CallbackPhase::Success).await;
+    assert_eq!(entries[0].strategy.snapshot().unwrap().cells, prior.cells);
+    assert_ne!(entries[1].strategy.snapshot().unwrap().cells, prior.cells);
     let mut request = HttpRequest::builder()
         .uri(ADAPTIVE_ROUTER_STATE_PATH)
         .body(Body::empty())
