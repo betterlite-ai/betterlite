@@ -43,7 +43,10 @@ pub(super) fn client() -> ProxiedClient {
     ProxiedClient::outbound(&Arc::new(policy)).expect("the outbound client builds")
 }
 
-fn request_header<'request>(request: &'request Request, name: &str) -> Option<&'request str> {
+pub(super) fn request_header<'request>(
+    request: &'request Request,
+    name: &str,
+) -> Option<&'request str> {
     request.head.lines().skip(1).find_map(|line| {
         let (found, value) = line.split_once(':')?;
         found.eq_ignore_ascii_case(name).then(|| value.trim())

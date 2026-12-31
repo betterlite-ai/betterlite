@@ -1,0 +1,6 @@
+task: B10521
+deviations:
+  - what: Vertex tuning HTTP errors retain the upstream status, body and headers in the provider dispatch.
+    why: LiteLLM raises a bare exception and turns even a rejected dataset into a 500. Keeping the response lets the router distinguish a caller error from a retryable failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/fine_tuning/handler.py#L262-L265
+kept_bugs: []

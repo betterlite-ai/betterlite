@@ -2,32 +2,39 @@
 
 use std::future::{Future, ready};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_core::api::fine_tuning_create::{
     FineTuningCreateDispatch as _, FineTuningCreateTarget, VertexCreateCall,
 };
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_openai::fine_tuning::job::JobStatus;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
+use betterlite_vertex::endpoint_target::error::EndpointTargetError;
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
+use betterlite_vertex::token_cache::key::CredentialKey;
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use betterlite_vertex::token_cache::state::TokenState;
 use betterlite_vertex::vertex_fine_tuning::execution::{TuningExecutionError, TuningTransport};
-use http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
+use url::Url;
 
-use super::dispatch::client;
-use super::{data, openai_timeout};
+use super::dispatch::{client, request_header};
+use super::{body_of, data, field, openai_timeout};
 use crate::api::fine_tuning_dispatch::error::FineTuningDispatchError;
 use crate::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
 use crate::api::fine_tuning_dispatch::vertex::{VertexTuning, adapter_size};
@@ -71,7 +78,7 @@ impl CredentialExecutor for Minted {
         };
         Box::pin(ready(Ok(LoadedCredential {
             credential: Some(Arc::new(snapshot)),
-            project: project.map(str::to_owned),
+            project: Some(project.unwrap_or("p1").to_owned()),
         })))
     }
 
@@ -95,25 +102,33 @@ pub(super) fn tuning(token: Option<&'static str>) -> VertexTuning {
     }
 }
 
-// the regional Vertex host is fixed, so the transport answers in its place and keeps what it was sent
+// As in the SDK oracle, only the fixture transport can redirect the regional POST to localhost.
 struct Regional {
-    status: u16,
-    body: &'static str,
-    sent: Mutex<Vec<OutboundRequest>>,
+    origin: Url,
+    sent: AtomicBool,
 }
 
 impl TuningTransport for Regional {
-    fn send(
-        &self,
-        request: OutboundRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
-        self.sent.lock().unwrap().push(request);
-        ready(Ok(UpstreamResponse {
-            status: self.status,
-            headers: HeaderMap::new(),
-            body: self.body.as_bytes().to_vec(),
-        }))
+    async fn send(&self, mut request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        assert!(!self.sent.swap(true, Ordering::Relaxed));
+        assert_eq!(request.url.as_str(), TUNING_URL);
+        assert_eq!(request.deadline, Duration::from_secs(600));
+        request.url = self.origin.join(request.url.path()).unwrap();
+        TuningTransport::send(&client(), request).await
     }
+}
+
+fn fixture(status: &str, body: &str) -> (Regional, Serving) {
+    let headers = [
+        ("content-type", "application/json"),
+        ("x-request-id", "vertex-42"),
+    ];
+    let upstream = serve(reply(status, &headers, body), Duration::ZERO).unwrap();
+    let transport = Regional {
+        origin: Url::parse(&format!("http://{}", upstream.address)).unwrap(),
+        sent: AtomicBool::new(false),
+    };
+    (transport, upstream)
 }
 
 fn vertex_call(adapter: Option<Json>) -> VertexCreateCall {
@@ -133,48 +148,43 @@ fn vertex_call(adapter: Option<Json>) -> VertexCreateCall {
     }
 }
 
-fn hyperparameters(request: &OutboundRequest) -> Json {
-    let RequestBody::Json(bytes) = &request.body else {
-        panic!("the tuning job is posted as JSON");
-    };
-    let Json::Object(body) = serde_json::from_slice::<Json>(bytes).expect("the body is JSON")
-    else {
-        panic!("the tuning job is an object");
-    };
-    let Some(Json::Object(spec)) = body.get("supervisedTuningSpec") else {
-        panic!("the job carries its supervised tuning spec");
-    };
-    spec.get("hyperParameters")
-        .cloned()
-        .expect("the spec carries its hyperparameters")
-}
-
 #[tokio::test]
 async fn vertex_create_posts_once_with_the_cached_token() {
-    let transport = Regional {
-        status: 200,
-        body: VERTEX_JOB,
-        sent: Mutex::new(Vec::new()),
+    let (transport, upstream) = fixture("200 OK", VERTEX_JOB);
+    let mut call = vertex_call(Some(Json::Text("4".to_owned())));
+    call.api_base = transport.origin.to_string();
+    call.data.validation_file = Some("gs://valid".to_owned());
+    call.vertex_credentials = Some(SecretString::from("credentials.json"));
+    let vertex = tuning(Some("vertex-token"));
+    let job = vertex.create(&transport, &call).await.unwrap();
+    let key = CredentialKey {
+        credential: call.vertex_credentials,
+        project: call.vertex_project,
     };
-    let job = tuning(Some("vertex-token"))
-        .create(&transport, &vertex_call(Some(Json::Text("4".to_owned()))))
-        .await
-        .expect("the vertex create answers the job");
+    assert!(vertex.cache.cached_record(&key).is_some());
     assert_eq!(job.id, "projects/p1/locations/us-central1/tuningJobs/12345");
     assert_eq!(job.model, "gemini-1.5-pro");
-    let sent = transport.sent.lock().unwrap();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].url.as_str(), TUNING_URL);
+    assert_eq!(job.training_file, "gs://bucket/train.jsonl");
+    assert_eq!(job.fine_tuned_model.as_deref(), Some("trial"));
+    assert_eq!(job.status, JobStatus::Queued);
+    assert_eq!(job.created_at, 1_704_067_200);
+    let request = upstream.finish().unwrap();
     assert_eq!(
-        sent[0].headers.get(AUTHORIZATION),
-        Some(&HeaderValue::from_static("Bearer vertex-token"))
+        request.line,
+        "POST /v1/projects/p1/locations/us-central1/tuningJobs HTTP/1.1"
     );
-    let Json::Object(fields) = hyperparameters(&sent[0]) else {
-        panic!("the hyperparameters are an object");
-    };
     assert_eq!(
-        fields.get("adapter_size"),
-        Some(&Json::Text("4".to_owned()))
+        request_header(&request, "authorization"),
+        Some("Bearer vertex-token")
+    );
+    assert_eq!(
+        request_header(&request, "content-type"),
+        Some("application/json")
+    );
+    let expected = r#"{"baseModel":"gpt-4o-mini","supervisedTuningSpec":{"training_dataset_uri":"file-abc","validation_dataset":"gs://valid","hyperParameters":{"epoch_count":2,"adapter_size":"4"}},"tunedModelDisplayName":"trial"}"#;
+    assert_eq!(
+        body_of(request.body.as_bytes()),
+        body_of(expected.as_bytes())
     );
 }
 
@@ -183,69 +193,111 @@ async fn vertex_create_posts_once_with_the_cached_token() {
 #[case::zero(Some(Json::Number(Number::from(0_u8))), None)]
 #[case::null(Some(Json::Null), None)]
 #[case::absent(None, None)]
+#[case::boolean(Some(Json::Bool(true)), None)]
 #[case::text(Some(Json::Text("4".to_owned())), Some("4"))]
 #[case::number(Some(Json::Number(Number::from(8_u8))), Some("8"))]
-fn vertex_adapter_size_follows_python_truthiness(
+#[case::fraction(Some(Json::Number("0.25".parse().unwrap())), Some("0.25"))]
+#[case::negative_zero(Some(Json::Number("-0.00e-2".parse().unwrap())), None)]
+#[case::nonzero(Some(Json::Number("1e-500".parse().unwrap())), Some("1e-500"))]
+#[tokio::test]
+async fn vertex_adapter_size_follows_python_truthiness(
     #[case] value: Option<Json>,
     #[case] expected: Option<&str>,
 ) {
-    let mut original = Extra::new();
-    if let Some(found) = value {
-        original.insert("adapter_size".to_owned(), found);
-    }
-    assert_eq!(adapter_size(&original).as_deref(), expected);
+    let (transport, upstream) = fixture("200 OK", VERTEX_JOB);
+    let mut call = vertex_call(value);
+    call.api_base.clear();
+    call.vertex_project = None;
+    assert_eq!(
+        adapter_size(&call.original_hyperparameters).as_deref(),
+        expected
+    );
+    tuning(Some("vertex-token"))
+        .create(&transport, &call)
+        .await
+        .unwrap();
+    let request = upstream.finish().unwrap();
+    let body = body_of(request.body.as_bytes());
+    let spec = field(&body, "supervisedTuningSpec");
+    let Json::Object(fields) = field(spec, "hyperParameters") else {
+        panic!("the hyperparameters are an object");
+    };
+    assert_eq!(
+        fields.get("adapter_size").cloned(),
+        expected.map(|text| Json::Text(text.to_owned()))
+    );
 }
 
 #[tokio::test]
 async fn vertex_a_falsy_adapter_size_is_not_sent() {
-    let transport = Regional {
-        status: 200,
-        body: VERTEX_JOB,
-        sent: Mutex::new(Vec::new()),
-    };
+    let (transport, upstream) = fixture("200 OK", VERTEX_JOB);
+    let mut call = vertex_call(Some(Json::Number(Number::from(0_u8))));
+    call.data.hyperparameters = None;
     tuning(Some("vertex-token"))
-        .create(
-            &transport,
-            &vertex_call(Some(Json::Number(Number::from(0_u8)))),
-        )
+        .create(&transport, &call)
         .await
-        .expect("the vertex create answers the job");
-    let sent = transport.sent.lock().unwrap();
-    let Json::Object(fields) = hyperparameters(&sent[0]) else {
-        panic!("the hyperparameters are an object");
+        .unwrap();
+    let request = upstream.finish().unwrap();
+    let body = body_of(request.body.as_bytes());
+    let Json::Object(spec) = field(&body, "supervisedTuningSpec") else {
+        panic!("the training spec is an object");
     };
-    assert_eq!(fields.get("adapter_size"), None);
+    assert!(!spec.contains_key("hyperParameters"));
+}
+
+#[rstest]
+#[case::bad_request("400 Bad Request", 400)]
+#[case::unavailable("503 Service Unavailable", 503)]
+#[tokio::test]
+async fn vertex_provider_error_preserves_status_body_and_headers(
+    #[case] status_line: &str,
+    #[case] expected: u16,
+) {
+    let body_text = r#"{"error":{"message":"bad dataset"}}"#;
+    let (transport, upstream) = fixture(status_line, body_text);
+    let error = tuning(Some("vertex-token"))
+        .create(&transport, &vertex_call(None))
+        .await
+        .unwrap_err();
+    let FineTuningDispatchError::Provider {
+        status,
+        body,
+        headers,
+    } = error
+    else {
+        panic!("a failed POST must preserve the provider response");
+    };
+    assert_eq!(status, expected);
+    assert_eq!(body, body_of(body_text.as_bytes()));
+    assert_eq!(
+        headers.get("x-request-id").map(String::as_str),
+        Some("vertex-42")
+    );
+    upstream.finish().unwrap();
 }
 
 #[tokio::test]
 async fn vertex_a_failed_create_keeps_the_status_in_its_text() {
-    let transport = Regional {
-        status: 400,
-        body: r#"{"error":{"message":"bad dataset"}}"#,
-        sent: Mutex::new(Vec::new()),
-    };
+    let (transport, upstream) = fixture("399 Unexpected", "bad dataset");
     let error = tuning(Some("vertex-token"))
         .create(&transport, &vertex_call(None))
         .await
         .expect_err("only a 200 is accepted");
     let FineTuningDispatchError::VertexTuning { source } = error else {
-        panic!("the 400 answers the tuning error");
+        panic!("a non-error status other than 200 is a tuning protocol error");
     };
     assert!(matches!(
         *source,
-        TuningExecutionError::Http { status: 400, .. }
+        TuningExecutionError::Http { status: 399, .. }
     ));
     assert_eq!(source.status_code(), 500);
     assert!(source.to_string().contains("bad dataset"));
+    upstream.finish().unwrap();
 }
 
 #[tokio::test]
 async fn vertex_a_cache_failure_sends_nothing() {
-    let transport = Regional {
-        status: 200,
-        body: VERTEX_JOB,
-        sent: Mutex::new(Vec::new()),
-    };
+    let (transport, upstream) = fixture("200 OK", VERTEX_JOB);
     let error = tuning(None)
         .create(&transport, &vertex_call(None))
         .await
@@ -253,8 +305,11 @@ async fn vertex_a_cache_failure_sends_nothing() {
     let FineTuningDispatchError::VertexTuning { source } = error else {
         panic!("the cache failure answers the tuning error");
     };
-    assert!(matches!(*source, TuningExecutionError::Credentials(_)));
-    assert!(transport.sent.lock().unwrap().is_empty());
+    assert!(matches!(
+        *source,
+        TuningExecutionError::Credentials(CredentialCacheError::MissingCredentials)
+    ));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
@@ -272,4 +327,23 @@ async fn vertex_the_dispatch_sends_a_vertex_target_to_vertex() {
         error,
         FineTuningDispatchError::VertexTuning { .. }
     ));
+}
+
+#[tokio::test]
+async fn vertex_prepares_a_nonempty_base_before_posting() {
+    let (transport, upstream) = fixture("200 OK", VERTEX_JOB);
+    let mut call = vertex_call(None);
+    call.api_base = "ftp://invalid".to_owned();
+    let error = tuning(Some("vertex-token"))
+        .create(&transport, &call)
+        .await
+        .unwrap_err();
+    let FineTuningDispatchError::VertexTuning { source } = error else {
+        panic!("an invalid base should fail during target preparation");
+    };
+    assert!(matches!(
+        *source,
+        TuningExecutionError::Target(EndpointTargetError::BaseScheme)
+    ));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
