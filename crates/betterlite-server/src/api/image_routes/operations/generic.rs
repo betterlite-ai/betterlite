@@ -40,6 +40,7 @@ use super::seam::{
 mod aiml;
 mod dashscope;
 mod fal;
+mod openrouter;
 mod recraft;
 mod runway;
 mod stability;
@@ -69,6 +70,10 @@ pub(super) async fn send(
     }
     if matches!(request.config, ImageGenerationConfigTag::Aiml(_)) {
         let config = aiml::resolved_config(operations, request).await?;
+        return generated(operations, request, &config).await;
+    }
+    if matches!(request.config, ImageGenerationConfigTag::OpenRouter(_)) {
+        let config = openrouter::resolved_config(operations, request).await?;
         return generated(operations, request, &config).await;
     }
     send_regional(operations, request).await

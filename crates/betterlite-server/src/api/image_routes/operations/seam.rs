@@ -35,6 +35,8 @@ pub(super) enum Kept {
     Sdk(ImageGenerationResult),
     Reply(ImageGenerationReply),
     Eden(ImageReply),
+    // the hidden params an arm's reply set beside the ImageResponse B998 answers, such as OpenRouter's reported cost
+    Hidden(Json),
 }
 
 // B998's operations for one route call; the OpenAI arm's own reply and raw body wait here for the route's answer
@@ -73,15 +75,12 @@ impl RouteImageOperations<'_> {
                 }
             }
             (Ok(_answer), Some(Kept::Reply(reply))) => answered(reply),
-            (Ok(_answer), Some(Kept::Eden(image))) => {
-                let mut result = answered(image.reply)?;
-                if let Json::Object(body) = &mut result.body {
-                    body.insert(
-                        "_hidden_params".to_owned(),
-                        Json::Object(image.hidden_params),
-                    );
-                }
-                Ok(result)
+            (Ok(_answer), Some(Kept::Eden(image))) => Ok(with_hidden_params(
+                answered(image.reply)?,
+                Json::Object(image.hidden_params),
+            )),
+            (Ok(planned), Some(Kept::Hidden(params))) => {
+                Ok(with_hidden_params(generated(planned.response)?, params))
             }
             (Ok(planned), None) => generated(planned.response),
             (Err(ImageGenerationException::Mapped { class, message }), _kept) => Err(
@@ -92,6 +91,17 @@ impl RouteImageOperations<'_> {
             }
         }
     }
+}
+
+// the route reads the cost header from _hidden_params and takes them off before the hooks and the public body
+pub(in crate::api::image_routes) fn with_hidden_params(
+    mut result: ImageGenerationResult,
+    params: Json,
+) -> ImageGenerationResult {
+    if let Json::Object(body) = &mut result.body {
+        body.insert("_hidden_params".to_owned(), params);
+    }
+    result
 }
 
 // B998's ValueError for a provider without an image config, answered for every branch the route has no send for

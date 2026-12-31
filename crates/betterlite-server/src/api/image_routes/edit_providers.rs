@@ -34,11 +34,10 @@ use self::bfl::BflEdits;
 use self::edit_catalog::EditCatalog;
 use self::fal::FalEdits;
 use self::hosted_vllm::HostedVllmEdits;
-use self::openai::OpenAiEdits;
 use self::recraft::RecraftEdits;
 use self::stability::StabilityEdits;
-use super::operations::answer::generated;
-use super::operations::{count, text};
+use self::{openai::OpenAiEdits, openrouter::OpenRouterEdits};
+use super::operations::{answer::generated, count, text};
 use super::{ImageCalls, error};
 
 mod azure;
@@ -49,6 +48,7 @@ mod fal;
 mod handler;
 mod hosted_vllm;
 mod openai;
+mod openrouter;
 mod recraft;
 mod stability;
 mod tests;
@@ -63,6 +63,7 @@ struct RouteEditProviders<'call> {
     recraft: RecraftEdits<'call>,
     fal: FalEdits<'call>,
     bfl: BflEdits<'call>,
+    openrouter: OpenRouterEdits<'call>,
 }
 
 impl<'call> RouteEditProviders<'call> {
@@ -94,6 +95,7 @@ impl<'call> RouteEditProviders<'call> {
                 catalog,
             },
             bfl: BflEdits { calls },
+            openrouter: OpenRouterEdits { calls, kept },
         }
     }
 }
@@ -109,12 +111,12 @@ impl ImageEditProviderSource for RouteEditProviders<'_> {
             ImageEditConfigTag::Recraft => Some(&self.recraft),
             ImageEditConfigTag::FalAi(_model) => Some(&self.fal),
             ImageEditConfigTag::BlackForestLabs => Some(&self.bfl),
+            ImageEditConfigTag::OpenRouter(_model) => Some(&self.openrouter),
             // the studio and Vertex ports serve these edits
             ImageEditConfigTag::AzureAi(_)
             | ImageEditConfigTag::Gemini(_)
             | ImageEditConfigTag::LiteLlmProxy
-            | ImageEditConfigTag::VertexAi(_)
-            | ImageEditConfigTag::OpenRouter(_) => None,
+            | ImageEditConfigTag::VertexAi(_) => None,
         }
     }
 }
