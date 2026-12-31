@@ -36,7 +36,7 @@ fn managed(hosted: Option<&str>) -> (Fixture, Arc<RecordingReader>) {
 
 #[test]
 fn live_openrouter_rotates() {
-    let (mut fixture, reader) = managed(Some(OPENROUTER));
+    let (fixture, reader) = managed(Some(OPENROUTER));
     fixture.set(OPENROUTER, "fallback");
     fixture.set("OR_SITE_URL", "https://local");
     reader
@@ -62,7 +62,7 @@ fn live_openrouter_rotates() {
 
 #[tokio::test]
 async fn live_map_after_context() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     fixture.set(OPENROUTER, "true");
     fixture.set("OR_API_KEY", "alias");
     let context = DispatchContext::from(&fixture);
@@ -220,7 +220,7 @@ fn live_vercel_partial_inputs(
 #[case::app(ChatConfigTag::Openrouter, "OR_APP_NAME")]
 #[case::vercel(ChatConfigTag::VercelAiGateway, VERCEL)]
 fn live_non_text(#[case] tag: ChatConfigTag, #[case] variable: &str) {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     fixture.set(variable, "true");
     let handler = Recorder::succeeding();
     let (result, _state) = run(tag, &fixture, &handler);
@@ -268,7 +268,7 @@ async fn live_listing_base(#[case] catalog: ModelsCatalog, #[case] name: &str) {
 
 #[test]
 fn live_edenai_rotates() {
-    let (mut fixture, reader) = managed(Some(EDENAI));
+    let (fixture, reader) = managed(Some(EDENAI));
     fixture.set(EDENAI, "map");
     reader
         .answers
