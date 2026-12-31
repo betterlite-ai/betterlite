@@ -60,7 +60,7 @@ mod managed_file;
 mod management_v1;
 mod master_key_rotation;
 pub(crate) mod mcp_byok_consent;
-mod mcp_byok_oauth;
+pub(crate) mod mcp_byok_oauth;
 mod messages_token;
 mod model_block;
 mod model_create;

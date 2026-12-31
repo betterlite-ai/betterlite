@@ -520,14 +520,14 @@ pub(super) struct GenericFallbackUpdate {
 }
 
 // a walk the fake was handed: its run, and its attempt, which a test calls again as the retry or a fallback hop
-pub(super) struct RecordedRun {
-    pub(super) run: FallbackRun,
-    pub(super) attempt: Arc<dyn GenericAttempt>,
+pub(crate) struct RecordedRun {
+    pub(crate) run: FallbackRun,
+    pub(crate) attempt: Arc<dyn GenericAttempt>,
 }
 
-pub(super) struct FakeGenericFallbacks {
+pub(crate) struct FakeGenericFallbacks {
     pub(super) updates: Mutex<VecDeque<GenericFallbackUpdate>>,
-    pub(super) runs: Mutex<Vec<RecordedRun>>,
+    pub(crate) runs: Mutex<Vec<RecordedRun>>,
     pub(super) run_error: Mutex<Option<GenericError>>,
 }
 
@@ -947,12 +947,12 @@ impl GenericStream for FakeStream {
     }
 }
 
-pub(super) struct Fakes {
+pub(crate) struct Fakes {
     pub(super) routing: Arc<FakeRouting>,
     pub(super) stamps: Arc<FakeStamps>,
     pub(super) clients: Arc<FakeClients>,
     pub(super) compaction: Arc<FakeCompaction>,
-    pub(super) fallbacks: Arc<FakeGenericFallbacks>,
+    pub(crate) fallbacks: Arc<FakeGenericFallbacks>,
     pub(super) deployments: Arc<FakeGenericDeployments>,
     pub(super) providers: Arc<FakeProviders>,
     pub(super) endpoints: Arc<FakeEndpoints>,
@@ -964,12 +964,12 @@ pub(super) struct Fakes {
     pub(super) executor: Arc<FakeExecutor>,
 }
 
-pub(super) struct Harness {
-    pub(super) fakes: Fakes,
+pub(crate) struct Harness {
+    pub(crate) fakes: Fakes,
     pub(super) completion: RouterCompletion,
-    pub(super) router: RouterGeneric,
+    pub(crate) router: RouterGeneric,
     pub(super) parts: RouterGenericParts,
 }
 
 mod setup;
-pub(super) use setup::harness;
+pub(crate) use setup::harness;
