@@ -20,13 +20,16 @@ use axum::{
 };
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::api::responses_id_security::ResponsesIdSecurity;
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_logging::logging_failure::FailureClock as _;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json as LogValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
 use chrono::{DateTime, FixedOffset};
 use serde_json::value::RawValue;
@@ -122,6 +125,23 @@ impl RequestLog {
             result: SuccessResult::Other(LogValue::Object(logged)),
             answered_at,
         })
+    }
+
+    pub(super) fn complete_backup<N: NonceSource, D: SecretDiagnostics>(
+        &self,
+        bytes: &[u8],
+        hidden: &JsonObject,
+        policy: &ResponsesIdSecurity<'_, N, D>,
+        context: Option<&AuthContext>,
+    ) -> Result<JsonObject, stream::EventError> {
+        let mut response = serde_json::from_slice(bytes)?;
+        let answered = self.failure.runtime.clock.now();
+        let reply = self.full_reply(&response, &transcode(hidden)?, answered)?;
+        self.exit.log_full_reply(&self.state, reply);
+        if let Some(auth) = context {
+            policy.encrypt_response(&mut response, &auth.principal)?;
+        }
+        Ok(transcode(&response)?)
     }
 
     fn take_bridged(&self) -> Option<FullReply> {

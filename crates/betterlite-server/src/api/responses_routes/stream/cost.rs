@@ -36,7 +36,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::estimate::StreamTokenization;
+use super::{RequestLog, stream_state};
+use crate::api::responses_routes::attempt::Shape;
 use crate::spend::estimates::counter::TokenizerCounter;
+use betterlite_models::decisions::HiddenParams;
+use std::mem::take;
 
 // The terminal stamp LiteLLM runs over a Responses stream: estimated usage and usage.cost from the cost service.
 pub(super) struct StreamCost {
@@ -71,6 +75,25 @@ impl StreamCost {
             provider: setup.custom_llm_provider.clone(),
             tokenization,
         }
+    }
+
+    // A fallback after the first client event has its own request, output deltas and cache key.
+    pub(super) async fn adopt(
+        &mut self,
+        log: &mut RequestLog,
+        state: &mut ResponsesStreamBaseState,
+    ) -> (bool, HiddenParams) {
+        let mut selected = log.attempts.state.lock().await;
+        if let Some(kept) = selected.kept.take() {
+            log.bridged = kept.bridged;
+            log.cache = kept.cache.write;
+            if let Shape::Stream(setup) = kept.shape {
+                *state = stream_state(&setup, self.server.shared.http.tracker.clone());
+                self.model.clone_from(&setup.model);
+                self.provider.clone_from(&setup.custom_llm_provider);
+            }
+        }
+        (selected.whole, take(&mut selected.hidden))
     }
 
     // A failed stamp leaves the terminal event as the provider sent it, like the source's except block; a completed or incomplete terminal comes back billed for the success log.

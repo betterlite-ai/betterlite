@@ -224,12 +224,11 @@ pub(crate) async fn routed(outcome: GenericOutcome, prefetch: bool) -> Routed {
             })
         }
         GenericOutcome::Stream(source) => {
-            let (items, params) = if prefetch {
-                policy::open(source).await
-            } else {
-                let params = source.hidden_params();
-                (stream_items(source), params)
-            };
+            let mut params = source.hidden_params();
+            let mut items = stream_items(source);
+            if prefetch {
+                items = policy::open(items, &mut params).await;
+            }
             let hidden = converted(params).map_err(|class| class_failure(&class))?;
             Ok(MessagesOutcome::Stream {
                 source: SharedSource {
@@ -263,7 +262,7 @@ pub fn take_hidden_params(fields: &mut HiddenParams) -> HiddenParams {
 }
 
 // The router stream's chunks as raw bytes; a failed read ends the stream with its text
-fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
+pub(crate) fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
     stream::unfold(Some(reader), |state| async move {
         let mut current = state?;
         match current.next_chunk().await {

@@ -102,7 +102,10 @@ impl GenericCallExecutor for Create {
                 GenericOutcome::Json(Json::Object(body))
             }
             Answer::Body(body) => GenericOutcome::Json(body),
-            Answer::Events(stream) => stream.outcome(hidden, args.get("fallback_depth")),
+            Answer::Events(mut stream) => {
+                stream.hidden = hidden;
+                GenericOutcome::Stream(stream)
+            }
         })
     }
 }

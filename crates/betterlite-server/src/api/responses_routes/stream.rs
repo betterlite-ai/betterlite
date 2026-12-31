@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::answer::{AnswerRequest, CalledRequest, RequestLog};
+use super::attempt::events::combine;
 use super::handler::{CreateState, request_tool_calls};
+use crate::app::inference::router_routing::failure::stream_failure;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::state::ServerState;
@@ -36,7 +38,6 @@ use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_e
 use betterlite_redact::secret::Redactor;
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
-use bytes::Bytes;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
 
@@ -120,13 +121,14 @@ fn events(
     server: Arc<ServerState>,
     context: Option<AuthContext>,
     counter: Option<Arc<Counter>>,
-    log: RequestLog,
+    mut log: RequestLog,
 ) -> BoxStream<'static, Result<StreamItem, StreamFailure>> {
     let CreateLive { setup, mut source } = live;
-    let auth = context.as_ref();
-    let source_key = auth.and_then(|caller| caller.principal.source_key.0.as_ref());
+    let source_key = context
+        .as_ref()
+        .and_then(|caller| caller.principal.source_key.0.as_ref());
     let tool_calls = request_tool_calls(&server, source_key);
-    let cost = StreamCost::new(&server, &setup, counter, tool_calls);
+    let mut cost = StreamCost::new(&server, &setup, counter, tool_calls);
     async_stream::stream! {
         let mut state = stream_state(&setup, server.shared.http.tracker.clone());
         let cipher = stored_cipher(server.config.general_settings.cipher.clone());
@@ -141,25 +143,32 @@ fn events(
                 Err(error) => { broken = match error { SourceFailure::Transport(transport) if terminal && transport.is_transport() => None, SourceFailure::Transport(transport) => Some(transport.message), SourceFailure::Decode(text) => Some(text) }; break; }
             };
             if bytes == b"[DONE]" { break; }
-            if log.attempts.state.lock().await.whole {
-                yield Ok(StreamItem::Bytes(Bytes::from(bytes)));
+            let (whole, hidden) = cost.adopt(&mut log, &mut state).await;
+            if whole {
+                let full = log.complete_backup(&bytes, &hidden, &policy, context.as_ref());
+                yield full.map(|body| StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden }))
+                    .map_err(|error| stream_failure(error.to_string()));
                 return;
             }
-            let (mut fields, event_terminal) = match provider_event(&bytes, &setup.custom_llm_provider) {
+            let (mut fields, event_terminal) = match provider_event(&bytes, state.custom_llm_provider.as_deref().unwrap_or_default()) {
                 Ok(decoded) => decoded,
                 Err(error) => { broken = Some(error.to_string()); break; }
             };
             terminal |= event_terminal;
             // The cache needs the provider's ID, before this caller's response ID policy runs.
             let completed = cost.stamp(&mut fields, &mut state).await;
-            let body = match protect(fields, &policy, context.as_ref(), &mut rewritten) {
+            let mut body = match protect(fields, &policy, context.as_ref(), &mut rewritten) {
                 Ok(body) => body,
                 Err(error) => { broken = Some(error.to_string()); break; }
             };
             if let Some(event) = completed {
                 log_terminal(&log, &mut state, event, &rewritten, &server.executor.redactor).await;
+                if let Some(Json::Object(response)) = body.get_mut("response")
+                    && let Some(Json::Object(usage)) = response.get_mut("usage")
+                    && let Err(error) = combine(usage, &log.attempts.state.lock().await.usage)
+                { broken = Some(error.to_owned()); break; }
             }
-            yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
+            yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden }));
         }
         if broken.is_none() && !terminal { broken = Some(String::from("Responses stream ended before a terminal event")); }
         // _handle_failure runs on any error the iterator raises, after the terminal event too
@@ -189,7 +198,7 @@ async fn logged_failure(
 }
 
 #[derive(Debug, thiserror::Error)]
-enum EventError {
+pub(super) enum EventError {
     #[error(transparent)]
     Decode(#[from] ResponseEventDecodeError),
     #[error(transparent)]

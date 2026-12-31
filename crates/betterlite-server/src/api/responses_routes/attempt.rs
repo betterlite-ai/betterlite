@@ -4,22 +4,18 @@ use std::{collections::VecDeque, mem::take};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create_http::service::StreamSetup;
 use betterlite_core::operation::responses::ResponsesResult;
-use betterlite_error::error::ErrorClass;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::{logging_state::LoggingState, payload::response::object_or_empty};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericRequest, GenericStream, error::GenericError};
-use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use opentelemetry::Context;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::cached::{self, Looked, Lookup, StreamCache};
-use super::failed::attempt_failed;
-use super::hooked::deployment_hooked;
-use super::provider::Provider;
 use super::{chat::BridgedReply, continuation::Continuation, dispatch::Dispatched};
+use super::{failed::attempt_failed, hooked::deployment_hooked, provider::Provider};
 use super::{handler, processing, stream};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
@@ -47,12 +43,12 @@ pub(super) struct State {
     pub(super) kept: Option<Kept>,
     outputs: VecDeque<Vec<u8>>,
     pub(super) failure: Option<StreamFailure>,
-    usage: HiddenParams,
+    pub(super) usage: HiddenParams,
     reader: Option<Box<dyn GenericStream>>,
-    annotated: Option<HiddenParams>,
+    pub(super) hidden: HiddenParams,
     pub(super) whole: bool,
     walk: Option<policy::Walk>,
-    pending: Option<(ErrorClass, String)>,
+    pending: Option<(policy::Walk, policy::Trigger)>,
 }
 
 pub(super) struct Kept {
@@ -80,19 +76,6 @@ pub(crate) async fn create(
 ) -> Reply {
     let context = Context::current();
     let attempts = context.get::<Arc<Attempts>>().map(Arc::as_ref);
-    if let Some(steps) = attempts
-        && request.args.contains_key("fallback_depth")
-        && let Some((_, run, _)) = &mut steps.state.lock().await.walk
-    {
-        let group = Json::Text(deployment.model_group.clone());
-        run.request.insert("model".to_owned(), group);
-        let hop = "fallback_depth max_fallbacks input litellm_metadata metadata disable_fallbacks";
-        for key in hop.split_ascii_whitespace().chain([ATTEMPTED_TARGETS]) {
-            if let Some(value) = request.args.get(key) {
-                run.request.insert(key.to_owned(), value.clone());
-            }
-        }
-    }
     let provider = handler::provider(server, deployment, request.caller.as_deref(), attempts)?;
     let result = send(provider, request, attempts).await;
     if let (Err(error), Some(steps)) = (&result, attempts) {
@@ -145,10 +128,12 @@ async fn finish(
     let mut hidden = HiddenParams::new();
     let redactor = Arc::clone(&server.redactor);
     let (answer, mut shape) = project_reply(priced, redactor, &mut hidden).await?;
-    if let Some(headers) = provider.stream_headers.get() {
-        let additional = Json::Object(headers.clone());
-        hidden.insert("additional_headers".to_owned(), additional);
-    }
+    let additional = hidden.get("additional_headers");
+    let upstream = provider.stream_headers.get().cloned();
+    let mut headers = upstream.unwrap_or_else(|| object_or_empty(additional));
+    let group = Json::Text(row.model_group.clone());
+    headers.insert("x-litellm-model-group".to_owned(), group);
+    hidden.insert("additional_headers".to_owned(), Json::Object(headers));
     hidden.insert("model_id".to_owned(), Json::Text(row.model_id.clone()));
     hidden.insert("api_base".to_owned(), Json::Text(row.api_base.clone()));
     let timeout =
@@ -156,11 +141,10 @@ async fn finish(
     hidden.insert("timeout".to_owned(), timeout);
     if let Some(steps) = attempts {
         let mut state = steps.state.lock().await;
-        state.failure = None;
-        state.annotated = None;
         state.whole = matches!(shape, Shape::Body(_));
         // A complete fallback is still delivered through the open stream's generator.
         if state.whole {
+            state.failure = None;
             shape = state.kept.take().map_or(shape, |kept| kept.shape);
         }
         state.kept = Some(Kept {
@@ -192,11 +176,7 @@ async fn project_reply(
                 .map_err(|error| plain_error(&error.to_string()))?;
             return Ok(Events::project(live, redactor));
         }
-        ResponsesResult::Chat(_) => {
-            return Err(GenericError::from(plain_error(
-                "unexpected unadapted chat response",
-            )));
-        }
+        ResponsesResult::Chat(_) => return Err(GenericError::from(plain_error("unadapted chat"))),
     };
     Ok((Answer::Body(body), Shape::Body(created)))
 }

@@ -9,18 +9,18 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_core::api::responses_stream_primitives::{error_fields::StreamErrorObject, failure};
+use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::{envelope::WireField, facts::ErrorCode};
+use betterlite_logging::fields::usage::project::usage_json;
 use betterlite_logging::payload::response::object_or_empty;
 use betterlite_logging::prometheus_usage::usage_object::integer;
 use betterlite_models::decisions::{HiddenParams, Json};
-use betterlite_openai::xai_responses::restates_terminal_event;
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
-use betterlite_router::fallback_observations::headers::ATTEMPTED_FALLBACKS_HEADER;
 use betterlite_router::responses_stream_fallback::events::classify;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream, error::GenericError};
+use betterlite_sdk::router_call_contract::{GenericStream, error::GenericError};
 use futures_util::StreamExt as _;
 use opentelemetry::{Context, context::FutureExt as _};
 use serde_json::Number;
@@ -33,10 +33,9 @@ use crate::stream_chunks::StreamItem;
 pub(crate) struct Events {
     source: Option<Box<dyn PayloadSource>>,
     setup: Arc<StreamSetup>,
-    hidden: HiddenParams,
+    pub(crate) hidden: HiddenParams,
     redactor: Arc<Redactor>,
     generated: String,
-    fresh: bool,
     terminal: bool,
     started: bool,
 }
@@ -50,26 +49,10 @@ impl Events {
             hidden: HiddenParams::new(),
             redactor,
             generated: String::new(),
-            fresh: true,
             terminal: false,
             started: false,
         };
         (Answer::Events(Box::new(event)), Shape::Stream(setup))
-    }
-
-    pub(crate) fn outcome(
-        mut self: Box<Self>,
-        mut hidden: HiddenParams,
-        depth: Option<&Json>,
-    ) -> GenericOutcome {
-        // Nested stream launches use the generic adapter's disposable marker.
-        if let Some(count @ Json::Number(_)) = depth
-            && let Some(Json::Object(headers)) = hidden.get_mut("additional_headers")
-        {
-            headers.insert(ATTEMPTED_FALLBACKS_HEADER.to_owned(), count.clone());
-        }
-        self.hidden = hidden;
-        GenericOutcome::Stream(self)
     }
 
     async fn rejected(&mut self, class: ErrorClass, body: Option<Json>) -> GenericError {
@@ -77,10 +60,14 @@ impl Events {
         let text = take(&mut self.generated);
         let meta = class.metadata();
         let eligible = failure::mid_stream_fallback_eligible(&class, Some(meta.status_code));
+        let provider = Some(setup.custom_llm_provider.as_str());
+        let model = &setup.model;
+        let trigger =
+            mid_stream_failure(class.clone(), text.clone(), !self.started, model, provider);
         if let Some(attempts) = Context::current().get::<Arc<Attempts>>() {
-            let original = GenericError::from(class.clone());
-            attempt_failed(&attempts.failure, &attempts.logging, &original).await;
             let mut failure = stream_failure(class_message(&class));
+            let original = GenericError::from(class);
+            attempt_failed(&attempts.failure, &attempts.logging, &original).await;
             failure.status_code = Some(meta.status_code);
             failure.code = meta.openai_code.map(|code| Box::new(ErrorCode::Text(code)));
             failure.error_type = match meta.error_type {
@@ -91,42 +78,23 @@ impl Events {
             failure.body = body.map(Box::new);
             let mut state = attempts.state.lock().await;
             state.failure = Some(failure);
-            if matches!(class, ErrorClass::ContentPolicyViolation(_)) {
-                state.pending = Some((class, text));
-                return original;
+            // The stream adapter loses the original class and its nested walk drops retry headers.
+            if eligible && let Some(walk) = state.walk.take() {
+                state.pending = Some((walk, (trigger.class, text)));
             }
+            return original;
         }
-        if !eligible {
-            return GenericError::from(class);
-        }
-        let provider = Some(setup.custom_llm_provider.as_str());
-        let failure = mid_stream_failure(class, text, !self.started, &setup.model, provider);
-        GenericError::from(failure.class)
+        GenericError::from(trigger.class)
     }
 
     async fn observe(&mut self, bytes: Vec<u8>) -> Result<Option<Vec<u8>>, GenericError> {
-        let mut fields: HiddenParams =
+        let fields: HiddenParams =
             serde_json::from_slice(&bytes).map_err(|error| plain_error(&error.to_string()))?;
         let kind = text(fields.get("type"));
-        let failed = kind == Some("response.failed");
-        if kind == Some("response.output_text.delta")
-            && let Some(delta) = text(fields.get("delta"))
-            && self.generated.len().saturating_add(delta.len())
-                <= ApiLimits::default().max_json_bytes
-        {
-            self.generated.push_str(delta);
-        }
-        let is_error = failed || kind == Some("error");
-        self.account(&mut fields, is_error).await?;
-        if is_error {
-            let object = if failed {
-                let response = object_or_empty(fields.get("response"));
-                object_or_empty(response.get("error"))
-            } else if let Some(Json::Object(error)) = fields.shift_remove("error") {
-                error
-            } else {
-                fields
-            };
+        let context = Context::current();
+        let steps = context.get::<Arc<Attempts>>().map(Arc::as_ref);
+        if matches!(kind, Some("response.failed" | "error")) {
+            let object = error_body(fields, steps).await?;
             let class = failure::map_stream_error_to_exception(
                 StreamErrorObject::Mapping(&object),
                 &self.setup.model,
@@ -135,59 +103,69 @@ impl Events {
             );
             return Err(self.rejected(class, Some(Json::Object(object))).await);
         }
+        if kind == Some("response.output_text.delta")
+            && let Some(delta) = text(fields.get("delta"))
+            && self.generated.len().saturating_add(delta.len())
+                <= ApiLimits::default().max_json_bytes
+        {
+            self.generated.push_str(delta);
+        }
         let event =
             serde_json::from_slice(&bytes).map_err(|error| plain_error(&error.to_string()))?;
         let class = classify(&event);
         self.terminal |= class.terminal;
         self.started |= !class.pre_output;
+        if let Some(attempts) = steps {
+            let mut state = attempts.state.lock().await;
+            // The replacement owns the lifecycle queue only once it produces a frame.
+            if state.failure.take().is_some() {
+                state.outputs.clear();
+            }
+            state.outputs.push_back(bytes.clone());
+        }
         Ok(Some(bytes))
     }
+}
 
-    async fn account(
-        &mut self,
-        fields: &mut HiddenParams,
-        failed: bool,
-    ) -> Result<(), GenericError> {
-        let context = Context::current();
-        let Some(attempts) = context.get::<Arc<Attempts>>() else {
-            return Ok(());
-        };
-        if failed && let Some(value) = fields.get("response") {
+async fn error_body(
+    mut fields: HiddenParams,
+    steps: Option<&Attempts>,
+) -> Result<HiddenParams, GenericError> {
+    if text(fields.get("type")) != Some("response.failed") {
+        if let Some(Json::Object(error)) = fields.shift_remove("error") {
+            return Ok(error);
+        }
+        return Ok(fields);
+    }
+    let mut response = object_or_empty(fields.get("response"));
+    let error = object_or_empty(response.get("error"));
+    if let Some(attempts) = steps
+        && let Some(Json::Object(mut usage)) = response.shift_remove("usage")
+    {
+        if let Ok(chat) = logging_usage(&usage) {
+            response.insert("usage".to_owned(), usage_json(&chat));
             let logging = &attempts.logging;
             let mut log = logging.lock().unwrap_or_else(PoisonError::into_inner);
-            bill_partial_usage(&mut log, attempts.failure.costs.as_deref(), value);
+            let costs = attempts.failure.costs.as_deref();
+            bill_partial_usage(&mut log, costs, &Json::Object(response));
         }
         let mut state = attempts.state.lock().await;
-        if restates_terminal_event(fields.get("type"))
-            && let Some(Json::Object(response)) = fields.get_mut("response")
-            && let Some(Json::Object(usage)) = response.get_mut("usage")
-        {
-            for key in ["input_tokens", "output_tokens", "total_tokens"] {
-                if let (Some(count), Some(prior)) =
-                    (integer(usage.get(key)), integer(state.usage.get(key)))
-                {
-                    let sum = count
-                        .checked_add(prior)
-                        .ok_or_else(|| plain_error("Responses usage overflow"))?;
-                    usage.insert(key.to_owned(), Json::Number(Number::from(sum)));
-                }
-            }
-            if failed {
-                state.usage = take(usage);
-            }
-        }
-        if !failed {
-            // Held announcements still belong to the primary until its replacement yields.
-            if self.fresh {
-                state.outputs.clear();
-                self.fresh = false;
-            }
-            let wire =
-                serde_json::to_vec(fields).map_err(|error| plain_error(&error.to_string()))?;
-            state.outputs.push_back(wire);
-        }
-        Ok(())
+        combine(&mut usage, &state.usage).map_err(plain_error)?;
+        state.usage = usage;
     }
+    Ok(error)
+}
+
+pub(crate) fn combine(usage: &mut HiddenParams, prior: &HiddenParams) -> Result<(), &'static str> {
+    for key in ["input_tokens", "output_tokens", "total_tokens"] {
+        if let (Some(count), Some(earlier)) = (integer(usage.get(key)), integer(prior.get(key))) {
+            let sum = count
+                .checked_add(earlier)
+                .ok_or("Responses usage overflow")?;
+            usage.insert(key.to_owned(), Json::Number(Number::from(sum)));
+        }
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -196,6 +174,7 @@ impl GenericStream for Events {
         let Some(source) = self.source.as_mut() else {
             return Ok(None);
         };
+        let ended = "Responses stream ended before a terminal event";
         let (message, status) = match source.next_payload().await {
             Some(Ok(bytes)) if bytes != b"[DONE]" => return self.observe(bytes).await,
             Some(Err(SourceFailure::Decode(message))) => {
@@ -211,10 +190,7 @@ impl GenericStream for Events {
                 (transport.message, 503)
             }
             Some(Ok(_)) | None if self.terminal => return Ok(None),
-            Some(Ok(_)) | None => (
-                "Responses stream ended before a terminal event".to_owned(),
-                500,
-            ),
+            Some(Ok(_)) | None => (ended.to_owned(), 500),
         };
         let class = status_class(status, &message).unwrap_or_else(|| plain_error(&message));
         if self.started {
@@ -256,12 +232,16 @@ pub(in crate::api::responses_routes) fn routed_source(
     let context = Context::current_with_value(Arc::clone(&attempts));
     let payloads = async_stream::try_stream! {
         while let Some(item) = items.next().with_context(context.clone()).await {
+            if item.is_err() {
+                let held = take(&mut attempts.state.lock().await.outputs);
+                for payload in held { yield payload; }
+            }
             let StreamItem::Bytes(bytes) = item.map_err(|error| SourceFailure::Decode(error.message))? else {
                 Err(SourceFailure::Decode("expected a Responses payload".to_owned()))?;
                 break;
             };
             let mut state = attempts.state.lock().await;
-            let original = if state.whole {None} else {state.outputs.pop_front()};
+            let original = if state.whole { None } else { state.outputs.pop_front() };
             drop(state);
             yield original.unwrap_or_else(|| bytes.to_vec());
         }

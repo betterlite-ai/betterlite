@@ -1,19 +1,33 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::success_log::assembling_state;
+use super::{BARE_RESPONSE, BundledCatalog, runtime_counter};
+use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
+use crate::cache_settings_read::route::stored_cipher;
 use async_trait::async_trait;
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
+use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::response_id_codecs::response::decode_response_id;
+use betterlite_core::api::responses_id_security::owned_id::{
+    DecodedResponseId, decode_owned_response_id,
+};
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_logging::callback_logger::{CallbackLogger, error::LoggerError, event::LoggerEvent};
+use betterlite_logging::registry::{
+    Registration, identity::CallbackIdentity, phases::CallbackList, sink::CallbackSink,
+};
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 use tower::ServiceExt as _;
@@ -198,7 +212,7 @@ async fn stream_preserves_provider_headers_and_unset_event_fields() {
 
 const LIMIT: &str = r#"{"type":"error","code":"rate_limit_exceeded","message":"slow down","param":null,"sequence_number":2}"#;
 const FAILED: &str = r#"{"type":"response.failed","sequence_number":2,"response":{"id":"resp_b","object":"response","status":"failed","error":{"code":"server_error","message":"overloaded"},"model":"gpt-4o","output":[]}}"#;
-const CUT: &str = r#"{"type":"response.created","response":{"id":"discarded"}}"#;
+const CUT: &str = r#"{"type":"response.created","sequence_number":0,"response":{"id":"resp_first","object":"response","status":"in_progress","model":"gpt-4o","output":[],"metadata":{"origin":"discarded"}}}"#;
 
 #[rstest]
 #[case::early_limit("", LIMIT)]
@@ -306,24 +320,59 @@ async fn stream_forwards_a_complete_backup_response(#[case] event: &str, #[case]
         Some(backup.address),
         &format!("num_retries: 0, {chain}: [{{primary: [{{model: backup, stream: false}}]}}]"),
     );
-    let response = streamed(state_for(&config)).await;
+    let server = state_for(&config);
+    let logged = Arc::new(SeenSuccesses::default());
+    record_successes(&server, &logged);
+    let response = streamed(Arc::clone(&server)).await;
     assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
     assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
     let body = content(response).await;
-    let frames = parse_events(&body);
+    drain_tasks(&server).await;
+    assert_complete_backup(&body, &config, &logged);
+    primary.finish().unwrap();
+    let request = backup.finish().unwrap();
+    assert!(request.head.contains("Bearer sk-backup"));
+    assert!(!request.body.contains(r#""stream":true"#));
+}
+
+fn assert_complete_backup(body: &str, config: &Config, logged: &SeenSuccesses) {
+    let frames = parse_events(body);
     let [Json::Object(full)] = frames.as_slice() else {
         panic!("{body}")
     };
     assert_eq!(full.get("object"), Some(&Json::Text("response".to_owned())));
+    assert_eq!(full["model"], Json::Text("backup".to_owned()));
+    assert!(!full.contains_key("error"));
+    assert!(!full.contains_key("incomplete_details"));
+    assert_protected_id(&full["id"], config, "resp_a");
+    let records = logged.logged();
+    assert_eq!(records.len(), 1);
+    let Some(Json::Object(reply)) = &records[0].response else {
+        panic!("{records:?}")
+    };
+    assert_eq!(reply["object"], full["object"]);
+    assert_eq!(reply["status"], full["status"]);
     assert!(full.contains_key("output"));
     assert!(!full.contains_key("response"));
     assert!(!full.contains_key("type"));
     assert!(body.contains("hello"));
     assert!(!body.contains("_hidden_params"));
-    primary.finish().unwrap();
-    let request = backup.finish().unwrap();
-    assert!(request.head.contains("Bearer sk-backup"));
-    assert!(!request.body.contains(r#""stream":true"#));
+}
+
+fn assert_protected_id(value: &Json, config: &Config, expected: &str) {
+    let Json::Text(id) = value else {
+        panic!("expected a string ID")
+    };
+    let cipher = stored_cipher(config.general_settings.cipher.clone());
+    let decoded =
+        decode_owned_response_id(id.as_bytes(), cipher.as_ref(), ApiLimits::default()).unwrap();
+    let DecodedResponseId::Managed { original_id, .. } = decoded else {
+        panic!("expected managed ID")
+    };
+    assert_eq!(
+        decode_response_id(&original_id).response_id.as_deref(),
+        Some(expected)
+    );
 }
 
 #[tokio::test]
@@ -367,7 +416,7 @@ model_list:
   - model_name: last
     model_info: {{id: last-id}}
     litellm_params: {{model: openai/gpt-4o, api_base: http://{}/v1, api_key: sk-last}}
-router_settings: {{num_retries: 0, max_fallbacks: 2, content_policy_fallbacks: [{{primary: [backup]}}, {{backup: [primary, last]}}]}}",
+router_settings: {{num_retries: 0, max_fallbacks: 2, content_policy_fallbacks: [{{primary: [{{model: backup, instructions: be-brief}}]}}, {{backup: [primary, last]}}]}}",
         primary.address, backup.address, final_host.address
     )).unwrap();
     let response = streamed(state_for(&config)).await;
@@ -377,7 +426,12 @@ router_settings: {{num_retries: 0, max_fallbacks: 2, content_policy_fallbacks: [
     assert!(body.contains("response.completed"), "{body}");
     primary.finish().unwrap();
     backup.finish().unwrap();
-    assert!(final_host.finish().unwrap().head.contains("Bearer sk-last"));
+    let request = final_host.finish().unwrap();
+    assert!(request.head.contains("Bearer sk-last"));
+    let Json::Object(body_sent) = serde_json::from_str(&request.body).unwrap() else {
+        panic!("expected a request")
+    };
+    assert_eq!(body_sent["instructions"], Json::Text("be-brief".to_owned()));
 }
 
 #[tokio::test]
@@ -460,18 +514,33 @@ async fn failed_first_frame_keeps_provider_metadata_and_code(
     assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
 }
 
+#[rstest]
+#[case::ordinary("[DONE]", "fallbacks")]
+#[case::policy(POLICY, "content_policy_fallbacks")]
 #[tokio::test]
-async fn empty_backup_replays_the_primary_lifecycle_before_failure() {
-    let data = format!("data: {CUT}\n\ndata: [DONE]\n\n");
+async fn empty_backup_replays_the_primary_lifecycle_before_failure(
+    #[case] event: &str,
+    #[case] chain: &str,
+) {
+    let data = format!("data: {CUT}\n\ndata: {event}\n\n");
     let primary = serve(reply("200 OK", &[SSE], &data), Duration::ZERO).unwrap();
     let backup = serve(reply("200 OK", &[SSE], "data: [DONE]\n\n"), Duration::ZERO).unwrap();
-    let response = streamed(routed_server(primary.address, Some(backup.address))).await;
+    let config = router_config(
+        primary.address,
+        Some(backup.address),
+        &format!("num_retries: 0, {chain}: [{{primary: [backup]}}]"),
+    );
+    let response = streamed(state_for(&config)).await;
     let body = content(response).await;
     let frames = parse_events(&body);
     let [Json::Object(created), Json::Object(failed)] = frames.as_slice() else {
         panic!("{body}")
     };
     assert_eq!(created["type"], Json::Text("response.created".to_owned()));
+    let Json::Object(first) = &created["response"] else {
+        panic!("{body}")
+    };
+    assert_protected_id(&first["id"], &config, "resp_first");
     assert!(body.contains("discarded"));
     assert_eq!(failed["type"], Json::Text("response.failed".to_owned()));
     assert!(!body.contains("response.completed"));
@@ -479,8 +548,109 @@ async fn empty_backup_replays_the_primary_lifecycle_before_failure() {
     backup.finish().unwrap();
 }
 
+#[rstest]
+#[case::ordinary(LIMIT, "fallbacks")]
+#[case::policy(POLICY, "content_policy_fallbacks")]
 #[tokio::test]
-async fn failed_response_usage_is_added_to_the_backup_terminal_event() {
+async fn backup_stream_retry_preserves_annotations(#[case] event: &str, #[case] chain: &str) {
+    let data = format!("data: {event}\n\n");
+    let primary = serve(reply("200 OK", &[SSE], &data), Duration::ZERO).unwrap();
+    let events = estimate_stream("response.completed", None, RESPONSE);
+    let backup = serve_each(vec![
+        reply("500 Internal Server Error", &JSON_TYPE, super::FAILURE),
+        reply("200 OK", &[SSE], &events),
+    ])
+    .unwrap();
+    let config = router_config(
+        primary.address,
+        Some(backup.address),
+        &format!("num_retries: 1, {chain}: [{{primary: [backup]}}]"),
+    );
+    let response = streamed(state_for(&config)).await;
+    assert_eq!(response.headers()["x-litellm-attempted-retries"], "1");
+    assert_eq!(response.headers()["x-litellm-max-retries"], "1");
+    assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
+    assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+    assert!(content(response).await.contains("response.completed"));
+    primary.finish().unwrap();
+    assert_eq!(backup.finish().unwrap().len(), 2);
+}
+
+#[rstest]
+#[case::ordinary(LIMIT, "fallbacks")]
+#[case::policy(POLICY, "content_policy_fallbacks")]
+#[tokio::test]
+async fn failed_backup_keeps_the_adopted_headers(#[case] event: &str, #[case] chain: &str) {
+    let data = format!("data: {event}\n\n");
+    let primary = serve(
+        reply("200 OK", &[SSE, ("x-request-id", "first")], &data),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let backup = serve(
+        reply(
+            "200 OK",
+            &[SSE, ("x-request-id", "second")],
+            &format!("data: {LIMIT}\n\n"),
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = router_config(
+        primary.address,
+        Some(backup.address),
+        &format!("num_retries: 0, {chain}: [{{primary: [backup]}}]"),
+    );
+    let response = streamed(state_for(&config)).await;
+    assert_eq!(response.headers()["llm_provider-x-request-id"], "second");
+    assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+    assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
+    assert_failure_code(&content(response).await, "rate_limit_exceeded");
+    primary.finish().unwrap();
+    backup.finish().unwrap();
+}
+
+#[derive(Default)]
+struct FailedTokens(Mutex<Vec<(i64, i64)>>);
+
+#[async_trait]
+impl CallbackLogger for FailedTokens {
+    fn callback_name(&self) -> &'static str {
+        "failed_tokens"
+    }
+
+    async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((event.payload.prompt_tokens, event.payload.completion_tokens));
+        Ok(())
+    }
+}
+
+fn failed_tokens(server: &ServerState) -> Arc<FailedTokens> {
+    let tokens = Arc::new(FailedTokens::default());
+    let registered = server.shared.callbacks.write().unwrap().register(
+        CallbackIdentity {
+            class_name: "FailedTokens".to_owned(),
+            attributes: IndexMap::new(),
+        },
+        CallbackSink::Logger(Arc::<FailedTokens>::clone(&tokens)),
+        CallbackList::Failure,
+    );
+    assert_eq!(registered, Registration::Registered);
+    tokens
+}
+
+#[rstest]
+#[case::carried(RESPONSE, 2, 3)]
+#[case::estimated(BARE_RESPONSE, 8, 1)]
+#[tokio::test]
+async fn failed_response_usage_is_added_to_the_backup_terminal_event(
+    #[case] terminal: &str,
+    #[case] input: i64,
+    #[case] output: i64,
+) {
     let failed = FAILED.replace(
         r#""output":[]"#,
         r#""output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}"#,
@@ -490,16 +660,78 @@ async fn failed_response_usage_is_added_to_the_backup_terminal_event() {
         Duration::ZERO,
     )
     .unwrap();
-    let events = estimate_stream("response.completed", None, RESPONSE);
+    let events = estimate_stream("response.completed", Some(TEXT_DELTA), terminal);
     let backup = serve(reply("200 OK", &[SSE], &events), Duration::ZERO).unwrap();
-    let response = streamed(routed_server(primary.address, Some(backup.address))).await;
-    let frames = parse_events(&content(response).await);
+    let config = router_config(
+        primary.address,
+        Some(backup.address),
+        "num_retries: 0, fallbacks: [{primary: [backup]}]",
+    );
+    let (frames, failed_log, successes) = usage_exchange(&config).await;
     let usage = super::terminal_usage(&frames);
-    assert_eq!(usage["input_tokens"], Json::Number(Number::from(3_i64)));
-    assert_eq!(usage["output_tokens"], Json::Number(Number::from(5_i64)));
-    assert_eq!(usage["total_tokens"], Json::Number(Number::from(8_i64)));
+    assert_eq!(usage["input_tokens"], Json::Number(Number::from(input + 1)));
+    assert_eq!(
+        usage["output_tokens"],
+        Json::Number(Number::from(output + 2))
+    );
+    assert_eq!(
+        usage["total_tokens"],
+        Json::Number(Number::from(input + output + 3))
+    );
+    assert_eq!(*failed_log.0.lock().unwrap(), [(1, 2)]);
+    assert_logged_total(&successes, input + output);
     primary.finish().unwrap();
     backup.finish().unwrap();
+}
+
+fn assert_logged_total(successes: &SeenSuccesses, total: i64) {
+    let records = successes.logged();
+    assert_eq!(records.len(), 1);
+    let Some(Json::Object(reply)) = &records[0].response else {
+        panic!("{records:?}")
+    };
+    let Json::Object(own) = &reply["usage"] else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(own["total_tokens"], Json::Number(Number::from(total)));
+}
+
+#[tokio::test]
+async fn late_recovery_estimates_only_the_backup_output() {
+    let events = format!("data: {TEXT_DELTA}\n\ndata: {FAILED}\n\n");
+    let primary = serve(reply("200 OK", &[SSE], &events), Duration::ZERO).unwrap();
+    let ending = estimate_stream("response.completed", Some(TEXT_DELTA), BARE_RESPONSE);
+    let backup = serve(reply("200 OK", &[SSE], &ending), Duration::ZERO).unwrap();
+    let config = router_config(
+        primary.address,
+        Some(backup.address),
+        "num_retries: 0, fallbacks: [{primary: [backup]}]",
+    );
+    let (frames, _, _) = usage_exchange(&config).await;
+    let usage = super::terminal_usage(&frames);
+    assert_eq!(usage["output_tokens"], Json::Number(Number::from(1_i64)));
+    primary.finish().unwrap();
+    backup.finish().unwrap();
+}
+
+async fn usage_exchange(config: &Config) -> (Vec<Json>, Arc<FailedTokens>, Arc<SeenSuccesses>) {
+    let server = assembling_state(config);
+    install(&server);
+    let failed_log = failed_tokens(&server);
+    let successes = Arc::new(SeenSuccesses::default());
+    record_successes(&server, &successes);
+    let counter = runtime_counter(
+        config,
+        &Arc::new(server.executor.client.clone()),
+        &BundledCatalog::default().get(),
+    )
+    .unwrap();
+    let app = router(Arc::clone(&server), Router::new(), Router::new())
+        .layer(Extension(Arc::new(counter)));
+    let frames =
+        super::post_events(app, r#"{"model":"primary","input":"hello","stream":true}"#).await;
+    drain_tasks(&server).await;
+    (frames, failed_log, successes)
 }
 
 fn assert_failure_code(body: &str, code: &str) {
