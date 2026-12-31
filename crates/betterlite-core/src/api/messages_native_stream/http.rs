@@ -27,6 +27,7 @@ pub struct HttpRelay<S, F> {
 }
 
 impl<S: StreamSeams + 'static, F: StreamFailureLogging + 'static> HttpRelay<S, F> {
+    #[must_use]
     pub fn start<P>(self, stream: P) -> RelayHandle<S, P::Error>
     where
         P: MessagesChunkSource + Send + 'static,

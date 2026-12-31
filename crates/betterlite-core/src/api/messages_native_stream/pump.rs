@@ -52,7 +52,7 @@ where
         &mut self,
         mut stream: P,
         queue: &ClientQueue<P::Error>,
-        registry: &Arc<StreamRegistry>,
+        registry: &StreamRegistry,
     ) where
         P: MessagesChunkSource + Send,
         P::Error: Clone + Send + Sync + 'static,
@@ -83,15 +83,15 @@ where
 
     async fn process<E>(
         &mut self,
-        chunk: SseChunk,
+        source: SseChunk,
         queue: &ClientQueue<E>,
-        registry: &Arc<StreamRegistry>,
+        registry: &StreamRegistry,
     ) -> Step
     where
         E: Send + Sync,
     {
         self.logging.record_first_chunk();
-        let chunk = match (&mut self.http, chunk) {
+        let chunk = match (&mut self.http, source) {
             (Some(http), SseChunk::Bytes(bytes)) => {
                 http.retain(&mut self.budget, &mut self.collected, &bytes);
                 return self.deliver(bytes, queue, registry).await;
@@ -129,7 +129,7 @@ where
         &mut self,
         encoded: Vec<u8>,
         queue: &ClientQueue<E>,
-        registry: &Arc<StreamRegistry>,
+        registry: &StreamRegistry,
     ) -> Step {
         if queue.client_detached.load(Ordering::SeqCst) {
             return self.detached_chunk(registry);
@@ -155,7 +155,7 @@ where
         }
     }
 
-    fn detached_chunk(&mut self, registry: &Arc<StreamRegistry>) -> Step {
+    fn detached_chunk(&mut self, registry: &StreamRegistry) -> Step {
         if self.drain.is_some() {
             return Step::Continue;
         }
@@ -215,6 +215,14 @@ where
             if !queue.take_all_contains(&failure) {
                 return;
             }
+        }
+        // An abandoned attempt shares its logging state with the replacement.
+        if self
+            .http
+            .as_ref()
+            .is_some_and(|http| http.superseded.load(Ordering::Acquire))
+        {
+            return;
         }
         self.logging.fire_detached_failure_hook(&reported).await;
     }
