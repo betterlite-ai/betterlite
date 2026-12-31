@@ -208,6 +208,7 @@ impl MessagesDispatcher for GatewayRouterMessages {
         &self,
         log: MessagesLog,
     ) -> Result<Arc<dyn MessagesDispatcher>, MessagesFailure> {
+        stream_logging::replay::clear_cache_hit(&log.logging.state);
         Ok(Arc::new(LoggedMessages {
             gateway: self.clone(),
             log,

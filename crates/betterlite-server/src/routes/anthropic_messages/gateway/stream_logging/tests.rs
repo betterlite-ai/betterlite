@@ -55,8 +55,7 @@ use url::Url;
 use super::super::port::NativeRequest;
 use super::super::port::stream::HostSseStream;
 use super::super::{GatewayMessagesDispatch, GatewayRouterMessages};
-use super::StreamLog;
-use super::replay::from_events;
+use super::{StreamLog, replay::from_events};
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::tests::support::{
     CALL_ID, DispatchReply, Harness, config, harness, hidden, logging_state, message_body,
@@ -73,6 +72,8 @@ use crate::passthrough_runtime::{PassThroughRuntime, RuntimeInputs};
 use crate::routes::anthropic_messages::messages_routing;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
+
+mod refusal;
 
 const MODEL: &str = "claude-haiku-4-5-20251001";
 const OVERLOADED: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n";

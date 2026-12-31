@@ -9,6 +9,9 @@ deviations:
   - what: When the client of a native /v1/messages stream goes away, betterlite bills the chunks read so far once, with stream_teardown set, and stops reading the upstream; LiteLLM keeps draining the upstream in a detached pump and bills the whole response.
     why: The task asks for a one-time bill of the collected chunks at drop. The detached drain and its concurrency cap belong to the relay, and this task does not build it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/streaming_iterator.py#L610-L667
+  - what: A live fallback after a cached refusal logs its own spend with cache_hit=false. LiteLLM keeps cache_hit=true and logs zero.
+    why: The live backup's spend must count against budgets.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3328-L3329
 kept_bugs:
   - what: A fallback stream can report a negative response_time when the primary's first upstream chunk arrived before the fallback iterator started.
     why: Callbacks use completionStartTime to date the request's first upstream bytes. LiteLLM keeps that timestamp across attempts and subtracts the adopted stream's startTime, including on cache replay.

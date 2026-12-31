@@ -4,16 +4,32 @@ use betterlite_core::api::messages_stream_logging::MessagesStreamLogging;
 use betterlite_core::api::messages_stream_restamp::replay::{
     CachedMessagesReplay, CachedStreamLogging,
 };
+use betterlite_core::caching::hit_callbacks::context::CACHING_DETAILS;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::GenericRequest;
 
 use super::{GatewayStreamSeams, stream_port};
+use crate::spend::payload::cache::PRESET_CACHE_KEY;
 use crate::state::ServerState;
 
 pub(crate) struct ReplayLog {
     state: Option<Arc<Mutex<LoggingState>>>,
     port: Option<MessagesStreamLogging<GatewayStreamSeams>>,
+}
+
+// A cached refusal can hand the same request log to a billable provider attempt.
+pub(in super::super) fn clear_cache_hit(state: &Mutex<LoggingState>) {
+    let mut held = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let details = &mut held.model_call_details;
+    details.shift_remove("cache_hit");
+    if details.shift_remove(CACHING_DETAILS).is_some() {
+        details.shift_remove("original_response");
+        if let Some(Json::Object(params)) = details.get_mut("litellm_params") {
+            params.shift_remove(PRESET_CACHE_KEY);
+        }
+        held.litellm_params.shift_remove(PRESET_CACHE_KEY);
+    }
 }
 
 impl CachedStreamLogging for ReplayLog {
