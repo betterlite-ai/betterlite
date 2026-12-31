@@ -23,8 +23,7 @@ pub(super) struct Workers {
     pub(super) slots: Arc<Semaphore>,
 }
 
-// The handler calls both credential ports synchronously between auth and relay.
-// Pause its future at those two boundaries so only that work occupies a blocking thread.
+// Only the synchronous credential work between authentication and relay needs a blocking thread.
 #[derive(Default)]
 pub(super) struct Phases {
     pub(super) credentials: Boundary,

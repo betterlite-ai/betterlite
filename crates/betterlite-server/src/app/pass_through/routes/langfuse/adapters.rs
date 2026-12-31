@@ -22,10 +22,12 @@ use betterlite_server_passthrough::langfuse_passthrough::{
     KeyAuthPort, LangfuseRelay, LangfuseRelayCall, LoggingSettingsPort, SecretPort, UrlGuardPort,
 };
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::intake::Phases;
 use crate::app::pass_through::ports::vertex::RelayAdapter;
+use crate::key_persistence::json::decision_from;
 use crate::passthrough_route_factory::EndpointCall;
 use crate::passthrough_saas_routes::forward::route_params;
 use crate::vertex_passthrough_routes::deps::VertexKeyAuth;
@@ -95,8 +97,6 @@ pub(super) struct CallbackVarsAdapter<S> {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum CallbackError {
-    #[error("could not read the authenticated Langfuse principal")]
-    Principal(#[source] serde_json::Error),
     #[error("invalid Langfuse callback settings")]
     Settings(#[source] RequestSetupOptionsError),
     #[error("default_team_settings.callback_vars must be a mapping")]
@@ -115,29 +115,53 @@ pub(super) fn incomplete_destination(error: &CallbackError) -> IndexMap<String, 
     IndexMap::from([("langfuse_host".to_owned(), SecretString::from(""))])
 }
 
-fn callback_principal(key: &UserAPIKeyAuth) -> Result<PrincipalFacts, serde_json::Error> {
+fn callback_metadata(payload: &Payload) -> Metadata {
+    payload
+        .0
+        .iter()
+        .map(|(name, value)| (name.clone(), decision_from(value)))
+        .collect()
+}
+
+fn callback_principal(key: &UserAPIKeyAuth) -> PrincipalFacts {
     let caller = RouteCaller::of_key(key);
-    let metadata = |payload: &Payload| {
-        serde_json::to_value(payload).and_then(serde_json::from_value::<Metadata>)
-    };
-    Ok(PrincipalFacts {
+    PrincipalFacts {
         team_id: caller.team_id.map(str::to_owned),
-        metadata: caller
-            .metadata
-            .map(metadata)
-            .transpose()?
-            .unwrap_or_default(),
-        team_metadata: caller.team_metadata.map(metadata).transpose()?,
-        ..PrincipalFacts::default()
-    })
+        metadata: caller.metadata.map(callback_metadata).unwrap_or_default(),
+        team_metadata: caller.team_metadata.map(callback_metadata),
+        project_metadata: None,
+        organization_metadata: None,
+        api_key_hash: None,
+        is_session_token: false,
+        key_alias: None,
+        team_alias: None,
+        project_id: None,
+        project_alias: None,
+        org_id: None,
+        organization_alias: None,
+        user_id: None,
+        user_email: None,
+        end_user_id: None,
+        request_route: None,
+        agent_id: None,
+        invoked_agent_id: None,
+        managed_agent_context: None,
+        matched_model_access_groups: Vec::new(),
+        spend: Decimal::ZERO,
+        max_budget: None,
+        user_spend: None,
+        user_max_budget: None,
+        team_spend: None,
+        team_max_budget: None,
+        end_user_max_budget: None,
+        budget_reset_at: None,
+        budget_reservation: None,
+    }
 }
 
 impl<S: LoggingSettings> LoggingSettingsPort for CallbackVarsAdapter<S> {
     fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
-        let resolved = callback_principal(key)
-            .map_err(CallbackError::Principal)
-            .and_then(|principal| self.source.settings(&principal));
-        let variables = match resolved {
+        let variables = match self.source.settings(&callback_principal(key)) {
             Ok(found) => found?.callback_vars,
             Err(error) => incomplete_destination(&error),
         };
