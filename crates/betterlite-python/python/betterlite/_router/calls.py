@@ -14,10 +14,18 @@ from betterlite._completion.arguments import (
     response_format_value,
     timeout_value,
 )
-from betterlite._completion.completion import LOGGER, SKIPPED_KWARGS, reject_unsupported_arguments
+from betterlite._completion.completion import (
+    LOGGER,
+    SKIPPED_KWARGS,
+    check_mock_tiers,
+    mock_errors,
+    mock_reply,
+    mock_value,
+    reject_unsupported_arguments,
+)
 from betterlite._completion.errors import ErrorPayload, raise_native_error
 from betterlite._completion.mock import mock_response_value, provider_name
-from betterlite._completion.stream import ChunkSource, CustomStreamWrapper, response_from_wire
+from betterlite._completion.stream import ChunkSource, CustomStreamWrapper
 from betterlite._completion.wire import WireResponse
 from betterlite._native import (
     NativeError,
@@ -53,15 +61,21 @@ BATCH: Final[TypeAdapter[list[ItemFailure | RouterReply]]] = TypeAdapter(
 
 def request_text(model: str, messages: JsonValue, kwargs: dict[str, CallValue]) -> str:
     reject_unsupported_arguments(kwargs)
+    check_mock_tiers(kwargs)
     if kwargs.get("logger_fn") is not None:
         LOGGER.warning("logger_fn is not called: the completion runs in Rust")
     request: dict[str, JsonValue] = {"model": model, "messages": messages}
+    stream = kwargs.get("stream") is True
     for name, value in kwargs.items():
         if value is None:
             continue
         if name == "mock_response":
             provider = provider_name(kwargs.get("custom_llm_provider"))
-            request[name] = mock_response_value(value, model, provider)
+            match value:
+                case ModelResponseStream():
+                    request[name] = mock_response_value(value, model, provider)
+                case object():
+                    request[name] = mock_value(value, model, provider, stream=stream)
         elif name == "response_format":
             request[name] = response_format_value(value)
         elif name == "timeout":
@@ -152,29 +166,28 @@ class MessagesStream(AsyncIterator[bytes]):
     async def aclose(self) -> None:
         await self._source.aclose()
 
-
-def model_response(reply: RouterReply) -> ModelResponse:
-    response = response_from_wire(reply)
-    hidden = reply.get("_hidden_params")
+def model_response(reply: RouterReply, mock: CallValue = None) -> ModelResponse:
+    hidden = reply.pop("_hidden_params", None)
+    response = mock_reply(reply, mock)
     if hidden is not None:
         response._hidden_params = hidden  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L2088-L2094
     return response
 
-
-def chat_result(answer: str | NativeRouterChatStream) -> ModelResponse | RouterStream:
+def chat_result(
+    answer: str | NativeRouterChatStream, mock: CallValue,
+) -> ModelResponse | RouterStream:
     match answer:
         case str():
-            return model_response(REPLY.validate_json(answer))
+            return model_response(REPLY.validate_json(answer), mock)
         case NativeRouterChatStream():
             return RouterStream(answer)
 
-
 async def dispatch_chat(
     call: Callable[[str], Awaitable[str | NativeRouterChatStream]],
-    request: str,
+    request: str, mock: CallValue = None,
 ) -> ModelResponse | RouterStream:
     with native_errors():
-        return chat_result(await call(request))
+        return chat_result(await call(request), mock)
 
 
 def model_groups(model: str | list[str]) -> str:
@@ -185,16 +198,35 @@ def model_groups(model: str | list[str]) -> str:
             return ",".join(model)
 
 
+def chat_request(
+    model: str, messages: Messages, kwargs: dict[str, CallValue],
+) -> tuple[str, Exception | None]:
+    prompt = messages_value(list(messages))
+    try:
+        request = request_text(model, prompt, kwargs)
+    except mock_errors(kwargs.get("mock_response")) as error:
+        kwargs["mock_response"] = "registered"
+        return request_text(model, prompt, kwargs), error
+    return request, None
+
+
 class RouterCalls:
     def __init__(self, native_router: NativeRouter) -> None:
         self._native_router = native_router
+        self.default_litellm_params: dict[str, CallValue] = {}
 
     def completion(
         self, model: str, messages: Messages, **kwargs: CallValue
     ) -> ModelResponse | RouterStream:
-        request = request_text(model, messages_value(list(messages)), kwargs)
+        # the mock is encoded here, so it needs the stream flag the Router default supplies
+        if kwargs.get("stream") is None:
+            kwargs["stream"] = self.default_litellm_params.get("stream")
+        request, failure = chat_request(model, messages, kwargs)
         with native_errors():
-            return chat_result(self._native_router.completion(request))
+            if failure is not None:
+                self._native_router.registration.register_prices(request)
+                raise failure
+            return chat_result(self._native_router.completion(request), kwargs.get("mock_response"))
 
     async def acompletion(
         self, model: str, messages: Messages,
@@ -202,8 +234,13 @@ class RouterCalls:
         **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
         kwargs["stream"] = stream
-        request = request_text(model, messages_value(list(messages)), kwargs)
-        return await dispatch_chat(self._native_router.acompletion, request)
+        request, failure = chat_request(model, messages, kwargs)
+        if failure is not None:
+            with native_errors():
+                await self._native_router.registration.aregister_prices(request)
+            raise failure
+        call = self._native_router.acompletion
+        return await dispatch_chat(call, request, kwargs.get("mock_response"))
 
     async def anthropic_messages(
         self, model: str, messages: Messages, **kwargs: CallValue

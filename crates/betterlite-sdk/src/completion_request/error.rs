@@ -4,15 +4,23 @@ use betterlite_context::non_default_params::error::NonDefaultParamsError;
 use betterlite_core::message_utilities::validators::ValidationError;
 use betterlite_models::headers::affinity::AffinityError;
 use betterlite_models::params::ParameterError;
-use betterlite_models::request_pricing::error::RequestPricingError;
+use betterlite_models::request_pricing::error::DeploymentIdError;
 use betterlite_models::resolution::ResolutionError;
+use betterlite_models::tool_signals::error::ToolSignalError;
 use betterlite_prompts::builtin::PromptError;
 use betterlite_prompts::error::FactoryError;
 use betterlite_prompts::file_ids::limits::FileIdsError;
 use betterlite_prompts::messages::MessageNormalizationError;
-use std::convert::Infallible;
 use thiserror::Error;
-pub type PricingFailure = RequestPricingError<Infallible>;
+#[derive(Debug, Error)]
+pub enum PricingFailure {
+    #[error(transparent)]
+    DeploymentId(#[from] DeploymentIdError),
+    #[error("custom pricing is already registered under {limit} keys, so a new key is refused")]
+    Full { limit: usize },
+    #[error("custom pricing would retain more than {limit} bytes, so the registration is refused")]
+    TooLarge { limit: usize },
+}
 pub type RequestResult<T> = Result<T, CompletionRequestError>;
 #[derive(Debug, Error)]
 pub enum CompletionRequestError {
@@ -58,6 +66,10 @@ pub enum CompletionRequestError {
     Affinity(#[from] AffinityError),
     #[error(transparent)]
     Pricing(#[from] PricingFailure),
+    #[error("{0} exceeds the mock billing model byte or segment limit")]
+    BillingModel(&'static str),
+    #[error("mock stream pricing failed: {0}")]
+    ToolSignal(#[from] ToolSignalError),
     #[error("the model list entry has no {field} field")]
     ModelListEntry { field: &'static str },
     #[error("This is a mock timeout error")]
