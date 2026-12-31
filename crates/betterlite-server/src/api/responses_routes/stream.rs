@@ -139,10 +139,7 @@ async fn generate(
     let stream = match armed {
         Some(ArmedStream { parking, cleanup }) => {
             let generator = stream_generator(&state.server, cleanup, Some(parking)).await;
-            generator.generate(GeneratorInput {
-                key: key.clone(),
-                ..input
-            })
+            generator.generate(input.with_key(key.clone()))
         }
         None => state.generator.generate(input),
     };
