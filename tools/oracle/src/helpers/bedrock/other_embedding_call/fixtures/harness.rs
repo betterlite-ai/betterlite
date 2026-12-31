@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use betterlite_bedrock::bedrock_embedding_io::transport::Timeout;
 use betterlite_bedrock::embedding_call::error::EmbeddingCallError;
 use betterlite_bedrock::embedding_call::plan::remaining_options;
@@ -99,9 +98,6 @@ fn execute(
     logging: &mut Logging,
 ) -> Result<Result<EmbeddingCallResponse, EmbeddingCallError>, AdapterError> {
     let secrets = secret_lookup();
-    let region_worker = ManagedRegionWorker::new().map_err(|error| AdapterError::Setup {
-        message: error.to_string(),
-    })?;
     let encoding = Counting;
     let signing = AwsSigningExecutor::default();
     let source = Source;
@@ -123,7 +119,6 @@ fn execute(
     };
     let dependencies = Dependencies {
         secrets: &secrets,
-        region_worker: &region_worker,
         source: &source,
         factory: execution.factory,
         transport: execution.transport,

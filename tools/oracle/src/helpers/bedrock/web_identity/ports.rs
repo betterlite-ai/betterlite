@@ -1,10 +1,12 @@
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
     OidcTokenCache,
 };
 use betterlite_secret_managers::secret_lookup::{SecretLookup, manager::ManagerState};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use secrecy::SecretString;
@@ -17,21 +19,26 @@ use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 use tracing_subscriber::registry;
 struct Ports(Option<SecretString>);
-impl SyncSecretReader for Ports {
-    fn sync_read_secret(&self, _: &str) -> Option<SecretString> {
-        self.0.clone()
+impl ManagerSecretReader for Ports {
+    fn read_secret<'borrowed>(&'borrowed self, _: &'borrowed str) -> ReaderFuture<'borrowed> {
+        Box::pin(async move { self.0.clone() })
     }
 }
 impl OidcHttp for Ports {
-    fn get(&self, _: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "the oracle fixture has no OIDC transport".to_owned(),
+    fn get(&self, _: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "the oracle fixture has no OIDC transport".to_owned(),
+            })
         })
     }
 }
 impl AzureOidcTokens for Ports {
-    fn token(&self, _: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 impl OidcClock for Ports {
