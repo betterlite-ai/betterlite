@@ -13,8 +13,9 @@ use serde::Deserialize;
 use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt as _;
 
-use super::{AIPLATFORM, MASTER_KEY, bare, keyed_state, loaded, mount};
+use super::{AIPLATFORM, MASTER_KEY, answered, bare, keyed_state, loaded, mount};
 use crate::app::pass_through::routes::deps::PassThroughState;
+use crate::auth::auth_identity::AuthContext;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{router, state_for};
 
@@ -90,7 +91,30 @@ async fn unreadable_public_uploads_stop_before_the_handler() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
+#[rstest]
+#[case::milvus(
+    "/milvus/v2/vectordb/entities/search",
+    400,
+    "Collection name is required"
+)]
+#[case::azure("/azure/openai/chat/completions", 500, "AZURE_API_BASE")]
+#[tokio::test]
+async fn public_uploads_reach_the_handler_without_a_key(
+    #[case] path: &str,
+    #[case] status: u16,
+    #[case] detail: &str,
+) {
+    let settings = format!("{PUBLIC}  master_key: {MASTER_KEY}\n");
+    let app = router(state_for(&loaded(&settings)), Router::new(), Router::new());
+    let mut request = upload(path, Body::from("{}"));
+    request.headers_mut().remove(header::AUTHORIZATION);
+    let (actual, text) = answered(&app, request).await;
+    assert_eq!(actual.as_u16(), status, "{text}");
+    assert!(text.contains(detail), "{text}");
+}
+
 async fn slow_provider(request: Request) -> StatusCode {
+    assert!(request.extensions().get::<AuthContext>().is_some());
     sleep(Duration::from_secs(95)).await;
     let body = to_bytes(request.into_body(), 4096).await.unwrap();
     assert_eq!(body.as_ref(), b"{}");
@@ -125,9 +149,9 @@ async fn intake_ends_before_a_slow_provider(#[case] path: &str) {
 #[case::vertex("HEAD", AIPLATFORM)]
 #[case::discovery("TRACE", "/vertex_ai/discovery/v1/search")]
 #[case::live("OPTIONS", "/vertex_ai/live")]
-#[case::azure("OPTIONS", "/azure/v1/files")]
+#[case::azure("OPTIONS", "/azure/openai/deployments")]
 #[case::azure_ai("TRACE", "/azure_ai/indexes")]
-#[case::milvus("HEAD", "/milvus/v1/batches")]
+#[case::milvus("HEAD", "/milvus/v2/vectordb/entities/search")]
 #[tokio::test]
 async fn unsupported_methods_are_refused_before_key_auth(#[case] method: &str, #[case] path: &str) {
     let app = router(keyed_state(), Router::new(), Router::new());
@@ -137,4 +161,24 @@ async fn unsupported_methods_are_refused_before_key_auth(#[case] method: &str, #
         response.headers().get(header::ALLOW).unwrap(),
         "GET, POST, PUT, DELETE, PATCH"
     );
+}
+
+#[rstest]
+#[case::files("/azure/v1/files", "POST")]
+#[case::batches("/vertex_ai/v1/batches", "POST")]
+#[case::escaped_collection("/milvus/v1%2F%62atches", "POST")]
+#[case::batch("/vertex_ai/v1/batches/777", "GET")]
+#[case::empty("/azure/v1/files/", "GET")]
+#[case::content("/azure_ai/v1/%66iles/id/content", "GET")]
+#[case::cancel("/vertex-ai/v1/batches/777%2Fcancel", "GET")]
+#[tokio::test]
+async fn the_first_native_match_supplies_allow(
+    #[case] path: &str,
+    #[case] first: &str,
+    #[values("HEAD", "TRACE", "OPTIONS")] method: &str,
+) {
+    let app = router(keyed_state(), Router::new(), Router::new());
+    let reply = app.oneshot(bare(method, path, &[])).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.headers().get(header::ALLOW).unwrap(), first);
 }
