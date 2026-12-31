@@ -252,15 +252,17 @@ async fn first_model_installs_the_serving_router() {
     assert!(installed.catalog_snapshot().model_names.contains("fast"));
 }
 
-fn quality_router(tier: u8) -> ProxyRouter {
+fn quality_router(markers: &str, tier: u8) -> ProxyRouter {
     let rows = r#"[
-        {"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","quality_router_config":{"available_models":["fast","strong"],"complexity_to_quality":{"SIMPLE":1,"MEDIUM":1,"COMPLEX":2,"REASONING":2},"default_model":"strong"}},"model_info":{"id":"marker","db_model":true}},
+        MARKERS,
         {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"id":"cheap","db_model":true,"litellm_routing_preferences":{"quality_tier":TIER}}},
         {"model_name":"strong","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"big","db_model":true,"litellm_routing_preferences":{"quality_tier":2}}}
-    ]"#.replace("TIER", &tier.to_string());
+    ]"#.replace("MARKERS", markers).replace("TIER", &tier.to_string());
     let models = serde_json::from_str(&rows).unwrap();
     router_over(&empty_config(), models)
 }
+
+const MARKER: &str = r#"{"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","quality_router_config":{"available_models":["fast","strong"],"complexity_to_quality":{"SIMPLE":1,"MEDIUM":1,"COMPLEX":2,"REASONING":2},"default_model":"strong"}},"model_info":{"id":"marker","db_model":true}}"#;
 
 fn selected(state: &ServerState) -> String {
     let strategies = strategy_snapshot(state).unwrap();
@@ -276,7 +278,7 @@ fn selected(state: &ServerState) -> String {
 
 #[tokio::test]
 async fn patched_preference_changes_the_next_selection() {
-    let state = server_with_sync(Some(quality_router(1)), quality_router(3));
+    let state = server_with_sync(Some(quality_router(MARKER, 1)), quality_router(MARKER, 3));
     start(&state).await.unwrap();
     assert_eq!(selected(&state), "fast");
     let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
@@ -293,20 +295,15 @@ async fn patched_preference_changes_the_next_selection() {
 }
 
 // a config marker and a database marker that share one model_name under different tags
-fn shared_name_router(tier: u8) -> ProxyRouter {
-    let rows = r#"[
-        {"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","tags":["config"],"quality_router_config":{"available_models":["fast","strong"],"complexity_to_quality":{"SIMPLE":1,"MEDIUM":1,"COMPLEX":2,"REASONING":2},"default_model":"strong"}},"model_info":{"id":"config-marker"}},
-        {"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","tags":["db"],"quality_router_config":{"available_models":["fast","strong"],"complexity_to_quality":{"SIMPLE":1,"MEDIUM":1,"COMPLEX":2,"REASONING":2},"default_model":"strong"}},"model_info":{"id":"marker","db_model":true}},
-        {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"id":"cheap","db_model":true,"litellm_routing_preferences":{"quality_tier":TIER}}},
-        {"model_name":"strong","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"big","db_model":true,"litellm_routing_preferences":{"quality_tier":2}}}
-    ]"#.replace("TIER", &tier.to_string());
-    let models = serde_json::from_str(&rows).unwrap();
-    router_over(&empty_config(), models)
-}
+const SHARED_MARKERS: &str = r#"{"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","tags":["config"],"quality_router_config":{"available_models":["fast","strong"],"complexity_to_quality":{"SIMPLE":1,"MEDIUM":1,"COMPLEX":2,"REASONING":2},"default_model":"strong"}},"model_info":{"id":"config-marker"}},
+        {"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","tags":["db"],"quality_router_config":{"available_models":["fast","strong"],"complexity_to_quality":{"SIMPLE":1,"MEDIUM":1,"COMPLEX":2,"REASONING":2},"default_model":"strong"}},"model_info":{"id":"marker","db_model":true}}"#;
 
 #[tokio::test]
 async fn patch_keeps_a_config_router_that_shares_a_database_routers_name() {
-    let state = server_with_sync(Some(shared_name_router(1)), shared_name_router(3));
+    let state = server_with_sync(
+        Some(quality_router(SHARED_MARKERS, 1)),
+        quality_router(SHARED_MARKERS, 3),
+    );
     start(&state).await.unwrap();
     let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let repo = repository(&stores, &state.config);

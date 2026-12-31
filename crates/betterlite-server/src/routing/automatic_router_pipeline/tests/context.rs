@@ -567,62 +567,30 @@ async fn assert_live_queues(state: &Arc<ServerState>) {
     assert_eq!(blue.queue.max_state_seen, 1);
 }
 
-const CONVERSATION: [Turn<'static>; 9] = [
-    Turn {
-        session: "s1",
-        text: "How do I build a bicycle?",
-        answer: "Wheels first.",
-        model: "fast",
-    },
-    Turn {
-        session: "s1",
-        text: "forget it",
-        answer: "Order a wrench.",
-        model: "big",
-    },
-    Turn {
-        session: "s1",
-        text: "forget it",
-        answer: "Check the chain.",
-        model: "big",
-    },
-    Turn {
-        session: "s1",
-        text: "forget it",
-        answer: "Inflate the tyres.",
-        model: "fast",
-    },
-    Turn {
-        session: "s1",
-        text: "forget it",
-        answer: "Adjust the seat.",
-        model: "fast",
-    },
-    Turn {
-        session: "s1",
-        text: "forget it",
-        answer: "Test the brakes.",
-        model: "fast",
-    },
-    Turn {
-        session: "s2",
-        text: "forget it",
-        answer: "Wheels first.",
-        model: "fast",
-    },
-    Turn {
-        session: "s3",
-        text: "forget it",
-        answer: "Wheels first.",
-        model: "fast",
-    },
-    Turn {
-        session: "s4",
-        text: "forget it",
-        answer: "Wheels first.",
-        model: "fast",
-    },
+// session, user text, assistant answer and the routed model of each final call
+const CONVERSATION: [(&str, &str, &str, &str); 9] = [
+    ("s1", "How do I build a bicycle?", "Wheels first.", "fast"),
+    ("s1", "forget it", "Order a wrench.", "big"),
+    ("s1", "forget it", "Check the chain.", "big"),
+    ("s1", "forget it", "Inflate the tyres.", "fast"),
+    ("s1", "forget it", "Adjust the seat.", "fast"),
+    ("s1", "forget it", "Test the brakes.", "fast"),
+    ("s2", "forget it", "Wheels first.", "fast"),
+    ("s3", "forget it", "Wheels first.", "fast"),
+    ("s4", "forget it", "Wheels first.", "fast"),
 ];
+
+async fn converse(state: &Arc<ServerState>) {
+    for (session, text, answer, model) in CONVERSATION {
+        let turn = Turn {
+            session,
+            text,
+            answer,
+            model,
+        };
+        notify_success(state, &turn).await;
+    }
+}
 
 // Every counter takes a distinct value, so a swapped or zeroed field cannot pass.
 #[tokio::test]
@@ -630,9 +598,7 @@ async fn live_snapshot_reports_each_counter_separately() {
     use betterlite_router::strategy_registration::registry::StrategyKey;
 
     let state = super::installed(super::ADAPTIVE).await;
-    for turn in &CONVERSATION {
-        notify_success(&state, turn).await;
-    }
+    converse(&state).await;
     let live = state.shared.strategies.get().unwrap();
     let published = live.registration.published.load_full();
     let key = StrategyKey {

@@ -11,7 +11,6 @@ use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_management::model_reload::cache::ReconcileOutcome;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
-use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use crate::proxy_router::tests::router_over;
@@ -104,31 +103,13 @@ async fn send(app: Router, method: Method, uri: &str, body: &str) -> (StatusCode
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
-#[derive(Deserialize)]
-struct Reply {
-    error: Failure,
-}
-
-#[derive(Deserialize)]
-struct Failure {
-    message: String,
-    #[serde(rename = "type")]
-    kind: String,
-    code: String,
-}
-
 fn assert_degraded(status: StatusCode, body: &str) {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-    let reply: Reply = serde_json::from_str(body).unwrap();
-    assert_eq!(reply.error.kind, "internal_server_error");
-    assert_eq!(reply.error.code, "500");
+    assert!(body.contains(r#""type":"internal_server_error""#), "{body}");
+    assert!(body.contains(r#""code":"500""#), "{body}");
     assert!(
-        reply
-            .error
-            .message
-            .contains("Previously served model id(s) old are also no longer being served"),
-        "{}",
-        reply.error.message
+        body.contains("Previously served model id(s) old are also no longer being served"),
+        "{body}"
     );
 }
 
