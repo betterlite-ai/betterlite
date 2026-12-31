@@ -16,12 +16,13 @@ use betterlite_mcp::faults::list_outcomes::AggregateToolListing;
 use betterlite_prompts::arguments::json::Json;
 use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
 use betterlite_server_mcp::mcp::catalog_views::ports::{
-    CatalogConnections as _, CatalogHealth as _,
+    CatalogClock as _, CatalogConnections as _, CatalogHealth as _, ToolLister as _,
 };
+use chrono::Local;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::list_catalog;
+use super::{ListingError, LocalClock, list_catalog};
 use crate::app::mcp::catalog::access::health_targets;
 use crate::app::mcp::catalog::services;
 use crate::app::mcp::state::McpState;
@@ -211,4 +212,23 @@ async fn check_reachability(mcp: &McpState) {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn health_fallback_uses_process_local_time() {
+    let before = Local::now().naive_local();
+    let stamp = LocalClock.now_local();
+    let after = Local::now().naive_local();
+    assert!((before..=after).contains(&stamp));
+}
+
+#[tokio::test]
+async fn unavailable_discovery_is_distinct_from_an_empty_catalog() {
+    let state = state_for(&master_key_config());
+    let mut catalog = services(&state, &McpState::shared(&state));
+    let auth = master_caller().principal.source_key.0.unwrap();
+    assert!(catalog.list_tools(&auth).await.unwrap().is_empty());
+    Arc::get_mut(&mut catalog).unwrap().tools = None;
+    let failure = catalog.list_tools(&auth).await.unwrap_err();
+    assert!(matches!(failure, ListingError::Unavailable));
 }

@@ -138,8 +138,23 @@ async fn review_writes_reload_the_registry_serving_the_catalog() {
     let registry = &state.shared.mcp_registry.servers;
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     review(&app, "POST", "", DOCS).await;
+    let catalog = services(&state, &McpState::shared(&state));
+    let stored = catalog.get_mcp_server("docs").await.unwrap().unwrap();
+    assert_eq!(stored.server_id, "docs");
+    let tool =
+        serde_json::from_str(r#"{"description":"Find documents","input_schema":{}}"#).unwrap();
+    let pins = BTreeMap::from([("search".to_owned(), tool)]);
+    let pinned = catalog
+        .set_mcp_server_pinned_tools("docs", Some(&pins), "reviewer")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pinned.server_id, "docs");
+    assert!(pinned.pinned_tools.as_ref().unwrap().contains_key("search"));
     review(&app, "GET", "/submissions", "").await;
     review(&app, "DELETE", "/docs/pin", "").await;
+    let unpinned = catalog.server("docs").await.unwrap().unwrap();
+    assert!(unpinned.pinned_tools.is_none());
     let rejected = review(&app, "PUT", "/docs/reject", r#"{"review_notes":"revise"}"#).await;
     let row: McpServerTable = serde_json::from_slice(&rejected).unwrap();
     assert_eq!(row.approval_status.as_deref(), Some("rejected"));
@@ -195,7 +210,8 @@ async fn registration_approval_evicts_the_submitters_cached_ids() {
     let summary = catalog.get_mcp_submissions().await.unwrap();
     assert_eq!(summary.pending_review, 1);
     assert_eq!(summary.items.first().unwrap().server_id, "docs");
-    assert_eq!(catalog.server_tables().await.unwrap().len(), 1);
+    let tables = catalog.server_tables().await.unwrap();
+    assert_eq!(tables.first().unwrap().server_id, "docs");
     assert!(catalog.server_by_id("docs").await.is_none());
     assert_eq!(
         cache.get(key).await.unwrap(),
