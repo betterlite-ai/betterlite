@@ -42,6 +42,12 @@ pub(crate) struct UpstreamItems {
     pub(crate) end: StreamEnd,
 }
 
+enum Read {
+    Visible(StreamItem),
+    Finished(Vec<Item>),
+    Failed(StreamFailure),
+}
+
 enum Decoded {
     Chunk(JsonObject),
     Skipped,
@@ -84,25 +90,23 @@ where
         billing,
     };
     async_stream::stream! {
-        let failure = loop {
-            match reader.next_decoded().await {
-                Decoded::Chunk(body) => yield Ok(reader.logged_chunk(body, None)),
-                Decoded::Skipped => {}
-                Decoded::Done => match reader.closed().await {
-                    Ok(items) => {
-                        for item in items {
-                            yield item;
-                        }
-                        finish_stream(&reader.source.end).await;
-                        return;
+        loop {
+            match reader.read().await {
+                Read::Visible(item) => yield Ok(item),
+                Read::Finished(items) => {
+                    for item in items {
+                        yield item;
                     }
-                    Err(failure) => break failure,
-                },
-                Decoded::Failed(failure) => break failure,
+                    finish_stream(&reader.source.end).await;
+                    return;
+                }
+                Read::Failed(failure) => {
+                    Box::pin(reader.fail(&failure)).await;
+                    yield Err(failure);
+                    return;
+                }
             }
-        };
-        Box::pin(reader.fail(&failure)).await;
-        yield Err(failure);
+        }
     }
     .boxed()
 }
@@ -135,12 +139,9 @@ impl Reader {
         Box::pin(fail_stream(&self.source.end, failure)).await;
     }
 
-    async fn next_decoded(&mut self) -> Decoded {
+    async fn next_event(&mut self) -> Result<Vec<u8>, StreamFailure> {
         if let Some(items) = &mut self.routed {
-            return match routed_event(items, &mut self.source.hidden).await {
-                Ok(data) => self.decode(&data),
-                Err(error) => Decoded::Failed(error),
-            };
+            return routed_event(items, &mut self.source.hidden).await;
         }
         loop {
             let Some(event) = self.buffered.next() else {
@@ -148,33 +149,45 @@ impl Reader {
                 self.buffered =
                     match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
                         Ok(events) => events.into_iter(),
-                        Err(error) => return Decoded::Failed(relay_failure(&error)),
+                        Err(error) => return Err(relay_failure(&error)),
                     };
                 continue;
             };
-            return self.decode(&event);
+            return Ok(event);
         }
     }
 
-    // the closing usage frames after [DONE], with the provider's report or the billed one last
-    async fn closed(&mut self) -> Result<Vec<Item>, StreamFailure> {
-        let source = &self.source;
-        let (mut frames, wrapper) =
-            match close(&mut self.usage, &source.counter, &source.end.tracker).await {
-                Ok(frames) => frames,
-                Err(error) => return Err(relay_failure(&error)),
+    async fn read(&mut self) -> Read {
+        loop {
+            let event = match self.next_event().await {
+                Ok(event) => event,
+                Err(failure) => return Read::Failed(failure),
             };
-        let report = match &self.billing.pricing {
-            Some(_) => finish_billing(&self.billing).await.unzip().0,
-            None => frames.pop(),
-        };
-        let mut items: Vec<_> = frames
-            .into_iter()
-            .map(|frame| Ok(self.logged_chunk(frame, wrapper.clone())))
-            .collect();
-        let item = report.map(|body| self.logged_chunk(body, wrapper));
-        items.extend(item.filter(|_| self.source.include_usage).map(Ok));
-        Ok(items)
+            match self.decode(&event) {
+                Decoded::Chunk(body) => return Read::Visible(self.logged_chunk(body, None)),
+                Decoded::Skipped => {}
+                Decoded::Done => {
+                    let source = &self.source;
+                    let (mut frames, wrapper) =
+                        match close(&mut self.usage, &source.counter, &source.end.tracker).await {
+                            Ok(frames) => frames,
+                            Err(error) => return Read::Failed(relay_failure(&error)),
+                        };
+                    let report = match &self.billing.pricing {
+                        Some(_) => finish_billing(&self.billing).await.unzip().0,
+                        None => frames.pop(),
+                    };
+                    let mut items: Vec<_> = frames
+                        .into_iter()
+                        .map(|frame| Ok(self.logged_chunk(frame, wrapper.clone())))
+                        .collect();
+                    let item = report.map(|body| self.logged_chunk(body, wrapper));
+                    items.extend(item.filter(|_| self.source.include_usage).map(Ok));
+                    return Read::Finished(items);
+                }
+                Decoded::Failed(failure) => return Read::Failed(failure),
+            }
+        }
     }
 
     fn decode(&mut self, event: &[u8]) -> Decoded {
