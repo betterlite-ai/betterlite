@@ -98,7 +98,7 @@ impl<E: Send + Sync> ClientQueue<E> {
     // One deadline covers both finding queue space and waiting for acknowledgement.
     async fn until_deadline<Work>(&self, work: Work)
     where
-        Work: Future<Output = ()>,
+        Work: Future<Output = ()> + Send,
     {
         if timeout(CLIENT_WAIT, work).await.is_err() {
             self.detach();

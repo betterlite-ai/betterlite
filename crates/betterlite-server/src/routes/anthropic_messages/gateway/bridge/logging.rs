@@ -167,14 +167,17 @@ impl GatewayParts {
     }
 }
 
-pub(in super::super) async fn finish<T>(
+pub(in super::super) async fn finish<T: Send>(
     attempt: Option<Attempt<'_>>,
     outcome: Result<T, MessagesCallError>,
 ) -> Result<T, MessagesCallError> {
-    if let (Some(record), Err(error)) = (attempt, &outcome) {
-        record.report(error).await;
+    let Err(error) = outcome else {
+        return outcome;
+    };
+    if let Some(record) = attempt {
+        record.report(&error).await;
     }
-    outcome
+    Err(error)
 }
 
 impl Attempt<'_> {
