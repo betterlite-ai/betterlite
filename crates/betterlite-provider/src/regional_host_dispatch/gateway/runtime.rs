@@ -127,13 +127,13 @@ pub struct RegionalRuntime {
     pub(crate) keys: RegionalKeys,
     pub(super) urls: UserUrlFetcher<SystemResolver>,
     pub(super) client: ProxiedClient,
-    pub(super) model_cost: Arc<CatalogStore>,
+    pub(crate) model_cost: Arc<CatalogStore>,
     pub(crate) redactor: Redactor,
     pub(crate) tokens: Arc<dyn GigachatTokens>,
     pub(super) uploaders: Mutex<IndexMap<Identity, Uploader<'static>>>,
     // the three config sections the embedding and rerank family reads per request
     pub(crate) embedding_rerank: FamilySettings,
-    // the six hosted platforms' keys, handler flag and cost map
+    // the six hosted platforms' keys and handler flag
     pub(crate) hosted: HostedSettings,
     pub(crate) compatible: compatible_provider_settings::Settings,
     pub(crate) compatible_m_z: compatible_providers_m_z::Settings,
@@ -166,7 +166,6 @@ impl RegionalRuntime {
         let hosted = HostedSettings {
             keys: config.sections.hosted_platform_keys.clone(),
             experimental_handler: config.sections.openai_provider.experimental_handler,
-            catalog: Arc::clone(&model_cost.load().catalog),
             embedding_format: config.sections.openai_provider.embedding_format.clone(),
         };
         Ok(Self {
