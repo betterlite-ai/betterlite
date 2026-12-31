@@ -132,7 +132,13 @@ async fn cost_injection_reads_the_live_ptu_setting(#[case] value: &str, #[case] 
         .insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), value.to_owned());
     assert_eq!(stream_ptu(&state).await, attributed);
     let built = route_state(&state).unwrap();
+    {
+        let _locked = state.shared.live_secrets.environment.lock().await;
+        assert!(built.generator.hooks.prepare().now_or_never().is_none());
+    }
     built.generator.hooks.prepare().await;
+    let _locked = state.shared.live_secrets.environment.lock().await;
+    built.generator.hooks.prepare().now_or_never().unwrap();
     let cost = built.generator.cost.as_ref().unwrap();
     let item = StreamItem::Text("plain".to_owned());
     assert_eq!(cost.inject(item.clone(), "a2a_agent/helper"), item);
