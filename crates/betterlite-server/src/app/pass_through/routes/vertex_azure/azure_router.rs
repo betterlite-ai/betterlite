@@ -24,10 +24,10 @@ use crate::sse_error_frames::SseFailure;
 const SSE_MEDIA_TYPE: &str = "text/event-stream";
 
 // llm_router for the Azure routes: the router installed at the call answers the catalog questions, and B8640's hop relays
-pub struct AzureRouter {
-    pub hop: Arc<RouterHop>,
-    pub views: Arc<RouterViews>,
-    pub keepalive: assistant_keepalive::Settings,
+pub(super) struct AzureRouter {
+    pub(super) hop: Arc<RouterHop>,
+    pub(super) views: Arc<RouterViews>,
+    pub(super) keepalive: assistant_keepalive::Settings,
 }
 
 impl AzureRouter {

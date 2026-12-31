@@ -83,8 +83,8 @@ pub(super) fn azure_router(ps: &PassThroughState) -> Router {
 }
 
 // create_pass_through_route over the server's one handler, and openai_exception_handler for what it raises
-pub struct HandlerRoute {
-    pub routes: Arc<dyn PassThroughRoutes>,
+pub(super) struct HandlerRoute {
+    pub(super) routes: Arc<dyn PassThroughRoutes>,
 }
 
 #[async_trait]
@@ -115,8 +115,8 @@ impl PassThroughRoutePort for HandlerRoute {
 }
 
 // get_request_body and _safe_set_request_parsed_body over the bytes the pass-through handler reads next; only a POST has a body
-pub struct StoredBody {
-    pub settings: RequestBodySettings,
+pub(super) struct StoredBody {
+    pub(super) settings: RequestBodySettings,
 }
 
 // get_form_data uses every part in order. The auth cache already collapsed repeats and parsed metadata.
