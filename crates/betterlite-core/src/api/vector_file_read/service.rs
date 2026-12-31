@@ -10,6 +10,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::vector_stores::Headers;
 use secrecy::SecretString;
 
+use self::log::ReadLog;
 use super::error::VectorFileReadError;
 use crate::api::vector_file_http_read::config::{QueryParams, ReadConfig, ReadParams};
 use crate::api::vector_file_http_read::error::PrepareFailure;
@@ -22,10 +23,9 @@ use crate::api::vector_file_provider::{
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
 use crate::api::vector_store_http_write::service::ClientSource;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
-use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub mod configs;
-mod log;
+pub mod log;
 
 // The wrapper's named arguments and the call's **kwargs
 pub struct ReadCall<'call> {
@@ -103,11 +103,10 @@ pub struct SdkDeps<'deps, S: ClientSource> {
     pub request_timeout_seconds: f64,
 }
 
-// The request being read, the dependencies it needs and the log it writes through, lent together
-pub struct ReadSession<'deps, 'call, 'borrow, 'env, S: ClientSource> {
+pub struct ReadSession<'deps, 'call, S: ClientSource, Log> {
     pub deps: &'deps SdkDeps<'deps, S>,
     pub call: &'call ReadCall<'call>,
-    pub log: &'borrow mut LogContext<'borrow, 'env>,
+    pub log: Log,
 }
 
 // kwargs.pop("aretrieve") is read as `is True`: a 1, a truthy string or a false selects the sync handler
@@ -131,8 +130,8 @@ pub(super) struct HandlerCall<'call> {
 }
 
 // After the wrapper flag: the credential overlay, GenericLiteLLMParams, the provider's config, the log and B2481's read
-pub(super) async fn read_attachment<S>(
-    ctx: &mut ReadSession<'_, '_, '_, '_, S>,
+pub(super) async fn read_attachment<S, Log: ReadLog>(
+    ctx: &mut ReadSession<'_, '_, S, Log>,
     operation: Operation,
     mode: ClientKind,
     flag: &str,
@@ -148,7 +147,8 @@ where
     let params = read_params(&overlaid.0)?;
     let provider = ensure_provider(ctx.call.custom_llm_provider).to_owned();
     let tag = files_config_tag(&provider, operation)?;
-    log::log_read(ctx.log.state, ctx.call, &overlaid.0, &call_id, &provider)?;
+    ctx.log
+        .with_log(|log| log::log_read(log.state, ctx.call, &overlaid.0, &call_id, &provider))?;
     let handler = handler_call(
         ctx.call,
         params,
@@ -166,7 +166,7 @@ where
             })?;
     read_send(
         ctx.deps,
-        ctx.log,
+        &mut ctx.log,
         provider,
         OwnedReadConfig { inner },
         &handler,
@@ -199,9 +199,9 @@ pub(super) fn handler_call<'call>(
     }
 }
 
-async fn read_send<S>(
+async fn read_send<S, Log: ReadLog>(
     deps: &SdkDeps<'_, S>,
-    log: &mut LogContext<'_, '_>,
+    log: &mut Log,
     provider: String,
     config: OwnedReadConfig<'_>,
     handler: &HandlerCall<'_>,
@@ -225,12 +225,13 @@ where
         source: deps.source,
         supplied,
     };
-    let prepared =
-        prepare(&read_deps, handler.mode, handler.operation, &target, log).map_err(|source| {
-            VectorFileReadError::Read {
-                provider: provider.clone(),
-                source,
-            }
+    let mode = handler.mode;
+    let operation = handler.operation;
+    let prepared = log
+        .with_log(|context| prepare(&read_deps, mode, operation, &target, context))
+        .map_err(|source| VectorFileReadError::Read {
+            provider: provider.clone(),
+            source,
         })?;
     send(prepared)
         .await
