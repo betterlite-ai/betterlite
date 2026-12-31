@@ -46,8 +46,8 @@ mod wiring;
 pub(super) async fn chat_entry(
     parts: &GatewayParts,
     host: &GatewayHost,
-    call: MessagesForwardCall,
-    logging: Option<Arc<Mutex<LoggingState>>>,
+    call: &MessagesForwardCall,
+    logging: Option<&Arc<Mutex<LoggingState>>>,
     attempt: Option<&Attempt<'_>>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let (shared_chat, editor) = ports(parts)?;
@@ -57,7 +57,7 @@ pub(super) async fn chat_entry(
         context: Some(ChatCallContext {
             api_key: call.api_key.clone(),
             logging: logging.map(|state| ChatLog {
-                state,
+                state: Arc::clone(state),
                 exit: services.map(|bridge| bridge.success.clone()),
                 failure: services.map(|bridge| Arc::clone(&bridge.failure)),
                 reply: Mutex::new(None),
@@ -69,7 +69,7 @@ pub(super) async fn chat_entry(
         attempt,
         provider: &call.custom_llm_provider,
     };
-    let outcome = run_chat(parts, host, &call, &timed, &editor).await;
+    let outcome = run_chat(parts, host, call, &timed, &editor).await;
     if let Some(log) = timed.chat.context.and_then(|context| context.logging) {
         log.finish();
     }

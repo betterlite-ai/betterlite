@@ -7,11 +7,13 @@ use axum::body::to_bytes;
 use axum::http::{Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
+use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_http::error::HttpError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_router_ports::call_ports::MessagesDispatcher as _;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_router_ports::call_ports::MessagesDispatcher;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_generic::ports::MessagesLog;
 use futures_util::StreamExt as _;
@@ -111,6 +113,22 @@ async fn gateway_failure_log_an_unbounded_queue_is_rejected_before_streaming() {
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
 }
 
+fn bind_request(
+    gateway: &GatewayRouterMessages,
+    state: &Arc<Mutex<LoggingState>>,
+) -> Arc<dyn MessagesDispatcher> {
+    gateway
+        .bind_logging(MessagesLog {
+            logging: LoggingHandle {
+                state: Arc::clone(state),
+                correlation: Arc::default(),
+                deferred: Arc::default(),
+            },
+            superseded: Arc::default(),
+        })
+        .unwrap()
+}
+
 #[tokio::test]
 async fn gateway_failure_log_a_routed_native_failure_uses_the_bound_log() {
     let upstream = rejecting("500 Internal Server Error", ANTHROPIC_ERROR);
@@ -120,16 +138,7 @@ async fn gateway_failure_log_a_routed_native_failure_uses_the_bound_log() {
     let seam = proxy_seam(&server).unwrap();
     let gateway = GatewayRouterMessages::new(&server, &seam).unwrap();
     let state = Arc::new(Mutex::new(logging_state()));
-    let bound = gateway
-        .bind_logging(MessagesLog {
-            logging: LoggingHandle {
-                state: Arc::clone(&state),
-                correlation: Arc::default(),
-                deferred: Arc::default(),
-            },
-            superseded: Arc::default(),
-        })
-        .unwrap();
+    let bound = bind_request(&gateway, &state);
     let mut input: MessagesDispatchInput = serde_json::from_str(&format!(
         r#"{{"request":{{"model":"anthropic/claude-3-haiku-20240307","messages":[{{"role":"user","content":"hi"}}],"max_tokens":16,"api_base":"{base}"}}}}"#
     )).unwrap();
@@ -143,6 +152,52 @@ async fn gateway_failure_log_a_routed_native_failure_uses_the_bound_log() {
     let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
     let information = &details["standard_logging_object"]["error_information"];
     assert_eq!(information["error_class"], failure.class.as_str());
+}
+
+#[rstest]
+#[case::bound_failure(true, Some(500))]
+#[case::unbound_failure(false, Some(500))]
+#[case::bound_success(true, None)]
+#[tokio::test]
+async fn gateway_failure_log_routed_chat_uses_only_its_bound_state(
+    #[case] bound: bool,
+    #[case] failure_status: Option<u16>,
+) {
+    let upstream = if failure_status.is_some() {
+        rejecting("500 Internal Server Error", OPENAI_ERROR)
+    } else {
+        answering(COMPLETION)
+    };
+    let run = fixture(&chat_config(&format!("http://{}/v1", upstream.address)));
+    let seam = proxy_seam(&run.server).unwrap();
+    let gateway = GatewayRouterMessages::new(&run.server, &seam).unwrap();
+    let dispatcher: Arc<dyn MessagesDispatcher> = if bound {
+        bind_request(&gateway, &run.state)
+    } else {
+        Arc::new(gateway)
+    };
+    let input = serde_json::from_str(
+        r#"{"request":{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}}"#,
+    ).unwrap();
+    let MessagesNativeCallResult::Chat(call) = dispatcher.dispatch(input).await.unwrap().result
+    else {
+        panic!("expected a chat bridge call");
+    };
+    let reply = dispatcher.chat(*call).await;
+    if let Some(status) = failure_status {
+        assert_eq!(reply.err().unwrap().status, Some(status));
+    } else {
+        let answer = reply.unwrap();
+        assert_eq!(answer.source.model().as_deref(), Some("openai/gpt-4o-mini"));
+    }
+    let sent = upstream.finish().unwrap();
+    assert!(sent.line.contains("/chat/completions"));
+    drain_tasks(&run.server).await;
+    if bound && failure_status.is_some() {
+        assert_eq!(run.failures.call_ids(), vec![Some(CALL_ID.to_owned())]);
+    } else {
+        assert!(run.failures.call_ids().is_empty());
+    }
 }
 
 #[tokio::test]

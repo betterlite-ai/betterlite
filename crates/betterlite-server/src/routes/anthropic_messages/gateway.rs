@@ -202,19 +202,19 @@ impl GatewayRouterMessages {
     async fn chat_with(
         &self,
         call: MessagesForwardCall,
-        logging: Option<Arc<Mutex<LoggingState>>>,
+        log: Option<&MessagesLog>,
     ) -> Result<MessagesCallAnswer, MessagesFailure> {
-        let model = call.model.clone();
-        let attempt = self.parts.attempt(logging.as_ref());
+        let state = log.map(|binding| &binding.logging.state);
+        let attempt = self.parts.attempt(state);
         let reply =
-            bridge::chat_entry(&self.parts, &self.host, call, logging, attempt.as_ref()).await;
-        let answer = bridge::logging::finish(attempt, reply)
+            bridge::chat_entry(&self.parts, &self.host, &call, state, attempt.as_ref()).await;
+        bridge::logging::finish(attempt, reply)
             .await
-            .map_err(chat_failure)?;
-        Ok(MessagesCallAnswer {
-            answer,
-            source: Arc::new(StreamFacts { model }),
-        })
+            .map(|answer| MessagesCallAnswer {
+                answer,
+                source: Arc::new(StreamFacts { model: call.model }),
+            })
+            .map_err(chat_failure)
     }
 }
 
@@ -233,9 +233,7 @@ impl MessagesDispatcher for LoggedMessages {
     }
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
-        self.gateway
-            .chat_with(call, Some(Arc::clone(&self.log.logging.state)))
-            .await
+        self.gateway.chat_with(call, Some(&self.log)).await
     }
 
     fn redactor(&self) -> &Redactor {

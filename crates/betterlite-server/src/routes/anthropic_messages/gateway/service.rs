@@ -162,8 +162,8 @@ async fn outcome_entry(
         }
         MessagesNativeCallResult::Native(result) => Ok(*result),
         MessagesNativeCallResult::Chat(chat) => {
-            let logging = call.native.logging.clone();
-            bridge::chat_entry(call.parts, &call.native.host, *chat, logging, call.attempt).await
+            let logging = call.native.logging.as_ref();
+            bridge::chat_entry(call.parts, &call.native.host, &chat, logging, call.attempt).await
         }
         MessagesNativeCallResult::Responses(_) => {
             let error = DispatchError::NotBuilt {
