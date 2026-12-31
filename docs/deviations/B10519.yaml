@@ -6,4 +6,7 @@ deviations:
   - what: '_key_management_settings is declared KeyManagementSettings | None, where LiteLLM declares KeyManagementSettings.'
     why: 'LiteLLM''s own gate reads None as the manager turned off, and a user who sets None gets the environment on both packages; the wider annotation lets that assignment type-check.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L384-L395
+  - what: 'A _key_management_settings whose model_dump carries a float or an int past i64 (only possible inside hosted_keys) builds no manager, logs the error and reads the environment, where LiteLLM hands that dump to the manager.'
+    why: 'The dump reads into CustomValue through a serde derive, and CustomValue has no variant a float or a big int can land in. A hand-written conversion would mirror B10461''s opposite one, and the similarity check rejects the pair. No KeyManagementSettings field is a number.'
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/secret_manager_handler.py#L210-L214
 kept_bugs: []

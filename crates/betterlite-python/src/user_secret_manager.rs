@@ -3,7 +3,7 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_pyhost::call_error::PythonError;
 use betterlite_pyhost::json_values::JsonValue;
-use betterlite_secret_managers::custom_interface::{CustomParams, CustomValue};
+use betterlite_secret_managers::custom_interface::CustomParams;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
@@ -182,13 +182,9 @@ fn parse_system(value: &str) -> Result<KeyManagementSystem, UserManagerError> {
 fn read_dump(dump: &str) -> Result<DumpParts, UserManagerError> {
     let fields: SettingsDump =
         serde_json::from_str(dump).map_err(|source| UserManagerError::Settings { source })?;
-    let entries: BTreeMap<String, JsonValue> =
-        serde_json::from_str(dump).map_err(|source| UserManagerError::Settings { source })?;
     // LiteLLM hands the custom manager the whole model_dump
-    let optional_params: CustomParams = entries
-        .into_iter()
-        .map(|(name, value)| (name, CustomValue::from(value)))
-        .collect();
+    let optional_params: CustomParams =
+        serde_json::from_str(dump).map_err(|source| UserManagerError::Settings { source })?;
     // a name is a str, so an item of another type never matches one
     let hosted_keys = fields.hosted_keys.map(|keys| {
         keys.iter()

@@ -5,6 +5,7 @@ use std::pin::Pin;
 
 use betterlite_pyhost::json_values::JsonValue;
 use secrecy::SecretString;
+use serde::Deserialize;
 
 pub type CustomSecretFuture<'borrowed, T> =
     Pin<Box<dyn Future<Output = Result<T, CustomSecretError>> + Send + 'borrowed>>;
@@ -12,11 +13,14 @@ pub type CustomSecretFuture<'borrowed, T> =
 pub type CustomParams = BTreeMap<String, CustomValue>;
 pub type CustomResponse = BTreeMap<String, CustomValue>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// a KeyManagementSettings model_dump reads into this; a float or an int past i64 has no variant
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
 pub enum CustomValue {
     Null,
     Bool(bool),
     Integer(i64),
+    #[serde(skip_deserializing)]
     Number(String),
     String(String),
     Array(Vec<Self>),
@@ -39,27 +43,6 @@ impl From<&CustomValue> for JsonValue {
                 entries
                     .iter()
                     .map(|(name, item)| (name.clone(), Self::from(item)))
-                    .collect(),
-            ),
-        }
-    }
-}
-
-// a KeyManagementSettings model_dump, read back into the values a custom manager's optional_params carry
-impl From<JsonValue> for CustomValue {
-    fn from(value: JsonValue) -> Self {
-        match value {
-            JsonValue::Null => Self::Null,
-            JsonValue::Bool(flag) => Self::Bool(flag),
-            JsonValue::Number(number) => number
-                .as_i64()
-                .map_or_else(|| Self::Number(number.to_string()), Self::Integer),
-            JsonValue::String(text) => Self::String(text),
-            JsonValue::Array(items) => Self::Array(items.into_iter().map(Self::from).collect()),
-            JsonValue::Object(entries) => Self::Object(
-                entries
-                    .into_iter()
-                    .map(|(name, item)| (name, Self::from(item)))
                     .collect(),
             ),
         }

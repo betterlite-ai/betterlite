@@ -14,8 +14,10 @@ use secrecy::SecretString;
 
 use super::error::UserManagerError;
 
+const AZURE_READ: &str = "get_secret";
 const GOOGLE_SECRET_READ: &str = "get_secret_from_google_secret_manager";
 const SYNC_READ: &str = "sync_read_secret";
+const DECRYPT: &str = "decrypt";
 
 // the user's secret_manager_client, called with the method and arguments LiteLLM's handler uses for its branch
 pub(crate) struct PythonClient {
@@ -23,18 +25,68 @@ pub(crate) struct PythonClient {
     pub(crate) kms_resource_name: Option<String>,
 }
 
+// what each branch of LiteLLM's handler hands the object and which part of the answer it reads
+enum Call<'input> {
+    Azure(&'input str),
+    GoogleSecret(&'input str),
+    Reader(&'input str),
+    GoogleKms(&'input [u8]),
+    AwsKms(&'input [u8]),
+}
+
+impl PythonClient {
+    fn answer<'py>(
+        &self,
+        py: Python<'py>,
+        call: Call<'_>,
+    ) -> Result<Bound<'py, PyAny>, UserManagerError> {
+        let object = self.object.bind(py);
+        let keywords = PyDict::new(py);
+        let (method, answer) = match call {
+            Call::Azure(name) => (
+                AZURE_READ,
+                object
+                    .call_method1(AZURE_READ, (name,))
+                    .and_then(|secret| secret.getattr("value")),
+            ),
+            Call::GoogleSecret(name) => (
+                GOOGLE_SECRET_READ,
+                object.call_method1(GOOGLE_SECRET_READ, (name,)),
+            ),
+            Call::Reader(name) => (
+                SYNC_READ,
+                keywords
+                    .set_item("secret_name", name)
+                    .and_then(|()| object.call_method(SYNC_READ, (), Some(&keywords))),
+            ),
+            // LiteLLM passes _google_kms_resource_name as it is, so an unset one reaches the client as None
+            Call::GoogleKms(ciphertext) => {
+                let fields = PyDict::new(py);
+                let plaintext = fields
+                    .set_item("name", self.kms_resource_name.as_deref())
+                    .and_then(|()| fields.set_item("ciphertext", PyBytes::new(py, ciphertext)))
+                    .and_then(|()| keywords.set_item("request", &fields))
+                    .and_then(|()| object.call_method(DECRYPT, (), Some(&keywords)))
+                    .and_then(|response| response.getattr("plaintext"));
+                (DECRYPT, plaintext)
+            }
+            Call::AwsKms(blob) => (
+                DECRYPT,
+                keywords
+                    .set_item("CiphertextBlob", PyBytes::new(py, blob))
+                    .and_then(|()| object.call_method(DECRYPT, (), Some(&keywords)))
+                    .and_then(|response| response.get_item("Plaintext")),
+            ),
+        };
+        raised(py, method, answer)
+    }
+}
+
 impl AzureKeyVaultClient for PythonClient {
     fn get_secret(&self, secret_name: &str) -> Result<AzureSecret, AzureKeyVaultError> {
-        Python::attach(|py| {
-            let secret = self
-                .object
-                .bind(py)
-                .call_method1("get_secret", (secret_name,))
-                .and_then(|answer| answer.getattr("value"));
-            answer_text("get_secret", &raised(py, "get_secret", secret)?)
-        })
-        .map(|value| AzureSecret { value })
-        .map_err(|error| AzureKeyVaultError::Transport(io::Error::other(error)))
+        Python::attach(|py| answer_text(AZURE_READ, &self.answer(py, Call::Azure(secret_name))?))
+            .map(|value| AzureSecret { value })
+            .map_err(|error| AzureKeyVaultError::Transport(io::Error::other(error)))
     }
 }
 
@@ -44,59 +96,28 @@ impl GoogleKmsClient for PythonClient {
     }
 
     fn decrypt(&self, request: GoogleKmsDecryptRequest<'_>) -> Result<Vec<u8>, GoogleKmsError> {
-        // LiteLLM passes _google_kms_resource_name as it is, so an unset one reaches the client as None
-        let GoogleKmsDecryptRequest {
-            name: _,
-            ciphertext,
-        } = request;
-        Python::attach(|py| {
-            let fields = PyDict::new(py);
-            let keywords = PyDict::new(py);
-            let plaintext = fields
-                .set_item("name", self.kms_resource_name.as_deref())
-                .and_then(|()| fields.set_item("ciphertext", PyBytes::new(py, ciphertext)))
-                .and_then(|()| keywords.set_item("request", &fields))
-                .and_then(|()| {
-                    self.object
-                        .bind(py)
-                        .call_method("decrypt", (), Some(&keywords))
-                })
-                .and_then(|response| response.getattr("plaintext"));
-            answer_bytes("decrypt", &raised(py, "decrypt", plaintext)?)
-        })
-        .map_err(|error| GoogleKmsError::Transport(io::Error::other(error)))
+        let ciphertext = request.ciphertext;
+        Python::attach(|py| answer_bytes(&self.answer(py, Call::GoogleKms(ciphertext))?))
+            .map_err(|error| GoogleKmsError::Transport(io::Error::other(error)))
     }
 }
 
 impl AwsKmsClient for PythonClient {
     fn decrypt(&self, ciphertext_blob: &[u8]) -> Result<Vec<u8>, AwsKmsError> {
-        Python::attach(|py| {
-            let keywords = PyDict::new(py);
-            let plaintext = keywords
-                .set_item("CiphertextBlob", PyBytes::new(py, ciphertext_blob))
-                .and_then(|()| {
-                    self.object
-                        .bind(py)
-                        .call_method("decrypt", (), Some(&keywords))
-                })
-                .and_then(|response| response.get_item("Plaintext"));
-            answer_bytes("decrypt", &raised(py, "decrypt", plaintext)?)
-        })
-        .map_err(|error| AwsKmsError::Client(io::Error::other(error)))
+        Python::attach(|py| answer_bytes(&self.answer(py, Call::AwsKms(ciphertext_blob))?))
+            .map_err(|error| AwsKmsError::Client(io::Error::other(error)))
     }
 }
 
 impl GoogleSecretManagerClient for PythonClient {
+    // ast-grep-ignore: no-long-names
     fn get_secret_from_google_secret_manager(
         &self,
         secret_name: &str,
     ) -> Result<Option<SecretString>, GoogleSecretManagerError> {
         Python::attach(|py| {
-            let secret = self
-                .object
-                .bind(py)
-                .call_method1(GOOGLE_SECRET_READ, (secret_name,));
-            answer_text(GOOGLE_SECRET_READ, &raised(py, GOOGLE_SECRET_READ, secret)?)
+            let secret = self.answer(py, Call::GoogleSecret(secret_name))?;
+            answer_text(GOOGLE_SECRET_READ, &secret)
         })
         .map_err(|error| GoogleSecretManagerError::Request(io::Error::other(error)))
     }
@@ -106,15 +127,7 @@ impl GoogleSecretManagerClient for PythonClient {
 impl SyncSecretReader for PythonClient {
     fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
         let read = Python::attach(|py| {
-            let keywords = PyDict::new(py);
-            let secret = keywords
-                .set_item("secret_name", secret_name)
-                .and_then(|()| {
-                    self.object
-                        .bind(py)
-                        .call_method(SYNC_READ, (), Some(&keywords))
-                });
-            answer_text(SYNC_READ, &raised(py, SYNC_READ, secret)?)
+            answer_text(SYNC_READ, &self.answer(py, Call::Reader(secret_name))?)
         });
         read.unwrap_or_else(|error| {
             tracing::error!(error = %error, "the secret manager read failed");
@@ -152,16 +165,13 @@ pub(super) fn answer_text(
         })
 }
 
-fn answer_bytes(
-    method: &'static str,
-    answer: &Bound<'_, PyAny>,
-) -> Result<Vec<u8>, UserManagerError> {
-    answer
-        .cast::<PyBytes>()
-        .map(|bytes| bytes.as_bytes().to_vec())
-        .map_err(|_not_bytes| UserManagerError::Answer {
-            method,
+fn answer_bytes(answer: &Bound<'_, PyAny>) -> Result<Vec<u8>, UserManagerError> {
+    let Ok(bytes) = answer.cast::<PyBytes>() else {
+        return Err(UserManagerError::Answer {
+            method: DECRYPT,
             type_name: answer.get_type().to_string(),
             expected: "bytes",
-        })
+        });
+    };
+    Ok(bytes.as_bytes().to_vec())
 }

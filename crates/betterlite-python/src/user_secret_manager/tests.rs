@@ -138,7 +138,7 @@ const FROM_MANAGER: &str = "from-manager";
 // base64 of cipher-text
 const CIPHER_TEXT: &str = "Y2lwaGVyLXRleHQ=";
 const READ_ONLY: &str = r#"{"access_mode":"read_only"}"#;
-const CUSTOM_DUMP: &str = r#"{"access_mode":"read_only","primary_secret_name":"primary","count":3,"ratio":0.5,"big":18446744073709551615,"tags":{"team":"a"},"hosted_keys":null,"flags":[true,null,"x"]}"#;
+const CUSTOM_DUMP: &str = r#"{"access_mode":"read_only","primary_secret_name":"primary","count":3,"below":-4,"tags":{"team":"a"},"hosted_keys":null,"flags":[true,null,"x"]}"#;
 
 #[derive(Clone, Copy)]
 enum Answer {
@@ -506,6 +506,11 @@ async fn user_manager_unread_systems(#[case] system: &'static str, #[case] class
 #[case::unknown_system(Some("vault"), Some("{}"))]
 #[case::not_a_dump(Some("hashicorp_vault"), Some("[]"))]
 #[case::wrong_mode(Some("hashicorp_vault"), Some(r#"{"access_mode":"read"}"#))]
+#[case::float_in_dump(Some("hashicorp_vault"), Some(r#"{"hosted_keys":["NAME",0.5]}"#))]
+#[case::int_past_i64(
+    Some("hashicorp_vault"),
+    Some(r#"{"hosted_keys":[18446744073709551615]}"#)
+)]
 fn user_manager_inputs_outside_the_types_build_no_state(
     #[case] system: Option<&'static str>,
     #[case] settings: Option<&'static str>,
