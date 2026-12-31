@@ -1,6 +1,7 @@
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::routes::team_activity::routed::read_activity;
 use axum::extract::{Extension, RawQuery};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -12,25 +13,24 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
-use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::user_activity::error::UserActivityError;
 use betterlite_server_management::user_activity::get_user_daily_activity;
-use betterlite_server_management::user_activity::metadata::UserMetadataResolver;
+use betterlite_server_management::user_activity::metadata::{
+    PostgresUserRows, UserMetadataResolver, UserRows, UserRowsFuture,
+};
 use betterlite_server_management::user_activity::pages::{
     PageFailure, UserActivityPageRequest, UserActivityPages,
 };
 use betterlite_server_management::user_activity::query::{self, QueryIssue, UserActivityQuery};
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::read::{
-    DailyActivityPageRequest, EntityMetadataResolver, PageCallbacks, get_daily_activity,
+    DailyActivityPageRequest, EntityMetadataFuture, EntityMetadataResolver, PageCallbacks,
 };
 use betterlite_server_spend::daily_activity::pages::record::DailySpendRecord;
-use betterlite_server_spend::daily_activity::recovery::repository::daily_activity_repository;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 use serde::Serialize;
 
@@ -75,7 +75,6 @@ async fn user_activity(
         }
     };
     let pages = SpendPages {
-        history: Arc::new(SpendLogHistory::default()),
         stores: routed_stores(&state),
     };
     Box::pin(wrapped(&auth, &query, &pages)).await
@@ -134,7 +133,6 @@ fn finish(result: Result<DailySpendPage, UserActivityError>) -> Response {
 }
 
 struct SpendPages {
-    history: Arc<SpendLogHistory>,
     stores: Option<RoutedStores>,
 }
 
@@ -145,43 +143,67 @@ impl UserActivityPages for SpendPages {
         &self,
         database: &PostgresStore,
         request: &UserActivityPageRequest,
-        users: UserMetadataResolver,
+        _users: UserMetadataResolver,
     ) -> impl Future<Output = Result<Self::Page, PageFailure>> + Send {
-        let history = Arc::clone(&self.history);
-        // the service hands in stores.writer, so only a route without stores wraps the store it gets
         let stores = self
             .stores
             .clone()
             .unwrap_or_else(|| RoutedStores::writer_only(Arc::new(database.clone())));
         async move {
-            let (writer, reader) =
-                stores
-                    .sessions()
-                    .await
-                    .map_err(|error| PageFailure::Failed {
-                        message: error.to_string(),
-                    })?;
-            let repository = daily_activity_repository(
-                PostgresDailyActivityDatabase {
-                    writer: &writer,
-                    reader: reader.as_ref(),
-                },
-                stores.writer.as_ref().clone(),
-                history,
-            );
-            let resolve = move |records: &[DailySpendRecord]| {
-                users.clone().resolve(
-                    records
-                        .iter()
-                        .map(|record| record.entity_id.clone())
-                        .collect(),
-                )
-            };
+            let users = Arc::new(PageUsers {
+                stores,
+                failure: Mutex::new(None),
+            });
+            let resolve = Arc::clone(&users).resolver();
             let daily_args = page_request(request, &resolve);
-            get_daily_activity(&repository, &daily_args)
+            let page = read_activity(&users.stores, &daily_args)
                 .await
-                .map_err(page_failure)
+                .map_err(page_failure)?;
+            let failure = users
+                .failure
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            failure.map_or(Ok(page), Err)
         }
+    }
+}
+
+// The management service supplies a fixed-store resolver, but the page callback runs after both row queries.
+struct PageUsers {
+    stores: RoutedStores,
+    failure: Mutex<Option<PageFailure>>,
+}
+
+impl PageUsers {
+    fn resolver(self: Arc<Self>) -> impl Fn(&[DailySpendRecord]) -> EntityMetadataFuture {
+        let users = UserMetadataResolver::new(self);
+        move |records| {
+            users.clone().resolve(
+                records
+                    .iter()
+                    .map(|record| record.entity_id.clone())
+                    .collect(),
+            )
+        }
+    }
+}
+
+impl UserRows for PageUsers {
+    fn users_by_id(&self, ids: &[String]) -> UserRowsFuture<'_> {
+        let user_ids = ids.to_vec();
+        Box::pin(async move {
+            let rows = PostgresUserRows {
+                store: self.stores.read_target().clone(),
+            };
+            // The callback can return only metadata, so forward lookup errors through the page result.
+            rows.users_by_id(&user_ids).await.inspect_err(|error| {
+                *self.failure.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(PageFailure::Failed {
+                        message: error.to_string(),
+                    });
+            })
+        })
     }
 }
 
@@ -255,3 +277,5 @@ fn validation(issues: Vec<QueryIssue>) -> Response {
 struct ErrorText {
     error: String,
 }
+
+mod tests;
