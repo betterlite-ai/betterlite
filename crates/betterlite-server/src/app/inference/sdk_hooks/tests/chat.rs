@@ -178,6 +178,7 @@ impl DeploymentHook for Probe {
             .push(request.get(depth).cloned());
         let mut modified = request.clone();
         modified.insert("temperature".to_owned(), Json::Null);
+        modified.shift_remove("model_info");
         match self.mode {
             Mode::Stream => {
                 modified.insert("stream".to_owned(), Json::Bool(false));

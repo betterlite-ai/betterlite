@@ -81,9 +81,14 @@ impl GatewayContinuation<'_> {
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
         let deployment = self.deployment.clone();
+        let mut dispatch = request.clone();
+        dispatch.entry("model_info".to_owned()).or_insert_with(|| {
+            let id = Json::Text(deployment.model_id.clone());
+            Json::Object(RequestMap::from([("id".to_owned(), id)]))
+        });
         let sent = self
             .target
-            .dispatch(request.clone(), self.logging, attempt, deployment)
+            .dispatch(dispatch, self.logging, attempt, deployment)
             .await?;
         let CallOutcome::Response(body) = &sent else {
             return Ok(sent);
