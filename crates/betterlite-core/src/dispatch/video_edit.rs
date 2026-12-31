@@ -10,6 +10,8 @@ use crate::api::video_router_calls::route::{
     VideoRoute, VideoRouteInput, VideoRouteView, plan_video_route,
 };
 use crate::api::video_router_calls::types::{VideoCallKind, VideoReply};
+use crate::api::video_router_calls::user_config::{USER_CONFIG, user_calls};
+use crate::dispatch::llm_passthrough::route::RouteFlag;
 use crate::operation::video_edit::{Job, VideoEditRequest, VideoEditResult};
 
 pub(super) mod tests;
@@ -32,23 +34,11 @@ pub(super) async fn route(
     job: Job,
     kind: VideoCallKind,
 ) -> Result<VideoReply, VideoRouterError> {
+    let chosen = choose_route(&request, kind);
     let mut args = request.args;
-    let input = VideoRouteInput {
-        kind,
-        model: args.fields.get("model").and_then(JsonValue::as_str),
-        team_id: request.team.as_deref(),
-        is_proxy_admin_without_team: request.admin && request.team.is_none(),
-        has_api_key_or_base: args.fields.contains_key("api_key")
-            || args.fields.contains_key("api_base"),
-        user_model: request.user_model.as_deref(),
-    };
-    let view = request
-        .routing
-        .as_ref()
-        .map(|ports| -> &dyn VideoRouteView { ports.view.as_ref() });
-    match plan_video_route(&input, view) {
-        VideoRoute::Direct => job.direct(request.direct.as_ref(), args).await,
-        VideoRoute::NotFound { model } => Err(VideoRouterError::not_found(kind, &model)),
+    let (calls, model) = match chosen {
+        VideoRoute::Direct => return job.direct(request.direct.as_ref(), args).await,
+        VideoRoute::NotFound { model } => return Err(VideoRouterError::not_found(kind, &model)),
         VideoRoute::Router {
             model,
             specific_deployment,
@@ -59,12 +49,35 @@ pub(super) async fn route(
             args.specific_deployment = specific_deployment;
             args.fields
                 .insert("model".to_owned(), JsonValue::from(model.clone()));
-            match job {
-                Job::Edit => ports.calls.avideo_edit(&model, args).await,
-                Job::Extension => ports.calls.avideo_extension(&model, args).await,
-            }
+            (ports.calls, model)
         }
+        VideoRoute::UserConfig { model } => {
+            (user_calls(request.users.as_ref(), &mut args).await?, model)
+        }
+    };
+    match job {
+        Job::Edit => calls.avideo_edit(&model, args).await,
+        Job::Extension => calls.avideo_extension(&model, args).await,
     }
+}
+
+fn choose_route(request: &VideoEditRequest, kind: VideoCallKind) -> VideoRoute {
+    let args = &request.args;
+    let input = VideoRouteInput {
+        kind,
+        model: args.fields.get("model").and_then(JsonValue::as_str),
+        team_id: request.team.as_deref(),
+        is_proxy_admin_without_team: request.admin && request.team.is_none(),
+        has_api_key_or_base: args.fields.contains_key("api_key")
+            || args.fields.contains_key("api_base"),
+        has_user_config: RouteFlag(args.fields.contains_key(USER_CONFIG)),
+        user_model: request.user_model.as_deref(),
+    };
+    let view = request
+        .routing
+        .as_ref()
+        .map(|ports| -> &dyn VideoRouteView { ports.view.as_ref() });
+    plan_video_route(&input, view)
 }
 
 pub(super) fn rejected(error: VideoRouterError) -> DispatchError {

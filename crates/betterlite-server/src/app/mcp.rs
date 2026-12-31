@@ -39,7 +39,9 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     let oauth = oauth_routes::router(&mcp, state);
     let serve = from_fn_with_state(mcp.oauth.flows.0.auth.form.deadline, oauth_routes::serve);
     let auth = from_fn_with_state(Arc::clone(state), oauth_routes::key_for_introspection);
-    router.merge(oauth.route_layer(auth).route_layer(serve))
+    router
+        .merge(oauth.route_layer(auth).route_layer(serve))
+        .merge(oauth_browser::router(&mcp, state))
 }
 
 pub async fn start(state: &Arc<ServerState>) {
