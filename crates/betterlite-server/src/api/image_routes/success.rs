@@ -10,6 +10,7 @@ use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
+use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_core::operation::{CallResult, Entry, Operation};
@@ -66,10 +67,10 @@ pub(super) async fn execute(
     operation: Operation,
     answer: &Answer<'_>,
 ) -> Response {
-    let result = dispatch(state, operation, answer).await.map(|mut reply| {
-        // Only the price from generation metadata may reach the client, and hooks receive the public body.
-        let price = if let Json::Object(body) = &mut reply
-            && let Some(Json::Object(mut hidden)) = body.shift_remove("_hidden_params")
+    let dispatched = answer.dispatch(&state.dispatch, operation).await;
+    let result = dispatched.map(|(reply, metadata)| {
+        // Generation exposes only the price from its additional headers.
+        let price = if let Some(Json::Object(mut hidden)) = metadata
             && let Some(Json::Object(mut headers)) = hidden.shift_remove("additional_headers")
         {
             headers.shift_remove(RESPONSE_COST_HEADER)
@@ -82,38 +83,39 @@ pub(super) async fn execute(
     respond(state, answer, result, &headers, CallType::AimageGeneration).await
 }
 
-pub(super) async fn dispatch(
-    state: &ImageState,
-    mut operation: Operation,
-    answer: &Answer<'_>,
-) -> Result<Json, DispatchError> {
-    let context = CallContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    });
-    if answer.deployment.litellm_model.starts_with("openrouter/") {
-        if let Operation::ImageGeneration(call) = &mut operation {
-            answer.apply_defaults(&mut call.optional_params);
-        } else if let Operation::ImageEdit(call) = &mut operation {
-            answer.apply_defaults(&mut call.options);
-        }
-    }
-    let entry = operation.entry();
-    let result = state.dispatch.execute(operation, &context).await?;
-    match (entry, result) {
-        (Entry::ImageGeneration, CallResult::ImageGeneration(generated)) => Ok(generated.body),
-        (Entry::ImageEdit, CallResult::ImageEdit(mut edited)) => {
-            // OpenAI-compatible replies can carry arbitrary fields. Only the edit port can supply headers.
-            if let Json::Object(body) = &mut edited.body {
-                body.shift_remove("_hidden_params");
+impl Answer<'_> {
+    pub(super) async fn dispatch(
+        &self,
+        dispatch: &Dispatch,
+        mut operation: Operation,
+    ) -> Result<(Json, Option<Json>), DispatchError> {
+        let context = CallContext::start(CallInputs {
+            now: SystemTime::now,
+            id: Uuid::new_v4,
+            deadline: None,
+            privacy: false,
+        });
+        if self.deployment.litellm_model.starts_with("openrouter/") {
+            if let Operation::ImageGeneration(call) = &mut operation {
+                self.apply_defaults(&mut call.optional_params);
+            } else if let Operation::ImageEdit(call) = &mut operation {
+                self.apply_defaults(&mut call.options);
             }
-            Ok(edited.body)
         }
-        _other => Err(DispatchError::NotBuilt {
-            entry: answer.entry,
-        }),
+        let entry = operation.entry();
+        let result = dispatch.execute(operation, &context).await?;
+        let mut reply = match (entry, result) {
+            (Entry::ImageGeneration, CallResult::ImageGeneration(generated)) => generated.body,
+            (Entry::ImageEdit, CallResult::ImageEdit(edited)) => edited.body,
+            _other => return Err(DispatchError::NotBuilt { entry: self.entry }),
+        };
+        // Both the success hooks and the client must see only the public reply.
+        let metadata = if let Json::Object(body) = &mut reply {
+            body.shift_remove("_hidden_params")
+        } else {
+            None
+        };
+        Ok((reply, metadata))
     }
 }
 

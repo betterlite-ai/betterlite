@@ -27,8 +27,7 @@ use crate::request_form::decode_request_form;
 
 use super::edit_outbound::EditCall;
 use super::success::{
-    Answer, deployment_or_failure, dispatch, failure_response, optional_fields, reported_cost,
-    respond,
+    Answer, deployment_or_failure, failure_response, optional_fields, reported_cost, respond,
 };
 use super::{ImageState, Incoming, error, read};
 
@@ -153,9 +152,10 @@ async fn finish(
         call_id: incoming.call_id.as_str(),
         entry: "image_edit",
     };
-    let dispatched = dispatch(state, operation, &answer).await;
+    let dispatched = answer.dispatch(&state.dispatch, operation).await;
+    // Compatible providers can put arbitrary fields in the body. Only the edit port supplies trusted headers.
     let (headers, price) = edit_headers(&calls, deployment);
-    let result = dispatched.map(|body| (body, price));
+    let result = dispatched.map(|(body, _metadata)| (body, price));
     respond(state, &answer, result, &headers, CallType::AimageEdit).await
 }
 
