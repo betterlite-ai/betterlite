@@ -244,15 +244,14 @@ async fn router_upload_fallback() {
         &format!("http://{}/v1", upstream.address),
         "num_retries: 0, fallbacks: [{whisper: [token-billed]}]",
     );
-    let response = routes
-        .oneshot(authenticated_request(TRANSCRIPT, AUTH))
-        .await
-        .unwrap();
+    let clip = one_second_wav();
+    let response = routes.oneshot(upload(&clip)).await.unwrap();
     let requests = upstream.finish().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests[0].body.contains("whisper-1"));
     assert!(requests[1].body.contains("gpt-4o-transcribe"));
-    assert!(requests.iter().all(|sent| sent.body.contains("RIFF-wav")));
+    let wave = str::from_utf8(&clip).unwrap();
+    assert!(requests.iter().all(|sent| sent.body.contains(wave)));
     assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
     assert_eq!(response.headers()["x-litellm-model-id"], "alternate");
     assert_eq!(price(&response), Decimal::new(4, 4));
@@ -618,6 +617,13 @@ model_list:
     }
 }
 
+fn one_second_wav() -> Vec<u8> {
+    // Mono 8-bit PCM at 1024 Hz, with 1024 samples.
+    let mut clip = b"RIFF\x24\x04\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\0\x04\0\0\0\x04\0\0\x01\0\x08\0data\0\x04\0\0".to_vec();
+    clip.extend([0_u8; 1024]);
+    clip
+}
+
 #[rstest]
 #[case::no_duration(r#"{"text":"one second"}"#, 1, None)]
 #[case::zero_tokens(
@@ -630,6 +636,7 @@ model_list:
     1,
     None
 )]
+#[case::reported_zero(r#"{"text":"one second","duration":0}"#, 0, Some(0))]
 #[case::reported(
     r#"{"text":"one second","duration":3,"usage":{"type":"duration","seconds":2}}"#,
     3,
@@ -643,10 +650,7 @@ async fn router_measures_wav(
 ) {
     let upstream = serve_each(vec![reply("200 OK", &JSON, transcript)]).unwrap();
     let (_state, routes) = app(&format!("http://{}/v1", upstream.address), "num_retries: 0");
-    // Mono 8-bit PCM at 1024 Hz, with 1024 samples.
-    let mut clip = b"RIFF\x24\x04\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\0\x04\0\0\0\x04\0\0\x01\0\x08\0data\0\x04\0\0".to_vec();
-    clip.extend([0_u8; 1024]);
-    let response = routes.oneshot(upload(&clip)).await.unwrap();
+    let response = routes.oneshot(upload(&one_second_wav())).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(price(&response), Decimal::new(seconds, 4));
     let body = body_json(response).await;
