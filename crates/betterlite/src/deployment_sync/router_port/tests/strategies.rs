@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
-use std::future::ready;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,8 +28,8 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use tokio::runtime::Handle;
-use tokio::task::JoinSet;
+use tokio::sync::oneshot;
+use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::timeout;
 
 use super::{
@@ -183,11 +182,29 @@ fn unset_slot_waits_for_start() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn write_yields_the_worker() {
-    let (_state, port) = installed().await;
-    let handle = Handle::current();
-    let candidate = adaptive("bandit", "db");
-    let write = reconcile(|| handle.block_on(ready(candidate)));
-    assert!(port.upsert_deployment(write));
+    let (state, port) = installed().await;
+    let router = state.shared.router.get().unwrap();
+    let (locked, holding) = oneshot::channel();
+    let (progressed, progress) = mpsc::channel();
+    let holder = spawn_blocking(move || {
+        let registry = router.registry.lock().unwrap();
+        locked.send(()).unwrap();
+        let yielded = progress.recv_timeout(Duration::from_secs(5)).is_ok();
+        drop(registry);
+        yielded
+    });
+    holding.await.unwrap();
+    let (started, writing) = oneshot::channel();
+    let write = tokio::spawn(async move {
+        started.send(()).unwrap();
+        port.upsert_deployment(adaptive("bandit", "db"))
+    });
+    writing.await.unwrap();
+    let probe = tokio::spawn(async move { progressed.send(()) });
+    let yielded = holder.await.unwrap();
+    assert!(write.await.unwrap());
+    let _delivered = probe.await.unwrap();
+    assert!(yielded);
 }
 
 #[rstest]
