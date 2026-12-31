@@ -1,5 +1,7 @@
 use std::mem;
 
+use betterlite_context::bedrock_model::get_bedrock_base_model;
+use betterlite_models::model_catalog_keys::strip_model_name;
 use betterlite_models::params::classification::CHAT_STANDARD_PARAMETER_NAMES;
 use betterlite_models::params::{CallType, ParameterError, ParameterPolicy, map_listed_parameters};
 use serde_json::Value;
@@ -25,7 +27,7 @@ pub fn uses_model_policy(
         || request.logprobs.is_some()
         || matches!(
             select_policy(model, catalog),
-            ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search
+            ReasoningPolicy::OSeries | ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search
         )
 }
 
@@ -43,9 +45,17 @@ where
     let base = hint.as_ref().and_then(Value::as_str);
     // Name checks read the hint as given, and catalog flags read the row its alias names.
     let canonical = base.and_then(|name| {
-        [Some(name), name.strip_prefix("openai/")]
-            .into_iter()
-            .flatten()
+        let split = name.strip_prefix("openai/").unwrap_or(name);
+        let stripped = strip_model_name(split, Some("openai"), get_bedrock_base_model);
+        let candidates = [
+            format!("openai/{split}"),
+            name.to_owned(),
+            split.to_owned(),
+            format!("openai/{stripped}"),
+            stripped,
+        ];
+        candidates
+            .iter()
             .filter_map(|key| (&config.flags).resolve_provider(key))
             .find(|entry| entry.provider.is_empty() || entry.provider == "openai")
     });
@@ -150,6 +160,7 @@ async fn mapped_fields(
     policy: &ParameterPolicy,
 ) -> Result<Object, ParameterError> {
     let mut mapped = Object::new();
+    let given: Vec<String> = input.keys().cloned().collect();
     let drop_params = DropParams {
         global: false,
         request: policy.drop_params,
@@ -184,9 +195,11 @@ async fn mapped_fields(
         model: config.model.to_owned(),
         names: vec![error.to_string()],
     })?;
-    // The mappers consume what they rewrite, so only untouched supported or allowlisted inputs are copied.
+    let kept = |name: &String| native.contains(name) || policy.allowed_openai_params.contains(name);
+    // The mapper reads bare catalog rows, so a copied input must also be on the deployment's own list; a name it generated stays.
+    mapped.retain(|name, _| kept(name) || !given.contains(name));
     for (name, value) in input {
-        if native.contains(&name) || policy.allowed_openai_params.contains(&name) {
+        if kept(&name) {
             mapped.entry(name).or_insert(value);
         }
     }

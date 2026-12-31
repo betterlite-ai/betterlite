@@ -485,6 +485,8 @@ async fn gpt5_sampling_checked_without_logprobs() {
 #[rstest]
 #[case::bare("gpt-5-hint")]
 #[case::qualified("openai/gpt-5-hint")]
+#[case::dated_qualified("openai/gpt-5-hint-2026-01-02")]
+#[case::dated_bare("gpt-5-hint-2026-01-02")]
 #[tokio::test]
 async fn openai_alias_admits_logprobs_without_mapping(#[case] hint: &str) {
     let answer = reply(
@@ -515,22 +517,59 @@ async fn openai_alias_admits_logprobs_without_mapping(#[case] hint: &str) {
 }
 
 #[rstest]
+#[case::qualified_disabled(false, false)]
+#[case::qualified_enabled(true, true)]
+#[tokio::test]
+async fn openai_o_series_reads_the_qualified_schema_flag(
+    #[case] qualified: bool,
+    #[case] forwarded: bool,
+) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_CHAT_REPLY,
+    );
+    let served = serve_http(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app("openai/o3-mini", served.address, "").await;
+    let catalog = format!(
+        r#"{{
+        "openai/o3-mini":{{"litellm_provider":"openai","mode":"chat","supports_response_schema":{qualified}}},
+        "o3-mini":{{"litellm_provider":"openai","mode":"chat","supports_response_schema":true}},
+        "gpt-4o":{{"litellm_provider":"openai","mode":"chat","supports_response_schema":true}}
+    }}"#
+    );
+    let snapshot = super::azure::catalog_snapshot(&catalog);
+    state.executor.model_cost.store(snapshot);
+    let body = r#"{"model":"routed","prompt":"hi","base_model":"gpt-4o",
+        "response_format":{"type":"json_object"},"allowed_openai_params":[],"drop_params":false}"#;
+    let payload = sent_json(exchange(app, posted("/v1/completions", body), served).await);
+    assert_eq!(
+        payload.get("response_format").is_some(),
+        forwarded,
+        "{payload}"
+    );
+    assert!(payload.get("base_model").is_none());
+}
+
+#[rstest]
 #[case::rejected(false)]
 #[case::dropped(true)]
 #[tokio::test]
 async fn openai_o_series_maps_before_restoring_allowlist(
     #[case] drop_params: bool,
     #[values(false, true)] stream: bool,
+    #[values(None, Some(3_i64))] depth: Option<i64>,
 ) {
     let response = if stream {
         HOSTED_CHAT_STREAM
     } else {
         HOSTED_CHAT_REPLY
     };
+    let logprobs = depth.map_or_else(String::new, |count| format!(r#","logprobs":{count}"#));
     let body = format!(
-        r#"{{"model":"routed","prompt":"hi","stream":{stream},"logprobs":3,"temperature":0.5,
-        "max_tokens":42,"allowed_openai_params":["logprobs","temperature","max_tokens"],
-        "drop_params":{drop_params}}}"#
+        r#"{{"model":"routed","prompt":"hi","stream":{stream},"temperature":0.5,"max_tokens":42,
+        "allowed_openai_params":["logprobs","temperature","max_tokens"],
+        "drop_params":{drop_params}{logprobs}}}"#
     );
     let (result, _test) = text_exchange("stepped", "openai/o3-mini", "", &body, response).await;
     if !drop_params {
@@ -538,7 +577,7 @@ async fn openai_o_series_maps_before_restoring_allowlist(
         return;
     }
     let payload = sent_json(result);
-    assert_eq!(payload["logprobs"], 3_i64);
+    assert_eq!(payload.get("logprobs"), depth.map(JsonValue::from).as_ref());
     assert_eq!(payload["max_completion_tokens"], 42_i64);
     assert!(payload.get("max_tokens").is_none(), "{payload}");
     assert!(payload.get("temperature").is_none(), "{payload}");
