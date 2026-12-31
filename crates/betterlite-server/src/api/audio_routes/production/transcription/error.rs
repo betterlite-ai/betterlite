@@ -6,6 +6,7 @@ use betterlite_core::api::transcription_call::error::{
 use betterlite_core::api::vector_store_http_write::error::BaseLlmException;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_pyhost::host::HostError;
+use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -15,6 +16,8 @@ use super::super::super::calls::{AudioFailure, generic_failure};
 pub(super) enum DispatchFailure {
     #[error(transparent)]
     Http(BaseLlmException),
+    #[error("{0}")]
+    Secret(#[from] SecretTextError),
     #[error("{message}")]
     Provider {
         status: Option<u16>,
@@ -29,7 +32,7 @@ impl TranscriptionDispatchError for DispatchFailure {
         match self {
             Self::Http(source) => Some(source.status_code),
             Self::Provider { status, .. } => *status,
-            Self::Unsupported => None,
+            Self::Secret(_) | Self::Unsupported => None,
         }
     }
 }

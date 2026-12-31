@@ -4,16 +4,19 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr as _;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use tokio::sync::Mutex as AsyncMutex;
 
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::compatible_image_credentials::{Host, Settings};
+use super::Host;
 use betterlite_models::decisions::Json;
 use betterlite_models::image_cost::error::ImageCostError;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use rstest::rstest;
 use rust_decimal::Decimal;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
+
+mod live;
 
 use super::credentials::{complete_url, validate_environment};
 use super::error::{CompatibleImageReplyError, ImageCredentialError, ImageOptionError};
@@ -24,16 +27,15 @@ use crate::api::image_contracts::records::{
     ImageData, ImageHeaders, ImageHttpResponse, ImageParams, ImageResponse,
 };
 
-fn settings(environment: &[(&str, &str)]) -> Settings {
-    let lookup = environment
+fn secrets(environment: &[(&str, &str)]) -> LiveSecrets {
+    let values = environment
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    ConfigLoader { lookup }
-        .load("")
-        .expect("an empty config loads")
-        .sections
-        .compatible_image_credentials
+        .collect();
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(values)),
+    }
 }
 
 fn secret(text: &str) -> SecretString {
@@ -298,14 +300,17 @@ fn flux_request_body_keeps_the_supplied_order() {
 #[case::cometapi_empty_first_alias(Host::CometApi, &[("COMETAPI_BASE_URL", ""), ("COMETAPI_API_BASE", "https://second.example")], None, "https://second.example/v1/images/generations")]
 #[case::cometapi_keeps_v1(Host::CometApi, &[], Some("https://explicit.example/v1"), "https://explicit.example/v1/v1/images/generations")]
 #[case::cometapi_trailing_slashes(Host::CometApi, &[], Some("https://explicit.example//"), "https://explicit.example/v1/images/generations")]
-fn complete_url_resolution(
+#[tokio::test]
+async fn complete_url_resolution(
     #[case] host: Host,
     #[case] environment: &[(&str, &str)],
     #[case] api_base: Option<&str>,
     #[case] expected: &str,
 ) {
     assert_eq!(
-        complete_url(host, &settings(environment), api_base),
+        complete_url(host, &secrets(environment), api_base)
+            .await
+            .unwrap(),
         expected
     );
 }
@@ -321,7 +326,8 @@ fn complete_url_resolution(
 #[case::alternative_cometapi_key(Host::CometApi, &[("COMETAPI_API_KEY", "alternative")], None, "Bearer alternative")]
 #[case::empty_cometapi_primary_falls_through(Host::CometApi, &[("COMETAPI_KEY", ""), ("COMETAPI_API_KEY", "alternative")], None, "Bearer alternative")]
 #[case::empty_explicit_falls_through(Host::CometApi, &[("COMETAPI_KEY", "primary")], Some(""), "Bearer primary")]
-fn key_aliases_and_explicit_precedence(
+#[tokio::test]
+async fn key_aliases_and_explicit_precedence(
     #[case] host: Host,
     #[case] environment: &[(&str, &str)],
     #[case] api_key: Option<&str>,
@@ -330,10 +336,11 @@ fn key_aliases_and_explicit_precedence(
     let supplied = api_key.map(secret);
     let headers = validate_environment(
         host,
-        &settings(environment),
+        &secrets(environment),
         supplied.as_ref(),
         &ImageHeaders::new(),
     )
+    .await
     .expect("a resolved key");
     assert_eq!(
         headers.get("Authorization").map(String::as_str),
@@ -348,8 +355,10 @@ fn key_aliases_and_explicit_precedence(
 #[rstest]
 #[case::aiml(Host::Aiml)]
 #[case::cometapi(Host::CometApi)]
-fn missing_keys_are_credential_errors(#[case] host: Host) {
-    let error = validate_environment(host, &settings(&[]), None, &ImageHeaders::new())
+#[tokio::test]
+async fn missing_keys_are_credential_errors(#[case] host: Host) {
+    let error = validate_environment(host, &secrets(&[]), None, &ImageHeaders::new())
+        .await
         .expect_err("no key anywhere");
     assert!(matches!(
         (host, error),
@@ -358,37 +367,19 @@ fn missing_keys_are_credential_errors(#[case] host: Host) {
     ));
 }
 
-#[test]
-fn environment_key_is_visible_through_the_loader() {
-    let loaded = settings(&[("AIML_API_KEY", "primary"), ("COMETAPI_API_KEY", "comet")]);
-    assert_eq!(
-        loaded
-            .aiml_api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("primary")
-    );
-    assert_eq!(
-        loaded
-            .cometapi_api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("comet")
-    );
-}
-
-#[test]
-fn headers_keep_caller_names_and_overwrite_auth_and_content_type() {
+#[tokio::test]
+async fn headers_keep_caller_names_and_overwrite_auth_and_content_type() {
     let mut headers = ImageHeaders::new();
     headers.insert(String::from("accept"), String::from("text/plain"));
     headers.insert(String::from("Authorization"), String::from("Bearer caller"));
     headers.insert(String::from("Content-Type"), String::from("text/xml"));
     let validated = validate_environment(
         Host::Aiml,
-        &settings(&[("AIML_API_KEY", "env")]),
+        &secrets(&[("AIML_API_KEY", "env")]),
         None,
         &headers,
     )
+    .await
     .expect("a resolved key");
     assert_eq!(
         validated.get("accept").map(String::as_str),

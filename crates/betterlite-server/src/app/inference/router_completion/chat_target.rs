@@ -5,14 +5,13 @@ use std::slice;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_router::router_observations::logged::model_info_id;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
@@ -23,7 +22,7 @@ use super::{RouterPortError, RouterSeam, attempt_exit};
 use crate::app::inference::attempt_logging::AttemptLogging;
 // the fine-tuning executors still stamp their attempt through this path
 pub(in crate::app::inference) use crate::app::inference::attempt_logging::record_attempt;
-use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
+use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
@@ -31,14 +30,12 @@ use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
 use crate::state::ServerState;
 
-// acompletion's async attempt or completion's blocking one; both legs share the target's lookup and state step
 #[derive(Clone, Copy)]
 pub(crate) enum Leg {
     Async,
     Blocking,
 }
 
-// Router._acompletion's litellm.acompletion: the deployment the router picked, called through the gateway's one ChatCalls
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
@@ -108,6 +105,19 @@ impl CallTarget for LoggedTarget {
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
         self.attempt(request, logging, Attempt::Call).await
+    }
+
+    async fn call_for(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<CallOutcome, CallError> {
+        let Some(picker) = for_tools(&self.picker, &request, caller)? else {
+            return self.call(request, logging).await;
+        };
+        let failure = Arc::clone(&self.failure);
+        Self { picker, failure }.call(request, logging).await
     }
 
     async fn retry(
@@ -204,7 +214,6 @@ fn row_of(request: &RequestMap, id: Option<&str>, resolved: Option<String>) -> M
     }
 }
 
-// an invalid deployment raises inside litellm.acompletion, so a row that does not resolve answers resolve_with's error
 fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> CallError {
     let message = error.to_string();
     if let RowError::Setup(setup) = error

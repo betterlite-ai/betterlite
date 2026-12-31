@@ -1,10 +1,10 @@
-use betterlite_config::sections::compatible_image_credentials::Host;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_core::api::bfl::generation::{
     SUPPORTED_OPENAI_PARAMS as BFL_PARAMS, map_openai_params as map_bfl_params,
 };
 use betterlite_core::api::recraft::generation::RecraftImageGenerationConfig;
+use betterlite_openai::compatible_image_hosts::Host;
 use betterlite_openai::compatible_image_hosts::options as compatible;
 use betterlite_openai::local_servers::xinference_image;
 
