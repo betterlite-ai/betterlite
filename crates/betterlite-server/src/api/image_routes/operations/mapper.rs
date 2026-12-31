@@ -174,7 +174,12 @@ impl OptionalParamsMapper for RouteMapper<'_> {
             Self::OpenRouter => merged(input, &optional, |given, mapped| {
                 openrouter_config(model).map_params(given, mapped, drop_params)
             }),
-            Self::Bedrock => bedrock_params(input, &optional, model),
+            Self::Bedrock => match select_family(Some(model)) {
+                Family::Titan => merged(input, &optional, titan::map_openai_params),
+                Family::Nova => merged(input, &optional, nova::map_openai_params),
+                Family::Stability1 => merged(input, &optional, stability1::map_openai_params),
+                Family::Stability3 => Ok(optional),
+            },
         }
     }
 }
@@ -248,16 +253,6 @@ where
     MapperError {
         status_code: 400,
         message: source.to_string(),
-    }
-}
-
-// AmazonStability3Config maps no OpenAI parameter and answers the optional params as given
-fn bedrock_params(given: &Params, optional: &Params, model: &str) -> Result<Params, MapperError> {
-    match select_family(Some(model)) {
-        Family::Titan => merged(given, optional, titan::map_openai_params),
-        Family::Nova => merged(given, optional, nova::map_openai_params),
-        Family::Stability1 => merged(given, optional, stability1::map_openai_params),
-        Family::Stability3 => Ok(optional.clone()),
     }
 }
 
