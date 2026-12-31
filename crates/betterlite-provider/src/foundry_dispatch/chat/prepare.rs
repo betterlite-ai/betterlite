@@ -17,8 +17,8 @@ use super::super::credentials::{Globals, headers_or_global, resolve_key};
 use super::super::route::{self, Route};
 use super::{Call, EXTRA_HEADERS_FIELD};
 use crate::operation::OperationError;
-use crate::prepared::body::chat_request_fields;
-use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
+use crate::prepared::body::{chat_request_fields, headers::insert_sources};
+use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, TextHeaders};
 use crate::transform_retry::TransformRetry;
 
 const API_VERSION_FIELD: &str = "api_version";
@@ -147,18 +147,13 @@ fn wire_parts(call: &Call<'_>) -> Result<(Wire, Option<Headers>), PrepareError> 
     if !call.stream {
         params.insert(String::from("stream"), JsonValue::Bool(false));
     }
-    if let Some(extra) = call.extra_headers {
-        params.insert(
-            String::from(EXTRA_HEADERS_FIELD),
-            JsonValue::Object(
-                extra
-                    .iter()
-                    .map(|(name, value)| (name.clone(), JsonValue::Text(value.clone())))
-                    .collect(),
-            ),
-        );
-    }
-    let extra_headers = take_extra_headers(&mut params)?;
+    let extra_headers = match call.extra_headers {
+        Some(extra) => {
+            params.shift_remove(EXTRA_HEADERS_FIELD);
+            Some(extra.clone())
+        }
+        None => take_extra_headers(&mut params)?,
+    };
     let api_version = text_field(params.shift_remove(API_VERSION_FIELD));
     let optional = object(JsonValue::Object(params))?;
     let parts = Wire {
@@ -263,6 +258,9 @@ fn header_map(headers: &Headers, extra: Option<&Headers>) -> Result<HeaderMap, P
             })?;
         header_value.set_sensitive(true);
         map.insert(header_name, header_value);
+    }
+    if let Some(text) = TextHeaders::current() {
+        insert_sources(&mut map, text.sources())?;
     }
     map.insert(CONTENT_TYPE, HeaderValue::from_static(JSON_CONTENT_TYPE));
     Ok(map)
