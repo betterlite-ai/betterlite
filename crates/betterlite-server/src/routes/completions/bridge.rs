@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
+use betterlite_core::operation::chat::text_failure;
 use betterlite_core::operation::text_completion::{
     ChatCallAnswer, ChatCallMode, TextCompletionCallInput, TextCompletionFailure,
     TextCompletionResult,
@@ -32,7 +33,7 @@ pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
 use super::streaming::chunks::{Origin, chat_stream_answer, frames_answer};
 use super::streaming::{self, StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat};
-use crate::server::error::{failure_envelope, text_failure};
+use crate::server::error::failure_envelope;
 
 pub(super) const MISMATCHED: &str = "the provider answered a different operation";
 
@@ -229,16 +230,18 @@ pub(super) async fn text_stream(
         .map(move |item| {
             let chunk = match item {
                 Ok(chunk) => chunk,
-                // after the first chunk a provider failure ends the stream on its mapped error frame, as a chat stream's does
-                Err(error) if sent => {
+                Err(error) => {
+                    let text = error.to_string();
+                    // after the first chunk a provider failure ends the stream on its mapped error frame, as a chat stream's does
+                    let (StreamReadError::Provider(cause), true) = (text_failure(error), sent)
+                    else {
+                        return Err(TextCompletionFailure::new(500, None, text));
+                    };
                     let redactor = Some(&executor.redactor);
-                    let failure = text_failure(&error);
-                    let frame = failure_envelope(&failure, &named, &origin, redactor)
-                        .and_then(|text| serde_json::from_str(&text));
-                    return frame
+                    return failure_envelope(&cause, &named, &origin, redactor)
+                        .and_then(|envelope| serde_json::from_str(&envelope))
                         .map_err(|source| TextCompletionFailure::internal(&source.to_string()));
                 }
-                Err(error) => return Err(TextCompletionFailure::new(500, None, error.to_string())),
             };
             sent = true;
             let value = shaped_chunk(chunk, &named)

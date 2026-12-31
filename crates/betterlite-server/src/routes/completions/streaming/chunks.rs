@@ -13,7 +13,7 @@ use betterlite_http::error::StreamReadError;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as ChatProvider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::{stream::SseParser, text_completion_stream::decode_chat_events};
 use betterlite_provider::azure_dispatch::call::Composition;
@@ -105,8 +105,15 @@ impl From<&ChatDeployment> for Origin {
                 | DispatchProvider::BedrockChat(BedrockChat::Runtime | BedrockChat::Mantle),
             ) => Self::Bedrock,
             Ok(_) => Self::Provider(ProviderOrigin::new(DispatchProvider::slug(deployment))),
-            // an unresolved slug failed at prepare, so no provider stream reaches a renderer
-            Err(_) => Self::Provider(ProviderOrigin::new("")),
+            // only a native text deployment streams with no chat adapter, and route_for sends an unprefixed one to text-completion-openai
+            Err(_) => Self::Provider(ProviderOrigin::new(match &deployment.provider {
+                ChatProvider::Unsupported { model } if !model.contains('/') => {
+                    "text-completion-openai"
+                }
+                ChatProvider::Unsupported { .. } | ChatProvider::OpenAi { .. } => {
+                    DispatchProvider::slug(deployment)
+                }
+            })),
         }
     }
 }
@@ -128,12 +135,10 @@ impl Event {
             return Ok(Self::Chunk(bytes.to_vec()));
         }
         let mut chunk: JsonObject = serde_json::from_slice(bytes)?;
-        let Some(reported) = chunk.shift_remove("error") else {
+        let error = chunk.shift_remove("error");
+        let Some(reported) = error.filter(|reported| !matches!(reported, Json::Null)) else {
             return serde_json::to_vec(&chunk).map(Self::Chunk);
         };
-        if matches!(reported, Json::Null) {
-            return serde_json::to_vec(&chunk).map(Self::Chunk);
-        }
         // Only the typed Bedrock decoder has already classified and sanitized this frame.
         let Origin::Provider(provider) = origin else {
             return Ok(Self::Failed(bytes.to_vec()));

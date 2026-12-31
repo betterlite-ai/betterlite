@@ -18,9 +18,7 @@ use rstest::rstest;
 use super::{
     CHAT_REQUEST, TEXT_REQUEST, chat_setup, provider_answer, provider_reply, rendered, text_field,
 };
-use crate::routes::completions::streaming::chunks::{
-    ChatChunks, ChunkUsage, Origin, ProviderOrigin, frames_answer,
-};
+use crate::routes::completions::streaming::chunks::{ChatChunks, ChunkUsage, frames_answer};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 
 const FIRST: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"good\"},\"finish_reason\":null}]}\n\n";
@@ -28,6 +26,10 @@ const LAST: &str = "data: {\"id\":\"c2\",\"object\":\"chat.completion.chunk\",\"
 const PRIVATE: &str = "sk-private-provider-text";
 const REFUSED: &str = "data: {\"error\":{\"message\":\"upstream refused\",\"code\":429}}\n\n";
 const NATIVE: &str = "text-completion-openai/gpt-3.5-turbo-instruct";
+const NATIVE_SETUP: (&str, &str, bool) = (NATIVE, "", false);
+const EXPLICIT_SETUP: (&str, &str, bool) =
+    ("gpt-3.5-turbo-instruct", "text-completion-openai", false);
+const BARE_429: &str = "data: {\"error\":{\"message\":\"429\"}}\n\n";
 const NATIVE_FIRST: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"created\":1700000000,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{\"text\":\" good\",\"index\":0,\"logprobs\":null,\"finish_reason\":null}]}\n\n";
 const NATIVE_ERROR: &str = "data: {\"error\":{\"message\":\"Rate limit reached sk-private-provider-text\",\"type\":\"requests\",\"param\":\"model\",\"code\":\"rate_limit_exceeded\"}}\n\n";
 const NATIVE_LAST: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"created\":1700000000,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{\"text\":\" bye\",\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
@@ -127,7 +129,7 @@ async fn completion_provider_failure(
 ) {
     let message = format!("upstream refused {PRIVATE}");
     let failure = ProviderFailure {
-        status,
+        status: Some(status),
         error_type: WireField::Text(reported.to_owned()),
         param: WireField::Text(param.to_owned()),
         message: message.clone(),
@@ -179,30 +181,41 @@ async fn completion_error_event_fields(#[case] reported: &str, #[case] fields: &
     assert_terminal(answered, &terminal(fields));
 }
 
-// the slug dispatch resolved classifies the event: OpenAI keeps the body's type and param, and amazon_nova's catch-all drops them
+// the slug dispatch resolves from the custom_llm_provider override classifies the event: OpenAI keeps the body's type and param, and amazon_nova's catch-all drops them
 #[rstest]
 #[case::openai(
-    ChunkUsage::Chat(false),
+    "openai",
     r#""type":"invalid_request_error","param":"prompt","code":"400""#
 )]
-#[case::amazon_nova(
-    ChunkUsage::Direct(false, Origin::Provider(ProviderOrigin::new("amazon_nova"))),
-    r#""type":null,"param":null,"code":"400""#
-)]
+#[case::amazon_nova("amazon_nova", r#""type":null,"param":null,"code":"400""#)]
 #[tokio::test]
-async fn completion_failure_uses_the_resolved_slug(
-    #[case] usage: ChunkUsage,
-    #[case] fields: &str,
-) {
-    let reported =
+async fn completion_failure_uses_the_resolved_slug(#[case] custom: &str, #[case] fields: &str) {
+    let refused =
         r#"{"message":"refused","type":"invalid_request_error","param":"prompt","code":400}"#;
-    assert_terminal(streamed(usage, in_band(reported)).await, &terminal(fields));
+    let event = format!("data: {{\"error\":{refused}}}\n\n");
+    let reply = provider_reply(
+        "200 OK",
+        "text/event-stream",
+        &format!("{FIRST}{event}{LAST}"),
+    );
+    let setup = ("openai/gpt-4o", custom, false);
+    let (code, headers, bytes, _) =
+        provider_answer(TEXT_REQUEST, &reply, "/v1/completions", setup).await;
+    let content_type = headers["content-type"].to_str().unwrap().to_owned();
+    let answered = (code, content_type, String::from_utf8(bytes).unwrap());
+    assert_terminal(answered, &terminal(fields));
 }
 
-// before the first text chunk a provider failure still aborts as the route's 500: a typed one as the stream's first error, an event as the plain JSON answer
+// before the first text chunk a typed provider failure still aborts as the stream's first error, under the route's 500
 #[tokio::test]
 async fn completion_failure_before_content() {
-    let failure = ProviderFailure::raw(429, String::from("upstream refused"));
+    let failure = ProviderFailure {
+        status: Some(429),
+        error_type: WireField::MISSING,
+        param: WireField::MISSING,
+        message: String::from("upstream refused"),
+        mapping: FailureMapping::Raw,
+    };
     let typed = vec![Err(StreamReadError::Provider(Box::new(failure)))];
     let first = chunk_answer(ChunkUsage::Chat(false), typed)
         .body
@@ -212,21 +225,42 @@ async fn completion_failure_before_content() {
         matches!(first, Some(Err(TextCompletionFailure { status: 500, .. }))),
         "{first:?}"
     );
-    let in_band = vec![Ok(REFUSED.as_bytes().to_vec())];
-    let (status, _, text) = streamed(ChunkUsage::Chat(false), in_band).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
 }
 
-// a native text deployment's error event after its first chunk ends both routes on the mapped frame; the text decoder keeps only the message
+// a first-frame error event answers the plain JSON 500 it always did, so ProxyException's routing phrases set no code there
 #[rstest]
-#[case::completions("/v1/completions", TEXT_REQUEST)]
-#[case::chat("/v1/chat/completions", CHAT_REQUEST)]
+#[case::refused(REFUSED)]
+#[case::no_healthy_deployment(
+    "data: {\"error\":{\"message\":\"No healthy deployment available\",\"code\":400}}\n\n"
+)]
+#[case::tag_routing(
+    "data: {\"error\":{\"message\":\"Not allowed to access model due to tags configuration\",\"code\":400}}\n\n"
+)]
 #[tokio::test]
-async fn native_text_provider_failure(#[case] path: &str, #[case] request: &str) {
-    let body = format!("{NATIVE_FIRST}{NATIVE_ERROR}{NATIVE_LAST}");
+async fn completion_first_frame_event(#[case] event: &str) {
+    let in_band = vec![Ok(event.as_bytes().to_vec())];
+    let (status, _, text) = streamed(ChunkUsage::Chat(false), in_band).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(text.contains(r#""code":"500""#), "{text}");
+}
+
+// a native text deployment's error event after its first chunk ends both routes on the OpenAI-mapped frame, prefixed or declared by custom_llm_provider; the text decoder keeps only the message, so a bare 429 with no status still reads as a rate limit
+#[rstest]
+#[case::completions("/v1/completions", TEXT_REQUEST, NATIVE_SETUP, NATIVE_ERROR)]
+#[case::chat("/v1/chat/completions", CHAT_REQUEST, NATIVE_SETUP, NATIVE_ERROR)]
+#[case::explicit_completions("/v1/completions", TEXT_REQUEST, EXPLICIT_SETUP, NATIVE_ERROR)]
+#[case::explicit_chat("/v1/chat/completions", CHAT_REQUEST, EXPLICIT_SETUP, NATIVE_ERROR)]
+#[case::bare_429("/v1/completions", TEXT_REQUEST, EXPLICIT_SETUP, BARE_429)]
+#[tokio::test]
+async fn native_text_provider_failure(
+    #[case] path: &str,
+    #[case] request: &str,
+    #[case] setup: (&str, &str, bool),
+    #[case] error: &str,
+) {
+    let body = format!("{NATIVE_FIRST}{error}{NATIVE_LAST}");
     let reply = provider_reply("200 OK", "text/event-stream", &body);
-    let (code, headers, bytes, _) =
-        provider_answer(request, &reply, path, (NATIVE, "", false)).await;
+    let (code, headers, bytes, _) = provider_answer(request, &reply, path, setup).await;
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(code, StatusCode::OK, "{text}");
     assert!(
@@ -253,8 +287,8 @@ async fn native_text_provider_failure(#[case] path: &str, #[case] request: &str)
 async fn native_text_failure_before_content() {
     let body = format!("{NATIVE_ERROR}{NATIVE_LAST}");
     let reply = provider_reply("200 OK", "text/event-stream", &body);
-    let setup = (NATIVE, "", false);
-    let (code, _, bytes, _) = provider_answer(TEXT_REQUEST, &reply, "/v1/completions", setup).await;
+    let (code, _, bytes, _) =
+        provider_answer(TEXT_REQUEST, &reply, "/v1/completions", NATIVE_SETUP).await;
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
 }
