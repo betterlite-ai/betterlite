@@ -1,0 +1,23 @@
+task: B10459
+deviations:
+  - what: >-
+      A video or container call whose user_config is not an object (a multipart form field is always text) answers
+      B10467's 400 with param user_config and calls no upstream; LiteLLM's _route_user_config_request calls
+      router_config.items() on it and answers a 500 from the AttributeError.
+    why: >-
+      The value is the client's input, so a malformed one is a 4xx, and no working setup relies on the 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L40-L45
+  - what: >-
+      Video and container calls reject destination overrides in user_config with HTTP 400 before building a router.
+    why: >-
+      This security check prevents a caller from directing the proxy's OpenAI credential to another host
+      when client credentials are enabled and a deployment omits api_key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L505-L509
+  - what: >-
+      Video and container user routers apply the proxy's access and budget checks to the authenticated caller
+      before a fallback enters another model group.
+    why: >-
+      This security check stops a caller from using a fallback to reach a group they cannot access
+      or to spend beyond their budget.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L47-L48
+kept_bugs: []
