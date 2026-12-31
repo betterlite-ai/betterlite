@@ -1,18 +1,23 @@
+use super::ProviderCall;
 use betterlite_core::api::speech_call::service::OpenAiSpeech;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
 use betterlite_core::api::transcription_call::plan::openai_credentials;
+use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::files::transport::StreamReply;
 use betterlite_openai::speech::call::{SpeechCall, audio_speech};
 use betterlite_openai::speech::client::SpeechConnection;
 use betterlite_openai::speech::logging::{SpeechLogRecord, SpeechLogger};
 use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::speech::result::SpeechResponse;
+use betterlite_openai::speech::result::SpeechTransport;
 use betterlite_openai::transcription::call::{
     TranscriptionCall, TranscriptionRequest, audio_transcriptions, finish_transcription,
 };
@@ -23,9 +28,10 @@ use betterlite_openai::transcription::logging::{
 };
 use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::ptr;
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 use super::support::AudioContext;
@@ -53,6 +59,11 @@ fn declared<'call>(
     let params = index
         .and_then(|position| server.config.model_list.get(position))
         .map(|entry| &entry.litellm_params);
+    // A row installed by model read-through has no startup declaration.
+    if index.is_none() {
+        let base = (!deployment.api_base.is_empty()).then_some(deployment.api_base.as_str());
+        return (base, request_key.or(deployment.api_key.as_ref()));
+    }
     let url = params
         .and_then(|row| row.api_base.as_deref())
         .is_some_and(|base| !base.is_empty())
@@ -110,7 +121,7 @@ async fn connection(
 }
 
 pub(super) async fn run_speech<Context>(
-    context: &Context,
+    provider: &ProviderCall<'_, Context>,
     request: SpeechRequest<'_>,
     deployment: &ChatDeployment,
     index: Option<usize>,
@@ -119,7 +130,7 @@ pub(super) async fn run_speech<Context>(
 where
     Context: AudioContext,
 {
-    let (executor, state) = context.resources();
+    let (_, state) = provider.executor.resources();
     let key = call.api_key.as_ref();
     let scopes = [call.organization.as_deref(), call.project.as_deref()];
     let base = connection(deployment, state, index, Endpoint::Speech(scopes), key).await?;
@@ -142,7 +153,7 @@ where
             aspeech: true,
         },
         &mut logger,
-        &executor.client,
+        provider,
     )
     .map_err(speech_failure)?;
     future.await.map_err(speech_failure)
@@ -166,7 +177,7 @@ fn transcription_request<'model>(
 }
 
 pub(super) async fn serve_transcription<Context>(
-    context: &Context,
+    provider: &ProviderCall<'_, Context>,
     deployment: &ChatDeployment,
     model: &str,
     call: TranscriptionCallInput<'_>,
@@ -175,10 +186,9 @@ pub(super) async fn serve_transcription<Context>(
 where
     Context: AudioContext,
 {
-    let (executor, state) = context.resources();
+    let (executor, state) = provider.executor.resources();
     let request = transcription_request(model, &call);
-    let rows = &executor.deployments;
-    let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
+    let index = provider.index;
     let base = connection(deployment, state, index, Endpoint::Transcription, key).await?;
     let exchange = TranscriptionCall {
         input: call.upload.filename.clone(),
@@ -193,7 +203,7 @@ where
         },
         boundary: Uuid::new_v4(),
     };
-    let reply = run_transcription(executor, &exchange, &request).await?;
+    let reply = run_transcription(executor, &exchange, &request, &provider.headers).await?;
     transcription::served(
         TranscriptionAnswer::Reply(Box::new(TranscriptionProviderReply {
             response: reply.response,
@@ -207,11 +217,15 @@ pub(super) async fn run_transcription(
     executor: &ChatExecutor,
     exchange: &TranscriptionCall<'_>,
     request: &TranscriptionRequest<'_>,
+    headers: &OnceLock<ResponseHeaders>,
 ) -> Result<TranscriptionReply, AudioFailure> {
     let mut logger = SilentTranscriptionLogger;
     let (outbound, pending) =
         audio_transcriptions(exchange, request, &mut logger).map_err(transcription_failure)?;
     let sent = TranscriptionTransport::send(&executor.client, outbound).await;
+    if let Ok(response) = &sent {
+        headers.get_or_init(|| ResponseHeaders::from(&response.headers));
+    }
     finish_transcription(pending, sent, &mut logger).map_err(transcription_failure)
 }
 
@@ -228,4 +242,15 @@ impl TranscriptionLogger for SilentTranscriptionLogger {
     }
     fn response_headers(&mut self, _headers: &IndexMap<String, String>) {}
     fn post_call(&mut self, _record: TranscriptionPostCall<'_>) {}
+}
+
+// The SDK's status error drops the upstream headers, so retain them before it decodes the body.
+impl<Context: AudioContext> SpeechTransport for ProviderCall<'_, Context> {
+    async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
+        let (executor, _) = self.executor.resources();
+        let reply = SpeechTransport::send(&executor.client, request).await?;
+        self.headers
+            .get_or_init(|| ResponseHeaders::from(&reply.headers));
+        Ok(reply)
+    }
 }

@@ -9,11 +9,11 @@ use betterlite_core::api::speech_providers::operations::check_extra_headers;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http::error::HttpError;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
-use betterlite_openai::api::speech_provider_contract::SpeechVoice;
-use betterlite_openai::api::transcription_contract::TranscriptionResponse;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_openai::api::{
+    audio_file_input::ProcessedAudioFile, speech_provider_contract::SpeechVoice,
+    transcription_contract::TranscriptionResponse,
+};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::speech::request::SpeechOptions;
 use betterlite_router::routing_timeouts::plan::{RequestTimeouts, select_timeouts};
@@ -23,7 +23,7 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) const CALL_ID_HEADER: &str = "x-litellm-call-id";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +237,9 @@ pub(crate) struct HttpFailure {
 }
 #[async_trait]
 pub(crate) trait AudioCalls: Send + Sync {
+    fn server(&self) -> Option<&Arc<ServerState>> {
+        None
+    }
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure>;
     async fn transcription(
         &self,
@@ -290,11 +293,4 @@ pub(crate) fn text_field<'data>(data: &'data JsonObject, name: &str) -> Option<&
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
         | None => None,
     }
-}
-pub(crate) fn with_call_id(mut exception: ProxyException, call_id: &str) -> ProxyException {
-    exception
-        .headers
-        .entry(String::from(CALL_ID_HEADER))
-        .or_insert_with(|| call_id.to_owned());
-    exception
 }

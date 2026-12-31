@@ -4,7 +4,7 @@ mod openai;
 pub(crate) mod provider_error;
 mod speech;
 mod studio;
-mod support;
+pub(crate) mod support;
 mod transcription;
 #[path = "production/upstream/tests.rs"]
 pub(crate) mod upstream;
@@ -15,13 +15,11 @@ use self::openai::{run_speech, serve_transcription};
 use self::provider_error::client_failure;
 use self::support::{AudioContext, has_slug};
 use super::calls::{
-    AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
-    TranscriptionCallInput, generic_failure,
+    AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput, TranscriptionCallInput,
+    generic_failure,
 };
 use crate::app::inference::response_cache::CacheStepSlot;
-use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
-use async_trait::async_trait;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::speech_call::error::SpeechCallError;
@@ -30,7 +28,6 @@ use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::files::error::StatusError;
 use betterlite_openai::speech::error::SpeechError;
 use betterlite_openai::speech::request::SpeechRequest;
@@ -39,10 +36,11 @@ use betterlite_provider::compatible_providers_m_z::audio;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::xai_mistral::audio::Audio;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::SecretString;
-use std::ptr;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 const OPENAI_MAX_RETRIES: u32 = 2;
 const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
@@ -62,13 +60,22 @@ pub(crate) struct ProductionCalls<Context> {
     // atranscription's response cache, looked up once the call has its deployment
     pub(crate) cache: CacheStepSlot,
 }
-#[async_trait]
-impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
-    async fn speech(&self, mut call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
+pub(crate) struct ProviderCall<'call, Context> {
+    pub(crate) executor: &'call Context,
+    pub(crate) vertex_mint: &'call CredentialCache,
+    pub(crate) cache: &'call CacheStepSlot,
+    pub(crate) headers: OnceLock<ResponseHeaders>,
+    pub(crate) index: Option<usize>,
+}
+
+impl<Context: AudioContext> ProviderCall<'_, Context> {
+    pub(crate) async fn speech(
+        &self,
+        deployment: &ChatDeployment,
+        mut call: SpeechCallInput<'_>,
+    ) -> Result<ServedSpeech, AudioFailure> {
         let (executor, state) = self.executor.resources();
-        let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
-        let rows = &executor.deployments;
-        let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
+        let index = self.index;
         let route = call.route(state, deployment, index)?;
         if route.submission.is_some() {
             let server = state.ok_or_else(|| unsupported(deployment))?;
@@ -76,7 +83,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            return vertex::speech(server, deployment, model, call, &self.vertex_mint).await;
+            return vertex::speech(server, deployment, model, call, self.vertex_mint).await;
         }
         let voxtral = deployment.litellm_model.strip_prefix("mistral/");
         if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
@@ -92,7 +99,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 let reply = audio.speak(request).await;
                 reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
             } else {
-                run_speech(self.executor.as_ref(), request, deployment, index, &call).await?
+                run_speech(self, request, deployment, index, &call).await?
             };
             return Ok(ServedSpeech {
                 response_cost: None,
@@ -105,8 +112,9 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let server = state.ok_or_else(|| unsupported(deployment))?;
         speech::speech(server, call, deployment, index, &route).await
     }
-    async fn transcription(
+    pub(crate) async fn transcription(
         &self,
+        deployment: &ChatDeployment,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
         let key = match call.data.get("api_key") {
@@ -122,9 +130,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 )));
             }
         };
-        let (executor, state) = self.executor.resources();
-        let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
-        let attempt = match cached::lookup(&self.cache, state, deployment, &call).await {
+        let (_, state) = self.executor.resources();
+        let attempt = match cached::lookup(self.cache, state, deployment, &call).await {
             Lookup::Hit(cached_response) => return Ok(*cached_response),
             Lookup::Call(attempt) => attempt,
         };
@@ -139,18 +146,13 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         cached::store(attempt.as_deref(), &transcript);
         Ok(transcript)
     }
-}
-impl<Context> ProductionCalls<Context> {
-    // the provider call atranscription makes for the picked deployment; the bound stays on this private method, as AudioContext is private to production
+
     async fn provider_transcription(
         &self,
         deployment: &ChatDeployment,
         call: TranscriptionCallInput<'_>,
         key: Option<&SecretString>,
-    ) -> Result<ServedTranscription, AudioFailure>
-    where
-        Context: AudioContext,
-    {
+    ) -> Result<ServedTranscription, AudioFailure> {
         let (executor, state) = self.executor.resources();
         if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
             return studio::transcription(executor, deployment, model, &call).await;
@@ -158,7 +160,7 @@ impl<Context> ProductionCalls<Context> {
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
             let snapshot = server.executor.model_cost.load();
-            let audio = vertex::bind(server, &snapshot.catalog, deployment, &self.vertex_mint);
+            let audio = vertex::bind(server, &snapshot.catalog, deployment, self.vertex_mint);
             return vertex::transcription(&audio, deployment, model, call).await;
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
@@ -179,11 +181,11 @@ impl<Context> ProductionCalls<Context> {
             return transcription::served(answer, deployment);
         }
         if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
-            return serve_transcription(self.executor.as_ref(), deployment, model, call, key).await;
+            return serve_transcription(self, deployment, model, call, key).await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         let explicit = key.filter(|_| has_slug(&deployment.litellm_model, &["edenai"]));
-        transcription::transcription(server, call, deployment, explicit).await
+        transcription::transcription(server, call, deployment, explicit, &self.headers).await
     }
 }
 async fn build_client(
@@ -246,18 +248,6 @@ fn unsupported(deployment: &ChatDeployment) -> AudioFailure {
     let model = &deployment.litellm_model;
     let reason = format!("betterlite does not serve {model} audio requests yet");
     AudioFailure::Other(generic_failure(reason, None, None, Some(400), None))
-}
-fn call_failure(error: ChatError) -> AudioFailure {
-    if let ChatError::UnknownModel { model } = error {
-        return AudioFailure::Other(generic_failure(
-            format!("no model_list entry is named {model}"),
-            None,
-            Some(String::from("model")),
-            Some(400),
-            None,
-        ));
-    }
-    AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
 }
 fn status_failure(status: StatusError) -> AudioFailure {
     AudioFailure::Other(generic_failure(

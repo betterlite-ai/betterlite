@@ -33,6 +33,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{sleep, timeout};
 use tokio_rustls::server::TlsStream;
 
+use super::provider_fixture::BoundProvider;
 use super::support::{
     BodyPreparation, FakeHooks, NoHooks, SPEECH_BODY, body_bytes, body_json, config_with, post,
     post_json, receive, speech_tls, transcription_form,
@@ -99,7 +100,7 @@ fn production_routes(
         config: Arc::new(config),
         user_model: None,
         calls: Arc::new(ProductionCalls {
-            executor: Arc::new(server),
+            executor: Arc::new(BoundProvider(server)),
             vertex_mint: test_vertex_mint(),
             cache: Arc::default(),
         }),

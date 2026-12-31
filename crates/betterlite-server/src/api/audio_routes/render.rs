@@ -1,6 +1,4 @@
-use super::calls::{
-    AudioCallType, AudioFailure, CALL_ID_HEADER, HttpFailure, generic_failure, with_call_id,
-};
+use super::calls::{AudioCallType, AudioFailure, CALL_ID_HEADER, HttpFailure, generic_failure};
 use axum::Json;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -151,4 +149,12 @@ struct ErrorBody<B> {
 #[derive(Serialize)]
 struct ErrorEnvelope<B> {
     error: ErrorBody<B>,
+}
+
+fn with_call_id(mut exception: ProxyException, call_id: &str) -> ProxyException {
+    exception
+        .headers
+        .entry(String::from(CALL_ID_HEADER))
+        .or_insert_with(|| call_id.to_owned());
+    exception
 }

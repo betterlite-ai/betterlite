@@ -7,7 +7,9 @@ mod watsonx;
 #[path = "transcription/speech_providers/tests.rs"]
 mod speech_providers;
 
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
@@ -52,12 +54,14 @@ pub(super) async fn transcription(
     call: TranscriptionCallInput<'_>,
     deployment: &ChatDeployment,
     api_key: Option<&SecretString>,
+    headers: &OnceLock<ResponseHeaders>,
 ) -> Result<ServedTranscription, AudioFailure> {
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
     let mappers = SpeechProviderMappers::default();
     let dispatch = ServerTranscription {
         state,
+        headers,
         mappers: &mappers,
         model: &deployment.litellm_model,
     };
@@ -165,6 +169,7 @@ fn request<'upload>(
 
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
+    headers: &'deps OnceLock<ResponseHeaders>,
     mappers: &'deps SpeechProviderMappers,
     model: &'deps str,
 }
@@ -212,7 +217,7 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
             TranscriptionTarget::OpenAi(operation) => {
                 if self.model.starts_with("groq/") {
                     let (exchange, request) = http::sdk_request(operation);
-                    run_transcription(&self.state.executor, &exchange, &request)
+                    run_transcription(&self.state.executor, &exchange, &request, self.headers)
                         .await
                         .map(http::sdk_answer)
                         .map_err(http::sdk_failure)
