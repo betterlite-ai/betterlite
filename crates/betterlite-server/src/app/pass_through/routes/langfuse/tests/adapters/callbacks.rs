@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use betterlite_auth::key_context::assemble::{AssembleInput, assemble};
@@ -46,7 +46,9 @@ impl LoggingSettings for FakeLogging {
         &self,
         principal: &PrincipalFacts,
     ) -> Result<Option<CallbackSettings>, CallbackError> {
-        assert_eq!(principal.team_id.as_deref(), Some("blue"));
+        if principal.team_id.as_deref() != Some("blue") {
+            return Err(CallbackError::TeamVariables);
+        }
         Ok(self.0.clone())
     }
 }
@@ -235,10 +237,13 @@ async fn team_secret_uses_the_configured_manager(
 struct TeamVault(AtomicUsize);
 
 impl ManagerSecretReader for TeamVault {
-    fn read_secret<'borrowed>(&'borrowed self, name: &'borrowed str) -> ReaderFuture<'borrowed> {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
         Box::pin(async move {
             self.0.fetch_add(1, Ordering::SeqCst);
-            matches!(name, "BLUE_KEY" | "_blue2").then(|| SecretString::from("pk-blue"))
+            matches!(secret_name, "BLUE_KEY" | "_blue2").then(|| SecretString::from("pk-blue"))
         })
     }
 }
@@ -285,13 +290,16 @@ fn unknown_callback_fields_are_named_even_for_null() {
     );
 }
 
-struct FailedLookup;
+#[derive(Default)]
+struct FailedLookup {
+    wrong_name: AtomicBool,
+}
 
-#[async_trait]
 #[async_trait]
 impl SecretPort for FailedLookup {
     async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
-        assert_eq!(name, "BLUE_KEY");
+        self.wrong_name
+            .fetch_or(name != "BLUE_KEY", Ordering::SeqCst);
         Err(SecretLookupError::EnvironmentVariableMissing {
             name: name.to_owned(),
         })
@@ -301,8 +309,10 @@ impl SecretPort for FailedLookup {
 #[tokio::test]
 async fn failed_team_secret_cannot_be_forwarded_as_a_literal() {
     let mut adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secret_adapter()));
-    adapter.source.secrets = Arc::new(FailedLookup);
+    let lookup = Arc::new(FailedLookup::default());
+    adapter.source.secrets = Arc::<FailedLookup>::clone(&lookup);
     let vars = adapter.callback_vars(&auth(TEAM_KEY)).await.unwrap();
+    assert!(!lookup.wrong_name.load(Ordering::SeqCst));
     assert_eq!(
         vars,
         HashMap::from([("langfuse_host".to_owned(), String::new())])

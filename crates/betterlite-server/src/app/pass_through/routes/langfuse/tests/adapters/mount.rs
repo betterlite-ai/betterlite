@@ -266,11 +266,14 @@ impl SlowManager {
 }
 
 impl ManagerSecretReader for SlowManager {
-    fn read_secret<'borrowed>(&'borrowed self, name: &'borrowed str) -> ReaderFuture<'borrowed> {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
         Box::pin(async move {
             assert_ne!(thread::current().id(), self.runtime_thread);
             self.reads.fetch_add(1, Ordering::SeqCst);
-            if matches!(name, "LANGFUSE_PUBLIC_KEY" | "pk") {
+            if matches!(secret_name, "LANGFUSE_PUBLIC_KEY" | "pk") {
                 self.started.notify_one();
                 self.resume
                     .lock()
@@ -300,6 +303,12 @@ fn stall_public_key(
     });
     install_manager(&ps.secrets, Arc::<SlowManager>::clone(&manager));
     (manager, release)
+}
+
+async fn finish_worker(release: &SyncSender<()>, tasks: &TaskTracker) {
+    release.send(()).unwrap();
+    tasks.close();
+    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
 }
 
 enum Finish {
@@ -355,9 +364,7 @@ async fn timed_out_manager_keeps_its_slot_until_the_read_finishes(
     };
     let busy = app.oneshot(sdk_request()).await.unwrap();
     assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
-    release.send(()).unwrap();
-    tasks.close();
-    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+    finish_worker(&release, &tasks).await;
     if let Some(response) = late {
         let status = response.await.unwrap().status();
         assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);

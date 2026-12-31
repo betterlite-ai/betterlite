@@ -117,6 +117,14 @@ fn check_destinations(name: &str, value: &Json, in_chain: bool) -> Result<(), Us
 }
 
 impl UserRouterSource {
+    pub(crate) async fn build_checked(
+        &self,
+        config: Json,
+    ) -> Result<UserRouter, UserConfigRefusal> {
+        passthrough::check_config(&config)?;
+        self.build_for_call(config).await
+    }
+
     pub(super) async fn build_for_call(
         &self,
         document: Json,
