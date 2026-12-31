@@ -25,4 +25,16 @@ deviations:
       A Responses call's logging copy (optional_params, litellm_params and the model_call_details keys every callback reads) holds an MCP tool's headers and authorization masked, where LiteLLM stores responses_api_request_params in both in clear. The recorded provider body also masks each top-level key the caller's extra_body put there when that key held a credential, such as extra_body {"api_key": ...}, reading the value after the provider's own extra_body transform, while the provider still gets the clear value. Proven by api::responses_create::tests::logging_tool_credentials::responses_logging_masks_tool_credentials and sail_recorded_body_keeps_merged_metadata. A field from extra_body too large for the masker's work budget shows REDACTED in the record, and the provider still gets it whole. Proven by oversized_extra_body_field_is_redacted_in_the_record.
     why: Callbacks send these params to third-party logging services, so a credential must not be in them.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1395-L1410
+  - what: >-
+      Compatible chat masks the final values of fields merged from extra_body in complete_input_dict and raw_request_typed_dict. LiteLLM logs the merged provider body directly. Proven by raw_request_masks_merged_extra_body_credentials.
+    why: A nested provider API key would otherwise reach callbacks and callers that request the raw body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai_like/chat/handler.py#L273-L289
+  - what: >-
+      Native Anthropic Messages builds the synthetic user message in model_call_details.input from the masked request. LiteLLM uses the serialized provider request as its content. Proven by native_input_masks_mcp_authorization.
+    why: Serializing first leaves the MCP authorization token visible inside the message even when the recorded body is masked.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2244-L2254
+  - what: >-
+      Post-call logging masks object request bodies before updating additional_args. LiteLLM passes the original request data to post_call on a buffered Anthropic chat response. Proven by buffered_success_keeps_mcp_credentials_masked.
+    why: A successful response must not restore a clear MCP authorization token to the logging state or expose it to callbacks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/chat/transformation.py#L2724-L2729
 kept_bugs: []

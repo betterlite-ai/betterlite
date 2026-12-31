@@ -1,9 +1,9 @@
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
+use betterlite_logging::logging_pre_post::masking::mask_extra_fields;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call as log_pre_call};
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_input::ResponsesInput;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
-use betterlite_redact::structured::{REDACTED, mask_credentials_in_payload};
 use indexmap::IndexMap;
 
 use crate::api::responses_hook_policy::callbacks::{
@@ -14,7 +14,7 @@ use crate::api::responses_hook_policy::callbacks::{
 use super::super::config::{CreateParams, Headers, Params};
 use super::super::convert::{ValueKind as _, round_trip};
 use super::super::error::{CreateError, ParamError};
-use super::CreateCall;
+use super::{CreateCall, Staged};
 use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The five values the sync pre-hook may replace, owned so the rest of the handler borrows one shape
@@ -122,27 +122,29 @@ pub(super) fn optional_headers(optional_params: &Object) -> Result<Headers, Crea
 
 // The pre-call a production request runs: the original input, no api key, the final body, base URL and signed headers
 pub(super) fn pre_call(
-    input: &ResponsesInput,
-    url: &str,
+    staged: &Staged,
     headers: &Headers,
-    data: &Object,
+    extra_body: Option<&Object>,
     log: &mut LogContext<'_, '_>,
 ) -> Result<(), CreateError> {
     let mut logged_headers = IndexMap::new();
     for (name, value) in headers {
         logged_headers.insert(name.clone(), Json::Text(value.clone()));
     }
+    let mut recorded = logged_object(&staged.data);
+    mask_extra_fields(&mut recorded, extra_body.into_iter().flat_map(Object::keys))
+        .map_err(CreateError::Encode)?;
     // _pre_call's model_call_details["api_key"], which this handler always calls with ""
     log.state
         .model_call_details
         .insert(String::from("api_key"), Json::Text(String::new()));
     let record = PreCall {
-        input: logged_input(input),
+        input: logged_input(&staged.applied.input),
         model: None,
         additional_args: AdditionalArgs {
-            api_base: Some(url.to_owned()),
+            api_base: Some(staged.api_base.clone()),
             headers: Some(logged_headers),
-            complete_input_dict: Some(RawBody::Object(logged_object(data))),
+            complete_input_dict: Some(RawBody::Object(recorded)),
             request_str: None,
             openai_sdk: None,
             passthrough: IndexMap::new(),
@@ -150,37 +152,6 @@ pub(super) fn pre_call(
     };
     log_pre_call(log.state, &record, log.env).map_err(CreateError::Logging)?;
     Ok(())
-}
-
-// The provider gets extra_body's keys at the top level after its own transform, so the recorded copy masks those final values
-pub(super) fn recorded_body(
-    data: &Object,
-    extra_body: Option<&Object>,
-) -> Result<Object, CreateError> {
-    let mut recorded = data.clone();
-    for name in extra_body.into_iter().flat_map(Object::keys) {
-        let Some(slot) = recorded.get_mut(name) else {
-            continue;
-        };
-        let encoded =
-            serde_json::to_value(IndexMap::from([(name, &*slot)])).map_err(CreateError::Encode)?;
-        // decoding through text keeps an integer past u64 that the untagged enum refuses from a value
-        let masked: PromptJson = round_trip(&mask_credentials_in_payload(&encoded))?;
-        // past its work budget the masker answers REDACTED for the whole field instead of an object
-        let shown = match masked {
-            PromptJson::Object(mut fields) => fields.shift_remove(name),
-            PromptJson::Null
-            | PromptJson::Bool(_)
-            | PromptJson::Number(_)
-            | PromptJson::Text(_)
-            | PromptJson::List(_) => None,
-        }
-        .unwrap_or_else(|| PromptJson::Text(REDACTED.to_owned()));
-        if shown != *slot {
-            *slot = shown;
-        }
-    }
-    Ok(recorded)
 }
 
 fn logged_input(input: &ResponsesInput) -> Json {

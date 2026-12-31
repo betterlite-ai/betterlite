@@ -186,13 +186,7 @@ where
     };
     let signed = sign(config, mode, &signing).await?;
     let body = wire_body(&signed_body_kwargs(signed.body.as_deref(), &staged.data))?;
-    hook::pre_call(
-        &staged.applied.input,
-        &staged.api_base,
-        &signed.headers,
-        &hook::recorded_body(&staged.data, call.extra_body)?,
-        log,
-    )?;
+    hook::pre_call(staged, &signed.headers, call.extra_body, log)?;
     let timeout = timeout(call.timeout, &staged.applied.optional_params).map_err(|error| {
         CreateError::Provider(provider_error(&display_facts(error.to_string()), config))
     })?;

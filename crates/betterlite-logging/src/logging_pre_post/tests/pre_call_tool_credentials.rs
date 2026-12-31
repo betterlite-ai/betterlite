@@ -1,6 +1,8 @@
 use rstest::rstest;
 
-use super::support::{Knob, Look, look, run_pre};
+use super::support::{Knob, Look, look, run, run_pre};
+use crate::logging_pre_post::post_call::{PostCall, post_call};
+use crate::logging_pre_post::pre_call::{PreCall, pre_call};
 
 const FUNCTION_TOOL: &str = r#"{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {"token": {"type": "string"}}}}}"#;
 const RAW_FLAG: &str = r#","request_logging":{"log_raw_request_response":true}"#;
@@ -49,6 +51,39 @@ fn recorded_body_masks_tool_credentials(
     assert_eq!(missing, Vec::<&str>::new(), "{shown}");
     assert!(!shown.contains("sentinel"), "{shown}");
     assert_eq!(look(&run, &Look::Leaks("sentinel")), "clean");
+}
+
+#[rstest]
+#[case::after_pre_call(true)]
+#[case::post_only(false)]
+fn buffered_success_keeps_mcp_credentials_masked(#[case] logged_request: bool) {
+    let before: PreCall = serde_json::from_str(&call()).unwrap();
+    let logged = run("", &[], |state, env| {
+        if logged_request {
+            pre_call(state, &before, env).unwrap();
+        }
+        let after = PostCall {
+            original_response: serde_json::from_str(r#"{"type":"message","id":"msg-1"}"#).unwrap(),
+            input: before.input,
+            additional_args: before.additional_args,
+        };
+        post_call(state, &after, env);
+    });
+    assert_eq!(
+        look(&logged, &Look::Detail(&["log_event_type"])),
+        r#""post_api_call""#
+    );
+    assert!(look(&logged, &Look::Detail(&["original_response"])).contains("msg-1"));
+    let body = look(
+        &logged,
+        &Look::Detail(&["additional_args", "complete_input_dict"]),
+    );
+    assert!(body.contains(r#""authorization_token": "sent*****0004""#));
+    assert_eq!(look(&logged, &Look::Leaks("sentinel")), "clean");
+    assert_eq!(
+        look(&logged, &Look::Mentions("logger_post:", "sentinel")),
+        "no"
+    );
 }
 
 #[test]
