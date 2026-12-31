@@ -14,6 +14,8 @@ use betterlite_core::api::request_setup_options::callbacks::CallbackSettings;
 use betterlite_core::api::request_setup_options::error::RequestSetupOptionsError;
 use betterlite_db::identity_rows::Payload;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::user_url::error::UserUrlError;
 use betterlite_http::user_url::validate::{Resolve, UrlValidator};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
@@ -222,6 +224,12 @@ where
     R: Resolve,
 {
     async fn validate_url(&self, url: &str) -> Result<(String, String), UserUrlError> {
+        // A late team lookup can leave an unresolved secret name in the host field.
+        if CredentialBudget::expired() {
+            return Err(UserUrlError::Transport(TransportError::Rejected(
+                HttpError::Timeout,
+            )));
+        }
         let validated = self.validator.validate_url(url).await?;
         Ok((validated.url, validated.host_header))
     }

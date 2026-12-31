@@ -36,15 +36,22 @@ use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::routes::tests::state_in;
 use crate::vertex_passthrough_routes::deps::VertexKeyAuth;
 
-fn mounted(ps: &PassThroughState, auth: Arc<Auth>, tasks: TaskTracker) -> Router {
+fn mounted(
+    ps: &PassThroughState,
+    auth: Arc<Auth>,
+    tasks: TaskTracker,
+) -> (Router, Arc<AtomicUsize>) {
+    let dns = Arc::new(AtomicUsize::new(0));
     let resolver = FixedResolver {
         address: PRIVATE_ADDRESS,
+        calls: Arc::clone(&dns),
     };
     let workers = Workers {
         slots: Arc::new(Semaphore::new(1)),
         tasks,
     };
-    langfuse_router(dependencies(ps, auth, resolver)).route_layer(from_fn_with_state(workers, run))
+    let routes = langfuse_router(dependencies(ps, auth, resolver));
+    (routes.route_layer(from_fn_with_state(workers, run)), dns)
 }
 
 struct Auth(&'static str);
@@ -181,9 +188,12 @@ async fn mounted_policy_controls_dynamic_hosts(
 ) {
     let ps = state(extra, target, host);
     let auth = Arc::new(Auth(principal));
-    let app = mounted(&ps, auth, TaskTracker::new());
+    let (app, dns) = mounted(&ps, auth, TaskTracker::new());
     let reply = app.oneshot(sdk_request()).await.unwrap();
     assert_eq!(reply.status(), status);
+    if host.is_some() {
+        assert_eq!(dns.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[rstest]
@@ -206,8 +216,9 @@ async fn typed_team_variables_keep_credentials(#[case] fields: &str, #[case] sta
     let extra = format!("        {fields}\n  user_url_validation: false");
     let ps = state(&extra, HOST_TARGET, None);
     let auth = Arc::new(Auth(TEAM));
-    let app = mounted(&ps, auth, TaskTracker::new());
+    let (app, dns) = mounted(&ps, auth, TaskTracker::new());
     assert_eq!(app.oneshot(sdk_request()).await.unwrap().status(), status);
+    assert_eq!(dns.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -215,11 +226,12 @@ async fn unknown_number_cannot_select_proxy_credentials() {
     let extra = "    - team_id: red\n      callback_vars: {unknown_number: 1}";
     let ps = state(extra, PROXY_TARGET, None);
     let auth = Arc::new(Auth(r#"{"team_id":"red"}"#));
-    let app = mounted(&ps, auth, TaskTracker::new());
+    let (app, dns) = mounted(&ps, auth, TaskTracker::new());
     assert_eq!(
         app.oneshot(sdk_request()).await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
+    assert_eq!(dns.load(Ordering::SeqCst), 0);
 }
 
 struct CountCalls(Arc<AtomicUsize>);
@@ -241,6 +253,15 @@ struct SlowManager {
     reads: AtomicUsize,
     started: Notify,
     resume: Mutex<Receiver<()>>,
+}
+
+impl SlowManager {
+    async fn wait_until_stalled(&self) {
+        timeout(Duration::from_secs(5), self.started.notified())
+            .await
+            .unwrap();
+        yield_now().await;
+    }
 }
 
 impl SyncSecretReader for SlowManager {
@@ -284,28 +305,34 @@ enum Finish {
     BeforePoll(u64),
 }
 
+const HOST_REFERENCE: &str = "    - team_id: red
+      callback_vars:
+        langfuse_public_key: pk
+        langfuse_secret_key: sk
+        langfuse_host: managed-host";
+
 #[rstest]
 #[case::timeout(Finish::Timeout, "{}")]
 #[case::disconnect(Finish::Disconnect, "{}")]
 #[case::at_deadline(Finish::BeforePoll(1), "{}")]
 #[case::after_deadline(Finish::BeforePoll(2), "{}")]
 #[case::team(Finish::Timeout, TEAM)]
+#[case::unresolved_host(Finish::Timeout, r#"{"team_id":"red"}"#)]
+#[case::team_disconnect(Finish::Disconnect, TEAM)]
+#[case::team_deadline(Finish::BeforePoll(1), TEAM)]
 #[tokio::test(start_paused = true)]
 async fn timed_out_manager_keeps_its_slot_until_the_read_finishes(
     #[case] finish: Finish,
     #[case] principal: &'static str,
 ) {
-    let mut ps = state("", PROXY_TARGET, None);
+    let mut ps = state(HOST_REFERENCE, PROXY_TARGET, None);
     let forwards = Arc::new(AtomicUsize::new(0));
     let (manager, release) = stall_public_key(&mut ps, Arc::clone(&forwards));
     let tasks = TaskTracker::new();
-    let app = mounted(&ps, Arc::new(Auth(principal)), tasks.clone());
+    let (app, dns) = mounted(&ps, Arc::new(Auth(principal)), tasks.clone());
     let mut pending = Box::pin(app.clone().oneshot(sdk_request()));
     assert!(pending.as_mut().now_or_never().is_none());
-    timeout(Duration::from_secs(5), manager.started.notified())
-        .await
-        .unwrap();
-    yield_now().await;
+    manager.wait_until_stalled().await;
     advance(Duration::from_secs(3)).await;
     assert!(pending.as_mut().now_or_never().is_none());
     let late = match finish {
@@ -333,6 +360,7 @@ async fn timed_out_manager_keeps_its_slot_until_the_read_finishes(
         assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
     }
     assert_eq!(manager.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(dns.load(Ordering::SeqCst), 0);
     assert_eq!(forwards.load(Ordering::SeqCst), 0);
 }
 
@@ -341,7 +369,8 @@ async fn closing_the_tracker_refuses_new_credential_reads() {
     let ps = state("", PROXY_TARGET, None);
     let tasks = TaskTracker::new();
     tasks.close();
-    let app = mounted(&ps, Arc::new(Auth("{}")), tasks);
+    let (app, dns) = mounted(&ps, Arc::new(Auth("{}")), tasks);
     let reply = app.oneshot(sdk_request()).await.unwrap();
     assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(dns.load(Ordering::SeqCst), 0);
 }
