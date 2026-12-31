@@ -4,6 +4,7 @@ use std::time::Duration;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_logging::logging_pre_post::masking::mask_extra_fields;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -164,13 +165,17 @@ impl<'source> CompatibleChatExecution<'source> {
         env: &PrePostEnv<'_>,
     ) -> Result<Sent, CompatibleChatError> {
         let (messages, mut body) = self.body(prepared.options, prepared.extra_body)?;
+        let mut recorded = body.clone();
+        if let Some(Json::Object(extra)) = self.optional_params.get("extra_body") {
+            mask_extra_fields(&mut recorded, extra.keys()).map_err(CompatibleChatError::Encode)?;
+        }
         let logged = PreCall {
             input: messages.clone(),
             model: None,
             additional_args: AdditionalArgs {
                 api_base: Some(prepared.url.clone()),
                 headers: Some(headers_json(&prepared.headers)),
-                complete_input_dict: Some(RawBody::Object(body.clone())),
+                complete_input_dict: Some(RawBody::Object(recorded)),
                 request_str: None,
                 openai_sdk: None,
                 passthrough: IndexMap::new(),
