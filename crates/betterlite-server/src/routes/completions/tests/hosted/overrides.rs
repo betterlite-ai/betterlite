@@ -482,13 +482,38 @@ async fn gpt5_sampling_checked_without_logprobs() {
     check_depth(result, Err("top_p"));
 }
 
+const ALIASED: &str = r#"{
+    "gpt-5":{"litellm_provider":"openai","mode":"chat","supports_none_reasoning_effort":false},
+    "gpt-5.1":{"litellm_provider":"openai","mode":"chat",
+               "supports_none_reasoning_effort":true,"aliases":["gpt-5-hint"]}
+}"#;
+
+const QUALIFIED_ALIAS: &str = r#"{
+    "gpt-5":{"litellm_provider":"openai","mode":"chat","supports_none_reasoning_effort":false},
+    "gpt-5.1":{"litellm_provider":"openai","mode":"chat",
+               "supports_none_reasoning_effort":true,"aliases":["openai/gpt-5-hint"]},
+    "openai/gpt-5.1":{"litellm_provider":"openai","mode":"chat","supports_none_reasoning_effort":false}
+}"#;
+
+const FINE_TUNED: &str = r#"{
+    "gpt-5":{"litellm_provider":"openai","mode":"chat","supports_none_reasoning_effort":false},
+    "ft:gpt-5.1":{"litellm_provider":"openai","mode":"chat","supports_none_reasoning_effort":true}
+}"#;
+
 #[rstest]
-#[case::bare("gpt-5-hint")]
-#[case::qualified("openai/gpt-5-hint")]
-#[case::dated_qualified("openai/gpt-5-hint-2026-01-02")]
-#[case::dated_bare("gpt-5-hint-2026-01-02")]
+#[case::bare("gpt-5-hint", ALIASED, Ok(None))]
+#[case::qualified("openai/gpt-5-hint", ALIASED, Ok(None))]
+#[case::dated_qualified("openai/gpt-5-hint-2026-01-02", ALIASED, Ok(None))]
+#[case::dated_bare("gpt-5-hint-2026-01-02", ALIASED, Err("logprobs"))]
+#[case::alias_row_wins("openai/gpt-5-hint-2026-01-02", QUALIFIED_ALIAS, Ok(None))]
+#[case::fine_tuned("openai/ft:gpt-5.1:org:custom:id", FINE_TUNED, Ok(None))]
+#[case::fine_tuned_search("openai/ft:gpt-5.1:org:search:id", FINE_TUNED, Err("logprobs"))]
 #[tokio::test]
-async fn openai_alias_admits_logprobs_without_mapping(#[case] hint: &str) {
+async fn openai_alias_admits_logprobs_without_mapping(
+    #[case] hint: &str,
+    #[case] catalog: &str,
+    #[case] expected: Result<Option<i64>, &str>,
+) {
     let answer = reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -496,24 +521,42 @@ async fn openai_alias_admits_logprobs_without_mapping(#[case] hint: &str) {
     );
     let served = serve_http(answer, Duration::ZERO).unwrap();
     let (app, state, _test) = hooked_app("openai/gpt-5", served.address, "").await;
-    state
-        .executor
-        .model_cost
-        .store(super::azure::catalog_snapshot(
-            r#"{
-        "gpt-5":{"litellm_provider":"openai","mode":"chat","supports_none_reasoning_effort":false},
-        "gpt-5.1":{"litellm_provider":"openai","mode":"chat",
-                   "supports_none_reasoning_effort":true,"aliases":["gpt-5-hint"]}
-    }"#,
-        ));
+    let snapshot = super::azure::catalog_snapshot(catalog);
+    state.executor.model_cost.store(snapshot);
     let body = format!(
         r#"{{"model":"routed","prompt":"hi","logprobs":3,"base_model":"{hint}",
         "allowed_openai_params":[],"drop_params":false}}"#
     );
     check_depth(
         exchange(app, posted("/v1/completions", &body), served).await,
-        Ok(None),
+        expected,
     );
+}
+
+#[tokio::test]
+async fn openai_qualified_alias_deployment_keeps_sampling() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_CHAT_REPLY,
+    );
+    let served = serve_http(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app("openai/gpt-5", served.address, "").await;
+    let snapshot = super::azure::catalog_snapshot(
+        r#"{
+        "gpt-5":{"litellm_provider":"openai","mode":"chat","supports_none_reasoning_effort":false},
+        "gpt-5.1":{"litellm_provider":"openai","mode":"chat",
+                   "supports_none_reasoning_effort":true,"aliases":["openai/gpt-5"]}
+    }"#,
+    );
+    state.executor.model_cost.store(snapshot);
+    let body = r#"{"model":"routed","prompt":"hi","logprobs":3,"base_model":"gpt-5.1",
+        "reasoning_effort":"none","allowed_openai_params":[],"drop_params":false}"#;
+    let result = exchange(app, posted("/v1/completions", body), served).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["logprobs"], 3_i64);
+    assert_eq!(payload["reasoning_effort"], "none");
+    assert!(payload.get("base_model").is_none());
 }
 
 #[rstest]

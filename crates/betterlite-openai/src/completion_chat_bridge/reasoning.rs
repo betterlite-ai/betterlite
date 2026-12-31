@@ -185,6 +185,21 @@ impl<'catalog> Capabilities<'catalog> {
         read(primary).or_else(|| self.entry(name).and_then(read))
     }
 
+    // get_llm_provider names a bare model's provider, and the model info lookup then reads the qualified row first.
+    fn lookup_name(&self, request: &CapabilityRequest<'_>) -> String {
+        if request.model.contains('/') {
+            return request.model.to_owned();
+        }
+        let provider = request.custom_llm_provider.map(str::to_owned).or_else(|| {
+            self.entry(request.model)
+                .map(|entry| entry.fields.metadata.litellm_provider.clone())
+        });
+        provider.filter(|name| !name.is_empty()).map_or_else(
+            || request.model.to_owned(),
+            |name| format!("{name}/{}", request.model),
+        )
+    }
+
     fn flag(&self, model: &str, key: &str) -> Option<bool> {
         self.declared(model, |entry| {
             // The typed flags already declare their wire keys and omit absent values.
@@ -206,7 +221,7 @@ impl ProviderResolution for &Capabilities<'_> {
 
 impl ReasoningCapabilities for &Capabilities<'_> {
     async fn supports_factory(&mut self, request: &CapabilityRequest<'_>, key: &str) -> bool {
-        self.flag(request.model, key) == Some(true)
+        self.flag(&self.lookup_name(request), key) == Some(true)
     }
 
     async fn declared_value_factory(
@@ -214,7 +229,7 @@ impl ReasoningCapabilities for &Capabilities<'_> {
         request: &CapabilityRequest<'_>,
         key: &str,
     ) -> Option<String> {
-        self.declared(request.model, |entry| {
+        self.declared(&self.lookup_name(request), |entry| {
             entry.fields.metadata.default_reasoning_effort
         })
         .filter(|_| key == "default_reasoning_effort")
@@ -226,7 +241,7 @@ impl ReasoningCapabilities for &Capabilities<'_> {
         request: &CapabilityRequest<'_>,
         key: &str,
     ) -> bool {
-        self.flag(request.model, key) == Some(false)
+        self.flag(&self.lookup_name(request), key) == Some(false)
     }
 
     async fn supports_response_schema(&mut self, request: &CapabilityRequest<'_>) -> bool {

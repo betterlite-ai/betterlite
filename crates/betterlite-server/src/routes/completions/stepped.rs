@@ -183,12 +183,10 @@ pub(super) async fn chat(
     let id = &call.deployment.model_id;
     let stream = matches!(mode, ChatCallMode::Streamed);
     let slug = Provider::slug(&call.deployment);
+    let live = calls.execution.model_cost.load();
+    let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
     let openai = slug == "openai"
-        && openai_text::uses_model_policy(
-            call.request,
-            &call.deployment.litellm_model,
-            &executor.catalog,
-        );
+        && openai_text::uses_model_policy(call.request, &call.deployment.litellm_model, &sets);
     if (!openai && slug != "azure") || (!stream && executor.mock.responses.contains_key(id)) {
         return Box::pin(chat_bridge(calls, &call, mode)).await;
     }

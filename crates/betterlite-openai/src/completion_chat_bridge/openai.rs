@@ -1,7 +1,5 @@
 use std::mem;
 
-use betterlite_context::bedrock_model::get_bedrock_base_model;
-use betterlite_models::model_catalog_keys::strip_model_name;
 use betterlite_models::params::classification::CHAT_STANDARD_PARAMETER_NAMES;
 use betterlite_models::params::{CallType, ParameterError, ParameterPolicy, map_listed_parameters};
 use serde_json::Value;
@@ -10,25 +8,31 @@ use super::reasoning::Reasoning;
 use crate::chat::ChatRequest;
 use crate::chat::deployment::ChatDeployment;
 use crate::openai_base_config::{CatalogCapabilities, Object};
-use crate::reasoning_models::{
-    DropParams, ProviderResolution, ReasoningPolicy, gpt_5, o_series, select_policy,
-};
+use crate::reasoning_models::{DropParams, ReasoningPolicy, gpt_5, o_series, select_policy};
+use crate::text_completion_execution::catalog::CompletionCatalog;
 use crate::text_completion_request::CompletionRequest;
 
 #[must_use]
 pub fn uses_model_policy(
     request: &CompletionRequest,
     model: &str,
-    catalog: &CatalogCapabilities,
+    sets: &CompletionCatalog,
 ) -> bool {
     let fields = &request.passthrough;
-    fields.contains_key("extra_body")
+    if fields.contains_key("extra_body")
         || fields.contains_key("base_model")
         || request.logprobs.is_some()
-        || matches!(
-            select_policy(model, catalog),
-            ReasoningPolicy::OSeries | ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search
-        )
+    {
+        return true;
+    }
+    let catalog = CatalogCapabilities {
+        chat_models: sets.chat_models.clone(),
+        text_models: sets.text_models.clone(),
+    };
+    matches!(
+        select_policy(model, &catalog),
+        ReasoningPolicy::OSeries | ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search
+    )
 }
 
 pub async fn prepare<Supports>(
@@ -43,30 +47,18 @@ where
 {
     let hint = request.passthrough.shift_remove("base_model");
     let base = hint.as_ref().and_then(Value::as_str);
-    // Name checks read the hint as given, and catalog flags read the row its alias names.
-    let canonical = base.and_then(|name| {
-        let split = name.strip_prefix("openai/").unwrap_or(name);
-        let stripped = strip_model_name(split, Some("openai"), get_bedrock_base_model);
-        let candidates = [
-            format!("openai/{split}"),
-            name.to_owned(),
-            split.to_owned(),
-            format!("openai/{stripped}"),
-            stripped,
-        ];
-        candidates
-            .iter()
-            .filter_map(|key| (&config.flags).resolve_provider(key))
-            .find(|entry| entry.provider.is_empty() || entry.provider == "openai")
-    });
-    let native = supports(None).unwrap_or_default();
-    let mut accepted = base.and_then(|name| supports(Some(name)));
-    if let Some(entry) = canonical.filter(|entry| Some(entry.model.as_str()) != base) {
-        let listed = accepted.get_or_insert_with(Vec::new);
-        for name in supports(Some(&entry.model)).unwrap_or_default() {
-            if !listed.contains(&name) {
-                listed.push(name);
-            }
+    // The deployment's config lists the hint's parameters too, with the hint read as given.
+    let reasoned = reasoning_params(config, config.model).await;
+    let hinted = match base {
+        Some(name) if reasoned.is_some() => reasoning_params(config, name).await,
+        Some(name) => supports(Some(name)),
+        None => None,
+    };
+    let native = reasoned.unwrap_or_else(|| supports(None).unwrap_or_default());
+    let mut accepted = native.clone();
+    for listed in hinted.into_iter().flatten() {
+        if !accepted.contains(&listed) {
+            accepted.push(listed);
         }
     }
     if request.passthrough.shift_remove("logprobs").is_some() {
@@ -78,12 +70,7 @@ where
         .and_then(serde_json::from_value)
         .map_err(|source| ParameterError::Encode { source })?;
     let policy = parameter_policy(&fields, deployment, paths)?;
-    let input = validate(
-        &mut fields,
-        config.model,
-        accepted.as_deref().unwrap_or(&native),
-        &policy,
-    )?;
+    let input = validate(&mut fields, config.model, &accepted, &policy)?;
     let mapped = mapped_fields(config, input, &native, &policy).await?;
     // Only the mapped fields need to pass through the generic OpenAI parameter validator.
     let names = mapped.keys().cloned().map(Value::String).collect();
@@ -153,6 +140,23 @@ fn validate(
     Ok(validated.standard.into_iter().collect())
 }
 
+// OpenAI's O-series and GPT-5 configs read capabilities through the live, alias-expanded catalog.
+async fn reasoning_params(config: &Reasoning<'_>, model: &str) -> Option<Vec<String>> {
+    let mut flags = &config.flags;
+    let mut resolver = flags;
+    let catalog = &config.catalog;
+    let listed = match select_policy(config.model, catalog) {
+        ReasoningPolicy::OSeries => {
+            o_series::supported_params(&mut flags, &mut resolver, model, catalog).await
+        }
+        ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search => {
+            gpt_5::supported_params(&mut flags, model, catalog).await
+        }
+        ReasoningPolicy::Audio | ReasoningPolicy::Base => return None,
+    };
+    Some(listed.into_iter().map(str::to_owned).collect())
+}
+
 async fn mapped_fields(
     config: &Reasoning<'_>,
     mut input: Object,
@@ -160,7 +164,6 @@ async fn mapped_fields(
     policy: &ParameterPolicy,
 ) -> Result<Object, ParameterError> {
     let mut mapped = Object::new();
-    let given: Vec<String> = input.keys().cloned().collect();
     let drop_params = DropParams {
         global: false,
         request: policy.drop_params,
@@ -179,9 +182,8 @@ async fn mapped_fields(
             o_series::map_params(&mut flags, &mut resolver, &mut mapping).await
         }
         ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search => {
-            let model = format!("openai/{}", config.model);
             let mut mapping = gpt_5::Mapping {
-                model: &model,
+                model: config.model,
                 non_default_params: &mut input,
                 optional_params: &mut mapped,
                 drop_params,
@@ -195,11 +197,8 @@ async fn mapped_fields(
         model: config.model.to_owned(),
         names: vec![error.to_string()],
     })?;
-    let kept = |name: &String| native.contains(name) || policy.allowed_openai_params.contains(name);
-    // The mapper reads bare catalog rows, so a copied input must also be on the deployment's own list; a name it generated stays.
-    mapped.retain(|name, _| kept(name) || !given.contains(name));
     for (name, value) in input {
-        if kept(&name) {
+        if native.contains(&name) || policy.allowed_openai_params.contains(&name) {
             mapped.entry(name).or_insert(value);
         }
     }
