@@ -731,13 +731,13 @@ async fn defaults_by_provider(#[case] model: &str, #[case] edit: bool, #[case] s
 "#
     ));
     let calls = executor(&config);
-    let deployment = pick_deployment(&calls, "openrouter-image").unwrap();
+    let row = pick_deployment(&calls, "openrouter-image").unwrap();
     let request = image_request(edit, &[]);
     let incoming = read(None, Extension(TaskTracker::new()), request, 10_000)
         .await
         .unwrap();
     let mut options = ImageParams::new();
-    incoming.apply_defaults(deployment, &mut options, edit);
+    incoming.apply_defaults(row, &mut options, edit).unwrap();
     let expected = size.map(|value| Json::Text(value.to_owned()));
     assert_eq!(options.get("size"), expected.as_ref());
 }

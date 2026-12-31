@@ -6,6 +6,7 @@ use betterlite_core::api::image_generation_call::operations::GenericRequest;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
 use betterlite_core::cost::recording::{CostRequest, answer_parts::AnswerParts};
+use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
@@ -33,8 +34,9 @@ use chrono::Utc;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
-use super::super::super::{Incoming, success::ImageMetadata};
+use super::super::super::{Incoming, error, success::ImageMetadata};
 use super::super::seam::{Kept, RouteImageOperations, configured_secret, outbound_base};
+use crate::app::inference::router_completion::router_completion;
 use crate::state::ServerState;
 
 #[derive(Debug, thiserror::Error)]
@@ -167,9 +169,8 @@ impl Incoming {
         deployment: &ChatDeployment,
     ) -> Option<(&ServerState, usize)> {
         let server = self.parts.extensions.get::<Arc<ServerState>>()?;
-        let slot = server
-            .executor
-            .deployments
+        let deployments = &server.executor.deployments;
+        let slot = deployments
             .iter()
             .position(|row| row.model_id == deployment.model_id)?;
         Some((server, slot))
@@ -212,83 +213,88 @@ impl Incoming {
         flat_image_cost(Some(&info), response.image_count).ok()
     }
 
+    fn router_defaults(&self, edit: bool) -> Result<ImageParams, ImageRouteFailure> {
+        let mut defaults = ImageParams::new();
+        // Edit attempts already carry the router's arguments.
+        let server = self.parts.extensions.get::<Arc<ServerState>>();
+        if let Some(active) = server.filter(|state| {
+            let timeouts = &state.config.sections.routing_timeouts;
+            !edit && !timeouts.default_litellm_params.is_empty()
+        }) {
+            let router = router_completion(active)
+                .map_err(|source| error::provider_failure(500, source.to_string()))?;
+            router
+                .completion
+                .update_kwargs_with_default_litellm_params(&mut defaults, "metadata")
+                .map_err(|source| error::provider_failure(500, source.to_string()))?;
+        }
+        Ok(defaults)
+    }
+
     // Only the image options enter the SDK. Credentials come from the selected deployment.
     pub(in crate::api::image_routes) fn apply_defaults(
         &self,
         deployment: &ChatDeployment,
         options: &mut ImageParams,
         edit: bool,
-    ) {
+    ) -> Result<(), ImageRouteFailure> {
         let model = &deployment.litellm_model;
         if !(model.starts_with("openrouter/") || edit && model.starts_with(MODEL_PREFIX)) {
-            return;
+            return Ok(());
         }
-        apply_image_fields(deployment, options, edit);
+        let mut router = self.router_defaults(edit)?;
+        let mut fill = |name: &str, default: Option<Json>| {
+            if matches!(options.get(name), None | Some(Json::Null))
+                && let Some(value) = router.shift_remove(name).or(default)
+            {
+                options.insert(name.to_owned(), value);
+            }
+        };
+        apply_image_fields(deployment, edit, &mut fill);
         let policy = &deployment.drop_policy;
-        fill_default(options, "drop_params", || {
-            policy.drop_params.map(Json::Bool)
-        });
+        fill("drop_params", policy.drop_params.map(Json::Bool));
         let names = &policy.additional_drop_params;
-        if !names.is_empty() {
-            fill_default(options, "additional_drop_params", || {
-                Some(Json::List(names.iter().cloned().map(Json::Text).collect()))
-            });
-        }
-        let Some((server, slot)) = self.deployment_slot(deployment) else {
-            return;
-        };
-        let config = &server.config;
-        let identity = &config.sections.deployment_identity;
-        let Some(mut loaded) = identity.loaded_params(&config.document, slot) else {
-            return;
-        };
+        let keys = (!names.is_empty())
+            .then(|| Json::List(names.iter().cloned().map(Json::Text).collect()));
+        fill("additional_drop_params", keys);
+        let loaded = self.deployment_slot(deployment).and_then(|(server, slot)| {
+            let config = &server.config;
+            let identity = &config.sections.deployment_identity;
+            identity.loaded_params(&config.document, slot)
+        });
+        let mut fields = loaded.unwrap_or_default();
         for name in ["response_format", "extra_headers", "headers"] {
             if edit || name != "headers" {
-                fill_default(options, name, || loaded.shift_remove(name));
+                fill(name, fields.shift_remove(name));
             }
         }
+        Ok(())
     }
 }
 
-fn apply_image_fields(deployment: &ChatDeployment, options: &mut ImageParams, edit: bool) {
+fn apply_image_fields<Fill>(deployment: &ChatDeployment, edit: bool, fill: &mut Fill)
+where
+    Fill: FnMut(&str, Option<Json>),
+{
     let params = &deployment.request_params;
-    fill_default(options, "n", || {
-        params.choice_count.map(Number::from).map(Json::Number)
-    });
-    fill_default(options, "user", || params.user.clone().map(Json::Text));
-    fill_default(options, "size", || params.size.clone().map(Json::Text));
-    fill_default(options, "quality", || {
-        params.quality.clone().map(Json::Text)
-    });
-    fill_default(options, "imageConfig", || params.image_config.clone());
+    fill("n", params.choice_count.map(Number::from).map(Json::Number));
+    fill("user", params.user.clone().map(Json::Text));
+    fill("size", params.size.clone().map(Json::Text));
+    fill("quality", params.quality.clone().map(Json::Text));
+    fill("imageConfig", params.image_config.clone());
     if edit {
         return;
     }
-    fill_default(options, "seed", || {
-        params.seed.map(Number::from).map(Json::Number)
-    });
+    fill("seed", params.seed.map(Number::from).map(Json::Number));
     for (name, value) in [
         ("temperature", &params.temperature),
         ("top_p", &params.top_p),
         ("presence_penalty", &params.presence_penalty),
         ("frequency_penalty", &params.frequency_penalty),
     ] {
-        fill_default(options, name, || value.clone().map(Json::Number));
+        fill(name, value.clone().map(Json::Number));
     }
-    fill_default(options, "style", || params.style.clone().map(Json::Text));
-    fill_default(options, "tools", || params.tools.clone());
-    fill_default(options, "web_search_options", || {
-        params.web_search_options.clone()
-    });
-}
-
-fn fill_default<Make>(options: &mut ImageParams, name: &str, default: Make)
-where
-    Make: FnOnce() -> Option<Json>,
-{
-    if matches!(options.get(name), None | Some(Json::Null))
-        && let Some(value) = default()
-    {
-        options.insert(name.to_owned(), value);
-    }
+    fill("style", params.style.clone().map(Json::Text));
+    fill("tools", params.tools.clone());
+    fill("web_search_options", params.web_search_options.clone());
 }

@@ -188,14 +188,14 @@ impl EditAttempts {
         mut options: ImageParams,
     ) -> Result<Json, DispatchError> {
         options.extend(self.passthrough.clone());
-        self.incoming.apply_defaults(deployment, &mut options, true);
-        let files = &self.files;
+        self.incoming
+            .apply_defaults(deployment, &mut options, true)?;
         let operation = Operation::ImageEdit(DispatchEditRequest {
             call_id: self.incoming.call_id.clone(),
             model_id: deployment.model_id.clone(),
             prompt: operations::text(&mut options, "prompt")?,
-            image: (!files.image.is_empty()).then(|| files.image.clone()),
-            mask: (!files.mask.is_empty()).then(|| files.mask.clone()),
+            image: (!self.files.image.is_empty()).then(|| self.files.image.clone()),
+            mask: (!self.files.mask.is_empty()).then(|| self.files.mask.clone()),
             options,
             dispatch: Arc::clone(&self.dispatch),
             calls: Arc::<EditCall>::clone(&self.port),

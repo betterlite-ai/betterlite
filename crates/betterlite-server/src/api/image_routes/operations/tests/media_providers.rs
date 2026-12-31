@@ -2,15 +2,20 @@
 
 use std::sync::{Arc, Mutex};
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams};
 use betterlite_provider::api::image_contracts::generation::BaseImageGenerationConfig as _;
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::super::generic::openrouter::OpenRouterGeneration;
 use super::{
     BTreeMap, IndexMap, Json, OPENAI_ANSWER, OPENAI_REPLY, answering, assert_field, body, calls,
     generated, loaded, parsed, reads, recorded, sized,
 };
+use crate::app::inference::chat_stream::tests::booted;
+use crate::app::inference::router_completion::tests::install_router;
 
 // the handler never asks the config for its params, since the route's mapper ran first; the config still answers LiteLLM's list and keeps what it is given
 #[test]
@@ -83,6 +88,59 @@ async fn route_openrouter_generation_posts_the_chat_body() {
         r#"{"additional_headers":{"llm_provider-x-litellm-response-cost":0.0774},"model":"google/gemini-2.5-flash-image","optional_params":{"n":1,"image_config":{"aspect_ratio":"16:9","image_size":"4K"}}}"#,
     );
     assert!(reads(&reader).is_empty());
+}
+
+const DROP_TEMPERATURE: &str = "additional_drop_params: [temperature]";
+const DROP_TOP_P: &str = ", additional_drop_params: [top_p]";
+
+#[rstest]
+#[case::router(DROP_TEMPERATURE, "", "", Some("0.4"), false)]
+#[case::router_drop("", DROP_TOP_P, "", None, true)]
+#[case::replace_drop_list(DROP_TEMPERATURE, DROP_TOP_P, "", None, true)]
+#[case::caller(
+    DROP_TEMPERATURE,
+    DROP_TOP_P,
+    r#","top_p":0.6,"additional_drop_params":[]"#,
+    Some("0.6"),
+    true
+)]
+#[tokio::test]
+async fn generation_router_sampling(
+    #[case] deployment: &str,
+    #[case] policy: &str,
+    #[case] caller: &str,
+    #[case] expected: Option<&str>,
+    #[case] keep_temperature: bool,
+) {
+    let serving = answering(OPENROUTER_REPLY);
+    let yaml = format!(
+        r#"model_list:
+  - model_name: image-model
+    litellm_params:
+      model: openrouter/google/gemini-2.5-flash-image
+      api_base: "http://{}/api/v1"
+      api_key: dummy
+      top_p: 0.8
+      temperature: 0.25
+      {deployment}
+router_settings:
+  num_retries: 0
+  default_litellm_params: {{top_p: 0.4{policy}}}
+"#,
+        serving.address
+    );
+    let (app, server) = booted(&yaml).await;
+    assert!(install_router(&server, false));
+    let payload = format!(r#"{{"model":"image-model","prompt":"paint"{caller}}}"#);
+    let request = Request::post("/v1/images/generations")
+        .header("content-type", "application/json")
+        .body(Body::from(payload))
+        .unwrap();
+    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
+    let sent = serving.finish().unwrap();
+    let fields = serde_json::from_str::<ImageParams>(&sent.body).unwrap();
+    assert_eq!(fields.get("top_p"), expected.map(body).as_ref());
+    assert_eq!(fields.contains_key("temperature"), keep_temperature);
 }
 
 // an unknown quality adds no image_size and a reply without usage reports no cost

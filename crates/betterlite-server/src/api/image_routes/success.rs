@@ -76,10 +76,13 @@ pub(super) async fn execute(
     mut operation: Operation,
     answer: &Answer<'_>,
 ) -> Response {
-    if let Operation::ImageGeneration(call) = &mut operation {
-        answer
-            .incoming
-            .apply_defaults(answer.deployment, &mut call.optional_params, false);
+    if let Operation::ImageGeneration(call) = &mut operation
+        && let Err(failure) =
+            answer
+                .incoming
+                .apply_defaults(answer.deployment, &mut call.optional_params, false)
+    {
+        return failure_response(state, &answer.data, &failure, answer.call_id).await;
     }
     let dispatched = dispatch_image(&state.dispatch, operation, answer.entry).await;
     let mut metadata = ImageMetadata::default();
