@@ -1,14 +1,17 @@
 use std::sync::Arc;
 
+use betterlite_auth::auth_end_users::object::EndUserRequest;
 use betterlite_auth::auth_resource_grants::vector_store::VectorStoreCheckError;
+use betterlite_auth::central_auth_checks::input::EndUserFetch;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
 use super::{budget_config, execute_rows, key_with_object_permission, seed_collaborator_rows};
-use crate::routes::tests::{ReplicaPair, state_for};
+use crate::routes::tests::{ReplicaPair, state_for, state_over};
 use crate::state::central_auth_checks::CentralPorts;
+use crate::state::jwt_provisioning::build::{Built, build};
 
 const SIDE_TEAM: &str = r#"
 INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias") VALUES ('SIDE-team', 'SIDE alias');
@@ -52,6 +55,64 @@ async fn team_lookup_reads_the_replica() {
         Some("writer alias")
     );
     pair.close().await;
+}
+
+#[rstest]
+#[case::healthy(false, "replica")]
+#[case::degraded(true, "writer")]
+#[tokio::test]
+async fn restricted_end_user_registry_follows_the_budget_reader(
+    #[case] degraded: bool,
+    #[case] side: &str,
+) {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_BudgetTable" (budget_id, max_budget, created_by, updated_by)
+           VALUES ('SIDE', 5, 'seed', 'seed');
+           INSERT INTO "LiteLLM_EndUserTable" (user_id, budget_id)
+           VALUES ('SIDE-central', 'SIDE'), ('SIDE-jwt', 'SIDE')"#,
+    )
+    .await;
+    let state = state_over(&budget_config(), Some(pair.stores.clone()));
+    let ports = build(&state).unwrap();
+    if degraded {
+        pair.degrade();
+    }
+    assert_restricted_budgets(&ports, side).await;
+    pair.close().await;
+}
+
+async fn assert_restricted_budgets(ports: &Built, side: &str) {
+    let user = ports
+        .central
+        .fetches
+        .end_user(EndUserFetch {
+            end_user_id: &format!("{side}-central"),
+            token_end_user_max_budget: None,
+            key_end_user_budget_id: None,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        user.litellm_budget_table.unwrap().budget_id.as_deref(),
+        Some(side)
+    );
+    let jwt = ports
+        .services
+        .end_users
+        .get_end_user_object(&EndUserRequest {
+            end_user_id: Some(&format!("{side}-jwt")),
+            key_end_user_budget_id: None,
+            token_end_user_max_budget: None,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        jwt.litellm_budget_table.unwrap().budget_id.as_deref(),
+        Some(side)
+    );
 }
 
 async fn assert_budget_spend(ports: &CentralPorts, tag: Decimal, group: Decimal) {

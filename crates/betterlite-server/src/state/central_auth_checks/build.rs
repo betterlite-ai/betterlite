@@ -165,7 +165,7 @@ fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
             registry: Arc::new(EndUserRegistry::new(
                 parts.state.config.sections.end_user_registry.clone(),
             )),
-            store: parts.store.map(|stores| Arc::clone(&stores.writer)),
+            stores: parts.store.cloned(),
             max_end_user_budget_id: parts.max_end_user_budget_id.clone(),
         },
         global_spend,
