@@ -73,10 +73,10 @@ pub fn build(config: &Config) -> Composition {
 }
 
 pub struct Slot {
-    pub(crate) grants: OnceCell<Arc<EmbeddingGrants>>,
-    pub(crate) capacity: Arc<Semaphore>,
-    pub(crate) sources: Option<Arc<dyn CredentialSources + Send + Sync>>,
-    pub(crate) composition: Arc<Composition>,
+    pub grants: OnceCell<Arc<EmbeddingGrants>>,
+    pub capacity: Arc<Semaphore>,
+    pub sources: Option<Arc<dyn CredentialSources + Send + Sync>>,
+    pub composition: Arc<Composition>,
 }
 
 impl Slot {
@@ -128,7 +128,7 @@ impl ArcHost for ClockedHost<'_> {
     }
 }
 
-pub(crate) struct EmbeddingGrants {
+pub struct EmbeddingGrants {
     pub(crate) sdk: Sdk,
     clients: Mutex<ProviderCache>,
     exchange: AzureOidcExchange,
