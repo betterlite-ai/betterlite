@@ -15,7 +15,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::SystemClock;
 use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
-use betterlite_db::database_refresh::handle::PoolProvider as _;
+use betterlite_db::database_refresh::handle::{PoolProvider as _, PoolTransport};
 use betterlite_db::database_refresh::native::NativePoolProvider;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -105,7 +105,7 @@ pub(crate) fn executor_and_shared(
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let (stores, reconnect) = match routed_db {
         Some(given) => (Some(given), None),
-        None => auth_database(config).unzip(),
+        None => auth_database(config, None).unzip(),
     };
     let mut values = shared_for(
         config,
@@ -121,10 +121,13 @@ pub(crate) fn executor_and_shared(
 
 // Route fixtures opt into database key authentication with a master key and an explicit writer URL.
 // Invalid configurations exercise the disconnected server. Injected stores never come through here.
-fn auth_database(config: &Config) -> Option<(RoutedStores, Arc<ServingReconnect>)> {
+pub(crate) fn auth_database(
+    config: &Config,
+    transport: Option<&PoolTransport>,
+) -> Option<(RoutedStores, Arc<ServingReconnect>)> {
     config.general_settings.master_key.as_ref()?;
     let url = config.sections.database_urls.config_url.as_ref()?;
-    let pool = NativePoolProvider.build(url, None).ok()?;
+    let pool = NativePoolProvider.build(url, transport).ok()?;
     let stores = RoutedStores::writer_only(Arc::new(pool.store()));
     let engine = ServingEngine {
         pool: Arc::new(pool),

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -19,6 +20,8 @@ use betterlite_auth::identity_store::IdentityStore;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::database_failures::deadline::DbLookupError;
+use betterlite_db::database_refresh::handle::PoolTransport;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::team_rows::membership::{LiteLLMTeamMembership, MembershipBudget};
@@ -42,7 +45,9 @@ use crate::app::agents::services::AgentServices;
 use crate::app::mcp::state::McpState;
 use crate::auth::master_database_auth::DatabaseTeams;
 use crate::routes;
-use crate::routes::tests::{ReplicaPair, executor_and_shared, state_for, state_over};
+use crate::routes::tests::{
+    ReplicaPair, auth_database, executor_and_shared, state_for, state_over,
+};
 use crate::shared_ports::tests::support::dead_store;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
@@ -583,6 +588,43 @@ async fn agent_and_mcp_readers_use_the_serving_database_and_auth_timeouts() {
     assert_eq!(client.reconnect_lock_timeout_seconds(), Some(0.25_f64));
     drop(client);
     fixture.close_async().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_failures_on_one_reader_observe_the_serving_lock_timeout() {
+    let mut settings = shared_config();
+    settings.sections.auth_reconnect.auth_timeout = Duration::from_secs(30);
+    settings.sections.database_failures.deadline_seconds = 60.0;
+    let state = state_for(&settings);
+    // The closed replica fails immediately. The writer has no permits, so its first probe stays pending.
+    let transport = PoolTransport { max_size: Some(0) };
+    let (mut stores, reconnect) = auth_database(&settings, Some(&transport)).unwrap();
+    let writer = Arc::clone(&stores.writer);
+    let pool = writer.pool.as_ref().unwrap();
+    stores.reader = Arc::clone(state.shared.db.as_ref().unwrap());
+    stores.reader.pool.as_ref().unwrap().close();
+    let reader = state
+        .shared
+        .key_reader(
+            &settings.sections.database_failures,
+            stores,
+            &reconnect,
+            &state.auth_key_lookup.tasks,
+        )
+        .unwrap();
+    // Two backoffs take at most three seconds, leaving time for the 100 ms lock wait.
+    let window = Duration::from_secs(4);
+    let mut first = pin!(reader.fetch("sk-first", false, None));
+    timeout(window, first.as_mut()).await.unwrap_err();
+    assert_eq!(pool.status().waiting, 1);
+    let second = timeout(window, reader.fetch("sk-second", false, None))
+        .await
+        .expect("the second request is bounded by the serving lock timeout");
+    assert!(matches!(
+        second,
+        Err(KeyLookupError::Lookup(DbLookupError::Database(_)))
+    ));
+    assert_eq!(pool.status().waiting, 1);
 }
 
 // A single fault recovers within get_data. Only an outage across all three attempts reaches the auth reconnect.
