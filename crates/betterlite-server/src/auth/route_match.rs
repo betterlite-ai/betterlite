@@ -129,12 +129,6 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     dispatch_admitted(request, next, &route, &method, deadline).await
 }
 
-fn method_error(route: &str, request: &Request) -> Option<Response> {
-    search_method_error(route, request.method())
-        .or_else(|| credential_routes::method_error(route, request.method()))
-        .or_else(|| vgw::method_error(route, request))
-}
-
 enum Intake {
     Accepted,
     WrongMethod(String),
