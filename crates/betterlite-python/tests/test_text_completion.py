@@ -695,34 +695,30 @@ class StreamOptions(TypedDict, total=False):
     allowed_openai_params: list[JsonValue]
     additional_drop_params: list[JsonValue]
 
-class StreamCall(StreamOptions, total=False):
+class TextCall(StreamOptions, total=False):
     model: str | None
     api_base: str
     api_key: str
+    provider_specific_header: list[JsonValue]
+    timeout: str
 
 def direct_call(
-    call: StreamCall, *, asynchronous: bool
+    call: TextCall, *, asynchronous: bool, stream: bool | None = None
 ) -> TextCompletionResponse | TextCompletionStreamWrapper:
     if asynchronous:
-        return asyncio.run(atext_completion(prompt="hi", stream=True, **call))
-    return text_completion(prompt="hi", stream=True, **call)
+        return asyncio.run(atext_completion(prompt="hi", stream=stream, **call))
+    return text_completion(prompt="hi", stream=stream, **call)
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_text_stream_drop(policy_server: TextServer, *, asynchronous: bool) -> None:
-    call: StreamCall = {
+    call: TextCall = {
         "model": TOGETHER_MODEL, "api_base": policy_server.url, "api_key": GOOD_KEY,
         "additional_drop_params": ["stream"],
     }
-    result = direct_call(call, asynchronous=asynchronous)
+    result = direct_call(call, asynchronous=asynchronous, stream=True)
     assert first_choice(view_of(answer_of(result)))["text"] == "done hi"
     (sent,) = policy_server.calls
     assert "stream" not in sent["body"]
-
-class RawCall(TypedDict, total=False):
-    additional_drop_params: list[JsonValue]
-    allowed_openai_params: list[JsonValue]
-    provider_specific_header: list[JsonValue]
-    timeout: str
 
 # each scope charges its provider, header name and value, matched or not
 def raw_items(kind: str, *, by_count: bool, over: bool) -> list[JsonValue]:
@@ -733,21 +729,16 @@ def raw_items(kind: str, *, by_count: bool, over: bool) -> list[JsonValue]:
     values.append("ends" if over and not by_count else "end")
     return [{"custom_llm_provider": kind, "extra_headers": {"x-scope": text}} for text in values]
 
-def raw_options(kind: str, items: list[JsonValue]) -> RawCall:
+def raw_call(url: str, kind: str, *, by_count: bool, over: bool) -> TextCall:
+    call: TextCall = {"model": TEXT_MODEL, "api_key": GOOD_KEY, "api_base": url}
+    items = raw_items(kind, by_count=by_count, over=over)
     if kind == "additional_drop_params":
-        return {"additional_drop_params": items}
-    if kind == "allowed_openai_params":
-        return {"allowed_openai_params": items}
-    return {"provider_specific_header": items}
-
-def raw_text_call(url: str, call: RawCall, *, asynchronous: bool) -> None:
-    if asynchronous:
-        result = asyncio.run(
-            atext_completion("hi", TEXT_MODEL, api_key=GOOD_KEY, api_base=url, **call)
-        )
+        call["additional_drop_params"] = items
+    elif kind == "allowed_openai_params":
+        call["allowed_openai_params"] = items
     else:
-        result = text_completion("hi", TEXT_MODEL, api_key=GOOD_KEY, api_base=url, **call)
-    assert first_choice(view_of(answer_of(result)))["text"] == "done hi"
+        call["provider_specific_header"] = items
+    return call
 
 @pytest.mark.parametrize(
     "kind", ["additional_drop_params", "allowed_openai_params", "fireworks_ai", TEXT_PROVIDER],
@@ -757,17 +748,19 @@ def raw_text_call(url: str, call: RawCall, *, asynchronous: bool) -> None:
 def test_raw_text_collections(
     policy_server: TextServer, kind: str, *, by_count: bool, asynchronous: bool,
 ) -> None:
-    accepted = raw_options(kind, raw_items(kind, by_count=by_count, over=False))
-    raw_text_call(policy_server.url, accepted, asynchronous=asynchronous)
-    refused = raw_options(kind, raw_items(kind, by_count=by_count, over=True))
-    # a later timeout TextCallWire refuses proves the limit is read before the wire decode
+    accepted = raw_call(policy_server.url, kind, by_count=by_count, over=False)
+    result = direct_call(accepted, asynchronous=asynchronous)
+    assert first_choice(view_of(answer_of(result)))["text"] == "done hi"
+    refused = raw_call(policy_server.url, kind, by_count=by_count, over=True)
+    # The collection error must precede TextCallWire's error on the invalid timeout.
     refused["timeout"] = "soon"
     field = kind if kind.endswith("_params") else "provider_specific_header"
     with pytest.raises(BadRequestError, match=field) as raised:
-        raw_text_call(policy_server.url, refused, asynchronous=asynchronous)
+        direct_call(refused, asynchronous=asynchronous)
     assert raised.value.status_code == BAD_REQUEST
-    scoped = [Headers(call["headers"]).get("x-scope") for call in policy_server.calls]
-    assert scoped == ["end" if kind == TEXT_PROVIDER else None]
+    (sent,) = policy_server.calls
+    assert sent["path"] == TEXT_PATH
+    assert Headers(sent["headers"]).get("x-scope") == ("end" if kind == TEXT_PROVIDER else None)
 
 NAMES: Final[dict[bool, tuple[str | None, str | None]]] = {
     False: (f"{TEXT_PROVIDER}/{TEXT_MODEL}", "openai"), True: (OPENAI_TEXT, None),
@@ -782,8 +775,8 @@ def opened_stream(
         entry: dict[str, JsonValue] = {"model_name": "text", "litellm_params": params}
         router = Router(model_list=[entry], num_retries=0)
         return STREAM.validate_python(router.text_completion("text", "hi", stream=True, **options))
-    call: StreamCall = {**options, "model": model, "api_base": server.url, "api_key": api_key}
-    return STREAM.validate_python(direct_call(call, asynchronous=asynchronous))
+    call: TextCall = {**options, "model": model, "api_base": server.url, "api_key": api_key}
+    return STREAM.validate_python(direct_call(call, asynchronous=asynchronous, stream=True))
 
 def next_chunk(
     stream: TextCompletionStreamWrapper, *, asynchronous: bool
@@ -841,7 +834,7 @@ def test_text_error_status(
 @pytest.mark.parametrize("positional", [False, True])
 def test_async_text_outer_model(policy_server: TextServer, *, positional: bool) -> None:
     args: tuple[JsonValue, ...] = ("hi", TOGETHER_MODEL) if positional else ("hi",)
-    call: StreamCall = {} if positional else {"model": TOGETHER_MODEL}
+    call: TextCall = {} if positional else {"model": TOGETHER_MODEL}
     outcome = asyncio.run(atext_completion(
         *args, stream=True, max_completion_tokens=2, api_base=policy_server.url,
         api_key=GOOD_KEY, **call,
@@ -949,8 +942,11 @@ def test_async_text_open_body(
     (429, RateLimitError, WIDE_ERROR, "application/json; charset=utf-16"),
 ])
 def test_async_text_response(
-    policy_server: TextServer, status: int,
-    expected: type[ContextWindowExceededError | RateLimitError], body: bytes, mime: str,
+    policy_server: TextServer,
+    status: int,
+    expected: type[ContextWindowExceededError | RateLimitError],
+    body: bytes,
+    mime: str,
 ) -> None:
     policy_server.status, policy_server.content, policy_server.mime = status, body, mime
     stream = opened_stream(policy_server, OPENAI_TEXT, asynchronous=True)
@@ -966,6 +962,7 @@ def test_async_text_response(
     else:
         assert error.body == ("retry REDACTED" if body == WIDE_ERROR else None)
         assert error.response.text == ('"retry REDACTED"' if body == WIDE_ERROR else "")
+
 
 def test_router_text_before_error() -> None:
     with closing(TextServer("stream failed", "hello")) as server:
