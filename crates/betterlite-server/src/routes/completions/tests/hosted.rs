@@ -760,31 +760,43 @@ async fn deployment_defaults_split_the_cache_by_deployment() {
         .router
         .install_from_config(&state.config, true, construction);
     assert!(installed.unwrap());
-    let mut keys: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for _attempt in 0_u8..24 {
-        let plain = posted("/v1/completions", r#"{"model":"routed","prompt":"hello"}"#);
-        let response = app.clone().oneshot(plain).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let key = response.headers().get("x-litellm-cache-key");
-        let named = key.map(|value| value.to_str().unwrap().to_owned());
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let answer: JsonValue = serde_json::from_slice(&body).unwrap();
-        let text = answer["choices"][0]["text"].as_str().unwrap().to_owned();
-        keys.entry(text).or_default().extend(named);
-        let writes = &state.shared.cache_writes.tasks;
-        writes.close();
-        writes.wait().await;
-        writes.reopen();
-    }
+    // the shuffle picks a deployment at random, so repeated rounds reach both and repeat each
+    let writes = &state.shared.cache_writes.tasks;
+    let rounds = stream::iter(0_u8..24).then(|_round| {
+        let routed = app.clone();
+        async move {
+            let plain = posted("/v1/completions", r#"{"model":"routed","prompt":"hello"}"#);
+            let response = routed.oneshot(plain).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let key = response.headers().get("x-litellm-cache-key");
+            let named = key.map(|value| value.to_str().unwrap().to_owned());
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let answer: JsonValue = serde_json::from_slice(&body).unwrap();
+            writes.close();
+            writes.wait().await;
+            writes.reopen();
+            (
+                answer["choices"][0]["text"].as_str().unwrap().to_owned(),
+                named,
+            )
+        }
+    });
+    let answers: Vec<(String, Option<String>)> = rounds.collect().await;
+    let keys = answers.into_iter().fold(
+        BTreeMap::<String, BTreeSet<String>>::new(),
+        |mut grouped, (text, named)| {
+            grouped.entry(text).or_default().extend(named);
+            grouped
+        },
+    );
     let (Some(first), Some(second)) = (keys.get("alpha"), keys.get("beta")) else {
         panic!("one deployment's answer was served for both: {keys:?}");
     };
     assert_eq!((first.len(), second.len()), (1, 1), "{keys:?}");
     assert_ne!(first, second);
-    for (upstream, expected) in [(alpha, 2_i64), (beta, 3_i64)] {
-        let sent = capture(upstream).await.unwrap();
-        assert_eq!(sent_json(Ok(sent))["best_of"], expected);
-    }
+    let sent = [capture(alpha).await.unwrap(), capture(beta).await.unwrap()];
+    let best_of = sent.map(|request| sent_json(Ok(request))["best_of"].clone());
+    assert_eq!(best_of, [JsonValue::from(2_i64), JsonValue::from(3_i64)]);
 }
 
 // text_completion hands the deployment's echo to a chat model's call, where the caller's drop names still apply
