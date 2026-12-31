@@ -52,25 +52,30 @@ impl MessagesDispatch for ChatDirect {
         let outcome = Box::pin(client.invoke_with(&lookup, request, calls))
             .await
             .map_err(|error| router_failure(RouterError::from(CallError::from(error))))?;
-        let answer = match outcome {
-            CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => {
-                AsyncAnswer::Response(Box::new(body))
-            }
-            CallOutcome::ChatStream(streamed) => {
-                let mut hidden = JsonObject::new();
-                hidden.insert(
-                    "litellm_model_name".to_owned(),
-                    Json::Text(lookup.model.to_owned()),
-                );
-                let headers = Json::Object(streamed.additional_headers);
-                hidden.insert("additional_headers".to_owned(), headers);
-                AsyncAnswer::Stream(Box::new(DirectChunks {
-                    items: stream_items(streamed.model_response).into_iter(),
-                    hidden,
-                }))
-            }
-        };
+        let answer = direct_answer(outcome, lookup.model);
         completion_outcome(answer, &self.server.shared.http.tracker)
+    }
+}
+
+// what litellm.acompletion returned, a stream carrying the model it called and the provider's headers as its hidden params
+fn direct_answer(outcome: CallOutcome, model: &str) -> AsyncAnswer {
+    match outcome {
+        CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => {
+            AsyncAnswer::Response(Box::new(body))
+        }
+        CallOutcome::ChatStream(streamed) => {
+            let mut hidden = JsonObject::new();
+            hidden.insert(
+                "litellm_model_name".to_owned(),
+                Json::Text(model.to_owned()),
+            );
+            let headers = Json::Object(streamed.additional_headers);
+            hidden.insert("additional_headers".to_owned(), headers);
+            AsyncAnswer::Stream(Box::new(DirectChunks {
+                items: stream_items(streamed.model_response).into_iter(),
+                hidden,
+            }))
+        }
     }
 }
 

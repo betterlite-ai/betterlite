@@ -649,6 +649,7 @@ mod failure_log;
 mod parking;
 mod pre_call;
 mod regional;
+pub(super) mod router_calls;
 mod self_hosted;
 #[path = "tests/stream/tests.rs"]
 mod stream;

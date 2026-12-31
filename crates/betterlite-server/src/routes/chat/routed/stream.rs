@@ -132,3 +132,5 @@ fn error_event(message: &str, status: Option<u16>) -> String {
     }
     JsonValue::from_iter([("error", JsonValue::Object(fields))]).to_string()
 }
+
+mod tests;

@@ -1,0 +1,313 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::to_bytes;
+use axum::http::{HeaderMap, StatusCode};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
+use betterlite_server_management::python_hooks::PythonHooks;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
+
+use super::{ANSWER, header};
+use crate::app::inference::response_cache::tests::memory_cache;
+use crate::cache_routes::live::LiveCache;
+use crate::proxy_router::tests::router_over;
+use crate::routes::chat::call_hooks::tests::posted;
+use crate::server::application;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared_from_process;
+use crate::state::ServerState;
+
+const CHAT: &str = r#"{"model":"primary","messages":[{"role":"user","content":"hi"}]}"#;
+const STREAMED: &str =
+    r#"{"model":"primary","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+const FAILED: &str = r#"{"error":{"message":"upstream broke","type":"server_error"}}"#;
+const REFUSED: &str = r#"{"error":{"message":"bad key","type":"invalid_request_error"}}"#;
+const CHUNKS: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"streamed-hi\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+const JSON_TYPE: (&str, &str) = ("content-type", "application/json");
+const SSE_TYPE: (&str, &str) = ("content-type", "text/event-stream");
+
+struct Answered {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: String,
+}
+
+pub(in crate::routes::chat) fn config(source: &str) -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap()
+}
+
+// the booted proxy, whose startup installs the router from the config's model_list
+pub(in crate::routes::chat) async fn booted(config: &Config) -> (Router, Arc<ServerState>) {
+    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
+    let shared = shared_from_process(config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    application(config, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap()
+}
+
+async fn ask(app: Router, body: &str) -> Answered {
+    let response = app
+        .oneshot(posted("/v1/chat/completions", body))
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    Answered {
+        status,
+        headers,
+        body: String::from_utf8(bytes.to_vec()).unwrap(),
+    }
+}
+
+pub(in crate::routes::chat) fn deployment(group: &str, id: &str, address: &str) -> String {
+    format!(
+        "  - {{model_name: {group}, model_info: {{id: {id}}}, litellm_params: {{model: openai/{group}-model, api_base: 'http://{address}/v1', api_key: sk-test, timeout: 5}}}}\n"
+    )
+}
+
+fn error_type(body: &str) -> String {
+    let envelope: JsonValue = serde_json::from_str(body).unwrap();
+    envelope["error"]["type"].as_str().unwrap().to_owned()
+}
+
+#[rstest]
+#[case::buffered(CHAT, reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\"")]
+#[case::streamed(STREAMED, reply("200 OK", &[SSE_TYPE], CHUNKS), "streamed-hi")]
+#[tokio::test]
+async fn router_serves_a_deployment_added_after_startup(
+    #[case] body: &str,
+    #[case] answer: Vec<u8>,
+    #[case] text: &str,
+) {
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let startup = config(&format!(
+        "model_list:\n{}",
+        deployment("early", "early-id", "127.0.0.1:9")
+    ));
+    let (app, state) = booted(&startup).await;
+    let rows = format!(
+        "{}{}",
+        deployment("early", "early-id", "127.0.0.1:9"),
+        deployment("primary", "late-id", &upstream.address.to_string())
+    );
+    let entries = serde_saphyr::from_str(&rows).unwrap();
+    assert!(state.shared.router.install(router_over(&startup, entries)));
+    let answered = ask(app, body).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    assert!(answered.body.contains(text), "{}", answered.body);
+    assert_eq!(
+        header(&answered.headers, "x-litellm-model-id"),
+        Some("late-id")
+    );
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+}
+
+#[tokio::test]
+async fn router_retries_the_same_deployment_after_a_500() {
+    let upstream = serve_each(vec![
+        reply("500 Internal Server Error", &[JSON_TYPE], FAILED),
+        reply("200 OK", &[JSON_TYPE], ANSWER),
+    ])
+    .unwrap();
+    let source = format!(
+        "model_list:\n{}router_settings: {{num_retries: 1, retry_after: 0}}\n",
+        deployment("primary", "primary-id", &upstream.address.to_string())
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let answered = ask(app, CHAT).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    let headers = &answered.headers;
+    assert_eq!(header(headers, "x-litellm-attempted-retries"), Some("1"));
+    assert_eq!(header(headers, "x-litellm-model-id"), Some("primary-id"));
+    assert_eq!(upstream.finish().unwrap().len(), 2_usize);
+}
+
+#[tokio::test]
+async fn router_falls_back_to_the_backup_group() {
+    let primary = serve(
+        reply("500 Internal Server Error", &[JSON_TYPE], FAILED),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let backup = serve(reply("200 OK", &[JSON_TYPE], ANSWER), Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n{}{}router_settings: {{num_retries: 0, retry_after: 0, fallbacks: [{{primary: [backup]}}]}}\n",
+        deployment("primary", "primary-id", &primary.address.to_string()),
+        deployment("backup", "backup-id", &backup.address.to_string())
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let answered = ask(app, CHAT).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    let headers = &answered.headers;
+    assert_eq!(header(headers, "x-litellm-attempted-fallbacks"), Some("1"));
+    assert_eq!(header(headers, "x-litellm-model-id"), Some("backup-id"));
+    assert_eq!(header(headers, "x-litellm-model-group"), Some("backup"));
+    let _failed = primary.finish().unwrap();
+    let _served = backup.finish().unwrap();
+}
+
+#[tokio::test]
+async fn router_cooled_group_answers_429_without_calling_upstream() {
+    let upstream = serve(
+        reply("401 Unauthorized", &[JSON_TYPE], REFUSED),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "model_list:\n{}router_settings: {{retry_after: 0}}\n",
+        deployment("primary", "primary-id", &upstream.address.to_string())
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let refused = ask(app.clone(), CHAT).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.body);
+    assert_eq!(
+        header(&refused.headers, "x-litellm-model-id"),
+        Some("primary-id")
+    );
+    let cooled = ask(app, CHAT).await;
+    assert_eq!(
+        cooled.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        cooled.body
+    );
+    assert_eq!(error_type(&cooled.body), "all_deployments_in_cooldown");
+    assert!(header(&cooled.headers, "retry-after").is_some());
+    assert_eq!(header(&cooled.headers, "x-litellm-model-id"), None);
+    // the fixture answers one connection, so a second upstream call would have timed out instead of cooling
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/chat/completions HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn router_stream_reaches_the_client_as_sse() {
+    let upstream = serve(reply("200 OK", &[SSE_TYPE], CHUNKS), Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n{}",
+        deployment("primary", "primary-id", &upstream.address.to_string())
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let answered = ask(app, STREAMED).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    let content_type = header(&answered.headers, "content-type").unwrap_or_default();
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    assert_eq!(
+        header(&answered.headers, "x-litellm-model-id"),
+        Some("primary-id")
+    );
+    assert!(answered.body.starts_with("data: {"), "{}", answered.body);
+    assert!(answered.body.contains("streamed-hi"), "{}", answered.body);
+    assert!(
+        answered.body.ends_with("data: [DONE]\n\n"),
+        "{}",
+        answered.body
+    );
+    let _sent = upstream.finish().unwrap();
+}
+
+// the client decorator answers a stored answer before route_request, keyed on the group's startup row
+#[tokio::test]
+async fn router_cached_answer_skips_the_upstream_call() {
+    let upstream = serve(reply("200 OK", &[JSON_TYPE], ANSWER), Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n{}",
+        deployment("primary", "primary-id", &upstream.address.to_string())
+    );
+    let (app, state) = booted(&config(&source)).await;
+    *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {
+        cache: memory_cache(),
+        redis: RedisOverrides::default(),
+    });
+    let first = ask(app.clone(), CHAT).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    state.shared.cache_writes.wait_idle().await;
+    let second = ask(app, CHAT).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    assert!(header(&second.headers, "x-litellm-cache-key").is_some());
+    assert!(
+        second.body.contains("\"content\":\"hi\""),
+        "{}",
+        second.body
+    );
+    // the fixture answers one connection, so an uncached second call would have timed out
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/chat/completions HTTP/1.1"
+    );
+}
+
+// with no router, route_request makes the client's own litellm.acompletion call on its api_base
+#[rstest]
+#[case::buffered(false, reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\"")]
+#[case::streamed(true, reply("200 OK", &[SSE_TYPE], CHUNKS), "streamed-hi")]
+#[tokio::test]
+async fn router_absent_calls_the_clients_api_base(
+    #[case] stream: bool,
+    #[case] answer: Vec<u8>,
+    #[case] text: &str,
+) {
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let source = "general_settings: {allow_client_side_credentials: true}\nmodel_list: []\n";
+    let (app, _state) = booted(&config(source)).await;
+    let body = format!(
+        r#"{{"model":"openai/direct-model","messages":[{{"role":"user","content":"hi"}}],"api_base":"http://{}/v1","api_key":"sk-client","stream":{stream}}}"#,
+        upstream.address
+    );
+    let answered = ask(app, &body).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    assert!(answered.body.contains(text), "{}", answered.body);
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(sent.head.contains("sk-client"), "{}", sent.head);
+}
+
+#[rstest]
+#[case::empty_model_list("model_list: []\n", "primary")]
+#[case::unknown_group(
+    "model_list:\n  - {model_name: other, litellm_params: {model: openai/other, api_base: 'http://127.0.0.1:9/v1', api_key: k}}\n",
+    "primary"
+)]
+#[tokio::test]
+async fn router_unknown_model_answers_the_not_found_error(
+    #[case] source: &str,
+    #[case] model: &str,
+) {
+    let (app, _state) = booted(&config(source)).await;
+    let answered = ask(app, CHAT).await;
+    assert_eq!(
+        answered.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        answered.body
+    );
+    let envelope: JsonValue = serde_json::from_str(&answered.body).unwrap();
+    let error = &envelope["error"];
+    let text = format!(
+        "/chat/completions: Invalid model name passed in model={model}. Call `/v1/models` to view available models for your key."
+    );
+    assert_eq!(error["message"], text.as_str());
+    assert_eq!(error["type"], "invalid_request_error");
+    assert_eq!(error["code"], "400");
+}
