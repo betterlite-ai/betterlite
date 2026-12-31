@@ -793,8 +793,31 @@ fn only_positive_header_prices_are_stamped(#[case] cost: i64, #[case] expected: 
 }
 
 #[test]
-fn empty_extensions_do_not_make_a_priced_delta_visible() {
+fn an_empty_extension_object_opens_a_priced_delta() {
     let mut usage = Accumulator::default();
+    let chunk = event(
+        r#"[{"index":0,"delta":{"provider_specific_fields":{},"audio":null}}]"#,
+        r#"{"cost":0.1}"#,
+    );
+    let (visible, _) = usage
+        .push(chunk.as_bytes(), "up", UsageMode::Typed)
+        .unwrap();
+    let opening: Json = serde_json::from_str(
+        r#"[{"index":0,"delta":{"role":"assistant","provider_specific_fields":{}}}]"#,
+    )
+    .unwrap();
+    assert_eq!(visible.unwrap()["choices"], opening);
+}
+
+#[test]
+fn empty_extensions_do_not_make_a_priced_later_delta_visible() {
+    let mut usage = Accumulator::default();
+    let opening = event(r#"[{"index":0,"delta":{"content":"a"}}]"#, "null");
+    usage
+        .push(opening.as_bytes(), "up", UsageMode::Typed)
+        .unwrap()
+        .0
+        .unwrap();
     let chunk = event(
         r#"[{"index":0,"delta":{"provider_specific_fields":{},"images":[],"audio":null}}]"#,
         r#"{"cost":0.1}"#,

@@ -11,6 +11,21 @@ use betterlite_streaming::streamed_response_assembly::{
 use super::{Accumulator, ClosingError, JsonObject, StreamRecord, reported_totals};
 use crate::openai_dispatch::Report;
 
+// A stream that ends before any provider chunk still closes with a fresh id and time.
+pub(super) fn fresh_chunk(state: &Accumulator) -> Option<Chunk> {
+    let (model, _) = state.wrapper.as_ref()?;
+    Some(Chunk {
+        id: format!("chatcmpl-{}", (state.next_id)()),
+        object: String::from("chat.completion.chunk"),
+        created: u64::try_from((state.now)().seconds).unwrap_or_default(),
+        model: model.clone(),
+        choices: Vec::new(),
+        usage: None,
+        system_fingerprint: None,
+        service_tier: None,
+    })
+}
+
 pub(super) async fn usage_frame(
     finished: &Accumulator,
     chunks: &[StreamRecord],

@@ -5,8 +5,10 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use betterlite_streaming::stream_chunk_shaping::creation::StreamInstant;
 use futures_util::FutureExt as _;
 use rstest::rstest;
+use uuid::Uuid;
 
 use self::Frame::{Choices, Priced, Usage};
 use self::State::{New, Open, Pending, Stopped};
@@ -313,6 +315,57 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
     Stopped("length"),
     &[]
 )]
+#[case::late_priced_text(Stopped("stop"), &[Priced(ANSWER)], &[Some(TEXT)], Stopped("stop"), &[Usage])]
+#[case::late_priced_scores(
+    Stopped("stop"),
+    &[Priced(r#"[{"index":0,"delta":{},"logprobs":{"content":[]}}]"#)],
+    &[Some(r#"[{"index":0,"delta":{},"logprobs":{"content":[]}}]"#)],
+    Stopped("stop"),
+    &[Usage]
+)]
+#[case::open_usage_annotations(
+    Open,
+    &[Priced(r#"[{"index":0,"delta":{"annotations":[]},"finish_reason":"length"}]"#)],
+    &[None],
+    Pending("length"),
+    &[Choices(LENGTH), Usage]
+)]
+#[case::open_usage_items(
+    Open,
+    &[Priced(r#"[{"index":0,"delta":{"reasoning_items":[]},"finish_reason":"length"}]"#)],
+    &[None],
+    Pending("length"),
+    &[Choices(LENGTH), Usage]
+)]
+#[case::open_usage_reasoning(
+    Open,
+    &[Priced(r#"[{"index":0,"delta":{"reasoning_content":""},"finish_reason":"length"}]"#)],
+    &[None],
+    Pending("length"),
+    &[Choices(LENGTH), Usage]
+)]
+#[case::empty_fields(
+    New,
+    &[Choices(r#"[{"index":0,"delta":{"provider_specific_fields":{}},"finish_reason":"length"}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"role":"assistant","provider_specific_fields":{}}}]"#)],
+    Pending("length"),
+    &[Choices(LENGTH)]
+)]
+#[case::empty_tools(
+    New,
+    &[Choices(r#"[{"index":0,"delta":{"tool_calls":[]},"finish_reason":"length"}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"role":"assistant","tool_calls":[]}}]"#)],
+    Pending("length"),
+    &[Choices(LENGTH)]
+)]
+#[case::pending_priced_stop(Pending("stop"), &[Priced(EMPTY)], &[Some(STOP)], Stopped("stop"), &[Usage])]
+#[case::priced_secondary_role(
+    Open,
+    &[Priced(r#"[{"index":0,"delta":{"annotations":[]}},{"index":1,"delta":{"role":"assistant"}}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"annotations":[]}},{"index":1,"delta":{"role":"assistant"}}]"#)],
+    Open,
+    &[Choices(STOP), Usage]
+)]
 fn chunk_states(
     #[case] before: State,
     #[case] provider: &[Frame<'static>],
@@ -359,18 +412,17 @@ fn configured_empty_stream_closes_with_stop() {
         model: String::from("gpt-4o"),
     };
     let mut usage = Accumulator::new(false, &None::<()>, None, limit, Some(provider));
+    usage.now = || StreamInstant {
+        seconds: 9,
+        timestamp: 9.0_f64,
+    };
+    usage.next_id = Uuid::nil;
     let frames = usage.finish(&counter).now_or_never().unwrap().unwrap();
-    let [frame] = frames.as_slice() else {
-        panic!("expected one terminal frame: {frames:?}");
-    };
-    assert_eq!(outline(frame), expected(Choices(STOP)));
-    assert_eq!(frame["model"], Json::Text(String::from("gpt-4o")));
-    let object = &frame["object"];
-    assert_eq!(*object, Json::Text(String::from("chat.completion.chunk")));
-    let Json::Text(id) = &frame["id"] else {
-        panic!("id is not text: {frame:?}");
-    };
-    assert!(id.starts_with("chatcmpl-"), "{id}");
+    let terminal: JsonObject = serde_json::from_str(
+        r#"{"id":"chatcmpl-00000000-0000-0000-0000-000000000000","object":"chat.completion.chunk","created":9,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(frames, vec![terminal]);
     let again = usage.finish(&counter).now_or_never().unwrap().unwrap();
     assert!(again.is_empty());
 }
