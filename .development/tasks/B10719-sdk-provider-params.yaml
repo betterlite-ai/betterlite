@@ -87,6 +87,7 @@ description: |-
   router_rows in completion_call/tests.rs).
 scope:
   paths:
+    - "crates/betterlite-sdk/src/completion_request/call.rs"
     - crates/betterlite-sdk/src/completion_request/steps/assemble.rs
     - crates/betterlite-sdk/src/completion_request/error.rs
     - crates/betterlite-sdk/src/completion_request/tests.rs
@@ -233,5 +234,5 @@ pitfalls:
   - completion_request/tests.rs has 929 lines, completion_call/tests/support.rs 993 and target_calls.rs 999 (B10713's file), against the 1000-line test limit, so the new tests go in the two new files and reuse the existing Fixture and Harness.
 review_level: security
 budget:
-  max_changed_lines: 200
+  max_changed_lines: 400
   max_new_expects: 0

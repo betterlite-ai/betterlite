@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_core::dispatch::llm_passthrough::error::{LlmPassthroughError, ModelBlockedError};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
@@ -52,6 +53,16 @@ fn other(status: Option<u16>, message: &str) -> LlmApiFailure {
         status,
         message: message.to_owned(),
     })
+}
+
+// the 400 a refused user_config answers, naming the field it read
+fn named(message: &str, param: &str) -> LlmApiFailure {
+    let mut plain = PlainFailure::from(Raised {
+        status: Some(400),
+        message: message.to_owned(),
+    });
+    plain.param = Some(param.to_owned());
+    LlmApiFailure::Other(Box::new(plain))
 }
 
 #[rstest]
@@ -124,9 +135,16 @@ async fn errors_the_context_fills_the_failure_headers() {
     LlmPassthroughError::Blocked(ModelBlockedError { model: "gpt-route".to_owned() }),
     other(Some(403), "litellm.PermissionDeniedError: Model is blocked")
 )]
-#[case::user_config(
-    LlmPassthroughError::UserConfig,
-    other(Some(400), "user_config is not supported on pass-through routes")
+#[case::user_config_invalid(
+    LlmPassthroughError::UserConfig(UserConfigRefusal::Invalid {
+        message: "user_config may not set redis_url".to_owned(),
+        param: Some("redis_url".to_owned()),
+    }),
+    named("user_config may not set redis_url", "redis_url")
+)]
+#[case::user_config_build(
+    LlmPassthroughError::UserConfig(UserConfigRefusal::Build("the user router does not build".to_owned())),
+    other(None, "the user router does not build")
 )]
 #[case::router_missing(
     LlmPassthroughError::RouterMissing,

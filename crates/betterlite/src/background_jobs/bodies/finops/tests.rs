@@ -1,7 +1,9 @@
 #![cfg(test)]
 
+mod admission;
 mod engines;
 mod loggers;
+mod startup;
 mod support;
 
 use std::collections::BTreeMap;

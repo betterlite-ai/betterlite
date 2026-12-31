@@ -1,0 +1,45 @@
+kind: http_scenario
+name: edit-extension
+config: |-
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: cinema
+      litellm_params: {model: openai/sora-2, api_key: cinema-key, api_base: "{{upstream}}/v1"}
+      model_info: {id: cinema-1}
+env: {}
+steps:
+  - name: named-upload
+    request:
+      method: POST
+      path: /v1/videos/edits
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: edit}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: cinema}
+          - {name: prompt, text: lighten}
+          - {name: video, filename: night.mp4, content_type: video/mp4, text: night frames}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: edit_1, object: video, status: queued}
+    compare: &response
+      body: whole
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+  - name: encoded-reference
+    request:
+      method: POST
+      path: /videos/extensions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: extend}
+      body:
+        prompt: continue
+        video: {id: video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpjaW5lbWEtMTt2aWRlb19pZDpjbGlwX2E=}
+        seconds: "5"
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: extension_1, object: video, status: queued}
+    compare: *response

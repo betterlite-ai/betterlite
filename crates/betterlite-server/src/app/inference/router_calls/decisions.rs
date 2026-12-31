@@ -109,7 +109,7 @@ impl ServerDecisions {
         let snapshot = self.model_cost.load();
         let resolution = resolution_context(
             self.credentials.clone(),
-            &snapshot.catalog,
+            (&snapshot.catalog, self.model_cost.model_sets(&snapshot)),
             &self.environment,
             &self.known_model_names,
             &self.custom_providers,

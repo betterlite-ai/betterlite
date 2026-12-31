@@ -9,7 +9,7 @@ use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_a::policies::{ModelSets, ProviderPolicies};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogStore;
@@ -137,7 +137,7 @@ fn openai_defaults(config: &Config) -> OpenAiDefaults {
 // the decisions client builds one per call from the same parts, so the recipe lives here once
 pub(crate) fn resolution_context<'context>(
     globals: GlobalCredentials,
-    catalog: &'context ModelCatalog,
+    (catalog, models): (&'context ModelCatalog, Arc<ModelSets>),
     environment: &'context BTreeMap<String, String>,
     known_names: &'context BTreeSet<String>,
     custom_providers: &'context BTreeSet<String>,
@@ -148,7 +148,7 @@ pub(crate) fn resolution_context<'context>(
         custom_providers,
         environment,
         registry: JSONProviderRegistry::load(),
-        policies: ProviderPolicies::default(),
+        policies: ProviderPolicies::from(models),
         globals,
     }
 }
@@ -166,7 +166,7 @@ fn chat_deployments(
     let providers = custom_providers(config);
     let resolution = resolution_context(
         GlobalCredentials::from(config),
-        &snapshot.catalog,
+        (&snapshot.catalog, model_cost.model_sets(&snapshot)),
         environment,
         &known_names,
         &providers,
