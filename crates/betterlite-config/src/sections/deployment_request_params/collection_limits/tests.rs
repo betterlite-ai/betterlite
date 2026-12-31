@@ -4,9 +4,10 @@ use std::fs::{read, read_dir};
 use std::io::Error;
 
 use rstest::rstest;
+use serde::de::Expected;
 
 use crate::sections::deployment_request_params::collection_limits::{
-    CollectionError, Layout, check_collections,
+    CollectionError, Layout, Place, Scan, Tally, check_collections,
 };
 
 // a body whose field holds count copies of item, each already JSON text
@@ -67,6 +68,19 @@ const SCOPES: &str = "provider_specific_header";
     format!(r#"{{"{ALLOWED}":5,"{SCOPES}":"p","{DROPS}":[{}]}}"#, vec![text(1); 257].join(",")),
     Some(DROPS)
 )]
+#[case::nested_collections(
+    format!(
+        r#"{{"metadata":{{"{DROPS}":[{}],"{ALLOWED}":[{}],"{SCOPES}":[{}]}}}}"#,
+        vec![text(1); 257].join(","),
+        vec![text(1); 257].join(","),
+        vec![scope(1); 257].join(",")
+    ),
+    None
+)]
+#[case::top_level_scope_keys(
+    format!(r#"{{"custom_llm_provider":{},"extra_headers":{{{}:""}}}}"#, text(70_000), text(70_000)),
+    None
+)]
 #[case::unknown_key(listed("stop", "\"x\"", 300), None)]
 #[case::null_list(format!(r#"{{"{DROPS}":null}}"#), None)]
 #[case::not_an_object("[1,2]".to_owned(), None)]
@@ -91,6 +105,14 @@ fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
         .err()
         .map(|CollectionError::Oversized { field }| field);
     assert_eq!(field, rejected);
+}
+
+#[test]
+fn scan_expects_any_value() {
+    let mut tally = Tally::default();
+    let scan = Scan(Place::Other, &mut tally);
+    let expected: &dyn Expected = &scan;
+    assert_eq!(expected.to_string(), "any JSON value");
 }
 
 #[test]

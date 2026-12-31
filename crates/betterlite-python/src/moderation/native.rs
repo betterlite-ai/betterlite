@@ -13,6 +13,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::sync::CancellationToken;
 
+mod tests;
+
 type Blobs<'py> = Bound<'py, PyList>;
 type Pending = PyResult<Py<PyAny>>;
 type Chunk = PyResult<Option<String>>;
