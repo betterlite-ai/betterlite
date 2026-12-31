@@ -93,7 +93,6 @@ impl Ports {
             .ok()
             .flatten()
     }
-
     pub(in crate::app::mcp) async fn model_call(
         &self,
         request: ManagedCall<'_>,
