@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::ALLOW;
@@ -13,6 +14,7 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::head;
 use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALLER_KEY_HEADER;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
@@ -20,15 +22,26 @@ use betterlite_models::model_registration::JsonObject;
 
 use self::adapters::{Answered, AnsweredProcessor, LiveRegions, RouterCatalog};
 use super::deps::{PassThroughState, RequestRoutes};
+use crate::app::pass_through::IntakeDone;
+use crate::app::pass_through::configured::answers::exception_response;
 use crate::app::pass_through::ports::BedrockCountTokens;
 use crate::bedrock_comprehend_routes::ports::{CallerFilterSettings, SystemClock};
-use crate::bedrock_comprehend_routes::{BEDROCK_ROUTE, BedrockComprehendDeps, router};
+use crate::bedrock_comprehend_routes::{
+    BEDROCK_ROUTE, BedrockComprehendDeps, COMPREHEND_OPERATION_ROUTE, COMPREHEND_SDK_ROUTE, router,
+};
+use crate::passthrough_route_factory::read_request_body;
 use crate::state::ServerState;
 
 const AGENT_RUNTIME_SETTING: &str = "disable_bedrock_agent_runtime_passthrough";
-// FastAPI adds no HEAD to a GET route, and its 405 names only the declared methods
-const BEDROCK_ALLOW: &str = "GET, POST, PUT, DELETE, PATCH";
-const COMPREHEND_ALLOW: &str = "POST";
+
+// FastAPI checks the method before key auth and adds no HEAD to GET.
+pub(crate) fn methods(path: &MatchedPath) -> Option<&'static [&'static str]> {
+    match path.as_str() {
+        BEDROCK_ROUTE => Some(&["GET", "POST", "PUT", "DELETE", "PATCH"]),
+        COMPREHEND_OPERATION_ROUTE | COMPREHEND_SDK_ROUTE => Some(&["POST"]),
+        _ => None,
+    }
+}
 
 // B3621's one router, inside the auth layers the app puts around every family
 pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
@@ -72,22 +85,31 @@ pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
 
 async fn with_live_regions(
     State(regions): State<Arc<LiveRegions>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
+    // Configured public routes skip key auth and arrive with a live upload.
+    if request.extensions().get::<UserAPIKeyAuth>().is_none() {
+        match read_request_body(&mut request).await {
+            Ok(bytes) => *request.body_mut() = Body::from(bytes),
+            Err(failure) => return exception_response(&failure),
+        }
+    }
+    if let Some(IntakeDone(done)) = request.extensions_mut().remove::<IntakeDone>() {
+        done.notify_one();
+    }
     regions.refresh().await;
     next.run(request).await
 }
 
-// set before the edge marks axum's default 405, so Allow carries the declared methods and the edge still writes the detail
-async fn refused(request: Request) -> Response {
-    let matched = request.extensions().get::<MatchedPath>();
-    let allow = if matched.is_some_and(|path| path.as_str() == BEDROCK_ROUTE) {
-        BEDROCK_ALLOW
-    } else {
-        COMPREHEND_ALLOW
-    };
-    (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, allow)]).into_response()
+// Keep the same Allow header when mounted without the proxy's admission layer.
+async fn refused(path: MatchedPath) -> Response {
+    let allowed = methods(&path).unwrap_or_default();
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(ALLOW, allowed.join(", "))],
+    )
+        .into_response()
 }
 
 // what _caller_headers_without_litellm_secrets drops: the master key, the operator's key header names and the authenticated secrets

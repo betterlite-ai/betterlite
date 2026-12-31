@@ -9,6 +9,7 @@ use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
+use crate::app::pass_through::routes::aws_speech;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -98,10 +99,8 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
-    let server = request.extensions().get::<Arc<ServerState>>();
-    let table = server.map(|state| &state.shared.config_sync.pass_through.routes);
-    if let Some(found) = table.and_then(|routes| pass_through::configured_route(routes, &request)) {
-        return Box::pin(admit_configured(found, request, next, &route)).await;
+    if let Some(admission) = pass_through_admission(&request) {
+        return Box::pin(admit_pass_through(admission, request, next, &route)).await;
     }
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
@@ -123,29 +122,47 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     dispatch_admitted(request, next, &route, &method, deadline).await
 }
 
-async fn admit_configured(
-    found: RouteMatch,
+enum Intake {
+    Accepted,
+    WrongMethod(String),
+}
+
+fn pass_through_admission(request: &Request) -> Option<Intake> {
+    if let Some(path) = request.extensions().get::<MatchedPath>() {
+        let allowed = aws_speech::methods(path)?;
+        return Some(if allowed.contains(&request.method().as_str()) {
+            Intake::Accepted
+        } else {
+            Intake::WrongMethod(allowed.join(", "))
+        });
+    }
+    let server = request.extensions().get::<Arc<ServerState>>()?;
+    let table = &server.shared.config_sync.pass_through.routes;
+    match pass_through::configured_route(table, request)? {
+        RouteMatch::WrongMethod { allow } => Some(Intake::WrongMethod(allow.join(", "))),
+        RouteMatch::Missing
+        | RouteMatch::Unregistered { .. }
+        | RouteMatch::UnregisteredMethod { .. }
+        | RouteMatch::Found { .. } => Some(Intake::Accepted),
+    }
+}
+
+async fn admit_pass_through(
+    admission: Intake,
     mut request: Request,
     next: Next,
     route: &str,
 ) -> Response {
-    match found {
-        RouteMatch::WrongMethod { allow } => {
-            let refusal = detail_response(405, "Method Not Allowed");
-            ([(ALLOW, allow.join(", "))], refusal).into_response()
-        }
-        RouteMatch::Missing
-        | RouteMatch::Unregistered { .. }
-        | RouteMatch::UnregisteredMethod { .. }
-        | RouteMatch::Found { .. } => {
-            let method = request.method().as_str().to_owned();
-            let done = Arc::new(Notify::new());
-            let mark = pass_through::IntakeDone(Arc::clone(&done));
-            request.extensions_mut().insert(mark);
-            let serving = dispatch_admitted(request, next, route, &method, false);
-            pass_through::within_intake(serving, &done).await
-        }
+    if let Intake::WrongMethod(allow) = admission {
+        let refusal = detail_response(405, "Method Not Allowed");
+        return ([(ALLOW, allow)], refusal).into_response();
     }
+    let method = request.method().as_str().to_owned();
+    let done = Arc::new(Notify::new());
+    let mark = pass_through::IntakeDone(Arc::clone(&done));
+    request.extensions_mut().insert(mark);
+    let serving = dispatch_admitted(request, next, route, &method, false);
+    pass_through::within_intake(serving, &done).await
 }
 
 async fn dispatch_admitted(

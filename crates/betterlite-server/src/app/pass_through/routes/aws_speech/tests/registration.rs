@@ -1,4 +1,5 @@
 mod deps;
+mod intake;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_error::openai::body::OpenaiErrorBody;
 use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
@@ -34,6 +36,11 @@ const BROKEN_REGION: &[(&str, &str)] = &[("AWS_REGION_NAME", "bad region")];
 #[derive(Deserialize)]
 struct Detail {
     detail: String,
+}
+
+#[derive(Deserialize)]
+struct Denial {
+    error: OpenaiErrorBody,
 }
 
 struct Reply {
@@ -113,6 +120,14 @@ async fn bedrock_serves_its_five_methods(#[case] method: &str) {
     assert_eq!(detail(&reply), DISABLED);
 }
 
+#[tokio::test]
+async fn the_agent_gate_leaves_bedrock_model_validation_in_place() {
+    let app = booted(&gated("true"));
+    let reply = call(app, "POST", "/bedrock/invoke", None, "{}").await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(detail(&reply).contains("'model' keyword not found"));
+}
+
 // FastAPI's GET route takes no HEAD, so the disabled gate is never reached
 #[tokio::test]
 async fn head_answers_method_not_allowed_with_the_declared_methods() {
@@ -123,6 +138,7 @@ async fn head_answers_method_not_allowed_with_the_declared_methods() {
 
 #[rstest]
 #[case::bedrock_trace("TRACE", AGENT_ENDPOINT, BEDROCK_ALLOW)]
+#[case::bedrock_options("OPTIONS", AGENT_ENDPOINT, BEDROCK_ALLOW)]
 #[case::operation_get("GET", OPERATION_PATH, "POST")]
 #[case::operation_put("PUT", OPERATION_PATH, "POST")]
 #[case::operation_delete("DELETE", OPERATION_PATH, "POST")]
@@ -142,6 +158,27 @@ async fn other_methods_answer_method_not_allowed(
     assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(detail(&reply), "Method Not Allowed");
     assert_eq!(reply.allow.as_deref(), Some(allow));
+}
+
+#[rstest]
+#[case::bedrock("HEAD", AGENT_ENDPOINT, BEDROCK_ALLOW)]
+#[case::operation("GET", OPERATION_PATH, "POST")]
+#[case::sdk("GET", SDK_PATH, "POST")]
+#[tokio::test]
+async fn method_checks_precede_key_auth(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] allow: &str,
+) {
+    let app = booted(&state_for(&loaded(MASTER)));
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers().get(header::ALLOW).unwrap(), allow);
 }
 
 #[rstest]
@@ -199,7 +236,10 @@ async fn a_non_object_comprehend_body_answers_the_intake_400() {
     let body = r#"["Text", "not an object"]"#;
     let reply = call(booted(&state), "POST", OPERATION_PATH, None, body).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert!(!String::from_utf8_lossy(&reply.body).contains("Request body must be a JSON object"));
+    let denial: Denial = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(denial.error.kind.as_deref(), Some("invalid_request_error"));
+    assert_eq!(denial.error.param.as_deref(), Some("request_body"));
+    assert_eq!(denial.error.code.as_deref(), Some("400"));
 }
 
 // a database environment_variables reload writes the live map after the routes are mounted
