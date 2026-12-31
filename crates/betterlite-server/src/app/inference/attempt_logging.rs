@@ -134,17 +134,33 @@ fn generic_attempt(environment: &mut SetupEnvironment, request: &RequestMap, cal
     {
         params.insert("metadata".to_owned(), routed.clone());
     }
-    if let Some(Json::Text(provider)) = request.get("custom_llm_provider")
-        && !provider.is_empty()
+    // The state merges updates, so a passthrough must overwrite both of the previous deployment's metadata buckets.
+    params.entry("metadata".to_owned()).or_insert(Json::Null);
+    params
+        .entry("litellm_metadata".to_owned())
+        .or_insert(Json::Null);
+    let provider = if let Some(Json::Text(name)) = request.get("custom_llm_provider")
+        && !name.is_empty()
     {
-        let named = Json::Text(provider.clone());
-        params.insert("custom_llm_provider".to_owned(), named.clone());
-        let additional = &mut environment.update.additional_params;
-        additional.insert("custom_llm_provider".to_owned(), named);
-    }
+        Json::Text(name.clone())
+    } else {
+        Json::Null
+    };
+    set_provider(environment, provider);
     if let Some(Json::Text(user)) = request.get("user") {
         environment.update.user = Some(user.clone());
     }
+}
+
+fn set_provider(environment: &mut SetupEnvironment, provider: Json) {
+    let key = "custom_llm_provider";
+    environment
+        .litellm_params
+        .insert(key.to_owned(), provider.clone());
+    environment
+        .update
+        .additional_params
+        .insert(key.to_owned(), provider);
 }
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
@@ -169,27 +185,29 @@ fn attempt_environment(
     request: &RequestMap,
     call_type: Option<&str>,
 ) -> SetupEnvironment {
-    let mut environment = setup_environment(model.clone().unwrap_or_default(), request);
-    environment.update.model = model;
+    let missing_model = model.is_none();
+    let mut environment = setup_environment(model.unwrap_or_default(), request);
+    if missing_model {
+        environment.update.model = None;
+    }
     if let Some(called) = call_type {
         generic_attempt(&mut environment, request, called);
     }
     mask_bases(&mut environment, request);
-    let params = &mut environment.litellm_params;
-    if let Some(info) = request.get("model_info") {
-        params.insert("model_info".to_owned(), info.clone());
-    }
+    let info = request.get("model_info").cloned().unwrap_or(Json::Null);
+    environment
+        .litellm_params
+        .insert("model_info".to_owned(), info);
     if model_info_id(request).is_none() {
         return environment;
     }
-    let private = matches!(request.get("no-log"), Some(Json::Bool(true)));
-    params.insert("no-log".to_owned(), Json::Bool(private));
-    // Provider resolution can fail before the SDK has an environment to log.
-    if !params.contains_key("custom_llm_provider") {
-        params.insert("custom_llm_provider".to_owned(), Json::Null);
-        let additional = &mut environment.update.additional_params;
-        additional.insert("custom_llm_provider".to_owned(), Json::Null);
+    // Chat provider resolution can fail before the SDK has an environment to log.
+    if call_type.is_none() {
+        set_provider(&mut environment, Json::Null);
     }
+    let private = matches!(request.get("no-log"), Some(Json::Bool(true)));
+    let params = &mut environment.litellm_params;
+    params.insert("no-log".to_owned(), Json::Bool(private));
     params.insert(
         "proxy_server_request".to_owned(),
         logged_proxy_request(request),

@@ -185,11 +185,17 @@ fn stamp_masks_a_query_key_without_a_picked_deployment(#[case] call_type: Option
     );
     attempts.stamp(&handle, &keyed, call_type).unwrap();
     let state = handle.state.lock().unwrap();
-    let recorded = serde_json::to_string(&state.litellm_params).unwrap();
-    assert!(!recorded.contains("key=hidden"), "{recorded}");
-    for kept in ["*****1234", "*****5678", "*****9012"] {
-        assert!(recorded.contains(kept), "{recorded}");
-    }
+    let params = &state.litellm_params;
+    let masked = text("http://127.0.0.1:1/v1?key=*****");
+    assert_eq!(params.get("api_base"), Some(&masked));
+    let Some(Json::Object(metadata)) = params.get("metadata") else {
+        panic!("missing metadata");
+    };
+    let Some(Json::Object(routed)) = params.get("litellm_metadata") else {
+        panic!("missing litellm_metadata");
+    };
+    assert_eq!(metadata.get("api_base"), Some(&masked));
+    assert_eq!(routed.get("api_base"), Some(&masked));
 }
 
 #[rstest]
@@ -235,6 +241,37 @@ fn stamp_records_the_attempts_provider(
     attempts.stamp(&handle, &sent, Some("aembedding")).unwrap();
     let state = handle.state.lock().unwrap();
     assert_eq!(state.custom_llm_provider.as_deref(), expected);
+}
+
+#[test]
+fn passthrough_clears_the_previous_attempts_provider_and_deployment() {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let mut first = attempt();
+    let provider = "custom_llm_provider";
+    first.insert(provider.to_owned(), text("azure"));
+    let metadata = request(r#"{"model_info":{"id":"embed-one"}}"#);
+    first.insert("litellm_metadata".to_owned(), Json::Object(metadata));
+    let call = Some("allm_passthrough_route");
+    attempts.stamp(&handle, &first, call).unwrap();
+    {
+        let state = handle.state.lock().unwrap();
+        assert_eq!(state.custom_llm_provider.as_deref(), Some("azure"));
+        assert_eq!(state.litellm_params.get(provider), Some(&text("azure")));
+        assert_eq!(state.model_call_details.get(provider), Some(&text("azure")));
+    }
+    let direct = request(r#"{"model":"unrouted"}"#);
+    attempts.stamp(&handle, &direct, call).unwrap();
+    let state = handle.state.lock().unwrap();
+    assert_eq!(state.custom_llm_provider, None);
+    assert_eq!(state.litellm_params.get(provider), Some(&Json::Null));
+    assert_eq!(state.model_call_details.get(provider), Some(&Json::Null));
+    assert_eq!(state.litellm_params.get("model_info"), Some(&Json::Null));
+    assert_eq!(state.litellm_params.get("metadata"), Some(&Json::Null));
+    assert_eq!(
+        state.litellm_params.get("litellm_metadata"),
+        Some(&Json::Null)
+    );
 }
 
 #[rstest]
