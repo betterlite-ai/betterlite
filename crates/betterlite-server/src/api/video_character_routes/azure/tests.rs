@@ -1,12 +1,14 @@
 #![cfg(test)]
 
 use crate::api::video_character_routes::{sdk::Arguments, transport::Provider};
+use crate::app::inference::video_runtime::tests::video_router;
 use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
 use crate::state::ServerState;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::video_character_transport::config::{
     CharacterConfig as _, CharacterEnvironment,
@@ -21,6 +23,7 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
@@ -89,8 +92,25 @@ async fn resolved_request(
     server: &ServerState,
     deployment: Option<&ChatDeployment>,
 ) -> (String, RequestHeaders) {
-    let args: Arguments = serde_json::from_str(r#"{"custom_llm_provider":"azure"}"#).unwrap();
-    let provider = Provider::resolve(server, &args, deployment, None)
+    let mut args: Arguments = serde_json::from_str("{}").unwrap();
+    if let Some(item) = deployment {
+        let rows = &server.executor.deployments;
+        let slot = rows.iter().position(|row| addr_eq(row, item)).unwrap();
+        let params = &server.config.model_list[slot].litellm_params;
+        args.api_base.clone_from(&params.api_base);
+        args.api_key.clone_from(&params.api_key);
+        let azure = &server.config.sections.azure_credentials;
+        if azure.explicit_token_rows.contains(&slot)
+            && let Some(token) = &azure.deployments[slot].azure_ad_token
+        {
+            args.extra.insert(
+                "azure_ad_token".to_owned(),
+                Json::Text(token.expose_secret().to_owned()),
+            );
+        }
+    }
+    let id = deployment.map(|row| row.model_id.as_str());
+    let provider = Provider::resolve(server, &mut args, "azure", id, None)
         .await
         .unwrap();
     let params = Params::new();
@@ -140,6 +160,13 @@ model_list:
     ]);
     let config = ConfigLoader { lookup }.load(&source).unwrap();
     let (server, reader) = with_manager(&config);
+    assert!(
+        server
+            .shared
+            .router
+            .install_from_config(&config, false, RouterConstruction::default())
+            .unwrap()
+    );
     let app = router(Arc::new(server), Router::new(), Router::new());
     get_with_token(app.clone(), &reader, "first").await;
     get_with_token(app, &reader, "second").await;
@@ -480,16 +507,18 @@ async fn direct_base(#[case] configured: Option<&str>, #[case] expected: &str) {
 
 #[tokio::test]
 async fn unavailable_exchange() {
-    let server = state_for(&empty_config());
-    let fields = Extra::from([
-        (
-            "azure_ad_token".to_owned(),
-            Json::Text("oidc/source".to_owned()),
-        ),
-        ("tenant_id".to_owned(), Json::Text("tenant".to_owned())),
-        ("client_id".to_owned(), Json::Text("client".to_owned())),
-    ]);
-    let error = super::headers(&server, None, None, &fields)
+    let source = "model_list:
+  - model_name: clip
+    litellm_params: {model: azure/sora-2, azure_ad_token: oidc/source, client_id: client, tenant_id: tenant}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let server = state_for(&config);
+    let catalog = video_router(&config).catalog_snapshot();
+    let fields = &catalog.models.first().unwrap().litellm_params;
+    let error = super::headers(&server, None, None, fields)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("credentials cannot be resolved"));
