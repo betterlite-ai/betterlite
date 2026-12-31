@@ -25,14 +25,14 @@ use betterlite_cache::coordinator::EventDrivenCacheCoordinator;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
 use self::stores::{invalidation_writer, org_lookup, permission_store};
 use super::alerts::BudgetAlerts;
-use super::collaborators;
+use super::budget_rows::ProxyBudget;
+use super::collaborators::{self, CheckCollaborators};
 use super::default_budget::DefaultBudgets;
 use super::end_users::ProductionEndUsers;
 use super::fetches::{EndUserRows, ProductionFetches};
@@ -103,7 +103,7 @@ fn central_ports(parts: &BuildParts<'_>) -> CentralPorts {
         max_end_user_budget_id: parts.max_end_user_budget_id.clone(),
     });
     let member_defaults: Arc<dyn DefaultBudgetSource> = Arc::<DefaultBudgets>::clone(&defaults);
-    let collaborators = collaborators::build(collaborator_parts(parts, member_defaults));
+    let collaborators = check_collaborators(parts, member_defaults);
     CentralPorts {
         fetches: fetches(parts),
         org: Arc::clone(&parts.org),
@@ -130,36 +130,32 @@ fn central_ports(parts: &BuildParts<'_>) -> CentralPorts {
     }
 }
 
-fn collaborator_parts<'build>(
-    parts: &BuildParts<'build>,
+fn check_collaborators(
+    parts: &BuildParts<'_>,
     defaults: Arc<dyn DefaultBudgetSource>,
-) -> collaborators::Parts<'build> {
-    collaborators::Parts {
+) -> Arc<CheckCollaborators> {
+    let memberships = parts.store.map(|stores| {
+        memberships::lookup(&parts.cache, stores, parts.deadline_seconds, parts.tasks)
+    });
+    collaborators::build(collaborators::Parts {
         state: parts.state,
         slot: parts.slot,
-        store: parts.store.map(|stores| &stores.writer),
+        stores: parts.store,
         cache: Arc::<GatewayCache>::clone(&parts.cache),
         team_lookup: Arc::clone(&parts.team_lookup),
         org: Arc::clone(&parts.org),
         users: Arc::clone(&parts.users),
-        memberships: parts.store.map(|stores| {
-            memberships::lookup(&parts.cache, stores, parts.deadline_seconds, parts.tasks)
-        }),
+        memberships,
         defaults,
         deadline_seconds: parts.deadline_seconds,
         tasks: parts.tasks,
-    }
+    })
 }
 
 fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
-    let global_spend = parts.store.and_then(|stores| {
-        global_spend(
-            parts.slot,
-            &stores.writer,
-            parts.deadline_seconds,
-            parts.tasks,
-        )
-    });
+    let global_spend = parts
+        .store
+        .and_then(|stores| global_spend(parts.slot, stores, parts.deadline_seconds, parts.tasks));
     Arc::new(ProductionFetches {
         team_lookup: Arc::clone(&parts.team_lookup),
         users: Some(Arc::clone(&parts.users)),
@@ -170,7 +166,7 @@ fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
             registry: Arc::new(EndUserRegistry::new(
                 parts.state.config.sections.end_user_registry.clone(),
             )),
-            store: parts.store.map(|stores| Arc::clone(&stores.writer)),
+            stores: parts.store.cloned(),
             max_end_user_budget_id: parts.max_end_user_budget_id.clone(),
         },
         global_spend,
@@ -214,13 +210,13 @@ fn team_lookup(
 
 fn global_spend(
     slot: &PortsInstall,
-    store: &Arc<PostgresStore>,
+    stores: &RoutedStores,
     deadline_seconds: f64,
     tasks: &TaskTracker,
 ) -> Option<GlobalSpendFetcher> {
     let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?;
     Some(GlobalSpendFetcher {
-        rows: Arc::<PostgresStore>::clone(store),
+        rows: Arc::new(ProxyBudget(stores.clone())),
         cache: Arc::new(MemoryCache { operations: memory }),
         coordinator: EventDrivenCacheCoordinator::new(
             GLOBAL_SPEND_COORDINATOR.to_owned(),

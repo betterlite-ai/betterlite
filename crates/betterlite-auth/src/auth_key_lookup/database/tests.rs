@@ -226,16 +226,12 @@ impl ReaderRecreate for FailedReplica {
 
 #[tokio::test]
 async fn cached_plan_retry_uses_the_writer_after_replica_recreation_fails() {
-    let mut writer = database().await;
-    writer.replica = Some(Arc::new(FailedReplica));
-    let reader = database().await;
+    let (writer, reader, source) = key_databases(Some(Arc::new(FailedReplica))).await;
     let hash = hash_token(LIVE_KEY);
     writer.execute(INSERT_KEY, &[&hash, &"writer"]).await;
     reader.execute(INSERT_KEY, &[&hash, &"replica"]).await;
     let client = reader.pool.session().await.unwrap();
     client.batch_execute(STALE_PLAN).await.unwrap();
-    let mut source = key_source(&writer, cache());
-    source.stores.reader = Arc::new(reader.pool.store());
     let result = source.read_key(&hash, false, None).await.unwrap().unwrap();
     assert_eq!(result.token.user_id.as_deref(), Some("writer"));
     let reads = client
@@ -291,24 +287,22 @@ async fn writer_pinned_read_finds_the_key() {
     assert_eq!(view.token.user_id.as_deref(), Some(USER_ID));
 }
 
-async fn seed_grace(database: &Database) -> (String, String) {
-    let live = hash_token(LIVE_KEY);
+async fn seed_redirect(database: &Database, old: &str, live: &str) {
     database.execute(INSERT_KEY, &[&live, &USER_ID]).await;
-    let old = hash_token(OLD_KEY);
-    let revoke_at = Utc::now().naive_utc() + TimeDelta::try_hours(1).expect("an hour");
+    let revoke_at = Utc::now()
+        .naive_utc()
+        .checked_add_signed(TimeDelta::try_hours(1).expect("an hour"))
+        .expect("the revocation time fits");
     database
-        .execute(
-            INSERT_DEPRECATED,
-            &[&"dep-source", &old.as_str(), &live.as_str(), &revoke_at],
-        )
+        .execute(INSERT_DEPRECATED, &[&"dep-source", &old, &live, &revoke_at])
         .await;
-    (old, live)
 }
 
 #[tokio::test]
 async fn deprecated_query_transport_failure_is_a_key_miss() {
     let database = database().await;
-    let (old, _live) = seed_grace(&database).await;
+    let old = hash_token(OLD_KEY);
+    seed_redirect(&database, &old, &hash_token(LIVE_KEY)).await;
     let client = database.pool.session().await.unwrap();
     client
         .batch_execute(
@@ -338,7 +332,9 @@ async fn deprecated_query_transport_failure_is_a_key_miss() {
 #[tokio::test]
 async fn grace_hits_survive_the_deprecated_row() {
     let database = database().await;
-    let (old, live) = seed_grace(&database).await;
+    let old = hash_token(OLD_KEY);
+    let live = hash_token(LIVE_KEY);
+    seed_redirect(&database, &old, &live).await;
     let source = key_source(&database, cache());
     let first = source
         .read_key(&old, false, None)
@@ -360,15 +356,57 @@ async fn grace_hits_survive_the_deprecated_row() {
     assert!(missing.is_none());
 }
 
+async fn key_databases(
+    replica: Option<Arc<dyn ReaderRecreate>>,
+) -> (Database, Database, DatabaseKeySource) {
+    let mut writer = database().await;
+    writer.replica = replica;
+    let reader = database().await;
+    let mut source = key_source(&writer, cache());
+    source.stores.reader = Arc::new(reader.pool.store());
+    (writer, reader, source)
+}
+
+#[tokio::test]
+async fn deprecated_key_and_active_token_follow_the_same_route() {
+    let (writer, reader, source) = key_databases(None).await;
+    let old = hash_token(OLD_KEY);
+    let primary = hash_token("sk-primary-live");
+    let replica = hash_token("sk-replica-live");
+    seed_redirect(&writer, &old, &primary).await;
+    seed_redirect(&reader, &old, &replica).await;
+    let routed = source.read_key(&old, false, None).await.unwrap().unwrap();
+    assert_eq!(
+        routed.token.token.unwrap().expose_secret(),
+        replica.as_str()
+    );
+    let pinned = source.read_key(&old, true, None).await.unwrap().unwrap();
+    assert_eq!(
+        pinned.token.token.unwrap().expose_secret(),
+        primary.as_str()
+    );
+    source
+        .stores
+        .availability
+        .reader_unavailable
+        .store(true, Ordering::SeqCst);
+    let fresh = DatabaseKeySource {
+        deprecated: cache(),
+        ..source
+    };
+    let fallback = fresh.read_key(&old, false, None).await.unwrap().unwrap();
+    assert_eq!(
+        fallback.token.token.unwrap().expose_secret(),
+        primary.as_str()
+    );
+}
+
 #[tokio::test]
 async fn key_source_reads_the_replica_and_check_db_only_reads_the_writer() {
-    let writer = database().await;
-    let reader = database().await;
+    let (writer, reader, source) = key_databases(None).await;
     let hashed = hash_token(LIVE_KEY);
     writer.execute(INSERT_KEY, &[&hashed, &"writer-user"]).await;
     reader.execute(INSERT_KEY, &[&hashed, &"reader-user"]).await;
-    let mut source = key_source(&writer, cache());
-    source.stores.reader = Arc::new(reader.pool.store());
     let routed = source.read_key(&hashed, false, None).await.unwrap();
     assert_eq!(
         routed.unwrap().token.user_id.as_deref(),

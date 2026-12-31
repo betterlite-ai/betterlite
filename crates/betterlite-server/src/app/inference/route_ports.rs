@@ -3,16 +3,21 @@ pub(crate) mod router_rerank;
 mod tests;
 pub(crate) mod vector_store;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_cache::types::call_type::CachingSupportedCallType;
+use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::message::set_class_message;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use betterlite_provider::api::rerank_operations::logging::logging_state;
+use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_router_ports::router_caches::attempts::{AttemptLeg, DeploymentCallbacks};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -27,9 +32,13 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRunt
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
 use crate::api::rerank_routes::RerankRouter as _;
+use crate::api::rerank_routes::cached::{hit_response, stamp_routed_hit, store_rerank};
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
+use crate::app::inference::response_cache::step::{FormedCall, ResponseCacheStep};
+use crate::app::inference::response_cache::{CacheStepSlot, Found};
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
@@ -50,6 +59,9 @@ struct RerankTarget {
     direct: DirectRerank,
     metadata: AttemptMetadata,
     clock: Arc<dyn WrapperClock>,
+    cache: CacheStepSlot,
+    // get_api_base over the formed kwargs, the api_base set_hidden_params writes on a cache hit
+    api_base: RuntimeApiBase,
 }
 
 pub(crate) fn rerank_executor(
@@ -60,11 +72,7 @@ pub(crate) fn rerank_executor(
     let start = Instant::now();
     let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime { start });
     let callbacks = DeploymentCallbacks {
-        inner: Arc::new(RerankTarget {
-            direct: DirectRerank::from_server(state),
-            metadata: router_metadata(state)?,
-            clock: Arc::clone(&clock),
-        }),
+        inner: Arc::new(rerank_target(state, Arc::clone(&clock))?),
         source: Arc::<RouterHandle>::clone(&seam.router),
         cooldowns: Arc::clone(&runtime.cooldowns),
         counters: Arc::clone(&runtime.counters),
@@ -75,6 +83,21 @@ pub(crate) fn rerank_executor(
         callbacks.name().to_owned(),
         Arc::new(RerankExecutor { callbacks }),
     ))
+}
+
+fn rerank_target(
+    state: &Arc<ServerState>,
+    clock: Arc<dyn WrapperClock>,
+) -> Result<RerankTarget, RouterCallsError> {
+    Ok(RerankTarget {
+        direct: DirectRerank::from_server(state),
+        metadata: router_metadata(state)?,
+        clock,
+        cache: Arc::clone(&state.shared.chat_calls.1),
+        api_base: RuntimeApiBase {
+            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
+        },
+    })
 }
 
 // the update_response_metadata step a router executor runs, over the server's cost service and its own token counter
@@ -128,15 +151,10 @@ impl CallTarget for RerankTarget {
         let args = rerank_args(&request)
             .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
         let model = args.model.clone();
-        let response = self.direct.arerank(args).await.map_err(|exception| {
-            // LiteLLM's router re-raises the SDK's exception object, so its message rides on the class
-            let mut class = exception.class;
-            set_class_message(&mut class, exception.message);
-            CallError::from(class)
-        })?;
+        let (response, hit) = self.answer(&request, logging, args).await?;
         let mut body = answer_body(&response)?;
         let update = MetadataUpdate {
-            logging,
+            logging: hit.as_ref().or(logging),
             call_type: ARERANK,
             model: Some(model.as_str()),
             request: &request,
@@ -157,6 +175,100 @@ impl CallTarget for RerankTarget {
     ) -> Result<CallOutcome, CallError> {
         self.call(request, logging).await
     }
+}
+
+impl RerankTarget {
+    // wrapper_async: a hit answers with what set_hidden_params reads from the kwargs and the logging object holding the cache read
+    async fn answer(
+        &self,
+        request: &RequestMap,
+        logging: Option<&LoggingHandle>,
+        args: AsyncRerankArgs,
+    ) -> Result<(RerankResponse, Option<LoggingHandle>), CallError> {
+        let mut attempt = self.cache_attempt(request, logging, &args.model).await;
+        if let Some((lookup, _)) = attempt.as_mut()
+            && let Found::Hit { answer, cache_key } = lookup.found().await
+            && let Some(mut response) = hit_response(answer, cache_key)
+        {
+            stamp_routed_hit(&mut response, &self.api_base, &args.model, request);
+            return Ok((response, attempt.map(|(_lookup, held)| held)));
+        }
+        let response = self.direct.arerank(args).await.map_err(|exception| {
+            // LiteLLM's router re-raises the SDK's exception object, so its message rides on the class
+            let mut class = exception.class;
+            set_class_message(&mut class, exception.message);
+            CallError::from(class)
+        })?;
+        let stored = attempt.as_ref().map(|(cache, _held)| cache.as_ref());
+        store_rerank(stored, &response);
+        Ok((response, None))
+    }
+
+    // the client decorator around the litellm.arerank Router._arerank calls keys it on the kwargs the router formed
+    async fn cache_attempt(
+        &self,
+        request: &RequestMap,
+        logging: Option<&LoggingHandle>,
+        model: &str,
+    ) -> Option<(Box<CacheAttempt>, LoggingHandle)> {
+        let server = &self.direct.server;
+        server.shared.response_cache.get()?;
+        let step = self.step().await?;
+        let held = match logging {
+            Some(handle) => handle.clone(),
+            None => hit_logging(server, request, model)?,
+        };
+        let attempt = step.begin_formed(FormedCall {
+            call_type: CachingSupportedCallType::Arerank,
+            args: request,
+            logging: Some(Arc::clone(&held.state)),
+        })?;
+        Some((attempt, held))
+    }
+
+    // the shared step is built once a cache is on, off the async worker
+    async fn step(&self) -> Option<&ResponseCacheStep> {
+        let server = &self.direct.server;
+        let built = self
+            .cache
+            .get_or_init(|| async {
+                let state = Arc::clone(server);
+                let job = server.shared.client.tracker.spawn_blocking(move || {
+                    ResponseCacheStep::new(&state)
+                        .inspect_err(
+                            |error| tracing::warn!(%error, "the response cache step is off"),
+                        )
+                        .ok()
+                });
+                job.await
+                    .inspect_err(
+                        |error| tracing::warn!(%error, "the response cache step was not built"),
+                    )
+                    .ok()
+                    .flatten()
+            })
+            .await;
+        built.as_ref()
+    }
+}
+
+// the router's rerank attempt carries no logging object, so the lookup records its hit and cache read on one of its own
+fn hit_logging(server: &ServerState, request: &RequestMap, model: &str) -> Option<LoggingHandle> {
+    let call_id = if let Some(Json::Text(id)) = request.get("litellm_call_id") {
+        id.as_str()
+    } else {
+        ""
+    };
+    let state = logging_state(&server.executor.redactor, ARERANK, model, call_id, request)
+        .inspect_err(
+            |error| tracing::warn!(%error, "the rerank cache lookup has no logging object"),
+        )
+        .ok()?;
+    Some(LoggingHandle {
+        state: Arc::new(Mutex::new(state)),
+        correlation: Arc::default(),
+        deferred: Arc::default(),
+    })
 }
 
 // the record as the provider code built it, its hidden params where update_answer lifts them out

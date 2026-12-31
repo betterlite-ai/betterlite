@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::auth_model_budgets::global_spend::ProxyBudgetRows;
+use betterlite_auth::auth_model_budgets::rows::SpendReadError;
 use betterlite_auth::auth_read::adapter::AuthReadAdapter;
 use betterlite_auth::auth_read::repository::RepositoryTable;
 use betterlite_auth::auth_read::table::{AuthReadError, AuthReadTable, AuthTable};
@@ -13,51 +15,45 @@ use betterlite_auth::auth_tag_budgets::rows::{
 };
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_failures::gate::SystemClock;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::postgres_store::errors::DbError as SessionFault;
-use betterlite_db::postgres_store::session::PostgresStore;
+use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
 use super::read_context::{read_context, session_fault};
 
 type DbClient = deadpool_postgres::Client;
 
+// GlobalSpendFetcher outlives the pool health decision, so choose the pool on each cache miss.
+pub(super) struct ProxyBudget(pub(super) RoutedStores);
+
+#[async_trait]
+impl ProxyBudgetRows for ProxyBudget {
+    async fn find_proxy_budget(&self) -> Result<Option<Decimal>, SpendReadError> {
+        self.0.read_target().find_proxy_budget().await
+    }
+}
+
 // B740's postgres BudgetRows over one session: without a store the read fails as B740's prisma_client None does
-pub(super) struct StoreRows<Table> {
-    store: Option<Arc<PostgresStore>>,
+struct StoreRows<Table> {
+    stores: Option<RoutedStores>,
     table: Table,
     adapter: AuthReadAdapter,
     deadline_seconds: f64,
     tasks: TaskTracker,
 }
 impl<Table: Clone + Send + Sync> StoreRows<Table> {
-    #[must_use]
-    pub(super) fn new(
-        store: Option<Arc<PostgresStore>>,
-        table: Table,
-        adapter: AuthReadAdapter,
-        deadline_seconds: f64,
-        tasks: &TaskTracker,
-    ) -> Self {
-        Self {
-            store,
-            table,
-            adapter,
-            deadline_seconds,
-            tasks: tasks.clone(),
-        }
-    }
-
     async fn opened(
         &self,
     ) -> Result<AuthReadTable<RepositoryTable<DbClient, Table>, SystemClock>, TagBudgetRowsFailure>
     where
         RepositoryTable<DbClient, Table>: AuthTable,
     {
-        let Some(store) = self.store.as_ref() else {
+        let Some(stores) = self.stores.as_ref() else {
             return Err(no_database());
         };
-        let session = store.session().await.map_err(|error| {
+        let session = stores.read_target().session().await.map_err(|error| {
             failing(AuthReadError::Lookup(DbLookupError::Database(
                 session_fault(&error),
             )))
@@ -102,27 +98,27 @@ impl BudgetRows<ModelAccessGroupBudgetRow> for StoreRows<ModelAccessGroupBudgetT
 }
 #[must_use]
 pub(super) fn sources(
-    store: Option<Arc<PostgresStore>>,
+    stores: Option<RoutedStores>,
     deadline_seconds: f64,
     tasks: &TaskTracker,
 ) -> (
     Arc<dyn BudgetRows<TagTable>>,
     Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>>,
 ) {
-    let tags: Arc<dyn BudgetRows<TagTable>> = Arc::new(StoreRows::new(
-        store.clone(),
-        TagBudgetTable,
-        AuthReadAdapter::Tag,
+    let tags: Arc<dyn BudgetRows<TagTable>> = Arc::new(StoreRows {
+        stores: stores.clone(),
+        table: TagBudgetTable,
+        adapter: AuthReadAdapter::Tag,
         deadline_seconds,
-        tasks,
-    ));
-    let groups: Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>> = Arc::new(StoreRows::new(
-        store,
-        ModelAccessGroupBudgetTable,
-        AuthReadAdapter::ModelAccessGroupBudget,
+        tasks: tasks.clone(),
+    });
+    let groups: Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>> = Arc::new(StoreRows {
+        stores,
+        table: ModelAccessGroupBudgetTable,
+        adapter: AuthReadAdapter::ModelAccessGroupBudget,
         deadline_seconds,
-        tasks,
-    ));
+        tasks: tasks.clone(),
+    });
     (tags, groups)
 }
 fn failing(source: AuthReadError<RowError>) -> TagBudgetRowsFailure {
