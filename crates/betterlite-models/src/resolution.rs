@@ -9,6 +9,7 @@ use crate::identity::explicit_prefix::{
 };
 use crate::identity::provider_id::ProviderId;
 use crate::json_provider_registry::JSONProviderRegistry;
+use crate::provider_defaults_a::environment::EnvironmentLookup;
 use crate::provider_defaults_a::error::ProviderDefaultsError as DefaultsAError;
 use crate::provider_defaults_a::policies::ProviderPolicies;
 use crate::provider_defaults_b::error::ProviderDefaultsError as DefaultsBError;
@@ -105,11 +106,11 @@ pub struct ResolutionRequest<'context> {
 }
 
 // Every outside value the resolver reads is passed in here, so it never touches the process environment.
-pub struct ResolutionContext<'context> {
+pub struct ResolutionContext<'context, E: ?Sized = BTreeMap<String, String>> {
     pub catalog: &'context ModelCatalog,
     pub known_model_names: &'context BTreeSet<String>,
     pub custom_providers: &'context BTreeSet<String>,
-    pub environment: &'context BTreeMap<String, String>,
+    pub environment: &'context E,
     pub registry: JSONProviderRegistry,
     pub policies: ProviderPolicies,
     pub globals: GlobalCredentials,
@@ -155,10 +156,13 @@ impl CatalogTables {
 }
 
 // Ports get_llm_provider lines 158-551: B209 classifies the declaration and this composes the defaults.
-pub fn resolve(
+pub fn resolve<E>(
     request: &ResolutionRequest<'_>,
-    context: &ResolutionContext<'_>,
-) -> Result<ResolvedModel, ResolutionError> {
+    context: &ResolutionContext<'_, E>,
+) -> Result<ResolvedModel, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     let classification = classify_prefix(&PrefixClassificationInput {
         model: request.model,
         // An empty declaration names no provider, matching LiteLLM's falsy check on custom_llm_provider.
@@ -209,12 +213,15 @@ fn unchanged(
     }
 }
 
-fn unresolved(
+fn unresolved<E>(
     model: String,
     custom_llm_provider: Option<String>,
     request: &ResolutionRequest<'_>,
-    context: &ResolutionContext<'_>,
-) -> Result<ResolvedModel, ResolutionError> {
+    context: &ResolutionContext<'_, E>,
+) -> Result<ResolvedModel, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     if let Some((prefix, rest)) = model.split_once('/')
         && context.custom_providers.contains(prefix)
     {
