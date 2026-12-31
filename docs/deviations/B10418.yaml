@@ -9,4 +9,10 @@ deviations:
   - what: The chat route without a server on the request (the bare test router, which has no router) and the prompt execution path keep serving a request from a startup row of its model group, picked by simple shuffle without B023's key and team weights; every chat request with the server goes through route_request.
     why: LiteLLM has no route without route_request. Neither path carries the hooked request data, call hooks or logging state MessagesCallSteps runs on (the prompt path's pre-call output is plain data), and moving the prompt route onto it is outside this task's scope and budget. The scoped weights now ride in the data's _router_weights to the router (B10425), so the startup-row pick no longer reads them.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
+  - what: Chat rejects client-supplied provider destinations even when the proxy has no master key.
+    why: A request must not redirect server traffic or credentials to a caller-controlled host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L497
+  - what: Chat redacts key-shaped text in unknown model errors.
+    why: Model names in diagnostics and error responses can expose credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L720-L725
 kept_bugs: []

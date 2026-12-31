@@ -147,7 +147,15 @@ impl MessagesRouting for RouterRouting {
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         if specific_deployment {
-            request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
+            let specific = if self.route_type == ACOMPLETION && self.completion.is_some() {
+                request
+                    .get("model")
+                    .cloned()
+                    .ok_or(MessagesCallError::MissingModel)?
+            } else {
+                Json::Bool(true)
+            };
+            request.insert(SPECIFIC_DEPLOYMENT.to_owned(), specific);
         }
         let handle = logging.map(|state| LoggingHandle {
             state,

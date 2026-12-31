@@ -46,6 +46,10 @@ impl ErrorStamps for StampsAdapter {
         if self.source.current().is_err() {
             return;
         }
+        // TimedClients writes the effective timeout into the selected attempt's kwargs.
+        if error.timeout.is_none() {
+            error.timeout = request.get("timeout").cloned().map(Box::new);
+        }
         if error.num_retries.is_none() {
             error.num_retries = Self::deployment_retries(deployment);
         }

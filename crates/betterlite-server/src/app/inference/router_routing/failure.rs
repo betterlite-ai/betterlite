@@ -1,5 +1,6 @@
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_completion::types::RouterError;
 
@@ -91,6 +92,9 @@ pub fn router_failure(error: RouterError) -> MessagesCallError {
         if let Some(facts) = error.no_deployment {
             call.cooldown = Some(facts.cooldown_time);
             call.error_type = Some(facts.error_type);
+        }
+        if let Some(Json::Number(seconds)) = error.timeout.as_deref() {
+            call.timeout = seconds.as_f64();
         }
         call.provider_headers = error.response_headers;
     }

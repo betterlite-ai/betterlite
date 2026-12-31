@@ -49,14 +49,20 @@ pub(super) async fn routed_failure(
 ) -> Response {
     let mut raised = error;
     // ProxyModelNotFoundError formats the null model the pre-call step wrote as Python's None
-    let null_model = step
-        .hooked
-        .data
-        .get("model")
-        .is_some_and(JsonValue::is_null);
-    if null_model && matches!(raised, MessagesCallError::NotFound(_)) {
-        let route = route_endpoint(ACOMPLETION).unwrap_or(ACOMPLETION);
-        raised = MessagesCallError::NotFound(ProxyModelNotFoundError::new(route, "None", true));
+    if let MessagesCallError::NotFound(missing) = &mut raised {
+        if step
+            .hooked
+            .data
+            .get("model")
+            .is_some_and(JsonValue::is_null)
+        {
+            let route = route_endpoint(ACOMPLETION).unwrap_or(ACOMPLETION);
+            *missing = ProxyModelNotFoundError::new(route, "None", true);
+        }
+        missing.detail.error = call
+            .errors
+            .redactor
+            .redact_internal_details(&missing.detail.error);
     }
     let mut failure = LlmApiFailure::from(RouteCallError {
         route_type: ACOMPLETION,
@@ -69,14 +75,7 @@ pub(super) async fn routed_failure(
         plain.error_type = plain.error_type.as_deref().map(masked);
         plain.param = plain.param.as_deref().map(masked);
     }
-    let logged = logged_model_id(
-        &step
-            .hooked
-            .logging
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    );
-    let answer = Box::pin(route_step(failure, step, call, logged.as_deref())).await;
+    let answer = Box::pin(route_step(failure, step, call, None)).await;
     rendered(answer, call.id, call.include_in_body)
 }
 
@@ -142,11 +141,18 @@ async fn route_step(
     model_id: Option<&str>,
 ) -> LlmApiAnswer {
     let server = &step.server;
+    let logged = logged_model_id(
+        &step
+            .hooked
+            .logging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
     let failure_call = FailureCall {
         key: &step.hooked.hooks.key,
         data: step.hooked.data.clone(),
         call_id: Some(call.id),
-        model_id,
+        model_id: model_id.or(logged.as_deref()),
         version: None,
         redactor: &call.errors.redactor,
         notices: &server.proxy_diagnostics.notices,

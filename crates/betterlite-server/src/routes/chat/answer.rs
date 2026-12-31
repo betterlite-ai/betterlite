@@ -8,8 +8,10 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_router::router_observations::success::RequestFacts;
 use std::sync::Arc;
 
+use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::app::inference::chat_stream::guardrail_headers;
 use crate::app::inference::success_logging::chat_reply;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::failed_call::hook_failed;
 use super::failure::internal_failure;
@@ -23,6 +25,7 @@ mod usage;
 pub(super) struct Answer<'call> {
     pub(super) headers: HeaderMap,
     pub(super) body: Vec<u8>,
+    pub(super) hidden: &'call JsonMap,
     pub(super) facts: RequestFacts<'call>,
     // a deployment the route picked itself, which a failure answer reports its timeout for
     pub(super) deployment: Option<&'call ChatDeployment>,
@@ -50,6 +53,7 @@ pub(super) async fn completion_response(
     let sent = Answer {
         headers,
         body: answer.body,
+        hidden: &JsonMap::new(),
         facts,
         deployment: Some(deployment),
     };
@@ -65,6 +69,7 @@ pub(super) async fn answered(
     let Answer {
         headers: mut response_headers,
         body: raw,
+        hidden,
         facts,
         deployment,
     } = answer;
@@ -92,7 +97,17 @@ pub(super) async fn answered(
         .log_around_hook(&logging, reply, post_call)
         .await;
     match outcome {
-        Ok(answered) => (response_headers, Json(answered)).into_response(),
+        Ok(mut answered) => {
+            if let Some(fields) = answered.as_object_mut() {
+                override_model(
+                    fields,
+                    hidden,
+                    &stepped.hooked.data,
+                    stepped.client_model.as_deref(),
+                );
+            }
+            (response_headers, Json(answered)).into_response()
+        }
         Err(error) => {
             let failed = hook_failed(error, &stepped, &prepared.request, call, deployment);
             Box::pin(failed).await

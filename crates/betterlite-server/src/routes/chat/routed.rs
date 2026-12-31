@@ -90,6 +90,7 @@ fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, RoutedError> {
     let server = &step.server;
     let dispatch: Arc<dyn MessagesDispatch> = Arc::new(ChatDirect {
         server: Arc::clone(server),
+        logging: Arc::clone(&step.hooked.logging),
     });
     let routing = router_routing(server, step, &dispatch)?;
     let parts = MessagesCallParts {
@@ -174,6 +175,7 @@ async fn routed_message(
     let answer = Answer {
         headers,
         body: encoded,
+        hidden,
         facts,
         deployment: None,
     };

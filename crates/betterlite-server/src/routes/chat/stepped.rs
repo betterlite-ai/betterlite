@@ -14,11 +14,13 @@ use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
+use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
 use crate::api::request_intake::{IntakeCaller, replay};
 use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::success_logging::SuccessExit;
+use crate::auth::request_body_safety::scan_object;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::state::ServerState;
@@ -50,6 +52,11 @@ pub(super) async fn stepped_chat(
 ) -> Response {
     let include = state.include_call_id;
     let server = &request.server;
+    // With no master key the auth stages are skipped. Scan before trusted config and agent URLs enter the request.
+    if let Err(refused) = scan_object(&server.request_body_safety, &decision_object(&request.data))
+    {
+        return exception_response(&refused, None, include);
+    }
     let (hooks, failure) = match route_parts(state, server, caller).await {
         Ok(parts) => parts,
         Err(error) => {

@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
@@ -194,6 +195,7 @@ async fn router_cooled_group_answers_429_without_calling_upstream() {
     assert_eq!(error_type(&cooled.body), "all_deployments_in_cooldown");
     assert!(header(&cooled.headers, "retry-after").is_some());
     assert_eq!(header(&cooled.headers, "x-litellm-model-id"), None);
+    assert_eq!(header(&cooled.headers, "x-litellm-timeout"), None);
     // the fixture answers one connection, so a second upstream call would have timed out instead of cooling
     assert_eq!(
         upstream.finish().unwrap().line,
@@ -287,22 +289,91 @@ async fn router_cached_answer_skips_the_upstream_call() {
     );
 }
 
-// with no router, route_request makes the client's own litellm.acompletion call on its api_base
+#[rstest]
+#[case::direct("api_base", "[]")]
+#[case::routed(
+    "base_url",
+    "[{model_name: primary, litellm_params: {model: openai/primary-model}}]"
+)]
+#[tokio::test]
+async fn router_refuses_client_destinations_without_a_master_key(
+    #[case] field: &str,
+    #[case] rows: &str,
+) {
+    let upstream = serve(reply("200 OK", &[JSON_TYPE], ANSWER), Duration::ZERO).unwrap();
+    let source =
+        format!("general_settings: {{allow_client_side_credentials: true}}\nmodel_list: {rows}\n");
+    let (app, _state) = booted(&config(&source)).await;
+    let body = format!(
+        r#"{{"model":"openai/primary-model","messages":[],"{field}":"http://{}/v1","api_key":"sk-client"}}"#,
+        upstream.address
+    );
+    let answered = ask(app, &body).await;
+    assert_eq!(
+        answered.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        answered.body
+    );
+    assert_eq!(error_type(&answered.body), "auth_error");
+    assert!(answered.body.contains(field));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+fn direct_config(address: &str) -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::from([("OPENAI_API_BASE".to_owned(), format!("http://{address}/v1"))]),
+    }
+    .load("general_settings: {allow_client_side_credentials: true}\nmodel_list: []\n")
+    .unwrap()
+}
+
+#[tokio::test]
+async fn router_direct_provider_error_preserves_the_class_and_headers() {
+    let upstream = serve(
+        reply(
+            "429 Too Many Requests",
+            &[JSON_TYPE, ("x-ratelimit-remaining-requests", "0")],
+            r#"{"error":{"message":"slow down","type":"requests","param":"input"}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (app, _state) = booted(&direct_config(&upstream.address.to_string())).await;
+    let answer = ask(
+        app,
+        r#"{"model":"openai/direct-model","messages":[],"api_key":"sk-client"}"#,
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        answer.body
+    );
+    let body: JsonValue = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(body["error"]["type"], "requests");
+    assert_eq!(body["error"]["param"], "input");
+    assert_eq!(
+        header(&answer.headers, "x-ratelimit-remaining-requests"),
+        Some("0")
+    );
+    upstream.finish().unwrap();
+}
+
 #[rstest]
 #[case::buffered(false, reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\"")]
 #[case::streamed(true, reply("200 OK", &[SSE_TYPE], CHUNKS), "streamed-hi")]
 #[tokio::test]
-async fn router_absent_calls_the_clients_api_base(
+async fn router_absent_calls_the_configured_api_base(
     #[case] stream: bool,
     #[case] answer: Vec<u8>,
     #[case] text: &str,
 ) {
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let source = "general_settings: {allow_client_side_credentials: true}\nmodel_list: []\n";
-    let (app, _state) = booted(&config(source)).await;
+    let (app, _state) = booted(&direct_config(&upstream.address.to_string())).await;
     let body = format!(
-        r#"{{"model":"openai/direct-model","messages":[{{"role":"user","content":"hi"}}],"api_base":"http://{}/v1","api_key":"sk-client","stream":{stream}}}"#,
-        upstream.address
+        r#"{{"model":"openai/direct-model","messages":[{{"role":"user","content":"hi"}}],"api_key":"sk-client","stream":{stream}}}"#
     );
     let answered = ask(app, &body).await;
     assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
@@ -339,4 +410,46 @@ async fn router_unknown_model_answers_the_not_found_error(
     assert_eq!(error["message"], text.as_str());
     assert_eq!(error["type"], "invalid_request_error");
     assert_eq!(error["code"], "400");
+}
+
+#[rstest]
+#[case::group("primary")]
+#[case::deployment("openai/primary-model")]
+#[tokio::test]
+async fn router_selects_a_named_deployment_and_restores_the_client_model(#[case] requested: &str) {
+    let upstream = serve(reply("200 OK", &[JSON_TYPE], ANSWER), Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n{}",
+        deployment("primary", "primary-id", &upstream.address.to_string())
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let answer = ask(app, &CHAT.replace("primary", requested)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(
+        header(&answer.headers, "x-litellm-model-id"),
+        Some("primary-id")
+    );
+    let body: JsonValue = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(body["model"], requested);
+    assert!(body.get("_hidden_params").is_none());
+    assert!(upstream.finish().unwrap().body.contains("primary-model"));
+}
+
+#[tokio::test]
+async fn router_reports_the_effective_timeout_after_selection() {
+    let upstream = serve(
+        reply("429 Too Many Requests", &[JSON_TYPE], REFUSED),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let row = deployment("primary", "primary-id", &upstream.address.to_string())
+        .replace("timeout: 5", "timeout: 45.5");
+    let (app, _state) = booted(&config(&format!(
+        "model_list:\n{row}router_settings: {{num_retries: 0}}\n"
+    )))
+    .await;
+    let answer = ask(app, CHAT).await;
+    assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(header(&answer.headers, "x-litellm-timeout"), Some("45.5"));
+    upstream.finish().unwrap();
 }
