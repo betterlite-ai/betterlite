@@ -9,7 +9,7 @@ use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_native_stream::registry::StreamRegistry;
 use betterlite_core::api::messages_native_stream::{
-    ClientRelay, MessagesChunkSource, RelayConfigError, RelayLimits,
+    MessagesChunkSource, RelayConfigError, RelayLimits,
 };
 use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream;
 use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
@@ -85,10 +85,7 @@ impl MessagesProviderStream for Upstream {
     }
 }
 
-enum HostSseStream {
-    Logged(ClientRelay<GatewayStreamSeams, ReportedFailure>),
-    Unlogged(Upstream),
-}
+struct HostSseStream<S>(S);
 
 pub(in super::super) fn host_stream(
     inner: Reads,
@@ -99,22 +96,21 @@ pub(in super::super) fn host_stream(
         first: log.as_ref().map(|logging| Arc::clone(&logging.seams)),
     };
     match log {
-        Some(logging) => Box::new(HostSseStream::Logged(logging.relay().start(source).relay)),
-        None => Box::new(HostSseStream::Unlogged(source)),
+        Some(logging) => Box::new(HostSseStream(logging.relay().start(source).relay)),
+        None => Box::new(HostSseStream(source)),
     }
 }
 
 #[async_trait]
-impl MessagesExecuteStream for HostSseStream {
+impl<S> MessagesExecuteStream for HostSseStream<S>
+where
+    S: MessagesProviderStream<Error = ReportedFailure> + Send,
+{
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
-        let next = match self {
-            Self::Logged(relay) => relay
-                .next_client_chunk()
-                .await
-                .map_err(Arc::unwrap_or_clone),
-            Self::Unlogged(source) => source.next_chunk().await,
-        };
-        next.map_err(|error| raised(&error.kind, error.message, Some(500_u16)))
+        self.0
+            .next_chunk()
+            .await
+            .map_err(|error| raised(&error.kind, error.message, Some(500_u16)))
     }
 }
 

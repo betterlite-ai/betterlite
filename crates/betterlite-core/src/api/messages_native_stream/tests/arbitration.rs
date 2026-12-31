@@ -10,8 +10,9 @@ use super::super::queue::QueueItem;
 use super::super::registry::StreamRegistry;
 use super::super::{ClientRelay, RelayLimits, StreamFailureCall};
 use super::support::{
-    Frame, Harness, ProviderError, Recorder, arm_hook, frame, pump_of, queue_of, read,
+    Frame, Harness, ProviderError, Recorder, arm_hook, frame, pump_of, queue_of, read, settle,
 };
+use crate::api::messages_sse_events::stream::MessagesProviderStream as _;
 use crate::api::messages_stream_logging::SseChunk;
 
 fn limits(queue_maxsize: usize) -> RelayLimits {
@@ -26,6 +27,23 @@ fn busy() -> ProviderError {
         kind: "RateLimitError",
         message: "busy",
     }
+}
+
+#[tokio::test]
+async fn relay_as_provider_stream_preserves_bytes_and_the_original_failure() {
+    let (harness, mut relay) = Harness::start(limits(1), Arc::default());
+    let hook = arm_hook(&harness);
+    harness
+        .script
+        .release(SseChunk::Bytes(frame("first")))
+        .await;
+    assert_eq!(relay.next_chunk().await, Ok(Some(frame("first"))));
+    harness.script.fail(busy()).await;
+    assert_eq!(relay.next_chunk().await, Err(busy()));
+    settle(&harness, relay).await;
+    harness.worker.flush().await;
+    assert!(hook.calls().is_empty());
+    assert_eq!(harness.failures().len(), 1);
 }
 
 #[tokio::test]

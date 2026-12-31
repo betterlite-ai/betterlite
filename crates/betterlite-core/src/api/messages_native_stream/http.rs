@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
@@ -8,11 +9,26 @@ use tokio_util::task::TaskTracker;
 use super::registry::StreamRegistry;
 use super::retention::RetentionBudget;
 use super::{
-    MessagesChunkSource, RelayHandle, RelayLimits, StreamFailureLogging, relay_pump, spawn_relay,
+    ClientRelay, MessagesChunkSource, RelayHandle, RelayLimits, StreamFailureLogging, relay_pump,
+    spawn_relay,
 };
 use crate::api::api_boundaries::ApiLimits;
+use crate::api::messages_sse_events::stream::MessagesProviderStream;
 use crate::api::messages_stream_logging::MessagesStreamLogging;
 use crate::api::messages_stream_logging::seams::{ReportedFailure, StreamSeams};
+
+#[async_trait]
+impl<S, E> MessagesProviderStream for ClientRelay<S, E>
+where
+    S: StreamSeams,
+    E: Clone + Send + Sync,
+{
+    type Error = E;
+
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, Self::Error> {
+        self.next_client_chunk().await.map_err(Arc::unwrap_or_clone)
+    }
+}
 
 // HTTP reads can split an event anywhere. The gateway's generator owns framing and its own wire limits.
 pub struct HttpRelay<S, F> {
