@@ -1,10 +1,14 @@
+use super::error::CallFailure;
 use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_http::proxy::outbound::text_headers;
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
 use betterlite_openai::text_completion_execution::http::headers::{ExtraHeaders, ScopedHeaders};
 use betterlite_openai::text_completion_execution::request::{accepts, prepared::PreparedOptions};
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -43,6 +47,7 @@ pub(crate) struct TextCallWire {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct TextArguments {
+    pub(crate) acompletion: bool,
     pub(crate) model: Option<String>,
     pub(crate) prompt: Option<Json>,
     pub(crate) stream: Option<bool>,
@@ -124,18 +129,65 @@ pub(crate) enum ConvertError {
     Prompt,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct NativeTextErrorPayload {
     #[serde(rename = "type")]
     pub(crate) kind: String,
     pub(crate) message: String,
     pub(crate) status_code: Option<u16>,
+    pub(crate) provider_status: Option<u16>,
     pub(crate) llm_provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sdk_body: Option<IndexMap<String, Json>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) body: Option<Json>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) response_content: Option<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) response_headers: Option<IndexMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_headers: Option<Vec<(String, String)>>,
+}
+
+impl From<CallFailure> for Box<NativeTextErrorPayload> {
+    fn from(error: CallFailure) -> Self {
+        Self::new(NativeTextErrorPayload::from_class(&error.0))
+    }
 }
 
 impl NativeTextErrorPayload {
+    pub(super) fn set_headers(&mut self, headers: &HeaderMap) {
+        if !headers.is_empty() {
+            self.response_headers = Some(ResponseHeaders::from(headers).0);
+            self.provider_headers = Some(text_headers(headers));
+        }
+    }
+
+    pub(super) fn set_body(&mut self, class: &ErrorClass, (content, mut body): (Vec<u8>, Json)) {
+        use ErrorClass::{
+            Authentication, BadRequest, ContentPolicyViolation, ContextWindowExceeded,
+            InternalServer, NotFound, RateLimit,
+        };
+        let sdk = matches!(class, BadRequest(_) | ContentPolicyViolation(_));
+        if sdk || matches!(class, RateLimit(_) | InternalServer(_)) {
+            if let Json::Object(fields) = &mut body
+                && let Some(inner) = fields.shift_remove("error")
+            {
+                body = inner;
+            }
+            if sdk && let Json::Object(fields) = body {
+                self.sdk_body = Some(fields);
+            } else {
+                self.body = Some(body);
+            }
+        }
+        let client = matches!(class, Authentication(_) | NotFound(_) | RateLimit(_));
+        self.response_content =
+            (sdk || client || matches!(class, ContextWindowExceeded(_))).then_some(content);
+    }
+
     #[must_use]
     pub(crate) fn from_class(class: &ErrorClass) -> Self {
         let mut headers = BTreeMap::new();
@@ -147,9 +199,15 @@ impl NativeTextErrorPayload {
             kind: class_name(class).to_owned(),
             message: class_message(class),
             status_code: class_status(class),
+            provider_status: class_status(class),
             llm_provider: metadata.provider,
             model: metadata.model,
             headers,
+            sdk_body: None,
+            body: None,
+            response_content: None,
+            response_headers: None,
+            provider_headers: None,
         }
     }
 }

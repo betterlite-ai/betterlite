@@ -1,0 +1,30 @@
+task: B10713
+deviations:
+  - what: Mock stream billing rejects a provider, requested model, base model or reported model over 1024 UTF-8 bytes or 32 slash-separated segments with a 400 error naming the field.
+    why: The alias selector joins successively shorter suffixes. Bounding both the input length and the number of candidates limits allocation and work even for a small mock with a separate base_model.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L886-L898
+  - what: A streamed mock call of any form (a chunk, a ModelResponse, a dictionary, text, mock_tool_calls or mock_timeout) with per-call tiered_pricing, at the top level or in model_info, raises ValueError past 128 tiers or 64 KiB of compact UTF-8 JSON before Python validates or encodes the table.
+    why: The SDK mock path enforces those limits, and checking first keeps an oversized table from being copied through JSON validation; LiteLLM accepts any open dictionary list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3724
+  - what: When a Router deployment's own cost map entry is billed, betterlite lays its rates over the backend model's catalog record and sets a missing input or output token rate to 0, so rates LiteLLM's standalone entry lacks (cache reads without an input rate, long-context and audio rates) still come from the catalog.
+    why: The catalog record carries the multipliers and provider fields the billing needs; the token rates a deployment omits are zeroed, as get_model_info does, and the tests only exercise plain text tokens.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6111-L6129
+  - what: Retained registrations live in one table the native module creates when the interpreter imports it, and only mock stream billing reads it; the stripped shared-key entry a Router deployment registers is not stored.
+    why: Non-mock cost paths are outside this task, and the stripped entry carries no prices, so storing it changes no cost.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10115-L10125
+  - what: The retained table holds at most 4096 keys and 16 MiB across its UTF-8 keys and compact JSON entries. Once it is full, a call that would register a new key, or grow the table past 16 MiB, fails with a pricing error naming the limit, which the completion maps to 400 as it does every preparation error. A key already in the table still takes new rates while the bytes fit.
+    why: litellm.model_cost grows by one entry per new model or deployment id with custom rates and never shrinks, and a merged nested table such as search_context_cost_per_query can grow under one key, so a caller could grow the process without bound.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5529-L5541
+  - what: A ModelResponse streamed as a mock, per call or as a Router default, raises ValueError past 128 choices or 16 MiB before it is converted to a chunk, the same limits a supplied chunk already has.
+    why: convert_model_response_to_streaming copies every choice and message, so an unbounded mock could take any amount of memory before the SDK rejects it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L967-L971
+  - what: An xAI mock stream bills no web search fee, because the stream usage it is priced from has no server_side_tool_usage_details.web_search_calls count.
+    why: The stream usage type comes from B10663's chunk assembly and keeps only the fields it declares, so the count LiteLLM's xAI calculator reads never reaches pricing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/cost_calculator.py#L124-L144
+  - what: A mock stream on a model the bundled catalog lacks bills tokens at its registered rates but no built-in tool fee, even when the call or an earlier registration gives search or maps rates.
+    why: The tool fee step reads the provider and fee rates from the catalog entry the token price resolved to, and a model missing from the catalog has none; building one from the registered table did not fit the file's size limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L160-L190
+  - what: On a mock stream, model_info rates count as custom pricing (so base_model and the reported model are skipped) only on a Router call, one whose metadata carries a deployment id, and off_peak_pricing alone in model_info does not count.
+    why: The mock path reads the deployment's model_info from the call's model_info argument, which the Router sets together with the deployment id, and mock billing prices no off-peak window, so an off_peak_pricing table alone has no rate to apply.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L5584-L5594
+kept_bugs: []

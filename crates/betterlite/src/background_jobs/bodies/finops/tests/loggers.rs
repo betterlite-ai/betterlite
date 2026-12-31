@@ -1,40 +1,31 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
-use std::thread;
+use std::sync::{Arc, Mutex, RwLock};
 
 use betterlite_config::sections::callback_settings::Settings;
-use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_logging::callback_logger::CallbackLogger;
-use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::error::RegistryError;
-use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_server_spend::finops::cloudzero::schedule::CloudZeroLogger;
 use betterlite_server_spend::finops::cloudzero::schedule::EXPORT_JOB_NAME;
 use betterlite_server_spend::finops::cloudzero::schedule::lease::UsageExportLease;
-use betterlite_server_spend::finops::focus::error::ScheduleError;
 use betterlite_server_spend::finops::focus::export::{
     FocusLogger, FocusLoggerDeps, FocusLoggerParams,
 };
 use betterlite_server_spend::finops::focus::export_schedule::{
-    FOCUS_USAGE_DATA_JOB_NAME, FocusLoggerType, RegisteredFocusLogger, ScheduleTrigger,
+    FOCUS_USAGE_DATA_JOB_NAME, FocusLoggerType, RegisteredFocusLogger,
 };
 use betterlite_server_spend::finops::vantage::VANTAGE_USAGE_DATA_JOB_NAME;
-use betterlite_server_spend::finops::vantage::error::VantageExportError;
 use betterlite_server_spend::finops::vantage::export::{VantageExportLogger, VantageLogger};
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
-use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
-use chrono::{DateTime, Utc};
-use futures_util::future::{BoxFuture, FutureExt as _};
+use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 
 use super::super::setup::{VantageEvents, bind};
 use super::support::{
     FakeFocusFactory, FakeTransport, FixedClock, NameList, RecordingLease, TestExports,
-    base_exports, environment_from, fixed_now, handle_without_database,
+    TestResolver, TransferLogger, base_exports, environment_from, fixed_now,
+    handle_without_database,
 };
 use crate::background_jobs::ports::{SpendExportKind, SpendExports as _, VantageSetup};
 use crate::deployment_sync::callback_lists::RegistryCallbackLists;
@@ -61,7 +52,7 @@ fn focus_logger(factory: FakeFocusFactory) -> Arc<FocusLogger<FakeFocusFactory>>
     }
 }
 
-fn events(exports: &TestExports, registry: CallbackRegistry) -> VantageEvents {
+pub(super) fn events(exports: &TestExports, registry: CallbackRegistry) -> VantageEvents {
     let factory = exports.focus_factory.clone();
     VantageEvents {
         registry: Arc::new(RwLock::new(registry)),
@@ -77,30 +68,10 @@ fn events(exports: &TestExports, registry: CallbackRegistry) -> VantageEvents {
 
 async fn bind_yaml(exports: &TestExports) {
     let mut settings = Settings::default();
+    settings.max_callbacks = 100;
     settings.callbacks.extend((exports.names)().await.names);
     let source = events(exports, CallbackRegistry::new(100));
     let _registration = bind(source, &settings, &exports.environment);
-}
-
-struct TestLogger(CallbackName);
-
-impl CallbackLogger for TestLogger {
-    fn callback_name(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-struct TestResolver;
-
-impl LoggerResolver for TestResolver {
-    fn resolve(
-        &self,
-        name: &str,
-        _params: &BTreeMap<String, String>,
-    ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
-        let callback = CallbackName::from_name(name).unwrap();
-        Ok(Some(Arc::new(TestLogger(callback))))
-    }
 }
 
 fn shared_state(
@@ -112,53 +83,10 @@ fn shared_state(
     let original: Arc<dyn CallbackLists> =
         Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
     let mut state = CallbackState::new(Arc::clone(&original));
-    state.vantage = Some(bind(source, settings, &exports.environment));
+    let mut limited = settings.clone();
+    limited.max_callbacks = 100;
+    state.vantage = Some(bind(source, &limited, &exports.environment));
     (state, original)
-}
-
-struct TransferLogger {
-    inner: Arc<dyn VantageExportLogger>,
-    loggers: Weak<VantageLoggers>,
-    pending: AtomicBool,
-}
-
-impl VantageExportLogger for TransferLogger {
-    fn registration_identity(&self) -> CallbackIdentity {
-        // The store reads the key just before inserting the replacement into its first list.
-        if self.pending.swap(false, Ordering::SeqCst) {
-            thread::scope(|scope| {
-                let export = scope.spawn(|| {
-                    let selected = self.loggers.upgrade().unwrap().snapshot();
-                    assert_eq!(selected.len(), 1);
-                    selected[0]
-                        .export_usage_data(None, None, None)
-                        .now_or_never()
-                        .unwrap()
-                        .unwrap();
-                });
-                export.join().unwrap();
-            });
-        }
-        self.inner.registration_identity()
-    }
-
-    fn scheduler_trigger(&self) -> Result<ScheduleTrigger, ScheduleError> {
-        self.inner.scheduler_trigger()
-    }
-
-    fn initialize_focus_export_job(&self) -> BoxFuture<'_, Result<(), VantageExportError>> {
-        self.inner.initialize_focus_export_job()
-    }
-
-    fn export_usage_data(
-        &self,
-        limit: Option<i64>,
-        start_time_utc: Option<DateTime<Utc>>,
-        end_time_utc: Option<DateTime<Utc>>,
-    ) -> BoxFuture<'_, Result<(), VantageExportError>> {
-        self.inner
-            .export_usage_data(limit, start_time_utc, end_time_utc)
-    }
 }
 
 #[test]
@@ -174,17 +102,25 @@ fn exports_during_event_transfers() {
     });
     let logger: Arc<dyn VantageExportLogger> = Arc::<TransferLogger>::clone(&probe);
     source.build = Box::new(move |_| Some(Arc::clone(&logger)));
-    let mut registration = bind(source, &Settings::default(), env);
+    let mut settings = Settings::default();
+    settings.max_callbacks = 1;
+    let mut registration = bind(source, &settings, env);
     let success = BTreeSet::from([CallbackEvent::Success]);
     let failure = BTreeSet::from([CallbackEvent::Failure]);
-    assert!(registration.sync(&success, env));
+    // A full asynchronous list still leaves the synchronous slot.
+    assert!(registration.admit(CallbackEvent::Success, [true, false], env));
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
     let initial = loggers.snapshot();
     probe.pending.store(true, Ordering::SeqCst);
-    assert!(registration.sync(&failure, env));
+    assert!(registration.admit(CallbackEvent::Failure, [false, true], env));
+    registration.retain(&failure);
     assert!(!loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
     probe.pending.store(true, Ordering::SeqCst);
-    assert!(registration.sync(&success, env));
+    assert!(registration.admit(CallbackEvent::Success, [true, true], env));
+    registration.retain(&success);
     assert!(loggers.has_registered_in(VantageCallbackList::Success));
     assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
     assert!(Arc::ptr_eq(&initial[0], &loggers.snapshot()[0]));
@@ -280,6 +216,7 @@ fn failed_vantage_keeps_handler() {
 fn failed_yaml_logger_can_retry_on_sync() {
     let mut settings = Settings::default();
     settings.success_callback.push("vantage".to_owned());
+    settings.max_callbacks = 100;
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
     let loggers = &exports.vantage_loggers;
     let source = events(&exports, CallbackRegistry::new(100));
