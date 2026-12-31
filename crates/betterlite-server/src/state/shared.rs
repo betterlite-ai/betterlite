@@ -77,6 +77,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, watch};
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::admin::roi::{RoiSlot, gateway::GatewayApp};
+use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
@@ -250,9 +251,12 @@ pub struct Shared {
     pub sso: OnceLock<SharedSso>,
 }
 
-// ChatCalls stays crate-private, so its cell sits behind this pub field
+// ChatCalls and the cache step every rerank router shares, a per-request user_config one too, stay crate-private, so their cells sit behind this pub field
 #[derive(Default)]
-pub struct ChatCallsSlot(pub(crate) OnceLock<Arc<ChatCalls>>);
+pub struct ChatCallsSlot(
+    pub(crate) OnceLock<Arc<ChatCalls>>,
+    pub(crate) CacheStepSlot,
+);
 
 pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
 

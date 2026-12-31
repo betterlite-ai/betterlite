@@ -82,7 +82,10 @@ fn prepare_create(extensions: &mut Extensions) {
     carry::<Arc<IntakeServiceEventRecorder>>(&mut previous, extensions);
 }
 
-fn carry<T: Clone + Send + Sync + 'static>(previous: &mut Extensions, target: &mut Extensions) {
+fn carry<T>(previous: &mut Extensions, target: &mut Extensions)
+where
+    T: Clone + Send + Sync + 'static,
+{
     if let Some(value) = previous.remove::<T>() {
         target.insert(value);
     }

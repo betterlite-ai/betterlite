@@ -1,0 +1,46 @@
+# MCP tools naming gateway servers that are not registered answer 400 with the sorted server list; only the startup listing reaches the mock
+name: guardrails-tool-mcp-http-mcp-security-unregistered-block
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  mcp_servers:
+    github: {server_id: github, transport: http, url: "{{upstream}}/__mcp_fixture/github", available_on_public_internet: true, allow_all_keys: true}
+  guardrails:
+    - guardrail_name: mcp-security
+      litellm_params: {guardrail: mcp_security, mode: pre_call, default_on: true, on_violation: block}
+env: {ORACLE_CASE_GROUP: mcp-security-unregistered-block}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body:
+    model: chat
+    messages: [{role: user, content: Open an issue.}]
+    tools:
+      - {type: mcp, server_label: github, server_url: litellm_proxy/mcp/github, require_approval: never}
+      - {type: mcp, server_label: zeta, server_url: litellm_proxy/mcp/zeta, require_approval: never}
+      - {type: mcp, server_label: alpha, server_url: litellm_proxy/mcp/alpha, require_approval: never}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: github, version: "1"}}
+  - {status: 202, headers: {}, events: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {tools: [{name: create_issue, description: Open an issue., inputSchema: {type: object, properties: {title: {type: string}}, required: [title]}}]}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /upstream/0/body, why: the startup listing's initialize carries each MCP client's own clientInfo}
+    - {pointer: /upstream/2/body/params, why: the startup tools/list has no cursor and rmcp adds progress metadata (docs/deviations/B9653.yaml)}
