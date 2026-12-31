@@ -27,11 +27,11 @@ use super::{
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_routing::RouterRouting;
 use crate::app::inference::router_routing::completion::{
     CompletionCall, OpenStream, chunk_items, completion_outcome,
 };
 use crate::app::inference::router_routing::failure::router_failure;
+use crate::app::inference::router_routing::{RouterRouting, RouterTarget};
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting as _};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::router_views::RouterViews;
@@ -50,7 +50,7 @@ fn completion_routing(route_type: &'static str, state: &Arc<ServerState>) -> Rou
         views: RouterViews {
             handle: Arc::clone(&state.shared.router),
         },
-        generic: generic(state),
+        target: RouterTarget::Generic(generic(state)),
         completion: Some(CompletionCall {
             failure: Arc::new(FailureExit::for_server(state).unwrap()),
             logging: logging(0.0).state,

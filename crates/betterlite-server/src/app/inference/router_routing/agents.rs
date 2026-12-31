@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use super::failure::class_failure;
-use super::{RouterRouting, completion::CompletionCall};
+use super::{RouterRouting, RouterTarget, completion::CompletionCall};
 use crate::app::agents::services::AgentServices;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
@@ -52,7 +52,7 @@ impl AgentRoute {
             views: RouterViews {
                 handle: Arc::clone(&shared.router),
             },
-            generic,
+            target: RouterTarget::Generic(generic),
             completion,
             agents: Some(self),
         }))

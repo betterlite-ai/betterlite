@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod completion;
 pub mod failure;
+pub mod target;
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -25,7 +26,9 @@ use futures_util::stream;
 use self::agents::AgentRoute;
 use self::completion::{CompletionCall, completion_outcome};
 use self::failure::{class_failure, generic_failure, router_failure, stream_failure};
+use self::target::RouterTarget;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -40,10 +43,27 @@ const ACOMPLETION: &str = "acompletion";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
+// the route types route_request hands the router's call type table, each under the call type router.py registers for it
+const TABLE_CALL_TYPES: [(&str, &str); 5] = [
+    ("aget_responses", "aget_responses"),
+    ("adelete_responses", "adelete_responses"),
+    ("acancel_responses", "acancel_responses"),
+    ("alist_input_items", "alist_input_items"),
+    ("amoderation", "moderation"),
+];
+
+#[must_use]
+pub fn table_call_type(route_type: &str) -> Option<&'static str> {
+    TABLE_CALL_TYPES
+        .into_iter()
+        .find(|(route, _call_type)| *route == route_type)
+        .map(|(_route, call_type)| call_type)
+}
+
 pub struct RouterRouting {
     pub route_type: &'static str,
     pub views: RouterViews,
-    pub generic: Arc<RouterGeneric>,
+    pub target: RouterTarget,
     // Router.acompletion with the caller's key; without it acompletion goes to the generic dispatch too
     pub completion: Option<CompletionCall>,
     // route_a2a_agent_request's registry, gate and bridge; without them an a2a/ model is refused
@@ -60,7 +80,32 @@ pub fn router_routing(
     Arc::new(RouterRouting {
         route_type,
         views: RouterViews { handle: router },
-        generic,
+        target: RouterTarget::Generic(generic),
+        completion: None,
+        agents: None,
+    })
+}
+
+// router_routing over all of a router's calls: a route type the call type table owns goes there, any other to the generic call
+#[must_use]
+pub fn calls_routing(
+    route_type: &'static str,
+    router: Arc<RouterHandle>,
+    calls: &RouterCalls,
+) -> Arc<dyn MessagesRouting> {
+    let Some(call_type) = table_call_type(route_type) else {
+        return router_routing(route_type, router, Arc::clone(&calls.generic));
+    };
+    let call_types = Arc::clone(&calls.call_types);
+    let views = RouterViews { handle: router };
+    let target = RouterTarget::Table {
+        call_type,
+        call_types,
+    };
+    Arc::new(RouterRouting {
+        route_type,
+        views,
+        target,
         completion: None,
         agents: None,
     })
@@ -175,12 +220,8 @@ impl MessagesRouting for RouterRouting {
             logging: handle,
             caller: None,
         };
-        let outcome = self
-            .generic
-            .dispatch_generic_call_type(self.route_type, request, &scope)
-            .await
-            .map_err(generic_failure)?;
-        routed(outcome)
+        let outcome = self.dispatch(request, &scope).await;
+        routed(outcome.map_err(generic_failure)?)
     }
 
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {
@@ -198,7 +239,7 @@ impl MessagesRouting for RouterRouting {
 }
 
 // What the router's callable returned, in the shape the messages steps answer
-fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
+pub(crate) fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
     match outcome {
         GenericOutcome::Json(Json::Object(mut fields)) => {
             let hidden = take_hidden_params(&mut fields);

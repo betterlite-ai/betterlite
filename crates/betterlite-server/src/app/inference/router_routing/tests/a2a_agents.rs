@@ -10,8 +10,8 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
 use super::{FACTS, call_failure, generic, installed, request};
-use crate::app::inference::router_routing::RouterRouting;
 use crate::app::inference::router_routing::agents::AgentRoute;
+use crate::app::inference::router_routing::{RouterRouting, RouterTarget};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting as _};
 use crate::router_views::RouterViews;
@@ -76,7 +76,7 @@ fn agent_routing(fields: &str, bridge: &Arc<Recording>) -> RouterRouting {
         views: RouterViews {
             handle: Arc::clone(&state.shared.router),
         },
-        generic: generic(&state),
+        target: RouterTarget::Generic(generic(&state)),
         completion: None,
         agents: Some(AgentRoute {
             services: state.jwt_team_authorization.agents.clone(),
