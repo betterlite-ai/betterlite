@@ -17,14 +17,15 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use indexmap::IndexMap;
 use serde_json::Number;
 
-use super::{AudioExecutor, Media};
+use super::AudioExecutor;
+use super::handoff::Media;
 use crate::api::audio_routes::calls::{
     AudioFailure, ServedSpeech, ServedTranscription, generic_failure, text_field,
 };
 use crate::app::inference::google_sdk_call::converted;
 
 pub(super) enum Answer {
-    Speech(ServedSpeech, Option<ResponseHeaders>),
+    Speech(ServedSpeech, Option<ResponseHeaders>, Option<Arc<Media>>),
     Transcript(Box<ServedTranscription>),
 }
 
@@ -34,7 +35,6 @@ impl Answer {
         executor: &AudioExecutor,
         request: &GenericRequest,
         times: CallTimes,
-        media: Option<Arc<Media>>,
     ) -> Result<GenericOutcome, GenericError> {
         let (mut body, mut hidden) = self.fields()?;
         let elapsed = times
@@ -56,7 +56,7 @@ impl Answer {
             answer: None,
         };
         update_answer(&executor.metadata, &mut result, update).await;
-        if let Self::Speech(speech, _) = self {
+        if let Self::Speech(speech, _, media) = self {
             // RouterSingleCalls::carry_json accepts only an object for aspeech. Keep the stream live until the HTTP response owns it.
             let Some(slot) = media else {
                 let limit = executor
@@ -77,7 +77,7 @@ impl Answer {
     fn fields(&self) -> Result<(JsonObject, JsonObject), GenericError> {
         let mut hidden = JsonObject::new();
         let (body, id, base, extra) = match self {
-            Self::Speech(served, headers) => {
+            Self::Speech(served, headers, _) => {
                 if let Some(cost) = served.response_cost {
                     hidden.insert("response_cost".to_owned(), decimal_json(cost));
                 }
@@ -113,8 +113,7 @@ fn transcript_fields(
     hidden: &mut JsonObject,
 ) -> Result<JsonObject, GenericError> {
     let mut body: JsonObject = converted(&served.response)?;
-    // Only the provider's measured duration is billing data. Never adopt an upstream
-    // cost, model id or raw headers from a transcript's arbitrary extra fields.
+    // Only the measured duration is trusted from the provider's hidden fields.
     let duration = "audio_transcription_duration";
     let measured = body.shift_remove("_hidden_params");
     let seconds = if let Some(Json::Object(previous)) = &measured {

@@ -16,11 +16,11 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
 
-use self::handoff::{Media, UploadHandoff};
+use self::handoff::UploadHandoff;
 use self::reply::{Answer, failure};
 use super::error::RouterCallsError;
 use super::{CallExecutors, RouterSeam, deployment_target};
-use crate::api::audio_routes::calls::{AudioFailure, TranscriptionCallInput, text_field};
+use crate::api::audio_routes::calls::{TranscriptionCallInput, text_field};
 use crate::api::audio_routes::production::ProviderCall;
 use crate::api::audio_routes::speech::speech_input;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
@@ -81,10 +81,6 @@ pub(super) fn audio_executors(
 #[async_trait]
 impl GenericCallExecutor for AudioExecutor {
     async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let media = self.media(&request)?;
-        if let Some(voice) = media.as_ref().and_then(|slot| slot.voice.as_ref()) {
-            request.args.insert("voice".to_owned(), voice.clone());
-        }
         let state = self
             .state
             .upgrade()
@@ -101,30 +97,56 @@ impl GenericCallExecutor for AudioExecutor {
             headers: OnceLock::new(),
         };
         let start = self.clock.now();
-        let reply = invoke(&provider, &deployment, &request, media.as_deref())
-            .await
-            .map_err(|error| failure(error, provider.headers.get()))?;
+        let reply = self.invoke(&provider, &deployment, &mut request).await?;
         let times = CallTimes {
             start,
             end: self.clock.now(),
         };
-        reply.finish(self, &request, times, media).await
+        reply.finish(self, &request, times).await
     }
 }
 
 impl AudioExecutor {
-    fn media(&self, request: &GenericRequest) -> Result<Option<Arc<Media>>, GenericError> {
+    async fn invoke(
+        &self,
+        provider: &ProviderCall<'_, ServerState>,
+        deployment: &ChatDeployment,
+        request: &mut GenericRequest,
+    ) -> Result<Answer, GenericError> {
+        let lookup =
+            |field: &str| text_field(&request.args, field).and_then(|id| self.handoff.get(id));
+        let failed = |error| failure(error, provider.headers.get());
         match request.call_type.as_str() {
-            SPEECH => Ok(text_field(&request.args, "litellm_call_id")
-                .and_then(|id| self.handoff.get(id))
-                .filter(|held| held.upload.is_none())),
-            TRANSCRIPTION => text_field(&request.args, "file")
-                .and_then(|id| self.handoff.get(id))
-                .filter(|media| media.upload.is_some())
-                .map(Some)
-                .ok_or_else(|| {
-                    GenericError::from(plain_error("the transcription upload is missing"))
-                }),
+            SPEECH => {
+                let media = lookup("litellm_call_id").filter(|slot| slot.upload.is_none());
+                if let Some(voice) = media.as_ref().and_then(|slot| slot.voice.as_ref()) {
+                    request.args.insert("voice".to_owned(), voice.clone());
+                }
+                let input = speech_input(&request.args).map_err(failed)?;
+                let served = Box::pin(provider.speech(deployment, input))
+                    .await
+                    .map_err(failed)?;
+                Ok(Answer::Speech(
+                    served,
+                    provider.headers.get().cloned(),
+                    media,
+                ))
+            }
+            TRANSCRIPTION => {
+                let missing = || plain_error("the transcription upload is missing");
+                let slot = lookup("file").ok_or_else(missing)?;
+                let upload = slot.upload.as_ref().ok_or_else(missing)?;
+                let data = slot.transcription_args(&request.args);
+                let call = TranscriptionCallInput {
+                    model: &deployment.litellm_model,
+                    data: &data,
+                    upload,
+                };
+                let served = Box::pin(provider.transcription(deployment, call))
+                    .await
+                    .map_err(failed)?;
+                Ok(Answer::Transcript(Box::new(served)))
+            }
             other => Err(GenericError::UnknownCallType(other.to_owned())),
         }
     }
@@ -147,47 +169,4 @@ fn startup_index(
     };
     let index = usize::try_from(slot.as_u64()?).ok()?;
     (rows.get(index)?.model_id == deployment.model_id).then_some(index)
-}
-
-async fn invoke(
-    provider: &ProviderCall<'_, ServerState>,
-    deployment: &ChatDeployment,
-    request: &GenericRequest,
-    media: Option<&Media>,
-) -> Result<Answer, AudioFailure> {
-    if let Some(held) = media
-        && let Some(upload) = &held.upload
-    {
-        let mut data = request.args.clone();
-        // Preserve caller extras for the provider's parameter validation, without forwarding
-        // the router's client, cache controls and deployment metadata as multipart fields.
-        data.retain(|name, _| {
-            name != "file"
-                && (held.fields.contains(name)
-                    || matches!(
-                        name.as_str(),
-                        "model"
-                            | "api_key"
-                            | "language"
-                            | "prompt"
-                            | "user"
-                            | "response_format"
-                            | "temperature"
-                            | "timestamp_granularities"
-                            | "drop_params"
-                            | "include"
-                    ))
-        });
-        let call = TranscriptionCallInput {
-            model: &deployment.litellm_model,
-            data: &data,
-            upload,
-        };
-        let served = Box::pin(provider.transcription(deployment, call)).await?;
-        Ok(Answer::Transcript(Box::new(served)))
-    } else {
-        let input = speech_input(&request.args)?;
-        let served = Box::pin(provider.speech(deployment, input)).await?;
-        Ok(Answer::Speech(served, provider.headers.get().cloned()))
-    }
 }

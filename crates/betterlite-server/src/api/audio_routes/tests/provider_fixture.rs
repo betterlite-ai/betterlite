@@ -4,8 +4,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use crate::api::audio_routes::production::support::AudioContext;
 use crate::state::ServerState;
 
-// Provider tests exercise one client in isolation, including the TLS fixture whose
-// two rows share an id and only its second row has a nonzero weight.
+// Only the second row in the duplicate-id TLS fixture has a nonzero weight.
 pub(super) struct BoundProvider(pub(super) ServerState);
 
 impl AudioContext for BoundProvider {

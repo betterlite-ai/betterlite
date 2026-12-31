@@ -193,7 +193,9 @@ impl<Context: AudioContext> ProductionCalls<Context> {
         };
         let rows = &self.executor.resources().0.deployments;
         let provider = ProviderCall {
-            index: rows.iter().position(|candidate| ptr::eq(candidate, row)),
+            index: rows
+                .iter()
+                .position(|candidate| ptr::addr_eq(candidate, row)),
             executor: self.executor.as_ref(),
             vertex_mint: &self.vertex_mint,
             cache: &self.cache,

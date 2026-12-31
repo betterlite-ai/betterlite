@@ -13,10 +13,35 @@ use crate::api::audio_routes::calls::ServedSpeech;
 // A single call's JSON arguments travel through retries. Its file and live speech stream stay here.
 #[derive(Default)]
 pub(crate) struct Media {
-    pub(super) fields: BTreeSet<String>,
+    fields: BTreeSet<String>,
     pub(super) voice: Option<Json>,
     pub(super) upload: Option<ProcessedAudioFile>,
     pub(crate) speech: Mutex<Option<ServedSpeech>>,
+}
+
+impl Media {
+    pub(super) fn transcription_args(&self, args: &JsonObject) -> JsonObject {
+        // Keep caller extras for validation, but exclude router internals from the multipart form.
+        let mut data = args.clone();
+        data.retain(|name, _| {
+            name != "file"
+                && (self.fields.contains(name)
+                    || matches!(
+                        name.as_str(),
+                        "model"
+                            | "api_key"
+                            | "language"
+                            | "prompt"
+                            | "user"
+                            | "response_format"
+                            | "temperature"
+                            | "timestamp_granularities"
+                            | "drop_params"
+                            | "include"
+                    ))
+        });
+        data
+    }
 }
 
 #[derive(Default)]
