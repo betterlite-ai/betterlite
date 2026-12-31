@@ -636,13 +636,24 @@ async fn rejected_bulk(state: Arc<ServerState>) -> Router {
     app
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Contention {
+    None,
+    Section,
+    Pool,
+}
+
+const NULL_GROUPS: &str = r#"{"litellm_settings":{"public_agent_groups":null}}"#;
+
 #[rstest]
-#[case::config_owned(false, STALE.stored)]
-#[case::lock_timeout(true, STALE.stored)]
-#[case::null_lock_timeout(true, r#"{"litellm_settings":{"public_agent_groups":null}}"#)]
+#[case::config_owned(Contention::None, STALE.stored)]
+#[case::lock_timeout(Contention::Section, STALE.stored)]
+#[case::null_lock_timeout(Contention::Section, NULL_GROUPS)]
+#[case::pool_exhausted_after_reload(Contention::Pool, STALE.stored)]
+#[case::null_pool_exhausted_after_reload(Contention::Pool, NULL_GROUPS)]
 #[tokio::test]
 async fn a_refused_append_refreshes_yaml_after_a_refused_bulk_save(
-    #[case] blocked: bool,
+    #[case] contention: Contention,
     #[case] stored: &str,
 ) {
     let (fixture, pool) = database().await;
@@ -654,31 +665,42 @@ async fn a_refused_append_refreshes_yaml_after_a_refused_bulk_save(
     let state = reloading_state(pool.clone(), shadowed).await;
     let original = stored_settings(&pool).await;
     let app = rejected_bulk(state).await;
-    let mut client = pool.get().await.unwrap();
-    let blocker = client.transaction().await.unwrap();
-    if blocked {
-        blocker
-            .lock_section(Section::LitellmSettings)
-            .await
-            .unwrap();
-    }
-    let path = "/v1/agents/agent-1/make_public";
-    let append = call(&app, Method::POST, path, None);
-    let (single, refused) = timeout(LIMIT, append).await.unwrap();
-    if blocked {
-        assert_eq!(single, StatusCode::INTERNAL_SERVER_ERROR);
-    } else {
-        assert_eq!(single, StatusCode::BAD_REQUEST);
-        assert_eq!(refused["detail"]["keys"][0], "public_agent_groups");
-    }
-    blocker.rollback().await.unwrap();
-    drop(client);
-    let (_, refreshed) = call(&app, Method::GET, "/v1/agents", None).await;
+    refuse_append(&app, &pool, contention).await;
+    let (status, refreshed) = call(&app, Method::GET, "/v1/agents", None).await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(refreshed[0]["litellm_params"]["is_public"], false);
     assert_eq!(stored_settings(&pool).await, original);
     drop(app);
     pool.close();
     fixture.close_async().await.unwrap();
+}
+
+async fn refuse_append(app: &Router, pool: &Pool, contention: Contention) {
+    let mut client = pool.get().await.unwrap();
+    let blocker = client.transaction().await.unwrap();
+    // The overlay fixture already holds the row, so only a checkout after reload can block.
+    let held = match contention {
+        Contention::Pool => Some(pool.get().await.unwrap()),
+        Contention::Section => {
+            blocker
+                .lock_section(Section::LitellmSettings)
+                .await
+                .unwrap();
+            None
+        }
+        Contention::None => None,
+    };
+    let path = "/v1/agents/agent-1/make_public";
+    let append = call(app, Method::POST, path, None);
+    let (single, refused) = timeout(LIMIT, append).await.unwrap();
+    if matches!(contention, Contention::None) {
+        assert_eq!(single, StatusCode::BAD_REQUEST);
+        assert_eq!(refused["detail"]["keys"][0], "public_agent_groups");
+    } else {
+        assert_eq!(single, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    drop(held);
+    blocker.rollback().await.unwrap();
 }
 
 #[derive(Default)]

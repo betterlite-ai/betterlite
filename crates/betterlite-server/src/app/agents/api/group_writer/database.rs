@@ -29,7 +29,7 @@ use super::{
 };
 use crate::state::shared::Shared;
 
-pub(super) const POOL_WAIT: Duration = Duration::from_secs(5);
+const POOL_WAIT: Duration = Duration::from_secs(5);
 // Leave time for PostgreSQL to report its shorter lock and statement deadlines.
 const TRANSACTION_WAIT: Duration = Duration::from_secs(6);
 

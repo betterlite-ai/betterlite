@@ -15,16 +15,13 @@ use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
 };
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_ops::config_fields::error::ConfigFieldError;
-use betterlite_server_ops::config_fields::ports::{
-    ConfigFieldDatabase, ConfigFieldRowError, object_entries,
-};
+use betterlite_server_ops::config_fields::ports::object_entries;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use thiserror::Error;
 use tokio::sync::{AcquireError, TryAcquireError};
 use tokio::task::JoinError;
 use tokio::time::error::Elapsed;
-use tokio::time::timeout;
 
 use super::config_file::{LOCK_WAIT, LockedConfig, write_config};
 use crate::state::shared::Shared;
@@ -38,8 +35,6 @@ pub enum GroupWriteError {
     Save(#[from] ConfigStateError),
     #[error("litellm_settings is not a mapping: {0}")]
     Settings(#[from] ConfigFieldError),
-    #[error(transparent)]
-    Row(#[from] ConfigFieldRowError),
     #[error("the config file could not be read: {0}")]
     Read(#[from] IncludeError),
     #[error("the configuration could not be reloaded: {0}")]
@@ -113,16 +108,12 @@ async fn submit(
         groups,
         running,
     };
-    // The request owns the waits before the spawn. Persistence, refresh read included, keeps its slot until the task finishes.
-    let task = if let Some(backing) = store.state.database.clone()
-        && staged.store_model_in_db_enabled()
-    {
+    // Persistence keeps its slot even if the request is cancelled after the spawn.
+    let task = if store.state.database.is_some() && staged.store_model_in_db_enabled() {
+        let view = publication.refreshed_groups(&loaded.values, &staged.litellm_settings)?;
         let saver = writer.clone();
         writer.shared.http.tracker.spawn(async move {
             let _slot = slot;
-            let view = publication
-                .refreshed_groups(&loaded.values, &staged.litellm_settings, &backing)
-                .await?;
             saver.save_database(publication, staged, view, turn).await
         })
     } else {
@@ -139,26 +130,25 @@ async fn submit(
 }
 
 impl Publication {
-    async fn refreshed_groups(
+    fn refreshed_groups(
         &self,
         loaded: &ConfigMap,
         store: &SettingsStore,
-        backing: &ConfigFieldDatabase,
     ) -> Result<Option<Vec<String>>, GroupWriteError> {
         let settings = object_entries(loaded.get(SECTION.name()))?;
         let listed = listed_groups(settings.get(PUBLIC_AGENT_GROUPS))?;
         let (Some(_), Some(groups)) = (&self.append, listed) else {
             return Ok(None);
         };
-        let present = match store.resolution(PUBLIC_AGENT_GROUPS) {
-            Resolution::Db(_) => true,
-            Resolution::Config(_) | Resolution::Unset => {
-                // Resolution hides stored nulls, but a present key still refreshes the effective list.
-                let read = backing.rows.config_param(SECTION.name());
-                let row = timeout(database::POOL_WAIT, read).await??;
-                row.is_some_and(|values| values.get(PUBLIC_AGENT_GROUPS).is_some())
-            }
-        };
+        if matches!(store.resolution(PUBLIC_AGENT_GROUPS), Resolution::Db(_)) {
+            return Ok(Some(groups));
+        }
+        // Removing the row on a copy invalidates exactly its runtime keys, including stored nulls.
+        let mut without_row = store.clone();
+        without_row.load_yaml(ConfigMap::new());
+        without_row.apply_runtime_values(settings);
+        without_row.apply_db_row(DbRow::LitellmSettings, ConfigMap::new());
+        let present = without_row.get(PUBLIC_AGENT_GROUPS).is_none();
         Ok(present.then_some(groups))
     }
 
@@ -243,7 +233,6 @@ impl From<GroupWriteError> for PortFailure {
         let source: Box<dyn StdError + Send + Sync> = match error {
             GroupWriteError::Save(saved) => Box::new(saved),
             other @ (GroupWriteError::Settings(_)
-            | GroupWriteError::Row(_)
             | GroupWriteError::Read(_)
             | GroupWriteError::Reload(_)
             | GroupWriteError::TooLarge { .. }
