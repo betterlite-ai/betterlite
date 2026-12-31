@@ -14,6 +14,10 @@ const TEXT_PAIR: &str = r#","input_cost_per_token":0.1,"output_cost_per_token":0
 const DROP_TEXT_EXTRAS: &str =
     r#","extra_body":{"extension":"discard"},"additional_drop_params":["extra_body"]"#;
 const TEXT_FLAT: &str = r#","input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0.005"#;
+const ZERO_RATES: &str = r#","input_cost_per_token":0,"output_cost_per_token":0"#;
+const CACHE_RATE: &str = r#","cache_read_input_token_cost":0.1"#;
+const OFF_PEAK: &str =
+    r#","off_peak_pricing":{"hours_utc":"00:00-00:00","input_cost_per_token":0.001}"#;
 const TEXT_TIERS: &str = r#","tiered_pricing":[{"range":[3,10],"input_cost_per_token":0.01,"output_cost_per_token":0.02},{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0.005}]"#;
 
 async fn text_cost(
@@ -153,37 +157,44 @@ async fn endpoint_text_stream_pricing(#[case] params: &str, #[case] expected: &s
     assert_eq!(cost, Some(expected.parse().unwrap()));
 }
 
+#[tokio::test]
+async fn endpoint_text_stream_fireworks() {
+    let deployment = r#","model":"fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct""#;
+    let wire = "accounts/fireworks/models/llama-v3p1-8b-instruct";
+    let cost = text_cost(deployment, "", "", wire, "").await;
+    assert_eq!(cost, Some("0.0000012".parse().unwrap()));
+}
+
 #[rstest]
 #[case::explicit_text(
     "",
     TEXT_FLAT,
     r#","completion_tokens_details":{"text_tokens":1,"reasoning_tokens":4}"#,
+    WIRE_INSTRUCT,
     Some("0.025")
 )]
 #[case::cache(
     r#","cache_read_input_token_cost":0.01"#,
     TEXT_PAIR,
     r#","prompt_tokens_details":{"cached_tokens":2}"#,
+    WIRE_INSTRUCT,
     Some("1.02")
 )]
-#[case::override_info(TEXT_FLAT, TEXT_PAIR, "", Some("0.021"))]
-#[case::reported_zero(TEXT_PAIR, "", r#","cost":0"#, Some("0"))]
-#[case::computed_zero(r#","input_cost_per_token":0,"output_cost_per_token":0"#, "", "", None)]
-#[case::cache_only(r#","cache_read_input_token_cost":0.1"#, "", "", Some(INSTRUCT_COST))]
-#[case::schedule_only(
-    "",
-    r#","off_peak_pricing":{"hours_utc":"00:00-00:00","input_cost_per_token":0.001}"#,
-    "",
-    Some(INSTRUCT_COST)
-)]
+#[case::override_info(TEXT_FLAT, TEXT_PAIR, "", WIRE_INSTRUCT, Some("0.021"))]
+#[case::reported_zero(TEXT_PAIR, "", r#","cost":0"#, WIRE_INSTRUCT, Some("0"))]
+#[case::computed_zero(ZERO_RATES, "", "", WIRE_INSTRUCT, None)]
+#[case::cache_only(CACHE_RATE, "", "", "davinci-002", Some(INSTRUCT_COST))]
+#[case::reported_model("", "", "", "davinci-002", Some(DAVINCI_COST))]
+#[case::schedule_only("", OFF_PEAK, "", WIRE_INSTRUCT, Some(INSTRUCT_COST))]
 #[tokio::test]
 async fn endpoint_text_stream_custom(
     #[case] params: &str,
     #[case] info: &str,
     #[case] details: &str,
+    #[case] wire: &str,
     #[case] expected: Option<&str>,
 ) {
-    let cost = text_cost(params, info, "", WIRE_INSTRUCT, details).await;
+    let cost = text_cost(params, info, "", wire, details).await;
     assert_eq!(cost, expected.map(|value| value.parse().unwrap()));
 }
 
@@ -431,7 +442,7 @@ async fn endpoint_text_stream_extra_body() {
 #[case::requested_priority("", r#","service_tier":"priority""#, "", "", "0.00016575")]
 #[case::text_base("", DAVINCI_BASE, "", "", "0.0000975")]
 #[case::azure_base("", r#","base_model":"azure/gpt-4o-mini""#, "", "", "0.0000975")]
-#[case::bare_fallback(
+#[case::qualified_base(
     "",
     r#","base_model":"custom_openai/gpt-4o-mini""#,
     "",
@@ -509,23 +520,34 @@ fn assert_stream_charge(report: &StreamChunk, tier: &str, expected: &str) {
     );
 }
 
+const QUALIFIED_RATES: &str = r#""input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
+const DISCOUNT: &str = r#","cost_discount_config":{"openai":0.1}"#;
+const ADJUSTED: &str = r#","cost_discount_config":{"openai":0.1},"cost_margin_config":{"openai":{"fixed_amount":0.05}}"#;
+const TIER_ZERO: &str = r#""tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002}]"#;
+const TIER_INPUT: &str = r#""tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001}]"#;
+
 #[rstest]
-#[case::explicit(
-    r#""input_cost_per_token":0.1,"output_cost_per_token":0.2"#,
-    3,
-    Some("2.1")
-)]
-#[case::zero_prompt(
-    r#""tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002}]"#,
-    0,
-    None
-)]
+#[case::explicit("", Some("2.1"))]
+#[case::discount(DISCOUNT, Some("1.89"))]
+#[case::margin(ADJUSTED, Some("1.94"))]
 #[tokio::test]
-async fn endpoint_text_stream_qualified(
+async fn endpoint_text_stream_qualified(#[case] costs: &str, #[case] expected: Option<&str>) {
+    qualified_stream(QUALIFIED_RATES, 3, costs, expected).await;
+}
+
+#[rstest]
+#[case::zero_prompt(TIER_ZERO, 0, None)]
+#[case::catalog_output(TIER_INPUT, 3, Some("0.00309"))]
+#[tokio::test]
+async fn endpoint_text_stream_tier_zero(
     #[case] rates: &str,
     #[case] prompt: i64,
     #[case] expected: Option<&str>,
 ) {
+    qualified_stream(rates, prompt, "", expected).await;
+}
+
+async fn qualified_stream(rates: &str, prompt: i64, costs: &str, expected: Option<&str>) {
     Python::initialize();
     let body = RELAY_STREAM
         .replace(
@@ -538,7 +560,7 @@ async fn endpoint_text_stream_qualified(
         );
     let server = complete_sse(&body);
     let settings = format!(
-        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test",{rates}}},"model_info":{{"id":"openai/east"}}}}]}}"#,
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test",{rates}}},"model_info":{{"id":"openai/east"}}}}]{costs}}}"#,
         server.address
     );
     let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}}}"#);
