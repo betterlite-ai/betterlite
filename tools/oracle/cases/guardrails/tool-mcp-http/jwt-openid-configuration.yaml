@@ -6,15 +6,14 @@ config: |
     - guardrail_name: jwt-signer
       litellm_params: {guardrail: mcp_jwt_signer, mode: pre_mcp_call, default_on: true}
 env: {ORACLE_CASE_GROUP: jwt-openid-configuration}
-request: {method: GET, path: /.well-known/openid-configuration, headers: {}, body: null}
+request:
+  method: GET
+  path: /.well-known/openid-configuration
+  headers: {host: proxy.example.test}
+  body: null
 upstream: []
 compare:
   headers: [content-type]
   headers_present: []
   upstream_headers: []
-  ignore:
-    - {pointer: /issuer, why: each gateway builds its URLs from the port it listens on}
-    - {pointer: /authorization_endpoint, why: each gateway builds its URLs from the port it listens on}
-    - {pointer: /token_endpoint, why: each gateway builds its URLs from the port it listens on}
-    - {pointer: /registration_endpoint, why: each gateway builds its URLs from the port it listens on}
-    - {pointer: /jwks_uri, why: each gateway builds its URLs from the port it listens on}
+  ignore: []
