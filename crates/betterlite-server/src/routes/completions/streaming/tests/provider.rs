@@ -29,7 +29,7 @@ async fn streamed(bytes: Vec<Result<Vec<u8>, StreamReadError>>) -> (StatusCode, 
         model: String::from("text-model"),
         usage: ChunkUsage::Chat(false),
     };
-    let executor = Arc::new(chat_setup(SocketAddr::from(([127, 0, 0, 1], 9))));
+    let executor = Arc::new(chat_setup(SocketAddr::from(([127_u8, 0, 0, 1], 9_u16))));
     let answer = frames_answer(chunks, HeaderMap::new(), Duration::ZERO, executor);
     let wrapper = TextCompletionStreamWrapper {
         chunks: answer.body.map(|item| item.expect("a text chunk")),
