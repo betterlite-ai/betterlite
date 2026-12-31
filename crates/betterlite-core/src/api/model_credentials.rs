@@ -22,6 +22,9 @@ pub const DEFAULT_OPERATION_CONTEXT: &str = "file operation";
 // The detail the router check answers with; it is an HTTPException and has no error type of its own
 pub const ROUTER_MISSING_DETAIL: &str = "Router not initialized. Cannot use model-based routing.";
 
+// the model group of the deployment SLOT names, so a twin id in another group never answers for it
+pub const GROUP_SLOT: &str = "_vertex_deployment_group";
+
 // Router.get_deployment_credentials_with_provider, answered by whichever router the server hands the file and batch routes
 pub trait CredentialSource {
     type Error: Error + Send + Sync + 'static;
@@ -34,6 +37,11 @@ pub trait CredentialSource {
 
     fn provider_secret(&self, _model_id: &str, _team_id: Option<&str>) -> Option<SecretString> {
         None
+    }
+
+    // a source built before the router was installed answers as a missing router until one is
+    fn installed(&self) -> bool {
+        true
     }
 }
 
@@ -89,7 +97,7 @@ pub fn get_credentials_for_model<Source>(
 where
     Source: CredentialSource,
 {
-    let Some(router) = source else {
+    let Some(router) = source.filter(|installed| installed.installed()) else {
         return Err(CredentialLookupError::RouterMissing);
     };
     let found = router
@@ -118,6 +126,7 @@ pub fn prepare_data_with_credentials(
         data.insert(name.clone(), value.clone());
     }
     data.shift_remove(SLOT);
+    data.shift_remove(GROUP_SLOT);
     let snapshot = include_internal_credentials.then(|| trusted_snapshot(credentials));
     if include_internal_credentials {
         // LiteLLM assigns its read-only mapping over whatever the caller's data carried under this key

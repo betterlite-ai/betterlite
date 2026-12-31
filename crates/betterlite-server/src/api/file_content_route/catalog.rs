@@ -14,8 +14,7 @@ use betterlite_auth::key_context::model_access::ModelAccessError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
-use betterlite_core::api::model_credentials::CredentialSource;
-use betterlite_core::api::model_credentials::trusted_snapshot;
+use betterlite_core::api::model_credentials::{CredentialSource, GROUP_SLOT, trusted_snapshot};
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::python_json::dumps_object;
@@ -23,8 +22,12 @@ use betterlite_models::controls::call_params::TrustedCredentials as Trusted;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_credentials::params::CredentialParams;
-use betterlite_router::deployment_credentials::resolve::credentials_with_provider as resolve_credentials;
-use betterlite_router::deployment_credentials::selection::credential_deployment;
+use betterlite_router::deployment_credentials::resolve::{
+    credentials_with_provider as resolve_credentials, held_deployment, selected_credentials,
+};
+use betterlite_router::deployment_credentials::selection::{
+    SelectedDeployment, credential_deployment,
+};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -66,6 +69,8 @@ impl CredentialSource for ConfigCatalog {
             && let Some(id) = row.deployment.id()
         {
             fields.insert(SLOT.to_owned(), Json::Text(id.to_owned()));
+            let group = Json::Text(row.deployment.model_name.clone());
+            fields.insert(GROUP_SLOT.to_owned(), group);
         }
         Ok(Some(fields))
     }
@@ -95,10 +100,29 @@ pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box
     let router = shared.router.get().ok_or_else(unavailable)?;
     let catalog = router.catalog_snapshot();
     catalog.id_index.get(id).ok_or_else(unavailable)?;
+    let selected = credential_deployment(&catalog, id, None).map_err(|error| failed(&error))?;
+    selected_fields(shared, &selected.ok_or_else(unavailable)?)
+}
+
+// the deployment's id inside its own group, so a twin id another group pushed later never answers
+fn group_fields(shared: &Shared, id: &str, group: &str) -> Result<JsonObject, Box<ProxyException>> {
+    let unavailable = || Box::new(failed(&"Vertex deployment no longer active"));
+    let router = shared.router.get().ok_or_else(unavailable)?;
+    let catalog = router.catalog_snapshot();
+    let mut rows = catalog.models.iter();
+    let row = rows.find(|row| row.model_name == group && row.id() == Some(id));
+    let selected = held_deployment(row.ok_or_else(unavailable)?).map_err(|error| failed(&error))?;
+    selected_fields(shared, &selected.ok_or_else(unavailable)?)
+}
+
+// the selected row's own credentials with the live named overlay, the account serialized as text
+pub(crate) fn selected_fields(
+    shared: &Shared,
+    selected: &SelectedDeployment,
+) -> Result<JsonObject, Box<ProxyException>> {
     let entries = request_setup::snapshot(&shared.credentials.credential_list());
-    let resolved =
-        resolve_credentials(&catalog, id, None, &entries).map_err(|error| failed(&error))?;
-    let mut fields = resolved.ok_or_else(unavailable)?.fields;
+    let resolved = selected_credentials(selected, &entries).map_err(|error| failed(&error))?;
+    let mut fields = resolved.fields;
     if let Some(Json::Object(account)) = fields.get("vertex_credentials") {
         let document = dumps_object(account);
         fields.insert("vertex_credentials".to_owned(), Json::Text(document));
@@ -111,7 +135,10 @@ pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<bool, Box
     let Some(id) = pins.values.remove(SLOT) else {
         return Ok(false);
     };
-    let mut fields = vertex_fields(shared, id.expose_secret())?;
+    let mut fields = match pins.values.remove(GROUP_SLOT) {
+        Some(group) => group_fields(shared, id.expose_secret(), group.expose_secret())?,
+        None => vertex_fields(shared, id.expose_secret())?,
+    };
     CredentialParams::project(&fields).map_err(|error| failed(&error))?;
     for key in [
         "extra_headers",
