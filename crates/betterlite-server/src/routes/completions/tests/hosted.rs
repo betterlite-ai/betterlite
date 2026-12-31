@@ -693,6 +693,18 @@ async fn deployment_allowlist(#[case] supplied: &str) {
     }
 }
 
+// a local cache on the booted gateway, and the router built again over it
+fn with_local_cache(state: &ServerState) {
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    state.shared.cache_reinit.init_cache(&params).unwrap();
+    let construction = RouterConstruction::default();
+    let installed = state
+        .shared
+        .router
+        .install_from_config(&state.config, true, construction);
+    assert!(installed.unwrap());
+}
+
 // the deployment's best_of joins the hooked data before the cache key, so a caller naming the same value hits
 #[tokio::test(flavor = "multi_thread")]
 async fn deployment_defaults_join_the_cache_key() {
@@ -704,14 +716,7 @@ async fn deployment_defaults_join_the_cache_key() {
     let served = serve_http(response, Duration::ZERO).unwrap();
     let extra = "      best_of: 2\n";
     let (app, state, _test) = hooked_app(TEXT_OPENAI, served.address, extra).await;
-    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
-    state.shared.cache_reinit.init_cache(&params).unwrap();
-    let construction = RouterConstruction::default();
-    let installed = state
-        .shared
-        .router
-        .install_from_config(&state.config, true, construction);
-    assert!(installed.unwrap());
+    with_local_cache(&state);
     let plain = posted("/v1/completions", r#"{"model":"routed","prompt":"hello"}"#);
     let first = exchange(app.clone(), plain, served).await.unwrap();
     assert_eq!(sent_json(Ok(first))["best_of"], 2);
@@ -752,35 +757,10 @@ async fn deployment_defaults_split_the_cache_by_deployment() {
         beta.address
     );
     let (app, state, _test) = hooked_app(TEXT_OPENAI, alpha.address, &extra).await;
-    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
-    state.shared.cache_reinit.init_cache(&params).unwrap();
-    let construction = RouterConstruction::default();
-    let installed = state
-        .shared
-        .router
-        .install_from_config(&state.config, true, construction);
-    assert!(installed.unwrap());
+    with_local_cache(&state);
     // the shuffle picks a deployment at random, so repeated rounds reach both and repeat each
-    let writes = &state.shared.cache_writes.tasks;
-    let rounds = stream::iter(0_u8..24).then(|_round| {
-        let routed = app.clone();
-        async move {
-            let plain = posted("/v1/completions", r#"{"model":"routed","prompt":"hello"}"#);
-            let response = routed.oneshot(plain).await.unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
-            let key = response.headers().get("x-litellm-cache-key");
-            let named = key.map(|value| value.to_str().unwrap().to_owned());
-            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            let answer: JsonValue = serde_json::from_slice(&body).unwrap();
-            writes.close();
-            writes.wait().await;
-            writes.reopen();
-            (
-                answer["choices"][0]["text"].as_str().unwrap().to_owned(),
-                named,
-            )
-        }
-    });
+    let shared: &ServerState = &state;
+    let rounds = stream::iter(0_u8..24).then(move |_round| cached_round(app.clone(), shared));
     let answers: Vec<(String, Option<String>)> = rounds.collect().await;
     let keys = answers.into_iter().fold(
         BTreeMap::<String, BTreeSet<String>>::new(),
@@ -797,6 +777,23 @@ async fn deployment_defaults_split_the_cache_by_deployment() {
     let sent = [capture(alpha).await.unwrap(), capture(beta).await.unwrap()];
     let best_of = sent.map(|request| sent_json(Ok(request))["best_of"].clone());
     assert_eq!(best_of, [JsonValue::from(2_i64), JsonValue::from(3_i64)]);
+}
+
+// one plain request's answer text and cache key, read once the cache writes it started have landed
+async fn cached_round(app: Router, state: &ServerState) -> (String, Option<String>) {
+    let plain = posted("/v1/completions", r#"{"model":"routed","prompt":"hello"}"#);
+    let response = app.oneshot(plain).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let key = response.headers().get("x-litellm-cache-key");
+    let named = key.map(|value| value.to_str().unwrap().to_owned());
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer: JsonValue = serde_json::from_slice(&body).unwrap();
+    let writes = &state.shared.cache_writes.tasks;
+    writes.close();
+    writes.wait().await;
+    writes.reopen();
+    let text = answer["choices"][0]["text"].as_str().unwrap().to_owned();
+    (text, named)
 }
 
 // text_completion hands the deployment's echo to a chat model's call, where the caller's drop names still apply
