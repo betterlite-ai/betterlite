@@ -431,8 +431,8 @@ async fn registration_the_request_loader_loads_through_the_configured_sdk() {
     };
     let missing =
         ConfiguredCredentials::Text(SecretString::from("/b3629/missing-credentials.json"));
-    let loaded = loader.load(Some(&missing), Some(PROJECT)).await;
-    assert!(matches!(loaded, Err(CredentialCacheError::Load(_))));
+    let outcome = loader.load(Some(&missing), Some(PROJECT)).await;
+    assert!(matches!(outcome, Err(CredentialCacheError::Load(_))));
 }
 
 // the per-call cache holds only the token it just loaded, so the loader has no refresh to run
