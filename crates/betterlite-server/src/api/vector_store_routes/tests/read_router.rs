@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -20,6 +21,7 @@ use super::{DELETED, PAGE, STORE, assert_error, finish, request, send};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes::routes;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 
 const GROUP: &str = "completion_model: vs-group";
 const ITEM: &str = "/v1/vector_stores/vs_a";
@@ -60,11 +62,12 @@ vector_store_registry:
     litellm_params: {{vector_store_id: alternate, custom_llm_provider: openai, api_base: 'http://{}/registered', litellm_credential_name: defaults}}",
         deployed.address, direct.address, direct.address, direct.address,
     );
-    let app = mounted(&source, launch).layer(Extension(master_caller()));
+    let (service, _) = mounted(&source, launch);
+    let app = service.layer(Extension(master_caller()));
     (app, deployed, direct)
 }
 
-fn mounted(source: &str, launch: Option<&str>) -> Router {
+fn mounted(source: &str, launch: Option<&str>) -> (Router, Arc<ServerState>) {
     let lookup = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-direct".to_owned())]);
     let config = ConfigLoader { lookup }.load(source).unwrap();
     let state = state_for(&config);
@@ -83,7 +86,7 @@ fn mounted(source: &str, launch: Option<&str>) -> Router {
         user_api_base: None,
         version: None,
     };
-    routes(&state, options)
+    (routes(&state, options), state)
 }
 
 async fn assert_target(used: Serving, unused: Serving, target: &str, key: &str) {
@@ -176,13 +179,8 @@ async fn registered_base_wins() {
     let (app, deployed, direct) = gateway(GROUP, None, "200 OK", STORE);
     let call = request(Method::GET, "/vector_stores/alternate", "");
     send(app, call, StatusCode::OK).await;
-    assert_target(
-        direct,
-        deployed,
-        "GET /registered/vector_stores/alternate",
-        "sk-deployment",
-    )
-    .await;
+    let target = "GET /registered/vector_stores/alternate";
+    assert_target(direct, deployed, target, "sk-deployment").await;
 }
 
 #[rstest]
@@ -207,6 +205,42 @@ async fn named_credentials_fill_gaps(
 }
 
 #[rstest]
+#[case::defaults("", "after=vs_a&before=vs_z&limit=20&order=desc")]
+#[case::query(
+    "?after=vs_b&before=vs_y&limit=5&order=asc",
+    "after=vs_b&before=vs_y&limit=5&order=asc"
+)]
+#[tokio::test]
+async fn live_list_credentials(#[case] query: &str, #[case] expected: &str) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], PAGE);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let source = format!(
+        "general_settings: {{{GROUP}}}
+model_list:
+  - model_name: vs-group
+    litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}', litellm_credential_name: live}}
+credential_list:
+  - credential_name: live
+    credential_info: {{}}
+    credential_values: {{api_key: sk-stale}}",
+        upstream.address
+    );
+    let (service, state) = mounted(&source, None);
+    let app = service.layer(Extension(master_caller()));
+    let updated = serde_json::from_str(
+        r#"{"credential_name":"live","credential_info":{},"credential_values":{
+        "api_key":"sk-rotated","after":"vs_a","before":"vs_z","limit":3,"order":"asc"}}"#,
+    )
+    .unwrap();
+    state.shared.credentials.upsert_credentials(vec![updated]);
+    let call = request(Method::GET, &format!("/vector_stores{query}"), "");
+    send(app, call, StatusCode::OK).await;
+    let sent = finish(upstream).await.unwrap();
+    assert!(sent.head.contains("Bearer sk-rotated"));
+    assert_eq!(sent.line, format!("GET /vector_stores?{expected} HTTP/1.1"));
+}
+
+#[rstest]
 #[case::launch("", Some("vs-group"))]
 #[case::config_first(GROUP, Some("ignored"))]
 #[case::deployment("completion_model: openai/text-embedding-3-small", None)]
@@ -214,13 +248,8 @@ async fn named_credentials_fill_gaps(
 async fn uses_pre_call_model(#[case] settings: &str, #[case] launch: Option<&str>) {
     let (app, deployed, direct) = gateway(settings, launch, "200 OK", STORE);
     send(app, request(Method::GET, ITEM, ""), StatusCode::OK).await;
-    assert_target(
-        deployed,
-        direct,
-        "GET /v1/vector_stores/vs_a",
-        "sk-deployment",
-    )
-    .await;
+    let target = "GET /v1/vector_stores/vs_a";
+    assert_target(deployed, direct, target, "sk-deployment").await;
 }
 
 #[rstest]
@@ -253,13 +282,8 @@ async fn no_model_stamps_attempt_time() {
     let (headers, page) = send(app, request(Method::GET, LIST, ""), StatusCode::OK).await;
     assert!(page.get("_hidden_params").is_none());
     assert!(headers.contains_key("x-litellm-response-duration-ms"));
-    assert_target(
-        direct,
-        deployed,
-        "GET /v1/vector_stores?limit=5&order=desc",
-        "sk-direct",
-    )
-    .await;
+    let target = "GET /v1/vector_stores?limit=5&order=desc";
+    assert_target(direct, deployed, target, "sk-direct").await;
 }
 
 fn fallback_gateway() -> (Router, Serving, Serving) {
@@ -279,7 +303,8 @@ router_settings:
   fallbacks: [{{vs-group: [backup]}}]",
         primary.address, backup.address
     );
-    (mounted(&source, None), primary, backup)
+    let (service, _) = mounted(&source, None);
+    (service, primary, backup)
 }
 
 #[tokio::test]

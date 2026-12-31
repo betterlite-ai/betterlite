@@ -127,6 +127,11 @@ async fn vector_read_stamps_hidden() {
 #[rstest]
 #[case::missing("avector_store_delete", "{}", "vector_store_id")]
 #[case::wrong_type("avector_store_list", r#"{"limit":"wrong"}"#, "limit")]
+#[case::credential_name(
+    "avector_store_list",
+    r#"{"litellm_credential_name":3}"#,
+    "litellm_credential_name"
+)]
 #[tokio::test]
 async fn vector_read_bad_arguments(#[case] name: &str, #[case] fields: &str, #[case] key: &str) {
     let state = vector_server(UNUSED_BASE, UNUSED_BASE);
