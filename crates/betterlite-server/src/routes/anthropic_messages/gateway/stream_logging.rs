@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::messages_native_stream::retention::RetentionBudget;
+use betterlite_core::api::messages_native_stream::RelayLimits;
+use betterlite_core::api::messages_native_stream::http::HttpRelay;
+use betterlite_core::api::messages_native_stream::registry::StreamRegistry;
 use betterlite_core::api::messages_stream_logging::seams::{
     ChunkProcessorCall, LoggingFuture, ReportedFailure, RouteStreamingLogging, StreamSeams,
 };
@@ -13,7 +15,6 @@ use betterlite_core::api::messages_stream_logging::slots::StreamSlots;
 use betterlite_core::api::messages_stream_logging::{MessagesStreamLogging, StreamDeps};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
-use betterlite_logging::logging_state::events::update_completion_start_time;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::passthrough_logging_state::response::PassThroughResponse;
 use betterlite_logging::passthrough_stream_logging::build::StreamLoggingInput;
@@ -28,19 +29,25 @@ use betterlite_logging::passthrough_stream_logging::types::{
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
+use tokio::sync::OnceCell;
 
 use super::host::logging_state;
-use super::port::NativeRequest;
+use super::port::{NativeRequest, stream::StreamServices};
 use crate::passthrough_runtime::PassThroughRuntime;
 use crate::state::shared::Shared;
+use failure::StreamFailureLog;
 
+mod deferred;
+mod failure;
 pub(crate) mod replay;
 mod tests;
 
 // One native stream's seams: the request's own state reaches the log only when the logging work runs.
 pub(super) struct GatewayStreamSeams {
+    pub(super) failure_status: Arc<OnceCell<u16>>,
     runtime: Arc<PassThroughRuntime>,
     state: Arc<Mutex<LoggingState>>,
+    slots: Arc<StreamSlots>,
     redactor: Arc<Redactor>,
     // the router hands every result on as Other, so the stream keeps whether the handler assembled a ModelResponse
     assembled: Arc<AtomicBool>,
@@ -107,11 +114,10 @@ impl StreamSeams for GatewayStreamSeams {
             router.route_streaming_logging_to_handler(input).await;
             Ok(())
         };
-        // Enqueue synchronously on drop so shutdown cannot close the worker before it sees the job.
         Ok(Box::pin(self.runtime.tasks.track_future(work)))
     }
 
-    // The gateway reads its own upstream body, so the pass-through relay never runs here.
+    // The native messages relay reads the upstream body directly.
     fn chunk_processor(&self, call: ChunkProcessorCall<Infallible>) -> Infallible {
         match call.response {}
     }
@@ -187,7 +193,9 @@ fn stream_port(
     };
     let assembled = Arc::new(AtomicBool::new(false));
     let seams = Arc::new(GatewayStreamSeams {
+        failure_status: Arc::default(),
         runtime: Arc::clone(runtime),
+        slots: Arc::new(StreamSlots::default()),
         state,
         redactor,
         assembled: Arc::clone(&assembled),
@@ -196,70 +204,73 @@ fn stream_port(
     let deps = StreamDeps {
         seams: Arc::clone(&seams),
         worker: Arc::clone(&runtime.messages_worker),
-        slots: Arc::new(StreamSlots::default()),
+        slots: Arc::clone(&seams.slots),
         clock: Arc::clone(&runtime.clock),
         success_handler: Arc::clone(&runtime.passthrough),
     };
     Some((seams, MessagesStreamLogging::new(deps, logging_obj, body)))
 }
 
-// What HostSseStream keeps for one stream: the raw upstream chunks and the logging that bills them.
 pub(super) struct StreamLog {
-    pub(super) logging: MessagesStreamLogging<GatewayStreamSeams>,
-    pub(super) chunks: Vec<Vec<u8>>,
-    pub(super) superseded: Arc<AtomicBool>,
-    seams: Arc<GatewayStreamSeams>,
-    budget: Option<RetentionBudget>,
+    logging: MessagesStreamLogging<GatewayStreamSeams>,
+    pub(super) seams: Arc<GatewayStreamSeams>,
+    pub(super) services: Arc<StreamServices>,
+    limits: RelayLimits,
+    superseded: Arc<AtomicBool>,
+    boundaries: ApiLimits,
+    body: IndexMap<String, Json>,
 }
 
 impl StreamLog {
     // Advisor subcalls run without the parent's logging state.
     pub(super) fn start(request: &NativeRequest) -> Option<Self> {
         let state = request.logging.as_ref()?;
+        let services = request.streams.as_ref()?;
         let server = request.shared.upgrade()?;
+        let body = sent_body(state);
         let (seams, logging) = stream_port(
             &server,
             Arc::clone(state),
             Arc::new(request.host.anthropic.redactor.clone()),
-            sent_body(state),
+            body.clone(),
         )?;
-        let limits = ApiLimits::default();
         Some(Self {
             logging,
-            chunks: Vec::new(),
-            superseded: Arc::clone(&request.superseded),
             seams,
-            budget: Some(RetentionBudget {
-                max_bytes: limits.max_json_bytes,
-                max_chunks: limits.max_items,
-                bytes: 0,
-                chunks: 0,
-            }),
+            services: Arc::clone(services),
+            limits: services.limits.ok()?,
+            superseded: Arc::clone(&request.superseded),
+            boundaries: ApiLimits::default(),
+            body,
         })
     }
 
-    pub(super) fn collect(&mut self, bytes: &[u8]) {
-        let Some(budget) = self.budget.as_mut() else {
-            return;
-        };
-        if self.chunks.is_empty() {
-            self.logging.record_first_chunk();
-            // A fallback shares the request state but replaces this stream and its still-empty log slot.
-            let mut state = self
-                .seams
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if state.completion_start_time.is_none() {
-                update_completion_start_time(&mut state, self.seams.runtime.clock.now());
-            }
+    pub(super) fn relay(self) -> HttpRelay<GatewayStreamSeams, StreamFailureLog> {
+        self.seams.defer();
+        let failure = StreamFailureLog::new(&self);
+        let count = self
+            .seams
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .parked
+            .detached_drains
+            .clone();
+        let registry = count.map_or_else(
+            || Arc::clone(&self.services.registry),
+            |shared| Arc::new(StreamRegistry::from(shared)),
+        );
+        HttpRelay {
+            logging: self.logging,
+            failure_logging: Arc::new(failure),
+            request_body: self.body,
+            limits: self.limits,
+            registry,
+            tasks: self.seams.runtime.tasks.clone(),
+            boundaries: self.boundaries,
+            superseded: self.superseded,
+            slots: Arc::clone(&self.seams.slots),
         }
-        if let Err(error) = budget.accept(bytes.len()) {
-            tracing::warn!(%error, chunks = budget.chunks, bytes = budget.bytes, "only the retained prefix of the messages stream will be logged");
-            self.budget = None;
-            return;
-        }
-        self.chunks.push(bytes.to_vec());
     }
 }
 

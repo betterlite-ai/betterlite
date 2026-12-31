@@ -67,7 +67,7 @@ pub(super) fn current_caller_key_names(server: &ServerState) -> Vec<String> {
 // LiteLLM drops these names from the forwarded headers whatever their value, so they leave the request once the route's key check has read the key
 pub(super) struct CallerKeyAuth {
     pub(super) server: Arc<ServerState>,
-    pub(super) startup: Option<String>,
+    pub(super) startup: Vec<String>,
     pub(super) auth: Arc<dyn VertexKeyAuth>,
 }
 
@@ -80,8 +80,8 @@ impl VertexKeyAuth for CallerKeyAuth {
     ) -> Result<UserAPIKeyAuth, AuthFailure> {
         let authenticated = self.auth.authenticate(api_key, request).await?;
         let headers = request.headers_mut();
-        let startup = self.startup.iter().map(|name| name.to_lowercase());
-        for name in startup.chain(current_caller_key_names(&self.server)) {
+        let current = current_caller_key_names(&self.server);
+        for name in self.startup.iter().chain(&current) {
             headers.remove(name.as_str());
         }
         Ok(authenticated)

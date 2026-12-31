@@ -1,10 +1,23 @@
 mod tests;
 
+use betterlite_sdk::mcp_loop::{GatewayRuntime, error::McpLoopSetupError};
+use betterlite_server_mcp::mcp::{
+    tool_call::limits::CallLimits,
+    tool_listing::alerts::CatalogAlerts,
+    upstream_discovery::{Discovery, client::LiveClients},
+};
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use chrono::{DateTime, Utc};
+use std::borrow::Borrow;
+use std::ops::Deref;
 use std::sync::Arc;
+use std::sync::Mutex;
+use uuid::Uuid;
 
 use betterlite_mcp::config_loader::ports::InstructionsCache;
 use betterlite_server_mcp::mcp::startup_diagnostics::check_separator;
 
+use super::transport::{BackendSlot, build_transport, instructions, ports::ProdPorts};
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::core::health::McpHealth;
 use crate::app::mcp::identity::McpIdentity;
@@ -12,14 +25,35 @@ use crate::app::mcp::oauth_flows::McpOauth;
 use crate::app::mcp::tokens::McpTokens;
 use crate::app::mcp::upstream::{McpUpstream, UpstreamBuildError};
 use crate::state::ServerState;
+use betterlite_server_mcp::mcp::transport_handler::McpTransport;
 
 // LiteLLM's MCP module globals: one value per process that the keyed routes, the public routes and start all read
-pub struct McpState {
+pub struct McpServices {
+    pub transport: Arc<McpTransport<ProdPorts>>,
+    pub backend: Arc<BackendSlot>,
+    pub now: fn() -> DateTime<Utc>,
+    pub id: fn() -> Uuid,
+    pub chat: Result<GatewayRuntime, McpLoopSetupError>,
+    pub limits: Arc<CallLimits>,
+    pub alerts: Arc<CatalogAlerts>,
+    pub discovery: Mutex<Option<Arc<Discovery<LiveClients>>>>,
     pub core: McpCore,
     pub identity: McpIdentity,
     pub tokens: McpTokens,
     pub oauth: McpOauth,
     pub upstream: Result<Arc<McpUpstream>, Arc<UpstreamBuildError>>,
+}
+
+// Check Send and Sync at construction so every ServerState user needn't traverse MCP's weak links back to it.
+pub struct McpState(Box<dyn Borrow<McpServices> + Send + Sync>);
+
+// ast-grep-ignore: no-deref-impls - this owning pointer borrows the same boxed services for all mounts
+impl Deref for McpState {
+    type Target = McpServices;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().borrow()
+    }
 }
 
 impl McpState {
@@ -51,12 +85,29 @@ impl McpState {
         let upstream = McpUpstream::build(&core, &tokens, state)
             .map(Arc::new)
             .map_err(Arc::new);
-        Self {
+        instructions::bind(&core, upstream.as_ref().ok());
+        let (transport, backend) = build_transport(state);
+        Self(Box::new(McpServices {
+            transport,
+            backend,
+            now: Utc::now,
+            id: Uuid::new_v4,
+            chat: CollectedCounter::bundled()
+                .map(|counter| GatewayRuntime {
+                    counter,
+                    clock: || Utc::now().timestamp(),
+                    id: Uuid::new_v4,
+                })
+                .ok_or(McpLoopSetupError::Counter)
+                .inspect_err(|error| tracing::error!(%error)),
+            limits: Arc::default(),
+            alerts: Arc::default(),
+            discovery: Mutex::default(),
             core,
             identity,
             tokens,
             oauth,
             upstream,
-        }
+        }))
     }
 }

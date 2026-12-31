@@ -48,6 +48,40 @@ description: |-
   Assert EOF with no later delta, [DONE] or private provider text.
 scope:
   paths:
+    - "crates/betterlite-openai/src/text_completion_transport/stream.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/error.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/tests.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/tests/**"
+    - "crates/betterlite-provider/src/vertex_dispatch/gemini.rs"
+    - "crates/betterlite-server/src/routes/completions/success_log.rs"
+    - "crates/betterlite-server/src/routes/completions/streaming.rs"
+    - "crates/betterlite-server/src/routes/completions/streaming/frames.rs"
+    - "crates/betterlite-server/src/routes/completions/cached.rs"
+    - "crates/betterlite-server/src/app/mcp/llm_tools/chat/tests.rs"
+    - "crates/betterlite-server/src/app/mcp/llm_tools/chat.rs"
+    - "crates/betterlite-core/src/xai_mistral.rs"
+    - "crates/betterlite-core/src/message_utilities/response_streams/text_completion.rs"
+    - "crates/betterlite-core/src/dispatch/text_stream/tests.rs"
+    - "crates/betterlite-core/src/dispatch/text_stream.rs"
+    - "crates/betterlite-core/src/operation/text_stream.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming.rs"
+    - "crates/betterlite-server/src/app/management/invitations/stream.rs"
+    - "crates/betterlite-server/src/app/management/invitations/stream/tests.rs"
+    - "crates/betterlite-sdk/src/completion_call/error.rs"
+    - "crates/betterlite-core/src/dispatch/tests/support.rs"
+    - "crates/betterlite-core/src/dispatch/chat/tests.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/parking/tests.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/chat.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/chunk_source.rs"
+    - "crates/betterlite-core/src/dispatch/chat.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming/render.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming/relay.rs"
+    - "crates/betterlite-server/src/routes/chat/cached.rs"
+    - "crates/betterlite-python/src/completion/calls.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/assembly.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/tests/relay_fixture.rs"
+    - "crates/betterlite-server/src/routes/completions/bridge.rs"
+    - "crates/betterlite-server/src/routes/completions/tests.rs"
     - crates/betterlite-core/src/operation/chat.rs
     - crates/betterlite-core/src/operation/chat/tests.rs
     - crates/betterlite-http/src/error.rs
@@ -120,5 +154,5 @@ pitfalls:
   - A first-frame error can become a plain HTTP response. Send actual content before the failure to exercise the SSE path.
 review_level: standard
 budget:
-  max_changed_lines: 500
+  max_changed_lines: 1200
   max_new_expects: 0

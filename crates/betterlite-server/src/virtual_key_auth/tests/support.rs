@@ -341,6 +341,7 @@ pub(super) struct SeenIdentity {
     pub(super) user_id: Option<String>,
     pub(super) has_reservation: bool,
     pub(super) error_type: String,
+    pub(super) body_fields: usize,
 }
 
 #[derive(Default)]
@@ -357,6 +358,7 @@ impl AuthFailureHook for RecordingHook {
             user_id: token_view(call.identity).user_id,
             has_reservation: fields.reservation.is_some(),
             error_type: format!("{:?}", call.error_type),
+            body_fields: call.request_data.len(),
         };
         self.seen
             .lock()
