@@ -1,7 +1,9 @@
 use std::convert::Infallible;
 use std::mem;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_native_stream::retention::RetentionBudget;
 use betterlite_core::api::messages_stream_logging::seams::{
@@ -12,9 +14,16 @@ use betterlite_core::api::messages_stream_logging::{MessagesStreamLogging, Strea
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_logging::logging_state::events::update_completion_start_time;
+use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_logging::passthrough_logging_state::response::PassThroughResponse;
 use betterlite_logging::passthrough_stream_logging::build::StreamLoggingInput;
 use betterlite_logging::passthrough_stream_logging::object::{
-    StreamLoggingObject, StreamLoggingState, SuccessHandlerDispatch,
+    StreamLoggingObject, StreamLoggingState, StreamSuccessCall, StreamSuccessDispatch,
+    SuccessHandlerDispatch,
+};
+use betterlite_logging::passthrough_stream_logging::types::{
+    CollectedChunksCall, CollectedChunksHandler, HandlerError, HandlerOutcome,
+    ProviderChunkHandlers,
 };
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
@@ -33,6 +42,40 @@ pub(super) struct GatewayStreamSeams {
     host: Arc<GatewayHost>,
     // the core stamps its first-chunk time on the object's slot, which stays empty until the swap
     first_chunk: Mutex<Option<DateTime<FixedOffset>>>,
+    // the router hands every result on as Other, so the stream keeps whether the handler assembled a ModelResponse
+    assembled: Arc<AtomicBool>,
+}
+
+struct AssembledChunks {
+    inner: Arc<dyn CollectedChunksHandler>,
+    assembled: Arc<AtomicBool>,
+}
+
+impl CollectedChunksHandler for AssembledChunks {
+    fn handle(&self, call: &CollectedChunksCall<'_>) -> Result<HandlerOutcome, HandlerError> {
+        let outcome = self.inner.handle(call)?;
+        let assembled = matches!(outcome.result, Some(PassThroughResponse::ModelResponse(_)));
+        self.assembled.store(assembled, Ordering::Release);
+        Ok(outcome)
+    }
+}
+
+// LiteLLM logs the assembled ModelResponse as it is (litellm_logging.py L4206-L4207), so it reaches the handlers as a chat result
+struct MessagesSuccessDispatch {
+    inner: SuccessHandlerDispatch,
+    assembled: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl StreamSuccessDispatch for MessagesSuccessDispatch {
+    async fn dispatch_success(&self, mut call: StreamSuccessCall<'_>) {
+        if self.assembled.load(Ordering::Acquire)
+            && let SuccessResult::Other(response) = call.result
+        {
+            call.result = SuccessResult::Chat(response);
+        }
+        self.inner.dispatch_success(call).await;
+    }
 }
 
 impl StreamSeams for GatewayStreamSeams {
@@ -50,12 +93,13 @@ impl StreamSeams for GatewayStreamSeams {
         let router = Arc::clone(&self.runtime.streaming.router);
         let state = Arc::clone(&self.state);
         let host = Arc::clone(&self.host);
+        let assembled = Arc::clone(&self.assembled);
         let work = async move {
             transfer(&state, &host, &call, first_chunk)?;
             let input = StreamLoggingInput {
                 logging_obj: call.logging_obj,
                 passthrough: call.success_handler,
-                providers: Arc::clone(&router.providers),
+                providers: Arc::new(observed(&router.providers, assembled)),
                 url_route: call.url_route.to_owned(),
                 request_body: Some(Json::Object(call.request_body)),
                 endpoint_type: call.endpoint_type,
@@ -75,6 +119,33 @@ impl StreamSeams for GatewayStreamSeams {
     fn chunk_processor(&self, call: ChunkProcessorCall<Infallible>) -> Infallible {
         match call.response {}
     }
+}
+
+fn observed(handlers: &ProviderChunkHandlers, assembled: Arc<AtomicBool>) -> ProviderChunkHandlers {
+    ProviderChunkHandlers {
+        anthropic: Arc::new(AssembledChunks {
+            inner: Arc::clone(&handlers.anthropic),
+            assembled,
+        }),
+        vertex: Arc::clone(&handlers.vertex),
+        gemini: Arc::clone(&handlers.gemini),
+        openai: Arc::clone(&handlers.openai),
+    }
+}
+
+fn logging_object(
+    runtime: &PassThroughRuntime,
+    assembled: Arc<AtomicBool>,
+) -> Arc<StreamLoggingObject> {
+    Arc::new(StreamLoggingObject {
+        slot: Mutex::new(None),
+        dispatch: Arc::new(MessagesSuccessDispatch {
+            inner: SuccessHandlerDispatch {
+                callbacks: Arc::clone(&runtime.success),
+            },
+            assembled,
+        }),
+    })
 }
 
 fn transfer(
@@ -128,18 +199,15 @@ impl StreamLog {
             );
             return None;
         };
+        let assembled = Arc::new(AtomicBool::new(false));
         let seams = Arc::new(GatewayStreamSeams {
             runtime: Arc::clone(runtime),
             state: Arc::clone(state),
             host: Arc::clone(&request.host),
             first_chunk: Mutex::new(None),
+            assembled: Arc::clone(&assembled),
         });
-        let logging_obj = Arc::new(StreamLoggingObject {
-            slot: Mutex::new(None),
-            dispatch: Arc::new(SuccessHandlerDispatch {
-                callbacks: Arc::clone(&runtime.success),
-            }),
-        });
+        let logging_obj = logging_object(runtime, assembled);
         let deps = StreamDeps {
             seams: Arc::clone(&seams),
             worker: Arc::clone(&runtime.messages_worker),

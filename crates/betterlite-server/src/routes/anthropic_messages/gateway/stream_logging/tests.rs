@@ -10,21 +10,24 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream as _;
 use betterlite_core::api::messages_stream_logging::Logged;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamRequest};
+use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_logging::passthrough_stream_logging::types::{
     CollectedChunksCall, CollectedChunksHandler, EndpointType, HandlerError, HandlerOutcome,
     ProviderChunkHandlers,
 };
 use betterlite_logging::worker::Admission;
 use betterlite_models::decisions::Json;
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
+use tokio::task::JoinSet;
 use tokio::time::sleep;
 use url::Url;
 
@@ -39,8 +42,8 @@ use crate::api::anthropic_messages_routes::tests::support::{
 };
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
-use crate::passthrough_runtime::PassThroughRuntime;
 use crate::passthrough_runtime::tests::base;
+use crate::passthrough_runtime::{PassThroughRuntime, RuntimeInputs};
 use crate::state::ServerState;
 
 const MODEL: &str = "claude-haiku-4-5-20251001";
@@ -133,6 +136,12 @@ fn native_request(server: &Arc<ServerState>, model: &str) -> NativeRequest {
         headers: HeaderMap::new(),
         body: format!("{{\"model\":\"{model}\",\"max_tokens\":16}}").into_bytes(),
     });
+    // stream::answer records the stream's head with no body, as production does
+    state.httpx_response = Some(UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: Vec::new(),
+    });
     NativeRequest {
         host: gateway(server).parts.host.clone().unwrap(),
         logging: Some(Arc::new(Mutex::new(state))),
@@ -168,7 +177,9 @@ async fn stream_logging_a_native_stream_logs_success_once_on_the_request_state()
     let answer = send(&fixture.router(), incoming).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
     assert!(answer.text().contains("hello world"));
-    let sent = provider.finish().unwrap();
+    let mut finishing = JoinSet::new();
+    finishing.spawn_blocking(move || provider.finish());
+    let sent = finishing.join_next().await.unwrap().unwrap().unwrap();
     runtime.messages_worker.flush().await;
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
     let (event, call) = recorder.only_call();
@@ -262,24 +273,58 @@ async fn stream_logging_an_upstream_error_mid_stream_logs_nothing() {
     assert_eq!(state.litellm_call_id, CALL_ID);
 }
 
+const STARTED: &str = "2025-03-01T10:00:00+00:00";
+const FIRST_CHUNK: &str = "2025-03-01T10:00:02+00:00";
+const FINISHED: &str = "2025-03-01T10:00:07+00:00";
+
+// what the anthropic handler was handed, with the first-chunk time the swapped state carries
+struct Handed {
+    endpoint: EndpointType,
+    route: String,
+    start: DateTime<FixedOffset>,
+    end: DateTime<FixedOffset>,
+    first_chunk: Option<DateTime<FixedOffset>>,
+    lines: Vec<String>,
+}
+
 #[derive(Default)]
-struct RouteProbe(Mutex<Vec<(EndpointType, String)>>);
+struct RouteProbe(Mutex<Vec<Handed>>);
 
 impl CollectedChunksHandler for RouteProbe {
     fn handle(&self, call: &CollectedChunksCall<'_>) -> Result<HandlerOutcome, HandlerError> {
-        self.0
-            .lock()
-            .unwrap()
-            .push((call.endpoint_type, call.url_route.to_owned()));
+        let first_chunk = call
+            .logging_obj
+            .read(&mut |state| state.completion_start_time)
+            .flatten();
+        self.0.lock().unwrap().push(Handed {
+            endpoint: call.endpoint_type,
+            route: call.url_route.to_owned(),
+            start: call.start_time,
+            end: call.end_time,
+            first_chunk,
+            lines: call.lines.to_vec(),
+        });
         Ok(HandlerOutcome::default())
     }
 }
 
-#[tokio::test]
-async fn stream_logging_the_seams_answer_the_anthropic_endpoint_with_the_messages_route() {
-    let fixture = fixture();
+struct SetClock(Mutex<DateTime<FixedOffset>>);
+
+impl SuccessClock for SetClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        *self.0.lock().unwrap()
+    }
+}
+
+// the server's runtime, with a recording anthropic handler and a clock each test sets
+fn probed(server: &ServerState) -> (Arc<RouteProbe>, Arc<SetClock>, Arc<PassThroughRuntime>) {
     let probe = Arc::new(RouteProbe::default());
-    let mut built = PassThroughRuntime::new(base());
+    let started = DateTime::parse_from_rfc3339(STARTED).unwrap();
+    let clock = Arc::new(SetClock(Mutex::new(started)));
+    let mut built = PassThroughRuntime::new(RuntimeInputs {
+        clock: Arc::<SetClock>::clone(&clock),
+        ..base()
+    });
     let handlers = &built.chunk_handlers;
     Arc::get_mut(&mut built.streaming.router).unwrap().providers =
         Arc::new(ProviderChunkHandlers {
@@ -288,19 +333,38 @@ async fn stream_logging_the_seams_answer_the_anthropic_endpoint_with_the_message
             gemini: Arc::clone(&handlers.gemini),
             openai: Arc::clone(&handlers.openai),
         });
-    let slot = &fixture.server.shared.pass_through_logging;
-    let runtime = slot.get_or_init(|| Arc::new(built));
+    let runtime = server
+        .shared
+        .pass_through_logging
+        .get_or_init(|| Arc::new(built));
+    (probe, clock, Arc::clone(runtime))
+}
+
+#[tokio::test]
+async fn stream_logging_the_seams_answer_the_anthropic_endpoint_with_the_messages_route() {
+    let fixture = fixture();
+    let (probe, clock, runtime) = probed(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
     let mut log = StreamLog::start(&native).unwrap();
+    let first_chunk = DateTime::parse_from_rfc3339(FIRST_CHUNK).unwrap();
+    *clock.0.lock().unwrap() = first_chunk;
     log.collect(HEAD.as_bytes());
+    let finished = DateTime::parse_from_rfc3339(FINISHED).unwrap();
+    *clock.0.lock().unwrap() = finished;
+    log.collect(TAIL.as_bytes());
     let routed = log.logging.handle_streaming_logging(log.chunks, false);
     assert_eq!(routed, Ok(Logged::Enqueued(Admission::Accepted)));
     runtime.stop_workers().await;
-    let routes = probe.0.lock().unwrap();
-    assert_eq!(
-        *routes,
-        [(EndpointType::Anthropic, MESSAGES_PATH.to_owned())]
-    );
+    let handed = probe.0.lock().unwrap();
+    let [only] = handed.as_slice() else {
+        panic!("the handler ran {} times", handed.len());
+    };
+    assert_eq!(only.endpoint, EndpointType::Anthropic);
+    assert_eq!(only.route, MESSAGES_PATH);
+    assert_eq!(only.start, DateTime::parse_from_rfc3339(STARTED).unwrap());
+    assert_eq!(only.first_chunk, Some(first_chunk));
+    assert_eq!(only.end, finished);
+    assert!(only.lines.iter().any(|line| line == "event: message_stop"));
 }
 
 #[tokio::test]
@@ -369,7 +433,7 @@ async fn stream_logging_a_sent_body_that_is_no_json_object_logs_the_streamed_mod
 #[tokio::test]
 async fn stream_logging_a_stream_that_ends_without_chunks_runs_its_log_once() {
     let fixture = fixture();
-    let (runtime, _recorder) = logged(&fixture.server);
+    let (probe, _clock, runtime) = probed(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
     let mut body = HostSseStream {
         inner: stream::empty().boxed(),
@@ -377,8 +441,14 @@ async fn stream_logging_a_stream_that_ends_without_chunks_runs_its_log_once() {
     };
     assert_eq!(body.next_chunk().await.unwrap(), None);
     drop(body);
-    runtime.messages_worker.flush().await;
+    runtime.stop_workers().await;
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
+    let handed = probe.0.lock().unwrap();
+    let [only] = handed.as_slice() else {
+        panic!("the handler ran {} times", handed.len());
+    };
+    assert!(only.lines.is_empty());
+    assert_eq!(only.first_chunk, None);
     let swapped = native.logging.as_ref().unwrap().lock().unwrap();
     assert_eq!(swapped.litellm_call_id, "messages-host");
 }

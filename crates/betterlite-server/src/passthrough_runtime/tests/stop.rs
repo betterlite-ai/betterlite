@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use std::fs::read_to_string;
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,14 +12,14 @@ use betterlite_logging::worker::{
     Rejection, WorkerSettings,
 };
 use rstest::rstest;
-use tempfile::NamedTempFile;
 use tokio::time::{sleep, timeout};
-use tracing::subscriber::set_default;
+use tracing::Level;
 
 use super::super::{PassThroughRuntime, RuntimeInputs};
 use super::base;
 use crate::api::anthropic_messages_routes::tests::support::auth_config;
 use crate::app::pass_through;
+use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::tests::state_for;
 
 fn stream_job(ran: &Arc<AtomicBool>) -> StreamLoggingJob {
@@ -130,13 +129,7 @@ async fn runtime_stop_warns_when_a_queue_does_not_drain(
     #[case] stalled: Stalled,
     #[case] warned: bool,
 ) {
-    let log = NamedTempFile::new().unwrap();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_writer(Arc::new(log.reopen().unwrap()))
-        .finish();
-    let guard = set_default(subscriber);
+    let (log, guard) = capture_logs(Level::WARN);
     let runtime = PassThroughRuntime::new(RuntimeInputs {
         worker: short_drain(),
         messages_worker: short_drain(),
@@ -164,9 +157,9 @@ async fn runtime_stop_warns_when_a_queue_does_not_drain(
     sleep(Duration::from_millis(10)).await;
     runtime.stop_workers().await;
     drop(guard);
-    let written = read_to_string(log.path()).unwrap();
     assert_eq!(
-        written.contains("stopped before their queues drained"),
+        log.contents()
+            .contains("stopped before their queues drained"),
         warned
     );
 }
