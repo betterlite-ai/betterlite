@@ -23,7 +23,7 @@ env: {}
 steps:
   # the upload becomes a JSON chat request: the image as a data URL first, the prompt second, modalities [image, text]
   - name: v1-edit-reaches-the-chat-endpoint
-    request:
+    request: &edit_request
       method: POST
       path: /v1/images/edits
       headers: {authorization: Bearer sk-test}
@@ -37,13 +37,16 @@ steps:
           - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
     upstream: &edit_reply
       - status: 200
-        headers: {content-type: application/json}
+        headers: &provider_headers
+          content-type: application/json
+          x-ratelimit-remaining-requests: "9"
+          x-litellm-response-cost: "0.25"
         body:
           id: gen-openrouter-starry-night
           object: chat.completion
           created: 1700000500
           model: google/gemini-2.5-flash-image
-          choices:
+          choices: &edited_choices
             - index: 0
               finish_reason: stop
               message:
@@ -60,8 +63,13 @@ steps:
             cost: 0.0387243
     capture: [{name: edited_image, pointer: /body/data/0/b64_json}]
     compare: &edit_compare
-      headers: [content-type, x-litellm-response-cost, llm_provider-x-litellm-response-cost]
-      headers_present: [content-type]
+      headers: &edit_headers
+        - content-type
+        - x-litellm-response-cost
+        - llm_provider-x-litellm-response-cost
+        - x-ratelimit-remaining-requests
+        - llm_provider-x-ratelimit-remaining-requests
+      headers_present: *edit_headers
       upstream_headers: [authorization, content-type]
       body: whole
       ignore:
@@ -75,6 +83,26 @@ steps:
       body: *edit_body
     upstream: *edit_reply
     capture: [{name: short_image_tokens, pointer: /body/usage/input_tokens_details/image_tokens}]
+    compare: *edit_compare
+  # With the same provider headers, dropping usage.cost makes the text header the only reported price.
+  - name: edit-uses-provider-header-without-usage-cost
+    request: *edit_request
+    upstream:
+      - status: 200
+        headers: *provider_headers
+        body:
+          id: gen-openrouter-header-cost
+          object: chat.completion
+          created: 1700000600
+          model: google/gemini-2.5-flash-image
+          choices: *edited_choices
+          usage:
+            prompt_tokens: 270
+            completion_tokens: 1295
+            total_tokens: 1565
+            prompt_tokens_details: {image_tokens: 258}
+            completion_tokens_details: {image_tokens: 1290}
+    capture: [{name: header_priced_image, pointer: /body/data/0/b64_json}]
     compare: *edit_compare
   # the deployment path names the model, so the form carries none
   - name: deployment-path-edit
@@ -109,7 +137,7 @@ steps:
           - {name: "image[]", filename: second.jpg, content_type: image/jpeg, fixture: aggregator-media/second-source.jpg}
     upstream:
       - status: 200
-        headers: {content-type: application/json}
+        headers: {content-type: application/json, x-ratelimit-remaining-requests: "8"}
         body:
           id: gen-openrouter-rainbow
           object: chat.completion
@@ -147,7 +175,7 @@ steps:
           - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
     upstream:
       - status: 200
-        headers: {content-type: application/json}
+        headers: {content-type: application/json, x-ratelimit-remaining-requests: "7"}
         body:
           id: gen-openrouter-portrait
           object: chat.completion

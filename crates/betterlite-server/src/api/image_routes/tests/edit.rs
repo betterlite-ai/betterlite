@@ -1,3 +1,7 @@
+use betterlite_http_fixture::reply::reply as http_reply;
+use betterlite_http_fixture::server::serve;
+use rstest::rstest;
+
 use super::*;
 
 #[tokio::test]
@@ -202,11 +206,9 @@ async fn edit_discards_forged_headers() {
 // an OpenRouter chat reply with one inline image and the cost OpenRouter reports
 const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"images":[{"image_url":{"url":"data:image/png;base64,QUJD"}}]}}],"usage":{"prompt_tokens":20,"total_tokens":1310,"completion_tokens_details":{"image_tokens":1290},"prompt_tokens_details":{"image_tokens":8},"cost":0.0774}}"#;
 
-// an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params
-#[tokio::test]
-async fn openrouter_cost_headers() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
-    let base = format!("http://{}", listener.local_addr().expect("the address"));
+const HEADER_PRICED: &str = r#"{"choices":[{"message":{"images":[{"image_url":{"url":"data:image/png;base64,QUJD"}}]}}],"usage":{"prompt_tokens":20,"total_tokens":1310,"completion_tokens_details":{"image_tokens":1290}}}"#;
+
+fn openrouter_edit(base: &str) -> (Fixture, Request<Body>) {
     let config = load(&format!(
         "model_list:\n  - model_name: openrouter-image\n    litellm_params:\n      model: openrouter/google/gemini-2.5-flash-image\n      api_base: \"{base}/api/v1\"\n      api_key: sk-upstream\ngeneral_settings:\n  master_key: sk-test\n"
     ));
@@ -218,6 +220,53 @@ async fn openrouter_cost_headers() {
         ("image", Some("a.png"), "abc"),
     ];
     let request = edit_request("/v1/images/edits", &parts);
+    (fixture, request)
+}
+
+#[rstest]
+#[case::header_only(HEADER_PRICED, "0.25", Some("0.25"), "0.25")]
+#[case::exponent(HEADER_PRICED, "25e-2", Some("0.25"), "25e-2")]
+#[case::zero(HEADER_PRICED, "0", Some("0.0"), "0")]
+#[case::invalid(HEADER_PRICED, "unknown", None, "unknown")]
+#[case::usage_wins(OPENROUTER_REPLY, "0.25", Some("0.0774"), "0.0774")]
+#[tokio::test]
+async fn edit_provider_headers(
+    #[case] reply: &str,
+    #[case] price: &str,
+    #[case] gateway_cost: Option<&str>,
+    #[case] provider_cost: &str,
+) {
+    let headers = [
+        ("content-type", "application/json"),
+        ("x-ratelimit-remaining-requests", "9"),
+        ("x-litellm-response-cost", price),
+    ];
+    let serving = serve(http_reply("200 OK", &headers, reply), Duration::ZERO).unwrap();
+    let (fixture, request) = openrouter_edit(&format!("http://{}", serving.address));
+    let edited = answer(fixture.router.oneshot(request).await.unwrap()).await;
+    serving.finish().unwrap();
+    assert_eq!(edited.status, 200);
+    assert_eq!(edited.headers["x-ratelimit-remaining-requests"], "9");
+    assert_eq!(
+        edited.headers["llm_provider-x-ratelimit-remaining-requests"],
+        "9"
+    );
+    assert_eq!(
+        edited.headers["llm_provider-x-litellm-response-cost"],
+        provider_cost
+    );
+    assert_eq!(
+        header_of(&edited.headers, "x-litellm-response-cost").as_deref(),
+        gateway_cost
+    );
+}
+
+// an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params
+#[tokio::test]
+async fn openrouter_cost_headers() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let base = format!("http://{}", listener.local_addr().expect("the address"));
+    let (fixture, request) = openrouter_edit(&base);
     let (served, edited) = exchange(&fixture, &listener, request, (200, OPENROUTER_REPLY)).await;
     assert_eq!(edited.status, 200);
     let captured = served.expect("one provider call");

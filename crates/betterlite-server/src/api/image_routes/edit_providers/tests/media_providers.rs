@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::error::Error as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,6 +10,8 @@ use betterlite_http_fixture::server::serve;
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::openrouter_image::shared::{ImageConfigError, ImageHiddenParams};
 use betterlite_provider::api::image_contracts::edit::BaseImageEditConfig as _;
+use betterlite_provider::api::image_contracts::error::ImageContractError;
+use betterlite_provider::api::image_edit_http::error::ImageEditHttpError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 
 use super::super::edit;
@@ -49,6 +52,27 @@ async fn openrouter_edit_configs_answer_their_params() {
         ImageParams::from([(String::from("image_config"), body(r#"{"image_size":"4K"}"#))]);
     assert_eq!(config.map_openai_params(&mapped, model, false), mapped);
     assert!(!config.use_multipart_form_data());
+}
+
+#[tokio::test]
+async fn edit_keeps_contract_source() {
+    let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
+    let provider = OpenRouterEdits {
+        calls: &route,
+        outcome: Mutex::new(None),
+    };
+    let cause = ImageContractError::ApiBaseRequired;
+    let error = ImageEditHttpError::Config(EditFailure::from(cause));
+    let _mapped = provider.handler_failure(error);
+    {
+        let outcome = provider.outcome.lock().unwrap();
+        let failure = outcome.as_ref().unwrap().as_ref().unwrap_err();
+        let source = failure.source().unwrap();
+        assert_eq!(source.downcast_ref::<ImageContractError>(), Some(&cause));
+    }
+    let failure = provider.metadata(None).unwrap_err();
+    assert_eq!(failure.status, 500);
+    assert_eq!(failure.message, "api_base is required");
 }
 
 #[tokio::test]
