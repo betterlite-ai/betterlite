@@ -8,6 +8,7 @@ use crate::redis_cloud_auth::azure_http::AzureHttp;
 use async_trait::async_trait;
 use betterlite_azure::azure_client_secret::transport::Transport;
 use betterlite_azure::azure_username_password::transport::Transport as PasswordTransport;
+use betterlite_azure::oidc_exchange::transport::Transport as ExchangeTransport;
 use betterlite_core::api::messages_chat_content::{
     ChatTarget, error::ChatContentError, translate_messages,
 };
@@ -77,11 +78,12 @@ struct Request {
     #[serde(default)]
     stream: bool,
 }
+trait GrantHttp: Transport + PasswordTransport + ExchangeTransport {}
+impl<Client: Transport + PasswordTransport + ExchangeTransport> GrantHttp for Client {}
 struct Authorized {
     agent: RegisteredA2aAgent,
     server: Arc<ServerState>,
-    client: Arc<dyn Transport>,
-    password: Arc<dyn PasswordTransport>,
+    http: Arc<dyn GrantHttp>,
     environment: BTreeMap<String, String>,
 }
 impl A2aAgentLookup for Authorized {
@@ -160,8 +162,7 @@ async fn environment(
         agent: entry.clone(),
         environment: server.shared.live_secrets.environment.lock().await.clone(),
         server: Arc::clone(server),
-        client: Arc::<AzureHttp>::clone(&http),
-        password: http,
+        http,
     };
     let resolve = move || {
         let input = RegistryInput {

@@ -1,4 +1,4 @@
-use super::{Arc, Authorized, AzureHttp, Handle, SecretString};
+use super::{Arc, Authorized, GrantHttp, SecretString};
 use crate::redis_cloud_auth::azure_runtime::ProductionClock;
 use betterlite_azure::azure_client_secret::{
     ClientSecretInput, SecretResolver, provider::ProviderCache,
@@ -29,14 +29,10 @@ impl CallableTokenProvider for Issued {
         Ok(TokenReply::Text(self.0.clone()))
     }
 }
-fn unavailable<Error>(error: Error) -> SourceFailure
-where
-    UsernamePasswordError: From<Error>,
-{
-    let status = UsernamePasswordError::from(error).wire_status();
+fn unavailable<Error: Into<UsernamePasswordError>>(error: Error) -> SourceFailure {
     SourceFailure {
         class: "ClientAuthenticationError".to_owned(),
-        status,
+        status: error.into().wire_status(),
         message: "agent token unavailable".to_owned(),
     }
 }
@@ -50,7 +46,7 @@ impl CredentialSources for Authorized {
         };
         let settings = &self.server.config.sections;
         let mut providers = ProviderCache::new(
-            Arc::clone(&self.client),
+            Arc::<dyn GrantHttp>::clone(&self.http),
             Arc::new(ProductionClock),
             settings.azure_client_secret.clone(),
         );
@@ -72,7 +68,7 @@ impl CredentialSources for Authorized {
         let user = UsernamePasswordProvider::new(
             &input,
             Some(host),
-            Arc::clone(&self.password),
+            Arc::<dyn GrantHttp>::clone(&self.http),
             Arc::new(ProductionClock),
         )
         .map_err(unavailable)?;
@@ -86,14 +82,10 @@ impl CredentialSources for Authorized {
         NoSources.default_credential(scope)
     }
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
-        let http = AzureHttp {
-            runtime: Handle::current(),
-            client: self.server.shared.client.clone(),
-        };
         AzureOidcExchange::new(
             self.server.config.sections.azure_oidc_exchange.clone(),
             self.environment.clone(),
-            Arc::new(http),
+            Arc::<dyn GrantHttp>::clone(&self.http),
             Arc::new(ProductionClock),
         )
         .and_then(|exchange| exchange.token(input, self))

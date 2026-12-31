@@ -7,6 +7,7 @@ use super::{
 use crate::routes::tests::{empty_config, state_for};
 use betterlite_azure::azure_client_secret::transport::{HttpReply, HttpRequest, Transport};
 use betterlite_azure::azure_username_password::transport::{self, Transport as PasswordTransport};
+use betterlite_azure::oidc_exchange::transport as exchange;
 use betterlite_foundry::credentials::AZURE_AI_AGENTS_SCOPE;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
@@ -14,6 +15,15 @@ use std::io;
 use std::sync::Arc;
 
 struct Controlled;
+impl exchange::Transport for Controlled {
+    fn post_form(
+        &self,
+        _url: &str,
+        _form: &[(String, SecretString)],
+    ) -> io::Result<exchange::HttpReply> {
+        panic!("an explicit grant must not run an OIDC exchange")
+    }
+}
 fn reply(body: &str) -> HttpReply {
     HttpReply {
         status: 200,
@@ -78,8 +88,7 @@ async fn agent_client_secret_grant() {
         agent,
         server,
         environment: BTreeMap::new(),
-        client: Arc::new(Controlled),
-        password: Arc::new(Controlled),
+        http: Arc::new(Controlled),
     };
     let input = RegistryInput {
         agent_name: "support",
@@ -110,8 +119,7 @@ async fn agent_password_grant() {
             ("AZURE_CLIENT_SECRET".to_owned(), "host-secret".to_owned()),
             ("AZURE_TOKEN_CREDENTIALS".to_owned(), "prod".to_owned()),
         ]),
-        client: Arc::new(Controlled),
-        password: Arc::new(Controlled),
+        http: Arc::new(Controlled),
     };
     let token = resolver.token(&resolver.agent.litellm_params).unwrap();
     assert_eq!(token.expose_secret(), "issued");
