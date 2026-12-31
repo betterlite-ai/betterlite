@@ -33,8 +33,8 @@ use tower::ServiceExt as _;
 
 use super::super::listen;
 use super::{
-    CREATED, CREATED_PATH, FIELD, PATH, SECOND, STORED_SQL, create_request, database, drained,
-    fixture_writer, served_live, set_parallel_limit,
+    CREATED, CREATED_PATH, FIELD, PATH, SECOND, SECOND_PATH, STORED_SQL, create_request, database,
+    drained, fixture_writer, served_live, set_parallel_limit, stored,
 };
 use crate::app::pass_through::mount;
 use crate::app::pass_through::routes::deps::writes::{Writer, routes};
@@ -320,10 +320,13 @@ async fn a_pipe_cannot_hold_the_file_reader_open_during_shutdown(#[case] publish
     drained(&writer).await;
     drop(sender);
     assert!(!served_live(&writer.state, "/pipe"));
-    assert_eq!(
-        client.query(STORED_SQL, &[]).await.unwrap().len(),
-        usize::from(publishing)
-    );
+    assert!(!served_live(&writer.state, SECOND_PATH));
+    if publishing {
+        // The second endpoint has committed by the time the stored headers are checked.
+        assert!(stored(&store).await.contains(SECOND_PATH));
+    } else {
+        assert!(client.query(STORED_SQL, &[]).await.unwrap().is_empty());
+    }
     drop(client);
     fixture.close_async().await.unwrap();
 }

@@ -22,6 +22,7 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
 use betterlite_server_passthrough::langfuse_passthrough::{LoggingSettingsPort as _, SecretPort};
 use chrono::{DateTime, FixedOffset};
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tracing::subscriber::set_default;
@@ -132,6 +133,7 @@ async fn callback_source_precedence(#[case] data: &str, #[case] expected: Option
     let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secrets));
     let vars = adapter.callback_vars(&auth(data)).await;
 
+    assert_eq!(vars.as_ref().map(IndexMap::len), expected.map(|_| 1_usize));
     assert_eq!(
         vars.as_ref()
             .and_then(|values| values.get("langfuse_public_key"))
