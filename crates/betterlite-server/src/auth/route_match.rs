@@ -90,10 +90,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
     }
-    if let Some(response) = search_method_error(&route, request.method())
-        .or_else(|| credential_routes::method_error(&route, request.method()))
-        .or_else(|| vgw::method_error(&route, &request))
-    {
+    if let Some(response) = method_error(&route, &request) {
         return response;
     }
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
@@ -122,6 +119,12 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
     });
     dispatch_admitted(request, next, &route, &method, deadline).await
+}
+
+fn method_error(route: &str, request: &Request) -> Option<Response> {
+    search_method_error(route, request.method())
+        .or_else(|| credential_routes::method_error(route, request.method()))
+        .or_else(|| vgw::method_error(route, request))
 }
 
 enum Intake {
