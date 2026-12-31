@@ -80,7 +80,7 @@ USAGE: Final[dict[str, JsonValue]] = {
 AUTH_BODY: Final[dict[str, JsonValue]] = {
     "error": {
         "message": AUTH_TEXT, "type": "invalid_request_error",
-        "param": None, "code": "invalid_api_key",
+        "param": None, "code": "invalid_api_key", "session_token": "fixture-only",
     }
 }
 
@@ -921,6 +921,7 @@ def test_async_text_open_body(
     policy_server.status = status
     expected_body = PROVIDER_ERROR.copy()
     if status == CONNECTION_STATUS:
+        expected_body["message"] = "x" * 600_000
         upstream: dict[str, JsonValue] = {**expected_body, "access_token": "fixture-only"}
         response: dict[str, JsonValue] = {"error": upstream}
         policy_server.content = json.dumps(response).encode()
@@ -941,12 +942,11 @@ def test_async_text_open_body(
 @pytest.mark.parametrize(("status", "expected", "body"), [
     (BAD_REQUEST, ContextWindowExceededError, b'{"error":{"message":"exceed context limit"}}'),
     (429, RateLimitError, b"price: \xa3"),
+    (429, RateLimitError, b"price: \xa3 Bearer fixture-only"),
 ])
 def test_async_text_response(
-    policy_server: TextServer,
-    status: int,
-    expected: type[ContextWindowExceededError | RateLimitError],
-    body: bytes,
+    policy_server: TextServer, status: int,
+    expected: type[ContextWindowExceededError | RateLimitError], body: bytes,
 ) -> None:
     policy_server.status = status
     policy_server.content = body
@@ -957,10 +957,11 @@ def test_async_text_response(
         next_chunk(stream, asynchronous=True)
     error = raised.value
     assert error.response is not None
-    assert error.response.content == body
+    content = body.replace(b"Bearer fixture-only", b"REDACTED")
+    assert error.response.content == content
     assert error.response.headers["X-Request-ID"] == error.request_id == "req-42"
     if status != BAD_REQUEST:
-        assert error.body == error.response.text == "price: £"
+        assert error.body == error.response.text == content.decode("latin-1")
 
 def test_router_text_before_error() -> None:
     with closing(TextServer("stream failed", "hello")) as server:

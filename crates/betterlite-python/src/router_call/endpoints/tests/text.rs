@@ -912,5 +912,76 @@ async fn endpoint_text_stream_counts(
     server.finish().unwrap();
 }
 
+#[tokio::test]
+async fn endpoint_text_stream_latin1() {
+    let body = b"{\"error\":{\"message\":\"invalid price \xa3\",\"type\":\"vendor\",\"param\":\"prompt\",\"code\":\"invalid_value\"}}";
+    let head = format!(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json; charset=iso-8859-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut response = head.into_bytes();
+    response.extend_from_slice(body);
+    let server = serve(response, Duration::ZERO).unwrap();
+    let (_router, result) = routed_text_stream(server).await;
+    let payload = text_error_payload(&result.unwrap_err(), "invalid price");
+    assert_text_error(&payload, "BadRequestError", 400, "vendor");
+    let fields = payload.get("body").unwrap();
+    assert_eq!(
+        object_field(fields, "param").and_then(as_text),
+        Some("prompt")
+    );
+    assert_eq!(
+        object_field(fields, "code").and_then(as_text),
+        Some("invalid_value")
+    );
+    assert!(
+        payload
+            .get("message")
+            .and_then(as_text)
+            .unwrap()
+            .contains('\u{a3}')
+    );
+}
+
+#[rstest]
+#[case::opening(
+    serve(reply("429 Too Many Requests", &[("content-type", "text/plain")], "slow down"), Duration::ZERO).unwrap(),
+    429
+)]
+#[case::after_finish(
+    complete_sse(&text_stream_body("", true).replace("data: [DONE]", r#"data: {"error":{"message":"stream failed"}}"#)),
+    500
+)]
+#[tokio::test]
+async fn endpoint_text_stream_terminal_error(#[case] server: Serving, #[case] status: u16) {
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let mut args = text_args(server.address, TEXT_MODEL);
+    args.extend(arguments(
+        r#"{"stream":true,"acompletion":true,"stream_options":{"include_usage":true}}"#,
+    ));
+    let wire = RequestMap::from([("arguments".to_owned(), Json::Object(args))]);
+    let answer = direct_text(&session, convert(&wire).unwrap())
+        .await
+        .unwrap();
+    let (chunks, failure) = collect_direct(&session, answer).await;
+    server.finish().unwrap();
+    let error = failure.unwrap();
+    assert_eq!(error.status_code, Some(status));
+    if status == 429 {
+        assert!(chunks.is_empty());
+        assert_eq!(
+            error.response_content.as_deref(),
+            Some(b"slow down".as_slice())
+        );
+    } else {
+        let chunk: StreamChunk = serde_json::from_str(chunks.last().unwrap()).unwrap();
+        assert_eq!(
+            chunk.choices.last().unwrap().finish_reason.as_deref(),
+            Some("stop")
+        );
+        assert!(error.message.contains("stream failed"));
+    }
+}
+
 #[path = "../provider/text_options/tests.rs"]
 mod text;

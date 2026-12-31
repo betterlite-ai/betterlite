@@ -111,12 +111,10 @@ fn iteration_status(
 }
 
 fn stream_status(status: u16, headers: HeaderMap, bytes: &[u8]) -> StatusError {
-    let SdkError::Status(mut details) = sdk::stream_error(status, headers, bytes) else {
-        panic!("expected an SDK status error")
-    };
+    let mut details = StatusError::pending(status, headers, bytes);
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let _body = details.response(&session.redactor);
-    *details
+    details
 }
 
 fn status_error(status: u16, message: &str) -> TextCompletionFailure {
@@ -124,11 +122,8 @@ fn status_error(status: u16, message: &str) -> TextCompletionFailure {
     let body = format!(
         r#"{{"error":{{"message":"{message}","type":"vendor","param":"prompt","code":"invalid_value","metadata":{{"attempt":2}}}}}}"#
     );
-    TextCompletionFailure::Raw(sdk::stream_error(
-        status,
-        once(retry).collect(),
-        body.as_bytes(),
-    ))
+    let details = StatusError::pending(status, once(retry).collect(), body.as_bytes());
+    TextCompletionFailure::Raw(SdkError::Status(Box::new(details)))
 }
 
 fn wrapped_headers() -> TextCompletionFailure {
@@ -414,9 +409,10 @@ fn native_text_order() {
 #[test]
 fn duration_boundary() {
     assert_eq!(duration_error(None, 2.0), None);
-    assert_eq!(duration_error(Some(1.0), 0.9), None);
-    assert_eq!(duration_error(Some(1.0), 1.0), None);
-    let message = duration_error(Some(1.0), 1.1).unwrap();
+    let limit = Some(1.0_f64);
+    assert_eq!(duration_error(limit, 0.9), None);
+    assert_eq!(duration_error(limit, 1.0), None);
+    let message = duration_error(limit, 1.1).unwrap();
     assert_eq!(
         message,
         "Stream exceeded max streaming duration of 1.0s (elapsed 1.1s)"
@@ -485,11 +481,11 @@ fn stream_diagnostic() {
 #[case::last_redirect(399, "redirect")]
 #[case::deadline(408, "Request timed out.")]
 fn sdk_diagnostic(#[case] status: u16, #[case] message: &str) {
-    let error = if status == 408 {
-        sdk::status_error(status, HeaderMap::new(), message.as_bytes())
-    } else {
-        sdk::stream_error(status, HeaderMap::new(), message.as_bytes())
-    };
+    let error = sdk::status_error(status, HeaderMap::new(), message.as_bytes());
+    assert_eq!(
+        error.to_string(),
+        format!("Error code: {status} - {message}")
+    );
     let SdkError::Status(mut details) = error else {
         panic!("expected an SDK status error")
     };
@@ -517,7 +513,8 @@ fn iteration_status_traceback(#[case] asynchronous: bool) {
     let headers = once((SET_COOKIE, cookie)).collect();
     let body = br#"{"error":{"session_token":"fixture-only"}}"#;
     let failure = if asynchronous {
-        TextCompletionFailure::Raw(sdk::stream_error(401, headers, body))
+        let details = StatusError::pending(401, headers, body);
+        TextCompletionFailure::Raw(SdkError::Status(Box::new(details)))
     } else {
         let error = sdk::status_error(401, headers, body);
         TextCompletionFailure::Wrapped(TextCompletionError {
@@ -549,7 +546,8 @@ fn iteration_status_traceback(#[case] asynchronous: bool) {
 fn iteration_status_content(#[case] mime: &str, #[case] bytes: &[u8], #[case] expected: &str) {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let headers = once((CONTENT_TYPE, HeaderValue::from_str(mime).unwrap())).collect();
-    let failure = TextCompletionFailure::Raw(sdk::stream_error(429, headers, bytes));
+    let details = StatusError::pending(429, headers, bytes);
+    let failure = TextCompletionFailure::Raw(SdkError::Status(Box::new(details)));
     let payload = refused(failure, &NAMED, &session.redactor).1;
     assert_failure(&payload, "RateLimitError", 429);
     assert!(payload.message.contains(expected));
@@ -589,7 +587,8 @@ fn provider_body(fields: &str) -> Vec<u8> {
 fn iteration_status_body(#[case] mime: &str, #[case] bytes: &[u8], #[case] expected: Option<&str>) {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let headers: HeaderMap = once((CONTENT_TYPE, HeaderValue::from_str(mime).unwrap())).collect();
-    let error = sdk::stream_error(429, headers.clone(), bytes);
+    let pending = StatusError::pending(429, headers.clone(), bytes);
+    let error = SdkError::Status(Box::new(pending));
     assert!(!format!("{error:?}").contains("fixture-only"));
     assert!(!error.to_string().contains("fixture-only"));
     let failure = TextCompletionFailure::Raw(error);
@@ -629,7 +628,8 @@ fn iteration_status_body(#[case] mime: &str, #[case] bytes: &[u8], #[case] expec
 fn iteration_status_redaction(#[case] status: u16) {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let body = br#"{"error":{"access_token":"fixture-only","code":"busy","param":"prompt","metadata":{"attempt":2}}}"#;
-    let failure = TextCompletionFailure::Raw(sdk::stream_error(status, HeaderMap::new(), body));
+    let details = StatusError::pending(status, HeaderMap::new(), body);
+    let failure = TextCompletionFailure::Raw(SdkError::Status(Box::new(details)));
     let payload = refused(failure, &NAMED, &session.redactor).1;
     let expected =
         r#"{"access_token":"REDACTED","code":"busy","param":"prompt","metadata":{"attempt":2}}"#;

@@ -100,17 +100,16 @@ pub enum ParsedCompletion {
 
 // The transport already limits the body. Logging's aggregate work limit would discard large messages.
 fn scrub_value(value: &mut Value, keys: &SensitiveDataMasker, redactor: &Redactor) {
+    let scrub = |item: &mut Value| scrub_value(item, keys, redactor);
     match value {
         Value::Object(fields) => fields.iter_mut().for_each(|(key, field)| {
             if !field.is_null() && keys.is_sensitive_key(key, &[]) {
                 *field = Value::String(REDACTED.to_owned());
             } else {
-                scrub_value(field, keys, redactor);
+                scrub(field);
             }
         }),
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|item| scrub_value(item, keys, redactor)),
+        Value::Array(items) => items.iter_mut().for_each(scrub),
         Value::String(text) => *text = redactor.redact_string(text),
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
@@ -138,12 +137,21 @@ fn charset(headers: &HeaderMap) -> Option<&'static Encoding> {
 
 impl StatusError {
     // The SDK's string slot carries one code point per octet until the stream's redactor is available.
-    fn diagnostic(&self) -> &str {
-        if self.message.starts_with('\0') {
-            REDACTED
-        } else {
-            &self.message
+    #[must_use]
+    pub fn pending(status: u16, headers: HeaderMap, body: &[u8]) -> Self {
+        Self {
+            status: Some(status),
+            message: format!("\0{}", decode_latin1(body)),
+            headers,
+            error_type: None,
+            param: None,
+            code: None,
         }
+    }
+    fn diagnostic(&self) -> &str {
+        self.message
+            .strip_prefix('\0')
+            .map_or(self.message.as_str(), |_| REDACTED)
     }
 
     pub fn response(&mut self, redactor: &Redactor) -> (Vec<u8>, Json) {
@@ -172,27 +180,13 @@ impl StatusError {
 
 #[must_use]
 pub fn status_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
-    let mut error = stream_error(status, headers, body);
-    if let SdkError::Status(details) = &mut error {
-        if let Ok(redactor) = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH) {
-            let _body = details.response(&redactor);
-        } else {
-            REDACTED.clone_into(&mut details.message);
-        }
+    let mut details = StatusError::pending(status, headers, body);
+    if let Ok(redactor) = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH) {
+        let _body = details.response(&redactor);
+    } else {
+        REDACTED.clone_into(&mut details.message);
     }
-    error
-}
-
-#[must_use]
-pub fn stream_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
-    SdkError::Status(Box::new(StatusError {
-        status: Some(status),
-        message: format!("\0{}", decode_latin1(body)),
-        headers,
-        error_type: None,
-        param: None,
-        code: None,
-    }))
+    SdkError::Status(Box::new(details))
 }
 
 // LiteLLM maps an httpx deadline or connect timeout to a 408, streamed or buffered.
@@ -240,7 +234,11 @@ impl RawCompletion {
             }
             error.extend(bytes);
         }
-        Err(stream_error(status, headers, &error))
+        if status >= 400 {
+            let pending = StatusError::pending(status, headers, &error);
+            return Err(SdkError::Status(Box::new(pending)));
+        }
+        Err(status_error(status, headers, &error))
     }
 
     pub fn parse(self) -> Result<ParsedCompletion, SdkError> {

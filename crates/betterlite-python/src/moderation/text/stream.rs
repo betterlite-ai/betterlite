@@ -70,16 +70,12 @@ pub(super) fn refused(
     let mapped = provider_failure(&RawSource::Stream(&error), named, redactor);
     let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
     payload.provider_status = status;
-    set_headers(&mut payload, error);
-    (mapped, Box::new(payload))
-}
-
-fn set_headers(payload: &mut NativeTextErrorPayload, error: TextCompletionError) {
     if let Some(headers) = status_headers(&error) {
         payload.set_headers(headers);
     } else {
         payload.response_headers = error.headers.map(|fields| fields.0.into_iter().collect());
     }
+    (mapped, Box::new(payload))
 }
 
 // The inner stream maps the raw failure as text-completion-openai, then handler.py's OpenAIError hands that status to the caller's mapping
@@ -109,7 +105,7 @@ pub(super) fn caught(
     let class = mid_stream_failure(*mapped.0, String::new(), first, named.model, provider).class;
     let status = class.metadata().status_code;
     let mut payload = remap(named, redactor, status, class_message(&class));
-    payload.provider_status = provider_status(error.status).or(repeated.then_some(500));
+    payload.provider_status = provider_status(error.status).or_else(|| repeated.then_some(500));
     payload
 }
 
@@ -218,15 +214,15 @@ impl Reader {
             let output = &mut self.output;
             let usage = self.include_usage;
             match result.and_then(|part| output.push(part, usage, &facts).map_err(Failure::from)) {
-                Ok(None) => continue,
+                Ok(None) => {}
                 Ok(Some(chunk)) => break Some(chunk),
-                Err(error) => {
-                    let Some(last) = self.output.finish.take() else {
-                        self.source = Source::Done;
-                        return Err(error);
-                    };
+                Err(error) if output.finish.is_some() => {
                     self.source = Source::Failed(error);
-                    break Some(last);
+                    break output.finish.take();
+                }
+                Err(error) => {
+                    self.source = Source::Done;
+                    return Err(error);
                 }
             }
         };
