@@ -30,9 +30,9 @@ pub(super) enum OpenRouterCallError {
 }
 
 // OpenRouterImageGenerationConfig behind B2450's handler; its reply's hidden params wait in kept for the route's cost header
-pub(super) struct OpenRouterGeneration<'call> {
-    auth: ImageHeaders,
-    kept: &'call Mutex<Option<Kept>>,
+pub(in crate::api::image_routes::operations) struct OpenRouterGeneration<'call> {
+    pub(in crate::api::image_routes::operations) auth: ImageHeaders,
+    pub(in crate::api::image_routes::operations) kept: &'call Mutex<Option<Kept>>,
 }
 
 impl BaseImageGenerationConfig for OpenRouterGeneration<'_> {

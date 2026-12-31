@@ -1,11 +1,68 @@
 #![cfg(test)]
 
+use std::sync::Mutex;
+
+use betterlite_core::api::image_edit_call::send::ImageEditProvider as _;
+use betterlite_provider::api::image_contracts::edit::BaseImageEditConfig as _;
+
+use super::super::openrouter::{OpenRouterEdit, OpenRouterEdits};
 use super::{
-    Json, OPENAI_ANSWER, OPENAI_REPLY, answering, body, edited, field, loaded, one_image, parsed,
-    reads, recorded,
+    ImageHeaders, ImageParams, Json, OPENAI_ANSWER, OPENAI_REPLY, answering, body, edited, field,
+    loaded, one_image, parsed, reads, recorded,
 };
 
 const OPENROUTER_MODEL: &str = "openrouter/google/gemini-2.5-flash-image";
+
+// no handler asks these for their params or form choice, since the options were mapped before the send; both still answer LiteLLM's list, JSON, and what they are given
+#[tokio::test]
+async fn openrouter_edit_configs_answer_their_params() {
+    let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
+    let kept = Mutex::new(None);
+    let provider = OpenRouterEdits {
+        calls: &route,
+        kept: &kept,
+    };
+    let model = "google/gemini-2.5-flash-image";
+    assert_eq!(
+        provider.supported_openai_params(model),
+        ["size", "quality", "n"]
+    );
+    assert!(!provider.use_multipart_form_data());
+    let config = OpenRouterEdit {
+        body: ImageParams::new(),
+        auth: ImageHeaders::new(),
+        url: String::new(),
+        kept: &kept,
+    };
+    assert_eq!(
+        config.get_supported_openai_params(model),
+        ["size", "quality", "n"]
+    );
+    let mapped =
+        ImageParams::from([(String::from("image_config"), body(r#"{"image_size":"4K"}"#))]);
+    assert_eq!(config.map_openai_params(&mapped, model, false), mapped);
+    assert!(!config.use_multipart_form_data());
+}
+
+// a reply that does not fit OpenRouter's shape answers OpenRouterException with the transform's message
+#[tokio::test]
+async fn edit_route_openrouter_edit_reply_error_keeps_the_transform_message() {
+    let serving = answering(r#"{"choices":"none"}"#);
+    let base = format!("http://{}/api/v1", serving.address);
+    let config = loaded(OPENROUTER_MODEL, Some(&base), Some("sk-openrouter"));
+    let (route, _reader) = recorded(&config, &[]);
+    let Err(failure) = edited(&route, &one_image()).await else {
+        panic!("the reply does not fit");
+    };
+    assert!(
+        failure
+            .message
+            .contains("Error transforming OpenRouter image edit response: choices: invalid type: a string, expected a list"),
+        "{}",
+        failure.message
+    );
+    serving.finish().expect("the request");
+}
 // an edit reply whose prompt counts the input image's tokens, with the cost and its details OpenRouter reports
 const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"role":"assistant","images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}}]}}],"usage":{"prompt_tokens":20,"total_tokens":1310,"completion_tokens_details":{"image_tokens":1290},"prompt_tokens_details":{"image_tokens":8},"cost":2,"cost_details":{"upstream_inference_cost":1.5}}}"#;
 

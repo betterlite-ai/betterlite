@@ -15,8 +15,7 @@ use betterlite_openai::api::image_contracts::records::{
 };
 use betterlite_openai::openrouter_chat::error::OpenRouterError;
 use betterlite_openai::openrouter_image::edit::{
-    MULTIPART_FORM_DATA, SourceImage, complete_url, request_body, transform_response,
-    validate_environment,
+    SourceImage, complete_url, request_body, transform_response, validate_environment,
 };
 use betterlite_openai::openrouter_image::shared::SUPPORTED_PARAMS;
 use betterlite_provider::api::image_contracts::edit::{
@@ -46,7 +45,7 @@ impl ImageEditProvider for OpenRouterEdits<'_> {
     }
 
     fn use_multipart_form_data(&self) -> bool {
-        MULTIPART_FORM_DATA
+        false
     }
 
     fn map_edit_options(
@@ -165,11 +164,11 @@ impl From<OpenRouterEditError> for ImageEditError {
 }
 
 // the body, Authorization and URL OpenRouterImageEditConfig built before the handler ran
-struct OpenRouterEdit<'call> {
-    body: ImageParams,
-    auth: ImageHeaders,
-    url: String,
-    kept: &'call Mutex<Option<ImageEditResult>>,
+pub(super) struct OpenRouterEdit<'call> {
+    pub(super) body: ImageParams,
+    pub(super) auth: ImageHeaders,
+    pub(super) url: String,
+    pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
 }
 
 impl BaseImageEditConfig for OpenRouterEdit<'_> {
@@ -229,6 +228,6 @@ impl BaseImageEditConfig for OpenRouterEdit<'_> {
     }
 
     fn use_multipart_form_data(&self) -> bool {
-        MULTIPART_FORM_DATA
+        false
     }
 }

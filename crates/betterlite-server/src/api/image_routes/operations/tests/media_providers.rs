@@ -1,11 +1,40 @@
 #![cfg(test)]
 
+use std::sync::Mutex;
+
+use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams};
+use betterlite_provider::api::image_contracts::generation::BaseImageGenerationConfig as _;
 use rstest::rstest;
 
+use super::super::generic::openrouter::OpenRouterGeneration;
 use super::{
     BTreeMap, IndexMap, Json, OPENAI_ANSWER, OPENAI_REPLY, answering, assert_field, body, calls,
     generated, loaded, parsed, reads, recorded, sized,
 };
+
+// the handler never asks the config for its params, since the route's mapper ran first; the config still answers LiteLLM's list and keeps what it is given
+#[test]
+fn openrouter_generation_config_answers_its_params() {
+    let kept = Mutex::new(None);
+    let config = OpenRouterGeneration {
+        auth: ImageHeaders::new(),
+        kept: &kept,
+    };
+    let model = "google/gemini-2.5-flash-image";
+    assert_eq!(
+        config.get_supported_openai_params(model),
+        ["size", "quality", "n"]
+    );
+    let given = ImageParams::from([(String::from("size"), Json::Text(String::from("1792x1024")))]);
+    let mapped = ImageParams::from([(
+        String::from("image_config"),
+        body(r#"{"aspect_ratio":"16:9"}"#),
+    )]);
+    assert_eq!(
+        config.map_openai_params(&given, mapped.clone(), model, false),
+        mapped
+    );
+}
 
 // a chat completion carrying one inline image and one link, with the image tokens and the cost OpenRouter reports
 const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"role":"assistant","content":"","images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}},{"type":"image_url","image_url":{"url":"https://example.test/shore.png"}}]}}],"usage":{"prompt_tokens":12,"completion_tokens":1290,"total_tokens":1302,"completion_tokens_details":{"image_tokens":1290},"cost":0.0774}}"#;

@@ -40,7 +40,7 @@ use super::seam::{
 mod aiml;
 mod dashscope;
 mod fal;
-mod openrouter;
+pub(super) mod openrouter;
 mod recraft;
 mod runway;
 mod stability;
