@@ -186,34 +186,29 @@ fn an_unsupported_provider_keeps_litellms_message() {
     assert_eq!(rig.handler.calls().len(), 0);
 }
 
-fn edenai_reports_the_selection_message() {
+fn edenai_requests_its_own_adapter() {
     let rig = Rig::new(Reply::Done(video("video_1")), &[VideoConfigTag::OpenAi]);
     let kwargs = base_kwargs();
     let mut request = call("video_1", "extend it", "8", &kwargs);
     request.custom_llm_provider = Some("edenai");
     let deps = rig.deps(None);
     let Err(failure) = video_extension(&deps, &request) else {
-        panic!("edenai has no video config yet");
+        panic!("the fixture only installs OpenAI");
     };
     assert!(matches!(
         failure.error,
-        VideoExtensionCallError::Selection(_)
+        VideoExtensionCallError::ProviderConfigMissing { .. }
     ));
-    let context = connection(&failure.class);
-    assert!(
-        context
-            .message
-            .contains("no video config is installed for 'edenai'"),
-        "the selector's message survives: {}",
-        context.message
-    );
-    assert_eq!(context.provider.as_deref(), Some("edenai"));
+    let ErrorClass::BadRequest(details) = &failure.class else {
+        panic!("a missing adapter answers 400");
+    };
     assert_eq!(
-        context.model.as_deref(),
-        Some(""),
-        "model is the empty string"
+        details.message,
+        "video extension is not supported for edenai"
     );
-    assert_eq!(rig.handler.calls().len(), 0);
+    assert_eq!(details.provider.as_deref(), Some("edenai"));
+    assert_eq!(rig.configs.asked(), vec![VideoConfigTag::EdenAi]);
+    assert!(rig.handler.calls().is_empty());
 }
 
 fn a_handler_provider_error_keeps_its_status() {
@@ -416,7 +411,7 @@ fn a_missing_caller_config_is_unsupported() {
     an_unsupported_provider_keeps_litellms_message
 )]
 #[case::a_missing_caller_config_is_unsupported(a_missing_caller_config_is_unsupported)]
-#[case::edenai_reports_the_selection_message(edenai_reports_the_selection_message)]
+#[case::edenai_requests_its_own_adapter(edenai_requests_its_own_adapter)]
 #[case::a_handler_provider_error_keeps_its_status(a_handler_provider_error_keeps_its_status)]
 #[case::a_handler_field_type_error_is_a_value_error(a_handler_field_type_error_is_a_value_error)]
 #[case::the_sync_path_refuses_a_pending_future(the_sync_path_refuses_a_pending_future)]

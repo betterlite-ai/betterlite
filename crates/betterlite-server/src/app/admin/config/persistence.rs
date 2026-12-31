@@ -23,6 +23,7 @@ use betterlite_server_ops::{
     config_fields::{ConfigFieldState, records::GENERAL_SETTINGS},
     signup_defaults_routes::state::SettingsSource as _,
 };
+use deadpool_postgres::Client;
 
 use crate::state::{
     ServerState,
@@ -160,6 +161,21 @@ struct FieldWriter {
 
 #[async_trait]
 impl ConfigStateDatabase for FieldWriter {
+    async fn field_session(&self) -> Result<Option<Client>, ConfigStateError> {
+        self.inner.field_session().await
+    }
+
+    async fn invalidate_general(&self) {
+        self.inner.invalidate_general().await;
+    }
+
+    fn publish_general(&self, row: &ConfigMap) {
+        self.policy.field_revision.fetch_add(1, Ordering::Release);
+        self.policy
+            .general()
+            .apply_db_row(DbRow::GeneralSettings, row.clone());
+    }
+
     async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
         self.inner.insert_config(rows).await?;
         self.policy.field_revision.fetch_add(1, Ordering::Release);

@@ -229,7 +229,7 @@ async fn shared_cooldown_backfill() {
 }
 
 #[tokio::test]
-async fn promotion_uses_reader_clock() {
+async fn skewed_cooldown_clocks() {
     let rows = [private("emb", "one"), private("other", "two")].join("\n");
     let (_redis, reader, mut writer) = replicas(&rows, None).await;
     cool(&writer, "one", 4.0_f64).await;
@@ -248,7 +248,10 @@ async fn promotion_uses_reader_clock() {
         cache.local_expiries(&ids).unwrap(),
         [Some(4.0_f64), Some(42.0_f64)]
     );
-    exhausted(&reader, "emb", "4", COOLING).await;
+    // The unrelated record's later timestamp must not prune the named entry when its TTL is corrected.
+    let second = exhausted(&reader, "emb", "4", COOLING).await;
+    assert!(second.contains(r#"cooldown_list=["one", "two"]"#));
+    assert_eq!(cache.local_expiries(&ids[..1]).unwrap(), [Some(4.0_f64)]);
 }
 
 #[rstest]
