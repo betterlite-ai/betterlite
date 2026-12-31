@@ -239,12 +239,8 @@ impl ProviderOrigin {
         model: &str,
         include_usage: bool,
     ) -> Result<Option<Json>, ChunkError> {
-        typed_frame(
-            event,
-            model,
-            include_usage,
-            &mut self.usage.lock().unwrap_or_else(PoisonError::into_inner),
-        )
+        let mut usage = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
+        typed_frame(event, model, include_usage, &mut usage)
     }
 }
 
@@ -252,6 +248,7 @@ pub(crate) struct Projected {
     pub(crate) chunk: Chunk,
     pub(crate) extensions: Vec<JsonObject>,
     pub(crate) provider_fields: Option<JsonObject>,
+    pub(crate) root: JsonObject,
 }
 
 impl Projected {
@@ -280,7 +277,7 @@ impl Projected {
             }
             delta.extend(extension);
         }
-        reply.extend(trace);
+        reply.extend(trace.into_iter().chain(self.root.drain(..)));
         if let Some(fields) = metadata {
             reply.insert(provider.to_owned(), Json::Object(fields));
         }

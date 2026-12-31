@@ -20,8 +20,11 @@ use betterlite_streaming::stream_chunk_shaping::{
 };
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
+use root_fields::lift;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Number;
+mod root_fields;
+mod tests;
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
     id: Option<String>,
@@ -268,12 +271,7 @@ pub(crate) fn parse_body(
     include_usage: bool,
 ) -> Result<Option<Projected>, ChunkError> {
     let mut extensions = Vec::new();
-    let supplied = body.shift_remove("provider_specific_fields");
-    let provider_fields = if let Some(Json::Object(fields)) = supplied {
-        Some(fields)
-    } else {
-        None
-    };
+    let (provider_fields, root) = lift(&mut body);
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for delta in choices.iter_mut().filter_map(delta_fields) {
             extensions.push(extensions_of(delta));
@@ -287,6 +285,7 @@ pub(crate) fn parse_body(
         chunk,
         extensions,
         provider_fields,
+        root,
     }))
 }
 pub(crate) fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
