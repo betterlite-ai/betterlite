@@ -62,8 +62,7 @@ pub(super) async fn pin_state<'call>(
     scan.upstream_credential_names
         .extend(server.fields.extra_headers.iter().flatten().cloned());
     let base = list_state(Arc::clone(ports), Some(auth));
-    let shared = &scan.client_side_auth_header_name;
-    let credential = credentials::resolve(headers, server, shared)?;
+    let credential = credentials::resolve(headers, server, &scan)?;
     let pinning = Pinning {
         inner: base.ports,
         raw: credentials::raw(headers),
@@ -80,12 +79,15 @@ pub(super) async fn pin_state<'call>(
     })
 }
 
-pub(super) async fn fetch<H: GuardrailHook + Send + Sync>(
+pub(super) async fn fetch<H>(
     state: &ToolListState<Pinning, H>,
     server: &MCPServer,
     request: &Parts,
     auth: &Auth,
-) -> Result<BTreeMap<String, PinnedMCPTool>, ToolListError> {
+) -> Result<BTreeMap<String, PinnedMCPTool>, ToolListError>
+where
+    H: GuardrailHook + Send + Sync,
+{
     let base_url = RequestHost::read(&request.uri, &request.headers).base_url("");
     let peer = request
         .extensions

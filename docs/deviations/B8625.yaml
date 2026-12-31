@@ -6,4 +6,7 @@ deviations:
   - what: Pinning excludes credential headers from guardrail metadata using both the live registry and the server selected for discovery.
     why: A registry update can remove a header name after the request selects its server. The original request can still contain that credential, so consulting only the updated registry could expose it to hooks.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L958-L978
+  - what: MCP tool pinning skips the proxy admission credential when selecting upstream headers and keeps a separately supplied Authorization value.
+    why: When the shared MCP header is Authorization, forwarding it unchanged can disclose the caller's proxy master key to the MCP server.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L1383-L1390
 kept_bugs: []

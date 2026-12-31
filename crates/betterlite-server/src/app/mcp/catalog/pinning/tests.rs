@@ -15,13 +15,16 @@ use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp_stored_contracts::{JsonValue, MCPAuth};
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_base::credential_headers::REDACTED_VALUE;
 use betterlite_server_mcp::mcp::catalog_guard::guard::{
     GuardrailCallContext, GuardrailFailure, GuardrailHook,
 };
 use betterlite_server_mcp::mcp::catalog_views::ports::CatalogHealth as _;
-use betterlite_server_mcp::mcp::submission_review::{RegistryReload as _, RegistryView as _};
+use betterlite_server_mcp::mcp::submission_review::{
+    CatalogFetcher as _, RegistryReload as _, RegistryView as _,
+};
 use rmcp::{
     RoleServer, ServerHandler,
     model::{
@@ -43,7 +46,9 @@ use crate::api::mcp_rest_tools::{ScanSettings, ToolListState};
 use crate::app::mcp::catalog::{Catalog, services};
 use crate::app::mcp::state::McpState;
 use crate::app::tests::master_key_config;
+use crate::auth::failures::stage_failure_response;
 use crate::routes::tests::state_for;
+use crate::virtual_key_auth::authorize;
 
 struct Docs;
 
@@ -278,6 +283,70 @@ fn check_metadata(hook: &Scan, scenario: Scenario) {
     assert_eq!(metadata, expected);
 }
 
+#[rstest]
+#[case::admission(None, "Bearer sk-master", None)]
+#[case::separate(Some("x-litellm-api-key"), "Bearer upstream", Some("Bearer upstream"))]
+#[case::repeated_key(Some("x-litellm-api-key"), "bearer sk-master", None)]
+#[case::normalized_key(Some("x-litellm-api-key"), "BEARER  sk-master", None)]
+#[case::bare_key(Some("x-litellm-api-key"), "sk-master", None)]
+#[case::custom(Some("x-proxy-key"), "Bearer upstream", Some("Bearer upstream"))]
+#[case::server_header(
+    Some("x-mcp-docs-authorization"),
+    "Bearer upstream",
+    Some("Bearer upstream")
+)]
+#[tokio::test]
+async fn pin_separates_authorization(
+    #[case] proxy_header: Option<&str>,
+    #[case] authorization: &str,
+    #[case] expected: Option<&str>,
+) {
+    let mut config = master_key_config();
+    config.sections.mcp_client_side_auth.header_name = "Authorization".to_owned();
+    let mut request =
+        HttpRequest::post("/v1/mcp/server/docs/pin").header("authorization", authorization);
+    if let Some(name) = proxy_header {
+        request = request.header(name, "Bearer sk-master");
+        if name != "x-litellm-api-key" {
+            config.sections.auth_headers.custom_key_header_name = Some(name.to_owned());
+        }
+    }
+    let state = state_for(&config);
+    let catalog = services(&state, &McpState::shared(&state));
+    let seen = Upstream::default();
+    let mut tasks = JoinSet::new();
+    let row = docs_server(Arc::clone(&seen), &mut tasks).await;
+    let server = register_docs(&catalog, row, Scenario::Configured).await;
+    let incoming = request
+        .extension(Arc::clone(&state))
+        .body(Body::empty())
+        .unwrap();
+    let master = config.general_settings.master_key;
+    let Ok(admitted) = Box::pin(authorize(state, master, incoming, stage_failure_response)).await
+    else {
+        panic!("proxy admission failed");
+    };
+    let (parts, _body) = admitted.into_parts();
+    let caller = parts.extensions.get::<AuthContext>().unwrap();
+    let auth = caller.principal.source_key.0.as_ref().unwrap();
+    let tools = catalog.fetch_pinnable(&server, &parts, auth).await.unwrap();
+    tasks.shutdown().await;
+    assert!(tools.contains_key("lookup"));
+    check_authorization(&seen, expected);
+}
+
+fn check_authorization(seen: &Upstream, expected: Option<&str>) {
+    let requests = seen.lock().unwrap();
+    assert!(!requests.is_empty());
+    assert!(requests.iter().all(|headers| {
+        headers
+            .get_all("authorization")
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .eq(expected)
+    }));
+}
+
 #[tokio::test]
 async fn pin_listing_uses_stored_oauth_extras_from_the_rest_port() {
     let state = state_for(&master_key_config());
@@ -405,7 +474,7 @@ fn pin_decodes_server_credentials_as_latin1_and_canonicalizes_authorization() {
         "x-mcp-docs-authorization",
         HeaderValue::from_bytes(b"Bearer token-\xe9").unwrap(),
     );
-    let selected = credentials::resolve(&headers, &server, "x-mcp-auth").unwrap();
+    let selected = credentials::resolve(&headers, &server, &ScanSettings::default()).unwrap();
     let Some(AuthValue::Headers(fields)) = selected else {
         panic!("missing server credentials");
     };
@@ -430,7 +499,8 @@ fn pin_auth_ignores_routing_headers_and_unprefixed_extras() {
         .header("x-docs-token", "caller")
         .body(Body::empty())
         .unwrap();
-    let selected = credentials::resolve(request.headers(), &server, "x-mcp-auth").unwrap();
+    let selected =
+        credentials::resolve(request.headers(), &server, &ScanSettings::default()).unwrap();
     assert!(selected.is_none());
 }
 

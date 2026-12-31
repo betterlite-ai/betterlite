@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
+use betterlite_auth::bearer_credentials::get_bearer_token;
 use betterlite_mcp::client_auth_headers::lookup::{ServerAuthHeaders, lookup_server_auth};
-use betterlite_mcp::credentials::AuthValue;
+use betterlite_mcp::credentials::{AuthValue, strip_auth_scheme};
 use betterlite_mcp::registry_reload::ports::ToolListError as ListFailure;
 use betterlite_mcp::request_headers::client_headers::{
     AUTHORIZATION_HEADER, MCP_ACCESS_GROUPS_HEADER,
@@ -11,10 +12,12 @@ use betterlite_mcp::request_headers::raw_headers::DuplicateAuthorization;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_base::credential_headers::{CREDENTIAL_HEADER_NAMES, REDACTED_VALUE};
 use betterlite_server_mcp::mcp::submission_review::CatalogFetchError;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
 use crate::api::mcp_rest_tools::ScanSettings;
+use crate::auth::auth_cached_sessions::session;
+use crate::key_headers::extract_key;
 
 #[derive(Debug, Error)]
 enum CredentialError {
@@ -46,14 +49,39 @@ fn server_field(name: &HeaderName) -> Option<(&str, &str)> {
     Some((alias, upstream))
 }
 
-fn server_headers(headers: &HeaderMap) -> ServerAuthHeaders {
+fn admission_key(headers: &HeaderMap, scan: &ScanSettings) -> Option<SecretString> {
+    // The resolved master identity carries an alias, so compare against the key selected at intake.
+    let Some(name) = &scan.custom_key_header_name else {
+        return extract_key(headers);
+    };
+    let value = secret(headers.get(name)?);
+    Some(get_bearer_token(value.expose_secret()).unwrap_or(value))
+}
+
+fn upstream_secret(value: &HeaderValue, admission: Option<&SecretString>) -> Option<SecretString> {
+    let candidate = secret(value);
+    let text = candidate.expose_secret();
+    // MCP accepts mixed-case bearer schemes and extra whitespace that proxy admission does not.
+    let bearer = SecretString::from(strip_auth_scheme(text.trim(), "Bearer"));
+    if session(Some(&candidate), admission)
+        || session(Some(&bearer), admission)
+        || session(get_bearer_token(text).as_ref(), admission)
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
+fn server_headers(headers: &HeaderMap, admission: Option<&SecretString>) -> ServerAuthHeaders {
     let mut servers = ServerAuthHeaders::new();
     for (name, value) in headers {
-        if let Some((alias, key)) = server_field(name) {
+        if let Some((alias, key)) = server_field(name)
+            && let Some(upstream) = upstream_secret(value, admission)
+        {
             servers
                 .entry(alias.to_owned())
                 .or_default()
-                .insert(key.to_owned(), secret(value));
+                .insert(key.to_owned(), upstream);
         }
     }
     servers
@@ -62,7 +90,7 @@ fn server_headers(headers: &HeaderMap) -> ServerAuthHeaders {
 pub(super) fn resolve(
     headers: &HeaderMap,
     server: &MCPServer,
-    shared: &str,
+    scan: &ScanSettings,
 ) -> Result<Option<AuthValue>, CatalogFetchError> {
     if headers
         .get_all(header::AUTHORIZATION)
@@ -78,7 +106,8 @@ pub(super) fn resolve(
             ))),
         });
     }
-    let per_server = server_headers(headers);
+    let admission = admission_key(headers, scan);
+    let per_server = server_headers(headers, admission.as_ref());
     let fields = &server.fields;
     let selected = lookup_server_auth(
         &per_server,
@@ -87,10 +116,10 @@ pub(super) fn resolve(
         fields.access_groups.as_deref().unwrap_or_default(),
     );
     // Headers.get selects the first occurrence, before the REST request collapses duplicates.
-    Ok(selected
-        .cloned()
-        .map(AuthValue::Headers)
-        .or_else(|| headers.get(shared).map(secret).map(AuthValue::Text)))
+    Ok(selected.cloned().map(AuthValue::Headers).or_else(|| {
+        let value = headers.get(&scan.client_side_auth_header_name)?;
+        upstream_secret(value, admission.as_ref()).map(AuthValue::Text)
+    }))
 }
 
 fn reserved(name: &str, scan: &ScanSettings) -> bool {
