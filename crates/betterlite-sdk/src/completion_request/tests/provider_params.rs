@@ -91,7 +91,8 @@ fn standard_names_are_not_searched_for_credentials() {
         params: params(&format!(
             r#"{{"prompt_cache_key":"c",{schema},"API-KEY":"s3cr3t","max_tokens":5}}"#
         )),
-        ..PreparedOptionalParams::default()
+        credentials: Vec::new(),
+        dropped_fields: Vec::new(),
     };
     let before = options.params.clone();
     options.seal_credentials().unwrap();
