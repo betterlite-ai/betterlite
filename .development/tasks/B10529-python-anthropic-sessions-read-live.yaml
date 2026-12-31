@@ -41,6 +41,7 @@ description: >-
   GOOD_KEY; each asserts the reference side's object recorded the read.
 scope:
   paths:
+    - "crates/betterlite-python/src/user_secret_manager.rs"
     - crates/betterlite-python/src/skill_calls/session.rs
     - crates/betterlite-python/src/skill_calls/session/**
     - crates/betterlite-python/src/skill_calls/native.rs
