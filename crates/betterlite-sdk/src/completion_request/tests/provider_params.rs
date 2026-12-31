@@ -1,14 +1,10 @@
 use betterlite_context::non_default_params::Params;
 use betterlite_core::api::responses_parameters::error::ResponsesParametersError;
-use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json;
 use rstest::rstest;
-use secrecy::SecretString;
 
 use super::run;
 use super::support::{Fixture, call_of, json, mapping_with};
 use crate::completion_call::request::chat_body;
-use crate::completion_request::call::{PreparedCall, PreparedOptionalParams};
 use crate::completion_request::error::CompletionRequestError;
 
 fn prepared(provider: &'static str, kwargs: &str) -> Fixture {
@@ -61,172 +57,22 @@ async fn caller_extra_body_is_kept() {
 const OWNED_KEYS: &str = r#"{"top_k":10,"vertex_project":"p","vertex_credentials":"{}","aws_region_name":"r","aws_secret_access_key":"s","aws_bedrock_project_id":"b","model_info":{"base_model":"gpt-4o"}}"#;
 
 #[rstest]
-#[case::openai("openai", r#"{"extra_body":{"top_k":10}}"#, 0)]
-#[case::azure("azure", r#"{"extra_body":{"top_k":10}}"#, 0)]
+#[case::openai("openai", r#"{"extra_body":{"top_k":10}}"#)]
+#[case::azure("azure", r#"{"extra_body":{"top_k":10}}"#)]
 #[case::vertex_ai(
     "vertex_ai",
-    r#"{"top_k":10,"vertex_project":"p","vertex_credentials":null}"#,
-    1
+    r#"{"top_k":10,"vertex_project":"p","vertex_credentials":"{}"}"#
 )]
 #[case::bedrock(
     "bedrock",
-    r#"{"top_k":10,"aws_region_name":"r","aws_secret_access_key":null}"#,
-    1
+    r#"{"top_k":10,"aws_region_name":"r","aws_secret_access_key":"s"}"#
 )]
 #[tokio::test]
-async fn provider_owned_keys_stay_out(
-    #[case] provider: &'static str,
-    #[case] expected: &str,
-    #[case] sealed: usize,
-) {
-    let options = call_of(run(&prepared(provider, OWNED_KEYS)).await.unwrap()).options;
-    assert_eq!(options.params, params(expected));
-    assert_eq!(options.credentials.len(), sealed);
-}
-
-#[test]
-fn standard_names_are_not_searched_for_credentials() {
-    let schema = r#""response_format":{"type":"json_schema","json_schema":{"schema":{"properties":{"password":{"type":"string"}}}}}"#;
-    let mut options = PreparedOptionalParams {
-        params: params(&format!(
-            r#"{{"prompt_cache_key":"c",{schema},"API-KEY":"s3cr3t","max_tokens":5}}"#
-        )),
-        credentials: Vec::new(),
-        dropped_fields: Vec::new(),
-    };
-    let before = options.params.clone();
-    options.seal_credentials().unwrap();
-    let mut expected = before.clone();
-    expected.insert(String::from("API-KEY"), JsonValue::Null);
-    assert_eq!(options.params, expected);
-    assert_eq!(options.credentials.len(), 1);
-    assert_eq!(options.body_params().unwrap(), before);
-}
-
-fn sealed_options(text: &str) -> serde_json::Result<PreparedOptionalParams> {
-    let mut options = PreparedOptionalParams {
-        params: params(text),
-        credentials: Vec::new(),
-        dropped_fields: Vec::new(),
-    };
-    options.seal_credentials()?;
-    Ok(options)
-}
-
-#[rstest]
-#[case::filled_placeholder(r#"["top_k"]"#)]
-#[case::missing_field(r#"["gone"]"#)]
-#[case::missing_item(r#"["extra_body","items","3"]"#)]
-#[case::scalar_parent(r#"["top_k","inner"]"#)]
-#[case::empty_path("[]")]
-fn credential_without_its_place_is_an_error(#[case] path: &str) {
-    let options = PreparedOptionalParams {
-        params: params(r#"{"top_k":10,"extra_body":{"items":[null]}}"#),
-        credentials: vec![(
-            serde_json::from_str(path).unwrap(),
-            SecretString::from(r#""s3cr3t""#),
-        )],
-        dropped_fields: Vec::new(),
-    };
-    let error = options.body_params().unwrap_err();
-    assert_eq!(error.to_string(), "a sealed credential lost its place");
-}
-
-#[test]
-fn reordered_credentials_return_to_their_own_fields() {
-    let text = r#"{"extra_body":{"a_token":"one","b_token":"two","items":[{"secret":"three"}]}}"#;
-    let mut options = sealed_options(text).unwrap();
-    let Some(JsonValue::Object(body)) = options.params.get_mut("extra_body") else {
-        panic!("extra_body stays an object");
-    };
-    body.reverse();
-    let restored = options.body_params().unwrap();
-    let Some(JsonValue::Object(fields)) = restored.get("extra_body") else {
-        panic!("extra_body stays an object");
-    };
+async fn provider_owned_keys_stay_out(#[case] provider: &'static str, #[case] expected: &str) {
     assert_eq!(
-        fields.get("a_token"),
-        Some(&JsonValue::Text(String::from("one")))
+        params_of(&prepared(provider, OWNED_KEYS)).await,
+        params(expected)
     );
-    assert_eq!(
-        fields.get("b_token"),
-        Some(&JsonValue::Text(String::from("two")))
-    );
-    assert_eq!(restored, params(text));
-}
-
-#[test]
-fn mcp_tool_credentials_stay_sealed_until_the_body() {
-    let tools = r#"[{"type":"mcp","server_label":"s","headers":{"Authorization":"Bearer s3cr3t"}},{"type":"function","function":{"name":"f","parameters":{"properties":{"password":{"type":"string"}}}}}]"#;
-    let shown = r#"[{"type":"mcp","server_label":"s","headers":{"Authorization":null}},{"type":"function","function":{"name":"f","parameters":{"properties":{"password":{"type":"string"}}}}}]"#;
-    let mut call = PreparedCall::default();
-    call.options.params = params(&format!(r#"{{"tools":{tools}}}"#));
-    call.options.seal_credentials().unwrap();
-    assert_eq!(
-        call.options.params,
-        params(&format!(r#"{{"tools":{shown}}}"#))
-    );
-    let printed = format!("{:?} {call:?}", call.options.params);
-    assert!(!printed.contains("s3cr3t"), "{printed}");
-    let body = json(&String::from_utf8(chat_body(&call).unwrap()).unwrap());
-    let Json::Object(fields) = &body else {
-        panic!("the chat body is an object");
-    };
-    assert_eq!(fields.get("tools"), Some(&json(tools)));
-}
-
-#[tokio::test]
-async fn watsonx_apikey_stays_sealed_until_the_body() {
-    let call = call_of(
-        run(&prepared("watsonx", r#"{"top_k":10,"apikey":"s3cr3t"}"#))
-            .await
-            .unwrap(),
-    );
-    assert_eq!(call.options.params.get("apikey"), Some(&JsonValue::Null));
-    let printed = format!("{:?} {call:?}", call.options);
-    assert!(!printed.contains("s3cr3t"), "{printed}");
-    let body = String::from_utf8(chat_body(&call).unwrap()).unwrap();
-    assert!(body.contains(r#""apikey":"s3cr3t""#), "{body}");
-}
-
-#[rstest]
-#[case::at_the_limit(99_998, true)]
-#[case::over_the_limit(99_999, false)]
-fn credential_search_is_bounded(#[case] items: usize, #[case] accepted: bool) {
-    let list = vec!["0"; items].join(",");
-    let sealed = sealed_options(&format!(r#"{{"guided_choice":[{list}]}}"#));
-    assert_eq!(sealed.is_ok(), accepted);
-}
-
-#[rstest]
-#[case::azure_ad_token(
-    "azure",
-    r#"{"top_k":10,"azure_ad_token":"s3cr3t"}"#,
-    r#"{"extra_body":{"top_k":10,"azure_ad_token":null}}"#,
-    r#"{"top_k":10,"azure_ad_token":"s3cr3t"}"#
-)]
-#[case::provider_api_key(
-    "openai",
-    r#"{"extra_body":{"providers":[{"name":"p","api_key":"s3cr3t"}]}}"#,
-    r#"{"extra_body":{"providers":[{"name":"p","api_key":null}]}}"#,
-    r#"{"providers":[{"name":"p","api_key":"s3cr3t"}]}"#
-)]
-#[tokio::test]
-async fn nested_credentials_stay_sealed_until_the_body(
-    #[case] provider: &'static str,
-    #[case] kwargs: &str,
-    #[case] expected: &str,
-    #[case] sent_extra_body: &str,
-) {
-    let call = call_of(run(&prepared(provider, kwargs)).await.unwrap());
-    assert_eq!(call.options.params, params(expected));
-    let printed = format!("{:?} {:?}", call.options.params, call.options.credentials);
-    assert!(!printed.contains("s3cr3t"), "{printed}");
-    let body = json(&String::from_utf8(chat_body(&call).unwrap()).unwrap());
-    let Json::Object(fields) = &body else {
-        panic!("the chat body is an object");
-    };
-    assert_eq!(fields.get("extra_body"), Some(&json(sent_extra_body)));
 }
 
 #[rstest]
@@ -280,22 +126,58 @@ async fn caller_allowed_params_return(#[case] kwargs: &str, #[case] expected: &s
 
 #[tokio::test]
 async fn prepared_options_debug_hides_credentials() {
-    let kwargs = r#"{"top_k":10,"aws_secret_access_key":"s3cr3t","aws_session_token":"s3cr3t"}"#;
-    let call = call_of(run(&prepared("bedrock", kwargs)).await.unwrap());
+    let kwargs = r#"{"aws_secret_access_key":"s3cr3t","allowed_openai_params":["tools"],"additional_drop_params":["tools[0].type"]}"#;
+    let mut fixture = prepared("bedrock", kwargs);
+    let headers = r#""headers":{"Authorization":"Bearer sentinel"}"#;
+    fixture.args.tools = Some(vec![json(&format!(r#"{{"type":"mcp",{headers}}}"#))]);
+    let call = call_of(run(&fixture).await.unwrap());
+    let expected = params(&format!(
+        r#"{{"aws_secret_access_key":"s3cr3t","tools":[{{{headers}}}]}}"#
+    ));
+    assert_eq!(call.options.params, expected);
     assert!(call.kwargs.contains_key("aws_secret_access_key"));
-    let printed = format!("{:?} {:?}", call.options.params, call.options.credentials);
-    assert!(!printed.contains("s3cr3t"), "{printed}");
-    assert!(printed.contains("top_k"), "{printed}");
-    let body = String::from_utf8(chat_body(&call).unwrap()).unwrap();
-    assert!(
-        body.contains(r#""aws_secret_access_key":"s3cr3t""#),
-        "{body}"
-    );
-    assert!(body.contains(r#""aws_session_token":"s3cr3t""#), "{body}");
     let options = format!("{:?}", call.options);
-    assert!(!options.contains("s3cr3t"), "{options}");
-    assert!(options.contains("aws_secret_access_key"), "{options}");
+    assert!(options.contains("aws_secret_access_key"));
+    assert!(options.contains("tools"));
+    assert!(!options.contains("s3cr3t"));
+    assert!(!options.contains("Bearer"));
+    assert!(!options.contains("sentinel"));
     let whole = format!("{call:?}");
-    assert!(!whole.contains("s3cr3t"), "{whole}");
-    assert!(whole.contains("kwargs"), "{whole}");
+    assert!(whole.contains("additional_drop_params"));
+    assert!(whole.contains("tools"));
+    assert!(!whole.contains("s3cr3t"));
+    assert!(!whole.contains("Bearer"));
+    assert!(!whole.contains("sentinel"));
+    assert!(!whole.contains("tools[0].type"));
+}
+
+#[rstest]
+#[case::azure(
+    "azure",
+    r#"{"azure_ad_token":"sample"}"#,
+    r#"{"extra_body":{"azure_ad_token":"sample"}}"#
+)]
+#[case::nested(
+    "openai",
+    r#"{"extra_body":{"providers":[{"api_key":"sample"}]}}"#,
+    r#"{"extra_body":{"providers":[{"api_key":"sample"}]}}"#
+)]
+#[case::watsonx("watsonx", r#"{"apikey":"sample"}"#, r#"{"apikey":"sample"}"#)]
+#[tokio::test]
+async fn provider_values_reach_chat_body(
+    #[case] provider: &'static str,
+    #[case] kwargs: &str,
+    #[case] expected: &str,
+) {
+    let call = call_of(run(&prepared(provider, kwargs)).await.unwrap());
+    assert_eq!(call.options.params, params(expected));
+    assert!(!format!("{:?}", call.options).contains("sample"));
+    assert!(!format!("{call:?}").contains("sample"));
+    let body: Params = serde_json::from_slice(&chat_body(&call).unwrap()).unwrap();
+    assert!(
+        call.options
+            .params
+            .iter()
+            .all(|(name, value)| body.get(name) == Some(value))
+    );
 }
