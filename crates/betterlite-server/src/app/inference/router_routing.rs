@@ -233,9 +233,7 @@ async fn audio(
         .await
         .map_err(audio_failure)?;
     let AsyncAnswer::Response(body) = answer else {
-        return Err(class_failure(&plain_error(
-            "unexpected audio router stream",
-        )));
+        return Err(class_failure(&plain_error("audio router streamed")));
     };
     routed(GenericOutcome::Json(*body))
 }

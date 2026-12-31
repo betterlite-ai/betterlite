@@ -167,7 +167,6 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         cached::store(attempt.as_deref(), &transcript);
         Ok(transcript)
     }
-
     async fn provider_transcription(
         &self,
         deployment: &ChatDeployment,

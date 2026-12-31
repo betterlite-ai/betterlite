@@ -20,7 +20,9 @@ use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
+use betterlite_sdk::call_wrapper::metadata::{
+    MetadataUpdate, ResponseMetadataUpdater as _, update_answer,
+};
 use betterlite_sdk::call_wrapper::ports::CallTimes;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -53,24 +55,31 @@ impl Answer {
         request: &GenericRequest,
         times: CallTimes,
     ) -> Result<GenericOutcome, GenericError> {
+        let update = MetadataUpdate {
+            logging: request.logging.as_ref(),
+            call_type: &request.call_type,
+            model: text_field(&request.args, "model"),
+            request: &request.args,
+            times,
+            answer: None,
+        };
         let (mut body, mut hidden) = self.fields()?;
+        if let Self::Speech(.., Some(chat)) = &self {
+            let priced = MetadataUpdate {
+                logging: None,
+                call_type: "acompletion",
+                answer: Some(chat),
+                ..update
+            };
+            let mut stamped = JsonObject::new();
+            executor.metadata.update(Some(&mut stamped), priced).await;
+            hidden.extend(stamped.shift_remove_entry("response_cost"));
+        }
         let elapsed = times.end.signed_duration_since(times.start);
         let millis = Number::from(elapsed.num_milliseconds());
         hidden.insert("_response_ms".to_owned(), Json::Number(millis));
         body.insert("_hidden_params".to_owned(), Json::Object(hidden));
         let mut result = Json::Object(body);
-        let chat = match &self {
-            Self::Speech(.., chat) => chat.as_ref(),
-            Self::Transcript(..) => None,
-        };
-        let update = MetadataUpdate {
-            logging: request.logging.as_ref(),
-            call_type: chat.map_or(request.call_type.as_str(), |_| "acompletion"),
-            model: text_field(&request.args, "model"),
-            request: &request.args,
-            times,
-            answer: chat,
-        };
         update_answer(&executor.metadata, &mut result, update).await;
         if let Self::Speech(speech, _, media, _) = self {
             let Some(slot) = media else {

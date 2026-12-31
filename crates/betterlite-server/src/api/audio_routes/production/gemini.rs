@@ -70,9 +70,7 @@ fn mapped(failure: VertexChatFailure, headers: &OnceLock<ResponseHeaders>) -> Sp
             message: source.to_string(),
         },
         VertexChatFailure::Encode { source } => internal(&source.to_string()),
-        VertexChatFailure::Unsupported { operation } => internal(&format!(
-            "the Vertex chat dispatch has no {operation} route"
-        )),
+        VertexChatFailure::Unsupported { .. } => internal("no Vertex chat route"),
     }
 }
 
@@ -115,9 +113,7 @@ impl GeminiCompletions<'_> {
         };
         match runtime.dispatch(call).await {
             Ok(VertexChatAnswer::Complete { body, .. }) => Ok(body),
-            Ok(VertexChatAnswer::Stream { .. }) => {
-                Err(internal("the Vertex chat dispatch answered a stream"))
-            }
+            Ok(VertexChatAnswer::Stream { .. }) => Err(internal("the Vertex chat streamed")),
             Err(failure) => Err(mapped(failure, self.headers)),
         }
     }

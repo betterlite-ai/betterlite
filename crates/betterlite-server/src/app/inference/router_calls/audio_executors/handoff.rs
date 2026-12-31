@@ -71,9 +71,7 @@ impl UploadHandoff {
         });
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         let Entry::Vacant(slot) = entries.entry(id.clone()) else {
-            return Err(GenericError::from(plain_error(
-                "duplicate internal audio registration",
-            )));
+            return Err(GenericError::from(plain_error("duplicate audio handoff")));
         };
         slot.insert(Arc::clone(&media));
         drop(entries);
