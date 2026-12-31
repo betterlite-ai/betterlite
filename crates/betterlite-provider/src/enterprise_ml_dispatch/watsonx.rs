@@ -16,33 +16,6 @@ pub async fn environment(
     source: &EnvironmentSource<'_>,
 ) -> Result<WatsonxEnvironment, EnterpriseError> {
     let credentials = read_credentials(source).await?;
-    read_locations(source, credentials).await
-}
-
-struct Credentials {
-    iam_url: Option<String>,
-    wx_api_key: Option<SecretString>,
-    watsonx_api_key: Option<SecretString>,
-    watsonx_apikey: Option<SecretString>,
-    watsonx_zenapikey: Option<SecretString>,
-    watsonx_token: Option<SecretString>,
-}
-
-async fn read_credentials(source: &EnvironmentSource<'_>) -> Result<Credentials, EnterpriseError> {
-    Ok(Credentials {
-        iam_url: source.text("WATSONX_IAM_URL").await?,
-        wx_api_key: source.secret("WX_API_KEY").await?,
-        watsonx_api_key: source.secret("WATSONX_API_KEY").await?,
-        watsonx_apikey: source.secret("WATSONX_APIKEY").await?,
-        watsonx_zenapikey: source.secret("WATSONX_ZENAPIKEY").await?,
-        watsonx_token: source.secret("WATSONX_TOKEN").await?,
-    })
-}
-
-async fn read_locations(
-    source: &EnvironmentSource<'_>,
-    credentials: Credentials,
-) -> Result<WatsonxEnvironment, EnterpriseError> {
     Ok(WatsonxEnvironment {
         watsonx_iam_url: credentials.iam_url,
         wx_api_key: credentials.wx_api_key,
@@ -50,7 +23,7 @@ async fn read_locations(
         watsonx_apikey: credentials.watsonx_apikey,
         watsonx_zenapikey: credentials.watsonx_zenapikey,
         watsonx_token: credentials.watsonx_token,
-        watsonx_api_base: source.text("WATSONX_API_BASE").await?,
+        watsonx_api_base: credentials.api_base,
         watsonx_url: source.text("WATSONX_URL").await?,
         wx_url: source.text("WX_URL").await?,
         wml_url: source.text("WML_URL").await?,
@@ -64,6 +37,29 @@ async fn read_locations(
         watsonx_space_id: source.text("WATSONX_SPACE_ID").await?,
         wx_space_id: source.text("WX_SPACE_ID").await?,
         space_id: source.text("SPACE_ID").await?,
+    })
+}
+
+// the endpoints and keys the token exchange and the chat call authenticate with
+struct Credentials {
+    iam_url: Option<String>,
+    api_base: Option<String>,
+    wx_api_key: Option<SecretString>,
+    watsonx_api_key: Option<SecretString>,
+    watsonx_apikey: Option<SecretString>,
+    watsonx_zenapikey: Option<SecretString>,
+    watsonx_token: Option<SecretString>,
+}
+
+async fn read_credentials(source: &EnvironmentSource<'_>) -> Result<Credentials, EnterpriseError> {
+    Ok(Credentials {
+        iam_url: source.text("WATSONX_IAM_URL").await?,
+        api_base: source.text("WATSONX_API_BASE").await?,
+        wx_api_key: source.secret("WX_API_KEY").await?,
+        watsonx_api_key: source.secret("WATSONX_API_KEY").await?,
+        watsonx_apikey: source.secret("WATSONX_APIKEY").await?,
+        watsonx_zenapikey: source.secret("WATSONX_ZENAPIKEY").await?,
+        watsonx_token: source.secret("WATSONX_TOKEN").await?,
     })
 }
 
