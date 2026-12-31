@@ -9,6 +9,7 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::state::shared::StrategiesSlot;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
@@ -26,7 +27,7 @@ use crate::deployment_sync::database::{
     DatabaseCredentialRows, DatabaseModelRows, DatabaseNonLlmObjects, DatabaseUiSettings,
 };
 use crate::deployment_sync::ports::{DeploymentSyncPorts, GeneralSettingsEffects, ReconcileData};
-use crate::deployment_sync::router_port::HandleRouter;
+use crate::deployment_sync::router_port::{HandleRouter, RouterSlots};
 use crate::job_scheduler::JobFn;
 
 // The stagger, identity and cleanup timezone the scheduled jobs and _update_general_settings both schedule with
@@ -47,6 +48,7 @@ pub struct DeploymentInputs<'inputs> {
     pub config_params: &'inputs Arc<CachedConfigParams>,
     pub object_sync: &'inputs Arc<DbObjectSync>,
     pub router: &'inputs Arc<RouterHandle>,
+    pub strategies: &'inputs StrategiesSlot,
     pub lookups: &'inputs SelfHostedLookups,
     pub callbacks: &'inputs Arc<RwLock<CallbackRegistry>>,
     pub credentials: &'inputs Arc<CredentialRegistry>,
@@ -63,7 +65,10 @@ pub struct DeploymentInputs<'inputs> {
 #[must_use]
 pub fn sync_ports(inputs: &DeploymentInputs<'_>) -> DeploymentSyncPorts {
     let router = HandleRouter::new(
-        Arc::clone(inputs.router),
+        RouterSlots {
+            handle: inputs.router,
+            strategies: inputs.strategies,
+        },
         Arc::clone(inputs.environment),
         inputs.secrets.clone(),
         inputs.jobs.timezones.clone(),

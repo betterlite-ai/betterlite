@@ -19,7 +19,7 @@ use serde_json::Number;
 
 use super::support::{BootEnv, config_with_lookup, environment, run_without_cache};
 use crate::deployment_sync::ports::DeploymentRouter as _;
-use crate::deployment_sync::router_port::HandleRouter;
+use crate::deployment_sync::router_port::{HandleRouter, RouterSlots};
 
 const DEPLOYMENTS: &str = "
 model_list:
@@ -45,7 +45,10 @@ fn boot(env: &BootEnv) -> (HandleRouter, HttpCatalogSource) {
         cached: None,
     };
     let port = HandleRouter::new(
-        Arc::clone(&env.router),
+        RouterSlots {
+            handle: &env.router,
+            strategies: &Arc::default(),
+        },
         Arc::clone(&env.live_secrets.environment),
         env.secrets.clone(),
         env.timezones.clone(),
