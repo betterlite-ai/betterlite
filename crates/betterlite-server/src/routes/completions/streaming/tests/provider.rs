@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::chat::streaming::relay::streamed_result;
 use crate::routes::completions::bridge::native_stream;
 use axum::body::to_bytes;
@@ -24,6 +25,7 @@ use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use http::HeaderMap;
 use rstest::rstest;
 use tokio::time::timeout;
+use tracing::Level;
 
 use super::{
     CHAT_REQUEST, TEXT_REQUEST, chat_setup, deployment, provider_answer, provider_reply, rendered,
@@ -347,31 +349,34 @@ fn assert_terminal((answered, content_type, text): (StatusCode, String, String),
 
 // Both routes consume native text SDK errors after a successful chunk. A string or missing chunk loses the cause.
 #[rstest]
-#[case::chat_body(true, false)]
-#[case::chat_timeout(true, true)]
-#[case::text_body(false, false)]
-#[case::text_timeout(false, true)]
+#[case::body(false)]
+#[case::timeout(true)]
 #[tokio::test]
-async fn native_text_transport_failure(#[case] chat: bool, #[case] late: bool) {
-    let answer = native_read(late).await;
-    let model = String::from("text-model");
-    let read = if chat {
-        let ChatResult::Stream(mut result) = streamed_result(answer, model, false) else {
-            panic!("expected chat stream");
-        };
-        let first = result.body.next().await.unwrap().unwrap();
-        assert!(String::from_utf8(first).unwrap().contains("good"));
-        result.body.next().await.unwrap().unwrap_err()
-    } else {
-        let executor = Arc::new(chat_setup(SocketAddr::from(([127_u8, 0, 0, 1], 9_u16))));
-        let mut result = native_stream(answer, model, &deployment(), executor);
-        let first = result.body.next().await.unwrap().unwrap();
-        assert!(serde_json::to_string(&first).unwrap().contains("good"));
-        let TextStreamFailure::Read(error) = result.body.next().await.unwrap().unwrap_err() else {
-            panic!("the native read lost its cause");
-        };
-        error
+async fn native_text_transport_failure(#[case] late: bool) {
+    let chat = native_read(late).await;
+    let ChatResult::Stream(mut result) = streamed_result(chat, String::from("text-model"), false)
+    else {
+        panic!("expected chat stream");
     };
+    let bytes = result.body.next().await.unwrap().unwrap();
+    assert!(String::from_utf8(bytes).unwrap().contains("good"));
+    let chat_error = result.body.next().await.unwrap().unwrap_err();
+    assert_transport(&chat_error, late);
+    assert!(result.body.next().await.is_none());
+
+    let executor = Arc::new(chat_setup(SocketAddr::from(([127_u8, 0, 0, 1], 9_u16))));
+    let text = native_read(late).await;
+    let mut native = native_stream(text, String::from("text-model"), &deployment(), executor);
+    let first = native.body.next().await.unwrap().unwrap();
+    assert!(serde_json::to_string(&first).unwrap().contains("good"));
+    let TextStreamFailure::Read(read) = native.body.next().await.unwrap().unwrap_err() else {
+        panic!("the native read lost its cause");
+    };
+    assert_transport(&read, late);
+    assert!(native.body.next().await.is_none());
+}
+
+fn assert_transport(read: &StreamReadError, late: bool) {
     assert_eq!(
         matches!(read, StreamReadError::Transport(HttpError::Timeout)),
         late
@@ -398,4 +403,39 @@ async fn native_read(late: bool) -> CompletionStreamAnswer {
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::ZERO,
     }
+}
+
+// The message deliberately lacks a classification hint. Only Gemini's numeric code can supply the 429.
+#[tokio::test]
+async fn gemini_private_stream_error() {
+    let secret = "sk-embedded-gemini-secret-abcdefghijklmnopqrstuvwxyz";
+    let content = r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"good"}]},"index":0}]}"#;
+    let refused = format!(
+        r#"data: {{"error":{{"code":429,"status":"RESOURCE_EXHAUSTED","message":"refused {secret}"}}}}"#
+    );
+    let response = format!("{content}\n\n{refused}\n\n{content}\n\n");
+    let reply = provider_reply("200 OK", "text/event-stream", &response);
+    let setup = ("gemini/gemini-2.0-flash", "", false);
+    let (logs, _guard) = capture_logs(Level::DEBUG);
+    tracing::warn!("capturing Gemini dispatch");
+    let call = provider_answer(CHAT_REQUEST, &reply, "/v1/chat/completions", setup);
+    let (status, headers, bytes, sent) = timeout(Duration::from_secs(10), call).await.unwrap();
+    let captured = logs.contents();
+    assert!(captured.contains("capturing Gemini dispatch"));
+    assert!(!captured.contains(secret));
+    assert!(!captured.contains("RESOURCE_EXHAUSTED"));
+    let request = String::from_utf8(sent).unwrap();
+    assert!(request.contains("streamGenerateContent"));
+    assert_eq!(status, StatusCode::OK);
+    let mime = headers["content-type"].to_str().unwrap();
+    assert!(mime.starts_with("text/event-stream"));
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(!text.contains(secret));
+    assert!(!text.contains("[DONE]"));
+    let written = events(&text);
+    assert_eq!(written.len(), 2);
+    let first = serde_json::to_string(&written[0]).unwrap();
+    assert!(first.contains(r#""content":"good""#));
+    let last = terminal(r#""type":"throttling_error","param":null,"code":"429""#);
+    assert_eq!(written[1], last);
 }

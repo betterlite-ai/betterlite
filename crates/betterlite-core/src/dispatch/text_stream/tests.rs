@@ -293,7 +293,7 @@ async fn a_chat_deployment_streams_through_the_chat_branch() {
 }
 
 #[tokio::test]
-async fn a_failed_read_keeps_its_transport_source_through_text_conversion() {
+async fn text_keeps_the_read_error() {
     let body = collected(
         Arc::new(Fails),
         r#"{"model":"g","prompt":"hello","stream":true}"#,
