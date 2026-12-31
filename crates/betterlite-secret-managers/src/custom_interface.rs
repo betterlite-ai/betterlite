@@ -45,6 +45,27 @@ impl From<&CustomValue> for JsonValue {
     }
 }
 
+// a KeyManagementSettings model_dump, read back into the values a custom manager's optional_params carry
+impl From<JsonValue> for CustomValue {
+    fn from(value: JsonValue) -> Self {
+        match value {
+            JsonValue::Null => Self::Null,
+            JsonValue::Bool(flag) => Self::Bool(flag),
+            JsonValue::Number(number) => number
+                .as_i64()
+                .map_or_else(|| Self::Number(number.to_string()), Self::Integer),
+            JsonValue::String(text) => Self::String(text),
+            JsonValue::Array(items) => Self::Array(items.into_iter().map(Self::from).collect()),
+            JsonValue::Object(entries) => Self::Object(
+                entries
+                    .into_iter()
+                    .map(|(name, item)| (name, Self::from(item)))
+                    .collect(),
+            ),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct CustomSecretWrite<'borrowed> {
     pub secret_name: &'borrowed str,
