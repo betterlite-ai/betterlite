@@ -12,7 +12,7 @@ use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use tokio_util::task::TaskTracker;
 
 use crate::api::anthropic_messages_routes::hooks::{
-    DuringCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
+    DuringCall, FailedCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_routes::blocked::raised_error;
@@ -92,15 +92,16 @@ impl MessagesHooks for ProxyMessagesHooks {
     }
 
     // anthropic_response awaits post_call_failure_hook and drops what it answers
-    async fn post_call_failure_hook(
-        &self,
-        key: &MessagesKey,
-        data: &JsonMap,
-        exception: FailureException<'_>,
-    ) -> Result<(), HookError> {
+    async fn post_call_failure_hook(&self, call: FailedCall<'_>) -> Result<(), HookError> {
+        let FailedCall {
+            key,
+            data,
+            exception,
+            logging: _,
+        } = call;
         let error = raised(&exception)?;
         let mut request_data = data.clone();
-        let call = FailureCall {
+        let failure_call = FailureCall {
             request_data: &mut request_data,
             error: &error,
             auth: &key.auth,
@@ -115,7 +116,7 @@ impl MessagesHooks for ProxyMessagesHooks {
             traceback: None,
             logging: None,
         };
-        let _replacement = post_call_failure_hook(&self.logging, call).await;
+        let _replacement = post_call_failure_hook(&self.logging, failure_call).await;
         Ok(())
     }
 }

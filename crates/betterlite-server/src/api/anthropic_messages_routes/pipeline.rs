@@ -28,7 +28,7 @@ mod answers;
 pub(crate) mod failures;
 
 use answers::{message_answer, stream_answer};
-use failures::fail;
+use failures::{RouteRequest, fail};
 
 const ROUTE_TYPE: &str = "anthropic_messages";
 const MEDIA_TYPE: &str = "text/event-stream";
@@ -116,7 +116,14 @@ impl MessagesPipeline {
             .await;
         let output = match prepared {
             Ok(ready) => ready,
-            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
+            Err(failure) => {
+                let request = RouteRequest {
+                    key: caller,
+                    parts: request_parts,
+                    logging: None,
+                };
+                return Box::pin(fail(self, request, failure)).await;
+            }
         };
         let call_id = output.logging.litellm_call_id.clone();
         let logging = Arc::new(Mutex::new(output.logging));
@@ -125,7 +132,14 @@ impl MessagesPipeline {
         let result = run_call(&self, call.steps, caller.clone(), output.data, &logging).await;
         let (outcome, data, answered_at) = match result {
             Ok(finished) => finished,
-            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
+            Err(failure) => {
+                let request = RouteRequest {
+                    key: caller,
+                    parts: request_parts,
+                    logging: Some(logging),
+                };
+                return Box::pin(fail(self, request, failure)).await;
+            }
         };
         self.hooks.update_request_status(&call_id, "success");
         let base = AnswerInputs {

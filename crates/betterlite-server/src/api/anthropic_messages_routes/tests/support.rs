@@ -37,7 +37,7 @@ use super::success_log::Recorder;
 use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnostics;
 use crate::api::anthropic_messages_routes::handler;
 use crate::api::anthropic_messages_routes::hooks::{
-    DuringCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
+    DuringCall, FailedCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
@@ -528,6 +528,8 @@ pub(crate) struct FakeHooks {
     pub(crate) override_body: Mutex<Option<JsonMap>>,
     pub(crate) response_headers: Mutex<Option<HeaderMap>>,
     pub(crate) failures: Mutex<Vec<JsonMap>>,
+    // the litellm_call_id of the state each failure hook got, None for one that got no state
+    pub(crate) failure_states: Mutex<Vec<Option<String>>>,
     pub(crate) headers_body: Mutex<Option<bool>>,
 }
 
@@ -544,12 +546,20 @@ impl FakeHooks {
             override_body: Mutex::new(None),
             response_headers: Mutex::new(None),
             failures: Mutex::new(Vec::new()),
+            failure_states: Mutex::new(Vec::new()),
             headers_body: Mutex::new(None),
         })
     }
 
     pub(crate) fn failures(&self) -> Vec<JsonMap> {
         self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn failure_states(&self) -> Vec<Option<String>> {
+        self.failure_states
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -629,20 +639,23 @@ impl MessagesHooks for FakeHooks {
         Ok(headers)
     }
 
-    async fn post_call_failure_hook(
-        &self,
-        _key: &MessagesKey,
-        data: &JsonMap,
-        exception: FailureException<'_>,
-    ) -> Result<(), HookError> {
+    async fn post_call_failure_hook(&self, call: FailedCall<'_>) -> Result<(), HookError> {
         record(
             &self.events,
-            format!("failure:{}", exception_name(&exception)),
+            format!("failure:{}", exception_name(&call.exception)),
         );
         self.failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(data.clone());
+            .push(call.data.clone());
+        let state = call.logging.map(|shared| {
+            let held = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            held.litellm_call_id.clone()
+        });
+        self.failure_states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(state);
         Ok(())
     }
 }

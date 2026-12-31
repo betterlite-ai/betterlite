@@ -11,7 +11,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::failures::fail;
+use super::failures::{RouteRequest, fail};
 use super::{AnswerInputs, CLIENT_MODEL_KEY, MessagesPipeline, ROUTE_TYPE};
 use crate::api::anthropic_messages_routes::errors::blocked::{decision_object, strip_total_tokens};
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
@@ -44,7 +44,12 @@ pub(super) async fn stream_answer(
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            return Box::pin(fail(pipeline, key, failure, parts)).await;
+            let request = RouteRequest {
+                key,
+                parts,
+                logging: Some(inputs.logging),
+            };
+            return Box::pin(fail(pipeline, request, failure)).await;
         }
     };
     let mut headers = response_headers(
@@ -113,14 +118,20 @@ pub(super) async fn message_answer(
     mut inputs: AnswerInputs,
     parts: Parts,
 ) -> ProducedResponse {
-    match prepare_message(&pipeline, &key, body, &mut inputs).await {
-        Ok(answer) => Box::pin(finish_message(pipeline, key, inputs.data, answer, parts)).await,
+    let prepared = prepare_message(&pipeline, &key, body, &mut inputs).await;
+    let request = RouteRequest {
+        key,
+        parts,
+        logging: Some(inputs.logging),
+    };
+    match prepared {
+        Ok(answer) => Box::pin(finish_message(pipeline, request, inputs.data, answer)).await,
         Err(error) => {
             let failure = MessagesFailure {
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            Box::pin(fail(pipeline, key, failure, parts)).await
+            Box::pin(fail(pipeline, request, failure)).await
         }
     }
 }
@@ -184,16 +195,20 @@ struct MessageAnswer {
 
 async fn finish_message(
     pipeline: Arc<MessagesPipeline>,
-    key: MessagesKey,
+    request: RouteRequest,
     data: JsonMap,
     mut answer: MessageAnswer,
-    parts: Parts,
 ) -> ProducedResponse {
-    match pipeline
+    let hooked = pipeline
         .hooks
-        .post_call_response_headers_hook(&key, &data, Some(&answer.body), &parts.headers)
-        .await
-    {
+        .post_call_response_headers_hook(
+            &request.key,
+            &data,
+            Some(&answer.body),
+            &request.parts.headers,
+        )
+        .await;
+    match hooked {
         Ok(Some(callback)) => answer.headers.extend(callback),
         Ok(None) => {}
         Err(error) => {
@@ -201,7 +216,7 @@ async fn finish_message(
                 kind: FailureKind::from(error),
                 data,
             };
-            return Box::pin(fail(pipeline, key, failure, parts)).await;
+            return Box::pin(fail(pipeline, request, failure)).await;
         }
     }
     let serialized = JsonValue::Object(answer.body.clone()).to_string();
@@ -213,7 +228,7 @@ async fn finish_message(
             kind: FailureKind::Proxy(Box::new(error.into_proxy_exception())),
             data,
         };
-        return Box::pin(fail(pipeline, key, failure, parts)).await;
+        return Box::pin(fail(pipeline, request, failure)).await;
     }
     if pipeline.settings.strip_anthropic_total_tokens {
         strip_total_tokens(&mut answer.body);
