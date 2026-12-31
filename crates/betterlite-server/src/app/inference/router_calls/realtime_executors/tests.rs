@@ -287,6 +287,21 @@ fn invalid_retry_counts_name_the_deployment_field(#[case] raw: &str) {
     );
 }
 
+#[rstest]
+#[case::non_map(r#""private-value""#)]
+#[case::non_text(r#"{"Authorization":["private-value"]}"#)]
+#[test]
+fn malformed_deployment_headers_name_the_field_without_exposing_values(#[case] raw: &str) {
+    let encoded = format!(r#"{{"model":"openai/gpt-realtime","extra_headers":{raw}}}"#);
+    let fields: JsonObject = serde_json::from_str(&encoded).unwrap();
+    let Err(error) = Chosen::try_from(&fields) else {
+        panic!("malformed extra_headers were accepted");
+    };
+    let message = GenericError::from(error).to_string();
+    assert!(message.contains("extra_headers"));
+    assert!(!message.contains("private-value"));
+}
+
 #[tokio::test]
 async fn explicit_credentials_dispatch_directly_without_a_router() {
     let server = state_for(&empty_config());

@@ -106,22 +106,37 @@ async fn router_unknown_webrtc_model(#[case] offer_bytes: &'static [u8]) {
     assert!(body.contains("unknown"), "{body}");
 }
 
+#[rstest]
+#[case::configured(
+    "multipart/form-data; boundary=TestBoundary; charset=utf-8",
+    Some("TestBoundary")
+)]
+#[case::generated("multipart/form-data", None)]
+#[case::other_media("application/custom; boundary=Unrelated", None)]
 #[tokio::test]
-async fn router_webrtc_preserves_case_variant_headers() {
+async fn router_webrtc_preserves_case_variant_headers(
+    #[case] media: &str,
+    #[case] boundary: Option<&str>,
+) {
     let upstream = serve(
         reply("200 OK", &[("content-type", "application/sdp")], "answer"),
         Duration::ZERO,
     )
     .unwrap();
     let state = configured("127.0.0.1:1".parse().unwrap());
-    let media = "multipart/form-data; boundary=TestBoundary; charset=utf-8";
     header_deployment(&state, upstream.address, media);
     let response = offer(&state, "fresh", Body::from("v=0\r\n")).await;
     assert_eq!(response.status(), StatusCode::OK);
     let sent = upstream.finish().unwrap();
     assert_header_order(&sent, media);
-    assert!(sent.body.starts_with("--TestBoundary\r\n"));
-    assert!(sent.body.ends_with("--TestBoundary--\r\n"));
+    let first = sent.body.lines().next().unwrap();
+    let separator = first.strip_prefix("--").unwrap();
+    if let Some(expected) = boundary {
+        assert_eq!(separator, expected);
+    } else {
+        assert_eq!(separator.len(), 32);
+    }
+    assert!(sent.body.ends_with(&format!("--{separator}--\r\n")));
 }
 
 #[tokio::test]
