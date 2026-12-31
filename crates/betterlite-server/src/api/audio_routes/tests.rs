@@ -361,3 +361,5 @@ async fn groq_gateway_rejects_an_invalid_temperature() {
         Some("temperature")
     );
 }
+
+mod router_calls;

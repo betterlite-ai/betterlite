@@ -1,0 +1,73 @@
+#![cfg(test)]
+
+use std::time::Duration;
+
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_sdk::router_call_contract::{
+    GenericCallExecutor as _, GenericOutcome, GenericRequest,
+};
+
+use super::{installed, json_request, proxy_seam};
+use crate::app::inference::router_calls::audio_executors::audio_executors;
+
+#[tokio::test]
+async fn audio_executors_use_startup_id() {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "audio/mpeg")], "ID3"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = installed(&format!(
+        "model_list:
+  - model_name: voice
+    model_info: {{id: first}}
+    litellm_params: {{model: openai/tts-1, api_key: unused, api_base: http://127.0.0.1:1}}
+  - model_name: voice
+    model_info: {{id: second}}
+    litellm_params: {{model: openai/tts-1, api_key: second-key, api_base: 'http://{}/v1'}}",
+        upstream.address
+    ));
+    let (_audio, entries) = audio_executors(&state, &proxy_seam(&state).unwrap()).unwrap();
+    let [(speech, executor), (transcription, _)] = entries.as_slice() else {
+        panic!("expected both audio executors")
+    };
+    assert_eq!(speech, "aspeech");
+    assert_eq!(transcription, "atranscription");
+    let request = GenericRequest {
+        call_type: speech.clone(),
+        args: json_request(
+            r#"{"model_info":{"id":"second"},"model":"openai/tts-1","input":"hello","voice":"alloy"}"#,
+        ),
+        logging: None,
+        caller: None,
+    };
+    let answer = executor.call(request).await.unwrap();
+    let GenericOutcome::Bytes(bytes) = answer else {
+        panic!("expected the speech bytes")
+    };
+    assert_eq!(bytes, b"ID3");
+    let sent = upstream.finish().unwrap();
+    assert!(sent.head.to_lowercase().contains("bearer second-key"));
+    assert!(sent.body.contains("alloy"));
+    assert!(sent.body.contains("hello"));
+}
+
+#[tokio::test]
+async fn audio_executors_missing_upload() {
+    let state = installed(super::EMBED_CONFIG);
+    let (audio, _entries) = audio_executors(&state, &proxy_seam(&state).unwrap()).unwrap();
+    let result = audio
+        .call(GenericRequest {
+            call_type: "atranscription".to_owned(),
+            args: json_request(r#"{"model":"openai/whisper-1","file":"missing"}"#),
+            logging: None,
+            caller: None,
+        })
+        .await;
+    let Err(failure) = result else {
+        panic!("no upload registered")
+    };
+    assert!(failure.to_string().contains("upload"));
+    assert_eq!(failure.class().metadata().status_code, 500);
+}

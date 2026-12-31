@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+#[path = "audio_executors/tests.rs"]
+mod audio_executors_tests;
 mod batch;
 mod call_types_vector;
 mod compaction;
@@ -20,8 +22,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_core::routes::CallType;
-use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::error::details::GuardrailDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -35,7 +36,7 @@ use betterlite_openai::thread_runs::records::RunEvent;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::error::{class_name, plain_error};
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -890,7 +891,6 @@ use betterlite_error::error::details::{ApiDetails, RateLimitDetails, ResponseDet
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_openai::assistants::error::AssistantsError;
-use betterlite_sdk::call_wrapper::error::class_name;
 
 fn bare() -> ErrorContext {
     ErrorContext {

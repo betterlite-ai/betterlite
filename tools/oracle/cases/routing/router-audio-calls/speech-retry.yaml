@@ -1,0 +1,28 @@
+kind: http
+name: router-audio-speech-retry
+config: |-
+  general_settings: {master_key: sk-test}
+  model_list:
+    - model_name: tts
+      litellm_params: {model: openai/tts-1, api_key: sk-upstream, api_base: "{{upstream}}/v1", max_retries: 0}
+  router_settings: {retry_after: 0, num_retries: 1}
+env: {}
+request:
+  method: POST
+  path: /v1/audio/speech
+  headers: {authorization: Bearer sk-test, content-type: application/json}
+  body: {model: tts, input: "hello world", voice: alloy}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: {type: server_error, message: retry}}
+  - status: 200
+    headers: {content-type: audio/mpeg}
+    body: "ID3-audio"
+compare:
+  # Timing headers vary with the two processes' upstream round trips.
+  headers: [content-type, x-litellm-attempted-retries, x-litellm-response-cost]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []
+  body: whole
