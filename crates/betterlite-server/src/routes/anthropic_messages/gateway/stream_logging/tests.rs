@@ -6,6 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::http::{HeaderMap, Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream as _;
 use betterlite_core::api::messages_stream_logging::Logged;
 use betterlite_http::error::HttpError;
@@ -14,11 +15,16 @@ use betterlite_http_fixture::server::serve;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamRequest};
+use betterlite_logging::passthrough_stream_logging::types::{
+    CollectedChunksCall, CollectedChunksHandler, EndpointType, HandlerError, HandlerOutcome,
+    ProviderChunkHandlers,
+};
 use betterlite_logging::worker::Admission;
 use betterlite_models::decisions::Json;
 use chrono::Utc;
 use futures_util::StreamExt as _;
-use futures_util::stream::{self, BoxStream};
+use futures_util::stream;
+use rstest::rstest;
 use tokio::time::sleep;
 use url::Url;
 
@@ -34,6 +40,7 @@ use crate::api::anthropic_messages_routes::tests::support::{
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::passthrough_runtime::PassThroughRuntime;
+use crate::passthrough_runtime::tests::base;
 use crate::state::ServerState;
 
 const MODEL: &str = "claude-haiku-4-5-20251001";
@@ -55,7 +62,6 @@ const TAIL: &str = concat!(
     r#"data: {"type":"message_stop"}"#,
     "\n\n",
 );
-const UNREAD: &str = "event: ping\ndata: {\"type\":\"ping\",\"note\":\"never-read\"}\n\n";
 
 #[derive(Default)]
 struct Recorder {
@@ -118,6 +124,10 @@ fn gateway(server: &ServerState) -> GatewayMessagesDispatch {
 
 fn native_request(server: &Arc<ServerState>, model: &str) -> NativeRequest {
     let mut state = logging_state();
+    state.stream = Some(true);
+    state
+        .model_call_details
+        .insert("stream".to_owned(), Json::Bool(true));
     state.upstream_request = Some(UpstreamRequest {
         url: Url::parse("https://api.anthropic.com/v1/messages").unwrap(),
         headers: HeaderMap::new(),
@@ -128,16 +138,6 @@ fn native_request(server: &Arc<ServerState>, model: &str) -> NativeRequest {
         logging: Some(Arc::new(Mutex::new(state))),
         shared: Arc::downgrade(&server.shared),
     }
-}
-
-fn upstream(
-    reads: Vec<Result<Vec<u8>, HttpError>>,
-) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
-    stream::iter(reads).boxed()
-}
-
-fn read(text: &str) -> Result<Vec<u8>, HttpError> {
-    Ok(text.as_bytes().to_vec())
 }
 
 fn logged_response(call: &SuccessCall) -> JsonValue {
@@ -168,13 +168,17 @@ async fn stream_logging_a_native_stream_logs_success_once_on_the_request_state()
     let answer = send(&fixture.router(), incoming).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
     assert!(answer.text().contains("hello world"));
-    provider.finish().unwrap();
+    let sent = provider.finish().unwrap();
     runtime.messages_worker.flush().await;
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
     let (event, call) = recorder.only_call();
     assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
     assert_eq!(event.payload.prompt_tokens, 10);
     assert_eq!(event.payload.completion_tokens, 5);
+    let pair = call.upstream.as_ref().unwrap();
+    assert_eq!(pair.request.body, sent.body.as_bytes());
+    assert_eq!(pair.status_code, 200);
+    assert!(call.call_details.contains_key("first_api_call_start_time"));
     let response = logged_response(&call);
     assert_eq!(response["choices"][0]["message"]["content"], "hello world");
     assert_eq!(response["id"], "msg_1");
@@ -185,27 +189,36 @@ async fn stream_logging_a_client_drop_after_two_chunks_bills_them_once() {
     let fixture = fixture();
     let (runtime, recorder) = logged(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
+    let (start, delta) = HEAD.as_bytes().split_at(32);
+    let reads = [
+        Ok(start.to_vec()),
+        Ok(delta.to_vec()),
+        Ok(TAIL.as_bytes().to_vec()),
+    ];
     let mut body = HostSseStream {
-        inner: upstream(vec![read(HEAD), read(TAIL), read(UNREAD)]),
+        inner: stream::iter(reads).boxed(),
         log: StreamLog::start(&native),
     };
-    assert_eq!(
-        body.next_chunk().await.unwrap(),
-        Some(HEAD.as_bytes().to_vec())
-    );
-    assert_eq!(
-        body.next_chunk().await.unwrap(),
-        Some(TAIL.as_bytes().to_vec())
-    );
+    assert_eq!(body.next_chunk().await.unwrap(), Some(start.to_vec()));
+    assert_eq!(body.next_chunk().await.unwrap(), Some(delta.to_vec()));
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
+    let tracker = &fixture.server.shared.http.tracker;
+    let previous = tracker.len();
     drop(body);
+    assert_eq!(tracker.len(), previous.saturating_add(1));
     runtime.messages_worker.flush().await;
+    assert_eq!(tracker.len(), previous);
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
     let (event, call) = recorder.only_call();
     assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
-    assert_eq!(event.payload.completion_tokens, 5);
+    assert_eq!(event.payload.prompt_tokens, 10);
+    assert!(event.payload.completion_tokens > 0);
     let response = logged_response(&call);
     assert_eq!(response["choices"][0]["message"]["content"], "hello world");
-    assert!(!response.to_string().contains("never-read"));
+    assert_eq!(
+        call.call_details.get("prompt_cache_response_complete"),
+        Some(&Json::Bool(false))
+    );
 }
 
 #[tokio::test]
@@ -215,7 +228,7 @@ async fn stream_logging_a_finished_stream_is_not_billed_again_when_dropped() {
     let native = native_request(&fixture.server, MODEL);
     let whole = format!("{HEAD}{TAIL}");
     let mut body = HostSseStream {
-        inner: upstream(vec![read(&whole)]),
+        inner: stream::iter([Ok(whole.as_bytes().to_vec())]).boxed(),
         log: StreamLog::start(&native),
     };
     assert_eq!(body.next_chunk().await.unwrap(), Some(whole.into_bytes()));
@@ -233,7 +246,7 @@ async fn stream_logging_an_upstream_error_mid_stream_logs_nothing() {
     let (runtime, recorder) = logged(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
     let mut body = HostSseStream {
-        inner: upstream(vec![read(HEAD), Err(HttpError::Timeout)]),
+        inner: stream::iter([Ok(HEAD.as_bytes().to_vec()), Err(HttpError::Timeout)]).boxed(),
         log: StreamLog::start(&native),
     };
     assert_eq!(
@@ -249,20 +262,76 @@ async fn stream_logging_an_upstream_error_mid_stream_logs_nothing() {
     assert_eq!(state.litellm_call_id, CALL_ID);
 }
 
+#[derive(Default)]
+struct RouteProbe(Mutex<Vec<(EndpointType, String)>>);
+
+impl CollectedChunksHandler for RouteProbe {
+    fn handle(&self, call: &CollectedChunksCall<'_>) -> Result<HandlerOutcome, HandlerError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((call.endpoint_type, call.url_route.to_owned()));
+        Ok(HandlerOutcome::default())
+    }
+}
+
 #[tokio::test]
 async fn stream_logging_the_seams_answer_the_anthropic_endpoint_with_the_messages_route() {
+    let fixture = fixture();
+    let probe = Arc::new(RouteProbe::default());
+    let mut built = PassThroughRuntime::new(base());
+    let handlers = &built.chunk_handlers;
+    Arc::get_mut(&mut built.streaming.router).unwrap().providers =
+        Arc::new(ProviderChunkHandlers {
+            anthropic: Arc::<RouteProbe>::clone(&probe),
+            vertex: Arc::clone(&handlers.vertex),
+            gemini: Arc::clone(&handlers.gemini),
+            openai: Arc::clone(&handlers.openai),
+        });
+    let slot = &fixture.server.shared.pass_through_logging;
+    let runtime = slot.get_or_init(|| Arc::new(built));
+    let native = native_request(&fixture.server, MODEL);
+    let mut log = StreamLog::start(&native).unwrap();
+    log.collect(HEAD.as_bytes());
+    let routed = log.logging.handle_streaming_logging(log.chunks, false);
+    assert_eq!(routed, Ok(Logged::Enqueued(Admission::Accepted)));
+    runtime.stop_workers().await;
+    let routes = probe.0.lock().unwrap();
+    assert_eq!(
+        *routes,
+        [(EndpointType::Anthropic, MESSAGES_PATH.to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn stream_logging_preserves_the_first_chunk_time_and_late_request_writes() {
     let fixture = fixture();
     let (runtime, recorder) = logged(&fixture.server);
     let requested = "claude-sonnet-4-5-20250929";
     let native = native_request(&fixture.server, requested);
     let mut log = StreamLog::start(&native).unwrap();
-    log.collect(format!("{HEAD}{TAIL}").as_bytes());
+    log.collect(HEAD.as_bytes());
     let first = log.seams.first_chunk.lock().unwrap().unwrap();
     sleep(Duration::from_millis(5)).await;
+    log.collect(TAIL.as_bytes());
     let routed = log.logging.handle_streaming_logging(log.chunks, false);
     assert_eq!(routed, Ok(Logged::Enqueued(Admission::Accepted)));
+    let state = native.logging.as_ref().unwrap();
+    {
+        let mut held = state.lock().unwrap();
+        assert_eq!(held.litellm_call_id, CALL_ID);
+        held.litellm_params.insert(
+            "metadata".to_owned(),
+            serde_json::from_str(r#"{"marker":"after enqueue"}"#).unwrap(),
+        );
+    }
     runtime.messages_worker.flush().await;
     let (event, call) = recorder.only_call();
+    assert!(event.stream);
+    assert_eq!(
+        event.litellm_metadata.get("marker"),
+        Some(&Json::Text("after enqueue".to_owned()))
+    );
     assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
     assert_eq!(
         call.call_details.get("prompt_cache_response_complete"),
@@ -273,7 +342,7 @@ async fn stream_logging_the_seams_answer_the_anthropic_endpoint_with_the_message
         Some(&Json::Text(first.to_rfc3339()))
     );
     assert_eq!(logged_response(&call)["model"], requested);
-    let swapped = native.logging.as_ref().unwrap().lock().unwrap();
+    let swapped = state.lock().unwrap();
     assert_eq!(swapped.litellm_call_id, "messages-host");
 }
 
@@ -283,7 +352,11 @@ async fn stream_logging_a_sent_body_that_is_no_json_object_logs_the_streamed_mod
     let (runtime, recorder) = logged(&fixture.server);
     let native = native_request(&fixture.server, "claude-sonnet-4-5-20250929");
     let sent = native.logging.as_ref().unwrap();
-    sent.lock().unwrap().upstream_request.as_mut().unwrap().body = b"not json".to_vec();
+    {
+        let mut held = sent.lock().unwrap();
+        held.upstream_request.as_mut().unwrap().body = b"not json".to_vec();
+        let _fallback = held.model_call_details.shift_remove("model");
+    }
     let mut log = StreamLog::start(&native).unwrap();
     log.collect(format!("{HEAD}{TAIL}").as_bytes());
     let routed = log.logging.handle_streaming_logging(log.chunks, false);
@@ -299,7 +372,7 @@ async fn stream_logging_a_stream_that_ends_without_chunks_runs_its_log_once() {
     let (runtime, _recorder) = logged(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
     let mut body = HostSseStream {
-        inner: upstream(Vec::new()),
+        inner: stream::empty().boxed(),
         log: StreamLog::start(&native),
     };
     assert_eq!(body.next_chunk().await.unwrap(), None);
@@ -308,6 +381,44 @@ async fn stream_logging_a_stream_that_ends_without_chunks_runs_its_log_once() {
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
     let swapped = native.logging.as_ref().unwrap().lock().unwrap();
     assert_eq!(swapped.litellm_call_id, "messages-host");
+}
+
+#[rstest]
+#[case::byte_limit(HEAD.len(), 3)]
+#[case::chunk_limit(HEAD.len().saturating_add(TAIL.len()), 1)]
+#[tokio::test]
+async fn stream_logging_limits_the_log_copy_and_keeps_forwarding(
+    #[case] bytes: usize,
+    #[case] chunks: usize,
+) {
+    let fixture = fixture();
+    let (runtime, recorder) = logged(&fixture.server);
+    let native = native_request(&fixture.server, MODEL);
+    let mut log = StreamLog::start(&native).unwrap();
+    let budget = log.budget.as_mut().unwrap();
+    let limits = ApiLimits::default();
+    assert_eq!(budget.max_bytes, limits.max_json_bytes);
+    assert_eq!(budget.max_chunks, limits.max_items);
+    budget.max_bytes = bytes;
+    budget.max_chunks = chunks;
+    let head = HEAD.as_bytes().to_vec();
+    let tail = TAIL.as_bytes().to_vec();
+    let reads = [Ok(head.clone()), Ok(tail.clone()), Ok(Vec::new())];
+    let mut body = HostSseStream {
+        inner: stream::iter(reads).boxed(),
+        log: Some(log),
+    };
+    assert_eq!(body.next_chunk().await.unwrap(), Some(head.clone()));
+    assert_eq!(body.next_chunk().await.unwrap(), Some(tail));
+    assert_eq!(body.next_chunk().await.unwrap(), Some(Vec::new()));
+    assert_eq!(body.log.as_ref().unwrap().chunks, [head]);
+    assert_eq!(body.next_chunk().await.unwrap(), None);
+    runtime.messages_worker.flush().await;
+    let (_event, call) = recorder.only_call();
+    assert_eq!(
+        call.call_details.get("prompt_cache_response_complete"),
+        Some(&Json::Bool(false))
+    );
 }
 
 #[tokio::test]

@@ -1,5 +1,8 @@
 task: B10348
 deviations:
+  - what: A native /v1/messages stream keeps up to 16 MiB and 65,536 chunks for logging. On the first chunk over either limit the server warns once and logs only the retained prefix. The client still receives the whole stream.
+    why: LiteLLM's list of raw chunks can grow without bound. The native relay's retention budget limits memory, and keeping the prefix allows the pass-through handler to recover partial usage.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/streaming_iterator.py#L637
   - what: At shutdown the /v1/messages and pass-through stream logging workers drain their queues for up to MAX_TIME_TO_CLEAR_QUEUE only, with no MAX_ITERATIONS_TO_CLEAR_QUEUE cap on the number of jobs, and a warning names how many jobs each one dropped.
     why: The workers run jobs concurrently under the shared worker settings, so a job count says nothing about how long the drain takes; the time bound alone keeps shutdown bounded.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_worker.py#L573-L650
