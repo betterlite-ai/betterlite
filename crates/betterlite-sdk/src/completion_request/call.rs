@@ -1,12 +1,16 @@
 use super::args::{CompletionArgs, JsonObject};
 use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::names::DEFAULT_CHAT_COMPLETION_PARAMS;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::controls::call_params::CallParams;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::message_content::Message;
-use secrecy::SecretString;
-use std::collections::BTreeMap;
+use betterlite_redact::structured::SensitiveDataMasker;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::ser::Error as _;
 use std::fmt;
+use std::mem::take;
 #[derive(Clone, Debug, PartialEq)]
 pub enum PreparedTimeout {
     Seconds(f64),
@@ -19,12 +23,129 @@ pub struct PreparedTimeoutPhases {
     pub write: Option<f64>,
     pub pool: Option<f64>,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CredentialStep {
+    Field(String),
+    Item(usize),
+}
+#[derive(Clone, Debug)]
+pub struct SealedCredential {
+    pub path: Vec<CredentialStep>,
+    pub value: SecretString,
+}
+type FoundCredentials = Vec<(Vec<CredentialStep>, JsonValue)>;
 #[derive(Clone, Default)]
 pub struct PreparedOptionalParams {
     pub params: Params,
-    // provider credentials such as aws_secret_access_key, as JSON text that only chat_body exposes
-    pub credentials: BTreeMap<String, SecretString>,
+    // provider credentials taken out of params with their paths, as JSON text that only body_params exposes
+    pub credentials: Vec<SealedCredential>,
     pub dropped_fields: Vec<String>,
+}
+impl PreparedOptionalParams {
+    // the standard chat names carry schemas and messages, so only provider kwargs and extra_body are searched
+    pub fn seal_credentials(&mut self) -> serde_json::Result<()> {
+        let (standard, searched): (Params, Params) =
+            take(&mut self.params).into_iter().partition(|(name, _)| {
+                DEFAULT_CHAT_COMPLETION_PARAMS
+                    .split_whitespace()
+                    .any(|known| known == name.as_str())
+            });
+        let mut node = JsonValue::Object(searched.into_iter().collect());
+        let mut found = Vec::new();
+        seal_nested(
+            &SensitiveDataMasker::default(),
+            &mut node,
+            &mut Vec::new(),
+            &mut found,
+        );
+        self.params = standard;
+        if let JsonValue::Object(fields) = node {
+            self.params.extend(fields);
+        }
+        for (path, value) in found {
+            let sealed = SecretString::from(serde_json::to_string(&value)?);
+            self.credentials.push(SealedCredential {
+                path,
+                value: sealed,
+            });
+        }
+        Ok(())
+    }
+    pub fn body_params(&self) -> serde_json::Result<Params> {
+        let mut params = self.params.clone();
+        for credential in &self.credentials {
+            let value = serde_json::from_str(credential.value.expose_secret())?;
+            restore(&mut params, &credential.path, value)
+                .ok_or_else(|| serde_json::Error::custom("a sealed credential lost its place"))?;
+        }
+        Ok(params)
+    }
+}
+fn seal_nested(
+    masker: &SensitiveDataMasker,
+    node: &mut JsonValue,
+    path: &mut Vec<CredentialStep>,
+    found: &mut FoundCredentials,
+) {
+    match node {
+        JsonValue::Object(fields) => {
+            let names: Vec<String> = fields.keys().cloned().collect();
+            for name in names {
+                path.push(CredentialStep::Field(name.clone()));
+                if masker.is_sensitive_key(&name, &[]) {
+                    found.extend(
+                        fields
+                            .shift_remove(&name)
+                            .map(|value| (path.clone(), value)),
+                    );
+                } else if let Some(child) = fields.get_mut(&name) {
+                    seal_nested(masker, child, path, found);
+                }
+                path.pop();
+            }
+        }
+        JsonValue::Array(items) => {
+            for (index, item) in items.iter_mut().enumerate() {
+                path.push(CredentialStep::Item(index));
+                seal_nested(masker, item, path, found);
+                path.pop();
+            }
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Text(_) => {}
+    }
+}
+fn restore(params: &mut Params, path: &[CredentialStep], value: JsonValue) -> Option<()> {
+    let Some((CredentialStep::Field(last), parents)) = path.split_last() else {
+        return None;
+    };
+    let Some((first, rest)) = parents.split_first() else {
+        params.insert(last.clone(), value);
+        return Some(());
+    };
+    let CredentialStep::Field(top) = first else {
+        return None;
+    };
+    let mut node = params.get_mut(top)?;
+    for step in rest {
+        node = match (step, node) {
+            (CredentialStep::Field(name), JsonValue::Object(fields)) => fields.get_mut(name)?,
+            (CredentialStep::Item(index), JsonValue::Array(items)) => items.get_mut(*index)?,
+            (
+                CredentialStep::Field(_) | CredentialStep::Item(_),
+                JsonValue::Null
+                | JsonValue::Bool(_)
+                | JsonValue::Number(_)
+                | JsonValue::Text(_)
+                | JsonValue::Array(_)
+                | JsonValue::Object(_),
+            ) => return None,
+        };
+    }
+    let JsonValue::Object(fields) = node else {
+        return None;
+    };
+    fields.insert(last.clone(), value);
+    Some(())
 }
 #[derive(Clone, Default)]
 pub struct PreparedCall {
@@ -53,7 +174,7 @@ impl fmt::Debug for PreparedOptionalParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PreparedOptionalParams")
             .field("params", &self.params.keys().collect::<Vec<_>>())
-            .field("credentials", &self.credentials.keys().collect::<Vec<_>>())
+            .field("credentials", &self.credentials)
             .field("dropped_fields", &self.dropped_fields)
             .finish()
     }

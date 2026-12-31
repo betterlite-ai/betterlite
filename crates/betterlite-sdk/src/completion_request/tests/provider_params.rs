@@ -1,10 +1,12 @@
 use betterlite_context::non_default_params::Params;
 use betterlite_core::api::responses_parameters::error::ResponsesParametersError;
+use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use super::run;
 use super::support::{Fixture, call_of, json, mapping_with};
 use crate::completion_call::request::chat_body;
+use crate::completion_request::call::CredentialStep;
 use crate::completion_request::error::CompletionRequestError;
 
 fn prepared(provider: &'static str, kwargs: &str) -> Fixture {
@@ -77,8 +79,47 @@ async fn provider_owned_keys_stay_out(
 ) {
     let options = call_of(run(&prepared(provider, OWNED_KEYS)).await.unwrap()).options;
     assert_eq!(options.params, params(expected));
-    let names: Vec<&str> = options.credentials.keys().map(String::as_str).collect();
-    assert_eq!(names, credentials);
+    let paths: Vec<Vec<CredentialStep>> = options
+        .credentials
+        .iter()
+        .map(|credential| credential.path.clone())
+        .collect();
+    let expected_paths: Vec<Vec<CredentialStep>> = credentials
+        .iter()
+        .map(|name| vec![CredentialStep::Field((*name).to_owned())])
+        .collect();
+    assert_eq!(paths, expected_paths);
+}
+
+#[rstest]
+#[case::azure_ad_token(
+    "azure",
+    r#"{"top_k":10,"azure_ad_token":"s3cr3t"}"#,
+    r#"{"extra_body":{"top_k":10}}"#,
+    r#"{"top_k":10,"azure_ad_token":"s3cr3t"}"#
+)]
+#[case::provider_api_key(
+    "openai",
+    r#"{"extra_body":{"providers":[{"name":"p","api_key":"s3cr3t"}]}}"#,
+    r#"{"extra_body":{"providers":[{"name":"p"}]}}"#,
+    r#"{"providers":[{"name":"p","api_key":"s3cr3t"}]}"#
+)]
+#[tokio::test]
+async fn nested_credentials_stay_sealed_until_the_body(
+    #[case] provider: &'static str,
+    #[case] kwargs: &str,
+    #[case] expected: &str,
+    #[case] sent_extra_body: &str,
+) {
+    let call = call_of(run(&prepared(provider, kwargs)).await.unwrap());
+    assert_eq!(call.options.params, params(expected));
+    let printed = format!("{:?} {:?}", call.options.params, call.options.credentials);
+    assert!(!printed.contains("s3cr3t"), "{printed}");
+    let body = json(&String::from_utf8(chat_body(&call).unwrap()).unwrap());
+    let Json::Object(fields) = &body else {
+        panic!("the chat body is an object");
+    };
+    assert_eq!(fields.get("extra_body"), Some(&json(sent_extra_body)));
 }
 
 #[rstest]
