@@ -15,6 +15,7 @@ use super::types::{
 };
 use super::{MODEL, MODEL_GROUP, RouterSingleCalls};
 use crate::call_setup::RequestMap;
+use crate::call_wrapper::state::LoggingHandle;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
@@ -262,6 +263,10 @@ pub(crate) struct AsyncExecutorAttempt {
 
 #[async_trait]
 impl AsyncAttempt for AsyncExecutorAttempt {
+    fn logging(&self) -> Option<&LoggingHandle> {
+        self.scope.logging.as_ref()
+    }
+
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let executor = self.executor.as_ref();
         let outcome = run_attempt(&self.calls, self.call, executor, request, &self.scope)

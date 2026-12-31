@@ -23,6 +23,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use self::caller_selection::team_caller;
+use self::logging_handle::handle_counts;
 use self::support::{
     Harness, bad_gateway, chat_request, chat_stream, chunk, deployment, json, lock, settings,
 };
@@ -32,6 +33,7 @@ use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
 use crate::call_wrapper::response_headers::ResponseHeaders;
+use crate::rag_query_call::pipeline::tests::logging_handle as request_handle;
 
 pub(crate) struct TestLookup;
 
@@ -166,4 +168,37 @@ async fn fallback_caller_absent_stays_absent_whatever_the_body_names() {
     let runs = lock(&harness.fallbacks.runs);
     assert_eq!(runs.len(), 1);
     assert!(runs[0].caller.is_none());
+}
+
+#[tokio::test]
+async fn fallback_logging_acompletion_shares_the_request_handle() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let handle = request_handle();
+    let router = &harness.router;
+    router
+        .acompletion(chat_request("group"), Some(&handle), None)
+        .await
+        .unwrap();
+    router
+        .acompletion(chat_request("group"), None, None)
+        .await
+        .unwrap();
+    let handles = lock(&harness.fallbacks.handles);
+    assert_eq!(handle_counts(&handles, &handle), (1, 1));
+    assert!(handles[1].is_none());
+}
+
+#[tokio::test]
+async fn fallback_logging_completion_shares_the_request_handle() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let handle = request_handle();
+    harness
+        .router
+        .completion(chat_request("group"), Some(&handle), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        handle_counts(&lock(&harness.fallbacks.handles), &handle),
+        (1, 0)
+    );
 }

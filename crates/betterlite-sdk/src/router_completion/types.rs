@@ -147,6 +147,11 @@ pub trait SyncChunkStream: Send {
 
 #[async_trait]
 pub trait AsyncAttempt: Send + Sync {
+    // The attempt owns the request scope across retries and stream takeovers.
+    fn logging(&self) -> Option<&LoggingHandle> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
 
     // An adapter that disables inner fallbacks needs the outer router to apply target overrides.
@@ -157,6 +162,11 @@ pub trait AsyncAttempt: Send + Sync {
 
 #[async_trait]
 pub trait SyncAttempt: Send + Sync {
+    // The attempt owns the request scope across retries and stream takeovers.
+    fn logging(&self) -> Option<&LoggingHandle> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError>;
 }
 
