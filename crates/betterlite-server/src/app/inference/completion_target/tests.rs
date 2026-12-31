@@ -1,11 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as ProviderRequest;
@@ -20,11 +22,14 @@ use betterlite_sdk::call_wrapper::error::{CallError, class_name, class_status};
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use tokio::runtime::Builder;
 
-use super::targets::{SdkAsyncTarget, SdkBlockingTarget};
+use super::targets::{SdkAsyncTarget, SdkBlockingTarget, for_tools};
 use super::{Client, CompletionError};
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::entry::RowInputs;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
@@ -51,6 +56,82 @@ fn client(base: String) -> Arc<Client> {
     .unwrap();
     let state = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
     Arc::new(Client::from_server(&state).unwrap())
+}
+
+fn assert_timeout(client: &Client, state: &ServerState, seconds: u64) {
+    use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
+    let mut deployment = state.executor.deployments.first().unwrap().clone();
+    deployment.timeout = Duration::from_secs(seconds);
+    let deadline = Deadline(deployment.timeout);
+    let ports = client.bridge();
+    let calls = Arc::clone(&client.calls);
+    let target = client.target(deployment, &ports, &deadline, calls).unwrap();
+    let runner = ports.1.get().unwrap();
+    assert!(addr_eq(target.mcp, runner));
+    assert_eq!(runner.1, Duration::from_secs(seconds));
+}
+
+fn scoped_target() -> (Arc<ServerState>, ChatTarget, UserAPIKeyAuth) {
+    use crate::{app::mcp::state::McpState, routes::tests::state_for};
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(CONFIG)
+    .unwrap();
+    let state = state_for(&config);
+    drop(McpState::shared(&state));
+    let rows = RowInputs::new(
+        &config,
+        BTreeMap::new(),
+        Arc::clone(&state.executor.model_cost),
+        Arc::clone(&state.azure_runtime.composition),
+    );
+    let picker = ChatTarget {
+        client: Arc::new(Client::from_server(&state).unwrap()),
+        rows: Arc::new(rows),
+        leg: Leg::Async,
+    };
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    (state, picker, key)
+}
+
+#[rstest]
+#[case::absent("{}")]
+#[case::empty(r#"{"tools":[]}"#)]
+#[case::function(r#"{"tools":[{"type":"function"}]}"#)]
+#[case::external_mcp(r#"{"tools":[{"type":"mcp","server_url":"https://tools.example/v1"}]}"#)]
+#[case::nested_path(
+    r#"{"tools":[{"type":"mcp","server_url":"https://tools.example/mcp/alpha/v1"}]}"#
+)]
+#[case::other_type(r#"{"tools":[{"type":"function","server_url":"litellm_proxy"}]}"#)]
+#[case::skipped_gateway(
+    r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}],"_skip_mcp_handler":true}"#
+)]
+#[tokio::test]
+async fn reuses_sdk_target(#[case] body: &str) {
+    let (_state, picker, key) = scoped_target();
+    let request = serde_json::from_str(body).unwrap();
+    assert!(for_tools(&picker, &request, Some(&key)).unwrap().is_none());
+}
+
+#[rstest]
+#[case::all_servers(r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}]}"#)]
+#[case::mixed(
+    r#"{"tools":[{"type":"mcp","server_url":"https://tools.example/v1"},{"type":"mcp","server_url":"https://gateway.example/mcp/alpha"}],"_skip_mcp_handler":false}"#
+)]
+#[tokio::test]
+async fn scoped_mcp_deployment_timeout(#[case] body: &str) {
+    let (state, picker, key) = scoped_target();
+    let shared = &picker.client;
+    let request = serde_json::from_str(body).unwrap();
+    let scoped = for_tools(&picker, &request, Some(&key)).unwrap().unwrap();
+    assert!(scoped.client.mcp.key.is_some());
+    assert!(shared.mcp.key.is_none());
+    assert!(Arc::ptr_eq(&scoped.client.calls, &shared.calls));
+    assert!(for_tools(&picker, &request, None).unwrap().is_none());
+    assert_timeout(&scoped.client, &state, 17);
+    assert_timeout(shared, &state, 3);
+    assert_timeout(shared, &state, 29);
 }
 
 fn answer_bytes() -> Vec<u8> {

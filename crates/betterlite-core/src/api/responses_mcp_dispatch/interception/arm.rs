@@ -8,7 +8,6 @@ use crate::api::responses_create::error::InterceptionError;
 use crate::api::responses_create::interception::{DispatchArgs, FileSearchArgs};
 use crate::api::responses_create_http::service::CreateLive;
 use crate::api::responses_file_search_loop::ports::{ResponsesFollowUp, VectorStoreSearches};
-use crate::api::responses_mcp_discovery::McpToolListing;
 use crate::api::responses_mcp_discovery::records::ResponsesMcpDiscoveryInput;
 use crate::api::responses_mcp_dispatch::execute::call_context;
 use crate::api::responses_mcp_dispatch::records::{
@@ -23,7 +22,7 @@ use crate::api::responses_mcp_selection::served::served_mcp_path_names;
 use crate::api::responses_mcp_selection::tools::{McpToolConfig, split_mcp_tools};
 
 use super::answer::discovery_input;
-use super::{DispatchInterception, input, live};
+use super::{DispatchInterception, DispatchPolicy, input, live};
 
 impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
     DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
@@ -31,7 +30,7 @@ where
     Create: GatewayCreate,
     FollowUp: ResponsesFollowUp,
     Searches: VectorStoreSearches,
-    Listing: McpToolListing<Auth = UserAPIKeyAuth>,
+    Listing: DispatchPolicy<Create::Error, FollowUp::Error, Auth = UserAPIKeyAuth>,
     Permissions: ToolsetPermissionSource,
     Registry: McpServerRegistry,
     Catalog: ToolsetCatalog,
@@ -85,13 +84,7 @@ where
         args: &DispatchArgs<'_>,
     ) -> Result<ResponsesMcpDispatchInput, InterceptionError> {
         let configs = input::tool_configs(args.tools);
-        let guardrails = input::guardrail_context(
-            args.kwargs,
-            &configs,
-            args.metadata,
-            args.model,
-            &self.discovery.settings,
-        )?;
+        let guardrails = input::guardrail_context(args, &configs, &self.discovery.settings)?;
         let served = self.served_names(&configs).await;
         let split = split_mcp_tools(&configs, &served);
         let auth = input::discovery_auth(args.kwargs)?;
@@ -105,11 +98,13 @@ where
                 permission_context: None,
             })
             .await
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-            })?;
+            .map_err(|error| InterceptionError::discovery(error, Listing::listing))?;
         let tags = input::tag_texts(&discovered.context.request_tags);
-        let execution = input::execution(args.kwargs, tags, guardrails, self.logging())?;
+        let mut execution = input::execution(args.kwargs, tags, guardrails, self.logging())?;
+        self.discovery
+            .listing
+            .principal(&mut execution.principal)
+            .map_err(InterceptionError::caused_by)?;
         Ok(ResponsesMcpDispatchInput {
             request: input::dispatch_request(args),
             call: input::call_params(args),
@@ -177,6 +172,7 @@ where
         dispatch: &ResponsesMcpDispatchInput,
     ) -> Result<CreateLive, InterceptionError> {
         let context = call_context(dispatch).ok_or_else(|| InterceptionError {
+            source: None,
             message: String::from("litellm_metadata must be a mapping to stream a gateway round"),
         })?;
         live::answer(
