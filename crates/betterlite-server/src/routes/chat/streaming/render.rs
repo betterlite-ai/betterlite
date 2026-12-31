@@ -10,16 +10,21 @@ use betterlite_openai::chat::deployment::vertex::VertexChatFailure;
 use betterlite_openai::stream::SseParser;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
-use futures_util::{StreamExt as _, stream::BoxStream};
-use std::{io, mem, sync::Arc, time::SystemTime};
+use futures_util::stream::BoxStream;
+use std::sync::Arc;
+use std::time::SystemTime;
+use std::{io, mem};
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
-use axum::{body::Bytes, http::HeaderMap, response::Response};
+use axum::body::Bytes;
+use axum::http::HeaderMap;
+use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::chat::ChatStreamAnswer;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use futures_util::StreamExt as _;
 
 use super::relay::relay_bytes;
 use crate::app::inference::chat_stream::{

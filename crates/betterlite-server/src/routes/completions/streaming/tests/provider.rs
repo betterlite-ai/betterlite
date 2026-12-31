@@ -366,7 +366,8 @@ async fn native_text_transport_failure(#[case] late: bool) {
 
     let executor = Arc::new(chat_setup(SocketAddr::from(([127_u8, 0, 0, 1], 9_u16))));
     let text = native_read(late).await;
-    let mut native = native_stream(text, String::from("text-model"), &deployment(), executor);
+    let origin = Origin::from(&deployment());
+    let mut native = native_stream(text, String::from("text-model"), origin, executor);
     let first = native.body.next().await.unwrap().unwrap();
     assert!(serde_json::to_string(&first).unwrap().contains("good"));
     let TextStreamFailure::Read(read) = native.body.next().await.unwrap().unwrap_err() else {

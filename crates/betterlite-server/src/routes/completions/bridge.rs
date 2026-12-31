@@ -10,9 +10,7 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamFailure};
 use betterlite_http::error::StreamReadError;
 use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_openai::chat::{
-    ChatRequest, deployment::ChatDeployment, execution::ChatExecutor, response::ChatResponse,
-};
+use betterlite_openai::chat::{ChatRequest, execution::ChatExecutor, response::ChatResponse};
 use betterlite_openai::completion_chat_bridge::answer::text_completion_response;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
@@ -220,21 +218,23 @@ pub(super) async fn text_stream(
     calls: &CompletionCalls,
     call: &TextCompletionCallInput<'_>,
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
-    let CompletionCallAnswer::Streamed(answer) = text_send(calls, call, true).await? else {
-        return Err(TextCompletionFailure::internal(MISMATCHED));
-    };
-    let named = call.request.model.clone().unwrap_or_default();
-    let executor = Arc::clone(&calls.state.executor);
-    Ok(native_stream(answer, named, &call.deployment, executor))
+    match text_send(calls, call, true).await? {
+        CompletionCallAnswer::Streamed(answer) => {
+            let named = call.request.model.clone().unwrap_or_default();
+            let origin = Origin::from(&call.deployment);
+            let executor = Arc::clone(&calls.state.executor);
+            Ok(native_stream(answer, named, origin, executor))
+        }
+        CompletionCallAnswer::Buffered(_) => Err(TextCompletionFailure::internal(MISMATCHED)),
+    }
 }
 
 pub(super) fn native_stream(
     answer: CompletionStreamAnswer,
     named: String,
-    deployment: &ChatDeployment,
+    origin: Origin,
     executor: Arc<ChatExecutor>,
 ) -> TextStreamAnswer {
-    let origin = Origin::from(deployment);
     let mut sent = false;
     let body = answer
         .stream

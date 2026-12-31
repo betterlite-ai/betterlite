@@ -135,7 +135,7 @@ impl FrameSource<TextStreamFailure> for ChatChunks {
     type Item = Json;
 
     async fn fill(&mut self, pending: &mut VecDeque<Json>) -> Result<bool, TextStreamFailure> {
-        self.fill_with(pending, None).await
+        self.fill_with(pending, None, false).await
     }
 }
 

@@ -3,9 +3,11 @@ use std::{collections::VecDeque, io, sync::Arc, time::Duration};
 use crate::server::chat_setup::provider_call::CallError;
 use crate::server::error::{failure_envelope, internal_envelope, stream_error_envelope};
 use async_trait::async_trait;
-use axum::body::{Body, Bytes};
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse as _, Response};
+use axum::{
+    body::{Body, Bytes},
+    response::{IntoResponse as _, Response},
+};
 use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamFailure as Failure};
 use betterlite_error::envelope::is_unsafe_header_name;
 use betterlite_http::error::StreamReadError;
@@ -25,8 +27,10 @@ pub(crate) use betterlite_provider::stream_frames::ProviderOrigin;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_base::first_byte_sse::ProducedResponse;
-use betterlite_server_management::messages_first_chunk::answer::first_chunk_answer;
-use betterlite_server_management::shared_stream::{call::StreamAbort, sse::Emitted};
+use betterlite_server_management::{
+    messages_first_chunk::answer::first_chunk_answer,
+    shared_stream::{call::StreamAbort, sse::Emitted},
+};
 use futures_util::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 
 use super::pump::{FrameSource, Pump, next_frame};
@@ -51,12 +55,11 @@ pub(crate) fn frames_answer(
     upstream_time: Duration,
     executor: Arc<ChatExecutor>,
 ) -> TextStreamAnswer {
-    let redacted = RedactedChunks {
+    let pump = Pump::new(RedactedChunks {
         chunks,
         executor,
         sent: false,
-    };
-    let pump = Pump::new(redacted);
+    });
     TextStreamAnswer {
         body: stream::unfold(pump, next_frame::<RedactedChunks, Failure>).boxed(),
         upstream_headers: headers,
@@ -147,8 +150,7 @@ impl Event {
         let Some(redactor) = fallback else {
             return serde_json::to_vec(&internal_envelope()).map(Self::Failed);
         };
-        let slug = provider.slug.as_str();
-        let envelope = stream_error_envelope(slug, model, &reported, redactor, started);
+        let envelope = stream_error_envelope(&provider.slug, model, &reported, redactor, started);
         serde_json::to_vec(&envelope).map(Self::Failed)
     }
 }
@@ -192,8 +194,8 @@ impl FrameSource<Failure> for RedactedChunks {
     type Item = Json;
 
     async fn fill(&mut self, pending: &mut VecDeque<Json>) -> Result<bool, Failure> {
-        let classifier = Some((self.executor.as_ref(), self.sent));
-        let ended = self.chunks.fill_with(pending, classifier).await;
+        let redactor = Some(&self.executor.redactor);
+        let ended = self.chunks.fill_with(pending, redactor, self.sent).await;
         self.sent |= !pending.is_empty();
         ended
     }
@@ -225,10 +227,9 @@ impl ChatChunks {
     pub(super) async fn fill_with(
         &mut self,
         pending: &mut VecDeque<Json>,
-        fallback: Option<(&ChatExecutor, bool)>,
+        redactor: Option<&Redactor>,
+        sent: bool,
     ) -> Result<bool, Failure> {
-        let redactor = fallback.map(|(caller, _)| &caller.redactor);
-        let sent = fallback.is_some_and(|(_, sent)| sent);
         let origin = match &self.usage {
             ChunkUsage::Chat(_) => &Origin::Provider(ProviderOrigin::new("openai")),
             ChunkUsage::Anthropic => &Origin::Provider(ProviderOrigin::new("anthropic")),
