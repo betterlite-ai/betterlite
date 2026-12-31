@@ -89,8 +89,8 @@ impl CodeInterpreterCallback {
             .transpose()
             .map_err(|error| agentic_error(error.to_string()))?;
         let tools = self.tools.resolved().await;
-        // A hook removes at most one entry. Capture its owned parameters synchronously
-        // while the cache is locked, then contact the provider after releasing it.
+
+        // Capture the evicted entry under the logger lock and delete its container after unlocking.
         let cleanup = self.registry.defer_delete();
         let mut logger = self.logger.lock().await;
         let (provider, cache) = Self::sandbox(&cleanup, &mut logger, &tools);
