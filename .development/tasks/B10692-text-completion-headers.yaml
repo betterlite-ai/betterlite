@@ -56,6 +56,10 @@ description: |-
   reaching logs or callbacks through chat JSON and record any further fixes.
 scope:
   paths:
+    - "crates/betterlite-openai/src/chat.rs"
+    - "crates/betterlite-openai/src/completion_chat_bridge.rs"
+    - "crates/betterlite-openai/src/text_completion_execution/http/headers.rs"
+    - "crates/betterlite-core/src/api/genai_chat_input.rs"
     - "crates/betterlite-provider/src/self_hosted_dispatch/native.rs"
     - "crates/betterlite-provider/src/self_hosted_dispatch/native/chat/requests/wire.rs"
     - "crates/betterlite-provider/src/gateway_provider_dispatch/adapter.rs"
