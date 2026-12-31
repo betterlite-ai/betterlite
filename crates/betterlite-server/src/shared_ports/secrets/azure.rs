@@ -218,22 +218,13 @@ impl AzureOidcTokens for ProductionAzureTokens {
             let handle = Handle::current();
             let mut tasks = JoinSet::new();
             tasks.spawn_blocking(move || tokens.fetch(handle, &owned_scope));
-            let fetched = match tasks.join_next().await {
-                Some(Ok(fetched)) => fetched,
-                Some(Err(error)) => {
-                    return Err(AzureOidcError::Provider {
-                        message: error.to_string(),
-                    });
-                }
-                None => {
-                    return Err(AzureOidcError::Provider {
-                        message: "the Azure token task did not start".to_owned(),
-                    });
-                }
-            };
-            fetched.map(Some).map_err(|error| AzureOidcError::Provider {
-                message: error.to_string(),
-            })
+            let fetched = tasks
+                .join_next()
+                .await
+                .ok_or(AzureOidcError::TaskMissing)??;
+            fetched
+                .map(Some)
+                .map_err(|error| AzureOidcError::Credentials(IoError::other(error)))
         })
     }
 }

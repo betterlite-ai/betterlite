@@ -111,6 +111,19 @@ async fn secrets_azure_token_reports_a_missing_environment() {
         .token("https://management.azure.com/.default")
         .await
         .expect_err("the client secret is absent");
-    let AzureOidcError::Provider { message } = error;
-    assert!(message.contains("AZURE_CLIENT_SECRET"), "{message}");
+    assert_eq!(error.to_string(), "Azure credentials unavailable");
+    let source = match error {
+        AzureOidcError::Credentials(source) => Some(source),
+        AzureOidcError::Provider { .. } | AzureOidcError::Task(_) | AzureOidcError::TaskMissing => {
+            None
+        }
+    };
+    let cause = source.unwrap();
+    assert!(
+        cause
+            .get_ref()
+            .unwrap()
+            .to_string()
+            .contains("AZURE_CLIENT_SECRET")
+    );
 }
