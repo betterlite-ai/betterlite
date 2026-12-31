@@ -107,13 +107,13 @@ impl<E: Send + Sync> ClientQueue<E> {
 
     // At EOF the router must decide whether to replace the last chunk before billing.
     pub(super) async fn write_http(&self, chunk: Option<Vec<u8>>) -> bool {
-        let (item, acknowledgement) = match chunk {
-            Some(bytes) => (QueueItem::Chunk(bytes), None),
-            None => {
+        let (item, acknowledgement) = chunk.map_or_else(
+            || {
                 let (ready, consumed) = oneshot::channel();
                 (QueueItem::Flush(ready), Some(consumed))
-            }
-        };
+            },
+            |bytes| (QueueItem::Chunk(bytes), None),
+        );
         let mut queued = false;
         self.until_deadline(async {
             queued = self.enqueue(item).await;

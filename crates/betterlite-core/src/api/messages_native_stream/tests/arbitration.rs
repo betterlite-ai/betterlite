@@ -4,6 +4,7 @@ use rstest::rstest;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
+use tokio::task::yield_now;
 use tokio::time::advance;
 
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
@@ -200,11 +201,11 @@ async fn http_error_delivery_has_one_owner_when_the_client_stalls(
         };
         assert!(Arc::ptr_eq(&received, &error));
     }
-    tokio::task::yield_now().await;
+    yield_now().await;
     advance(Duration::from_secs(29)).await;
     assert!(poll!(delivery.as_mut()).is_pending());
     advance(Duration::from_secs(2)).await;
-    tokio::task::yield_now().await;
+    yield_now().await;
     assert_eq!(poll!(delivery.as_mut()), Poll::Ready(read_error));
     queue.close();
     while let Some(left) = queue.next().await {
@@ -218,11 +219,11 @@ async fn full_http_queue_detaches_only_at_the_write_deadline() {
     assert!(queue.write_http(Some(frame("first"))).await);
     let mut second = Box::pin(queue.write_http(Some(frame("second"))));
     assert!(poll!(second.as_mut()).is_pending());
-    tokio::task::yield_now().await;
+    yield_now().await;
     advance(Duration::from_secs(29)).await;
     assert!(poll!(second.as_mut()).is_pending());
     advance(Duration::from_secs(2)).await;
-    tokio::task::yield_now().await;
+    yield_now().await;
     assert_eq!(poll!(second.as_mut()), Poll::Ready(false));
     let Some(QueueItem::Chunk(kept)) = queue.next().await else {
         panic!("lost the chunk that fit");
