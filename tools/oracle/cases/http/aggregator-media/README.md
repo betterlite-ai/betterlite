@@ -1,0 +1,27 @@
+# OpenRouter image HTTP scenarios
+
+Run the three scenarios and the hosted-platform regression against the same
+built gateway from the workspace root.
+
+```sh
+cargo run --locked -p betterlite-oracle -- \
+  tools/oracle/cases/http/aggregator-media/openrouter-generation.yaml \
+  tools/oracle/cases/http/aggregator-media/openrouter-edit.yaml \
+  tools/oracle/cases/http/aggregator-media/media-auth-errors.yaml \
+  tools/oracle/cases/http/hosted-platform-remainder
+```
+
+All deployments point at the mock. Even the full chat URL and the base with
+a trailing slash should produce a single `/api/v1/chat/completions` suffix.
+The captures require image data or usage on each success so two matching
+error responses cannot pass.
+
+| Scenario | What to look for in the transcript |
+| --- | --- |
+| Generation | One text message without modalities. The lighthouse has 9 text input tokens and 2580 image output tokens. The kite has no reported cost. |
+| Edit | The PNG and JPEG data URLs precede the text in upload order. For the rainbow, 516 of 524 input tokens belong to the images. The portrait has no text part. |
+| Auth errors | The first two calls leave the mock untouched. The next two calls each consume a 401 on separate deployments so cooldown cannot mask an upstream failure. |
+
+Both charged replies expose `x-litellm-response-cost`. Edits also expose
+`llm_provider-x-litellm-response-cost`. Only the local creation timestamp
+and the wording of error messages are excluded from body comparisons.

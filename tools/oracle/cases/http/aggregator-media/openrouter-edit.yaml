@@ -8,6 +8,13 @@ config: |-
         api_base: "{{upstream}}/api/v1"
         api_key: oracle-openrouter-key
       model_info: {id: openrouter-image-id}
+    # a trailing slash is trimmed before /chat/completions is appended
+    - model_name: openrouter-image-slash-base
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1/"
+        api_key: oracle-openrouter-key
+      model_info: {id: openrouter-image-slash-base-id}
   general_settings:
     master_key: sk-test
   router_settings:
@@ -51,9 +58,10 @@ steps:
             prompt_tokens_details: {image_tokens: 258}
             completion_tokens_details: {image_tokens: 1290}
             cost: 0.0387243
+    capture: [{name: edited_image, pointer: /body/data/0/b64_json}]
     compare: &edit_compare
       headers: [content-type, x-litellm-response-cost, llm_provider-x-litellm-response-cost]
-      headers_present: []
+      headers_present: [content-type]
       upstream_headers: [authorization, content-type]
       body: whole
       ignore:
@@ -66,6 +74,7 @@ steps:
       body_kind: multipart
       body: *edit_body
     upstream: *edit_reply
+    capture: [{name: short_image_tokens, pointer: /body/usage/input_tokens_details/image_tokens}]
     compare: *edit_compare
   # the deployment path names the model, so the form carries none
   - name: deployment-path-edit
@@ -81,4 +90,83 @@ steps:
           - {name: quality, text: medium}
           - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
     upstream: *edit_reply
+    capture: [{name: path_text_tokens, pointer: /body/usage/input_tokens_details/text_tokens}]
+    compare: *edit_compare
+  # every upload becomes a data URL with its own detected type, in upload order, before the prompt
+  - name: edit-sends-every-upload-before-the-prompt
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-image-slash-base}
+          - {name: prompt, text: add a rainbow over both pictures}
+          - {name: "n", text: "2"}
+          - {name: quality, text: low}
+          - {name: "image[]", filename: first.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+          - {name: "image[]", filename: second.jpg, content_type: image/jpeg, fixture: aggregator-media/second-source.jpg}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: gen-openrouter-rainbow
+          object: chat.completion
+          created: 1700000700
+          model: google/gemini-2.5-flash-image
+          choices:
+            - index: 0
+              finish_reason: stop
+              message:
+                role: assistant
+                content: Here are both pictures with a rainbow.
+                images:
+                  - {type: image_url, image_url: {url: "data:image/png;base64,cmFpbmJvdy1vbmU="}}
+                  - {type: image_url, image_url: {url: "data:image/png;base64,cmFpbmJvdy10d28="}}
+          usage:
+            prompt_tokens: 524
+            completion_tokens: 2590
+            total_tokens: 3114
+            prompt_tokens_details: {image_tokens: 516}
+            completion_tokens_details: {image_tokens: 2580}
+            cost: 0.0778
+    capture: [{name: second_edit, pointer: /body/data/1/b64_json}]
+    compare: *edit_compare
+  # without a prompt the message holds only the image, and a size alone fills image_config
+  - name: edit-without-a-prompt-sends-only-the-image
+    request:
+      method: POST
+      path: /images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-image-slash-base}
+          - {name: size, text: 1024x1792}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: gen-openrouter-portrait
+          object: chat.completion
+          created: 1700000800
+          model: google/gemini-2.5-flash-image
+          choices:
+            - index: 0
+              finish_reason: stop
+              message:
+                role: assistant
+                content: Here is the portrait version.
+                images:
+                  - {type: image_url, image_url: {url: "https://images.example.test/openrouter/portrait.png"}}
+          usage:
+            prompt_tokens: 258
+            completion_tokens: 1290
+            total_tokens: 1548
+            prompt_tokens_details: {image_tokens: 258}
+            completion_tokens_details: {image_tokens: 1290}
+            cost: 0.0387
+    capture: [{name: portrait, pointer: /body/data/0/url}]
     compare: *edit_compare

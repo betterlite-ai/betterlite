@@ -8,6 +8,13 @@ config: |-
         api_base: "{{upstream}}/api/v1"
         api_key: oracle-openrouter-key
       model_info: {id: openrouter-image-id}
+    # a base that already ends in /chat/completions is used as it is
+    - model_name: openrouter-image-chat-url
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1/chat/completions"
+        api_key: oracle-openrouter-key
+      model_info: {id: openrouter-image-chat-url-id}
   general_settings:
     master_key: sk-test
   router_settings:
@@ -44,9 +51,10 @@ steps:
             total_tokens: 2595
             completion_tokens_details: {image_tokens: 2580}
             cost: 0.0774
+    capture: [{name: inline_image, pointer: /body/data/0/b64_json}]
     compare: &generation_compare
       headers: [content-type, x-litellm-response-cost]
-      headers_present: []
+      headers_present: [content-type]
       upstream_headers: [authorization, content-type]
       body: whole
       ignore:
@@ -58,6 +66,7 @@ steps:
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body: *generation_body
     upstream: *generation_reply
+    capture: [{name: short_link, pointer: /body/data/1/url}]
     compare: *generation_compare
   # the deployment path names the model, so the body carries none
   - name: deployment-path-generation
@@ -67,4 +76,32 @@ steps:
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body: {prompt: a lighthouse on a cliff at dusk, size: 1792x1024, quality: high}
     upstream: *generation_reply
+    capture: [{name: path_text_tokens, pointer: /body/usage/input_tokens_details/text_tokens}]
+    compare: *generation_compare
+  # n passes through, a size outside the table becomes 1:1 and a quality outside it adds no image_size
+  - name: generation-keeps-n-and-maps-unknown-size-and-quality
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-image-chat-url, prompt: a red kite over a beach, "n": 2, size: 800x600, quality: ultra}
+    # a data URL without a comma has no base64 part, an empty URL is skipped, and a reply without usage reports none
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: gen-openrouter-kite
+          object: chat.completion
+          created: 1700000600
+          choices:
+            - index: 0
+              finish_reason: stop
+              message:
+                role: assistant
+                content: Here are your kites.
+                images:
+                  - {type: image_url, index: 0, image_url: {url: "data:image/png;base64"}}
+                  - {type: image_url, index: 1, image_url: {url: ""}}
+                  - {type: image_url, index: 2, image_url: {url: "https://images.example.test/openrouter/kite.png"}}
+    capture: [{name: kite_link, pointer: /body/data/1/url}]
     compare: *generation_compare
