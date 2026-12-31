@@ -31,7 +31,6 @@ use futures_util::FutureExt as _;
 use serde_json::value::{RawValue, to_raw_value};
 
 pub mod caches;
-
 use self::caches::{LookupCaches, private_store};
 use crate::cost::call_price::model_names::{bounded_repo_path, inferred_hf, names_for};
 use crate::cost::completion::resolver::{MetadataCacheKind as Cache, priced_model};
@@ -61,6 +60,7 @@ impl ModelInfoClient for NoHfConfig {
 }
 
 // Every outside value the model-info resolver reads, passed in so a lookup never reads the process environment.
+#[derive(Clone)]
 pub struct LookupSettings {
     pub known_model_names: BTreeSet<String>,
     pub custom_providers: BTreeSet<String>,
