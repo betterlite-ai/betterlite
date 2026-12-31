@@ -635,8 +635,9 @@ impl PreCall<UserAPIKeyAuth> for Inspect {
 #[case::get(Method::GET, GET)]
 #[tokio::test]
 async fn pre_call_denial(#[case] method: Method, #[case] path: &str) {
+    let server = state_for(&empty_config());
     let state = CharacterRoutes {
-        server: state_for(&empty_config()),
+        server,
         runtime: Ok(None),
         pre_call: Arc::new(Inspect),
         dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
