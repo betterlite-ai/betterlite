@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Callable
-from typing import Literal, TypeAlias, TypedDict
+from typing import Literal, TypeAlias, TypedDict, Unpack
 from unittest.mock import patch
 
 import litellm
@@ -9,7 +9,6 @@ from litellm.proxy.pass_through_endpoints import llm_passthrough_endpoints as en
 from litellm.types.llms.vertex_ai import VERTEX_CREDENTIALS_TYPES
 from starlette.types import Message, Scope
 from starlette.websockets import WebSocket
-from typing_extensions import Unpack
 
 
 class SuffixCall(TypedDict):

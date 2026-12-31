@@ -81,11 +81,13 @@ async fn registration_a_plain_live_request_reaches_the_aiplatform_route(
 }
 
 // LiteLLM caches Vertex tokens at module level, so the Live route and the HTTP routes read one router and one credential loader
-#[test]
-fn registration_live_and_http_share_the_credential_router_and_token_state() {
+#[tokio::test]
+async fn registration_live_and_http_share_the_credential_router_and_token_state() {
     let ps = configured(MASTER_KEY_CONFIG);
     let live = live_deps(&ps);
-    let http = vertex_deps(&ps).auth;
+    let routes = vertex_deps(&ps);
+    assert!(Arc::ptr_eq(&routes.resolution.model_cost, &ps.model_cost));
+    let http = routes.auth;
     assert!(Arc::ptr_eq(&live.credentials, &ps.ports.credentials.router));
     assert!(Arc::ptr_eq(&live.credentials, &ps.registries.credentials));
     assert!(Arc::ptr_eq(&live.tokens, &ps.ports.live.tokens));
@@ -100,8 +102,8 @@ fn registration_live_and_http_share_the_credential_router_and_token_state() {
 }
 
 // the HTTP routes read each configured endpoint's headers map, where a caller key header is named
-#[test]
-fn registration_http_auth_parts_keep_each_configured_headers_map() {
+#[tokio::test]
+async fn registration_http_auth_parts_keep_each_configured_headers_map() {
     let ps = configured(concat!(
         "general_settings:\n",
         "  master_key: sk-b3629-master\n",
