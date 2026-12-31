@@ -216,5 +216,5 @@ pitfalls:
 - 'betterlite-router''s install_retry_headers (routing_retries/headers.rs) and the fallback header writer (fallback_observations/headers.rs) put x-litellm-attempted-retries and x-litellm-attempted-fallbacks in additional_headers; check that B8630''s retry and fallback adapters reach both, and wire the missing one there, since both new cases compare them.'
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2100
   max_new_expects: 0
