@@ -8,6 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_provider::provider::Provider;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
@@ -78,19 +79,7 @@ impl ChatTarget {
                 && !picked.api_base.is_empty()
                 && let slug @ ("openai" | "azure" | "azure_ai") = Provider::slug(picked)
             {
-                request.insert(
-                    "custom_llm_provider".to_owned(),
-                    Json::Text(slug.to_owned()),
-                );
-                // The SDK removes one prefix, so use the model qualified by the selected Azure adapter.
-                if let DeploymentProvider::Unsupported { model } = &picked.provider
-                    && let Some(Json::Text(name)) = request.get_mut("model")
-                {
-                    name.clone_from(model);
-                }
-                if matches!(request.get("api_base"), None | Some(Json::Null)) {
-                    request.insert("api_base".to_owned(), Json::Text(picked.api_base.clone()));
-                }
+                bridge_arguments(&mut request, picked, slug);
             }
             Arc::make_mut(&mut self.rows).prepared = Some(prepared);
             (self, request)
@@ -111,7 +100,10 @@ impl ChatTarget {
         request: &RequestMap,
         environment: &dyn EnvironmentLookup,
     ) -> Result<(), CallError> {
-        let (mut row, sections) = original.clone();
+        let (mut row, mut sections) = original.clone();
+        if let Some(provider) = text(request, "custom_llm_provider") {
+            provider.clone_into(sections.custom_llm_provider.get_or_insert_default());
+        }
         row.litellm_params.model = Some(picked.litellm_model.clone());
         if let Some(Json::Text(_)) = request.get("api_key") {
             row.litellm_params.api_key = picked.api_key.take();
@@ -159,5 +151,28 @@ impl ChatTarget {
             apply_pins(slice::from_mut(&mut rebuilt), &pins);
         }
         Ok(rebuilt)
+    }
+}
+
+fn bridge_arguments(request: &mut RequestMap, picked: &ChatDeployment, slug: &str) {
+    let explicit = text(request, "custom_llm_provider").filter(|name| !name.is_empty());
+    let azure_ai = explicit.map_or_else(
+        || picked.litellm_model.starts_with("azure_ai/"),
+        |provider| provider == "azure_ai",
+    );
+    if explicit != Some(slug) {
+        let provider = Json::Text(slug.to_owned());
+        request.insert("custom_llm_provider".to_owned(), provider);
+    }
+    // The SDK classifies a literal azure/ prefix before applying an explicit provider.
+    if azure_ai
+        && slug == "azure"
+        && let DeploymentProvider::Unsupported { model } = &picked.provider
+        && let Some(Json::Text(name)) = request.get_mut("model")
+    {
+        name.clone_from(model);
+    }
+    if matches!(request.get("api_base"), None | Some(Json::Null)) {
+        request.insert("api_base".to_owned(), Json::Text(picked.api_base.clone()));
     }
 }

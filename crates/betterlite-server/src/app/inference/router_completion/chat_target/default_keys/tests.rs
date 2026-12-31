@@ -313,15 +313,43 @@ async fn default_key_registered_base_keeps_openai(#[case] info: &str) {
     assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_BASE_URL"]);
 }
 
+#[rstest]
+#[case::renamed("azure_ai/gpt-5.4", "", "", &["AZURE_AI_API_BASE"])]
+#[case::override_provider("gpt-5.4", ", api_base: 'http://127.0.0.1:1'", r#""custom_llm_provider":"azure","#, &[])]
 #[tokio::test]
-async fn default_key_azure_bridge_uses_renamed_model() {
-    let state = server("model: azure_ai/gpt-5.4", &[]);
+async fn default_key_azure_bridge_uses_resolved_provider(
+    #[case] model: &str,
+    #[case] base: &str,
+    #[case] provider: &str,
+    #[case] reads: &[&str],
+) {
+    let state = server(&format!("model: {model}{base}"), &[]);
     let reader = install(&state, None, &[("AZURE_AI_API_BASE", "http://127.0.0.1:1")]);
     let parts = router_completion(&state).unwrap().completion.parts;
-    let request = tool_request("azure_ai/gpt-5.4", ROUTED);
+    let request = tool_request(model, &format!("{ROUTED}{provider}"));
     let error = parts.async_target.call(request, None).await.unwrap_err();
     assert!(error.to_string().contains("responses call"), "{error}");
-    assert_eq!(*reader.reads.lock().unwrap(), ["AZURE_AI_API_BASE"]);
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
+}
+
+#[rstest]
+#[case::direct("mistral-large-latest", r#""api_base":"BASE","#)]
+#[case::fixed("gpt-4o", ROUTED)]
+#[tokio::test]
+async fn default_key_explicit_azure_dispatch(#[case] model: &str, #[case] fields: &str) {
+    let mock = upstream();
+    let base = format!("http://{}", mock.address);
+    let state = server(&format!("model: gpt-4o, api_base: '{base}'"), &[]);
+    let parts = router_completion(&state).unwrap().completion.parts;
+    let extra = fields.replace("BASE", &base);
+    let request = serde_json::from_str(&format!(
+        r#"{{"model":"{model}",{extra}"custom_llm_provider":"azure","api_key":"own","api_version":"2024-06-01","messages":[{{"role":"user","content":"hi"}}]}}"#
+    )).unwrap();
+    parts.async_target.call(request, None).await.unwrap();
+    let sent = mock.finish().unwrap();
+    let path = format!("POST /openai/deployments/{model}/chat/completions");
+    assert!(sent.line.starts_with(&path), "{}", sent.line);
+    assert_header(&sent.head, "api-key: own");
 }
 
 #[rstest]
