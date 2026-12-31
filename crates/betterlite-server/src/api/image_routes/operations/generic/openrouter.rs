@@ -257,7 +257,7 @@ impl Incoming {
     }
 }
 
-// OpenRouter accepts arbitrary provider fields. Connection and routing settings stay at the proxy.
+// The _token_ids suffix describes model vocabulary. Its prefix can still name a credential.
 fn provider_default(name: &str) -> bool {
     let reserved = "model prompt messages modalities base_url default_headers deployment_id organization \
                     user_config router_settings router_settings_override specific_deployment \
@@ -269,7 +269,7 @@ fn provider_default(name: &str) -> bool {
         && !UNTRUSTED_ROOT_CONTROL_FIELDS.contains(&key)
         && !UPDATABLE_ROUTER_SETTINGS.contains(&key)
         && !is_litellm_owned_kwarg(key)
-        && (key == "prompt_cache_key" || !is_secret_setting(key))
+        && (key == "prompt_cache_key" || !is_secret_setting(key.trim_end_matches("_token_ids")))
 }
 
 fn apply_image_fields<Fill>(deployment: &ChatDeployment, edit: bool, fill: &mut Fill)

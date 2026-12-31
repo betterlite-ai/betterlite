@@ -19,14 +19,16 @@ both routes. It supplies `n: 2` unless the caller overrides it, removes
 Generation inherits `seed`, `temperature`, `presence_penalty` and
 `frequency_penalty` from the deployment. The router supplies `top_p: 0.4`
 over the deployment's `0.8`. The next request overrides all five, including
-an explicit zero for `presence_penalty`. A caller drop list of
-`[top_p, image_config]` suppresses both router defaults and lets `quality`
-reach the mapper.
+an explicit zero for `presence_penalty`. The caller then drops `top_p`,
+`image_config`, `stop_token_ids` and `return_token_ids`. This replaces the
+deployment drop list and lets `quality` reach the mapper.
 
 On the deployment with the full chat URL, the router supplies `top_k: 17`
-and `image_config` with a 4:3 aspect ratio. The next request overrides them
-with zero and 3:2. The kite request drops both defaults so its size still
-maps to 1:1. The other size and quality cases also drop the router's
+and `image_config` with a 4:3 aspect ratio. It also supplies
+`stop_token_ids: [1, 2]` and `return_token_ids: true`. The next request
+overrides these four options with zero, 3:2, `[3]` and `false`.
+The kite request drops `top_k` and `image_config` so its size still maps
+to 1:1. The other size and quality cases also drop the router's
 `image_config` to exercise the provider's mapping.
 The captures require image data or usage on each success so two matching
 error responses cannot pass.
@@ -62,8 +64,10 @@ The Rust HTTP test `edit_deployment_headers` checks that both the configured
 and generated credentials stay out of the generation JSON body. See
 `docs/deviations/B041.yaml` for the difference from LiteLLM.
 `generation_router_options` compares the whole provider request, including
-the nested `provider` option, and checks that credentials and routing
-controls stay out of the JSON. `generation_sampling_defaults` checks
+the nested `provider` option and token ID controls. It checks that an empty
+list and `false` override defaults, that the router can drop one token ID
+option independently, and that credentials and routing controls stay out
+of the JSON. `generation_sampling_defaults` checks
 explicit drops of defaults and overrides.
 In `gemini_fallback_mask`, the primary drops the uploaded mask
 and returns 503. Gemini applies its own drop policy to the original upload.
