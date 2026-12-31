@@ -93,13 +93,7 @@ pub(super) struct Provider {
 
 impl CallableTokenProvider for Provider {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        match self.tokens.token(&self.scope) {
-            Ok(Some(token)) => Ok(TokenReply::Text(token)),
-            Ok(None) | Err(_) => Err(ProviderFailure {
-                class: "ClientAuthenticationError".to_owned(),
-                message: "Azure token unavailable".to_owned(),
-            }),
-        }
+        TokenGrant(|| self.tokens.token(&self.scope).ok().flatten()).token()
     }
 }
 
@@ -217,12 +211,11 @@ pub(crate) struct TokenGrant<F>(pub(crate) F);
 
 impl<F: Fn() -> Option<SecretString> + Send + Sync> CallableTokenProvider for TokenGrant<F> {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        (self.0)()
-            .map(TokenReply::Text)
-            .ok_or_else(|| ProviderFailure {
-                class: "ClientAuthenticationError".to_owned(),
-                message: "Azure token unavailable".to_owned(),
-            })
+        let token = (self.0)().ok_or_else(|| ProviderFailure {
+            class: "ClientAuthenticationError".to_owned(),
+            message: "Azure token unavailable".to_owned(),
+        })?;
+        Ok(TokenReply::Text(token))
     }
 }
 

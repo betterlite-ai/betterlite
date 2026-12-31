@@ -118,11 +118,12 @@ impl EmbeddingGrants {
         Time: Clock + oidc::Clock + 'static,
     {
         let sections = &server.config.sections;
+        let environment = &server.shared.environment;
         let settings = sections.azure_oidc_exchange.clone();
         let authority = settings.azure_authority_host.clone();
         let exchange = AzureOidcExchange::new(
             settings,
-            server.shared.environment.clone(),
+            environment.clone(),
             Arc::<Http>::clone(&http),
             Arc::<Time>::clone(&clock),
         )?;
@@ -131,9 +132,36 @@ impl EmbeddingGrants {
             Arc::<Time>::clone(&clock),
             sections.azure_client_secret.clone(),
         );
+        let runtime = Handle::current();
+        let sdk_http = AzureHttp {
+            runtime: runtime.clone(),
+            client: server.shared.client.clone(),
+        };
+        let chain_environment =
+            ChainEnvironment::from_settings(&sections.azure_default_chain, environment);
+        let sdk = SdkAzureGrants {
+            http: Arc::new(sdk_http),
+            clock: Arc::new(ProductionClock),
+            exchange,
+            authority_host: environment.get("AZURE_AUTHORITY_HOST").cloned(),
+            client_secrets: KeptProvider::default(),
+            client_secret_settings: sections.azure_client_secret.clone(),
+            chain_environment,
+            environment: ManagedIdentityEnvironment::from_lookup(environment),
+            host: ProductionHost {
+                environment: environment.clone(),
+            },
+            redactor: server.redactor.as_ref().clone(),
+            scheduler: Box::new(ThreadScheduler { runtime }),
+            token_files: FsTokenFiles,
+            files: StdFiles,
+            ids: Arc::new(RandomIds),
+            default_tokens: TokenCache::default(),
+            managed_identity_tokens: TokenCache::default(),
+        };
         Ok(Self {
             clients: Mutex::new(cache),
-            sdk: Arc::new(sdk_grants(server, exchange)),
+            sdk: Arc::new(sdk),
             passwords: http,
             clock,
             authority,
@@ -168,9 +196,8 @@ impl CredentialSources for EmbeddingSources<'_> {
         let mut clients = credential(self.grants.clients.lock())?;
         let client = credential(clients.provider(&input, self.resolver, host))?;
         drop(clients);
-        Ok(Arc::new(TokenGrant(move || {
-            client.token().ok().map(|reply| reply.token)
-        })))
+        let fetch = move || client.token().ok().map(|reply| reply.token);
+        Ok(Arc::new(TokenGrant(fetch)))
     }
 
     fn username_password(
@@ -189,9 +216,8 @@ impl CredentialSources for EmbeddingSources<'_> {
             Arc::clone(&self.grants.passwords),
             Arc::clone(&self.grants.clock),
         ))?;
-        Ok(Arc::new(TokenGrant(move || {
-            user.token().ok().map(|reply| reply.token)
-        })))
+        let fetch = move || user.token().ok().map(|reply| reply.token);
+        Ok(Arc::new(TokenGrant(fetch)))
     }
 
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
@@ -217,37 +243,6 @@ impl CredentialSources for EmbeddingSources<'_> {
         self.resolver
             .refresh(&self.grants.sdk, scope, Some(DefaultAzureCredential))
             .ok()
-    }
-}
-
-fn sdk_grants(server: &ServerState, exchange: AzureOidcExchange) -> SdkAzureGrants<AzureHttp> {
-    let sections = &server.config.sections;
-    let environment = &server.shared.environment;
-    let chain = ChainEnvironment::from_settings(&sections.azure_default_chain, environment);
-    let runtime = Handle::current();
-    let http = AzureHttp {
-        runtime: runtime.clone(),
-        client: server.shared.client.clone(),
-    };
-    SdkAzureGrants {
-        http: Arc::new(http),
-        clock: Arc::new(ProductionClock),
-        exchange,
-        authority_host: environment.get("AZURE_AUTHORITY_HOST").cloned(),
-        client_secrets: KeptProvider::default(),
-        client_secret_settings: sections.azure_client_secret.clone(),
-        chain_environment: chain,
-        environment: ManagedIdentityEnvironment::from_lookup(environment),
-        host: ProductionHost {
-            environment: environment.clone(),
-        },
-        redactor: server.redactor.as_ref().clone(),
-        scheduler: Box::new(ThreadScheduler { runtime }),
-        token_files: FsTokenFiles,
-        files: StdFiles,
-        ids: Arc::new(RandomIds),
-        default_tokens: TokenCache::default(),
-        managed_identity_tokens: TokenCache::default(),
     }
 }
 
