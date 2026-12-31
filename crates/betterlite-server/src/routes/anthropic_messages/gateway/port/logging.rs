@@ -11,6 +11,7 @@ use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
+use betterlite_logging::logging_pre_post::masking::masked_tool_credentials;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::decisions::Json;
@@ -21,8 +22,15 @@ use super::{MessagesFailure, NativeRequest, PortError};
 fn inputs(sent: &UpstreamRequest) -> Result<PreCall, PortError> {
     let invalid_utf8 = |error: Utf8Error| MessagesFailure::plain(error.to_string()).into_native();
     let text = from_utf8(&sent.body).map_err(invalid_utf8)?;
-    let body = serde_json::from_str(text)
-        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+    let invalid_json =
+        |error: serde_json::Error| MessagesFailure::plain(error.to_string()).into_native();
+    let body = serde_json::from_str(text).map_err(invalid_json)?;
+    let masked = masked_tool_credentials(&body).map_err(invalid_json)?;
+    let content = if masked == body {
+        text.to_owned()
+    } else {
+        serde_json::to_string(&masked).map_err(invalid_json)?
+    };
     let mut headers = IndexMap::new();
     for (key, value) in &sent.headers {
         let value_text = from_utf8(value.as_bytes()).map_err(invalid_utf8)?;
@@ -30,7 +38,7 @@ fn inputs(sent: &UpstreamRequest) -> Result<PreCall, PortError> {
     }
     let message = IndexMap::from([
         ("role".to_owned(), Json::Text("user".to_owned())),
-        ("content".to_owned(), Json::Text(text.to_owned())),
+        ("content".to_owned(), Json::Text(content)),
     ]);
     Ok(PreCall {
         input: Json::List(vec![Json::Object(message)]),
@@ -77,10 +85,9 @@ pub(super) fn record(
         now: (native.host.clock)(),
     };
     held.custom_llm_provider = Some(provider.to_owned());
-    held.model_call_details.insert(
-        "custom_llm_provider".to_owned(),
-        Json::Text(provider.to_owned()),
-    );
+    let name = Json::Text(provider.to_owned());
+    held.model_call_details
+        .insert("custom_llm_provider".to_owned(), name);
     held.upstream_request = Some(sent);
     held.httpx_response = None;
     pre_call(&mut held, &call, &env)

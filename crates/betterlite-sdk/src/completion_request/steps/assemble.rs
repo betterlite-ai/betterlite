@@ -14,6 +14,7 @@ use betterlite_context::non_default_params::pre_process::{
     pre_process_non_default_params,
 };
 use betterlite_core::api::responses_parameters::nested::apply_nested_drop_params;
+use betterlite_logging::logging_pre_post::masking::masked_tool_credentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ChatParameters, ParameterPolicy};
 use betterlite_prompts::builtin::Field;
@@ -232,7 +233,17 @@ fn processed_non_default(request: &PreProcessRequest<'_>) -> RequestResult<JsonO
             add_provider_specific_params: true,
         },
     )?;
-    convert::<JsonObject, _>(&processed)
+    // remove_sensitive_keys keeps aws_session_token or auth_token, and callbacks read every logged value
+    let mut logged = masked_tool_credentials(&convert::<JsonObject, _>(&processed)?)?;
+    let masker = SensitiveDataMasker::default();
+    for (name, value) in &mut logged {
+        if let Json::Text(text) = value
+            && masker.is_sensitive_key(name, &[])
+        {
+            *text = masker.mask_value(text);
+        }
+    }
+    Ok(logged)
 }
 pub(crate) fn assemble(state: &mut Preparation<'_>, provider: &str) -> RequestResult<()> {
     let additional_drop =
