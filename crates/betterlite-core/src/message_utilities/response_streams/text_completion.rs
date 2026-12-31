@@ -19,9 +19,6 @@ impl<S: Iterator<Item = Json>> Iterator for TextCompletionStreamWrapper<S> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let chunk = self.chunks.next()?;
-        if matches!(chunk, Json::Null) || json::text(&chunk) == Some("None") {
-            return Some(Err(StreamError::MissingChunk));
-        }
         Some(convert_chunk(
             &chunk,
             include_usage(self.stream_options.as_ref()),
@@ -38,9 +35,6 @@ impl<S: Stream<Item = Json> + Unpin> Stream for TextCompletionStreamWrapper<S> {
             Poll::Pending => Poll::Pending,
             Poll::Ready(None) => Poll::Ready(None),
             Poll::Ready(Some(chunk)) => {
-                if matches!(chunk, Json::Null) || json::text(&chunk) == Some("None") {
-                    return Poll::Ready(Some(Err(StreamError::MissingChunk)));
-                }
                 let include_usage = include_usage(this.stream_options.as_ref());
                 Poll::Ready(Some(convert_chunk(&chunk, include_usage)))
             }
@@ -56,7 +50,10 @@ fn include_usage(stream_options: Option<&Json>) -> bool {
         .is_some_and(|value| matches!(value, Json::Bool(true)))
 }
 
-fn convert_chunk(chunk: &Json, include_usage: bool) -> Result<Json, StreamError> {
+pub(crate) fn convert_chunk(chunk: &Json, include_usage: bool) -> Result<Json, StreamError> {
+    if matches!(chunk, Json::Null) || json::text(chunk) == Some("None") {
+        return Err(StreamError::MissingChunk);
+    }
     let fields = json::object(chunk).ok_or(StreamError::NotAnObject)?;
     // a provider failure frame is already the route's sanitized error answer, not a chunk with a choice
     if !matches!(fields.get("error"), None | Some(Json::Null)) {
