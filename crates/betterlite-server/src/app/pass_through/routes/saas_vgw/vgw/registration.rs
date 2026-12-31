@@ -71,11 +71,10 @@ fn native_serves(found: Overlap<'_>, method: &Method) -> bool {
     match found {
         // A create handler would read the catch-all's endpoint capture as a second provider.
         Overlap::Collection => *method == Method::GET,
-        // The native catch-alls capture no empty id.
-        Overlap::File(id) => !id.is_empty() && matches!(*method, Method::GET | Method::DELETE),
+        // An empty id gets the native router's answer, the same one /v1/files/ gets.
+        Overlap::File(_) => matches!(*method, Method::GET | Method::DELETE),
         Overlap::Batch(id) => {
-            !id.is_empty()
-                && (*method == Method::GET || (*method == Method::POST && id.ends_with("/cancel")))
+            *method == Method::GET || (*method == Method::POST && id.ends_with("/cancel"))
         }
     }
 }

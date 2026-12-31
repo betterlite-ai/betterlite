@@ -357,6 +357,8 @@ async fn registration_native_file_content_keeps_the_whole_id() {
 #[case::nested_files("GET", "other/v1/files/id")]
 #[case::double_encoded_cancel("POST", "batches/job%252Fcancel")]
 #[case::encoded_collection_update("PUT", "%62atches")]
+#[case::empty_file_update("PUT", "files/")]
+#[case::empty_batch_delete("DELETE", "batches/")]
 #[tokio::test]
 async fn registration_other_operations_still_pass_through(
     #[case] method: &str,
@@ -368,6 +370,25 @@ async fn registration_other_operations_still_pass_through(
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     let parsed: TextDetail = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(parsed.detail, VLLM_BASE_MISSING);
+}
+
+// the native router has no route for an empty id, so it answers what native /v1/files/ answers, never the provider
+#[rstest]
+#[case::file("GET", "files/")]
+#[case::delete_file("DELETE", "files/")]
+#[case::batch("GET", "batches/")]
+#[tokio::test]
+async fn registration_empty_ids_stay_on_the_native_router(
+    #[case] method: &str,
+    #[case] endpoint: &str,
+    #[values("vllm", "gigachat", "watsonx")] provider: &str,
+) {
+    let app = booted();
+    let path = format!("/{provider}/v1/{endpoint}");
+    let reply = call(app, keyed(method, &path)).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    let parsed: TextDetail = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(parsed.detail, "Not Found");
 }
 
 #[rstest]
