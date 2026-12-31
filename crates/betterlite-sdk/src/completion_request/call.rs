@@ -10,7 +10,7 @@ use betterlite_redact::structured::SensitiveDataMasker;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::ser::Error as _;
 use std::fmt;
-use std::mem::replace;
+use std::mem::{replace, take};
 #[derive(Clone, Debug, PartialEq)]
 pub enum PreparedTimeout {
     Seconds(f64),
@@ -23,23 +23,16 @@ pub struct PreparedTimeoutPhases {
     pub write: Option<f64>,
     pub pool: Option<f64>,
 }
-const MAX_SEARCHED_VALUES: usize = 100_000;
-#[derive(Clone, Debug)]
-pub struct SealedCredential {
-    pub path: Vec<String>,
-    pub value: SecretString,
-}
 #[derive(Clone, Debug, Default)]
 pub struct PreparedOptionalParams {
     pub params: Params,
-    // each provider credential's JSON text and path, while params holds null in its place
-    pub credentials: Vec<SealedCredential>,
+    pub credentials: Vec<(Vec<String>, SecretString)>,
     pub dropped_fields: Vec<String>,
 }
 struct CredentialSearch {
     masker: SensitiveDataMasker,
     path: Vec<String>,
-    found: Vec<(Vec<String>, JsonValue)>,
+    found: Vec<(Vec<String>, SecretString)>,
     left: usize,
 }
 impl PreparedOptionalParams {
@@ -49,72 +42,67 @@ impl PreparedOptionalParams {
             masker: SensitiveDataMasker::with_patterns(["apikey"], ["cost"]),
             path: Vec::new(),
             found: Vec::new(),
-            left: MAX_SEARCHED_VALUES,
+            left: 100_000,
         };
-        for (name, value) in &mut self.params {
-            if name == "tools" {
-                let JsonValue::Array(tools) = value else {
-                    continue;
-                };
-                for (index, tool) in tools.iter_mut().enumerate() {
-                    if let JsonValue::Object(fields) = tool
-                        && matches!(fields.get("type"), Some(JsonValue::Text(kind)) if kind == "mcp")
-                    {
-                        search.path = vec![name.clone(), index.to_string()];
-                        search.value(tool)?;
-                    }
+        let (standard, searched): (Params, Params) =
+            take(&mut self.params).into_iter().partition(|(name, _)| {
+                DEFAULT_CHAT_COMPLETION_PARAMS
+                    .split_whitespace()
+                    .any(|known| known == name.as_str())
+            });
+        let mut root = JsonValue::Object(searched.into_iter().collect());
+        search.walk(&mut root)?;
+        self.params = standard;
+        if let JsonValue::Object(fields) = root {
+            self.params.extend(fields);
+        }
+        if let Some(JsonValue::Array(tools)) = self.params.get_mut("tools") {
+            for (index, tool) in tools.iter_mut().enumerate() {
+                if let JsonValue::Object(fields) = tool
+                    && matches!(fields.get("type"), Some(JsonValue::Text(kind)) if kind == "mcp")
+                {
+                    search.path = vec![String::from("tools"), index.to_string()];
+                    search.walk(tool)?;
                 }
-            } else if !DEFAULT_CHAT_COMPLETION_PARAMS
-                .split_whitespace()
-                .any(|known| known == name.as_str())
-            {
-                search.path.clear();
-                search.field(name, value)?;
             }
         }
-        for (path, found) in search.found {
-            let value = SecretString::from(serde_json::to_string(&found)?);
-            self.credentials.push(SealedCredential { path, value });
-        }
+        self.credentials.extend(search.found);
         Ok(())
     }
     pub fn body_params(&self) -> serde_json::Result<Params> {
         let mut params = self.params.clone();
-        for credential in &self.credentials {
-            let slot = credential_slot(&mut params, &credential.path)
+        for (path, value) in &self.credentials {
+            let slot = credential_slot(&mut params, path)
                 .filter(|slot| matches!(slot, JsonValue::Null))
                 .ok_or_else(|| serde_json::Error::custom("a sealed credential lost its place"))?;
-            *slot = serde_json::from_str(credential.value.expose_secret())?;
+            *slot = serde_json::from_str(value.expose_secret())?;
         }
         Ok(params)
     }
 }
 impl CredentialSearch {
-    fn field(&mut self, name: &str, value: &mut JsonValue) -> serde_json::Result<()> {
-        self.path.push(name.to_owned());
-        if self.masker.is_sensitive_key(name, &[]) {
-            let sealed = replace(value, JsonValue::Null);
-            self.found.push((self.path.clone(), sealed));
-        } else {
-            self.value(value)?;
-        }
-        self.path.pop();
-        Ok(())
-    }
-    fn value(&mut self, node: &mut JsonValue) -> serde_json::Result<()> {
+    fn walk(&mut self, node: &mut JsonValue) -> serde_json::Result<()> {
         self.left = self.left.checked_sub(1).ok_or_else(|| {
             serde_json::Error::custom("provider parameters hold too many values to search")
         })?;
         match node {
             JsonValue::Object(fields) => {
                 for (name, child) in fields.iter_mut() {
-                    self.field(name, child)?;
+                    self.path.push(name.clone());
+                    if self.masker.is_sensitive_key(name, &[]) {
+                        let sealed = serde_json::to_string(&replace(child, JsonValue::Null))?;
+                        self.found
+                            .push((self.path.clone(), SecretString::from(sealed)));
+                    } else {
+                        self.walk(child)?;
+                    }
+                    self.path.pop();
                 }
             }
             JsonValue::Array(items) => {
                 for (index, item) in items.iter_mut().enumerate() {
                     self.path.push(index.to_string());
-                    self.value(item)?;
+                    self.walk(item)?;
                     self.path.pop();
                 }
             }

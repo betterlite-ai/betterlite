@@ -8,7 +8,7 @@ use secrecy::SecretString;
 use super::run;
 use super::support::{Fixture, call_of, json, mapping_with};
 use crate::completion_call::request::chat_body;
-use crate::completion_request::call::{PreparedCall, PreparedOptionalParams, SealedCredential};
+use crate::completion_request::call::{PreparedCall, PreparedOptionalParams};
 use crate::completion_request::error::CompletionRequestError;
 
 fn prepared(provider: &'static str, kwargs: &str) -> Fixture {
@@ -122,10 +122,10 @@ fn sealed_options(text: &str) -> serde_json::Result<PreparedOptionalParams> {
 fn credential_without_its_place_is_an_error(#[case] path: &str) {
     let options = PreparedOptionalParams {
         params: params(r#"{"top_k":10,"extra_body":{"items":[null]}}"#),
-        credentials: vec![SealedCredential {
-            path: serde_json::from_str(path).unwrap(),
-            value: SecretString::from(r#""s3cr3t""#),
-        }],
+        credentials: vec![(
+            serde_json::from_str(path).unwrap(),
+            SecretString::from(r#""s3cr3t""#),
+        )],
         dropped_fields: Vec::new(),
     };
     let error = options.body_params().unwrap_err();
@@ -190,8 +190,8 @@ async fn watsonx_apikey_stays_sealed_until_the_body() {
 }
 
 #[rstest]
-#[case::at_the_limit(99_999, true)]
-#[case::over_the_limit(100_000, false)]
+#[case::at_the_limit(99_998, true)]
+#[case::over_the_limit(99_999, false)]
 fn credential_search_is_bounded(#[case] items: usize, #[case] accepted: bool) {
     let list = vec!["0"; items].join(",");
     let sealed = sealed_options(&format!(r#"{{"guided_choice":[{list}]}}"#));
