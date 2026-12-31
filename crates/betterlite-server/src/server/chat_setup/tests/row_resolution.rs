@@ -1,16 +1,29 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_core::decisions::{DecisionsArgs, DecisionsEntryError};
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::decisions::call::error::PrepareError;
 use betterlite_provider::provider::Provider as Dispatch;
+use betterlite_sdk::router_call_contract::{
+    GenericCallExecutor as _, GenericOutcome, GenericRequest,
+};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::app::inference::router_calls::decisions::server_decisions;
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::azure_runtime;
@@ -187,4 +200,80 @@ fn model_set_rows() {
         .map(|(row, text)| rows.resolve(row, &params(text)).unwrap())
         .collect();
     assert_model_set_slugs(&resolved);
+}
+
+const ROUTED: &str = "litellm_settings: {api_version: '2024-06-01'}
+model_list:
+  - {model_name: chat, litellm_params: {model: openai/gpt-4o, api_key: k}}";
+const EMBEDDED: &str = r#"{"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"usage":{"total_tokens":1,"prompt_tokens":1}}"#;
+
+// ServerDecisions resolves with the cost map's sets, so an OpenAI model on an Azure OpenAI base becomes azure, which has no Decisions provider
+#[tokio::test]
+async fn decisions_refuse_azure_ai_renamed_to_azure() {
+    let upstream = serve(reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    let state = state_from(ROUTED, &BTreeMap::new());
+    let decisions = server_decisions(&state).unwrap();
+    let args = DecisionsArgs {
+        model: String::from("azure_ai/gpt-4o"),
+        input: Some(Json::Text(String::from("The sky is blue."))),
+        questions: Some(
+            serde_json::from_str(
+                r#"[{"type":"predicate","name":"first","instructions":"Is it true?"}]"#,
+            )
+            .unwrap(),
+        ),
+        safety_identifier: None,
+        api_key: Some(SecretString::from(String::from("decision-key"))),
+        api_base: Some(format!("http://{}", upstream.address)),
+        timeout: None,
+        custom_llm_provider: None,
+        extra_headers: None,
+        kwargs: Extra::new(),
+    };
+    let Err(error) = Box::pin(decisions.send(args, None)).await else {
+        panic!("azure answered a decision");
+    };
+    assert_eq!(error.class().metadata().status_code, 400);
+    let DecisionsEntryError::Prepare(PrepareError::UnknownProvider { provider, .. }) = &error
+    else {
+        panic!("azure is not a Decisions provider: {error}");
+    };
+    assert_eq!(provider, "azure");
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+// A direct embedding falls back to AZURE_AI_API_BASE and AZURE_AI_API_KEY, so an OpenAI embedding model leaves for the Azure OpenAI deployment
+#[tokio::test]
+async fn direct_embedding_renames_azure_ai_to_azure() {
+    let headers = [("content-type", "application/json")];
+    let upstream = serve(reply("200 OK", &headers, EMBEDDED), Duration::ZERO).unwrap();
+    let environment = BTreeMap::from([
+        (
+            String::from("AZURE_AI_API_BASE"),
+            format!("http://{}", upstream.address),
+        ),
+        (
+            String::from("AZURE_AI_API_KEY"),
+            String::from("azure-ai-env-key"),
+        ),
+    ]);
+    let state = state_from(ROUTED, &environment);
+    assert!(install_router(&state, false));
+    let request = GenericRequest {
+        call_type: String::from("aembedding"),
+        args: serde_json::from_str(
+            r#"{"model":"azure_ai/text-embedding-3-small","input":"hello"}"#,
+        )
+        .unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let calls = router_calls(&state).unwrap();
+    let outcome = calls.embedding.call(request).await.unwrap();
+    assert!(matches!(outcome, GenericOutcome::Json(_)));
+    let sent = upstream.finish().unwrap();
+    let deployment = "POST /openai/deployments/text-embedding-3-small/embeddings";
+    assert!(sent.line.starts_with(deployment), "{}", sent.line);
+    let head = sent.head.to_ascii_lowercase();
+    assert!(head.contains("api-key: azure-ai-env-key"), "{head}");
 }
