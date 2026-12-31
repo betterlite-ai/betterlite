@@ -10,6 +10,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use chrono::{DateTime, TimeZone as _, Utc};
 use rstest::rstest;
+use secrecy::SecretString;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
@@ -20,7 +21,8 @@ use super::super::tests::{config, message, request, serve_once};
 use super::super::token_count::select;
 use super::super::token_counter;
 use super::count::ProviderCounter;
-use crate::app::inference::router_calls::realtime_executors::tests::{add_deployment, configured};
+use super::signing_time;
+use crate::app::inference::router_calls::realtime_executors::tests::add_deployment;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::routes::tests::state_for;
@@ -141,6 +143,12 @@ async fn live_vertex_document_takes_precedence_over_global_credentials(#[case] k
 
 struct SigningClock;
 
+#[test]
+fn bedrock_rejects_a_signing_clock_before_the_epoch() {
+    let before = DateTime::from_timestamp(-1, 0).unwrap();
+    assert!(signing_time(before).is_err());
+}
+
 impl ReceivedClock for SigningClock {
     fn now(&self) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2025, 1, 2, 3, 4, 5).unwrap()
@@ -182,8 +190,25 @@ async fn live_bedrock_selection_keeps_the_endpoint_region_and_signing_credential
     assert!(headers.contains("x-amz-security-token: live-session"));
 }
 
+#[rstest]
+#[case::key(
+    r#""gemini_api_key":"studio-key""#,
+    "x-goog-api-key: studio-key",
+    false
+)]
+#[case::headers(
+    r#""gemini_api_key":{"Authorization":"Bearer studio-map","X-Tenant":"tenant-a"}"#,
+    "authorization: bearer studio-map",
+    true
+)]
+#[case::explicit(r#""api_key":"explicit","gemini_api_key":{"Authorization":"Bearer studio-map","X-Tenant":"tenant-a"}"#, "x-goog-api-key: explicit", false)]
+#[case::environment(r#""gemini_api_key":null"#, "x-goog-api-key: environment", false)]
 #[tokio::test]
-async fn live_gemini_selection_uses_the_deployment_gemini_api_key() {
+async fn live_gemini_selection_uses_the_deployment_gemini_api_key(
+    #[case] auth: &str,
+    #[case] expected: &str,
+    #[case] uses_map: bool,
+) {
     let upstream = serve(
         reply(
             "200 OK",
@@ -193,9 +218,13 @@ async fn live_gemini_selection_uses_the_deployment_gemini_api_key() {
         Duration::ZERO,
     )
     .unwrap();
-    let state = configured("127.0.0.1:1".parse().unwrap());
+    let mut initial = config(
+        "model_list:\n  - model_name: initial\n    litellm_params: {model: openai/gpt-4o}\n",
+    );
+    initial.sections.studio_identity.environment_key = Some(SecretString::from("environment"));
+    let state = routed(&initial);
     let params = format!(
-        r#"{{"model":"gemini/gemini-2.0-flash","api_base":"http://{}","gemini_api_key":"studio-key"}}"#,
+        r#"{{"model":"gemini/gemini-2.0-flash","api_base":"http://{}",{auth}}}"#,
         upstream.address
     );
     add_deployment(&state, serde_json::from_str(&params).unwrap());
@@ -206,10 +235,34 @@ async fn live_gemini_selection_uses_the_deployment_gemini_api_key() {
     assert_eq!(response.total_tokens, 17);
     let received = upstream.finish().unwrap();
     assert!(received.line.contains("/gemini-2.0-flash:countTokens"));
-    assert!(
-        received
-            .head
-            .to_ascii_lowercase()
-            .contains("x-goog-api-key: studio-key")
+    let headers = received.head.to_ascii_lowercase();
+    assert!(headers.contains(expected));
+    assert_eq!(headers.contains("x-tenant: tenant-a"), uses_map);
+    assert_eq!(
+        headers.contains("authorization: bearer studio-map"),
+        uses_map
     );
+    assert_eq!(headers.contains("x-goog-api-key:"), !uses_map);
+    assert_eq!(
+        headers.contains("x-goog-api-key: environment"),
+        expected.ends_with("environment")
+    );
+}
+
+#[rstest]
+#[case::invalid_shape("17")]
+#[case::invalid_header(r#"{"Authorization":true}"#)]
+#[tokio::test]
+async fn invalid_gemini_auth_is_rejected_before_counting(#[case] auth: &str) {
+    let initial = config(
+        "model_list:\n  - model_name: initial\n    litellm_params: {model: openai/gpt-4o}\n",
+    );
+    let state = routed(&initial);
+    let params = format!(r#"{{"model":"gemini/gemini-2.0-flash","gemini_api_key":{auth}}}"#);
+    add_deployment(&state, serde_json::from_str(&params).unwrap());
+    let picked = select(&state, "fresh").await.unwrap();
+    let Err(error) = picked.counter(&state) else {
+        panic!("invalid gemini_api_key must not select global credentials");
+    };
+    assert!(error.to_string().contains("gemini_api_key"));
 }

@@ -14,6 +14,7 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 use betterlite_vertex::model_policy::partners::is_vertex_partner_model;
+use betterlite_vertex::studio_identity::{AuthValue, Headers};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 
@@ -161,6 +162,7 @@ impl Picked {
         let mut selected = SelectedDeployment {
             row,
             params: &self.litellm_params,
+            gemini_api_key: None,
         };
         let mut choice = provider_token_counter(state, &selected);
         let partner = choice.model.as_deref().is_some_and(is_vertex_partner_model);
@@ -170,10 +172,29 @@ impl Picked {
         if choice.provider.as_deref() == Some("gemini")
             && selected.row.litellm_params.api_key.is_none()
         {
-            selected.row.litellm_params.api_key =
-                text(selected.params, "gemini_api_key").map(SecretString::from);
+            selected.gemini_api_key = self.gemini_auth()?;
         }
         Ok((selected, choice))
+    }
+
+    fn gemini_auth(&self) -> Result<Option<AuthValue>, UtilityRouteError> {
+        match self.litellm_params.get("gemini_api_key") {
+            None | Some(ModelJson::Null) => Ok(None),
+            Some(ModelJson::Text(key)) => Ok(Some(AuthValue::Key(SecretString::from(key.clone())))),
+            Some(ModelJson::Object(fields)) => {
+                let mut headers = Headers::new();
+                for (name, value) in fields {
+                    let ModelJson::Text(text) = value else {
+                        return Err(internal(&"gemini_api_key header values must be strings"));
+                    };
+                    headers.insert(name.clone(), SecretString::from(text.clone()));
+                }
+                Ok(Some(AuthValue::Headers(headers)))
+            }
+            Some(ModelJson::Bool(_) | ModelJson::Number(_) | ModelJson::List(_)) => {
+                Err(internal(&"gemini_api_key must be a key or header map"))
+            }
+        }
     }
 
     fn apply_vertex(

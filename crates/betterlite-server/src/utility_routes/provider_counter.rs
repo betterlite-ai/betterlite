@@ -6,7 +6,7 @@ mod openai;
 mod tests;
 mod vertex;
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use betterlite_anthropic::count_tokens::counter::AnthropicTokenCounter;
 use betterlite_anthropic::count_tokens::handler::AnthropicCountTokensHandler;
@@ -18,13 +18,19 @@ use betterlite_models::resolution::{ProviderIdentity, ResolutionRequest, resolve
 use betterlite_openai::count_tokens::counter::OpenAiTokenCounter;
 use betterlite_openai::count_tokens::handler::CountTokensHandler as OpenAiHandler;
 use betterlite_router::model_catalog_lookup::fields::text;
-use betterlite_vertex::google_token_counter::counter::StudioTokenCounter;
+use betterlite_vertex::credential_sources::getters::VertexParams;
+use betterlite_vertex::google_token_counter::counter::{
+    CountTokensCall as StudioCall, StudioTokenCounter,
+};
+use betterlite_vertex::google_token_counter::deployment::DeploymentParams;
+use betterlite_vertex::studio_identity::AuthValue;
 use chrono::{DateTime, Utc};
 use futures_util::FutureExt as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::value::to_raw_value;
 
 use self::count::{ProviderCounter, list_json};
+use self::gemini::gemini_response;
 use self::vertex::VertexCounter;
 use super::metadata::MetadataState;
 use super::{TokenCountRequest, TokenCountResponse, UtilityRouteError, decode, internal};
@@ -86,6 +92,7 @@ enum CounterLookup {
 pub(super) struct SelectedDeployment<'row> {
     pub(super) row: ModelDeployment,
     pub(super) params: &'row JsonObject,
+    pub(super) gemini_api_key: Option<AuthValue>,
 }
 
 // _get_provider_token_counter: the resolver names the provider, whose model info names its counter
@@ -205,6 +212,16 @@ fn anthropic_fallback(state: &ServerState, full: &str, model: Option<String>) ->
     }
 }
 
+fn signing_time(moment: DateTime<Utc>) -> Result<SystemTime, UtilityRouteError> {
+    let elapsed = moment
+        .signed_duration_since(DateTime::<Utc>::UNIX_EPOCH)
+        .to_std()
+        .map_err(|error| internal(&error))?;
+    SystemTime::UNIX_EPOCH
+        .checked_add(elapsed)
+        .ok_or_else(|| internal(&"the Bedrock signing time is out of range"))
+}
+
 impl SelectedDeployment<'_> {
     pub(super) async fn count(
         &self,
@@ -213,6 +230,13 @@ impl SelectedDeployment<'_> {
         model_to_use: &str,
         request: &TokenCountRequest,
     ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
+        if let ProviderCounter::Gemini(studio) = counter
+            && self.gemini_api_key.is_some()
+        {
+            return self
+                .studio_count(state, studio, model_to_use, request)
+                .await;
+        }
         let ProviderCounter::Bedrock(bedrock) = counter else {
             return counter.count(state, &self.row, model_to_use, request).await;
         };
@@ -224,16 +248,6 @@ impl SelectedDeployment<'_> {
         }
         let messages = list_json(request.messages.as_ref());
         let tools = list_json(request.tools.as_ref());
-        let elapsed = state
-            .virtual_key_auth
-            .clock
-            .now()
-            .signed_duration_since(DateTime::<Utc>::UNIX_EPOCH)
-            .to_std()
-            .map_err(|error| internal(&error))?;
-        let now = SystemTime::UNIX_EPOCH
-            .checked_add(elapsed)
-            .ok_or_else(|| internal(&"the Bedrock signing time is out of range"))?;
         let call = CountTokensCall {
             deployment: Some(&deployment),
             request_model: &request.model,
@@ -241,10 +255,49 @@ impl SelectedDeployment<'_> {
             messages: messages.as_ref(),
             tools: tools.as_ref(),
             system: request.system.as_ref(),
-            now,
+            now: signing_time(state.virtual_key_auth.clock.now())?,
         };
         // Keep the AWS SDK future out of the route's Send check, as in ProviderCounter::count.
         let response = bedrock.count_tokens(&call).boxed().await;
         response.as_ref().map(decode).transpose()
+    }
+
+    async fn studio_count(
+        &self,
+        state: &ServerState,
+        studio: &StudioTokenCounter,
+        model_to_use: &str,
+        request: &TokenCountRequest,
+    ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
+        let client = &state.shared.client;
+        let params = &self.row.litellm_params;
+        let deployment = DeploymentParams {
+            model: params.model.as_deref(),
+            api_key: params.api_key.as_ref(),
+            gemini_api_key: self.gemini_api_key.as_ref(),
+            api_base: params.api_base.as_deref(),
+            timeout: params
+                .timeout
+                .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()),
+            vertex: VertexParams::default(),
+            vertex_count_tokens_location: None,
+        };
+        // Studio counts the supplied contents directly and never converts chat messages.
+        let contents = list_json(request.contents.as_ref());
+        let tools = list_json(request.tools.as_ref());
+        let call = StudioCall {
+            model_to_use,
+            messages: &[],
+            contents: contents.as_ref(),
+            deployment,
+            request_model: &request.model,
+            tools: tools.as_ref(),
+            system: request.system.as_ref(),
+        };
+        let answer = studio
+            .count_tokens(client, &call, client.limits.read_timeout)
+            .await
+            .map_err(|error| internal(&error))?;
+        gemini_response(answer).map(Some)
     }
 }
