@@ -26,6 +26,8 @@ pub struct CallError {
     pub timeout: Option<Json>,
     // only a provider answer sets these; boxed, since RouterError carries them under result_large_err's limit
     pub response_headers: Option<Box<ResponseHeaders>>,
+    // the openai SDK's e.body, which only a provider answer sets
+    pub sent_body: Option<Box<Json>>,
 }
 
 impl From<ErrorClass> for CallError {
@@ -36,6 +38,7 @@ impl From<ErrorClass> for CallError {
             num_retries: None,
             timeout: None,
             response_headers: None,
+            sent_body: None,
         }
     }
 }

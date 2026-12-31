@@ -13,6 +13,7 @@ use betterlite_error::dispatch::{RawException, RawExceptionBody, dispatch_answer
 use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::billed_tokens::BilledTokenError;
+use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::chat::{RequestError, execution::ChatError};
 use betterlite_redact::secret::Redactor;
@@ -115,7 +116,19 @@ pub fn into_call_error(
     // exception_type's litellm_response_headers
     call_error.response_headers =
         response.map(|answer| Box::new(ResponseHeaders::from(&answer.headers)));
+    call_error.sent_body = response.map(|answer| Box::new(sent_body(&answer.body)));
     call_error
+}
+// openai's _make_status_error: the error object of a JSON mapping, the whole decoded body without one, and the answer's text when it is no JSON
+fn sent_body(bytes: &[u8]) -> Json {
+    match serde_json::from_slice(bytes) {
+        Ok(Json::Object(mut fields)) => match fields.shift_remove("error") {
+            Some(error) => error,
+            None => Json::Object(fields),
+        },
+        Ok(other) => other,
+        Err(_) => Json::Text(String::from_utf8_lossy(bytes).trim().to_owned()),
+    }
 }
 // the openai SDK's e.body: the error object, or the whole body without one
 #[derive(serde::Deserialize)]

@@ -6,9 +6,9 @@ deviations:
   - what: A comma-separated model asking for more than 100 calls (model names, times message lists for abatch_completion, or model names for fastest_response) answers HTTP 400 invalid_request_error with param model before any call, where LiteLLM starts one task per call however many there are.
     why: A small request body would otherwise start a million provider calls and clone the request for each; 100 is the cap the SDK already puts on a model's deployment list.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4227-L4240
-  - what: A failed batch item's body holds the provider error's type, param and code but not its message, where LiteLLM's openai.APIError body is the provider's whole error object.
-    why: The router error keeps a provider failure as an ErrorClass, and ErrorContext has no field for the body's own text; adding one changes 221 struct literals in 192 files across the workspace. Passing the text to dispatch instead would replace the exception message every router chat failure answers with.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L997-L1011
+  - what: A cooling group's failed batch item holds the cooldown_time, all_deployments_in_cooldown and type attributes of LiteLLM's RouterRateLimitError, but not its model, enable_pre_call_checks and cooldown_list.
+    why: The router's NoDeployment holds them, but the mapper that turns it into a RouterError keeps only the error type and the cooldown time, and that mapper sits in a crate outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L964-L990
 kept_bugs:
   - what: A streaming request with a comma-separated model answers HTTP 500 with error type "None", param "None" and code "500", since LiteLLM hands the answer list to the stream generator, which fails on it before the first chunk.
     why: A setup that sends stream with a list today gets this answer and nothing else, so betterlite answers the same and closes every stream the list held.

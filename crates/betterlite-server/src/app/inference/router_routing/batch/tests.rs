@@ -340,12 +340,12 @@ const INVALID: &str = r#"{"error":{"message":"bad temperature","type":"invalid_r
 #[case::rate_limited(
     "429 Too Many Requests",
     LIMITED,
-    r#"{"status_code":429,"llm_provider":"openai","body":{"type":"requests","param":null,"code":"rate_limit_exceeded"},"code":"429","param":null,"type":"throttling_error","request_id":null,"category":"vendor_rate_limit","rate_limit_type":null,"headers":null}"#
+    r#"{"status_code":429,"llm_provider":"openai","body":{"message":"Rate limit reached","type":"requests","param":null,"code":"rate_limit_exceeded"},"code":"429","param":null,"type":"throttling_error","request_id":null,"category":"vendor_rate_limit","rate_limit_type":null,"headers":null}"#
 )]
 #[case::bad_request(
     "400 Bad Request",
     INVALID,
-    r#"{"status_code":400,"llm_provider":"openai","body":{"type":"invalid_request_error","param":"temperature","code":"invalid_value"},"code":"invalid_value","param":"temperature","type":"invalid_request_error","request_id":null}"#
+    r#"{"status_code":400,"llm_provider":"openai","body":{"message":"bad temperature","type":"invalid_request_error","param":"temperature","code":"invalid_value"},"code":"invalid_value","param":"temperature","type":"invalid_request_error","request_id":null}"#
 )]
 #[tokio::test]
 async fn a_provider_failure_keeps_its_class_attributes_and_logs_on_the_request(

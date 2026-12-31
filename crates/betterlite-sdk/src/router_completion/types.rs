@@ -53,6 +53,8 @@ pub struct RouterError {
     pub no_deployment: Option<Box<NoDeploymentFacts>>,
     // the provider's headers the failed call answered with, boxed for the same limit
     pub response_headers: Option<Box<ResponseHeaders>>,
+    // the openai SDK's e.body of a provider answer, boxed for the same limit
+    pub sent_body: Option<Box<Json>>,
     // the polyfill error an attempt raised, which the fallback walk hands back as it was raised
     pub context: Option<Box<ContextManagementError>>,
 }
@@ -70,6 +72,7 @@ impl RouterError {
             original: None,
             no_deployment: None,
             response_headers: None,
+            sent_body: None,
             context: None,
         }
     }
@@ -87,6 +90,7 @@ impl From<CallError> for RouterError {
             original: None,
             no_deployment: None,
             response_headers: error.response_headers,
+            sent_body: error.sent_body,
             context: None,
         }
     }

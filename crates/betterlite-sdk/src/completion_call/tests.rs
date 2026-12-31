@@ -199,6 +199,30 @@ fn a_provider_400_keeps_the_body_type_param_and_code(#[case] body: String, #[cas
     assert!(!class_message(&class).contains("bad temperature"));
 }
 
+#[rstest]
+#[case::wrapped(format!(r#"{{"error":{BAD_TEMPERATURE}}}"#), BAD_TEMPERATURE)]
+#[case::flat(BAD_TEMPERATURE.to_owned(), BAD_TEMPERATURE)]
+#[case::error_text(r#"{"error":"bad temperature"}"#.to_owned(), r#""bad temperature""#)]
+#[case::not_json(" upstream down\n".to_owned(), r#""upstream down""#)]
+fn a_provider_answer_keeps_the_body_the_openai_sdk_reads(
+    #[case] body: String,
+    #[case] expected: &str,
+) {
+    let routed = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(ChatError::Provider {
+            response: Box::new(UpstreamResponse {
+                status: 400,
+                headers: HeaderMap::new(),
+                body: body.into_bytes(),
+            }),
+        }),
+    });
+    let wanted: Json = serde_json::from_str(expected).unwrap();
+    assert_eq!(mapped(&routed).sent_body.as_deref(), Some(&wanted));
+    // an error no provider answered holds no body
+    assert_eq!(mapped(&CompletionCallError::NoMcpLoop).sent_body, None);
+}
+
 const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit reached for requests","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#;
 
 // an openai SDK error's message is the provider's answer, which exception_type() classifies on; other families read their own message

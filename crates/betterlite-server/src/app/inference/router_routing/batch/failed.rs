@@ -21,7 +21,7 @@ struct FailedItem<'error> {
     litellm_debug_info: Option<String>,
     max_retries: Option<u32>,
     num_retries: Option<u32>,
-    body: Option<OpenaiSdkBody>,
+    body: Option<ItemBody<'error>>,
     code: Option<String>,
     // openai.APIError, APIConnectionError and APIResponseValidationError have no request_id, and the rest are no openai errors
     #[serde(flatten)]
@@ -35,6 +35,14 @@ struct FailedItem<'error> {
     // the async wrapper stamps the call's timeout on the exception
     #[serde(skip_serializing_if = "Option::is_none")]
     timeout: Option<&'error Json>,
+}
+
+// openai.APIError's body: the provider's error object as sent, or its type, param and code where the class kept no answer
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ItemBody<'error> {
+    Sent(&'error Json),
+    Kept(OpenaiSdkBody),
 }
 
 // what each exception class sets past the common attributes
@@ -96,9 +104,11 @@ pub(super) fn failed_item(error: &RouterError) -> Result<JsonMap, serde_json::Er
         litellm_debug_info: None,
         max_retries: metadata.retry.max_retries,
         num_retries: metadata.retry.num_retries,
-        // openai.APIError's body: the provider's error object, whose type, param and code the class keeps
-        body: sdk_body(class)
-            .filter(|body| body.kind.is_some() || body.param.is_some() || body.code.is_some()),
+        body: error.sent_body.as_deref().map(ItemBody::Sent).or_else(|| {
+            sdk_body(class)
+                .filter(|body| body.kind.is_some() || body.param.is_some() || body.code.is_some())
+                .map(ItemBody::Kept)
+        }),
         code: metadata.openai_code,
         class: class_fields(class, message),
         failed_deployment_id: error.failed_deployment_id.as_deref(),
