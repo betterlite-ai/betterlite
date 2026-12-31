@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -27,11 +26,12 @@ use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
 use betterlite_mcp::registry::servers::ServerRegistry;
-use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
+use betterlite_mcp::registry_reload::cleanup::{ConfigOrigin, server_names};
 use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, ToolChange,
-    ToolListError, ToolLister, ToolRegistrySink,
+    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, StagedTools,
+    ToolChange, ToolListError, ToolLister, ToolRegistrySink,
 };
+use betterlite_mcp::server_build::StdioPolicy;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::LocalTool;
 use betterlite_mcp::tool_registry::openapi_handler::OpenApiToolHandler;
@@ -89,19 +89,24 @@ impl CacheInvalidator for DiscoveryInvalidator {
     }
 }
 
+impl StdioPolicy for ConfigLoad<'_> {
+    fn is_blocked(&self) -> bool {
+        // ConfigLoader checks every entry's policy after the prior spec succeeds and before waiting to install.
+        self.publish();
+        self.live.parts.stdio.is_blocked()
+    }
+}
+
 impl ServerDefinitionCaches for ConfigLoad<'_> {
     type Revision = ConfigOrigin;
 
     fn revision(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
-        let live = self.live;
-        let revisions = live.installs.lock().unwrap_or_else(PoisonError::into_inner);
-        revisions.get(server_id).map(Arc::clone)
+        self.publish();
+        self.live.parts.sink.config_generation(server_id)
     }
 
     fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
         let live = self.live;
-        // Completed specs go live before the next fetch.
-        self.publish(held, None);
         live.parts.invalidator.invalidate_server(server_id);
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(origin) = batch.origins.next() else {
@@ -112,27 +117,15 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
         let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let id = server_id.to_owned();
         let previous = latest.insert(id.clone(), Arc::clone(&origin));
+        let mut retired = StagedTools::new();
         if previous.is_some_and(|prior| prior != origin) {
-            sink.publish_tools(ToolChange::RetireConfig(id.clone()), &live.owners);
+            retired.insert(id.clone(), ServerTools::new());
         }
+        let change = ToolChange::Configure(retired, server_names(held, &live.prefixes));
+        sink.publish_tools(change, &live.owners);
         drop(latest);
-        let mut revisions = live.installs.lock().unwrap_or_else(PoisonError::into_inner);
-        revisions.insert(id.clone(), Arc::clone(&origin));
         batch.accepted.push((id.clone(), Arc::clone(&origin)));
-        batch.staged.push((id, ServerTools::new(), origin));
-    }
-}
-
-pub(super) fn prime_accepted(load: &ConfigLoad<'_>, held: &ServerRegistry) {
-    let batch = load.batch.lock().unwrap_or_else(PoisonError::into_inner);
-    let served = held.get_registry();
-    for (id, origin) in &batch.accepted {
-        if load.is_current(id, origin)
-            && let Some(server) = origin.installed(held, id)
-            && served.iter().any(|live| ptr::addr_eq(*live, server))
-        {
-            drop(load.live.slots.prime_one(server));
-        }
+        batch.staged = Some((id, ServerTools::new(), origin));
     }
 }
 
@@ -196,7 +189,7 @@ impl OpenApiToolSink for ConfigLoad<'_> {
         let sink = &self.live.parts.sink;
         let tool = sink.prepare(name, description, input_schema, config);
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, entry, _)) = batch.staged.last_mut() {
+        if let Some((_, entry, _)) = batch.staged.as_mut() {
             entry.insert(name.to_owned(), tool);
         } else {
             tracing::error!("MCP configuration supplied an operation without a server definition");
@@ -238,6 +231,11 @@ impl ToolRegistrySink for RegistryToolSink {
         let mut registrations = store.lock().unwrap_or_else(PoisonError::into_inner);
         let mut held = owners.write().unwrap_or_else(PoisonError::into_inner);
         registrations.publish(change, &self.tools, &mut held);
+    }
+
+    fn config_generation(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        latest.get(server_id).map(Arc::clone)
     }
 }
 
