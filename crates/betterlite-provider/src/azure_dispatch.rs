@@ -195,10 +195,10 @@ fn chat_options(
         .anthropic
         .as_ref()
         .and_then(|runtime| Reasoning::azure(model, &runtime.catalog));
-    let names = match &reasoning {
-        Some(config) => supported(config, model),
-        None => SUPPORTED_OPENAI_PARAMS.to_vec(),
-    };
+    let names = reasoning.as_ref().map_or_else(
+        || SUPPORTED_OPENAI_PARAMS.to_vec(),
+        |config| supported(config, model),
+    );
     let mut accepted = names.clone();
     if let Some(config) = reasoning.as_ref().filter(|_| model != target) {
         accepted.extend(supported(config, target));
