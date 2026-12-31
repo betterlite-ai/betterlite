@@ -415,7 +415,7 @@ async fn the_server_reads_rotated_sandbox_credentials_after_installation() {
         secrets: Arc::clone(&state.shared.secrets),
         environment: state.shared.environment.clone(),
     };
-    for key in ["original", "rotated"] {
+    let assert_read = async |key: &str| {
         reader
             .answers
             .lock()
@@ -425,7 +425,9 @@ async fn the_server_reads_rotated_sandbox_credentials_after_installation() {
         let found = resolve_sandbox_tool(Some("local"), &tools).unwrap();
         assert_eq!(found.api_key.unwrap().expose_secret(), key);
         assert!(resolve_sandbox_tool(Some("unknown"), &tools).is_none());
-    }
+    };
+    assert_read("original").await;
+    assert_read("rotated").await;
 }
 
 #[tokio::test]

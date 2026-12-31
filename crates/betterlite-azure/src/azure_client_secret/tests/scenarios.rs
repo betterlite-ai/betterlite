@@ -947,7 +947,9 @@ async fn the_sdk_receives_resolved_client_and_assertion_values() {
         tenant_id: Some(TENANT.to_owned()),
         client_id: Some("os.environ/ID".to_owned()),
         client_secret: Some(SecretString::from("os.environ/KEY")),
-        ..AuthParams::default()
+        azure_username: None,
+        azure_password: None,
+        azure_scope: None,
     };
     let env = resolve_auth_environment(params, &BTreeMap::<String, String>::new());
     let token = SecretString::from("oidc/env/TOKEN");
