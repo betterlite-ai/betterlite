@@ -275,7 +275,10 @@ async fn openrouter_cost_headers() {
         "{}",
         captured.head
     );
-    assert!(captured.head.contains("authorization: bearer sk-upstream"));
+    assert_eq!(
+        head_value(&captured.head, "authorization"),
+        "bearer sk-upstream"
+    );
     let sent = json_of(&captured);
     assert_eq!(sent["messages"][0]["content"][1]["text"], "paint");
     assert_eq!(sent["modalities"][0], "image");

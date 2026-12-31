@@ -48,20 +48,16 @@ async fn route_openrouter_generation_posts_the_chat_body() {
     let config = loaded(
         "openrouter/google/gemini-2.5-flash-image",
         Some(&base),
-        Some("sk-openrouter"),
+        Some("sk-OpenRouter"),
     );
-    let (mut route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-env")]);
+    let (mut route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-Env")]);
     Arc::get_mut(&mut route.executor).expect("one owner").clock = || 1_700_000_000_u64;
     let mut optional = sized("1792x1024");
     optional.insert(String::from("quality"), Json::Text(String::from("high")));
     let answer = generated(&route, &optional).await.expect("the generation");
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
-    let head = sent.head.to_lowercase();
-    assert!(
-        head.contains("authorization: bearer sk-openrouter"),
-        "{head}"
-    );
+    assert_bearer(&sent.head, "sk-OpenRouter");
     assert_eq!(
         body(&sent.body),
         body(
@@ -96,7 +92,7 @@ async fn route_openrouter_generation_without_usage_keeps_only_the_model() {
     let config = loaded(
         "openrouter/google/gemini-2.5-flash-image",
         Some(&base),
-        Some("sk-openrouter"),
+        Some("sk-OpenRouter"),
     );
     let (route, _reader) = recorded(&config, &[]);
     let optional = IndexMap::from([(String::from("quality"), Json::Text(String::from("ultra")))]);
@@ -125,7 +121,7 @@ async fn route_openrouter_generation_rejects_a_clock_past_the_timestamp_range() 
     let config = loaded(
         "openrouter/google/gemini-2.5-flash-image",
         Some(&base),
-        Some("sk-openrouter"),
+        Some("sk-OpenRouter"),
     );
     let (mut route, _reader) = recorded(&config, &[]);
     Arc::get_mut(&mut route.executor).expect("one owner").clock = || u64::MAX;
@@ -142,12 +138,22 @@ async fn route_openrouter_generation_rejects_a_clock_past_the_timestamp_range() 
     serving.finish().expect("the request");
 }
 
+fn assert_bearer(head: &str, expected: &str) {
+    let values = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.trim())
+        .collect::<Vec<_>>();
+    assert_eq!(values, [format!("Bearer {expected}")]);
+}
+
 // validate_environment takes the deployment's key, then litellm.api_key, then OPENROUTER_API_KEY, and sends Bearer None without any
 #[rstest]
-#[case::deployment("      api_key: sk-openrouter\n", "", &[("OPENROUTER_API_KEY", "sk-env")][..], "sk-openrouter", &[][..])]
-#[case::global("", "litellm_settings:\n  api_key: sk-global\n", &[("OPENROUTER_API_KEY", "sk-env")][..], "sk-global", &[][..])]
-#[case::environment("", "", &[("OPENROUTER_API_KEY", "sk-env")][..], "sk-env", &["OPENROUTER_API_KEY"][..])]
-#[case::none("", "", &[][..], "none", &["OPENROUTER_API_KEY"][..])]
+#[case::deployment("      api_key: sk-OpenRouter\n", "", &[("OPENROUTER_API_KEY", "sk-Env")][..], "sk-OpenRouter", &[][..])]
+#[case::global("", "litellm_settings:\n  api_key: sk-Global\n", &[("OPENROUTER_API_KEY", "sk-Env")][..], "sk-Global", &[][..])]
+#[case::environment("", "", &[("OPENROUTER_API_KEY", "sk-Env")][..], "sk-Env", &["OPENROUTER_API_KEY"][..])]
+#[case::none("", "", &[][..], "None", &["OPENROUTER_API_KEY"][..])]
 #[tokio::test]
 async fn route_openrouter_generation_reads_the_key_chain(
     #[case] key_line: &str,
@@ -166,8 +172,7 @@ async fn route_openrouter_generation_reads_the_key_chain(
         .await
         .expect("the generation");
     let sent = serving.finish().expect("the request");
-    let header = format!("authorization: bearer {expected}");
-    assert!(sent.head.to_lowercase().contains(&header), "{}", sent.head);
+    assert_bearer(&sent.head, expected);
     assert_eq!(reads(&reader), asked);
 }
 

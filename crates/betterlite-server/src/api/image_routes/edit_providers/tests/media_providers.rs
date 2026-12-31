@@ -186,7 +186,7 @@ async fn openrouter_keeps_typed_causes() {
 async fn edit_route_openrouter_edit_reply_error_keeps_the_transform_message() {
     let serving = answering(r#"{"choices":"none"}"#);
     let base = format!("http://{}/api/v1", serving.address);
-    let config = loaded(OPENROUTER_MODEL, Some(&base), Some("sk-openrouter"));
+    let config = loaded(OPENROUTER_MODEL, Some(&base), Some("sk-OpenRouter"));
     let (route, _reader) = recorded(&config, &[]);
     let Err(failure) = edited(&route, &one_image()).await else {
         panic!("the reply does not fit");
@@ -202,6 +202,16 @@ async fn edit_route_openrouter_edit_reply_error_keeps_the_transform_message() {
 }
 // an edit reply whose prompt counts the input image's tokens, with the cost and its details OpenRouter reports
 const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"role":"assistant","images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}}]}}],"usage":{"prompt_tokens":20,"total_tokens":1310,"completion_tokens_details":{"image_tokens":1290},"prompt_tokens_details":{"image_tokens":8},"cost":2,"cost_details":{"upstream_inference_cost":1.5}}}"#;
+
+fn assert_bearer(head: &str, key: &str) {
+    let mut credentials = head.lines().filter_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("authorization")
+            .then(|| value.trim())
+    });
+    assert_eq!(credentials.next().unwrap(), format!("Bearer {key}"));
+    assert_eq!(credentials.next(), None);
+}
 
 async fn edit_with_metadata(
     route: &ImageCalls,
@@ -235,8 +245,8 @@ async fn edit_route_openrouter_edit_posts_one_chat_body() {
     )
     .expect("the fixture serves");
     let base = format!("http://{}/api/v1/", serving.address);
-    let config = loaded(OPENROUTER_MODEL, Some(&base), Some("sk-openrouter"));
-    let (mut route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-env")]);
+    let config = loaded(OPENROUTER_MODEL, Some(&base), Some("sk-OpenRouter"));
+    let (mut route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-Env")]);
     Arc::get_mut(&mut route.executor).expect("one owner").clock = || 1_700_000_000_u64;
     let mut options = one_image();
     options.insert(String::from("size"), Json::Text(String::from("1792x1024")));
@@ -244,12 +254,8 @@ async fn edit_route_openrouter_edit_posts_one_chat_body() {
     let (answer, hidden) = edit_with_metadata(&route, &options).await;
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
-    let head = sent.head.to_lowercase();
-    assert!(
-        head.contains("authorization: bearer sk-openrouter"),
-        "{head}"
-    );
-    assert!(!head.contains("multipart/form-data"), "{head}");
+    assert_bearer(&sent.head, "sk-OpenRouter");
+    assert!(!sent.head.to_lowercase().contains("multipart/form-data"));
     assert_eq!(
         body(&sent.body),
         body(
@@ -296,18 +302,14 @@ async fn edit_route_openrouter_edit_reads_its_key_and_base() {
     let serving = answering(r#"{"choices":[]}"#);
     let base = format!("http://{}/api/v1", serving.address);
     let answers = [
-        ("OPENROUTER_API_KEY", "sk-env"),
+        ("OPENROUTER_API_KEY", "sk-Env"),
         ("OPENROUTER_API_BASE", base.as_str()),
     ];
     let (route, reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &answers);
     let (answer, hidden) = edit_with_metadata(&route, &one_image()).await;
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
-    assert!(
-        sent.head
-            .to_lowercase()
-            .contains("authorization: bearer sk-env")
-    );
+    assert_bearer(&sent.head, "sk-Env");
     assert_eq!(
         reads(&reader),
         ["OPENROUTER_API_KEY", "OPENROUTER_API_BASE"]
@@ -335,7 +337,7 @@ async fn edit_route_openrouter_edit_reads_its_key_and_base() {
 async fn edit_route_openrouter_edit_rejects_a_clock_past_the_timestamp_range() {
     let serving = answering(OPENROUTER_REPLY);
     let base = format!("http://{}/api/v1", serving.address);
-    let config = loaded(OPENROUTER_MODEL, Some(&base), Some("sk-openrouter"));
+    let config = loaded(OPENROUTER_MODEL, Some(&base), Some("sk-OpenRouter"));
     let (mut route, _reader) = recorded(&config, &[]);
     Arc::get_mut(&mut route.executor).expect("one owner").clock = || u64::MAX;
     let Err(failure) = edited(&route, &one_image()).await else {
@@ -357,20 +359,16 @@ async fn edit_route_openrouter_edit_takes_the_global_key() {
     let serving = answering(OPENROUTER_REPLY);
     let base = format!("http://{}/api/v1", serving.address);
     let config = parsed(&format!(
-        "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: {OPENROUTER_MODEL}\nlitellm_settings:\n  api_key: sk-global\n"
+        "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: {OPENROUTER_MODEL}\nlitellm_settings:\n  api_key: sk-Global\n"
     ));
     let answers = [
-        ("OPENROUTER_API_KEY", "sk-env"),
+        ("OPENROUTER_API_KEY", "sk-Env"),
         ("OPENROUTER_API_BASE", base.as_str()),
     ];
     let (route, reader) = recorded(&config, &answers);
     edited(&route, &one_image()).await.expect("the edit");
     let sent = serving.finish().expect("the request");
-    assert!(
-        sent.head
-            .to_lowercase()
-            .contains("authorization: bearer sk-global")
-    );
+    assert_bearer(&sent.head, "sk-Global");
     assert_eq!(reads(&reader), ["OPENROUTER_API_BASE"]);
 }
 
