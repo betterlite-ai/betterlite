@@ -6,7 +6,7 @@ use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
-use crate::app::mcp::server_admin;
+use crate::app::mcp::{server_admin, user_routes};
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
@@ -140,6 +140,8 @@ fn auth_deadline(pattern: &str, method: &str) -> bool {
         || REVIEW_PATHS.contains(&pattern)
         || matches!((pattern, method), ("/v1/mcp/server/health", "DELETE"))
         || pass_through::PATHS.contains(&pattern)
+        || user_routes::SERVER_PATHS.contains(&pattern)
+        || user_routes::LIST_PATHS.contains(&pattern)
 }
 
 enum Intake {

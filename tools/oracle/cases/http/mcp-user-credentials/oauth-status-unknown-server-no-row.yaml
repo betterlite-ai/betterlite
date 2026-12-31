@@ -1,0 +1,23 @@
+# B4723 through B8700's mount: the status route reads only the caller's row and never authorizes the server, so a server id no config or row declares answers 200 with has_credential false instead of a 404 or 403
+name: mcp-user-credentials-oauth-status-unknown-server-no-row
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-cred-master
+env: {}
+database:
+  seed:
+    users: [{user_id: cred-user}]
+    keys: [{token: sk-cred-user, user_id: cred-user, role: internal_user}]
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-nowhere/oauth-user-credential/status
+      headers: {authorization: Bearer sk-cred-user}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
