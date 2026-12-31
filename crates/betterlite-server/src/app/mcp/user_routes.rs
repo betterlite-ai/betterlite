@@ -1,5 +1,6 @@
 mod credentials;
 mod env;
+pub(super) mod invalidation;
 mod tests;
 
 use std::sync::Arc;

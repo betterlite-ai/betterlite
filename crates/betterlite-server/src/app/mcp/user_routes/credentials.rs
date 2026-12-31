@@ -1,13 +1,13 @@
 mod tests;
 
 use std::future::ready;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
 use betterlite_auth::auth_invalidation::transport::{InvalidationTransport as _, PubSubTransport};
-use betterlite_auth::auth_pubsub::endpoint::{AuthPubSub, RedisAuthPubSub};
+use betterlite_auth::auth_pubsub::endpoint::AuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::server_reads::get_mcp_servers;
@@ -40,6 +40,7 @@ use tokio::time::sleep;
 use tokio_util::task::TaskTracker;
 
 use super::Rows;
+use super::invalidation::{TokenEndpoint, coordination};
 use crate::app::mcp::identity::Callers;
 use crate::app::mcp::state::McpState;
 use crate::app::mcp::tokens::per_user::Caches;
@@ -140,14 +141,14 @@ fn peer_transport<Endpoint: AuthPubSub + 'static>(
 
 struct CredentialDrop {
     cache: Arc<ByokCredentialCache>,
-    endpoint: Option<Arc<RedisAuthPubSub>>,
+    endpoint: Option<Arc<TokenEndpoint>>,
     server: TaskTracker,
-    peers: OnceCell<Arc<PubSubTransport<RedisAuthPubSub>>>,
+    peers: OnceCell<Arc<PubSubTransport<TokenEndpoint>>>,
     tokens: Arc<Caches>,
 }
 
 impl CredentialDrop {
-    async fn transport(&self) -> &PubSubTransport<RedisAuthPubSub> {
+    async fn transport(&self) -> &PubSubTransport<TokenEndpoint> {
         self.peers
             .get_or_init(|| ready(peer_transport(self.endpoint.clone(), &self.server)))
             .await
@@ -174,29 +175,6 @@ impl ByokCredentialInvalidation for CredentialDrop {
     }
 }
 
-fn invalidation(mcp: &McpState, state: &ServerState) -> Arc<CredentialDrop> {
-    let server = state
-        .shared
-        .audit
-        .tasks
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let coordination = state.shared.redis.usage.as_ref();
-    let endpoint = coordination.map(|cache| {
-        Arc::new(RedisAuthPubSub {
-            cache: Arc::clone(cache),
-        })
-    });
-    Arc::new(CredentialDrop {
-        cache: Arc::clone(&state.shared.mcp_registry.byok_credentials),
-        endpoint,
-        server,
-        peers: OnceCell::new(),
-        tokens: Arc::clone(&mcp.tokens.caches),
-    })
-}
-
 pub(super) fn routes(
     mcp: &McpState,
     state: &ServerState,
@@ -205,7 +183,14 @@ pub(super) fn routes(
 ) -> Router {
     let registry = &state.shared.mcp_registry;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let eviction = invalidation(mcp, state);
+    let (endpoint, server) = coordination(state);
+    let eviction = Arc::new(CredentialDrop {
+        cache: Arc::clone(&registry.byok_credentials),
+        endpoint,
+        server,
+        peers: OnceCell::new(),
+        tokens: Arc::clone(&mcp.tokens.caches),
+    });
     credential_routes(UserCredentialRoutesState {
         database: state.shared.db.clone(),
         store: Arc::new(Store {

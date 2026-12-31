@@ -1,22 +1,20 @@
 #![cfg(test)]
 
 use std::future::{Future, pending, ready};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use betterlite_auth::auth_invalidation::transport::{InvalidationTransport as _, PubSubTransport};
-use betterlite_auth::auth_pubsub::clock::TokioClock;
+use betterlite_auth::auth_pubsub::channel::invalidation_channel;
 use betterlite_auth::auth_pubsub::endpoint::{
     AuthPubSub, AuthPubSubSubscription as _, RedisAuthPubSub, RedisAuthSubscription, TransportError,
 };
-use betterlite_auth::auth_pubsub::subscriber::CacheInvalidationSubscriber;
-use betterlite_cache::backend::memory::local::LocalMemoryOps;
-use betterlite_cache::dual_cache::DualCache;
+use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_db::mcp_user_credentials::types::StoreOAuthCredential;
-use betterlite_mcp::credential_contracts::byok_cache::ByokCredentialCache;
 use betterlite_mcp::outbound_credentials::collaborators::OAuthTokenStore as _;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_models::decisions::Json;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_server_management::management_effects::wrapper::SystemClock;
@@ -32,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{Store, peer_transport};
+use crate::app::mcp::start;
 use crate::app::mcp::state::McpState;
 use crate::app::mcp::user_routes::Rows;
 use crate::app::mcp::user_routes::tests::{ADMIN_USER, Mounted, install, send, worker};
@@ -206,34 +205,55 @@ async fn seed_grant(mounted: &Mounted, user_id: &str) {
     store.store_oauth(&request).await.unwrap();
 }
 
-type Subscriber =
-    CacheInvalidationSubscriber<RedisAuthPubSub, TokioClock, DualCache<LocalMemoryOps>>;
-
-async fn subscribe(peer: &ServerState, redis: &Arc<RedisCache>) -> Arc<Subscriber> {
-    let shared = &peer.shared;
-    let subscriber = Arc::new(Subscriber {
-        endpoint: Arc::new(RedisAuthPubSub {
-            cache: Arc::clone(redis),
-        }),
-        clock: TokioClock,
-        user_cache: Arc::clone(&shared.auth_cache),
-        additional: vec![Arc::clone(&shared.spend_counter_cache.in_memory_cache)],
-        evictions: vec![Arc::<ByokCredentialCache>::clone(
-            &shared.mcp_registry.byok_credentials,
-        )],
-        session: Mutex::default(),
-    });
-    subscriber.start();
-    let channel = subscriber.endpoint.channel();
+async fn subscribe(peer: &Arc<ServerState>, redis: &RedisCache) {
+    let auth = &peer.shared.auth_cache;
+    let router = &peer.shared.cache;
+    let local = CacheOptions {
+        local_only: true,
+        ..CacheOptions::default()
+    };
+    router.set_cache("rpm", &Json::Bool(true), local);
+    auth.tier("user")
+        .set_cache("user", &Json::Bool(true), local);
+    assert!(auth.get("rpm", true).is_none());
+    assert!(router.get_cache("user", true).is_none());
+    start(peer).await;
+    let channel = invalidation_channel(redis.namespace.as_deref());
     let publisher = redis.transport.pubsub_client().await.unwrap();
     timeout(Duration::from_secs(5), async {
-        while publisher.publish(&channel, "{}").await.unwrap() == 0 {
+        let unrelated = r#"{"cache_key":"rpm"}"#;
+        while publisher.publish(&channel, unrelated).await.unwrap() == 0 {
             sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .unwrap();
-    subscriber
+    let delete = r#"{"cache_key":"user"}"#;
+    let update = r#"{"cache_key":"mcp:per_user_token:other-user:docs","new_value":1}"#;
+    assert_eq!(publisher.publish(&channel, delete).await.unwrap(), 1);
+    assert_eq!(publisher.publish(&channel, update).await.unwrap(), 1);
+}
+
+async fn await_revocation(peer: &ServerState, redis: &RedisCache, key: &str) {
+    let evicted = timeout(Duration::from_secs(5), async {
+        while peer.shared.cache.get_cache(key, true).is_some() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let tasks = peer.shared.audit.tasks.lock().unwrap().clone();
+    tasks.close();
+    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+    let channel = invalidation_channel(redis.namespace.as_deref());
+    let publisher = redis.transport.pubsub_client().await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        while publisher.publish(&channel, "{}").await.unwrap() != 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    evicted.unwrap();
 }
 
 #[rstest]
@@ -259,19 +279,19 @@ async fn peer_drops_revoked_grant(#[case] method: &str, #[case] path: &str, #[ca
     let cache = &peer.shared.cache;
     let key = "mcp:per_user_token:default_user_id:docs";
     let other = "mcp:per_user_token:other-user:docs";
+    let retained = cache.get_cache(other, true).unwrap();
     assert!(cache.get_cache(key, true).is_some());
     assert!(usage.async_get_cache(key).await.unwrap().is_some());
-    let subscriber = subscribe(&peer, &usage).await;
+    assert!(peer.shared.auth_cache.get(key, true).is_none());
+    subscribe(&peer, &usage).await;
     send(&mounted.app, method, path, body, StatusCode::OK).await;
-    let evicted = timeout(Duration::from_secs(5), async {
-        while cache.get_cache(key, true).is_some() {
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
-    subscriber.stop().await;
-    evicted.unwrap();
-    assert!(cache.get_cache(other, true).is_some());
+    await_revocation(&peer, &usage, key).await;
+    assert_eq!(
+        peer.shared.auth_cache.get("user", true),
+        Some(Json::Bool(true))
+    );
+    assert_eq!(cache.get_cache("rpm", true), Some(Json::Bool(true)));
+    assert_eq!(cache.get_cache(other, true), Some(retained));
     assert!(usage.async_get_cache(key).await.unwrap().is_none());
     assert!(tokens.fetch(ADMIN_USER, "docs").await.unwrap().is_none());
     mounted.close().await;

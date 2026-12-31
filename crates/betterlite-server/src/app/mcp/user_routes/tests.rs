@@ -14,16 +14,19 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use super::invalidation::watch_tokens;
 use crate::app::mcp::state::McpState;
 use crate::auth::route_match::admit;
+use crate::budget_services::tests::support::redis_cache;
 use crate::routes::tests::{router, state_for, state_from};
 use crate::server::inputs::StartupOutputs;
 use crate::shared_ports::tests::support::AgentDatabase;
@@ -120,6 +123,35 @@ impl Mounted {
         drop(self.mcp);
         self.database.close().await;
     }
+}
+
+#[tokio::test]
+async fn local_start_needs_no_token_subscriber() {
+    let state = state_for(&config());
+    let tasks = state.shared.audit.tasks.lock().unwrap().clone();
+    let before = tasks.len();
+    watch_tokens(&state);
+    assert_eq!(tasks.len(), before);
+}
+
+#[tokio::test]
+async fn releasing_the_server_stops_its_token_subscriber() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let mut startup = StartupOutputs::in_memory(&Arc::default()).unwrap();
+    startup.redis.usage = Some(redis_cache(&fixture).await);
+    let state = state_from(&config(), startup).await;
+    let tasks = state.shared.audit.tasks.lock().unwrap().clone();
+    assert!(tasks.is_empty());
+    watch_tokens(&state);
+    assert_eq!(tasks.len(), 1);
+    drop(state);
+    timeout(Duration::from_secs(5), async {
+        while !tasks.is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 // each path answers from its handler's database check, so a 404 would mean the router never merged
