@@ -164,13 +164,14 @@ fn chat_deployments(
     let snapshot = model_cost.load();
     let known_names = BTreeSet::new();
     let providers = custom_providers(config);
-    let resolution = resolution_context(
+    let mut resolution = resolution_context(
         GlobalCredentials::from(config),
         &snapshot.catalog,
         environment,
         &known_names,
         &providers,
     );
+    resolution.policies = ProviderPolicies::from(model_cost.model_sets(&snapshot));
     let azure = Arc::new(azure_runtime::build(config));
     let bases = AnthropicBases::new(config);
     let inputs = EntryInputs {

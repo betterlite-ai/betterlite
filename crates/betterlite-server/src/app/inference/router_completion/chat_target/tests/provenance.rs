@@ -213,6 +213,38 @@ async fn override_on_wildcard(group: &str, backend: &str, requested: &str) -> St
     sent.body
 }
 
+// azure_ai resolves with the selected row's api_base, so only an OpenAI model leaves for the Azure OpenAI handler
+#[tokio::test]
+async fn azure_ai_override_base() {
+    let azure = azure_ai_override_line("gpt-4o").await;
+    assert!(azure.starts_with("POST /openai/deployments/"), "{azure}");
+    let kept = azure_ai_override_line("openai/m").await;
+    assert!(
+        kept.starts_with("POST /") && !kept.contains("/openai/deployments/"),
+        "{kept}"
+    );
+}
+
+async fn azure_ai_override_line(requested: &str) -> String {
+    let row = answering();
+    let caller = answering();
+    let source = format!("litellm_settings: {{api_version: '2024-06-01'}}
+model_list:
+  - model_name: 'openai/*'
+    litellm_params: {{model: 'openai/*', ssl_verify: false, api_base: 'http://{}', api_key: trusted}}", row.address);
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request(requested);
+    let caller_base = Json::Text(format!("http://{}", caller.address));
+    request.insert("api_base".to_owned(), caller_base);
+    let provider = Json::Text("azure_ai".to_owned());
+    request.insert("custom_llm_provider".to_owned(), provider);
+    router.acompletion(request, None, None).await.unwrap();
+    assert!(matches!(caller.finish(), Err(FixtureError::NoRequest)));
+    row.finish().unwrap().line
+}
+
 #[tokio::test]
 async fn team_pattern_takes_the_provider_override() {
     let headers = [("content-type", "application/json")];

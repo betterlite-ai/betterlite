@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 
 use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use crate::model_metadata_resolution::names::ModelCostMap;
+use crate::provider_defaults_a::policies::ModelSets;
+use crate::source::derived::CatalogDerived;
 
 pub mod derived;
 
@@ -91,12 +93,14 @@ impl From<Arc<ModelCatalog>> for CatalogSnapshot {
 #[derive(Debug, Default)]
 pub struct CatalogStore {
     current: RwLock<Arc<CatalogSnapshot>>,
+    sets: CatalogDerived<ModelSets>,
 }
 
 impl From<Arc<CatalogSnapshot>> for CatalogStore {
     fn from(snapshot: Arc<CatalogSnapshot>) -> Self {
         Self {
             current: RwLock::new(snapshot),
+            sets: CatalogDerived::default(),
         }
     }
 }
@@ -116,6 +120,16 @@ impl CatalogStore {
             Ok(guard) => Arc::clone(&guard),
             Err(poisoned) => Arc::clone(&poisoned.into_inner()),
         }
+    }
+
+    // LiteLLM's sets only grow across reloads, so each new snapshot folds into the sets the earlier ones built
+    #[must_use]
+    pub fn model_sets(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<ModelSets> {
+        self.sets.get(snapshot, |loaded, previous| {
+            let mut sets = previous.cloned().unwrap_or_default();
+            sets.add_known_models(&loaded.catalog);
+            sets
+        })
     }
 
     // production code swaps the map only through CatalogService; a test swaps it here the way a reload does

@@ -6,6 +6,7 @@ use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_provider::provider::Provider as Dispatch;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -126,4 +127,64 @@ fn a_database_row_resolves_with_its_drop_params_and_api_base() {
             model: String::from("gpt-4o-mini")
         }
     );
+}
+
+const MODEL_SET_ROWS: [&str; 6] = [
+    r#"{"model":"azure_ai/gpt-4o","api_base":"https://res.openai.azure.com/"}"#,
+    r#"{"model":"gpt-4o","custom_llm_provider":"azure_ai","api_base":"https://res.openai.azure.com/"}"#,
+    r#"{"model":"azure_ai/gpt-4o","api_base":"https://res.services.ai.azure.com/models"}"#,
+    r#"{"model":"azure_ai/m","api_base":"https://res.openai.azure.com/"}"#,
+    r#"{"model":"ai21/jamba-1.5-mini"}"#,
+    r#"{"model":"ai21/j2-light"}"#,
+];
+
+fn assert_model_set_slugs(deployments: &[ChatDeployment]) {
+    let slugs: Vec<&str> = deployments.iter().map(Dispatch::slug).collect();
+    assert_eq!(
+        slugs,
+        [
+            "azure",
+            "azure",
+            "azure_ai",
+            "azure_ai",
+            "ai21_chat",
+            "ai21"
+        ]
+    );
+    let azure = Provider::Unsupported {
+        model: String::from("azure/gpt-4o"),
+    };
+    assert_eq!(deployments[0].provider, azure);
+    assert_eq!(deployments[1].provider, azure);
+    assert_eq!(deployments[4].api_base, "https://api.ai21.com/studio/v1");
+    let jamba_key = deployments[4]
+        .api_key
+        .as_ref()
+        .map(|key| key.expose_secret().to_owned());
+    assert_eq!(jamba_key, Some(String::from("ai21-env-key")));
+}
+
+// startup rows and rows resolved after startup both read the cost map's model sets
+#[test]
+fn model_set_rows() {
+    let entries: String = MODEL_SET_ROWS
+        .iter()
+        .map(|row| format!("  - {{model_name: m, litellm_params: {row}}}\n"))
+        .collect();
+    let lookup = BTreeMap::new();
+    let source = format!("model_list:\n{entries}");
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let environment =
+        BTreeMap::from([(String::from("AI21_API_KEY"), String::from("ai21-env-key"))]);
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    assert_model_set_slugs(&chat.deployments);
+    let azure = Arc::new(azure_runtime::build(&config));
+    let rows = RowInputs::new(&config, environment, Arc::clone(&chat.model_cost), azure);
+    let resolved: Vec<ChatDeployment> = config
+        .model_list
+        .iter()
+        .zip(MODEL_SET_ROWS)
+        .map(|(row, text)| rows.resolve(row, &params(text)).unwrap())
+        .collect();
+    assert_model_set_slugs(&resolved);
 }

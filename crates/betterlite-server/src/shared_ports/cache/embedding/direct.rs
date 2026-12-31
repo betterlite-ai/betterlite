@@ -6,6 +6,7 @@ use std::sync::Arc;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_models::decisions::Json;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_sdk::call_setup::RequestMap;
@@ -70,13 +71,14 @@ impl DirectEmbedding {
         let rows = &self.rows;
         let current = rows.model_cost.load();
         let known_names = BTreeSet::new();
-        let context = resolution_context(
+        let mut context = resolution_context(
             rows.globals.clone(),
             &current.catalog,
             &rows.environment,
             &known_names,
             &self.providers,
         );
+        context.policies = ProviderPolicies::from(rows.model_cost.model_sets(&current));
         let entry = direct_model(model);
         let mut deployment = ChatDeployment::resolve_with(&entry, &rows.defaults, None, &context)?;
         if let Provider::Unsupported { model: wire } = &mut deployment.provider {

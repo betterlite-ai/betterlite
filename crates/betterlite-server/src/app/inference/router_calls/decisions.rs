@@ -18,6 +18,7 @@ use betterlite_foundry::responses::decisions::AzureAiDecisionsConfig;
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_logging::logging_pre_post::env::TracingSink;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -107,13 +108,14 @@ impl ServerDecisions {
         Entry: DecisionEntry,
     {
         let snapshot = self.model_cost.load();
-        let resolution = resolution_context(
+        let mut resolution = resolution_context(
             self.credentials.clone(),
             &snapshot.catalog,
             &self.environment,
             &self.known_model_names,
             &self.custom_providers,
         );
+        resolution.policies = ProviderPolicies::from(self.model_cost.model_sets(&snapshot));
         let env = logging_env(&self.executor.redactor, &TracingSink);
         let mut clients = HttpClients::new(self.tls.clone(), Arc::clone(&self.proxy));
         let prepare = DecisionsPrepare {

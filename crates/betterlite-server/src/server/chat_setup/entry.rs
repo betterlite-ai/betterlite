@@ -222,7 +222,7 @@ impl RowInputs {
             custom_providers: &self.providers,
             environment: &self.environment,
             registry: self.registry.clone(),
-            policies: ProviderPolicies::default(),
+            policies: ProviderPolicies::from(self.model_cost.model_sets(&snapshot)),
             globals: self.globals.clone(),
         })
     }
@@ -252,6 +252,7 @@ fn prefix_provider(resolved: &mut ChatDeployment, custom_llm_provider: Option<&s
         (custom_llm_provider, &mut resolved.provider)
         && !slug.is_empty()
         && !model.starts_with(&format!("{slug}/"))
+        && *model == resolved.litellm_model
     {
         *model = format!("{slug}/{model}");
     }
