@@ -19,6 +19,8 @@ use crate::router_views::RouterViews;
 const SUPPORT: &str = r#"{"agent_id":"agent-1","agent_name":"support","agent_card_params":{"url":"http://agent.example/a2a","name":"support","description":"answers"}}"#;
 const SILENT: &str =
     r#"{"agent_id":"agent-3","agent_name":"silent","agent_card_params":{"name":"silent"}}"#;
+const NULLED: &str =
+    r#"{"agent_id":"agent-4","agent_name":"nulled","agent_card_params":{"url":null}}"#;
 const GRANTED: &str = r#"{"user_id":"alice","object_permission":{"object_permission_id":"perm","agents":["agent-1"]}}"#;
 const OTHER: &str = r#"{"user_id":"alice","object_permission":{"object_permission_id":"perm","agents":["agent-2"]}}"#;
 const ADMIN: &str = r#"{"user_role":"proxy_admin","object_permission":{"object_permission_id":"perm","agents":["agent-2"]}}"#;
@@ -65,7 +67,7 @@ fn key(fields: &str) -> UserAPIKeyAuth {
 // the shared registry holds the agents, and the routing reads it with the caller's key
 fn agent_routing(fields: &str, bridge: &Arc<Recording>) -> RouterRouting {
     let state = installed(FACTS);
-    for wire in [SUPPORT, SILENT] {
+    for wire in [SUPPORT, SILENT, NULLED] {
         let agent: AgentResponse = serde_json::from_str(wire).unwrap();
         state.shared.agents.registry.register_agent(agent);
     }
@@ -126,6 +128,7 @@ async fn a2a_denied_key_is_refused_without_dispatch() {
 #[rstest]
 #[case::unknown_agent(GRANTED, "a2a/missing")]
 #[case::agent_without_a_url(ADMIN, "a2a/silent")]
+#[case::agent_with_a_null_url(ADMIN, "a2a/nulled")]
 #[tokio::test]
 async fn a2a_agent_without_a_url_is_not_found(#[case] fields: &str, #[case] model: &str) {
     let bridge = Arc::new(Recording::default());

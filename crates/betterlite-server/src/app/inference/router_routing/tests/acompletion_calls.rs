@@ -27,7 +27,7 @@ use crate::app::inference::router_routing::completion::{
     CompletionCall, OpenStream, chunk_items, completion_outcome,
 };
 use crate::app::inference::router_routing::failure::router_failure;
-use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
+use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting as _};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::router_views::RouterViews;
 use crate::state::ServerState;
@@ -184,8 +184,8 @@ async fn acompletion_stream_reads_one_chunk_object_per_item() {
 
 #[tokio::test]
 async fn acompletion_response_takes_the_hidden_params_off_the_body() {
-    let body = json(r#"{"id":"one","_hidden_params":{"model_id":"m-1"}}"#);
-    let answer = AsyncAnswer::Response(Box::new(body));
+    let answered = json(r#"{"id":"one","_hidden_params":{"model_id":"m-1"}}"#);
+    let answer = AsyncAnswer::Response(Box::new(answered));
     let Ok(MessagesOutcome::Message { body, hidden }) =
         completion_outcome(answer, &TaskTracker::new())
     else {

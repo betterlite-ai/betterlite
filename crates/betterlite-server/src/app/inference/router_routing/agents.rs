@@ -53,7 +53,7 @@ impl AgentRoute {
         let lookup = Registry(&self.services);
         let gate = Gate(self.services.access.as_ref());
         let bridge = Bridge(&self.bridge);
-        match route_a2a_model(&lookup, &gate, &bridge, request).await {
+        match Box::pin(route_a2a_model(&lookup, &gate, &bridge, request)).await {
             Ok(routed) => routed,
             Err(error) => Some(Err(routing_failure(error))),
         }
@@ -116,7 +116,12 @@ fn routed_agent(agent: &RegisteredAgent) -> Result<AgentResponse, serde_json::Er
         agent_name: &agent.agent_name,
         identity_managed: agent.identity_managed,
         agent_card_params: RoutedCard {
-            url: agent.agent_card_params.get(CARD_URL).map(AsRef::as_ref),
+            // a null url counts as absent, so the agent answers not found
+            url: agent
+                .agent_card_params
+                .get(CARD_URL)
+                .map(AsRef::as_ref)
+                .filter(|raw: &&RawValue| raw.get() != "null"),
         },
     };
     serde_json::from_slice(&serde_json::to_vec(&fields)?)
@@ -130,7 +135,7 @@ impl InvocationGate for Gate<'_> {
 
     async fn is_allowed(&self, agent_id: &str, auth: Option<&RoutingAuth<UserAPIKeyAuth>>) -> bool {
         let key = auth.map(|caller| &caller.key);
-        is_agent_allowed(self.0, agent_id, key)
+        Box::pin(is_agent_allowed(self.0, agent_id, key))
             .await
             .inspect_err(|error| tracing::warn!(%error, agent_id, "the agent access check failed"))
             .unwrap_or(false)
