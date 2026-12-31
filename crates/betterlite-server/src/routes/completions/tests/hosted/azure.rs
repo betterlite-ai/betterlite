@@ -142,6 +142,34 @@ async fn azure_keeps_supported_reasoning_values(#[case] base: &str, #[case] temp
     assert!(payload.get("base_model").is_none());
 }
 
+#[tokio::test]
+async fn azure_base_model_adds_sampling_support() {
+    let extra = format!("      base_model: gpt-5.1\n{AZURE_SETTINGS}");
+    let body = r#"{"model":"routed","prompt":"hello","top_p":0.5,"allowed_openai_params":[]}"#;
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["top_p"].as_f64(), Some(0.5_f64));
+    assert!(payload.get("base_model").is_none());
+}
+
+#[tokio::test]
+async fn azure_empty_hint_uses_the_deployment_family() {
+    let body = r#"{"model":"routed","prompt":"hello","base_model":"","max_tokens":12}"#;
+    let (result, _test) = text_exchange(
+        "stepped",
+        "azure/gpt-5",
+        AZURE_SETTINGS,
+        body,
+        HOSTED_CHAT_REPLY,
+    )
+    .await;
+    let payload = sent_json(result);
+    assert_eq!(payload["max_completion_tokens"], 12_i64);
+    assert!(payload.get("max_tokens").is_none());
+    assert!(payload.get("base_model").is_none());
+}
+
 #[rstest]
 #[case::reject(false)]
 #[case::drop(true)]

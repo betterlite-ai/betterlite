@@ -14,6 +14,8 @@ use crate::chat::{ChatRequest, Role};
 use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_response::CompletionResponse;
 
+mod reasoning;
+
 fn deployment(model: &str) -> ChatDeployment {
     let listed = ModelDeployment {
         model_name: String::from("g"),

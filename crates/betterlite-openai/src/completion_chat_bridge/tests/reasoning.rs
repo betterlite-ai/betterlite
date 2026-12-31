@@ -1,0 +1,82 @@
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::model_capability_predicates::CapabilityRequest;
+use rstest::rstest;
+
+use crate::completion_chat_bridge::reasoning::Reasoning;
+use crate::reasoning_models::{ProviderResolution as _, ReasoningCapabilities as _};
+
+const CATALOG: &[u8] = br#"{
+    "azure/gpt-5.1": {
+        "litellm_provider": "azure", "mode": "chat",
+        "supports_reasoning": true, "default_reasoning_effort": "none",
+        "supports_none_reasoning_effort": true, "supports_minimal_reasoning_effort": false,
+        "supports_low_reasoning_effort": true, "supports_xhigh_reasoning_effort": false,
+        "supports_function_calling": true, "supports_parallel_function_calling": false,
+        "supports_tool_choice": true, "supports_response_schema": true
+    },
+    "o3-mini": {"litellm_provider": "openai", "mode": "chat"}
+}"#;
+
+#[rstest]
+#[case::reasoning("supports_reasoning", Some(true))]
+#[case::none("supports_none_reasoning_effort", Some(true))]
+#[case::minimal("supports_minimal_reasoning_effort", Some(false))]
+#[case::low("supports_low_reasoning_effort", Some(true))]
+#[case::xhigh("supports_xhigh_reasoning_effort", Some(false))]
+#[case::functions("supports_function_calling", Some(true))]
+#[case::parallel("supports_parallel_function_calling", Some(false))]
+#[case::choice("supports_tool_choice", Some(true))]
+#[case::absent("unspecified", None)]
+#[tokio::test]
+async fn catalog_flags_distinguish_absent_and_disabled(
+    #[case] key: &str,
+    #[case] expected: Option<bool>,
+) {
+    let catalog = ModelCatalog::parse(CATALOG, UnknownFields::Reject).unwrap();
+    let mut flags = Reasoning::azure("gpt-5.1", &catalog).unwrap().flags;
+    let query = CapabilityRequest {
+        model: "azure/gpt-5.1",
+        custom_llm_provider: None,
+    };
+    assert_eq!(
+        flags.supports_factory(&query, key).await,
+        expected == Some(true)
+    );
+    assert_eq!(
+        flags.is_explicitly_disabled_factory(&query, key).await,
+        expected == Some(false)
+    );
+}
+
+#[tokio::test]
+async fn reasoning_defaults_and_schemas_follow_the_selected_model() {
+    let catalog = ModelCatalog::parse(CATALOG, UnknownFields::Reject).unwrap();
+    let mut flags = Reasoning::azure("gpt-5.1", &catalog).unwrap().flags;
+    let mut query = CapabilityRequest {
+        model: "azure/gpt-5.1",
+        custom_llm_provider: None,
+    };
+    assert!(flags.catalogue_declares_default());
+    let key = "default_reasoning_effort";
+    let effort = flags.declared_value_factory(&query, key).await;
+    assert_eq!(effort.as_deref(), Some("none"));
+    assert_eq!(flags.declared_value_factory(&query, "other").await, None);
+    assert!(flags.supports_response_schema(&query).await);
+    query.model = "o3-mini";
+    assert_eq!(flags.declared_value_factory(&query, key).await, None);
+    assert!(!flags.supports_response_schema(&query).await);
+    let resolved = flags.resolve_provider(query.model).unwrap();
+    assert_eq!(resolved.provider, "openai");
+    assert_eq!(resolved.model, query.model);
+    assert_eq!(flags.resolve_provider("unknown"), None);
+}
+
+#[test]
+fn ordinary_deployments_skip_reasoning_mapping() {
+    let catalog = ModelCatalog::parse(b"{}", UnknownFields::Reject).unwrap();
+    assert!(Reasoning::azure("chat-up", &catalog).is_none());
+    assert!(Reasoning::azure("gpt-5-chat", &catalog).is_none());
+    let mut flags = Reasoning::azure("o3-mini", &catalog).unwrap().flags;
+    assert!(!flags.catalogue_declares_default());
+    assert_eq!(flags.resolve_provider("o3-mini"), None);
+}

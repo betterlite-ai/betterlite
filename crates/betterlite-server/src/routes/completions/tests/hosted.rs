@@ -842,16 +842,37 @@ async fn groq_consumes_allowlisted_search_options() {
 async fn groq_base_model_admits_search_with_empty_allowlist() {
     let body = r#"{
         "model":"routed","prompt":"hello","allowed_openai_params":[],
-        "base_model":"compound","web_search_options":{"search_context_size":"high"}
+        "base_model":"compound","web_search_options":{"search_context_size":"high"},
+        "extra_body":{"service_class":"interactive"}
     }"#;
     let model = "groq/llama-3.1-8b-instant";
     let (result, _test) = text_exchange("stepped", model, "", body, HOSTED_CHAT_REPLY).await;
     let payload = sent_json(result);
     assert_eq!(payload["model"], "llama-3.1-8b-instant");
     assert_eq!(payload["tools"][0_usize]["type"], "browser_search");
+    assert_eq!(payload["service_class"], "interactive");
     assert!(payload.get("web_search_options").is_none());
     assert!(payload.get("allowed_openai_params").is_none());
     assert!(payload.get("base_model").is_none());
+    assert!(payload.get("text_completion_stream_absent").is_none());
+}
+
+#[tokio::test]
+async fn empty_hosted_hint_does_not_add_default_model_capabilities() {
+    let body = r#"{"model":"routed","prompt":"hello","base_model":"","presence_penalty":0.5,"drop_params":false}"#;
+    let model = "nvidia_nim/google/gemma-2-9b-it";
+    let (result, _test) = text_exchange("stepped", model, "", body, HOSTED_CHAT_REPLY).await;
+    let Err(answer) = result else {
+        panic!("an empty base model enabled the default NVIDIA parameter list");
+    };
+    let refused: JsonValue = serde_json::from_str(&answer).unwrap();
+    assert_eq!(refused["error"]["code"], "400");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("presence_penalty")
+    );
 }
 
 #[tokio::test]
