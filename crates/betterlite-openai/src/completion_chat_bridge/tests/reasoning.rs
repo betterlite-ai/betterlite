@@ -148,6 +148,7 @@ fn ordinary_deployments_skip_reasoning_mapping() {
 #[case::mismatch("azure/gpt-5-other", false)]
 #[case::missing_field("azure/gpt-5-missing", true)]
 #[case::bare_azure("azure/gpt-5-bare", true)]
+#[case::fine_tune("azure/ft:gpt-5-adapter:org:suffix:id", true)]
 #[tokio::test]
 async fn azure_requires_a_compatible_primary_entry(#[case] model: &str, #[case] enabled: bool) {
     let data = br#"{
@@ -156,7 +157,8 @@ async fn azure_requires_a_compatible_primary_entry(#[case] model: &str, #[case] 
         "azure/gpt-5-missing": {"litellm_provider":"azure"},
         "gpt-5-missing": {"litellm_provider":"openai","supports_xhigh_reasoning_effort":true},
         "azure/gpt-5-bare": {"litellm_provider":"openai","supports_xhigh_reasoning_effort":false},
-        "gpt-5-bare": {"litellm_provider":"azure","supports_xhigh_reasoning_effort":true}
+        "gpt-5-bare": {"litellm_provider":"azure","supports_xhigh_reasoning_effort":true},
+        "azure/ft:gpt-5-adapter": {"litellm_provider":"azure","supports_xhigh_reasoning_effort":true}
     }"#;
     let source = ModelCostMap::parse(data).unwrap();
     let catalog = ModelCatalog::parse(data, UnknownFields::Reject).unwrap();

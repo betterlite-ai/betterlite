@@ -2,13 +2,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_http_fixture::{reply::reply, server::serve as serve_http};
+use betterlite_http_fixture::{
+    reply::reply,
+    server::{serve as serve_http, serve_each},
+};
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
 use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 use super::{AZURE_SETTINGS, HOSTED_CHAT_REPLY, exchange, sent_json, text_exchange};
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
@@ -538,6 +543,7 @@ async fn foundry_text_api_version(
 #[case::unicode_alias("azure/", "gpt-5-\u{e9}TuDe", "azure", true)]
 #[case::dated_provider("azure/", "gpt-5-adapter-2026-01-02", "azure", true)]
 #[case::dated_bare("", "gpt-5-adapter-2026-01-02", "azure", true)]
+#[case::fine_tune("azure/", "azure/ft:gpt-5-adapter:org:suffix:id", "azure", true)]
 #[case::mixed_provider("", "gpt-5-Adapter", "openai", false)]
 #[case::mismatched_prefix("azure/", "gpt-5-Adapter", "openai", false)]
 #[tokio::test]
@@ -553,6 +559,7 @@ async fn azure_effort_catalog_order(
             "{prefix}gpt-5-adapter":{{"litellm_provider":"azure","supports_xhigh_reasoning_effort":{first},
                 "aliases":["azure/gpt-5-\u00c9tude"]}},
             "gpt-5-adapter-2026-01-02":{{"litellm_provider":"openai","supports_xhigh_reasoning_effort":false}},
+            "azure/ft:gpt-5-adapter":{{"litellm_provider":"azure","supports_xhigh_reasoning_effort":true}},
             "{prefix}gpt-5-ADAPTER":{{"litellm_provider":"{provider}","supports_xhigh_reasoning_effort":{}}}
         }}"#,
         !first
@@ -575,7 +582,7 @@ async fn azure_effort_catalog_order(
     );
 }
 
-fn catalog_snapshot(source: &str) -> Arc<CatalogSnapshot> {
+pub(super) fn catalog_snapshot(source: &str) -> Arc<CatalogSnapshot> {
     let snapshot = CatalogSnapshot::bundled(
         &mut BundledCatalog {
             asset: || Ok(source.as_bytes().to_vec()),
@@ -584,6 +591,64 @@ fn catalog_snapshot(source: &str) -> Arc<CatalogSnapshot> {
         CatalogProvenance::default(),
     );
     Arc::new(snapshot)
+}
+
+#[rstest]
+#[case::canonical("azure/gpt-5-adapter", "azure/gpt-5-ADAPTER", "", "")]
+#[case::aliases(
+    "azure/a",
+    "azure/b",
+    r#","aliases":["azure/gpt-5-adapter"]"#,
+    r#","aliases":["azure/gpt-5-ADAPTER"]"#
+)]
+#[tokio::test]
+async fn azure_chat_adopts_reordered_catalog(
+    #[case] first_key: &str,
+    #[case] last_key: &str,
+    #[case] first_alias: &str,
+    #[case] last_alias: &str,
+) {
+    let first = format!(
+        r#""{first_key}":{{"litellm_provider":"azure","supports_xhigh_reasoning_effort":true{first_alias}}}"#
+    );
+    let last = format!(
+        r#""{last_key}":{{"litellm_provider":"azure","supports_xhigh_reasoning_effort":false{last_alias}}}"#
+    );
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_CHAT_REPLY,
+    );
+    let served = serve_each(vec![response.clone(), response]).unwrap();
+    let (app, state, _test) =
+        hooked_app("azure/gpt-5-Adapter", served.address, AZURE_SETTINGS).await;
+    let body = r#"{"model":"routed","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"xhigh","drop_params":true}"#;
+    let path = "/v1/chat/completions";
+    state
+        .executor
+        .model_cost
+        .store(catalog_snapshot(&format!("{{{first},{last}}}")));
+    assert_eq!(
+        app.clone()
+            .oneshot(posted(path, body))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    state
+        .executor
+        .model_cost
+        .store(catalog_snapshot(&format!("{{{last},{first}}}")));
+    assert_eq!(
+        app.oneshot(posted(path, body)).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let [first_request, second_request] = <[_; 2]>::try_from(served.finish().unwrap()).unwrap();
+    let before: JsonValue = serde_json::from_str(&first_request.body).unwrap();
+    let after: JsonValue = serde_json::from_str(&second_request.body).unwrap();
+    assert!(before.get("reasoning_effort").is_none());
+    assert_eq!(after["reasoning_effort"], "xhigh");
 }
 
 #[rstest]

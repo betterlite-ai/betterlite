@@ -308,6 +308,12 @@ async fn openai_o_series_logprobs_policy(
 
 #[rstest]
 #[case::active("gpt-5.5", "", false, Err("logprobs"))]
+#[case::remaining_top_p(
+    "gpt-5.5",
+    r#","top_p":0.5,"additional_drop_params":["logprobs"]"#,
+    false,
+    Err("top_p")
+)]
 #[case::active_drop("gpt-5.5", "", true, Ok(None))]
 #[case::allowlisted(
     "gpt-5.5",
@@ -388,6 +394,113 @@ async fn gpt5_sampling_respects_deployment_effort(
     assert_eq!(payload.get("top_p").is_some(), depth.is_some());
     assert_eq!(payload.get("top_logprobs").is_some(), depth.is_some());
     assert_eq!(payload["reasoning_effort"], effort);
+}
+
+#[rstest]
+#[case::xhigh("gpt-5.1", "xhigh", "1", false, true)]
+#[case::minimal("gpt-5.1", "minimal", "1", false, true)]
+#[case::high_temperature("gpt-5.1", "high", "0.5", true, false)]
+#[case::high_neutral("gpt-5.1", "high", "1", true, true)]
+#[tokio::test]
+async fn gpt5_checks_effort_and_temperature(
+    #[case] model: &str,
+    #[case] effort: &str,
+    #[case] temperature: &str,
+    #[case] keep_effort: bool,
+    #[case] keep_temperature: bool,
+) {
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hi","logprobs":3,"reasoning_effort":"{effort}",
+        "temperature":{temperature},"allowed_openai_params":["temperature"],"drop_params":true}}"#
+    );
+    let (result, _test) = text_exchange(
+        "stepped",
+        &format!("openai/{model}"),
+        "",
+        &body,
+        HOSTED_CHAT_REPLY,
+    )
+    .await;
+    let payload = sent_json(result);
+    assert_eq!(
+        payload.get("reasoning_effort"),
+        keep_effort.then(|| JsonValue::from(effort)).as_ref()
+    );
+    assert_eq!(
+        payload.get("temperature"),
+        keep_temperature
+            .then(|| serde_json::from_str::<JsonValue>(temperature).unwrap())
+            .as_ref()
+    );
+    assert!(payload.get("logprobs").is_none());
+}
+
+#[rstest]
+#[case::response_format(
+    "gpt-4",
+    "gpt-4o",
+    r#""response_format":{"type":"json_object"}"#,
+    "response_format"
+)]
+#[case::top_p("gpt-5", "gpt-5.1", r#""top_p":0.5"#, "top_p")]
+#[tokio::test]
+async fn openai_base_model_admits_without_mapping(
+    #[case] model: &str,
+    #[case] hint: &str,
+    #[case] parameter: &str,
+    #[case] field: &str,
+    #[values("bare", "stepped")] route: &str,
+) {
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hi","base_model":"{hint}",
+        "allowed_openai_params":[],"drop_params":false,{parameter}}}"#
+    );
+    let (result, _test) = text_exchange(
+        route,
+        &format!("openai/{model}"),
+        "",
+        &body,
+        HOSTED_CHAT_REPLY,
+    )
+    .await;
+    let payload = sent_json(result);
+    assert!(payload.get(field).is_none());
+    assert!(payload.get("base_model").is_none());
+}
+
+#[tokio::test]
+async fn gpt5_sampling_checked_without_logprobs() {
+    let body = r#"{"model":"routed","prompt":"hi","top_p":0.5,"drop_params":false}"#;
+    let (result, _test) =
+        text_exchange("stepped", "openai/gpt-5.5", "", body, HOSTED_CHAT_REPLY).await;
+    check_depth(result, Err("top_p"));
+}
+
+#[tokio::test]
+async fn openai_alias_admits_logprobs_without_mapping() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_CHAT_REPLY,
+    );
+    let served = serve_http(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app("openai/gpt-5", served.address, "").await;
+    state
+        .executor
+        .model_cost
+        .store(super::azure::catalog_snapshot(
+            r#"{
+        "gpt-5":{"litellm_provider":"openai","mode":"chat","supports_none_reasoning_effort":false},
+        "gpt-5.1":{"litellm_provider":"openai","mode":"chat",
+                   "supports_none_reasoning_effort":true,"aliases":["gpt-5-hint"]}
+    }"#,
+        ));
+    let body = r#"{"model":"routed","prompt":"hi","logprobs":3,"base_model":"gpt-5-hint",
+        "allowed_openai_params":[],"drop_params":false}"#;
+    check_depth(
+        exchange(app, posted("/v1/completions", body), served).await,
+        Ok(None),
+    );
 }
 
 #[rstest]
