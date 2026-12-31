@@ -115,8 +115,7 @@ pub(super) fn not_supported(provider: &str, model: Option<&str>) -> Box<RawExcep
     ))
 }
 
-// ChatDeployment.api_base omits both URL credentials and the query. Only restore the trusted
-// query for OpenRouter's outbound URL, before its config checks for a /chat/completions suffix.
+// Only the outbound URL needs the configured query for OpenRouter's /chat/completions suffix check.
 pub(in crate::api::image_routes) fn outbound_base<'base>(
     entry: Option<&ModelDeployment>,
     base: &'base str,

@@ -10,6 +10,8 @@ use betterlite_core::operation::Operation;
 use betterlite_core::operation::image_edit::ImageEditRequest as DispatchEditRequest;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -151,16 +153,34 @@ async fn finish(
         entry: "image_edit",
     };
     let dispatched = dispatch(state, operation, &answer).await;
-    let headers = mem::take(&mut *calls.headers.lock().unwrap_or_else(PoisonError::into_inner));
-    let result = dispatched.map(|body| {
-        // The edit also forwards the original provider header, including its text representation.
-        let price = headers
-            .get(RESPONSE_COST_HEADER)
-            .cloned()
-            .and_then(reported_cost);
-        (body, price)
-    });
+    let (headers, price) = edit_headers(&calls, deployment);
+    let result = dispatched.map(|body| (body, price));
     respond(state, &answer, result, &headers).await
+}
+
+fn edit_headers(
+    calls: &EditCall,
+    deployment: &ChatDeployment,
+) -> (AdditionalHeaders, Option<JsonValue>) {
+    let mut headers = mem::take(&mut *calls.headers.lock().unwrap_or_else(PoisonError::into_inner));
+    // Edits forward the original provider header too, even when the gateway normalizes its price.
+    let price = headers
+        .get(RESPONSE_COST_HEADER)
+        .cloned()
+        .and_then(reported_cost);
+    // The image route dispatches once to the selected deployment.
+    let router = [
+        ("x-litellm-model-name", deployment.litellm_model.as_str()),
+        ("x-litellm-model-group", deployment.model_group.as_str()),
+        ("x-litellm-attempted-retries", "0"),
+        ("x-litellm-attempted-fallbacks", "0"),
+    ];
+    headers.extend(
+        router
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), Json::Text(value.to_owned()))),
+    );
+    (headers, price)
 }
 
 fn upload_field(name: &str) -> Option<&'static str> {

@@ -79,24 +79,27 @@ fn openrouter_defaults(operation: &mut Operation, deployment: &ChatDeployment) {
     };
     let defaults = &deployment.request_params;
     if let Some(count) = defaults.choice_count {
-        fill(options, "n", || Json::Number(Number::from(count)));
+        fill_default(options, "n", || Json::Number(Number::from(count)));
     }
     if let Some(user) = &defaults.user {
-        fill(options, "user", || Json::Text(user.clone()));
+        fill_default(options, "user", || Json::Text(user.clone()));
     }
     let policy = &deployment.drop_policy;
     if let Some(drop) = policy.drop_params {
-        fill(options, "drop_params", || Json::Bool(drop));
+        fill_default(options, "drop_params", || Json::Bool(drop));
     }
     let names = &policy.additional_drop_params;
     if !names.is_empty() {
-        fill(options, "additional_drop_params", || {
+        fill_default(options, "additional_drop_params", || {
             Json::List(names.iter().cloned().map(Json::Text).collect())
         });
     }
 }
 
-fn fill(options: &mut IndexMap<String, Json>, name: &str, default: impl FnOnce() -> Json) {
+fn fill_default<Make>(options: &mut IndexMap<String, Json>, name: &str, default: Make)
+where
+    Make: FnOnce() -> Json,
+{
     if matches!(options.get(name), None | Some(Json::Null)) {
         options.insert(name.to_owned(), default());
     }
@@ -248,21 +251,6 @@ fn route_headers(
     );
     let key = KeyHeaderView::from_key(&answer.incoming.auth).unwrap_or_default();
     let mut input = header_input(key, Some(answer.call_id), &hidden, &answer.data, cost);
-    if answer.entry == "image_edit" {
-        // This route sends one attempt directly to the selected deployment.
-        let deployment = answer.deployment;
-        let router = [
-            ("x-litellm-model-name", deployment.litellm_model.as_str()),
-            ("x-litellm-model-group", deployment.model_group.as_str()),
-            ("x-litellm-attempted-retries", "0"),
-            ("x-litellm-attempted-fallbacks", "0"),
-        ];
-        input.extra.extend(
-            router
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), JsonValue::from(value))),
-        );
-    }
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
     Ok(custom_headers(&input, state.detailed_timing))
 }
