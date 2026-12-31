@@ -1,6 +1,8 @@
 #![cfg(test)]
 mod lifecycle;
+mod vertex;
 use crate::api::batch_create_route::tests::routed_state;
+use crate::health_readiness::tests::support::capture_logs;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::DetailBody;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use rstest::rstest;
@@ -958,4 +961,39 @@ fn empty_service<'request>(
         assert_eq!(expiry.unwrap().seconds, 60);
         Ok(None)
     })
+}
+
+#[tokio::test]
+async fn balanced_upload_inline_base() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], RECORD);
+    let inline = serve(answer.clone(), Duration::ZERO).unwrap();
+    let named = serve(answer, Duration::ZERO).unwrap();
+    let source = format!(
+        "credential_list:
+  - credential_name: backup
+    credential_info: {{}}
+    credential_values: {{api_base: 'http://{}/v1', api_key: sk-named}}
+model_list:
+  - model_name: model_a
+    litellm_params:
+      model: openai/gpt-4o
+      api_base: http://{}/v1
+      extra_headers: {{x-upload-source: inline}}
+      litellm_credential_name: backup",
+        named.address, inline.address
+    );
+    let (app, _hooks) = vertex::balanced(&source, BTreeMap::new());
+    let (logs, _guard) = capture_logs(tracing::Level::WARN);
+    let (_, file) = Upload::batch(ROW.as_bytes()).send(app, 200).await;
+    assert!(!logs.contents().contains("backup"));
+    assert_eq!(file["id"], "file_a");
+    let sent = vertex::finish(inline).await.unwrap();
+    assert_eq!(sent.line, "POST /v1/files HTTP/1.1");
+    assert!(sent.head.contains("Bearer sk-named"));
+    assert!(sent.head.contains("x-upload-source: inline"));
+    assert!(sent.body.contains(ROW));
+    assert!(matches!(
+        vertex::finish(named).await,
+        Err(FixtureError::NoRequest)
+    ));
 }

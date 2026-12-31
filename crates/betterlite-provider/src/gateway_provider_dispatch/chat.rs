@@ -1,9 +1,12 @@
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json as LogJson;
+use betterlite_openai::edenai_common::{EdenAiEnv, PROVIDER, require_api_key, resolve_api_base};
 use betterlite_openai::vercel_ai_gateway::DEFAULT_API_BASE as VERCEL_DEFAULT_API_BASE;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_prompts::message_content::Message;
 use secrecy::SecretString;
+use serde::Serialize;
 
 use crate::agent_platform_dispatch::context::headers_or_global;
 
@@ -29,8 +32,9 @@ pub fn dispatch<R>(
     context: &DispatchContext<'_>,
     handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
     log: &mut LogContext<'_, '_>,
-) -> Option<Result<R, DispatchError>> {
+) -> Option<Result<R, DispatchError>> where R: Serialize {
     match tag {
+        ChatConfigTag::EdenAiChat => Some(submit(handler, log, &edenai(context), context.messages)),
         ChatConfigTag::Openrouter => Some(complete(context, handler, log, &Gateway::OPENROUTER)),
         ChatConfigTag::VercelAiGateway => Some(complete(context, handler, log, &Gateway::VERCEL)),
         ChatConfigTag::A2a | ChatConfigTag::Ai21Chat | ChatConfigTag::AiohttpOpenAiChat | ChatConfigTag::AmazonNovaChat | ChatConfigTag::Anthropic | ChatConfigTag::AnthropicText
@@ -39,7 +43,7 @@ pub fn dispatch<R>(
         | ChatConfigTag::BytezChat | ChatConfigTag::Cerebras | ChatConfigTag::ChatGpt | ChatConfigTag::Clarifai | ChatConfigTag::CloudflareChat | ChatConfigTag::CodestralTextCompletion
         | ChatConfigTag::CohereChat | ChatConfigTag::CohereV2Chat | ChatConfigTag::CometApi | ChatConfigTag::CompactifAiChat
         | ChatConfigTag::DashScopeChat | ChatConfigTag::DataRobot | ChatConfigTag::Databricks | ChatConfigTag::DeepInfra | ChatConfigTag::DeepSeekChat
-        | ChatConfigTag::DockerModelRunnerChat | ChatConfigTag::EdenAiChat | ChatConfigTag::EmpowerChat | ChatConfigTag::FalAiChat | ChatConfigTag::FeatherlessAi
+        | ChatConfigTag::DockerModelRunnerChat | ChatConfigTag::EmpowerChat | ChatConfigTag::FalAiChat | ChatConfigTag::FeatherlessAi
         | ChatConfigTag::FireworksAi | ChatConfigTag::FriendliaiChat | ChatConfigTag::GaladrielChat | ChatConfigTag::GdcGemini | ChatConfigTag::GenAiHubOrchestration
         | ChatConfigTag::GigaChat | ChatConfigTag::GithubChat | ChatConfigTag::GithubCopilot | ChatConfigTag::GoogleAiStudioGemini | ChatConfigTag::GradientAi
         | ChatConfigTag::GroqChat | ChatConfigTag::HerokuChat | ChatConfigTag::HostedVllmChat | ChatConfigTag::HuggingFaceChat | ChatConfigTag::HyperbolicChat
@@ -125,7 +129,10 @@ fn complete<R>(
     handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
     log: &mut LogContext<'_, '_>,
     gateway: &Gateway,
-) -> Result<R, DispatchError> {
+) -> Result<R, DispatchError>
+where
+    R: Serialize,
+{
     let values = chains(context.settings, gateway.which);
     let mut call = CompletionCall::from_context(context);
     call.api_base = Some(
@@ -157,9 +164,7 @@ fn complete<R>(
             gateway.provider,
         )?;
     }
-    let reply = handler.complete(&call).map_err(DispatchError::Handler)?;
-    logging::post(log, context.messages, LogJson::Null)?;
-    Ok(reply)
+    submit(handler, log, &call, context.messages)
 }
 
 // extra_body is updated key by key, or set when the request has none; every other key is added only when optional_params lacks it
@@ -189,4 +194,36 @@ pub(super) fn merge_config(
         }
     }
     Ok(())
+}
+
+fn edenai(context: &DispatchContext<'_>) -> CompletionCall {
+    let env = EdenAiEnv::from(context.settings);
+    CompletionCall {
+        api_base: Some(resolve_api_base(context.api_base, &env)),
+        api_key: require_api_key(context.api_key, context.model, &env).ok(),
+        custom_llm_provider: PROVIDER.to_owned(),
+        headers: headers_or_global(context.headers.cloned(), context.settings.headers),
+        ..CompletionCall::from_context(context)
+    }
+}
+
+fn submit<R>(
+    handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
+    log: &mut LogContext<'_, '_>,
+    call: &CompletionCall,
+    messages: &[Message],
+) -> Result<R, DispatchError>
+where
+    R: Serialize,
+{
+    let reply = handler.complete(call)?;
+    let original = if call.custom_llm_provider == PROVIDER {
+        serde_json::to_value(&reply)
+            .and_then(serde_json::from_value)
+            .map_err(|source| DispatchError::Encode { source })?
+    } else {
+        LogJson::Null
+    };
+    logging::post(log, messages, original)?;
+    Ok(reply)
 }

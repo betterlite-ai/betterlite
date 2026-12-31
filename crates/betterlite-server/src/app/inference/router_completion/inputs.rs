@@ -28,6 +28,7 @@ use betterlite_tokenizer::count::Counter;
 use super::settings::chains_json;
 use super::tool_calls::CallerToolCalls;
 use super::{RouterPortError, RouterSeam};
+use crate::app::callbacks::prometheus_hook::router_events::fallback_observers;
 use crate::app::inference::router_calls::call_source;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
@@ -171,6 +172,7 @@ impl Inputs {
             access,
             budget,
             services: Arc::clone(&self.services),
+            observers: fallback_observers(state),
         }
     }
 

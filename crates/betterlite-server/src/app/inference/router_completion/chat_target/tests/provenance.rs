@@ -33,6 +33,7 @@ use super::{answering, attempt, target};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
+use crate::app::inference::router_completion::identity::attempt_calls;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::proxy_router::handle::restore_chat_params;
@@ -501,9 +502,7 @@ router_settings: {{num_retries: 0}}", upstream.address);
     let chat = target(&state);
     let selected = chat.picker.pick(&request).unwrap();
     assert_eq!(selected.model_id, shared);
-    let calls = chat
-        .picker
-        .attempt_calls(&selected, &request)
+    let calls = attempt_calls(&chat.picker, &selected, &request)
         .await
         .unwrap();
     let configured = &state.executor.client.deployments[&shared].deployments;

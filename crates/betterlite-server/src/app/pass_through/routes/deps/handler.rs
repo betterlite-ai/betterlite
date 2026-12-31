@@ -1,0 +1,122 @@
+use std::sync::Arc;
+
+use betterlite_logging::logging_success::ports::SuccessClock;
+use betterlite_logging::passthrough_stream_lifecycle::failure::StreamFailureDispatch;
+use betterlite_logging::passthrough_stream_lifecycle::lifecycle::StreamLifecycle;
+use betterlite_logging::passthrough_stream_logging::router::StreamLoggingRouter;
+use betterlite_logging::reservation_binding::ReservationBinder;
+use betterlite_redact::secret::Redactor;
+
+use super::DepsError;
+use super::failure::StreamFailures;
+use super::logging::PassThroughLogs;
+use super::pool::SharedClientPool;
+use crate::app::pass_through::ports::logging::HooksAdapter;
+use crate::pass_through_lifecycle::handler::keepalive::CommentPingKeepalive;
+use crate::pass_through_lifecycle::handler::ports::MergedCustomHeaders;
+use crate::pass_through_lifecycle::handler::{HandlerDeps, HandlerSettings, PassThroughHandler};
+use crate::pass_through_lifecycle::request_prep::logging::LoggingObjectFactory;
+use crate::pass_through_lifecycle::request_prep::prepare::{PassThroughDeps, RequestPrep};
+use crate::pass_through_lifecycle::request_prep::send::UpstreamSender;
+use crate::pass_through_lifecycle::request_prep::types::ProxyHooks;
+use crate::passthrough_runtime::PassThroughRuntime;
+use crate::proxy_logging::failure_ports::runtime::failure_runtime;
+use crate::state::ServerState;
+use crate::state::logging_wiring::Slot;
+
+pub struct Collaborators {
+    pub hooks: Arc<dyn ProxyHooks>,
+    pub logs: Arc<dyn LoggingObjectFactory>,
+    pub redactor: Arc<Redactor>,
+    pub failures: Arc<dyn StreamFailureDispatch>,
+    pub clock: Arc<dyn SuccessClock>,
+    pub cost_injection_enabled: bool,
+}
+
+impl Collaborators {
+    pub fn new(state: &Arc<ServerState>) -> Result<Self, DepsError> {
+        let wiring = Slot::wiring(state).map_err(|error| DepsError::Logging(Box::new(error)))?;
+        let failures =
+            failure_runtime(state).map_err(|error| DepsError::Failure(Box::new(error)))?;
+        let redactor = Arc::clone(&failures.redactor);
+        let logs = PassThroughLogs {
+            success: Arc::clone(&wiring.success),
+            redactor: Arc::clone(&redactor),
+        };
+        Ok(Self {
+            hooks: Arc::new(HooksAdapter {
+                logging: Arc::clone(&state.shared.proxy_logging),
+            }),
+            logs: Arc::new(logs),
+            redactor,
+            failures: Arc::new(StreamFailures {
+                runtime: Arc::new(failures),
+            }),
+            clock: Arc::clone(&wiring.success.clock),
+            cost_injection_enabled: state.config.sections.stream_usage_cost.enabled,
+        })
+    }
+
+    #[must_use]
+    pub fn streaming(
+        &self,
+        runtime: &PassThroughRuntime,
+        binder: &Arc<dyn ReservationBinder>,
+    ) -> StreamLifecycle {
+        let handles = &runtime.streaming;
+        StreamLifecycle {
+            tasks: runtime.tasks.clone(),
+            router: Arc::clone(&handles.router),
+            passthrough: Arc::clone(&runtime.passthrough),
+            route: Arc::<StreamLoggingRouter>::clone(&handles.router),
+            cost_injection: Arc::clone(&handles.cost_injection),
+            anthropic_partial_usage: Arc::clone(&handles.partial_usage),
+            failure_dispatch: Arc::clone(&self.failures),
+            queue: Arc::clone(&handles.queue),
+            binder: Arc::clone(binder),
+            deferred: None,
+            clock: Arc::clone(&self.clock),
+            cost_injection_enabled: self.cost_injection_enabled,
+        }
+    }
+}
+
+#[must_use]
+pub fn handler(
+    state: &ServerState,
+    runtime: &PassThroughRuntime,
+    parts: &Collaborators,
+    binder: Arc<dyn ReservationBinder>,
+) -> PassThroughHandler {
+    let sections = &state.config.sections;
+    let client = state.shared.http.clone();
+    let prep = RequestPrep::new(PassThroughDeps {
+        hooks: Arc::clone(&parts.hooks),
+        client_pool: Arc::new(SharedClientPool {
+            client: client.clone(),
+        }),
+        config: sections.passthrough_request_policies,
+        logs: Arc::clone(&parts.logs),
+        redactor: Arc::clone(&parts.redactor),
+    });
+    let settings = HandlerSettings {
+        keepalive: sections.assistant_keepalive.clone(),
+        error_body_call_id: sections.error_body_call_id.clone(),
+        logging_privacy: sections.logging_privacy,
+    };
+    let deps = HandlerDeps {
+        prep,
+        sender: UpstreamSender { client },
+        hooks: Arc::clone(&parts.hooks),
+        headers: Arc::new(MergedCustomHeaders {
+            timing: sections.detailed_timing,
+        }),
+        keepalive: Arc::new(CommentPingKeepalive),
+        completion: Arc::clone(&runtime.completion),
+        worker: Arc::clone(&runtime.streaming.queue),
+        streaming: Arc::new(parts.streaming(runtime, &binder)),
+        binder,
+        settings,
+    };
+    PassThroughHandler { deps }
+}
