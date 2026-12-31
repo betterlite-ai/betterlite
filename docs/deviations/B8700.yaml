@@ -1,0 +1,6 @@
+task: B8700
+deviations:
+  - what: A BYOK credential store or delete drops this worker's cached entry but publishes the cache key to no peer worker, while LiteLLM also broadcasts it over its coordination Redis when one is configured.
+    why: No server state holds an auth pub/sub endpoint yet, and every invalidation transport in betterlite-server is built with endpoint None, so the BYOK drop uses the same transport; a single-worker proxy or one without Redis behaves as LiteLLM does, and a peer's stale entry still expires after the cache's 60 second TTL.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/auth_cache_invalidation_pubsub.py#L83-L107
+kept_bugs: []
