@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
+use betterlite_router::latency_observations::LatencyObservations;
+use betterlite_router::latency_observations::settings::Settings;
 use betterlite_router::router_core::services::{RouteServices, SelectorChanges, StrategySwitch};
 use betterlite_router::router_runtime_settings::applied::{AppliedSettings, AppliedStrategy};
 use betterlite_router::routing_groups::group::RoutingGroup;
@@ -16,6 +18,7 @@ use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::Selection;
 
 use super::{Settled, settle};
+use crate::completion_ports::routing::eligibility::SyncRouteServices;
 use crate::completion_ports::routing::{RoutingAdapter, RoutingConfig};
 use crate::completion_ports::tests::support::{
     Cooldowns, chat_request, lock, routing_config, two_deployments,
@@ -334,4 +337,21 @@ fn strategy_switch_without_a_kept_dispatch_routes_on_the_applied_value() {
     let settled = settle(&config, &router).unwrap();
     assert_eq!(settled.strategy, RoutingStrategy::LatencyBasedRouting);
     assert_eq!(settled.args, latency(0.5_f64, None));
+}
+
+struct Measured(Arc<LatencyObservations>);
+
+impl RouteServices for Measured {
+    fn latency(&self) -> Option<Arc<LatencyObservations>> {
+        Some(Arc::clone(&self.0))
+    }
+}
+
+// a synchronous pick wraps the router's services, so its latency selector must read the same samples
+#[test]
+fn strategy_switch_synchronous_services_forward_the_latency_service() {
+    let service =
+        Arc::new(LatencyObservations::new(Settings::default(), Arc::new(|| 0.0_f64)).unwrap());
+    let wrapped = SyncRouteServices(Arc::new(Measured(Arc::clone(&service))));
+    assert!(Arc::ptr_eq(&wrapped.latency().unwrap(), &service));
 }
