@@ -96,7 +96,7 @@ impl RouterStream for DirectChunks {
             .next()
             .await
             .transpose()
-            .map_err(|failed| failed.error)
+            .map_err(|failed| *failed.error)
     }
 
     async fn close(&mut self) {

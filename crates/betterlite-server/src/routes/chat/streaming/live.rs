@@ -99,7 +99,7 @@ fn decode(payload: &[u8], redactor: &Redactor) -> Result<Json, ChunkError> {
                 exception_type: "OpenAIError".to_owned(),
             }));
             return Err(ChunkError {
-                error: RouterError::from(dispatch(&input, redactor)),
+                error: Box::new(RouterError::from(dispatch(&input, redactor))),
                 original_status: Some(event.status_code),
             });
         }

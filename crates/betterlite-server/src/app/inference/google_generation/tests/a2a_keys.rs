@@ -371,10 +371,14 @@ const LATE_TEXT: &str = concat!(
 
 // CustomStreamWrapper strips the finish from a content chunk and sends it once on an empty last chunk, stopping at the first empty chunk after it
 #[rstest]
-#[case::agent_finished(&[FINISHED_EVENT])]
-#[case::repeated_finish(&[FINISHED_EVENT, DONE_FLAG_EVENT, LATE_TEXT])]
+#[case::agent_finished(&[FINISHED_EVENT], &["streamed-ok", "agent-finished"])]
+#[case::repeated_finish(&[FINISHED_EVENT, DONE_FLAG_EVENT, LATE_TEXT], &["streamed-ok", "agent-finished"])]
+#[case::text_after_the_finish(&[FINISHED_EVENT, LATE_TEXT], &["streamed-ok", "agent-finished", "late-text"])]
 #[tokio::test]
-async fn a2a_stream_sends_the_finish_alone_in_its_last_frame(#[case] tail: &[&str]) {
+async fn a2a_stream_sends_the_finish_alone_in_its_last_frame(
+    #[case] tail: &[&str],
+    #[case] expected: &[&str],
+) {
     let events = format!("{TEXT_EVENT}{}", tail.concat());
     let fixture = upstream("200 OK", &SSE_HEADERS, &events);
     let (_state, call) = agent_state(STREAMING_CARD, "{}");
@@ -392,7 +396,7 @@ async fn a2a_stream_sends_the_finish_alone_in_its_last_frame(#[case] tail: &[&st
         .filter_map(|frame| frame["candidates"][0]["content"]["parts"][0]["text"].as_str())
         .filter(|piece| !piece.is_empty())
         .collect();
-    assert_eq!(texts, ["streamed-ok", "agent-finished"], "{text}");
+    assert_eq!(texts, expected, "{text}");
     let (last, content) = frames.split_last().unwrap();
     assert_eq!(last["candidates"][0]["finishReason"], "STOP", "{text}");
     assert!(last["usageMetadata"].is_object(), "{text}");

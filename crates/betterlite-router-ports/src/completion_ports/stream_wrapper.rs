@@ -92,7 +92,7 @@ impl PrimaryStream for PrimarySource {
         };
         let (parsed, original_status) = match raw {
             Ok(value) => (parse_item(value), None),
-            Err(failed) => (Err(failed.error), failed.original_status),
+            Err(failed) => (Err(*failed.error), failed.original_status),
         };
         match parsed.inspect_err(remember) {
             // a non-429 4xx the provider sent raises as mapped, whatever exception_type mapped it to

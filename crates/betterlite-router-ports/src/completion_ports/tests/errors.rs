@@ -43,6 +43,7 @@ use crate::completion_ports::error_classes::{pre_call_error, scheduler_error};
 use crate::completion_ports::fallback_support::{fallback_error, provider_failure};
 use crate::completion_ports::scheduler::{SchedulerAdapter, SchedulerConfig};
 use crate::completion_ports::stamps::StampsAdapter;
+use crate::completion_ports::stream_codec::ChunkError;
 use crate::completion_ports::stream_wrapper::{PrimarySource, RouterFallbackStream};
 use crate::completion_ports::streams::StreamsAdapter;
 
@@ -372,6 +373,42 @@ async fn primary_failure_keeps_output() {
     assert_eq!(details.generated_content, "hi");
     primary.close().await;
     assert_eq!(primary.next_item().await.unwrap(), None);
+}
+
+// _handle_stream_fallback_error raises as mapped when the status the provider sent is a non-429 4xx, whatever the mapped class says
+#[rstest]
+#[case::below_the_range(Some(399_u16), true)]
+#[case::lowest_client_error(Some(400_u16), false)]
+#[case::too_large(Some(413_u16), false)]
+#[case::rate_limited(Some(429_u16), true)]
+#[case::highest_client_error(Some(499_u16), false)]
+#[case::server_error(Some(500_u16), true)]
+#[case::no_status(None, true)]
+#[tokio::test]
+async fn primary_error_status_decides_the_fallback(
+    #[case] original_status: Option<u16>,
+    #[case] falls_back: bool,
+) {
+    let failed = ChunkError {
+        error: Box::new(RouterError::from(server_error())),
+        original_status,
+    };
+    let mut primary = PrimarySource {
+        items: stream::iter([Err(failed)]).boxed(),
+        model: String::from("gpt-4o"),
+        provider: Some(String::from("openai")),
+        produced: String::new(),
+        emitted: false,
+    };
+    let failure = primary.next_item().await.unwrap_err();
+    assert_eq!(
+        matches!(failure.class, ErrorClass::MidStreamFallback(_)),
+        falls_back
+    );
+    assert_eq!(failure.original.is_some(), falls_back);
+    if !falls_back {
+        assert_eq!(failure.class, server_error());
+    }
 }
 
 #[tokio::test]

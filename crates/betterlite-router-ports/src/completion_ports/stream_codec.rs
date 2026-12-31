@@ -66,14 +66,15 @@ pub(super) fn router_failure(error: RouterError) -> StreamFailure {
 // A failed read, with the status the provider sent before exception_type mapped it: _handle_stream_fallback_error checks both
 #[derive(Debug)]
 pub struct ChunkError {
-    pub error: RouterError,
+    // boxed like RouterError's own large fields, for result_large_err's 128-byte limit
+    pub error: Box<RouterError>,
     pub original_status: Option<u16>,
 }
 
 impl From<RouterError> for ChunkError {
     fn from(error: RouterError) -> Self {
         Self {
-            error,
+            error: Box::new(error),
             original_status: None,
         }
     }
