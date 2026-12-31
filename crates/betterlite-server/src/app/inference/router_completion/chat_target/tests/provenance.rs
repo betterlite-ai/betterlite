@@ -38,7 +38,6 @@ use crate::app::inference::router_completion::identity::attempt_calls;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::proxy_router::handle::restore_chat_params;
-use crate::routes::tests::snapshot_over;
 use crate::state::ServerState;
 
 const MESSAGE: &str = r#"{"id":"answer","type":"message","role":"assistant","model":"openai/gpt-4o","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
@@ -301,22 +300,24 @@ model_list:
 #[tokio::test]
 async fn azure_ai_startup_rows_follow_the_model_sets() {
     let pattern = "azure_ai/*";
-    let (wildcard, _) = startup_sent(pattern, pattern, "azure_ai/gpt-4o", None).await;
+    let (wildcard, _) = startup_sent(pattern, pattern, "azure_ai/gpt-4o").await;
     let azure = "POST /openai/deployments/gpt-4o/chat/completions";
     assert!(wildcard.line.starts_with(azure), "{}", wildcard.line);
-    let fixed = "azure_ai/later-model";
-    let (before, _) = startup_sent(fixed, fixed, fixed, None).await;
-    let line = before.line;
-    assert!(!line.contains("/openai/deployments/"), "{line}");
-    let later = r#"{"later-model":{"litellm_provider":"openai","mode":"chat"}}"#;
-    let (after, _) = startup_sent(fixed, fixed, fixed, Some(later)).await;
-    let added = "POST /openai/deployments/later-model/chat/completions";
-    assert!(after.line.starts_with(added), "{}", after.line);
+}
+
+#[tokio::test]
+async fn wildcard_backend_uses_the_captured_provider() {
+    let (azure, _) = startup_sent("alias/*", "*", "alias/azure_ai/gpt-4o").await;
+    let path = "POST /openai/deployments/gpt-4o/chat/completions";
+    assert!(azure.line.starts_with(path), "{}", azure.line);
+    let (ai21, provider) = startup_sent("alias/*", "*", "alias/ai21/jamba-1.5-mini").await;
+    assert_eq!(provider.as_deref(), Some("ai21_chat"));
+    assert!(ai21.body.contains(r#""model":"jamba-1.5-mini""#));
 }
 
 #[tokio::test]
 async fn excess_captures_replace_the_implicit_provider() {
-    let (sent, provider) = startup_sent("openai/*-*", "azure_ai/*", "openai/gpt-4o", None).await;
+    let (sent, provider) = startup_sent("openai/*-*", "azure_ai/*", "openai/gpt-4o").await;
     assert_eq!(provider.as_deref(), Some("openai"));
     assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
     assert!(sent.body.contains(r#""model":"gpt-4o""#));
@@ -324,7 +325,7 @@ async fn excess_captures_replace_the_implicit_provider() {
 
 #[tokio::test]
 async fn excess_captures_preserve_the_inferred_ai21_chat_provider() {
-    let (sent, provider) = startup_sent("jamba-*-*", "ai21/*", "jamba-1.5-mini", None).await;
+    let (sent, provider) = startup_sent("jamba-*-*", "ai21/*", "jamba-1.5-mini").await;
     assert_eq!(provider.as_deref(), Some("ai21_chat"));
     assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
     assert!(sent.body.contains(r#""model":"jamba-1.5-mini""#));
@@ -333,7 +334,7 @@ async fn excess_captures_preserve_the_inferred_ai21_chat_provider() {
 #[tokio::test]
 async fn azure_ai_rename_strips_only_one_provider_prefix() {
     let model = "azure_ai/azure_ai/gpt-4o";
-    let (sent, _) = startup_sent("azure_ai/*", "azure_ai/*", model, None).await;
+    let (sent, _) = startup_sent("azure_ai/*", "azure_ai/*", model).await;
     let deployment = "POST /openai/deployments/azure_ai/gpt-4o/chat/completions";
     assert!(sent.line.starts_with(deployment), "{}", sent.line);
     let keyed = ", api_base: 'BASE', api_key: trusted";
@@ -341,12 +342,7 @@ async fn azure_ai_rename_strips_only_one_provider_prefix() {
     assert!(explicit.line.starts_with(deployment), "{}", explicit.line);
 }
 
-async fn startup_sent(
-    group: &str,
-    row: &str,
-    requested: &str,
-    later: Option<&str>,
-) -> (Request, Option<String>) {
+async fn startup_sent(group: &str, row: &str, requested: &str) -> (Request, Option<String>) {
     let upstream = answering();
     let source = format!(
         "litellm_settings: {{api_version: '2024-06-01'}}
@@ -357,9 +353,6 @@ model_list:
     );
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
-    if let Some(costs) = later {
-        state.shared.model_cost.store(snapshot_over(costs));
-    }
     let router = router_completion(&state).unwrap().completion;
     let handle = logging(0.0);
     router
@@ -370,7 +363,7 @@ model_list:
     (upstream.finish().unwrap(), provider)
 }
 
-// Without a caller override only an azure_ai or ai21 pattern resolves its expanded model again.
+// Unrelated providers must keep the startup row and its limits.
 #[tokio::test]
 async fn startup_pattern_resolves_again_only_for_azure_ai_and_ai21() {
     let kept = pattern_pick("cohere", "cohere/command-r-08-2024");

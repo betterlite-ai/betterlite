@@ -17,11 +17,15 @@ use betterlite_provider::provider::Provider as Dispatch;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::ANSWER;
 use crate::app::inference::router_calls::decisions::server_decisions;
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::routes::tests::snapshot_over;
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::azure_runtime;
@@ -195,6 +199,58 @@ fn model_set_rows() {
         .map(|(row, text)| rows.resolve(row, &params(text)).unwrap())
         .collect();
     assert_model_set_slugs(&resolved);
+}
+
+#[rstest]
+#[case::before_reload("azure_ai/later-model", false, None, None)]
+#[case::new_member("azure_ai/later-model", true, None, Some("later-model"))]
+#[case::caller_selects_azure(
+    "azure_ai/later-model",
+    true,
+    Some("azure"),
+    Some("azure_ai/later-model")
+)]
+#[case::already_renamed("azure_ai/gpt-4o", false, Some("azure"), Some("azure_ai/gpt-4o"))]
+#[case::caller_selects_azure_ai("openai/gpt-4o", false, Some("azure_ai"), Some("openai/gpt-4o"))]
+#[tokio::test]
+async fn fixed_row_rechecks_the_merged_provider(
+    #[case] backend: &str,
+    #[case] reload: bool,
+    #[case] provider: Option<&str>,
+    #[case] deployment: Option<&str>,
+) {
+    let headers = [("content-type", "application/json")];
+    let upstream = serve(reply("200 OK", &headers, ANSWER), Duration::ZERO).unwrap();
+    let source = format!(
+        "litellm_settings: {{api_version: '2024-06-01'}}
+model_list:
+  - model_name: chat
+    litellm_params: {{model: '{backend}', api_base: 'http://{}', api_key: trusted}}",
+        upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    if reload {
+        assert_eq!(Dispatch::slug(&state.executor.deployments[0]), "azure_ai");
+        let later = r#"{"later-model":{"litellm_provider":"openai","mode":"chat"}}"#;
+        state.shared.model_cost.store(snapshot_over(later));
+    }
+    let mut request = chat_request();
+    if let Some(name) = provider {
+        request.insert(
+            "custom_llm_provider".to_owned(),
+            Json::Text(name.to_owned()),
+        );
+    }
+    router.acompletion(request, None, None).await.unwrap();
+    let line = upstream.finish().unwrap().line;
+    if let Some(model) = deployment {
+        let expected = format!("POST /openai/deployments/{model}/chat/completions");
+        assert!(line.starts_with(&expected), "{line}");
+    } else {
+        assert!(!line.contains("/openai/deployments/"), "{line}");
+    }
 }
 
 const ROUTED: &str = "litellm_settings: {api_version: '2024-06-01'}

@@ -58,16 +58,14 @@ fn reusable(row: &ChatDeployment, slug: &str, qualified: bool) -> bool {
     }
     match &row.provider {
         DeploymentProvider::OpenAi { .. } => true,
-        DeploymentProvider::Unsupported { model } => qualified || model != &row.litellm_model,
+        DeploymentProvider::Unsupported { model } => {
+            qualified || model.split_once('/') == Some((slug, row.litellm_model.as_str()))
+        }
     }
 }
 
-fn arguments(
-    request: &JsonObject,
-    slug: Option<&str>,
-    startup: Option<&ChatDeployment>,
-) -> JsonObject {
-    let mut args = startup.map_or_else(|| request.clone(), |_| JsonObject::new());
+fn arguments(request: &JsonObject, slug: Option<&str>, row: Option<&ChatDeployment>) -> JsonObject {
+    let mut args = row.map_or_else(|| request.clone(), |_| JsonObject::new());
     if let Some(provider) = slug {
         let value = Json::Text(provider.to_owned());
         args.insert("custom_llm_provider".to_owned(), value);
@@ -87,32 +85,33 @@ fn arguments(
 fn override_request<'call>(
     request: &'call JsonObject,
     startup: Option<&'call ChatDeployment>,
-) -> Option<(ResolutionRequest<'call>, bool)> {
-    let renaming = startup.map(Provider::slug).filter(|slug| {
+    deployment: Option<&'call str>,
+) -> Option<ResolutionRequest<'call>> {
+    let model = deployment.or_else(|| text(request, "model"))?;
+    let explicit = text(request, "custom_llm_provider");
+    let prefix = model.split_once('/').map(|(slug, _)| slug);
+    let sources = [startup.map(Provider::slug), prefix, explicit];
+    let renaming = sources.into_iter().flatten().find(|slug| {
         MODEL_SET_RENAMES
             .iter()
             .any(|(from, _)| <&str>::from(*from) == *slug)
     });
-    let model = text(request, "model");
-    let deployment = text(request, "deployment_id");
-    let (custom_llm_provider, expanded, by_deployment) =
-        if startup.is_some_and(|row| !wildcard(row, request)) {
-            (Some(renaming?), model?, false)
-        } else if deployment.is_some() || matches!(request.get("azure"), Some(Json::Bool(true))) {
-            (Some("azure"), deployment.or(model)?, deployment.is_some())
+    let fixed = startup.is_some_and(|row| !wildcard(row, request));
+    let fallback = if fixed { Some(renaming?) } else { None };
+    let custom_llm_provider =
+        if deployment.is_some() || matches!(request.get("azure"), Some(Json::Bool(true))) {
+            Some("azure")
         } else {
-            let explicit = text(request, "custom_llm_provider");
             explicit.or(renaming)?;
-            // Excess captures replace the entire backend, so an implicit provider comes from the expanded model.
-            (explicit, model?, false)
+            // Excess captures can replace the whole backend, so only a fixed row supplies a fallback.
+            explicit.or(fallback)
         };
-    let lookup = ResolutionRequest {
-        model: expanded,
+    Some(ResolutionRequest {
+        model,
         custom_llm_provider,
         api_base: text(request, "api_base"),
         api_key: None,
-    };
-    Some((lookup, by_deployment))
+    })
 }
 
 // The expanded model can change the adapter even when the caller names the startup provider.
@@ -121,7 +120,8 @@ pub(in crate::app::inference::router_completion) fn resolution_override(
     request: &JsonObject,
     startup: Option<&ChatDeployment>,
 ) -> Option<(String, JsonObject)> {
-    let (asked, by_deployment) = override_request(request, startup)?;
+    let deployment = text(request, "deployment_id");
+    let asked = override_request(request, startup, deployment)?;
     let model = asked.model;
     let provider = asked.custom_llm_provider;
     let outcome = target.rows.with_context(|context| resolve(&asked, context));
@@ -145,7 +145,7 @@ pub(in crate::app::inference::router_completion) fn resolution_override(
         || text(request, "custom_llm_provider") == Some(slug),
         |row| reusable(row, slug, qualified),
     );
-    if !by_deployment && name == model && same {
+    if deployment.is_none() && name == model && same {
         return None;
     }
     // A bare expansion needs the inferred slug because dispatch cannot read it from the model.
