@@ -32,7 +32,7 @@ struct HeaderFields {
 
 // main.py types encoding_format as text, so a value other than float or base64 waits in the passthrough
 #[derive(serde::Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, expecting = "encoding_format as text")]
 enum ClientFormat {
     Typed(EncodingFormat),
     Text(String),
