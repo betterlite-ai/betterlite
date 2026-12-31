@@ -1,4 +1,5 @@
 use betterlite_core::api::vector_file_create::service::{FileCall, FileService};
+use betterlite_core::api::vector_file_create::status::StatusCheckedFilesConfig;
 use betterlite_core::api::vector_file_create::{
     CreateFileRequest, FileResult, ListFileRequest, VectorFileCreateDeps, VectorFileCreates,
 };
@@ -12,11 +13,11 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use tokio::sync::OnceCell;
 
 use super::arguments::{Arguments, Collection};
-use super::provider::{Clients, SharedLog};
+use super::provider::{SharedLog, Source};
 use super::{Invocation, failure};
 
 struct Service<'call> {
-    http: FileDeps<'call, OpenAiFilesConfig<'call>, Clients>,
+    http: FileDeps<'call, StatusCheckedFilesConfig<OpenAiFilesConfig<'call>>, Source<'call>>,
     log: SharedLog<'call>,
     // The create/list SDK drops the response headers when projecting a failure.
     failure: OnceCell<BaseLlmException>,
@@ -24,7 +25,9 @@ struct Service<'call> {
 
 impl Collection {
     pub(super) async fn run(&self, call: &Invocation<'_>) -> Result<Json, GenericError> {
-        let config = call.calls.configs.files_config();
+        let config = StatusCheckedFilesConfig {
+            inner: call.calls.configs.files_config(),
+        };
         let service = Service {
             http: FileDeps {
                 config: &config,

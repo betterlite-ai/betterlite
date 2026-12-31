@@ -1,18 +1,25 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
 use betterlite_core::api::vector_store_http_write::service::ClientSource as _;
+use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use rstest::rstest;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
+use super::failure::provider_message;
+use super::provider::Source;
 use super::{FileRoute, VectorFileCalls};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::tests::state_from;
@@ -75,7 +82,8 @@ async fn unknown_fields_reach_sdk_kwargs(#[case] route: FileRoute) {
 #[case::file(FileRoute::Create, "file_id", Json::Bool(false))]
 #[case::store(FileRoute::Retrieve, "vector_store_id", Json::Null)]
 #[case::chunking(FileRoute::Create, "chunking_strategy", Json::List(Vec::new()))]
-#[case::limit(FileRoute::List, "limit", Json::Text("10".to_owned()))]
+#[case::limit(FileRoute::List, "limit", Json::Text("10x".to_owned()))]
+#[case::overflow(FileRoute::List, "limit", Json::Text("9223372036854775808".to_owned()))]
 #[case::headers(FileRoute::Content, "extra_headers", Json::Bool(true))]
 #[case::attributes(FileRoute::Update, "attributes", Json::Null)]
 #[case::timeout(FileRoute::Delete, "timeout", Json::Text("soon".to_owned()))]
@@ -185,9 +193,114 @@ async fn local_log_uses_the_request_identifiers_and_defaults() {
 async fn matching_tls_reuses_the_proxy_client(#[case] verify: Option<bool>, #[case] same: bool) {
     let state = state_from(CONFIG, &BTreeMap::new());
     let calls = VectorFileCalls::new(&state);
-    let selected = calls.clients.unwrap().client(verify).unwrap();
+    let source = Source {
+        pool: &calls.clients,
+        failure: &OnceCell::new(),
+    };
+    let pending = source.client(verify).unwrap();
+    let mut timeout = None;
+    let selected = pending.select(&mut timeout).await.unwrap();
+    let again = source.client(verify).unwrap();
+    let reused = again.select(&mut timeout).await.unwrap();
+    assert!(Arc::ptr_eq(&selected.deployments, &reused.deployments));
     assert_eq!(
         Arc::ptr_eq(&state.shared.client.deployments, &selected.deployments),
         same
+    );
+}
+
+#[rstest]
+fn replays_the_vector_file_error_corpus(#[files("fuzz/corpus/vector_file_error/*")] path: PathBuf) {
+    let input = fs::read_to_string(&path).unwrap();
+    let message = provider_message(&input);
+    match path.file_name().unwrap().to_str().unwrap() {
+        "nested" => assert_eq!(message, "nested"),
+        "flat" => assert_eq!(message, "flat"),
+        "malformed" | "plain" => assert_eq!(message, input),
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn broken_alternate_ca_only_affects_verified_requests() {
+    let vars = BTreeMap::from([
+        ("SSL_VERIFY".to_owned(), "false".to_owned()),
+        (
+            "SSL_CERT_FILE".to_owned(),
+            "/missing/betterlite-vector-files-ca.pem".to_owned(),
+        ),
+    ]);
+    let mock = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"id":"f"}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = format!(
+        "{CONFIG}\nlitellm_settings: {{api_base: 'http://{}', api_key: sk-global}}",
+        mock.address
+    );
+    let calls = VectorFileCalls::new(&state_from(&config, &vars));
+    let mut args: RequestMap =
+        serde_json::from_str(r#"{"vector_store_id":"vs_a","ssl_verify":true}"#).unwrap();
+    let error = Box::pin(calls.call(FileRoute::List, &args, None))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("SSL_CERT_FILE"));
+    args.shift_remove("ssl_verify");
+    Box::pin(calls.call(FileRoute::List, &args, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        mock.finish().unwrap().line,
+        "GET /vector_stores/vs_a/files HTTP/1.1"
+    );
+}
+
+#[rstest]
+#[case::list(FileRoute::List)]
+#[case::retrieve(FileRoute::Retrieve)]
+#[case::content(FileRoute::Content)]
+#[case::update(FileRoute::Update)]
+#[case::delete(FileRoute::Delete)]
+#[tokio::test]
+async fn shared_registry_values_take_precedence(#[case] route: FileRoute) {
+    let mock = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"id":"f"}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = direct_server(mock.address);
+    let calls = VectorFileCalls::new(&state);
+    let entry = CredentialEntry {
+        credential_name: "live".to_owned(),
+        credential_values: serde_json::from_str(r#"{"api_key":"sk-live"}"#).unwrap(),
+    };
+    let mut registry = VectorStoreRegistry {
+        credentials: Arc::new(CredentialSnapshot::new(vec![entry])),
+        ..VectorStoreRegistry::default()
+    };
+    registry.add_store(
+        serde_json::from_str(r#"{"vector_store_id":"vs_a","litellm_credential_name":"live"}"#)
+            .unwrap(),
+    );
+    *state.shared.vector_stores.stores.write().unwrap() = Some(registry);
+    let args = serde_json::from_str(
+        r#"{"vector_store_id":"vs_a","file_id":"f","attributes":{},"api_key":"sk-original"}"#,
+    )
+    .unwrap();
+    Box::pin(calls.call(route, &args, None)).await.unwrap();
+    let sent = mock.finish().unwrap();
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-live")
     );
 }

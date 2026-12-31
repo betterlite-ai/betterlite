@@ -1,17 +1,16 @@
-mod arguments;
+pub(crate) mod arguments;
 mod collection;
-mod failure;
+pub mod failure;
 mod provider;
 mod tests;
 mod write;
 
 use std::sync::{Arc, Mutex};
 
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_core::api::vector_file_read::service::configs::FileConfigs;
 use betterlite_core::api::vector_file_read::service::{ReadCall, ReadSession, SdkDeps};
-use betterlite_core::api::vector_store_registry::error::VectorStoreRegistryError;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
-use betterlite_http::tls::TlsError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
@@ -21,14 +20,16 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use strum::{EnumString, IntoStaticStr, VariantArray};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use self::arguments::{Arguments, Collection, Item, bind};
-use self::provider::{Clients, SharedLog};
+use self::provider::{Clients, SharedLog, Source};
 use self::write::Change;
-use crate::api::vector_search_routes::registry::{ConfigCredentials, load_registry};
 use crate::state::ServerState;
+use crate::state::request_setup::snapshot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, IntoStaticStr, VariantArray)]
 pub enum FileRoute {
@@ -47,10 +48,11 @@ pub enum FileRoute {
 }
 
 pub struct VectorFileCalls {
-    clients: Result<Clients, TlsError>,
+    clients: Clients,
     configs: FileConfigs,
     redactor: Arc<Redactor>,
-    registry: Result<(VectorStoreRegistry, Arc<ConfigCredentials>), VectorStoreRegistryError>,
+    stores: Arc<VectorStores>,
+    credentials: Arc<CredentialSnapshot>,
     timeout: f64,
     next_id: fn() -> Uuid,
 }
@@ -78,7 +80,8 @@ impl VectorFileCalls {
                 env_api_key: settings.openai_api_key.clone(),
             },
             redactor: Arc::clone(&state.redactor),
-            registry: load_registry(state),
+            stores: Arc::clone(&state.shared.vector_stores),
+            credentials: Arc::new(snapshot(&sections.credential_list.credentials)),
             timeout: sections.routing_timeouts.global.seconds,
             next_id: state.executor.next_id,
         }
@@ -109,15 +112,18 @@ impl VectorFileCalls {
         args: &RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<Json, GenericError> {
-        let (registry, credentials) = self
-            .registry
-            .as_ref()
-            .map_err(|error| plain_error(&error.to_string()))?;
-        let source = self
-            .clients
-            .as_ref()
-            .map_err(|error| plain_error(&error.to_string()))?;
-        let input = arguments::parse(args, credentials)?;
+        arguments::check_destination(args)?;
+        self.invoke(route_type, args, logging).await
+    }
+
+    pub(super) async fn invoke(
+        &self,
+        route_type: FileRoute,
+        args: &RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<Json, GenericError> {
+        let input = arguments::parse(route_type, args, &self.credentials)?;
+        let registry = self.registry(&input.vector_store_id);
         let local;
         let state = if let Some(handle) = logging {
             handle.state.as_ref()
@@ -125,17 +131,35 @@ impl VectorFileCalls {
             local = self.local_log(route_type, args)?;
             &local
         };
+        let failure = OnceCell::new();
+        let source = Source {
+            pool: &self.clients,
+            failure: &failure,
+        };
         let call = Invocation {
             calls: self,
             args: &input,
-            source,
-            registry,
+            source: &source,
+            registry: &registry,
             log: SharedLog {
                 state,
                 redactor: &self.redactor,
             },
         };
-        call.run(route_type).await
+        let result = call.run(route_type).await;
+        if let Some(error) = failure.get() {
+            return Err(GenericError::from(plain_error(&error.to_string())));
+        }
+        result
+    }
+
+    fn registry(&self, store_id: &str) -> VectorStoreRegistry {
+        let mut registry = self.stores.store_snapshot().unwrap_or_default();
+        // Database sync supplies store rows. The credential list supplies the values for their names.
+        if registry.credentials_for_vector_store(store_id).is_empty() {
+            registry.credentials = Arc::<CredentialSnapshot>::clone(&self.credentials);
+        }
+        registry
     }
 }
 
@@ -150,7 +174,7 @@ pub(super) fn text<'args>(args: &'args RequestMap, key: &str) -> Option<&'args s
 struct Invocation<'call> {
     calls: &'call VectorFileCalls,
     args: &'call Arguments,
-    source: &'call Clients,
+    source: &'call Source<'call>,
     registry: &'call VectorStoreRegistry,
     log: SharedLog<'call>,
 }

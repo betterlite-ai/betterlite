@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_file_create::TransportRequest;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_file_contracts::records::Attributes;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -12,20 +14,53 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_path_to_error::Segment;
 
-use crate::api::vector_search_routes::registry::ConfigCredentials;
+use super::FileRoute;
+
+pub(crate) fn check_destination(args: &RequestMap) -> Result<(), GenericError> {
+    for name in ["api_base", "base_url"] {
+        if args.contains_key(name) {
+            return Err(bad_request(format!("the request cannot set {name}")));
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn parse(
+    route: FileRoute,
     args: &RequestMap,
-    credentials: &ConfigCredentials,
+    credentials: &CredentialSnapshot,
 ) -> Result<Arguments, GenericError> {
-    let mut data = serde_json::to_value(args).map_err(|error| plain_error(&error.to_string()))?;
-    if let JsonValue::Object(map) = &mut data
-        && let Some(name) = credentials
-            .fill_missing(map)
-            .map_err(|error| bad_request(error.to_string()))?
+    let mut fields = args.clone();
+    if let Some(value) = args
+        .get("litellm_credential_name")
+        .filter(|item| **item != Json::Null)
     {
-        tracing::debug!(credential = %name, "unknown vector store credential");
+        let Json::Text(name) = value else {
+            return Err(bad_request(
+                "litellm_credential_name must be a string".to_owned(),
+            ));
+        };
+        if let Some(item) = credentials.find(name) {
+            for (key, field) in &item.credential_values {
+                fields.entry(key.clone()).or_insert_with(|| field.clone());
+            }
+        } else if !name.is_empty() {
+            tracing::warn!(credential = %name, "unknown vector store credential");
+        }
     }
+    // list_data copies query parameters as text.
+    if route == FileRoute::List
+        && let Some(Json::Text(limit)) = fields.get("limit")
+    {
+        let number = limit
+            .parse::<i64>()
+            .map_err(|_| bad_request("limit must be an integer".to_owned()))?;
+        fields.insert(
+            "limit".to_owned(),
+            Json::Number(serde_json::Number::from(number)),
+        );
+    }
+    let data = serde_json::to_value(fields).map_err(|error| plain_error(&error.to_string()))?;
     bind(&data)
 }
 

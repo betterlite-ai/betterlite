@@ -9,17 +9,52 @@ use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_types::ports::{Answer, Engine, Executor as RoutedExecutor};
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
-use opentelemetry::Context;
+use opentelemetry::{Context, context::FutureExt as _};
 use strum::VariantArray as _;
 
+use super::calls::arguments::check_destination;
 use super::calls::{FileRoute, VectorFileCalls, text};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::CallExecutors;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::state::ServerState;
+
+// The table hands model-less calls directly to the executor. Check routed input before deployment merging.
+pub(crate) struct FileRouting(pub(crate) Arc<dyn Engine>);
+
+struct CheckedDestination;
+
+#[async_trait]
+impl Engine for FileRouting {
+    async fn dispatch(&self, request: GenericRequest) -> Answer {
+        self.0.dispatch(request).await
+    }
+
+    async fn passthrough(&self, request: GenericRequest) -> Answer {
+        self.0.passthrough(request).await
+    }
+
+    async fn routed(
+        &self,
+        request: GenericRequest,
+        executor: RoutedExecutor,
+        blocking: bool,
+    ) -> Answer {
+        if request.call_type.parse::<FileRoute>().is_err() {
+            return self.0.routed(request, executor, blocking).await;
+        }
+        check_destination(&request.args)?;
+        let context = Context::current_with_value(CheckedDestination);
+        self.0
+            .routed(request, executor, blocking)
+            .with_context(context)
+            .await
+    }
+}
 
 struct Executor {
     route: FileRoute,
@@ -60,7 +95,10 @@ impl GenericCallExecutor for Executor {
                 .get::<AttemptScope>()
                 .and_then(|scope| scope.logging.as_ref())
         });
-        let mut body = Box::pin(self.calls.call(self.route, &request.args, logging)).await?;
+        if context.get::<CheckedDestination>().is_none() {
+            check_destination(&request.args)?;
+        }
+        let mut body = Box::pin(self.calls.invoke(self.route, &request.args, logging)).await?;
         if let Json::Object(fields) = &mut body {
             fields
                 .entry("_hidden_params".to_owned())
