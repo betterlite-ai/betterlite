@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::error::Error as _;
+use std::iter::successors;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,8 +23,8 @@ use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_mcp::allowed_union::{CacheValue, ToolsetCache as _};
 use betterlite_mcp::registry::lookup::ServerLookups as _;
-use betterlite_mcp::registry_reload::ports::ToolListError as ListFailure;
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
+use betterlite_mcp::wire_compat::errors::ServerListError;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_management::management_effects::fixtures::harness::{
     default_auth, parent_span,
@@ -43,7 +45,8 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{Tracing, fetch_failure, routes, with_parent};
-use crate::api::mcp_rest_tools::error::ToolListError;
+use crate::api::mcp_rest_tools::error::{ToolFetchError, ToolListError};
+use crate::api::mcp_rest_tools::ports::{FaultTag, ListFault};
 use crate::app::mcp::catalog::services;
 use crate::app::mcp::rest::tools::{Ports, list_state};
 use crate::app::mcp::state::McpState;
@@ -273,28 +276,29 @@ async fn review_writes_reload_the_registry_serving_the_catalog() {
     db.close().await;
 }
 
+fn listing_cause(error: &CatalogFetchError) -> &ToolListError {
+    successors(error.source(), |&cause| cause.source())
+        .find_map(|cause| cause.downcast_ref::<ToolListError>())
+        .unwrap()
+}
+
 #[test]
 fn pin_errors_retain_http_details_and_hide_internal_failures() {
-    let exception = ToolListError::Access(RestAccessError::Http {
+    let exception = fetch_failure(ToolListError::Access(RestAccessError::Http {
         status: 400,
         detail: RestDetail::Text("duplicate header".to_owned()),
-    });
-    let CatalogFetchError::Exception {
-        status,
-        message,
-        source: ListFailure::Listing(cause),
-    } = fetch_failure(exception)
-    else {
-        panic!("expected an HTTP error with a typed listing source");
-    };
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(message, "duplicate header");
+    }));
     assert!(matches!(
-        cause.downcast_ref::<ToolListError>(),
-        Some(ToolListError::Access(RestAccessError::Http {
-            status: 400,
+        &exception,
+        CatalogFetchError::Exception {
+            status: StatusCode::BAD_REQUEST,
+            message,
             ..
-        }))
+        } if message == "duplicate header"
+    ));
+    assert!(matches!(
+        listing_cause(&exception),
+        ToolListError::Access(RestAccessError::Http { status: 400, .. })
     ));
     let other = ToolListError::Access(RestAccessError::Port("internal".to_owned()));
     let failure = fetch_failure(other);
@@ -302,15 +306,28 @@ fn pin_errors_retain_http_details_and_hide_internal_failures() {
         failure.to_string(),
         "the upstream tool catalog could not be fetched"
     );
-    let CatalogFetchError::Failed {
-        source: ListFailure::Listing(source),
-    } = failure
-    else {
-        panic!("missing listing error source");
+    assert!(matches!(
+        listing_cause(&failure),
+        ToolListError::Access(RestAccessError::Port(reason)) if reason == "internal"
+    ));
+}
+
+#[test]
+fn pin_failure_preserves_the_upstream_listing_fault() {
+    let listed = ServerListError {
+        server_name: "internal".to_owned(),
+        fault: ListFault {
+            tag: FaultTag::Timeout,
+            status_code: Some(504),
+        },
     };
-    assert!(
-        matches!(source.downcast_ref::<ToolListError>(), Some(ToolListError::Access(RestAccessError::Port(reason))) if reason == "internal")
-    );
+    let failure = fetch_failure(ToolListError::Fetch(ToolFetchError::Listed(listed.clone())));
+    assert!(matches!(failure, CatalogFetchError::Failed { .. }));
+    assert!(!failure.to_string().contains(&listed.server_name));
+    assert!(matches!(
+        listing_cause(&failure),
+        ToolListError::Fetch(ToolFetchError::Listed(original)) if original == &listed
+    ));
 }
 
 #[tokio::test]

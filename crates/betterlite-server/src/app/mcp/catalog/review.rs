@@ -29,6 +29,7 @@ use betterlite_server_mcp::mcp::submission_review::{
 use betterlite_server_mcp::mcp_toolsets_and_sessions::RequestParentSpan;
 use betterlite_server_mcp::mcp_toolsets_and_sessions::ports::ManagementSpanHooks;
 use opentelemetry::{Context, context::FutureExt as _};
+use thiserror::Error;
 
 use super::{Catalog, pinning, services};
 use crate::api::mcp_rest_tools::error::ToolListError;
@@ -115,16 +116,22 @@ impl CatalogFetcher for Catalog {
     }
 }
 
+// Arc forwards source() to its inner error, so the inner error must name ToolListError as its source.
+#[derive(Debug, Error)]
+#[error("MCP tool listing failed")]
+struct PinListingError(#[source] ToolListError);
+
 fn fetch_failure(error: ToolListError) -> CatalogFetchError {
-    if let ToolListError::Access(RestAccessError::Http { status, detail }) = &error {
+    let listing = Arc::new(PinListingError(error));
+    if let ToolListError::Access(RestAccessError::Http { status, detail }) = &listing.0 {
         return CatalogFetchError::Exception {
             status: StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             message: detail.to_string(),
-            source: ListFailure::Listing(Arc::new(error)),
+            source: ListFailure::Listing(listing),
         };
     }
     CatalogFetchError::Failed {
-        source: ListFailure::Listing(Arc::new(error)),
+        source: ListFailure::Listing(listing),
     }
 }
 
