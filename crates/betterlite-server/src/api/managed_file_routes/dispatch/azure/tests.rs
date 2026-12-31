@@ -150,13 +150,14 @@ async fn oidc_source_exchange() {
     .load("")
     .unwrap();
     let server = state_in(&config, environment);
+    let grants = grants_for(&server);
+    let sources = test_sources(&server, &grants);
+    let token = sources.get_secret_str("ASSERTION").await.unwrap();
+    assert_eq!(token.expose_secret(), "identity");
+    assert!(sources.get_secret_str("ABSENT").await.is_none());
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || {
-        let grants = grants_for(&server);
         let sources = test_sources(&server, &grants);
-        let token = sources.get_secret_str("ASSERTION").unwrap();
-        assert_eq!(token.expose_secret(), "identity");
-        assert!(sources.get_secret_str("ABSENT").is_none());
         let input = OidcExchangeInput {
             azure_ad_token: SecretString::from("ASSERTION"),
             azure_tenant_id: Some("tenant".to_owned()),

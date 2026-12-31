@@ -197,10 +197,14 @@ async fn azure_secret_and_exchange() {
         environment,
     };
     assert_eq!(
-        sources.get_secret_str("TOKEN").unwrap().expose_secret(),
+        sources
+            .get_secret_str("TOKEN")
+            .await
+            .unwrap()
+            .expose_secret(),
         "assertion"
     );
-    assert!(sources.get_secret_str("ABSENT").is_none());
+    assert!(sources.get_secret_str("ABSENT").await.is_none());
     let missing = OidcExchangeInput {
         azure_ad_token: SecretString::from("ABSENT"),
         azure_client_id: Some("client".to_owned()),

@@ -16,7 +16,6 @@ use betterlite_ocr::ocr_auth::AzureTokenSource;
 use betterlite_ocr::ocr_config::PreparedOcrRequest;
 use betterlite_ocr::ocr_config::connection::{OcrInputSource, OcrSourced};
 use betterlite_ocr::ocr_error::{OcrAuthError, OcrError};
-use betterlite_secret_managers::secret_lookup::ports::AzureOidcTokens as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
