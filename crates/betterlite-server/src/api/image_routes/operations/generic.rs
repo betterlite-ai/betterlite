@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::fmt::Display;
-use std::sync::PoisonError;
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
 use betterlite_core::api::image_generation_call::error::provider_failure;
@@ -13,7 +13,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::ImageResponse;
 use betterlite_openai::compatible_wire::header_map;
-use betterlite_openai::edenai_common::EdenAiEnv;
+use betterlite_openai::edenai_common::{EdenAiEnv, RESPONSE_COST_HEADER as COST_HEADER};
 use betterlite_openai::edenai_image::media::{MediaPlan, PlanInput, embedded_error_status};
 use betterlite_openai::edenai_image::{plan, request_body, transform_response};
 use betterlite_openai::image_generation::reply::ImageReplyError;
@@ -23,7 +23,8 @@ use betterlite_provider::api::image_contracts::generation::BaseImageGenerationCo
 use betterlite_provider::api::image_generation_http::error::ImageGenerationError;
 use betterlite_provider::api::image_generation_http::log::{ImageGenerationLogger, PreCallRecord};
 use betterlite_provider::api::image_generation_http::{
-    ClientSource, ImageGenerationCall, ImageGenerationDeps, prepare, send as send_generation,
+    ClientSource, ImageGenerationCall, ImageGenerationDeps, ImageGenerationOutcome, prepare,
+    send as send_generation,
 };
 use betterlite_provider::gateway_provider_dispatch::images::eden_transport_status;
 use betterlite_provider::regional_host_dispatch::configs::{RegionalImageKind, image_kind};
@@ -56,13 +57,6 @@ pub(super) async fn send(
     if matches!(request.config, ImageGenerationConfigTag::RunwayMl(_)) {
         return runway::send(operations, request).await;
     }
-    send_configured(operations, request).await
-}
-
-async fn send_configured(
-    operations: &RouteImageOperations<'_>,
-    request: &GenericRequest<'_>,
-) -> Result<BranchAnswer, Box<RawException>> {
     if let ImageGenerationConfigTag::FalAi(model) = &request.config {
         let config = fal::resolve(operations, request, model).await?;
         return generated(operations, request, &config).await;
@@ -231,15 +225,29 @@ where
     let outcome = send_generation(prepared)
         .await
         .map_err(|failure| raised(&failure, request))?;
-    openrouter::keep_metadata(
-        &operations.kept,
-        outcome.provider_headers.additional_headers,
-        request.optional_params,
-    );
-    Ok(BranchAnswer {
+    Ok(received(&operations.kept, request, outcome))
+}
+
+fn received(
+    slot: &Mutex<Option<Kept>>,
+    request: &GenericRequest<'_>,
+    outcome: ImageGenerationOutcome,
+) -> BranchAnswer {
+    let mut kept = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(Kept::Hidden(metadata)) = kept.as_mut() {
+        // Generation exposes only the price, and usage.cost takes precedence over a provider header.
+        let mut projected = outcome.provider_headers.additional_headers;
+        if let Some(price) = projected.shift_remove(COST_HEADER) {
+            let headers = &mut metadata.hidden.additional_headers;
+            headers.entry(COST_HEADER.to_owned()).or_insert(price);
+        }
+        metadata.optional_params.clone_from(request.optional_params);
+        metadata.optional_params.shift_remove("extra_headers");
+    }
+    BranchAnswer {
         response: outcome.response,
         hidden_model: None,
-    })
+    }
 }
 
 // the route's one outbound client; no call passes its own, so ssl_verify is the client's own setting

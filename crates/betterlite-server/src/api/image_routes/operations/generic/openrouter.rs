@@ -1,21 +1,22 @@
 use std::num::TryFromIntError;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_auth::auth_model_lists::parameters::CREDENTIAL_FIELDS;
 use betterlite_config::types::ModelDeployment;
+use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
+use betterlite_core::api::request_intake::controls::UNTRUSTED_ROOT_CONTROL_FIELDS;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
 use betterlite_core::cost::recording::{CostRequest, answer_parts::AnswerParts};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::dispatch::RawException;
-use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::image_cost::ImageUsageView;
 use betterlite_models::image_cost::pricing::{flat_image_cost, resolve_image_model_info};
 use betterlite_models::image_cost::usage::{ImageUsageCostRequest, image_usage_cost};
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams, ImageResponse};
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::openrouter_chat::error::OpenRouterError;
 use betterlite_openai::openrouter_image::generation::{
     complete_url, request_body, transform_response, validate_environment,
@@ -30,6 +31,8 @@ use betterlite_provider::api::image_contracts::generation::{
 };
 use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
+use betterlite_redact::setting_redaction::is_secret_setting;
+use betterlite_router::router_runtime_settings::UPDATABLE_ROUTER_SETTINGS;
 use chrono::Utc;
 use rust_decimal::Decimal;
 use serde_json::Number;
@@ -122,27 +125,6 @@ impl BaseImageGenerationConfig for OpenRouterGeneration<'_> {
     }
 }
 
-// Generation exposes only the price, and usage.cost takes precedence over a provider header.
-pub(super) fn keep_metadata(
-    kept: &Mutex<Option<Kept>>,
-    mut projected: AdditionalHeaders,
-    options: &ImageParams,
-) {
-    if let Some(Kept::Hidden(metadata)) =
-        kept.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
-    {
-        let headers = &mut metadata.hidden.additional_headers;
-        if let Some(price) = projected.shift_remove(RESPONSE_COST_HEADER) {
-            headers
-                .entry(RESPONSE_COST_HEADER.to_owned())
-                .or_insert(price);
-        }
-        // The mapper has already folded size and quality into image_config.
-        metadata.optional_params.clone_from(options);
-        metadata.optional_params.shift_remove("extra_headers");
-    }
-}
-
 // validate_environment takes the call's key, then litellm.api_key, then OPENROUTER_API_KEY, and sends Bearer None without any
 pub(super) async fn resolved_config<'call>(
     operations: &'call RouteImageOperations<'_>,
@@ -231,7 +213,6 @@ impl Incoming {
         Ok(defaults)
     }
 
-    // Only the image options enter the SDK. Credentials come from the selected deployment.
     pub(in crate::api::image_routes) fn apply_defaults(
         &self,
         deployment: &ChatDeployment,
@@ -243,9 +224,13 @@ impl Incoming {
             return Ok(());
         }
         let mut router = self.router_defaults(edit)?;
+        router.retain(|name, _| {
+            matches!(options.get(name), None | Some(Json::Null)) && provider_default(name)
+        });
+        options.extend(router);
         let mut fill = |name: &str, default: Option<Json>| {
             if matches!(options.get(name), None | Some(Json::Null))
-                && let Some(value) = router.shift_remove(name).or(default)
+                && let Some(value) = default
             {
                 options.insert(name.to_owned(), value);
             }
@@ -270,6 +255,21 @@ impl Incoming {
         }
         Ok(())
     }
+}
+
+// OpenRouter accepts arbitrary provider fields. Connection and routing settings stay at the proxy.
+fn provider_default(name: &str) -> bool {
+    let reserved = "model prompt messages modalities base_url default_headers deployment_id organization \
+                    user_config router_settings router_settings_override specific_deployment \
+                    model_group model_id litellm_params provider_config content_policy_fallbacks";
+    let lower = name.to_ascii_lowercase();
+    let key = lower.as_str();
+    !reserved.split_whitespace().any(|field| field == key)
+        && !CREDENTIAL_FIELDS.contains(&key)
+        && !UNTRUSTED_ROOT_CONTROL_FIELDS.contains(&key)
+        && !UPDATABLE_ROUTER_SETTINGS.contains(&key)
+        && !is_litellm_owned_kwarg(key)
+        && (key == "prompt_cache_key" || !is_secret_setting(key))
 }
 
 fn apply_image_fields<Fill>(deployment: &ChatDeployment, edit: bool, fill: &mut Fill)
