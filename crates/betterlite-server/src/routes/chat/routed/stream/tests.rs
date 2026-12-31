@@ -37,7 +37,7 @@ async fn stream_deployment_reuses_the_answering_startup_row(
     let (_app, server) = booted(&config(&source)).await;
     let state = chat_state(&server).unwrap();
     let params: JsonMap = serde_json::from_str(hidden).unwrap();
-    let (picked, row) = stream_deployment(&state, &server, &params).unwrap();
+    let (picked, row) = stream_deployment(&state, &server, &params, None).unwrap();
     assert_eq!(picked.model_id, id);
     assert_eq!(row.map(|found| found.0), slot);
 }

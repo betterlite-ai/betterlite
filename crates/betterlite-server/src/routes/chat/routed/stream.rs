@@ -1,28 +1,29 @@
 use opentelemetry::{Context, context::FutureExt as _};
+use std::mem;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::operation::chat::ChatStreamAnswer;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::operation::chat::{ChatCompletionAnswer, ChatStreamAnswer};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::completion_request::ports::ProviderLookup;
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 
 use super::RoutedError;
 use super::headers::routed_headers;
 use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
 use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::completion_target::Client;
-use crate::routes::chat::failure::internal_failure;
+use crate::messages_call::outcome::MessagesOutcome;
 use crate::routes::chat::streaming::items::relay_failure;
-use crate::routes::chat::streaming::render::{StreamAnswer, render_with_headers};
+use crate::routes::chat::streaming::render::render_stream;
 use crate::routes::chat::{CallContext, ChatRouteState, PreparedChat};
+use crate::routes::chat::{answer::completion_response, cached::store_answer};
 use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
 use crate::state::ServerState;
@@ -30,57 +31,74 @@ use crate::stream_chunks::StreamItem;
 
 const EVENT_STREAM: &str = "text/event-stream; charset=utf-8";
 
-type StreamParts = (
-    HeaderMap,
-    ChatDeployment,
-    Option<DeploymentSlot>,
-    JsonObject,
-);
-
-// B8633's generator over the router's stream: its chunks, the deployment that answered, and the headers its hidden params give before the first frame
-pub(super) async fn routed_stream(
-    source: SharedSource,
-    hidden: &JsonMap,
+pub(super) async fn routed_answer(
+    mut outcome: MessagesOutcome,
     call: &CallContext<'_>,
     state: &ChatRouteState,
-    prepared: PreparedChat,
-) -> Response {
-    let (headers, deployment, slot, params) = match stream_parts(state, hidden, call, &prepared) {
-        Ok(parts) => parts,
-        Err(error) => return internal_failure(&error.to_string(), call, None),
-    };
-    let answer = ChatStreamAnswer {
-        body: stream::empty().boxed(),
-        upstream_headers: HeaderMap::new(),
-        upstream_time: Duration::ZERO,
-    };
-    let streamed = StreamAnswer {
-        answer,
-        headers,
-        deployment: &deployment,
-    };
-    let routed = prepared.routed(slot, call.started);
-    let items = RoutedItems(Mutex::new(Some(source.items)), params);
-    Box::pin(render_with_headers(streamed, call, state, routed))
-        .with_context(Context::current_with_value(items))
-        .await
+    mut prepared: PreparedChat,
+) -> Result<Response, RoutedError> {
+    let step = prepared.stepped.as_mut().ok_or(RoutedError::Unstepped)?;
+    if let MessagesOutcome::Stream { source, hidden } = &mut outcome {
+        refresh(source, hidden).await?;
+    }
+    let params = outcome.hidden_mut();
+    let (mut headers, group) = routed_headers(step, params, call.id)?;
+    let model = step.hooked.data.get("model").and_then(JsonValue::as_str);
+    let (mut deployment, slot) = stream_deployment(state, &step.server, params, model)?;
+    step.parts.extensions.remove::<(DeploymentSlot, Instant)>();
+    if let Some(row) = slot {
+        step.parts.extensions.insert((row, call.started));
+    }
+    if let Some(name) = &group {
+        deployment.model_group.clone_from(name);
+    }
+    match outcome {
+        MessagesOutcome::Message { body, hidden } => {
+            let answer = ChatCompletionAnswer {
+                body: serde_json::to_vec(&body)?,
+                upstream_headers: HeaderMap::new(),
+                upstream_time: Duration::ZERO,
+            };
+            step.routed = Some((headers, hidden));
+            store_answer(&prepared, &answer);
+            Ok(Box::pin(completion_response(answer, &deployment, call, prepared)).await)
+        }
+        MessagesOutcome::Stream { source, hidden } => {
+            headers.insert("content-type", HeaderValue::from_static(EVENT_STREAM));
+            let items = routed_items(source, &hidden, group);
+            step.routed = Some((headers, hidden));
+            let answer = ChatStreamAnswer {
+                body: stream::empty().boxed(),
+                upstream_headers: HeaderMap::new(),
+                upstream_time: Duration::ZERO,
+            };
+            let render = render_stream(answer, &deployment, call, state, prepared);
+            let context = Context::current_with_value(items);
+            Ok(Box::pin(render).with_context(context).await)
+        }
+    }
 }
 
-fn stream_parts(
-    state: &ChatRouteState,
-    hidden: &JsonMap,
-    call: &CallContext<'_>,
-    prepared: &PreparedChat,
-) -> Result<StreamParts, RoutedError> {
-    let step = prepared.stepped.as_ref().ok_or(RoutedError::Unstepped)?;
-    let (mut headers, group) = routed_headers(step, hidden, call.id)?;
-    let mut params = decision_object(hidden);
-    if let (Some(name), Some(Json::Object(extra))) = (group, params.get_mut("additional_headers")) {
+// A fallback can replace the deployment, billing slot and response headers on the first read.
+async fn refresh(source: &mut SharedSource, hidden: &mut JsonMap) -> Result<(), RoutedError> {
+    let rest = mem::replace(&mut source.items, stream::empty().boxed());
+    let mut items = Box::pin(rest.peekable());
+    if let Some(Ok(StreamItem::Chunk(chunk))) = items.as_mut().peek().await
+        && !chunk.hidden.is_empty()
+    {
+        *hidden = transcode(&chunk.hidden)?;
+    }
+    source.items = items;
+    Ok(())
+}
+
+fn routed_items(source: SharedSource, hidden: &JsonMap, group: Option<String>) -> RoutedItems {
+    let mut metadata = decision_object(hidden);
+    if let (Some(name), Some(Json::Object(extra))) = (group, metadata.get_mut("additional_headers"))
+    {
         extra.insert("x-litellm-model-group".to_owned(), Json::Text(name));
     }
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static(EVENT_STREAM));
-    let (deployment, slot) = stream_deployment(state, &step.server, hidden)?;
-    Ok((headers, deployment, slot, params))
+    RoutedItems(Mutex::new(Some(source.items)), metadata)
 }
 
 // the startup row the router answered from, whose slot the stream's pricing reads; a deployment the live router added after startup is resolved from its model name
@@ -88,18 +106,17 @@ fn stream_deployment(
     state: &ChatRouteState,
     server: &ServerState,
     hidden: &JsonMap,
+    requested: Option<&str>,
 ) -> Result<(ChatDeployment, Option<DeploymentSlot>), RoutedError> {
-    let id = hidden
-        .get("model_id")
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default();
+    let text = |key: &str| hidden.get(key).and_then(JsonValue::as_str);
+    let id = text("model_id").unwrap_or_default();
     let mut rows = state.executor.deployments.iter().enumerate();
     if let Some((index, row)) = rows.find(|(_, row)| row.model_id == id) {
         return Ok((row.clone(), Some(DeploymentSlot(index))));
     }
-    let model = hidden.get("litellm_model_name").and_then(JsonValue::as_str);
+    let model = text("litellm_model_name");
     let lookup = ProviderLookup {
-        model: model.unwrap_or(id),
+        model: model.or(requested).unwrap_or(id),
         custom_llm_provider: None,
         api_base: None,
         api_key: None,

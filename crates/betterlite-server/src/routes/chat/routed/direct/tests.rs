@@ -8,8 +8,9 @@ use rstest::rstest;
 use std::sync::Arc;
 use tokio_util::task::TaskTracker;
 
-use super::{ChatDirect, DirectChunks};
+use super::{CompletionCall, DirectChunks};
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::MessagesDispatch as _;
 use crate::routes::chat::tests::router_calls::{booted, config};
@@ -28,9 +29,12 @@ async fn dispatch_records_the_attempt_on_the_pre_call_state(#[case] supplied: bo
     } else {
         Arc::clone(&original)
     };
-    let direct = ChatDirect {
+    let direct = CompletionCall {
+        caller: None,
         router: router_calls(&state).unwrap().completion,
         tasks: TaskTracker::new(),
+        failure: Arc::new(FailureExit::for_server(&state).unwrap()),
+        redactor: Arc::clone(&state.redactor),
         logging: fallback,
     };
     let data = serde_json::from_str(r#"{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"api_base":"http://127.0.0.1:1/v1","api_key":"test-key","metadata":{"model_group":"direct"}}"#).unwrap();

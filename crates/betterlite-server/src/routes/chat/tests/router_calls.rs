@@ -29,10 +29,12 @@ use tower::ServiceExt as _;
 use super::{ANSWER, header};
 use crate::app::inference::response_cache::tests::memory_cache;
 use crate::cache_routes::live::LiveCache;
+use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::proxy_router::tests::router_over;
-use crate::routes::chat::call_hooks::tests::posted;
+use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::server::shared_state::shared_from_process;
 use crate::state::ServerState;
 
@@ -343,7 +345,8 @@ async fn router_direct_provider_error_preserves_the_class_and_headers() {
         Duration::ZERO,
     )
     .unwrap();
-    let (app, _state) = booted(&direct_config(&upstream.address.to_string())).await;
+    let (app, state) = booted(&direct_config(&upstream.address.to_string())).await;
+    let seen = record_failures(&state);
     let answer = ask(
         app,
         r#"{"model":"openai/direct-model","messages":[],"api_key":"sk-client"}"#,
@@ -356,6 +359,8 @@ async fn router_direct_provider_error_preserves_the_class_and_headers() {
         answer.body
     );
     let body: JsonValue = serde_json::from_str(&answer.body).unwrap();
+    drain_tasks(&state).await;
+    assert_eq!(seen.call_ids(), vec![Some("client-call".to_owned())]);
     assert_eq!(body["error"]["type"], "requests");
     assert_eq!(body["error"]["param"], "input");
     assert_eq!(
@@ -551,4 +556,128 @@ async fn router_stream_preserves_attempts_provider_headers_and_fallback_events(
     );
     assert!(!response.body.contains("_hidden_params"));
     assert_eq!(upstream.finish().unwrap().len(), 2_usize);
+}
+
+const DISCONNECT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\nx-ratelimit-remaining-requests: 0\r\nx-primary: yes\r\nConnection: close\r\n\r\n";
+
+#[rstest]
+#[case::alone("", StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::backup(", fallbacks: [{primary: [backup]}]", StatusCode::OK)]
+#[tokio::test]
+async fn router_disconnect_after_headers_never_restarts_the_primary(
+    #[case] extra: &str,
+    #[case] status: StatusCode,
+) {
+    let primary = serve(DISCONNECT.to_vec(), Duration::ZERO).unwrap();
+    let backup = serve(
+        reply(
+            "200 OK",
+            &[
+                SSE_TYPE,
+                ("x-ratelimit-remaining-requests", "7"),
+                ("x-backup", "yes"),
+            ],
+            CHUNKS,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "model_list:\n{}{}router_settings: {{num_retries: 0, retry_after: 0{extra}}}\n",
+        deployment("primary", "first", &primary.address.to_string()),
+        deployment("backup", "second", &backup.address.to_string()),
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    // A second primary request would block until the deployment's five second timeout.
+    let answer = timeout(Duration::from_secs(3), ask(app, STREAMED))
+        .await
+        .unwrap();
+    assert_eq!(answer.status, status, "{}", answer.body);
+    assert!(primary.finish().unwrap().body.contains("primary-model"));
+    if extra.is_empty() {
+        assert!(
+            answer.body.contains(STREAM_FAILURE_MESSAGE),
+            "{}",
+            answer.body
+        );
+        assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
+    } else {
+        assert!(backup.finish().unwrap().body.contains("backup-model"));
+        assert_backup_stream(&answer);
+    }
+}
+
+fn assert_backup_stream(answer: &Answered) {
+    assert!(answer.body.contains("streamed-hi"));
+    let headers = &answer.headers;
+    for (name, value) in [
+        ("x-litellm-model-id", "second"),
+        ("x-litellm-model-group", "backup"),
+        ("x-litellm-attempted-retries", "0"),
+        ("x-litellm-attempted-fallbacks", "1"),
+        ("x-ratelimit-remaining-requests", "7"),
+        ("llm_provider-x-backup", "yes"),
+    ] {
+        assert_eq!(header(headers, name), Some(value), "{name}");
+    }
+    assert!(
+        header(headers, "x-litellm-model-name")
+            .unwrap()
+            .contains("backup-model")
+    );
+    assert_eq!(header(headers, "llm_provider-x-primary"), None);
+}
+
+#[rstest]
+#[case::initial(false, StatusCode::TOO_MANY_REQUESTS)]
+#[case::committed(true, StatusCode::OK)]
+#[tokio::test]
+async fn router_provider_rate_limit_before_and_after_content(
+    #[case] started: bool,
+    #[case] expected: StatusCode,
+) {
+    let first = if started {
+        CHUNKS.split_once("\n\n").unwrap().0
+    } else {
+        ""
+    };
+    let events =
+        format!("{first}\n\ndata: {{\"error\":{{\"message\":\"slow down\",\"code\":429}}}}\n\n");
+    let upstream = serve(reply("200 OK", &[SSE_TYPE], &events), Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n{}router_settings: {{num_retries: 0}}\n",
+        deployment("primary", "first", &upstream.address.to_string())
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let answer = ask(app, STREAMED).await;
+    assert_eq!(answer.status, expected, "{}", answer.body);
+    assert_eq!(answer.body.contains("streamed-hi"), started);
+    assert!(answer.body.contains(r#""code":"429""#), "{}", answer.body);
+    assert!(answer.body.contains("throttling_error"), "{}", answer.body);
+    assert!(answer.body.contains("slow down"), "{}", answer.body);
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn router_malformed_chunk_never_exposes_the_offending_value() {
+    let secret = "sk-abcdefghijklmnopqrstuvwxyz123456";
+    let malformed = CHUNKS.replace(r#""created":7"#, &format!(r#""created":"{secret}""#));
+    let upstream = serve(reply("200 OK", &[SSE_TYPE], &malformed), Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n{}router_settings: {{num_retries: 0}}\n",
+        deployment("primary", "first", &upstream.address.to_string())
+    );
+    let (app, state) = booted(&config(&source)).await;
+    let seen = record_failures(&state);
+    let answer = ask(app, STREAMED).await;
+    assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        answer.body.contains(STREAM_FAILURE_MESSAGE),
+        "{}",
+        answer.body
+    );
+    assert!(!answer.body.contains(secret));
+    drain_tasks(&state).await;
+    assert_eq!(seen.call_ids(), vec![Some("client-call".to_owned())]);
+    upstream.finish().unwrap();
 }

@@ -57,19 +57,13 @@ pub(super) fn intake_failure(failure: &IntakeFailure, call: &CallContext<'_>) ->
 }
 
 impl PreparedChat {
-    // a startup row is the slot the stream's pricing reads; a deployment the live router added has none
-    pub(super) fn routed(mut self, slot: Option<DeploymentSlot>, started: Instant) -> Self {
-        let parts = if let Some(step) = &mut self.stepped {
-            &mut step.parts
+    pub(super) fn routed(mut self, slot: DeploymentSlot, started: Instant) -> Self {
+        if let Some(step) = &mut self.stepped {
+            step.parts.extensions.insert((slot, started));
         } else if let Some(stream) = &mut self.stream {
-            &mut stream.parts
+            stream.parts.extensions.insert((slot, started));
         } else {
             return self;
-        };
-        if let Some(row) = slot {
-            parts.extensions.insert((row, started));
-        } else {
-            parts.extensions.remove::<(DeploymentSlot, Instant)>();
         }
         self.request.retain_stream_usage = self.request.stream;
         self

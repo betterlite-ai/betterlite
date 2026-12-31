@@ -36,7 +36,7 @@ use rstest::rstest;
 
 use super::support::{
     Absent, chat_request, fallbacks_adapter, lock, router_timeouts, server_error, text,
-    two_deployments,
+    two_deployments, with_backup,
 };
 use super::{NO_ROUTER, stamped_deployment};
 use crate::completion_ports::error_classes::{pre_call_error, scheduler_error};
@@ -419,7 +419,7 @@ fn takeover(releases: Arc<AtomicUsize>, stream: Chunks) -> Box<StreamTakeover> {
         slot: Some(Box::new(Slot(releases))),
         run: FallbackRun {
             request,
-            fallbacks: Json::Null,
+            fallbacks: serde_json::from_str(r#"[{"chat":["backup"]}]"#).unwrap(),
             context_window_fallbacks: Json::Null,
             content_policy_fallbacks: Json::Null,
             include_fallback_errors: false,
@@ -431,7 +431,7 @@ fn takeover(releases: Arc<AtomicUsize>, stream: Chunks) -> Box<StreamTakeover> {
 
 #[tokio::test]
 async fn failed_stream_hands_over_slot() {
-    let router = two_deployments();
+    let router = with_backup();
     let adapter = StreamsAdapter {
         source: Arc::new(Arc::clone(&router)),
         fallbacks: Arc::new(fallbacks_adapter(router)),

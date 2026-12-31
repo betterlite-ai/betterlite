@@ -169,7 +169,7 @@ impl MessagesRouting for RouterRouting {
                     .router
                     .acompletion(request, handle.as_ref(), completion.caller.as_ref());
             let answer = Box::pin(call).await.map_err(router_failure)?;
-            return completion_outcome(answer, &completion.tasks);
+            return completion_outcome(answer, &completion.tasks, &completion.redactor);
         }
         let scope = AttemptScope {
             logging: handle,

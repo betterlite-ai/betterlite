@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use betterlite_error::error::TaxonomyError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::stream::chunk::Chunk;
@@ -86,6 +87,16 @@ pub fn stream_items(response: Json, context: &Context) -> Chunks {
     stream::iter(stored.into_iter().map(Ok)).boxed()
 }
 
+#[must_use]
+pub fn parse_error(cause: serde_json::Error) -> RouterError {
+    let failure = TaxonomyError::Parse {
+        provider: "chat".to_owned(),
+        model: None,
+        cause,
+    };
+    RouterError::from(failure.classify())
+}
+
 pub(super) fn parse_item(mut raw: Json) -> Result<StreamItem, RouterError> {
     let hidden = if let Json::Object(fields) = &mut raw {
         match fields.shift_remove("_hidden_params") {
@@ -97,7 +108,7 @@ pub(super) fn parse_item(mut raw: Json) -> Result<StreamItem, RouterError> {
         None
     };
     let text = serde_json::to_string(&raw)?;
-    let chunk = serde_json::from_str::<Chunk>(&text)?;
+    let chunk = serde_json::from_str::<Chunk>(&text).map_err(parse_error)?;
     Ok(StreamItem { chunk, hidden })
 }
 

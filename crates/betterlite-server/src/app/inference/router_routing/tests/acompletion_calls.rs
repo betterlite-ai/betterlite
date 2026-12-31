@@ -24,6 +24,8 @@ use super::{
     call_failure, fallback_state, generic, installed, model_id, request as google_request,
     upstream,
 };
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::RouterRouting;
 use crate::app::inference::router_routing::completion::{
@@ -36,6 +38,7 @@ use crate::router_views::RouterViews;
 use crate::sse_data_generator::types::StreamFailure;
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 
 const CHAT_STREAM: &str = include_str!("../../google_sdk_call/fixtures/chat_stream.sse");
 const CHUNK: &str = r#"{"id":"c-1","object":"chat.completion.chunk","choices":[]}"#;
@@ -49,8 +52,11 @@ fn completion_routing(route_type: &'static str, state: &Arc<ServerState>) -> Rou
         },
         generic: generic(state),
         completion: Some(CompletionCall {
+            failure: Arc::new(FailureExit::for_server(state).unwrap()),
+            logging: logging(0.0).state,
             router: router_calls(state).unwrap().completion,
             caller: None,
+            redactor: Arc::clone(&state.redactor),
             tasks: TaskTracker::new(),
         }),
         agents: None,
@@ -198,9 +204,11 @@ fn chunk_object(item: Result<StreamItem, StreamFailure>) -> Option<String> {
 async fn acompletion_response_takes_the_hidden_params_off_the_body() {
     let answered = json(r#"{"id":"one","_hidden_params":{"model_id":"m-1"}}"#);
     let answer = AsyncAnswer::Response(Box::new(answered));
-    let Ok(MessagesOutcome::Message { body, hidden }) =
-        completion_outcome(answer, &TaskTracker::new())
-    else {
+    let Ok(MessagesOutcome::Message { body, hidden }) = completion_outcome(
+        answer,
+        &TaskTracker::new(),
+        &Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    ) else {
         panic!("the response was not a message");
     };
     assert_eq!(
@@ -215,7 +223,12 @@ async fn acompletion_response_takes_the_hidden_params_off_the_body() {
 async fn acompletion_stream_carries_the_hidden_params() {
     let (mut open, closes) = scripted(vec![Ok(json(CHUNK))]);
     let reader = open.reader.take().unwrap();
-    let outcome = completion_outcome(AsyncAnswer::Stream(reader), &TaskTracker::new()).unwrap();
+    let outcome = completion_outcome(
+        AsyncAnswer::Stream(reader),
+        &TaskTracker::new(),
+        &Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    )
+    .unwrap();
     assert_eq!(model_id(&outcome), Some("chat-one"));
     let MessagesOutcome::Stream { source, .. } = outcome else {
         panic!("the router stream was not a stream");
@@ -227,7 +240,12 @@ async fn acompletion_stream_carries_the_hidden_params() {
 #[tokio::test]
 async fn acompletion_stream_closes_once_at_its_end() {
     let (open, closes) = scripted(vec![Ok(json(CHUNK)), Ok(json(CHUNK))]);
-    let items: Vec<_> = chunk_items(open).collect().await;
+    let items: Vec<_> = chunk_items(
+        open,
+        &Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    )
+    .collect()
+    .await;
     assert_eq!(items.len(), 2_usize);
     let Ok(StreamItem::Chunk(first)) = &items[0] else {
         panic!("the first chunk was lost");
@@ -244,7 +262,12 @@ async fn acompletion_stream_ends_and_closes_after_a_failed_read() {
         Ok(json(CHUNK)),
     ];
     let (open, closes) = scripted(reads);
-    let items: Vec<_> = chunk_items(open).collect().await;
+    let items: Vec<_> = chunk_items(
+        open,
+        &Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    )
+    .collect()
+    .await;
     assert_eq!(items.len(), 2_usize);
     let Err(failure) = &items[1] else {
         panic!("the failed read was not reported");
@@ -258,7 +281,10 @@ async fn acompletion_stream_ends_and_closes_after_a_failed_read() {
 async fn acompletion_stream_dropped_early_closes_on_the_tracker() {
     let (open, closes) = scripted(vec![Ok(json(CHUNK)), Ok(json(CHUNK))]);
     let tasks = open.tasks.clone();
-    let mut items = chunk_items(open);
+    let mut items = chunk_items(
+        open,
+        &Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    );
     assert!(items.next().await.is_some());
     drop(items);
     tasks.close();
@@ -356,7 +382,10 @@ async fn acompletion_stream_preserves_typed_failures(#[case] started: bool) {
     }
     reads.push(Err(RouterError::from(class)));
     let (open, closes) = scripted(reads);
-    let mut items = chunk_items(open);
+    let mut items = chunk_items(
+        open,
+        &Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    );
     if started {
         items.next().await.unwrap().unwrap();
     }
@@ -386,4 +415,24 @@ async fn acompletion_keeps_generic_specific_deployment_boolean() {
     assert_eq!(model_id(&outcome), Some("backup-one"));
     assert!(backup.finish().unwrap().line.contains("gemini-1.5-flash"));
     assert!(matches!(primary.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn acompletion_redacts_all_failure_fields_before_the_generator() {
+    let secret = "sk-abcdefghijklmnopqrstuvwxyz123456";
+    let mut class = api_class(429, Some(secret), secret);
+    let ErrorClass::Api(details) = &mut class else {
+        panic!("expected api error")
+    };
+    details.context.body_param = Some(secret.to_owned());
+    let (open, _) = scripted(vec![Err(RouterError::from(class))]);
+    let failure = chunk_items(
+        open,
+        &Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    )
+    .next()
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(!format!("{failure:?}").contains(secret));
 }

@@ -1,8 +1,8 @@
 use super::RoutedError;
 use axum::http::{HeaderMap, HeaderValue};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router::cooldown_policy::failed_call::requested_model_group;
 use std::sync::PoisonError;
 
 use crate::api::response_tail::{header_cost, header_input, header_view};
@@ -15,7 +15,6 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MODEL_GROUP: &str = "x-litellm-model-group";
 const MODEL_NAME: &str = "x-litellm-model-name";
 const API_BASE: &str = "x-litellm-model-api-base";
-const METADATA_BUCKETS: [&str; 2] = ["litellm_metadata", "metadata"];
 
 // get_custom_headers over the router's answer: its hidden params, the logging object its last attempt wrote, and the group that attempt routed to
 pub(super) fn routed_headers(
@@ -34,15 +33,7 @@ pub(super) fn routed_headers(
     let mut input = header_input(view, Some(call_id), hidden, data, cost);
     input.version = Some(VERSION.to_owned());
     input.logging = Some(header_view(&logging)?);
-    let group = METADATA_BUCKETS.into_iter().find_map(|bucket| {
-        let Json::Object(fields) = logging.litellm_params.get(bucket)? else {
-            return None;
-        };
-        let Json::Text(group) = fields.get("model_group")? else {
-            return None;
-        };
-        Some(group.clone())
-    });
+    let group = requested_model_group(&logging.litellm_params);
     if let Some(name) = &group {
         input
             .extra

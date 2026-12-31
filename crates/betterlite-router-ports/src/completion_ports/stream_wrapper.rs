@@ -1,6 +1,9 @@
+use super::fallbacks::AsyncWalkOptions;
+use betterlite_error::error::ErrorClass;
 use futures_util::{StreamExt as _, stream};
-use opentelemetry::Context;
+use opentelemetry::{Context, context::FutureExt as _};
 use std::sync::Arc;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -87,7 +90,7 @@ impl PrimaryStream for PrimarySource {
         let Some(raw) = self.items.next().await else {
             return Ok(None);
         };
-        match raw.and_then(parse_item) {
+        match raw.and_then(parse_item).inspect_err(remember) {
             Ok(item) => {
                 self.emitted = true;
                 if let Some(choice) = item.chunk.choices.first()
@@ -109,6 +112,27 @@ impl PrimaryStream for PrimarySource {
 
     async fn close(&mut self) {
         self.items = stream::empty().boxed();
+    }
+}
+
+fn remember(error: &RouterError) {
+    if let Some(resume) = Context::current().get::<Resume>() {
+        let slot = &resume.0;
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.class.clone());
+    }
+}
+
+// Consumed by the next fallback walk, before it dispatches any new attempts.
+struct Resume(Mutex<Option<ErrorClass>>);
+
+pub(super) fn walk_options() -> AsyncWalkOptions {
+    let failure = Context::current().get::<Resume>().and_then(|pending| {
+        let slot = &pending.0;
+        slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+    });
+    AsyncWalkOptions {
+        failure,
+        errors: None,
     }
 }
 
@@ -135,7 +159,7 @@ impl FallbackLauncher for AdapterLauncher {
         if disable_fallbacks {
             return Err(StreamFailure {
                 class: failure,
-                original: None,
+                original: walk_options().failure,
             });
         }
         let run = FallbackRun {
@@ -202,7 +226,8 @@ struct WrappedFallback {
 #[async_trait]
 impl RouterStream for WrappedFallback {
     async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
-        match self.inner.next().await {
+        let context = Context::current_with_value(Resume(Mutex::new(None)));
+        match self.inner.next().with_context(context).await {
             Ok(Some(Streamed::Chunk(mut item))) => {
                 let identity = StreamIdentity::from(&self.inner);
                 if identity.adopted && item.hidden.is_none() {

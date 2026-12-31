@@ -10,7 +10,21 @@ use futures_util::{StreamExt as _, stream};
 use opentelemetry::{Context, context::FutureExt as _};
 use rstest::rstest;
 
-use super::capture;
+use super::{HttpError, capture};
+use crate::routes::chat::tests::router_calls::config;
+use crate::server::chat_setup::chat_executor;
+use betterlite_openai::chat::execution::ChatExecutor;
+use rand::{SeedableRng as _, rngs::StdRng};
+use std::collections::BTreeMap;
+
+fn limited(limit: usize) -> ChatExecutor {
+    let source = config("model_list: []");
+    let mut executor = chat_executor(&source, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
+    executor.client.limits.body_bytes = limit;
+    executor
+}
+
+use betterlite_error::error::ErrorClass;
 
 fn answer(pieces: &[&str]) -> ChatStreamAnswer {
     let chunks: Vec<_> = pieces
@@ -33,7 +47,7 @@ async fn live_reader_enforces_the_attempt_limit_across_reads(
     #[case] accepted: bool,
 ) {
     let context = Context::current_with_value(Live::default());
-    let mut metadata = async { capture(answer(&["data: ", "true\n\n"]), limit) }
+    let mut metadata = async { capture(answer(&["data: ", "true\n\n"]), &limited(limit)) }
         .with_context(context.clone())
         .await;
     assert!(metadata.body.next().await.is_none());
@@ -53,7 +67,7 @@ async fn live_reader_enforces_the_attempt_limit_across_reads(
 #[tokio::test]
 async fn live_reader_stops_on_done_or_an_unterminated_final_event(#[case] data: &str) {
     let context = Context::current_with_value(Live::default());
-    let _metadata = async { capture(answer(&[data]), data.len()) }
+    let _metadata = async { capture(answer(&[data]), &limited(data.len())) }
         .with_context(context.clone())
         .await;
     let mut chunks = stream_items(Json::Null, &context);
@@ -65,10 +79,38 @@ async fn live_reader_stops_on_done_or_an_unterminated_final_event(#[case] data: 
 
 #[tokio::test]
 async fn bare_upstream_is_left_for_its_normal_consumer() {
-    let mut upstream = capture(answer(&["data: true\n\n"]), 12);
+    let mut upstream = capture(answer(&["data: true\n\n"]), &limited(12));
     assert_eq!(
         upstream.body.next().await.unwrap().unwrap(),
         b"data: true\n\n"
     );
     assert!(upstream.body.next().await.is_none());
+}
+
+#[tokio::test]
+async fn live_reader_classifies_timeouts_before_the_first_event() {
+    let context = Context::current_with_value(Live::default());
+    let mut response = answer(&[]);
+    response.body = stream::iter([Err(HttpError::Timeout)]).boxed();
+    let _metadata = async { capture(response, &limited(100)) }
+        .with_context(context.clone())
+        .await;
+    let mut chunks = stream_items(Json::Null, &context);
+    let error = chunks.next().await.unwrap().unwrap_err();
+    assert!(matches!(error.class, ErrorClass::Timeout(_)));
+    assert_eq!(error.class.metadata().status_code, 408);
+}
+
+#[tokio::test]
+async fn live_reader_masks_a_provider_message_before_the_router_records_it() {
+    let context = Context::current_with_value(Live::default());
+    let secret = "sk-abcdefghijklmnopqrstuvwxyz123456";
+    let data = format!("data: {{\"error\":{{\"message\":\"{secret}\",\"code\":429}}}}\n\n");
+    let _metadata = async { capture(answer(&[&data]), &limited(data.len())) }
+        .with_context(context.clone())
+        .await;
+    let mut chunks = stream_items(Json::Null, &context);
+    let error = chunks.next().await.unwrap().unwrap_err();
+    assert!(matches!(error.class, ErrorClass::RateLimit(_)));
+    assert!(!error.to_string().contains(secret));
 }

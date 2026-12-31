@@ -1,33 +1,43 @@
-use std::mem;
 use std::sync::PoisonError;
+use std::{io, mem};
 
+use crate::server::error::STREAM_FAILURE_MESSAGE;
 use betterlite_core::operation::chat::ChatStreamAnswer;
+use betterlite_error::{error::TaxonomyError, parse::extract_facts, status::status_error_class};
 use betterlite_http::error::HttpError;
-use betterlite_openai::stream::SseParser;
-use betterlite_router_ports::completion_ports::stream_codec::Live;
+use betterlite_models::decisions::Json;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::stream::{
+    SseError, SseParser,
+    event::{StreamEvent, parse_event},
+};
+use betterlite_redact::secret::Redactor;
+use betterlite_router_ports::completion_ports::stream_codec::{Live, parse_error};
 use betterlite_sdk::router_completion::types::RouterError;
 use futures_util::{StreamExt as _, stream};
 use opentelemetry::Context;
 
 // Keep the connection on this attempt until StreamTakeover consumes it. The SDK still processes the response headers.
-pub(super) fn capture(mut answer: ChatStreamAnswer, limit: usize) -> ChatStreamAnswer {
+pub(super) fn capture(mut answer: ChatStreamAnswer, executor: &ChatExecutor) -> ChatStreamAnswer {
     let context = Context::current();
     let Some(slot) = context.get::<Live>() else {
         return answer;
     };
     let mut body = mem::replace(&mut answer.body, stream::empty().boxed());
+    let limit = executor.client.limits.body_bytes;
+    let redactor = executor.redactor.clone();
     let chunks = async_stream::try_stream! {
         let mut parser = SseParser::default();
         let mut total = 0_usize;
         loop {
             let read = body.next().await.transpose()
-                .map_err(|error| RouterError::from(error.to_string()))?;
+                .map_err(SseError::Body).map_err(read_failure)?;
             let events = if let Some(bytes) = &read {
                 total = total.saturating_add(bytes.len());
                 if total > limit {
-                    Err(RouterError::from(HttpError::TooLarge { limit }.to_string()))?;
+                    Err(read_failure(SseError::Body(HttpError::TooLarge { limit })))?;
                 }
-                parser.push(bytes).map_err(|error| RouterError::from(error.to_string()))?
+                parser.push(bytes).map_err(read_failure)?
             } else {
                 parser.finish()
             };
@@ -35,7 +45,7 @@ pub(super) fn capture(mut answer: ChatStreamAnswer, limit: usize) -> ChatStreamA
                 let payload = event.trim_ascii();
                 if payload == b"[DONE]" { return; }
                 if !payload.is_empty() {
-                    yield serde_json::from_slice(payload).map_err(RouterError::from)?;
+                    yield decode(payload, &redactor)?;
                 }
             }
             if read.is_none() { return; }
@@ -43,6 +53,49 @@ pub(super) fn capture(mut answer: ChatStreamAnswer, limit: usize) -> ChatStreamA
     };
     *slot.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(chunks.boxed());
     answer
+}
+
+fn read_failure(error: SseError) -> RouterError {
+    let timeout = matches!(
+        error,
+        SseError::Timeout(_) | SseError::Body(HttpError::Timeout)
+    ) || matches!(&error, SseError::Body(HttpError::Request(source)) if source.is_timeout());
+    let provider = "chat".to_owned();
+    let cause = io::Error::other(error);
+    let failure = if timeout {
+        TaxonomyError::Timeout {
+            provider,
+            model: None,
+            cause,
+        }
+    } else {
+        TaxonomyError::Transport {
+            provider,
+            model: None,
+            cause,
+        }
+    };
+    RouterError::from(failure.classify())
+}
+
+fn decode(payload: &[u8], redactor: &Redactor) -> Result<Json, RouterError> {
+    let mut raw = serde_json::from_slice(payload).map_err(parse_error)?;
+    if let Json::Object(fields) = &mut raw {
+        fields.shift_remove("_hidden_params");
+        if let Some(error) = fields.shift_remove("error")
+            && error != Json::Null
+            && let Ok(Some(StreamEvent::Error(event))) = parse_event(payload, "", true)
+        {
+            let facts = extract_facts(payload, Some(event.status_code));
+            let message = redactor.redact_internal_details(&event.message);
+            let class = status_error_class(&facts, &message, "openai", None, None);
+            return Err(class.map_or_else(
+                || RouterError::from(STREAM_FAILURE_MESSAGE),
+                RouterError::from,
+            ));
+        }
+    }
+    Ok(raw)
 }
 
 mod tests;

@@ -139,6 +139,7 @@ fn stepped_prepared(
             parts,
             client_model,
             cache: None,
+            routed: None,
         }),
     };
     Ok(prepared)
@@ -192,7 +193,7 @@ async fn routed_chat(
     let Some((index, row)) = rows.find(|(_, row)| Some(row.model_group.as_str()) == model) else {
         return Box::pin(router_chat(state, prepared, call)).await;
     };
-    let keyed = prepared.routed(Some(DeploymentSlot(index)), call.started);
+    let keyed = prepared.routed(DeploymentSlot(index), call.started);
     match Box::pin(cached_chat(state, keyed, row, call)).await {
         Cached::Answered(response) => response,
         Cached::Call(pending) => Box::pin(router_chat(state, *pending, call)).await,

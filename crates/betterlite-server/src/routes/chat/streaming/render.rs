@@ -44,35 +44,13 @@ pub(crate) async fn render_stream(
     state: &ChatRouteState,
     prepared: PreparedChat,
 ) -> Response {
-    let resolved = route_headers(&answer, deployment, call);
-    let streamed = StreamAnswer {
-        answer,
-        headers: resolved,
-        deployment,
-    };
-    Box::pin(render_with_headers(streamed, call, state, prepared)).await
-}
-
-// a stream and the headers it answers with, which a routed stream reads from the router's hidden params
-pub(crate) struct StreamAnswer<'call> {
-    pub(crate) answer: ChatStreamAnswer,
-    pub(crate) headers: HeaderMap,
-    pub(crate) deployment: &'call ChatDeployment,
-}
-
-pub(crate) async fn render_with_headers(
-    streamed: StreamAnswer<'_>,
-    call: &CallContext<'_>,
-    state: &ChatRouteState,
-    prepared: PreparedChat,
-) -> Response {
-    let StreamAnswer {
-        answer,
-        headers: mut resolved,
-        deployment,
-    } = streamed;
     let request = prepared.request;
-    let (stepped, stream) = (prepared.stepped, prepared.stream);
+    let (mut stepped, stream) = (prepared.stepped, prepared.stream);
+    let routed = stepped.as_mut().and_then(|step| step.routed.take());
+    let mut resolved = routed.map_or_else(
+        || route_headers(&answer, deployment, call),
+        |(headers, _)| headers,
+    );
     let built = match Box::pin(resolved_caller(stepped, stream, &mut resolved)).await {
         Ok(built) => built,
         Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),

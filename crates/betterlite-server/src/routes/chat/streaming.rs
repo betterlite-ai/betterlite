@@ -172,7 +172,7 @@ impl ChatCall for ChatCalls {
         control: ControlOptions,
     ) -> Result<ChatStreamAnswer, ChatFailure> {
         self.apply_bedrock_key(&mut call.deployment);
-        let handoff = |answer| live::capture(answer, self.executor.client.limits.body_bytes);
+        let handoff = |answer| live::capture(answer, &self.executor);
         if let Some(answered) = resolved_stream(&self.executor, &call)? {
             return Ok(handoff(answered));
         }

@@ -6,14 +6,9 @@ use std::sync::Arc;
 
 use axum::response::Response;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router::router_observations::success::RequestFacts;
 use chrono::Utc;
 
-use self::direct::ChatDirect;
-use self::headers::routed_headers;
-use self::stream::routed_stream;
+use self::stream::routed_answer;
 use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
@@ -25,8 +20,6 @@ use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSte
 use crate::server::error::ChatCallsError;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 
-use super::answer::{Answer, answered};
-use super::cached::store_answer;
 use super::call_hooks::{CallFailure, Hooked};
 use super::failed_call::{hook_failed, routed_failure};
 use super::failure::internal_failure;
@@ -34,9 +27,10 @@ use super::{CallContext, ChatRouteState, PreparedChat, Stepped};
 
 const ACOMPLETION: &str = "acompletion";
 
-// the boxed sources keep the error under result_large_err's limit
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RoutedError {
+    #[error(transparent)]
+    Body(#[from] serde_json::Error),
     #[error(transparent)]
     Headers(#[from] CustomHeadersError),
     #[error(transparent)]
@@ -68,12 +62,9 @@ pub(super) async fn router_chat(
         .await;
     step.hooked.prepare_chat_log();
     match Box::pin(hooked_call(&steps, &mut step.hooked, call.id)).await {
-        Ok(MessagesOutcome::Message { body, hidden }) => {
-            Box::pin(routed_message(&body, &hidden, call, prepared)).await
-        }
-        Ok(MessagesOutcome::Stream { source, hidden }) => {
-            Box::pin(routed_stream(source, &hidden, call, state, prepared)).await
-        }
+        Ok(outcome) => Box::pin(routed_answer(outcome, call, state, prepared))
+            .await
+            .unwrap_or_else(|error| internal_failure(&error.to_string(), call, None)),
         Err(CallFailure::Hook(error)) => {
             Box::pin(hook_failed(error, step, &prepared.request, call, None)).await
         }
@@ -85,22 +76,20 @@ pub(super) async fn router_chat(
 fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, Box<RouterCallsError>> {
     let server = &step.server;
     let calls = router_calls(server).map_err(Box::new)?;
-    let tasks = server.shared.http.tracker.clone();
-    let dispatch: Arc<dyn MessagesDispatch> = Arc::new(ChatDirect {
-        router: Arc::clone(&calls.completion),
-        logging: Arc::clone(&step.hooked.logging),
-        tasks: tasks.clone(),
-    });
     let key = &step.hooked.hooks.key;
+    let completion = CompletionCall {
+        router: calls.completion,
+        caller: Some(key.clone()),
+        logging: Arc::clone(&step.hooked.logging),
+        failure: Arc::clone(&step.failure),
+        redactor: Arc::clone(&server.redactor),
+        tasks: server.shared.http.tracker.clone(),
+    };
+    let dispatch: Arc<dyn MessagesDispatch> = Arc::new(completion.clone());
     let agents = AgentRoute {
         services: server.jwt_team_authorization.agents.clone(),
         key: Some(key.clone()),
         bridge: Arc::clone(&dispatch),
-    };
-    let completion = CompletionCall {
-        router: calls.completion,
-        caller: Some(key.clone()),
-        tasks,
     };
     let routing = agents.routing(&server.shared, ACOMPLETION, calls.generic, Some(completion));
     let parts = MessagesCallParts {
@@ -131,39 +120,4 @@ async fn hooked_call(
         .hooks
         .during(&mut hooked.data, call_id, stamped)
         .await
-}
-
-// a router's answer: the success headers from its hidden params, the cache store, then the answer path every chat reply takes
-async fn routed_message(
-    body: &JsonMap,
-    hidden: &JsonMap,
-    call: &CallContext<'_>,
-    prepared: PreparedChat,
-) -> Response {
-    let Some(step) = &prepared.stepped else {
-        return internal_failure(&RoutedError::Unstepped.to_string(), call, None);
-    };
-    let (headers, group) = match routed_headers(step, hidden, call.id) {
-        Ok(parts) => parts,
-        Err(error) => return internal_failure(&error.to_string(), call, None),
-    };
-    let encoded = match serde_json::to_vec(body) {
-        Ok(bytes) => bytes,
-        Err(error) => return internal_failure(&error.to_string(), call, None),
-    };
-    store_answer(&prepared, &encoded);
-    let deployment_name = hidden.get("litellm_model_name").and_then(JsonValue::as_str);
-    let facts = RequestFacts {
-        model_group: group.as_deref(),
-        deployment_name: deployment_name.unwrap_or_default(),
-        deployment_id: hidden.get("model_id").and_then(JsonValue::as_str),
-    };
-    let answer = Answer {
-        headers,
-        body: encoded,
-        hidden,
-        facts,
-        deployment: None,
-    };
-    Box::pin(answered(answer, call, prepared)).await
 }

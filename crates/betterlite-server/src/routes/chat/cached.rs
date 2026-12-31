@@ -22,7 +22,7 @@ use super::streaming::render::render_stream;
 use super::{CallContext, ChatRouteState, PreparedChat};
 
 const CACHE_KEY_HEADER: &str = "x-litellm-cache-key";
-pub(super) const DONE_FRAME: &[u8] = b"data: [DONE]\n\n";
+const DONE_FRAME: &[u8] = b"data: [DONE]\n\n";
 
 // a hit answered on the route's own path, or the request going upstream with the attempt that stores its answer
 pub(super) enum Cached {
@@ -128,7 +128,7 @@ fn replayed_frames(chunks: &[JsonObject]) -> BoxStream<'static, Result<Vec<u8>, 
 }
 
 // the non-streamed answer goes into the cache before the post-call hook rewrites it, as wrapper_async stores the call's result
-pub(super) fn store_answer(prepared: &PreparedChat, answer: &[u8]) {
+pub(super) fn store_answer(prepared: &PreparedChat, answer: &ChatCompletionAnswer) {
     let Some(cache) = prepared
         .stepped
         .as_ref()
@@ -136,7 +136,7 @@ pub(super) fn store_answer(prepared: &PreparedChat, answer: &[u8]) {
     else {
         return;
     };
-    match serde_json::from_slice::<JsonObject>(answer) {
+    match serde_json::from_slice::<JsonObject>(&answer.body) {
         Ok(body) => cache.store(&stored_chat(body)),
         Err(error) => tracing::warn!(%error, "the answer was not stored in the response cache"),
     }

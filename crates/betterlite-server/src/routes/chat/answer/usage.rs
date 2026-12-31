@@ -7,6 +7,7 @@ use betterlite_cache::types::pipeline::RedisPipelineIncrement;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_usage::transform_response_api_usage;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::router_observations::RouterObservations;
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
@@ -25,8 +26,8 @@ use crate::app::inference::success_logging::write_back::write_back_edits;
 use crate::routes::chat::Stepped;
 use crate::state::ServerState;
 
-pub(super) async fn record(stepped: &Stepped, request: RequestFacts<'_>, body: &JsonValue) {
-    let Some(limits) = usage_limits(&stepped.server, request) else {
+pub(super) async fn record(stepped: &Stepped, deployment: &ChatDeployment, body: &JsonValue) {
+    let Some(limits) = usage_limits(&stepped.server, deployment) else {
         return;
     };
     let usage = match transform_response_api_usage(body.get("usage")) {
@@ -38,7 +39,11 @@ pub(super) async fn record(stepped: &Stepped, request: RequestFacts<'_>, body: &
     };
     let event = ResponseEvent {
         usage: &usage,
-        request,
+        request: RequestFacts {
+            model_group: Some(&deployment.model_group),
+            deployment_name: &deployment.litellm_model,
+            deployment_id: Some(&deployment.model_id),
+        },
         deployment: Some(&limits),
     };
     if let Some(tokens) = cache_usage(&stepped.server.shared.cache, &event).await {
@@ -64,17 +69,13 @@ async fn cache_usage(cache: &DualCache<LocalMemoryOps>, event: &ResponseEvent<'_
     metadata.counted_tokens
 }
 
-fn usage_limits(server: &ServerState, request: RequestFacts<'_>) -> Option<DeploymentUsage> {
+fn usage_limits(server: &ServerState, deployment: &ChatDeployment) -> Option<DeploymentUsage> {
     let router = server.shared.router.get()?;
     let snapshot = router.catalog_snapshot();
     let indexes = router.indexes_snapshot();
     let queries = router.catalog_queries(&snapshot, &indexes);
-    let spec = queries
-        .lookup
-        .get_deployment(request.deployment_id?)
-        .ok()??;
-    let group = request.model_group.unwrap_or_default();
-    let resolved = deployment_model_info(&router, spec, group);
+    let spec = queries.lookup.get_deployment(&deployment.model_id).ok()??;
+    let resolved = deployment_model_info(&router, spec, &deployment.model_group);
     match resolved {
         Ok(info) => Some(deployment_usage(
             spec,
