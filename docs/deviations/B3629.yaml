@@ -24,4 +24,7 @@ deviations:
   - what: A general_settings.pass_through_endpoints value that is not a list of objects, or an entry whose headers is not an object, names no caller key header and logs a warning, where LiteLLM skips only the entries that fail its isinstance checks.
     why: The settings routes validate pass_through_endpoints against PassThroughGenericEndpoint before storing it, so a stored value of another shape does not occur, and the typed read refuses it as a whole.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2505-L2515
+  - what: The HTTP Vertex routes sit under nest_service at /vertex_ai and /vertex-ai, so the bare prefixes and the prefixes with a trailing slash answer the Vertex routes' empty 404 instead of the pass-through fallback's JSON 404, and a configured pass-through endpoint at exactly those paths is not reached.
+    why: The routes are built per request so each one reads the running general settings and gets its own credential loader, and a route capture in front of them would add a second endpoint parameter that their Path extractor refuses. FastAPI's /vertex_ai/{endpoint:path} takes the empty tail itself, so no LiteLLM setup serves a configured endpoint there either.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2603-L2631
 kept_bugs: []

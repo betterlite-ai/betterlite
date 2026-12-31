@@ -22,6 +22,7 @@ use super::live::live_deps;
 use super::mount;
 use super::vertex_deps::VertexHttp;
 use crate::app::pass_through::routes::deps::PassThroughState;
+use crate::auth_context::testing::master_caller;
 use crate::endpoints::passthrough_config_reads::db_read::PASS_THROUGH_FIELD;
 use crate::routes::tests::state_for;
 
@@ -100,6 +101,27 @@ async fn registration_a_plain_live_request_reaches_the_aiplatform_route(
     assert_eq!(live.0, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(live.1.contains("AuthContext"), "{}", live.1);
     assert_eq!(live, catch_all);
+}
+
+// with a caller the routes get past their Path extractor, which refuses a second endpoint parameter, on every way in
+#[tokio::test]
+async fn registration_each_vertex_entry_hands_the_routes_one_endpoint_parameter() {
+    let app = mount(Router::new(), &configured(MASTER_KEY_CONFIG));
+    let mut entries = Vec::new();
+    for path in [
+        "/vertex_ai/live",
+        "/vertex-ai/live",
+        "/vertex_ai/discovery/v1/live",
+    ] {
+        let mut request = bare("GET", path, &[]);
+        request.extensions_mut().insert(master_caller());
+        entries.push(answered(&app, request).await);
+    }
+    for (status, body) in &entries {
+        assert!(!body.contains("path argument"), "{status} {body}");
+        assert!(!body.contains("AuthContext"), "{status} {body}");
+    }
+    assert_eq!(entries.first(), entries.get(1));
 }
 
 // the hyphen alias reaches the same aiplatform handler as the underscore path

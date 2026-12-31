@@ -3,8 +3,10 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::response::Response;
-use axum::routing::any;
+use axum::http::uri::PathAndQuery;
+use axum::http::{Error as HttpError, StatusCode, Uri};
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::{MethodRouter, any};
 use betterlite_auth::auth_headers::mode::flags;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
@@ -28,9 +30,9 @@ use crate::vertex_passthrough_routes::deps::{
 };
 use crate::vertex_passthrough_routes::vertex_routes_router;
 
-// the two api_route paths; the discovery route sits under the first and the inner router tells them apart
-const AI_ROUTE: &str = "/vertex_ai/{*endpoint}";
-const AI_ALIAS_ROUTE: &str = "/vertex-ai/{*endpoint}";
+// the two api_route prefixes; the discovery route sits under the first and the routes built per request tell them apart
+const AI_PREFIX: &str = "/vertex_ai";
+const AI_ALIAS_PREFIX: &str = "/vertex-ai";
 
 // the one key of a pass_through_endpoints entry the caller-key filter reads
 #[derive(Deserialize)]
@@ -128,17 +130,48 @@ fn endpoint_headers(server: &ServerState) -> Vec<JsonObject> {
         .collect()
 }
 
+// one nest: the deps its requests build from and the prefix nest_service takes off their path
+#[derive(Clone)]
+struct Nested {
+    http: VertexHttp,
+    prefix: &'static str,
+}
+
+// nest_service took the prefix off, and the routes match the whole path, so it goes back on
+fn restored_uri(uri: &Uri, prefix: &str) -> Result<Uri, HttpError> {
+    let tail = uri.path_and_query().map_or("/", PathAndQuery::as_str);
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = Some(PathAndQuery::try_from(format!("{prefix}{tail}"))?);
+    Uri::from_parts(parts).map_err(HttpError::from)
+}
+
 // axum fixes a router's state at mount, so the routes are built again over this request's deps
-async fn per_request(State(http): State<VertexHttp>, request: Request) -> Response {
-    vertex_routes_router(http.request_deps())
+async fn per_request(State(nested): State<Nested>, mut request: Request) -> Response {
+    match restored_uri(request.uri(), nested.prefix) {
+        Ok(uri) => *request.uri_mut() = uri,
+        Err(error) => {
+            tracing::error!(%error, "the Vertex pass-through path could not be rebuilt");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+    vertex_routes_router(nested.http.request_deps())
         .oneshot(request)
         .await
         .unwrap_or_else(|never| match never {})
 }
 
+// a route capture would sit in the path parameters next to the one the routes built per request add, and nest_service keeps its own out
 pub(super) fn vertex_router(ps: &PassThroughState) -> Router {
+    let http = VertexHttp::new(ps);
+    let underscore: MethodRouter = any(per_request).with_state(Nested {
+        http: http.clone(),
+        prefix: AI_PREFIX,
+    });
+    let alias: MethodRouter = any(per_request).with_state(Nested {
+        http,
+        prefix: AI_ALIAS_PREFIX,
+    });
     Router::new()
-        .route(AI_ROUTE, any(per_request))
-        .route(AI_ALIAS_ROUTE, any(per_request))
-        .with_state(VertexHttp::new(ps))
+        .nest_service(AI_PREFIX, underscore)
+        .nest_service(AI_ALIAS_PREFIX, alias)
 }
