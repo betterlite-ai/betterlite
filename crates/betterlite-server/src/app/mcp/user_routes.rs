@@ -17,6 +17,13 @@ use super::state::McpState;
 use super::tokens::per_user::Credentials;
 use crate::state::ServerState;
 
+// key auth buffers a request body on these routes before dispatch, so the route gate starts their deadline
+pub(crate) const BODY_PATHS: [&str; 3] = [
+    "/v1/mcp/server/{server_id}/user-credential",
+    "/v1/mcp/server/{server_id}/oauth-user-credential",
+    "/v1/mcp/server/{server_id}/user-env-vars",
+];
+
 // B4711's and B4713's tables over the stores and the cipher the per-user token reads already use
 struct Rows {
     credentials: Arc<Credentials>,

@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -13,8 +15,10 @@ use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use crate::app::mcp::state::McpState;
@@ -180,4 +184,28 @@ async fn a_list_path_refuses_other_methods_as_fastapi_does(
     let answer = app.oneshot(request).await.unwrap();
     assert_eq!(answer.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(answer.headers()[header::ALLOW], "GET");
+}
+
+// key auth buffers the body before any handler runs, so an upload that never ends meets the route gate's 30 second deadline
+#[rstest]
+#[case::byok_store("POST", "/v1/mcp/server/docs/user-credential")]
+#[case::byok_delete("DELETE", "/v1/mcp/server/docs/user-credential")]
+#[case::oauth_store("POST", "/v1/mcp/server/docs/oauth-user-credential")]
+#[case::env_store("POST", "/v1/mcp/server/docs/user-env-vars")]
+#[tokio::test(start_paused = true)]
+async fn a_stalled_upload_answers_408_through_key_auth(#[case] method: &str, #[case] path: &str) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let stalled = Body::from_stream(stream::pending::<Result<Bytes, Infallible>>());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(stalled)
+        .unwrap();
+    let answer = timeout(Duration::from_secs(31), app.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.status(), StatusCode::REQUEST_TIMEOUT);
 }
