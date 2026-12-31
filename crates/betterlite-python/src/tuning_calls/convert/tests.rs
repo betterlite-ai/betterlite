@@ -191,39 +191,31 @@ from unittest.mock import patch
 with (
     patch.dict(os.environ, {'LITELLM_MODE': 'PRODUCTION'}, clear=True),
     patch.dict(sys.modules, {'betterlite._native': native}),
-    patch.object(sys, 'path', [source, packages, *sys.path]),
+    patch.object(sys, 'path', [*paths, *sys.path]),
 ):
     from betterlite.exceptions import APIError, BadRequestError, InternalServerError
     check = TestCase()
-    data = {'param': 'ignored', 'error': {'message': 'try later'}}
-    for text in (json.dumps(data), 'busy', '', 'https://vertex.test/?key=private-value&retry=1'):
-        with check.assertRaises(APIError) as raised:
-            fail(503, text)
-        error = raised.exception
-        check.assertIsInstance(error.__cause__, native.NativeTuningError)
-        for secret in ('private-cookie', 'private-value'):
-            check.assertNotIn(secret, str(error.__cause__))
-            check.assertNotIn(secret, str(error))
-        check.assertEqual(error.status_code, 503)
-        check.assertEqual(error.response.status_code, 503)
-        check.assertEqual(error.response.headers['x-request-id'], 'vertex-42')
-        check.assertEqual(error.response.headers['set-cookie'], 'REDACTED')
-        check.assertEqual(error.response.content, text.replace('private-value', '[REDACTED_API_KEY]').encode())
+    status, text = reply
+    expected = {503: APIError, 400: BadRequestError, 502: InternalServerError}
+    with check.assertRaises(expected[status]) as raised:
+        fail(status, text)
+    error = raised.exception
+    check.assertIsInstance(error.__cause__, native.NativeTuningError)
+    messages = f'{error} {error.__cause__}'
+    check.assertNotIn('private-cookie', messages)
+    check.assertNotIn('private-value', messages)
+    check.assertEqual(error.status_code, status)
+    check.assertEqual(error.response.status_code, status)
+    check.assertEqual(error.response.headers['x-request-id'], 'vertex-42')
+    check.assertEqual(error.response.headers['set-cookie'], 'REDACTED')
+    check.assertEqual(error.response.content, text.replace('private-value', '[REDACTED_API_KEY]').encode())
+    if status == 400:
+        check.assertEqual(error.body, json.loads(text)['error'])
+        check.assertEqual(error.param, 'training_file')
+    elif status == 503:
         check.assertIsNone(error.param)
         if text.startswith('{'):
-            check.assertEqual(error.body, data)
-
-    envelope = {'error': {'message': 'bad file', 'param': 'training_file'}, 'trace': 12}
-    content = json.dumps(envelope, indent=2)
-    with check.assertRaises(BadRequestError) as refused:
-        fail(400, content)
-    check.assertEqual(refused.exception.body, envelope['error'])
-    check.assertEqual(refused.exception.param, 'training_file')
-    check.assertEqual(refused.exception.response.content, content.encode())
-    with check.assertRaises(InternalServerError) as upstream:
-        fail(502, 'bad gateway')
-    check.assertEqual(upstream.exception.status_code, 502)
-    check.assertEqual(upstream.exception.response.content, b'bad gateway')
+            check.assertEqual(error.body, json.loads(text))
 ";
 
 // Nextest may start before the oracle installs the wheel's Python dependencies.
@@ -254,10 +246,8 @@ fn oracle_packages() -> PathBuf {
 #[pyfunction]
 fn fail(status: u16, text: &str) -> PyResult<()> {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        "set-cookie",
-        HeaderValue::from_static("session=private-cookie"),
-    );
+    let cookie = HeaderValue::from_static("session=private-cookie");
+    headers.insert("set-cookie", cookie);
     headers.insert("x-request-id", HeaderValue::from_static("vertex-42"));
     let response = UpstreamResponse {
         status,
@@ -269,13 +259,24 @@ fn fail(status: u16, text: &str) -> PyResult<()> {
     } else {
         ResponseOrigin::Sdk
     };
-    let dispatch = provider_error(&response, origin);
-    let cause = FineTuningCreateError::Dispatch(dispatch);
+    let cause = FineTuningCreateError::Dispatch(provider_error(&response, origin));
     Err(Raised::from(TuningFailure::Create(cause)).into_pyerr())
 }
 
-#[test]
-fn vertex_503_rebuilds_the_python_exception_with_its_response() {
+#[rstest]
+#[case::vertex_json(503, r#"{"param": "ignored", "error": {"message": "try later"}}"#)]
+#[case::vertex_text(503, "busy")]
+#[case::vertex_empty(503, "")]
+#[case::vertex_key(503, "https://vertex.test/?key=private-value&retry=1")]
+#[case::openai_file(
+    400,
+    r#"{"error":{"message":"bad file","param":"training_file"}, "trace":12}"#
+)]
+#[case::openai_gateway(502, "bad gateway")]
+fn vertex_503_rebuilds_the_python_exception_with_its_response(
+    #[case] status: u16,
+    #[case] text: &str,
+) {
     let packages = oracle_packages();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
     Python::initialize();
@@ -283,9 +284,9 @@ fn vertex_503_rebuilds_the_python_exception_with_its_response() {
         let globals = PyDict::new(py);
         let native = wrap_pymodule!(native_module)(py);
         let trigger = wrap_pyfunction!(fail, py).unwrap();
-        for (name, path) in [("source", source), ("packages", packages)] {
-            globals.set_item(name, path.to_str().unwrap()).unwrap();
-        }
+        let paths = (source.to_str().unwrap(), packages.to_str().unwrap());
+        globals.set_item("paths", paths).unwrap();
+        globals.set_item("reply", (status, text)).unwrap();
         globals.set_item("native", native).unwrap();
         globals.set_item("fail", trigger).unwrap();
         py.run(REBUILD, Some(&globals), None).unwrap();

@@ -359,23 +359,23 @@ async fn vertex_prepares_a_nonempty_base_before_posting() {
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
-#[test]
-fn vertex_headers_decode_all_values_and_mask_secrets() {
+#[rstest]
+#[case::prefixed_cookie("llm_provider-set-cookie", "session=private-cookie", false)]
+#[case::sensitive("x-private", "sensitive", true)]
+#[case::authorization("authorization", "Bearer secret", false)]
+fn vertex_headers_decode_all_values_and_mask_secrets(
+    #[case] name: &'static str,
+    #[case] value: &'static str,
+    #[case] sensitive: bool,
+) {
     let mut raw = HeaderMap::new();
     raw.append("x-note", HeaderValue::from_bytes(b"\xc3\xa9").unwrap());
     raw.append("x-note", HeaderValue::from_static("again"));
-    let mut secret = HeaderValue::from_static("sensitive");
-    secret.set_sensitive(true);
-    raw.insert("x-private", secret);
-    raw.insert("authorization", HeaderValue::from_static("Bearer secret"));
-    raw.insert(
-        "llm_provider-set-cookie",
-        HeaderValue::from_static("session=private-cookie"),
-    );
+    let mut secret = HeaderValue::from_static(value);
+    secret.set_sensitive(sensitive);
+    raw.insert(name, secret);
     let headers = response_headers(&raw);
-    for name in ["llm_provider-set-cookie", "x-private", "authorization"] {
-        assert_eq!(headers.get(name).unwrap(), "REDACTED");
-    }
+    assert_eq!(headers.get(name).unwrap(), "REDACTED");
     assert_eq!(headers.get("x-note").unwrap(), "\u{e9}, again");
     raw.append("x-note", HeaderValue::from_bytes(b"\xff").unwrap());
     let latin = response_headers(&raw);
