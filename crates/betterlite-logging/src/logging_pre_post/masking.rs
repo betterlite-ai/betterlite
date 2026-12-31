@@ -202,7 +202,10 @@ pub fn masked_headers(
     mask_level(headers, 0)
 }
 
-fn masked_payload<Entry: Serialize>(entry: &Entry) -> Result<Json, serde_json::Error> {
+fn masked_payload<Entry>(entry: &Entry) -> Result<Json, serde_json::Error>
+where
+    Entry: Serialize,
+{
     let encoded = serde_json::to_value(entry)?;
     // decoding through text keeps an integer past u64 that the untagged enum refuses from a value
     let masked = mask_credentials_in_payload(&encoded);
