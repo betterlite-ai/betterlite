@@ -34,9 +34,9 @@ use crate::mcp::admin_credential_view::CredentialViewError;
 use crate::mcp::management_server_access::AccessibleServerSources;
 use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
 
-pub(crate) mod discovery;
+pub mod discovery;
 mod health_routes;
-pub(crate) mod ports;
+pub mod ports;
 mod query;
 mod refusal;
 mod registry_feed;
@@ -52,22 +52,22 @@ where
     ToolsFailure: StdError + Send + Sync + 'static,
     HealthFailure: StdError + Send + Sync + 'static,
 {
-    pub(crate) registry: SharedRegistry,
-    pub(crate) health: Arc<dyn ports::CatalogHealth<Error = HealthFailure>>,
-    pub(crate) database: Option<Arc<dyn ports::CatalogDatabase>>,
-    pub(crate) teams: Arc<dyn ports::CatalogTeams>,
-    pub(crate) access: Arc<Access>,
-    pub(crate) sources: Arc<Sources>,
-    pub(crate) connections: Arc<dyn ports::CatalogConnections>,
-    pub(crate) tools: Arc<dyn ports::ToolLister<Error = ToolsFailure>>,
-    pub(crate) mode: ManagementMode,
-    pub(crate) enable_mcp_registry: bool,
-    pub(crate) prefix_policy: PrefixPolicy,
-    pub(crate) clock: Arc<dyn ports::CatalogClock>,
-    pub(crate) network: TrustedNetworkSettings,
-    pub(crate) gateway_name: String,
-    pub(crate) gateway_description: String,
-    pub(crate) discovery: discovery::DiscoveryCatalog,
+    pub registry: SharedRegistry,
+    pub health: Arc<dyn ports::CatalogHealth<Error = HealthFailure>>,
+    pub database: Option<Arc<dyn ports::CatalogDatabase>>,
+    pub teams: Arc<dyn ports::CatalogTeams>,
+    pub access: Arc<Access>,
+    pub sources: Arc<Sources>,
+    pub connections: Arc<dyn ports::CatalogConnections>,
+    pub tools: Arc<dyn ports::ToolLister<Error = ToolsFailure>>,
+    pub mode: ManagementMode,
+    pub enable_mcp_registry: bool,
+    pub prefix_policy: PrefixPolicy,
+    pub clock: Arc<dyn ports::CatalogClock>,
+    pub network: TrustedNetworkSettings,
+    pub gateway_name: String,
+    pub gateway_description: String,
+    pub discovery: discovery::DiscoveryCatalog,
 }
 
 pub(crate) type CatalogRouteError<Access, Sources, ToolsFailure> = CatalogError<
