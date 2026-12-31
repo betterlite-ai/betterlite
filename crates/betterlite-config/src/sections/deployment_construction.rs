@@ -177,11 +177,10 @@ pub struct RouterConstruction {
 
 impl RouterConstruction {
     // Router(...) reads both after get_config selected the manager and applied environment_variables.
-    #[must_use]
-    pub fn read(secrets: &SecretLookup, environment: &BTreeMap<String, String>) -> Self {
+    pub async fn read(secrets: &SecretLookup, environment: &BTreeMap<String, String>) -> Self {
         Self {
             environment: environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
-            ptu_cost_attribution: load_ptu_cost_flag(secrets, environment),
+            ptu_cost_attribution: load_ptu_cost_flag(secrets, environment).await,
             variables: environment.clone(),
         }
     }
