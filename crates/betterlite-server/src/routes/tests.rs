@@ -5,7 +5,7 @@ use crate::app::inference::router_calls::router_calls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
-use crate::server::shared_state::tests::shared_for;
+use crate::server::shared_state::tests::{serving_database, shared_for};
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 use axum::Router;
@@ -196,7 +196,10 @@ impl ReplicaPair {
 }
 
 // a state over outputs a test filled first (its hooks, database or audit service), built as the server's start builds it
-pub(crate) async fn state_from(config: &Config, startup: StartupOutputs) -> Arc<ServerState> {
+pub(crate) async fn state_from(config: &Config, mut startup: StartupOutputs) -> Arc<ServerState> {
+    if startup.db_reconnect.is_none() {
+        serving_database(&mut startup, config, &BTreeMap::new());
+    }
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let shared = shared_from_startup(config, &executor, startup, &TaskTracker::new(), false)
         .await

@@ -12,10 +12,14 @@ use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
 use betterlite_auth::identity_store::ports::{KeyObjectCache, Ports};
 use betterlite_auth::master_database_auth::ports::MasterKeyCacheSink;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
+use betterlite_config::sections::database_failures::Settings;
+use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
 use betterlite_db::database_failures::gate::LoopBoundSemaphore;
+use betterlite_db::database_faults::reconnect::DbReconnect;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::migration_ledger::lock::SystemJitter;
+use betterlite_db::migration_ledger::lock::{LockError, SystemJitter};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
 use super::error::InstallError;
@@ -25,7 +29,7 @@ use crate::state::ServerState;
 use crate::state::central_auth_checks::build;
 use crate::state::central_auth_checks::build::stores::{invalidation_writer, permission_store};
 use crate::state::end_user_identity::production_cache;
-use crate::state::shared::routed_stores;
+use crate::state::shared::{Shared, shared_stores};
 
 // The one composition the slot hands out: the authenticator a request reads through and the cache and invalidation the management routes evict.
 pub(crate) struct Composed {
@@ -39,12 +43,20 @@ pub(super) fn compose(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
 ) -> Result<Composed, InstallError> {
-    let stores = routed_stores(state).ok_or(InstallError::NoDatabase)?;
+    let shared = &state.shared;
+    let (stores, reconnect) = shared_stores(shared)
+        .zip(shared.db_reconnect.as_ref())
+        .ok_or(InstallError::NoDatabase)?;
     let cache = production_cache(&state.config.sections.auth_cache).ok_or(InstallError::Cache)?;
     let invalidation = invalidation_writer(state, &cache).ok_or(InstallError::Invalidation)?;
     let writer: Arc<dyn KeyCacheWriter> = Arc::<AuthInvalidation>::clone(&invalidation);
     let permissions = permission_source(state, &stores, &cache, tasks);
-    let reader = Arc::new(key_reader(state, stores, tasks)?);
+    let reader = shared.key_reader(
+        &state.config.sections.database_failures,
+        stores,
+        reconnect,
+        tasks,
+    )?;
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
     install_master_cache(state, &writer, tasks);
@@ -82,30 +94,34 @@ fn permission_source(
     })
 }
 
-fn key_reader(
-    state: &Arc<ServerState>,
-    stores: RoutedStores,
-    tasks: &TaskTracker,
-) -> Result<KeyReader, InstallError> {
-    Ok(KeyReader {
-        source: Arc::new(DatabaseKeySource {
-            stores,
-            hook: Arc::new(DbFailureAlerts {
-                alerts: Arc::clone(&state.virtual_key_auth.central_ports.alerts),
+impl Shared {
+    pub(crate) fn key_reader(
+        &self,
+        limits: &Settings,
+        stores: RoutedStores,
+        reconnect: &Arc<ServingReconnect>,
+        tasks: &TaskTracker,
+    ) -> Result<Arc<KeyReader>, LockError> {
+        let transport: Box<dyn DbReconnect + Send> = Box::new(Arc::clone(reconnect));
+        Ok(Arc::new(KeyReader {
+            source: Arc::new(DatabaseKeySource {
+                stores,
+                reconnect: Arc::clone(reconnect),
+                hook: Arc::<DbFailureAlerts>::clone(&self.failure_alerts),
+                jitter: SystemJitter::try_new()?,
+                tasks: tasks.clone(),
+                deprecated: Arc::new(Mutex::new(DeprecatedKeyCache::default())),
             }),
-            jitter: SystemJitter::try_new()?,
+            reconnect: Some(Arc::new(AsyncMutex::new(transport))),
+            gate: Arc::new(LoopBoundSemaphore {
+                value: limits.max_concurrency,
+                slot: Mutex::new(None),
+            }),
+            tracker: Arc::new(build::tracker()),
             tasks: tasks.clone(),
-            deprecated: Arc::new(Mutex::new(DeprecatedKeyCache::default())),
-        }),
-        reconnect: None,
-        gate: Arc::new(LoopBoundSemaphore {
-            value: state.config.sections.database_failures.max_concurrency,
-            slot: Mutex::new(None),
-        }),
-        tracker: Arc::new(build::tracker()),
-        tasks: tasks.clone(),
-        default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
-    })
+            default_deadline_seconds: limits.deadline_seconds,
+        }))
+    }
 }
 
 fn install_identity_ports(

@@ -2,26 +2,32 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use betterlite_db::auth_reconnect::clock::SystemClock;
+use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
+use betterlite_db::auth_reconnect::settings::ReconnectSettings;
+use betterlite_db::combined_key_read::error::{DatabaseFailure, KeyReadError};
 use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
 use betterlite_db::combined_key_read::ports::{FailureHook, HookFuture, KeyFailureHook};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_refresh::handle::{PoolProvider as _, PoolTransport};
+use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::migration_ledger::lock::SystemJitter;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::postgres_store::diagnostics::DriverError;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use chrono::{TimeDelta, Utc};
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
 use tokio_util::task::TaskTracker;
 
-use super::DatabaseKeySource;
+use super::{DatabaseKeySource, ReadFailures};
 use crate::auth_key_lookup::reader::KeySource as _;
 
 const LIVE_KEY: &str = "sk-source-live";
@@ -42,13 +48,13 @@ struct Environment {
 }
 
 struct Database {
-    pool: Pool,
-    _fixture: PostgresFixture,
+    pool: Arc<NativePool>,
+    fixture: PostgresFixture,
 }
 
 impl Database {
     async fn execute(&self, sql: &str, parameters: &[&(dyn ToSql + Sync)]) {
-        let client = self.pool.get().await.expect("a pooled client");
+        let client = self.pool.session().await.expect("a pooled client");
         client
             .execute(sql, parameters)
             .await
@@ -64,6 +70,53 @@ impl KeyFailureHook for NoHook {
     }
 }
 
+#[derive(Default)]
+struct Alerts(Mutex<Vec<String>>);
+
+impl KeyFailureHook for Alerts {
+    fn schedule(&self, hook: FailureHook) -> HookFuture {
+        self.0.lock().unwrap().push(hook.message);
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn later_data_failure_clears_the_transport_fault_and_both_alerts_run() {
+    let database = database().await;
+    let client = database.pool.session().await.unwrap();
+    let driver = client
+        .batch_execute("DO $$ BEGIN RAISE EXCEPTION 'lost' USING ERRCODE = '08006'; END; $$;")
+        .await
+        .unwrap_err();
+    assert_eq!(driver.code().unwrap().code(), "08006");
+    let alerts = Alerts::default();
+    let failures = ReadFailures {
+        hook: &alerts,
+        driver: Mutex::new(None),
+    };
+    let hook = |failure: KeyReadError| FailureHook {
+        call_type: "get_data",
+        message: failure.class().to_owned(),
+        traceback: String::new(),
+        duration: Duration::ZERO,
+        failure,
+    };
+    let transport = DatabaseFailure::Driver(Arc::new(DriverError { driver }));
+    failures
+        .schedule(hook(KeyReadError::Database(transport)))
+        .await;
+    assert!(failures.driver.lock().unwrap().is_some());
+    failures.schedule(hook(KeyReadError::MissingToken)).await;
+    assert!(matches!(
+        failures.into_error(KeyReadError::MissingToken),
+        KeyReadError::MissingToken
+    ));
+    assert_eq!(
+        alerts.0.into_inner().unwrap(),
+        ["database", "missing_token"]
+    );
+}
+
 async fn database() -> Database {
     let url = Environment::parse_from(["auth-key-source-tests"])
         .url
@@ -75,22 +128,13 @@ async fn database() -> Database {
         .resolve()
         .await
         .expect("a provisioned database");
-    let manager = Manager::new(
-        fixture
-            .options
-            .url
-            .expose_secret()
-            .parse()
-            .expect("a database url"),
-        NoTls,
-    );
-    let pool = Pool::builder(manager)
-        .max_size(2)
-        .build()
+    let transport = PoolTransport { max_size: Some(2) };
+    let pool = NativePoolProvider
+        .build(&fixture.options.url, Some(&transport))
         .expect("a database pool");
     Database {
-        pool,
-        _fixture: fixture,
+        pool: Arc::new(pool),
+        fixture,
     }
 }
 
@@ -98,30 +142,72 @@ fn cache() -> Arc<Mutex<DeprecatedKeyCache>> {
     Arc::new(Mutex::new(DeprecatedKeyCache::default()))
 }
 
-fn store_of(database: &Database) -> Arc<PostgresStore> {
-    Arc::new(PostgresStore {
-        pool: Some(database.pool.clone()),
-    })
-}
-
-fn key_source(
-    database: &Database,
-    deprecated: Arc<Mutex<DeprecatedKeyCache>>,
-) -> DatabaseKeySource {
-    source_over(RoutedStores::writer_only(store_of(database)), deprecated)
-}
-
-fn source_over(
-    stores: RoutedStores,
-    deprecated: Arc<Mutex<DeprecatedKeyCache>>,
-) -> DatabaseKeySource {
+fn key_source(writer: &Database, deprecated: Arc<Mutex<DeprecatedKeyCache>>) -> DatabaseKeySource {
+    let stores = RoutedStores::writer_only(Arc::new(writer.pool.store()));
+    let engine = ServingEngine {
+        pool: Arc::clone(&writer.pool),
+        availability: Arc::clone(&stores.availability),
+        reader: None,
+    };
     DatabaseKeySource {
         stores,
+        reconnect: Arc::new(ServingReconnect::new(
+            engine,
+            ReconnectSettings::default(),
+            Arc::new(SystemClock),
+            Some(writer.fixture.options.url.clone()),
+        )),
         hook: Arc::new(NoHook),
         jitter: SystemJitter::try_new().expect("a seeded jitter"),
         tasks: TaskTracker::new(),
         deprecated,
     }
+}
+
+// Sequence updates survive the failed statement, so a retry on the stale session cannot return the key.
+const STALE_PLAN: &str = r#"
+CREATE SEQUENCE key_reads;
+CREATE SEQUENCE stale_backend;
+CREATE FUNCTION fresh_session() RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    IF nextval('key_reads') = 1 THEN
+        PERFORM setval('stale_backend', pg_backend_pid());
+        RAISE EXCEPTION 'cached plan must not change result type';
+    END IF;
+    RETURN pg_backend_pid() <> (SELECT last_value FROM stale_backend);
+END;
+$$;
+ALTER TABLE "LiteLLM_VerificationToken" RENAME TO original_tokens;
+CREATE VIEW "LiteLLM_VerificationToken" AS SELECT * FROM original_tokens WHERE fresh_session();
+"#;
+
+#[tokio::test]
+async fn key_source_recreates_a_stale_plan_through_the_serving_reconnect() {
+    let database = database().await;
+    let stored = hash_token(LIVE_KEY);
+    database.execute(INSERT_KEY, &[&stored, &USER_ID]).await;
+    let pool = &database.pool;
+    let client = pool.session().await.unwrap();
+    client.batch_execute(STALE_PLAN).await.unwrap();
+    drop(client);
+    let source = key_source(&database, cache());
+    // A healthy probe starts the cooldown that only the observed stale generation can bypass.
+    assert!(source.reconnect.reconnect("initial probe", None).await);
+    assert_eq!(pool.observe().generation, 0);
+    let view = source
+        .read_key(&stored, false, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.token.user_id.as_deref(), Some(USER_ID));
+    assert_eq!(view.token.token.unwrap().expose_secret(), stored.as_str());
+    assert_eq!(pool.observe().generation, 1);
+    let fresh = pool.session().await.unwrap();
+    let reads = fresh
+        .query_one("SELECT last_value FROM key_reads", &[])
+        .await
+        .unwrap();
+    assert_eq!(reads.get::<_, i64>(0), 2);
 }
 
 #[tokio::test]
@@ -211,12 +297,8 @@ async fn key_source_reads_the_replica_and_check_db_only_reads_the_writer() {
     let hashed = hash_token(LIVE_KEY);
     writer.execute(INSERT_KEY, &[&hashed, &"writer-user"]).await;
     reader.execute(INSERT_KEY, &[&hashed, &"reader-user"]).await;
-    let stores = RoutedStores {
-        writer: store_of(&writer),
-        reader: store_of(&reader),
-        availability: Arc::new(Availability::default()),
-    };
-    let source = source_over(stores.clone(), cache());
+    let mut source = key_source(&writer, cache());
+    source.stores.reader = Arc::new(reader.pool.store());
     let routed = source.read_key(&hashed, false, None).await.unwrap();
     assert_eq!(
         routed.unwrap().token.user_id.as_deref(),
@@ -227,7 +309,8 @@ async fn key_source_reads_the_replica_and_check_db_only_reads_the_writer() {
         pinned.unwrap().token.user_id.as_deref(),
         Some("writer-user")
     );
-    stores
+    source
+        .stores
         .availability
         .reader_unavailable
         .store(true, Ordering::SeqCst);

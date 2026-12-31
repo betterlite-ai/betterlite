@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
+use betterlite_auth::agent_access::reads::HumanSources as _;
 use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
@@ -32,10 +34,14 @@ use tokio_postgres::types::ToSql;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use super::compose::compose;
+use super::error::InstallError;
 use super::{InstalledKeys, Slot};
+use crate::app::agents::services::AgentServices;
+use crate::app::mcp::state::McpState;
 use crate::auth::master_database_auth::DatabaseTeams;
 use crate::routes;
-use crate::routes::tests::{ReplicaPair, state_for, state_over};
+use crate::routes::tests::{ReplicaPair, executor_and_shared, state_for, state_over};
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 
@@ -513,6 +519,109 @@ async fn no_database_installs_nothing() {
         r#"{"error":{"message":"No connected db.","type":"no_db_connection","param":null,"code":"400"}}"#
     );
     assert!(Slot::composed(&state.auth_key_lookup).is_none());
+}
+
+#[tokio::test]
+async fn a_store_without_its_reconnect_cannot_install_key_auth() {
+    let settings = shared_config();
+    let (executor, mut shared) = executor_and_shared(&settings, BTreeMap::new(), None);
+    assert!(shared.db.is_some());
+    shared.db_reconnect = None;
+    let state = Arc::new(ServerState::new(
+        &settings,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    let result = compose(&state, &state.auth_key_lookup.tasks);
+    assert!(matches!(result, Err(InstallError::NoDatabase)));
+    assert!(state.identity_store.store().is_none());
+    assert!(Slot::install(&state).await.is_none());
+}
+
+#[tokio::test]
+async fn agent_and_mcp_readers_use_the_serving_database_and_auth_timeouts() {
+    let fixture = database().await;
+    seed(&fixture, &[member_key()]).await;
+    let mut settings = config(Some(&fixture.options.url));
+    settings.sections.auth_reconnect.auth_timeout = Duration::from_secs(7);
+    settings.sections.auth_reconnect.auth_lock_timeout = Duration::from_millis(250);
+    let state = state_for(&settings);
+    let services = AgentServices::new(&settings, &state.shared);
+    let key = member_key();
+    let hash = SecretString::from(hash_token(key.token));
+    let auth = services
+        .access
+        .humans
+        .reload_admitted_key(&hash, true)
+        .await
+        .unwrap();
+    assert_eq!(key_identity(&auth).user_id.as_deref(), Some(key.user_id));
+    let mcp = McpState::shared(&state);
+    let callers = mcp.identity.callers.as_ref().unwrap();
+    let keys = &callers.bridge.subjects.store.key_lookups;
+    let reader = keys.reader.as_ref().unwrap();
+    let view = reader
+        .fetch(hash.expose_secret(), false, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.token.user_id.as_deref(), Some(key.user_id));
+    let client = reader.reconnect.as_ref().unwrap().lock().await;
+    assert_eq!(client.reconnect_timeout_seconds(), Some(7.0_f64));
+    assert_eq!(client.reconnect_lock_timeout_seconds(), Some(0.25_f64));
+    drop(client);
+    fixture.close_async().await.unwrap();
+}
+
+// A single fault recovers within get_data. Only an outage across all three attempts reaches the auth reconnect.
+const TRANSPORT_FAILURES: &str = r#"
+CREATE SEQUENCE key_reads;
+CREATE FUNCTION read_key() RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    IF nextval('key_reads') IN (1, 3, 4, 5) THEN
+        RAISE EXCEPTION 'transient database failure' USING ERRCODE = '08006';
+    END IF;
+    RETURN true;
+END;
+$$;
+ALTER TABLE "LiteLLM_VerificationToken" RENAME TO original_tokens;
+CREATE VIEW "LiteLLM_VerificationToken" AS SELECT * FROM original_tokens WHERE read_key();
+"#;
+
+#[tokio::test]
+async fn composed_key_read_retries_a_transport_fault_through_the_shared_reconnect() {
+    let fixture = database().await;
+    seed(&fixture, &[member_key()]).await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let client = state.shared.db.as_ref().unwrap().session().await.unwrap();
+    client.batch_execute(TRANSPORT_FAILURES).await.unwrap();
+    let reconnect = state.shared.db_reconnect.as_ref().unwrap();
+    let unavailable = &reconnect.policy.engine().availability.writer_unavailable;
+    unavailable.store(true, Ordering::SeqCst);
+    let keys = Slot::install(&state).await.unwrap();
+    let key = member_key();
+    let first = keys.authenticate(key.token).await.unwrap();
+    assert_eq!(first.hashed_token, hash_token(key.token));
+    let counter = "SELECT last_value FROM key_reads";
+    let reads = client.query_one(counter, &[]).await.unwrap();
+    assert_eq!(reads.get::<_, i64>(0), 2);
+    assert!(unavailable.load(Ordering::SeqCst));
+    let installed = Slot::composed(&state.auth_key_lookup).unwrap();
+    installed
+        .invalidation
+        .auth
+        .delete_sync(&first.hashed_token)
+        .unwrap();
+    let recovered = keys.authenticate(key.token).await.unwrap();
+    assert_eq!(
+        key_identity(&recovered.auth).user_id.as_deref(),
+        Some(key.user_id)
+    );
+    assert!(!unavailable.load(Ordering::SeqCst));
+    let total = client.query_one(counter, &[]).await.unwrap();
+    assert_eq!(total.get::<_, i64>(0), 6);
+    drop(client);
+    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
