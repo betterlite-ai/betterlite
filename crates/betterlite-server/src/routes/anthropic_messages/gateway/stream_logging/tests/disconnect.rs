@@ -262,6 +262,7 @@ async fn stream_logging_a_stalled_reader_cannot_hold_the_pump_past_its_deadline(
     advance(Duration::from_secs(29)).await;
     tokio::task::yield_now().await;
     assert_eq!(registry.sizes().live_pumps, 1);
+    assert_eq!(registry.sizes().detached_drains, 0);
     assert_eq!(runtime.messages_worker.stats().accepted, 0);
     advance(Duration::from_secs(2)).await;
     tokio::task::yield_now().await;
