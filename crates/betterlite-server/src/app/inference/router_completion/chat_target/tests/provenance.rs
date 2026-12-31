@@ -716,7 +716,7 @@ router_settings:
     upstream.finish().unwrap();
 }
 
-fn named_request(model: &str) -> RequestMap {
+pub(super) fn named_request(model: &str) -> RequestMap {
     let mut request = chat_request();
     request.insert("model".to_owned(), Json::Text(model.to_owned()));
     request

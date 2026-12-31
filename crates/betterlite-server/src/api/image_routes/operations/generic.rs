@@ -52,6 +52,16 @@ pub(super) async fn send(
     if matches!(request.config, ImageGenerationConfigTag::EdenAi) {
         return eden_image(operations, request).await;
     }
+    if matches!(request.config, ImageGenerationConfigTag::RunwayMl(_)) {
+        return runway::send(operations, request).await;
+    }
+    send_configured(operations, request).await
+}
+
+async fn send_configured(
+    operations: &RouteImageOperations<'_>,
+    request: &GenericRequest<'_>,
+) -> Result<BranchAnswer, Box<RawException>> {
     if let ImageGenerationConfigTag::FalAi(model) = &request.config {
         let config = fal::resolve(operations, request, model).await?;
         return generated(operations, request, &config).await;
@@ -59,9 +69,6 @@ pub(super) async fn send(
     if matches!(request.config, ImageGenerationConfigTag::Stability(_)) {
         let config = stability::resolved_config(operations, request).await?;
         return generated(operations, request, &config).await;
-    }
-    if matches!(request.config, ImageGenerationConfigTag::RunwayMl(_)) {
-        return runway::send(operations, request).await;
     }
     if matches!(request.config, ImageGenerationConfigTag::Recraft(_)) {
         let config = recraft::resolved_config(operations, request).await?;

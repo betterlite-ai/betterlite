@@ -55,7 +55,7 @@ use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use crate::state::shared::{
-    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
+    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis, StrategiesSlot,
 };
 
 impl Clone for SharedRedis {
@@ -95,6 +95,7 @@ pub struct StartupOutputs {
     pub guardrails: SharedGuardrails,
     pub policies: Arc<PolicyRuntime>,
     pub router: Arc<RouterHandle>,
+    pub strategies: StrategiesSlot,
     pub credentials: Arc<CredentialRegistry>,
     pub periodic_reloads: Arc<PeriodicReloads>,
     pub model_reconcile_lock: ModelReconcileLock,

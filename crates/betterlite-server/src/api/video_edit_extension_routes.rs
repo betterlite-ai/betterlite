@@ -136,7 +136,7 @@ impl Call<'_> {
             return input::prepare(self.parts, body, self.job, None);
         };
         let resolve = |id: &str| {
-            view.resolve(id)
+            view.resolve_model_name(id)
                 .inspect_err(|error| tracing::warn!(%error, "video model lookup failed"))
                 .ok()
                 .flatten()

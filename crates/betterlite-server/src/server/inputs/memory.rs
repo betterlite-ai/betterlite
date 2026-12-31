@@ -136,6 +136,7 @@ impl StartupOutputs {
             proxy_logging: values.services.proxy_logging,
             callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
             router: values.router,
+            strategies: Arc::default(),
             credentials: Arc::default(),
             periodic_reloads: values.periodic_reloads,
             model_reconcile_lock: ModelReconcileLock::default(),
