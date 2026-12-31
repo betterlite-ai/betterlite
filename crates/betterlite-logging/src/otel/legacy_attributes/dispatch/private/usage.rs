@@ -79,13 +79,20 @@ fn detail_counts(value: &OtelModelValue) -> Option<OtelModelValue> {
         let Some(cache) = fields.get(name) else {
             continue;
         };
-        if let Some(breakdown) = cache.as_object() {
-            details.insert(
-                name.to_owned(),
-                OtelModelValue::Object(counters(breakdown, keys)),
-            );
-        } else if matches!(cache, OtelModelValue::Null(())) {
-            details.insert(name.to_owned(), OtelModelValue::Null(()));
+        match cache {
+            OtelModelValue::Object(breakdown) => {
+                details.insert(
+                    name.to_owned(),
+                    OtelModelValue::Object(counters(breakdown, keys)),
+                );
+            }
+            OtelModelValue::Null(()) => {
+                details.insert(name.to_owned(), OtelModelValue::Null(()));
+            }
+            OtelModelValue::Bool(_)
+            | OtelModelValue::Number(_)
+            | OtelModelValue::String(_)
+            | OtelModelValue::Array(_) => {}
         }
     }
     Some(OtelModelValue::Object(details))
