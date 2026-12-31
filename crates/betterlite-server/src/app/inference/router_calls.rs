@@ -1,4 +1,5 @@
 mod assistants;
+pub(crate) mod audio_executors;
 mod batch_calls;
 pub mod batch_cancel;
 pub mod batch_create;
@@ -41,6 +42,7 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
+use self::audio_executors::{AudioExecutor, audio_executors};
 use self::batch_calls::batch_calls;
 use self::containers::container_sdk;
 use self::decisions::executors::decisions_executors;
@@ -73,6 +75,7 @@ pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 #[derive(Clone)]
 pub struct RouterCalls {
+    pub(crate) audio: Arc<AudioExecutor>,
     pub batch: Arc<RouterBatchCalls>,
     pub completion: Arc<RouterCompletion>,
     pub containers: Arc<dyn ContainerSdk>,
@@ -135,16 +138,15 @@ fn assemble(
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let AssembledCompletion {
-        completion,
-        summary,
-    } = assembled;
+    let completion = assembled.completion;
     let ports = call_ports(state, seam, &completion)?;
     let containers = container_sdk(state);
     let mut listed = container_executors(&containers);
     listed.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     listed.extend(decisions_executors(&decisions));
+    let (audio, media) = audio_executors(state, seam)?;
+    listed.extend(media);
     listed.extend(executors);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
@@ -152,16 +154,17 @@ fn assemble(
             .map_err(RouterCallsError::Executors)?,
     );
     // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    summary.bind_generic(&generic);
+    assembled.summary.bind_generic(&generic);
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
-    let embedding = cache_executor(state, seam);
+    let embedding = cache_executor(state, seam, &audio.picker);
     let semantic = single_calls(
         &ports,
         vec![(String::from("aembedding"), Arc::clone(&embedding))],
     )?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {
+        audio,
         batch: Arc::new(batch),
         completion: Arc::new(completion),
         containers,
@@ -176,21 +179,29 @@ fn assemble(
     })
 }
 
-fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
-    let executor = &seam.calls.executor;
-    let runtimes = state.embedding_runtimes();
+fn deployment_target(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<ChatTarget> {
     let rows = Arc::new(RowInputs::new(
         seam.config,
         state.shared.environment.clone(),
-        Arc::clone(&executor.model_cost),
-        Arc::clone(runtimes.azure),
+        Arc::clone(&seam.calls.executor.model_cost),
+        Arc::clone(state.embedding_runtimes().azure),
     ));
-    let direct = DirectEmbedding::new(state, Arc::clone(&rows));
-    let deployments = Arc::new(ChatTarget {
+    Arc::new(ChatTarget {
         client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
         rows,
         leg: Leg::Async,
-    });
+    })
+}
+
+fn cache_executor(
+    state: &ServerState,
+    seam: &RouterSeam<'_>,
+    picker: &Arc<ChatTarget>,
+) -> Arc<dyn GenericCallExecutor> {
+    let executor = &seam.calls.executor;
+    let runtimes = state.embedding_runtimes();
+    let direct = DirectEmbedding::new(state, Arc::clone(&picker.rows));
+    let deployments = Arc::clone(picker);
     let calls = embedding_calls(
         Arc::clone(executor),
         state.shared.cache_reinit.deps.vertex.clone(),

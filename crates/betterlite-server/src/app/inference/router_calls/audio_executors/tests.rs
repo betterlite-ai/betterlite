@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_http_fixture::reply::reply;
@@ -8,8 +9,9 @@ use betterlite_sdk::router_call_contract::{
     GenericCallExecutor as _, GenericOutcome, GenericRequest,
 };
 
-use super::{installed, json_request, proxy_seam};
+use super::{EMBED_CONFIG, installed, json_request, proxy_seam};
 use crate::app::inference::router_calls::audio_executors::audio_executors;
+use crate::app::inference::router_calls::audio_executors::handoff::UploadHandoff;
 
 #[tokio::test]
 async fn audio_executors_use_startup_id() {
@@ -30,7 +32,7 @@ async fn audio_executors_use_startup_id() {
     ));
     let (_audio, entries) = audio_executors(&state, &proxy_seam(&state).unwrap()).unwrap();
     let [(speech, executor), (transcription, _)] = entries.as_slice() else {
-        panic!("expected both audio executors")
+        panic!("expected both audio executors");
     };
     assert_eq!(speech, "aspeech");
     assert_eq!(transcription, "atranscription");
@@ -44,7 +46,7 @@ async fn audio_executors_use_startup_id() {
     };
     let answer = executor.call(request).await.unwrap();
     let GenericOutcome::Bytes(bytes) = answer else {
-        panic!("expected the speech bytes")
+        panic!("expected the speech bytes");
     };
     assert_eq!(bytes, b"ID3");
     let sent = upstream.finish().unwrap();
@@ -55,7 +57,7 @@ async fn audio_executors_use_startup_id() {
 
 #[tokio::test]
 async fn audio_executors_missing_upload() {
-    let state = installed(super::EMBED_CONFIG);
+    let state = installed(EMBED_CONFIG);
     let (audio, _entries) = audio_executors(&state, &proxy_seam(&state).unwrap()).unwrap();
     let result = audio
         .call(GenericRequest {
@@ -66,8 +68,22 @@ async fn audio_executors_missing_upload() {
         })
         .await;
     let Err(failure) = result else {
-        panic!("no upload registered")
+        panic!("no upload registered");
     };
     assert!(failure.to_string().contains("upload"));
     assert_eq!(failure.class().metadata().status_code, 500);
+}
+
+#[test]
+fn audio_executors_release_slot() {
+    let slots = UploadHandoff::default();
+    let fields = json_request(r#"{"voice":{"voice_id":"named"}}"#);
+    let held = slots.register("one", None, &fields).unwrap();
+    assert!(slots.register("one", None, &fields).is_err());
+    let active = slots.get("one").unwrap();
+    assert!(Arc::ptr_eq(&active, &held.media));
+    drop(held);
+    assert!(slots.get("one").is_none());
+    let next = slots.register("one", None, &fields).unwrap();
+    assert!(!Arc::ptr_eq(&active, &next.media));
 }
