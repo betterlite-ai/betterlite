@@ -1,4 +1,3 @@
-use crate::prepared::body::headers::CallerHeaders as _;
 use std::collections::BTreeMap;
 use std::io::Error as IoError;
 
@@ -16,11 +15,12 @@ use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::text_completion_execution::http::headers::{HeaderSecret, Headers};
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use betterlite_tokenizer::engine::Engine;
 use chrono::Utc;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use serde_json::Error as JsonError;
 use uuid::Uuid;
 
@@ -40,7 +40,7 @@ use crate::anthropic_dispatch::native::{ClientHandle, Counter, Reply};
 use crate::operation::OperationError;
 use crate::prepared::body::{chat_request_fields, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, Upstream};
+use crate::prepared::{PreparedRequest, TextHeaders, Upstream};
 
 // The request's messages and remaining fields, taken apart once so no held borrow ties the walk to them.
 pub(crate) struct Request {
@@ -67,8 +67,18 @@ pub(crate) async fn execute(
         .and_then(serde_json::from_value)
         .map_err(|source| OperationError::Encode { source })?;
     let chat_request = &inner.chat.request;
-    let entries = chat_request.caller_entries().map_err(supplied_error)?;
-    let supplied_headers = live_credentials::caller_headers(entries)
+    let entries = chat_request
+        .supplied_header_entries()
+        .map_err(supplied_error)?;
+    let protected = if let Some(text) = TextHeaders::current() {
+        text.merged.clone()
+    } else {
+        entries
+            .into_iter()
+            .map(|(key, value)| (key, HeaderSecret(SecretString::from(value))))
+            .collect()
+    };
+    let supplied_headers = live_credentials::caller_headers(protected)
         .map_err(|source| supplied_error(JsonError::io(IoError::other(source))))?;
     let request = Request {
         messages,
