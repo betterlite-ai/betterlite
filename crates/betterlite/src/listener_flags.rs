@@ -104,7 +104,7 @@ fn granian_path(path: &Path) -> PathBuf {
             Component::CurDir => {}
             // pathlib preserves exactly two leading slashes on POSIX.
             Component::RootDir if bytes.starts_with(b"//") && !bytes.starts_with(b"///") => {
-                normalized.push("//");
+                normalized = PathBuf::from("//");
             }
             Component::Prefix(_)
             | Component::RootDir
