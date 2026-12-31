@@ -24,6 +24,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::resolve::credentials_with_provider as resolve_credentials;
+use betterlite_router::deployment_credentials::resolve::selected_credentials;
+use betterlite_router::deployment_credentials::selection::SelectedDeployment;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
@@ -95,10 +97,17 @@ pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box
     let router = shared.router.get().ok_or_else(unavailable)?;
     let catalog = router.catalog_snapshot();
     catalog.id_index.get(id).ok_or_else(unavailable)?;
+    let selected = credential_deployment(&catalog, id, None).map_err(|error| failed(&error))?;
+    selected_fields(shared, &selected.ok_or_else(unavailable)?)
+}
+
+pub(crate) fn selected_fields(
+    shared: &Shared,
+    selected: &SelectedDeployment,
+) -> Result<JsonObject, Box<ProxyException>> {
     let entries = request_setup::snapshot(&shared.credentials.credential_list());
-    let resolved =
-        resolve_credentials(&catalog, id, None, &entries).map_err(|error| failed(&error))?;
-    let mut fields = resolved.ok_or_else(unavailable)?.fields;
+    let resolved = selected_credentials(selected, &entries).map_err(|error| failed(&error))?;
+    let mut fields = resolved.fields;
     if let Some(Json::Object(account)) = fields.get("vertex_credentials") {
         let document = dumps_object(account);
         fields.insert("vertex_credentials".to_owned(), Json::Text(document));
@@ -107,12 +116,20 @@ pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box
 }
 
 pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<bool, Box<ProxyException>> {
-    const LEGACY: &str = "allow_legacy_cloud_file_ids";
     let Some(id) = pins.values.remove(SLOT) else {
         return Ok(false);
     };
     let mut fields = vertex_fields(shared, id.expose_secret())?;
-    CredentialParams::project(&fields).map_err(|error| failed(&error))?;
+    fields.shift_remove("model");
+    let resolved = file_credentials(&mut fields)?;
+    pins.values.retain(|name, _| name == "model");
+    pins.values.extend(resolved.values);
+    Ok(true)
+}
+
+pub(crate) fn file_credentials(fields: &mut JsonObject) -> Result<Trusted, Box<ProxyException>> {
+    const LEGACY: &str = "allow_legacy_cloud_file_ids";
+    CredentialParams::project(fields).map_err(|error| failed(&error))?;
     for key in [
         "extra_headers",
         "custom_endpoint",
@@ -142,10 +159,8 @@ pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<bool, Box
         };
         *value = Json::Text(text);
     }
-    fields.shift_remove("model");
-    pins.values.retain(|name, _| name == "model");
-    pins.values.extend(trusted_snapshot(&fields).values);
-    Ok(true)
+    fields.shift_remove(SLOT);
+    Ok(trusted_snapshot(fields))
 }
 
 pub(crate) fn failed(error: &dyn Display) -> ProxyException {

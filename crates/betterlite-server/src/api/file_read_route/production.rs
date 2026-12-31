@@ -50,20 +50,18 @@ pub(crate) mod catalog;
 pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn state(config: &Config, shared: &Shared, redactor: Arc<Redactor>) -> ProductionState {
-    // LiteLLM leaves llm_router None when the model list is empty, and every router-based branch answers for that
-    let catalog = (!config.model_list.is_empty()).then(|| {
-        Arc::new(ConfigCatalog {
-            config: config.clone(),
-        })
-    });
+pub(crate) fn state(config: &Config, live: &Arc<Shared>, redact: Arc<Redactor>) -> ProductionState {
     FileReadState {
         pre_call: Arc::new(PreCallStep::<ReadKey>::standalone(
             PreCallSettings::default(),
-            redactor,
+            redact,
         )),
-        sdk: Arc::new(server_sdk(config, shared)),
-        catalog,
+        sdk: Arc::new(server_sdk(config, live)),
+        catalog: Some(Arc::new(ConfigCatalog {
+            config: Arc::new(config.clone()),
+            metadata: None,
+            shared: Arc::clone(live),
+        })),
         grants: Arc::new(ConfigGrants {
             max_recurse_depth: config.sections.database_reencryption.max_recurse_depth,
         }),
@@ -114,7 +112,7 @@ pub(super) enum ServerReadError {
 }
 
 pub(super) struct ServerReadDispatch {
-    vertex: CredentialCache,
+    pub(super) vertex: CredentialCache,
     environment: BTreeMap<String, String>,
     config: Config,
     files: FilesApi<ProxiedClient>,
