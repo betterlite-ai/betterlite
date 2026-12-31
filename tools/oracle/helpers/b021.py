@@ -10,6 +10,11 @@ _JSON: Final = TypeAdapter(JsonValue)
 _KWARGS: Final = TypeAdapter(dict[str, JsonValue])
 
 
+class Routed(TypedDict):
+    model: str
+    messages: list[dict[str, JsonValue]] | None
+
+
 class Turn(TypedDict):
     model: str
     request_kwargs: dict[str, JsonValue]
@@ -21,6 +26,9 @@ class Input(TypedDict):
     model_list: list[dict[str, JsonValue]]
     turns: list[Turn]
     mode: Literal["sequential", "attempts", "concurrent", "cancel_first"]
+
+
+_ROUTED: Final = TypeAdapter(Routed)
 
 
 class Outcome(TypedDict):
@@ -45,8 +53,9 @@ async def attempt(router: Router, turn: Turn, request_kwargs: dict[str, JsonValu
         outcome["status"] = error.status_code
         response = None
     if response is not None:
-        outcome["model"] = response.model
-        outcome["messages_kept"] = response.messages == turn["messages"]
+        routed = _ROUTED.validate_json(response.model_dump_json())
+        outcome["model"] = routed["model"]
+        outcome["messages_kept"] = routed["messages"] == turn["messages"]
     outcome["request_kwargs"] = _JSON.validate_json(json.dumps(kwargs))
     return outcome
 
