@@ -211,3 +211,65 @@ async fn a_fastest_response_that_is_not_a_bool_answers_a_400_naming_it() {
     assert_eq!(failure.message, "fastest_response must be a boolean");
     assert!(batch.untouched());
 }
+
+fn fan_out(names: usize, lists: Option<usize>, fastest: bool) -> JsonMap {
+    let model = (0..names)
+        .map(|index| format!("m{index}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut data = chat_body(&model);
+    if let Some(count) = lists {
+        let list = data.get("messages").cloned().unwrap();
+        data.insert("messages".to_owned(), JsonValue::Array(vec![list; count]));
+    }
+    data.insert("fastest_response".to_owned(), JsonValue::Bool(fastest));
+    data
+}
+
+#[rstest]
+#[case::names_at_the_limit(100, None, false)]
+#[case::names_times_lists_at_the_limit(2, Some(50), false)]
+#[case::fastest_counts_names_only(2, Some(51), true)]
+#[case::fastest_names_at_the_limit(100, None, true)]
+#[case::an_empty_messages_list_is_one_list(100, Some(0), false)]
+#[tokio::test]
+async fn a_fan_out_up_to_the_limit_reaches_the_router(
+    #[case] names: usize,
+    #[case] lists: Option<usize>,
+    #[case] fastest: bool,
+) {
+    let batch = FakeBatch::default();
+    let outcome = chat_batch(&fan_out(names, lists, fastest), &batch)
+        .await
+        .unwrap();
+    assert!(outcome.is_some());
+    assert!(!batch.untouched());
+}
+
+#[rstest]
+#[case::names_over_the_limit(101, None, false, 101)]
+#[case::names_times_lists_over_the_limit(2, Some(51), false, 102)]
+#[case::fastest_names_over_the_limit(101, None, true, 101)]
+#[tokio::test]
+async fn a_fan_out_over_the_limit_answers_a_400_before_the_router(
+    #[case] names: usize,
+    #[case] lists: Option<usize>,
+    #[case] fastest: bool,
+    #[case] calls: usize,
+) {
+    let batch = FakeBatch::default();
+    let Err(error) = chat_batch(&fan_out(names, lists, fastest), &batch).await else {
+        panic!("a fan-out over the limit is refused");
+    };
+    assert_eq!(error.status(), 400);
+    let MessagesCallError::Call(failure) = &error else {
+        panic!("the refusal is a call failure");
+    };
+    assert_eq!(failure.param.as_deref(), Some("model"));
+    assert_eq!(failure.error_type.as_deref(), Some("invalid_request_error"));
+    assert_eq!(
+        failure.message,
+        format!("the request asks for {calls} batch calls; the maximum is 100")
+    );
+    assert!(batch.untouched());
+}

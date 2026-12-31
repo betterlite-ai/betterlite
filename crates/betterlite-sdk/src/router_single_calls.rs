@@ -125,17 +125,18 @@ impl RouterSingleCalls {
         }
     }
 
-    // Router.abatch_completion: one acompletion per model, or one per (message list, model) pair.
+    // Router.abatch_completion: one acompletion per model, or one per (message list, model) pair, each with the call's logging object and key.
     pub async fn abatch_completion(
         &self,
         models: &[String],
         messages: Json,
         request: &RequestMap,
+        scope: &AttemptScope,
     ) -> Result<BatchAnswers, GenericError> {
         match message_lists(messages)? {
             MessageLists::Single(items) => {
                 let lists = [Json::List(items)];
-                let answers = batch_calls(self, models, &lists, request).await;
+                let answers = batch_calls(self, models, &lists, request, scope).await;
                 let mapped = answers
                     .into_iter()
                     .map(|(answer, _)| answer.map_err(|error| generic_from_router(error, None)))
@@ -143,7 +144,7 @@ impl RouterSingleCalls {
                 Ok(BatchAnswers::Single(mapped))
             }
             MessageLists::Grouped(lists) => {
-                let answers = batch_calls(self, models, &lists, request).await;
+                let answers = batch_calls(self, models, &lists, request, scope).await;
                 let mapped = answers
                     .into_iter()
                     .map(|(answer, index)| {

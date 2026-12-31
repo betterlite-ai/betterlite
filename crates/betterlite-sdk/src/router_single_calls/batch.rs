@@ -4,7 +4,7 @@ use futures_util::future::join_all;
 use super::{MESSAGES, MODEL, RouterSingleCalls};
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
-use crate::router_completion::types::{AsyncAnswer, RouterError};
+use crate::router_completion::types::{AsyncAnswer, AttemptScope, RouterError};
 
 // The two shapes Router.abatch_completion tells apart, an empty list counting as both.
 pub(super) enum MessageLists {
@@ -30,6 +30,7 @@ pub(super) async fn batch_calls(
     models: &[String],
     lists: &[Json],
     request: &RequestMap,
+    scope: &AttemptScope,
 ) -> Vec<(Result<AsyncAnswer, RouterError>, Option<usize>)> {
     let capacity = lists.len().saturating_mul(models.len());
     let mut pending = Vec::with_capacity(capacity);
@@ -39,7 +40,10 @@ pub(super) async fn batch_calls(
             single.insert(String::from(MODEL), Json::Text(model.clone()));
             single.insert(String::from(MESSAGES), messages.clone());
             pending.push(async move {
-                let answer = calls.completion.acompletion(single, None, None).await;
+                let answer = calls
+                    .completion
+                    .acompletion(single, scope.logging.as_ref(), scope.caller.as_deref())
+                    .await;
                 (answer, Some(index))
             });
         }
