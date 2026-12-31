@@ -1,4 +1,4 @@
-mod agent;
+pub(crate) mod agent;
 mod answers;
 mod direct;
 pub(crate) mod pipeline;

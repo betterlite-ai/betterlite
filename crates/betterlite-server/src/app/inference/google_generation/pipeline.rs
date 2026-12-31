@@ -1,4 +1,3 @@
-use betterlite_provider::ollama_chat::ids::RandomIds;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -10,7 +9,6 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
 
-use super::agent::AgentCompletion;
 use super::answers::{json_answer, stream_answer};
 use super::direct::DirectCall;
 use super::{GoogleGeneration, RouteKind};
@@ -22,7 +20,7 @@ use crate::api::llm_api_exception::{
 use crate::app::inference::json_tail::PipelineError;
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::failure_hook::ports::RequestStatus;
-use crate::messages_call::outcome::MessagesOutcome;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
@@ -129,23 +127,21 @@ impl GoogleGeneration {
     ) -> Result<MessagesOutcome, LlmApiFailure> {
         let route_type = <&'static str>::from(kind.route);
         let shared = &self.state.shared;
+        let dispatch: Arc<dyn MessagesDispatch> = Arc::new(DirectCall {
+            sdk_call: Arc::clone(&self.sdk_call),
+            entry: kind.entry,
+            logging,
+        });
         let agents = AgentRoute {
             services: self.state.jwt_team_authorization.agents.clone(),
             key: Some(key.clone()),
-            bridge: Arc::new(AgentCompletion(
-                Arc::clone(&self.sdk_call),
-                Arc::new(RandomIds),
-            )),
+            bridge: Arc::clone(&dispatch),
         };
         let routing = agents.routing(shared, route_type, Arc::clone(&self.generic), None);
         let steps = MessagesCallSteps::new(
             route_type,
             MessagesCallParts {
-                dispatch: Arc::new(DirectCall {
-                    sdk_call: Arc::clone(&self.sdk_call),
-                    entry: kind.entry,
-                    logging,
-                }),
+                dispatch,
                 routing,
                 read_through: None,
                 mock: self.state.config.sections.mock_testing_params,
