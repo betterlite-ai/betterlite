@@ -4,8 +4,10 @@ use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::config::ConfigRepository;
 use betterlite_db::resource_repository::credential::CredentialsRepository;
+use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_secrets::secret_codec::CipherSettings;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::access_group_models::postgres::PostgresModelGrants;
@@ -33,6 +35,7 @@ use crate::routes::model_create::{UnwiredModelCache, codec};
 pub(super) struct Ports<'db> {
     store: PostgresPatchStore<'db>,
     settings: ConfigRepository<'db>,
+    repository: ModelRepository<'db>,
     team_store: PostgresTeamModels<'db>,
     team_rows: WriterTeamRows,
     cache: UnwiredModelCache,
@@ -51,14 +54,12 @@ impl<'db> Ports<'db> {
         identity: CallerIdentity,
     ) -> Self {
         let client = database.client();
+        let (store, repository) = row_stores(client, &state.cipher);
         let (credentials, rename) = credential_stores(client);
         Self {
-            store: PostgresPatchStore::new(
-                Some(client),
-                redis_config_change_publisher::<TableError>(None),
-                codec(&state.cipher),
-            ),
+            store,
             settings: ConfigRepository::new(Some(client), false),
+            repository,
             team_store: PostgresTeamModels {
                 store: database.writer.as_ref(),
             },
@@ -100,7 +101,7 @@ impl<'db> Ports<'db> {
             .await
             .map(|row| row.map(|param| param.param_value));
         let (mut reload, before) =
-            SyncReload::prepare(&state.server.shared, state.database.as_ref(), &state.cipher);
+            SyncReload::prepare(&state.server.shared, Some(&self.repository));
         let write_access = self.write_access(state);
         let policy = self.policy(state);
         let sources = self.sources(state);
@@ -155,6 +156,26 @@ impl<'db> Ports<'db> {
             attribution: state.server.ptu_rollup.attribution.as_ref(),
         }
     }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn row_stores<'db>(
+    client: PrismaClient<'db>,
+    settings: &CipherSettings,
+) -> (PostgresPatchStore<'db>, ModelRepository<'db>) {
+    (
+        PostgresPatchStore::new(
+            Some(client),
+            redis_config_change_publisher::<TableError>(None),
+            codec(settings),
+        ),
+        ModelRepository::new(
+            Some(client),
+            redis_config_change_publisher::<TableError>(None),
+            None,
+            codec(settings),
+        ),
+    )
 }
 
 #[cfg_attr(test, mutants::skip)]

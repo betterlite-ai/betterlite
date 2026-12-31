@@ -7,9 +7,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::routes::model_create::codec;
 use crate::routes::tests::empty_config;
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::resource_repository::model::ModelRepository;
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_management::model_block::reload::WriteReload as _;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_reload::cache::ReconcileOutcome;
@@ -27,6 +31,7 @@ struct CountingSync {
     gate: ModelReconcileLock,
     calls: AtomicUsize,
     stalls: bool,
+    expected_evictions: usize,
 }
 
 impl DeploymentSyncPort for CountingSync {
@@ -37,7 +42,10 @@ impl DeploymentSyncPort for CountingSync {
     fn add_deployment_locked(&self) -> Pin<Box<dyn Future<Output = ReconcileOutcome> + Send + '_>> {
         Box::pin(async move {
             assert!(self.gate.try_lock().is_err());
-            assert_eq!(self.calls.fetch_add(1, Ordering::SeqCst), 1);
+            assert_eq!(
+                self.calls.fetch_add(1, Ordering::SeqCst),
+                self.expected_evictions
+            );
             if self.stalls {
                 pending::<()>().await;
             }
@@ -60,10 +68,13 @@ impl ModelEviction for CountingSync {
 }
 
 #[rstest]
-#[case::reconciled(false, Duration::ZERO)]
-#[case::stalled(true, RELOAD_DEADLINE)]
+#[case::created(0, Duration::ZERO)]
+#[case::patched(1, Duration::ZERO)]
+#[case::create_stalled(0, RELOAD_DEADLINE)]
+#[case::patch_stalled(1, RELOAD_DEADLINE)]
 #[tokio::test(start_paused = true)]
-async fn automatic_router_pipeline_behaviors(#[case] stalls: bool, #[case] waited: Duration) {
+async fn automatic_router_pipeline_behaviors(#[case] evictions: usize, #[case] waited: Duration) {
+    let stalls = !waited.is_zero();
     let config = empty_config();
     let entries = serde_json::from_str(r#"[
         {"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","quality_router_config":{"available_models":["fast"],"default_model":"fast"}},"model_info":{"id":"marker","db_model":true}},
@@ -75,12 +86,18 @@ async fn automatic_router_pipeline_behaviors(#[case] stalls: bool, #[case] waite
         gate: shared.model_reconcile_lock.clone(),
         calls: AtomicUsize::new(0),
         stalls,
+        expected_evictions: evictions,
     });
     shared.model_sync.deployment_sync = Arc::<CountingSync>::clone(&sync);
     shared.model_sync.eviction = Arc::<CountingSync>::clone(&sync);
     let database = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
-    let (mut reload, before) =
-        SyncReload::prepare(&shared, Some(&database), &config.general_settings.cipher);
+    let repo = ModelRepository::new(
+        Some(database.client()),
+        redis_config_change_publisher::<TableError>(None),
+        None,
+        codec(&config.general_settings.cipher),
+    );
+    let (mut reload, before) = SyncReload::prepare(&shared, (evictions == 1).then_some(&repo));
     let ids = live_model_ids_snapshot(before.as_ref());
     assert_eq!(
         ids,
@@ -89,7 +106,10 @@ async fn automatic_router_pipeline_behaviors(#[case] stalls: bool, #[case] waite
     let started = Instant::now();
     let outcome = reload.reload_after_write().await;
     let elapsed = started.elapsed();
-    assert_eq!(sync.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        sync.calls.load(Ordering::SeqCst),
+        evictions.saturating_add(1)
+    );
     assert!(elapsed >= waited);
     assert!(elapsed < waited.saturating_add(Duration::from_secs(1)));
     assert_eq!(
