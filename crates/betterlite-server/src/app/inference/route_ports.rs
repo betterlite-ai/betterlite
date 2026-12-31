@@ -212,9 +212,7 @@ impl RerankTarget {
     ) -> Option<Box<CacheAttempt>> {
         let server = &self.direct.server;
         // a user router is built for each request, so its step is built only once a cache is on, and off the async worker
-        if server.shared.response_cache.get().is_none() {
-            return None;
-        }
+        server.shared.response_cache.get()?;
         let built = self
             .cache
             .get_or_init(|| async {

@@ -707,6 +707,9 @@ async fn rerank_retry_requires_query() {
             .unwrap();
     let error = target.retry(request, None).await.unwrap_err();
     assert!(error.to_string().contains("query"), "{error}");
+    // with no cache in the slot the target never builds its cache step
+    assert!(target.cache_attempt(&IndexMap::new(), None).await.is_none());
+    assert!(target.cache.get().is_none());
 }
 
 #[tokio::test]
