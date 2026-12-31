@@ -5,6 +5,7 @@ use thiserror::Error;
 
 use crate::app::agents::a2a_backend_auth::error::BackendAuthError;
 use crate::app::inference::completion_target::SetupError;
+use crate::server::ServerError;
 use crate::server::error::ChatCallsError;
 
 #[derive(Debug, Error)]
@@ -17,4 +18,6 @@ pub(crate) enum A2aStateError {
     Counter(#[source] Arc<ChatCallsError>),
     #[error("the Databricks backend auth could not be built")]
     BackendAuth(#[source] BackendAuthError),
+    #[error("the A2A success log could not be configured")]
+    Logging(#[source] Box<ServerError>),
 }

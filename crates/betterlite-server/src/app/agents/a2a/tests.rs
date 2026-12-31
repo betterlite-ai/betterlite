@@ -16,6 +16,7 @@ use axum::response::Response;
 use betterlite_a2a::agentcore_transform::{AgentCoreError, TransformError};
 use betterlite_a2a::completion_bridge::dispatch::BridgeError;
 use betterlite_a2a::send::error::{SendCallError, SendEntryError};
+use betterlite_a2a::streaming_iterator::{StreamSuccessCall, StreamSuccessDispatch as _};
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
@@ -23,6 +24,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_core::agents::provider::a2a::JsonRpcId;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_proxy::agent_endpoints::a2a_stream::error::StreamError;
@@ -57,10 +59,12 @@ use crate::app::agents::services::access_groups::ServerAccessGroupReads;
 use crate::app::agents::services::tests::{Groups, access_reads};
 use crate::app::inference::chat_stream::tests::logging_state;
 use crate::app::inference::shared_stream_ports::PerStreamHooks;
+use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::{RecordingProxyHooks, proxy_logging};
 use crate::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{empty_config, state_for, state_in};
 use crate::sse_data_generator::types::{
@@ -342,6 +346,63 @@ async fn failure_hook_hands_the_error_text_to_the_proxy_hooks_once() {
         handed[0].error,
         ProxyHookError::Other(MISSING_CLIENT.to_owned())
     );
+}
+
+#[tokio::test]
+async fn send_logs_the_parked_reply_once_after_the_hook() {
+    let state = keyed_state();
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&state, &seen);
+    let send = A2aSend {
+        runtime: Arc::new(a2a_runtime(&state).unwrap()),
+    };
+    let mut logging = logging_state();
+    logging.stream = Some(false);
+    logging.call_type = "asend_message".to_owned();
+    logging.deferred.defer_async_logging = true;
+    let reply =
+        serde_json::from_str(r#"{"jsonrpc":"2.0","id":"send-id","result":{"kind":"message"}}"#)
+            .unwrap();
+    send.runtime.park_reply(&mut logging, &reply);
+    assert!(seen.logged().is_empty());
+    send.enqueue_deferred(&mut logging);
+    send.enqueue_deferred(&mut logging);
+    drain_tasks(&state).await;
+    let logged = seen.logged();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].call_id, "call-end");
+    let Some(Json::Object(body)) = &logged[0].response else {
+        panic!("the logger receives the agent response");
+    };
+    assert_eq!(body.get("id"), Some(&Json::Text("send-id".to_owned())));
+}
+
+#[tokio::test]
+async fn stream_completion_logs_the_assembled_agent_result() {
+    let state = keyed_state();
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&state, &seen);
+    let runtime = a2a_runtime(&state).unwrap();
+    let mut logging = logging_state();
+    logging.stream = Some(false);
+    logging.call_type = "asend_message".to_owned();
+    let result = serde_json::from_str::<Json>(
+        r#"{"id":"stream-id","jsonrpc":"2.0","usage":{"total_tokens":7}}"#,
+    )
+    .unwrap();
+    let call = StreamSuccessCall {
+        result: result.clone(),
+        start_time: logging.start_time,
+        end_time: logging.start_time,
+        cache_hit: None,
+        prefer_async_handlers: true,
+    };
+    (&runtime).dispatch(&mut logging, call).await;
+    drain_tasks(&state).await;
+    let logged = seen.logged();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].call_id, "call-end");
+    assert_eq!(logged[0].response.as_ref(), Some(&result));
 }
 
 #[tokio::test]

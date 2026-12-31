@@ -1,3 +1,4 @@
+mod accounting;
 pub mod error;
 pub mod hooks;
 pub mod lookup;

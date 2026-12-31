@@ -8,7 +8,6 @@ use betterlite_a2a::completion_bridge::dispatch::{BridgeError, CompletionError};
 use betterlite_a2a::langflow_config::LangFlowError;
 use betterlite_a2a::send::asend_message;
 use betterlite_a2a::send::call::SendCall;
-use betterlite_a2a::send::deps::{BridgeDeps, NativeDeps};
 use betterlite_a2a::send::error::SendEntryError;
 use betterlite_a2a::send_params::v03::MessageSendParamsV03;
 use betterlite_core::agents::json::AgentJson;
@@ -18,7 +17,6 @@ use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{
     AgentSend, PortFailure, SendRequest,
 };
 use serde::Serialize;
-use uuid::Uuid;
 
 use super::runtime::A2aRuntime;
 use crate::app::agents::a2a_ports::error::{A2aCompletionError, A2aProviderError};
@@ -63,27 +61,21 @@ impl AgentSend for A2aSend {
                 .agent_extra_headers
                 .map(|pairs| pairs.into_iter().collect()),
         };
-        let runtime = self.runtime.as_ref();
-        let native = NativeDeps {
-            http: &runtime.http,
-            environment: &runtime.environment,
-            tls: &runtime.tls,
-            counter: &runtime.counter,
-            trace_ids: &|| Uuid::new_v4().to_string(),
-        };
         let mut source = SystemSource;
-        let mut bridge = BridgeDeps {
-            completion: runtime.providers.completion.as_ref(),
-            providers: &runtime.providers,
-            source: &mut source,
-        };
-        asend_message(call, Some(logging), &native, &mut bridge)
+        let (native, mut bridge) = self.runtime.send_ports(&mut source);
+        let response = Box::pin(asend_message(call, Some(logging), &native, &mut bridge))
             .await
-            .map_err(port_failure)
+            .map_err(port_failure)?;
+        self.runtime.park_reply(logging, &response);
+        Ok(response)
     }
 
-    // no call wrapper parks a success log for asend_message here, so there is nothing to release
-    fn enqueue_deferred(&self, _logging: &mut LoggingState) {}
+    fn enqueue_deferred(&self, logging: &mut LoggingState) {
+        let Some(reply) = logging.parked.assembled.take() else {
+            return;
+        };
+        self.runtime.log_reply(logging, reply.response);
+    }
 }
 
 #[must_use]
