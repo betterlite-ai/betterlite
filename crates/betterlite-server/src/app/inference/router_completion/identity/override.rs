@@ -128,11 +128,11 @@ impl ChatTarget {
         if !by_deployment && name == model && same {
             return None;
         }
-        // The rebuilt row resolves the azure_ai or ai21 declaration again, so it keeps the base and key that branch returns.
-        let renamed = MODEL_SET_RENAMES
+        // The rebuilt row resolves an azure_ai or ai21 declaration again, so it keeps the base and key that branch returns.
+        let renaming = MODEL_SET_RENAMES
             .iter()
-            .any(|(from, to)| <&str>::from(*from) == provider && <&str>::from(*to) == slug);
-        let declared = if renamed { provider } else { slug };
+            .any(|(from, _)| <&str>::from(*from) == provider);
+        let declared = if renaming { provider } else { slug };
         Some((name.to_owned(), arguments(request, declared, startup)))
     }
 }
