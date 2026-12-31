@@ -88,6 +88,7 @@ fn method_error(route: &str, request: &Request) -> Option<Response> {
         .or_else(|| credential_routes::method_error(route, request.method()))
         .or_else(|| agents::method_error(route, request.method()))
         .or_else(|| vgw::method_error(route, request))
+        .or_else(|| saas_vgw::method_error(route, request))
 }
 
 pub(crate) async fn stage(request: Request, next: Next) -> Response {
@@ -133,13 +134,6 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
         server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
     });
     dispatch_admitted(request, next, route, &method, deadline).await
-}
-
-fn method_error(route: &str, request: &Request) -> Option<Response> {
-    search_method_error(route, request.method())
-        .or_else(|| credential_routes::method_error(route, request.method()))
-        .or_else(|| vgw::method_error(route, request))
-        .or_else(|| saas_vgw::method_error(route, request))
 }
 
 enum Intake {

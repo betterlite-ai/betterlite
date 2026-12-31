@@ -23,6 +23,7 @@ use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::response_tail::logging_view;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::caller::CallerView;
+use crate::app::inference::user_router::video::video_ports;
 use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError, VideoSession};
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
 use crate::auth::auth_identity::AuthContext;
@@ -182,6 +183,7 @@ fn operation(call: &Call<'_>, data: &Object, file: Option<VideoUpload>, log: Log
         user_model: None,
         direct: adapter,
         routing,
+        users: video_ports(&call.state.server, call.key),
     };
     if create {
         Operation::VideoCreateCharacter(entry)
