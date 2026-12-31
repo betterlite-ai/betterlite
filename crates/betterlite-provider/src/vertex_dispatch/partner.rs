@@ -1,4 +1,4 @@
-use crate::prepared::body::headers::CallerHeaders as _;
+use crate::prepared::TextHeaders;
 use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::vertex::{
@@ -31,7 +31,7 @@ pub(crate) async fn dispatch<Fetch>(
 where
     Fetch: Send + Sync,
 {
-    let entries = request.request.caller_entries()?;
+    let entries = request.request.supplied_header_entries()?;
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     // The partner handler takes a sorted map, so keep the caller's key order alongside it without copying credentials.
@@ -47,6 +47,9 @@ where
         vertex_project: resolution.project.clone(),
         vertex_location: resolution.location.clone(),
         api_base: resolution.api_base.clone(),
+        text_headers: TextHeaders::current()
+            .map(|text| text.merged.clone())
+            .unwrap_or_default(),
         extra_headers: entries.into_iter().collect(),
         timeout: Some(request.timeout),
     };

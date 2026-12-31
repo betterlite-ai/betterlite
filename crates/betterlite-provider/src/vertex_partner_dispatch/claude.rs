@@ -247,7 +247,7 @@ fn chat_request<'call>(
             .map_err(internal_error)?,
         optional_params: convert(&call.optional_params)?,
         litellm_params,
-        caller_headers: call.headers.clone().into_iter().collect(),
+        caller_headers: call.wire_headers(),
         api_base: &call.url,
         api_key: Some(&call.access_token),
         settings,

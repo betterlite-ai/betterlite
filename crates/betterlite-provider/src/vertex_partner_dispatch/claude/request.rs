@@ -164,7 +164,7 @@ fn request<'call>(
         optional_params,
         litellm_params: convert(&call.litellm_params)?,
         headers: AnthropicHeaders {
-            values: call.headers.clone().into_iter().collect(),
+            values: call.wire_headers(),
         },
         defaults,
         catalog,

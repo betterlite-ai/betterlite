@@ -16,6 +16,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::text_completion_execution::http::headers::Headers as Protected;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
@@ -116,6 +117,7 @@ fn partner_call(params: &str) -> HandlerCall {
             "https://partner.example/v1/projects/partner-project/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6:rawPredict",
         ),
         access_token: SecretString::from(String::from("partner-token")),
+        text_headers: Protected::new(),
         headers: BTreeMap::new(),
         timeout: None,
     }

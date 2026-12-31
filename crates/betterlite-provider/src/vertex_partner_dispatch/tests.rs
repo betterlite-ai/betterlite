@@ -27,6 +27,7 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::{ChatMessage, ChatRequest};
 use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::text_completion_execution::http::headers::Headers as Protected;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::token_cache::CredentialCache;
@@ -157,6 +158,7 @@ fn input(model: &str, params: &str) -> VertexPartnerInput {
         vertex_project: Some(PROJECT.to_owned()),
         vertex_location: Some(LOCATION.to_owned()),
         api_base: Some(API_BASE.to_owned()),
+        text_headers: Protected::new(),
         extra_headers: BTreeMap::new(),
         timeout: None,
     }
@@ -427,6 +429,50 @@ fn codestral_fim_selection(#[case] model: &str, #[case] params: &str, #[case] fi
         assert_eq!(arm_name(&prepared), "compatible");
         assert!(!call.optional_params.contains_key("model"));
     }
+}
+
+fn with_credentials(route: VertexPartnerRoute, model: &str) -> VertexPartnerPrepared {
+    let mut request = routed(route, model);
+    request
+        .extra_headers
+        .insert(String::from("x-mcp-auth"), String::from("direct-sentinel"));
+    request.text_headers = serde_json::from_str(
+        r#"{"x-trace":"visible","Cookie":"credential-sentinel","Authorization":"untrusted","x-scope":"first","X-Scope":"second"}"#,
+    ).unwrap();
+    let prepared = prepare(request, &ModelCatalog::default()).unwrap();
+    let debug = format!("{prepared:?}");
+    assert!(!debug.contains("credential-sentinel"));
+    assert!(!debug.contains("direct-sentinel"));
+    assert!(!debug.contains(TOKEN));
+    prepared
+}
+
+#[rstest]
+#[case::gemma(VertexPartnerRoute::Gemma, "gemma")]
+#[case::garden(VertexPartnerRoute::ModelGarden, "model_garden")]
+fn endpoint_debug_omits_caller_credentials(#[case] route: VertexPartnerRoute, #[case] model: &str) {
+    let prepared = with_credentials(route, model);
+    assert_eq!(arm_name(&prepared), model);
+}
+
+#[rstest]
+#[case::llama("meta/llama-3.3-70b-instruct-maas", String::from("untrusted"))]
+#[case::claude("claude-sonnet-4-6", format!("Bearer {TOKEN}"))]
+fn prepared_headers_stay_secret(#[case] model: &str, #[case] authorization: String) {
+    let prepared = with_credentials(VertexPartnerRoute::Partner, model);
+    let call = handler_call(&prepared).unwrap();
+    assert!(!call.headers.contains_key("Cookie"));
+    assert!(call.text_headers.contains_key("Cookie"));
+    let headers = call.wire_headers();
+    assert_eq!(headers["Cookie"], "credential-sentinel");
+    assert_eq!(headers["x-trace"], "visible");
+    assert_eq!(headers["Authorization"], authorization);
+    let values: Vec<_> = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("x-scope"))
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(values, ["first", "second"]);
 }
 
 #[test]
