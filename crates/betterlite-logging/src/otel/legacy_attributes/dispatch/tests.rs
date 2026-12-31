@@ -352,6 +352,138 @@ fn private_chat_keeps_choice_metadata(#[case] vendor: &str) {
 }
 
 #[test]
+fn private_weave_masks_side_fields() {
+    let config = OpenTelemetryConfig::default();
+    let kwargs = map(r#"{
+        "standard_logging_object":{"call_type":"acompletion"},
+        "standard_callback_dynamic_params":{"turn_off_message_logging":true}
+    }"#);
+    let response = value(
+        r#"{"choices":[{"index":0,"finish_reason":"tool_calls",
+        "logprobs":{"content":[{"token":"private token","bytes":[112,114],"logprob":-1}]},
+        "message":{"role":"assistant","content":null,
+            "reasoning_items":[{"type":"reasoning","summary":[{"text":"private reasoning"}]}],
+            "tool_calls":[{"id":"call-1","type":"custom","custom":{"name":"lookup","input":"private input"}}]}},
+        {"index":1,"delta":{"role":"assistant","images":[{"image_url":{"url":"private image"}}],"refusal":"private refusal",
+            "reasoning_items":[{"type":"reasoning","summary":[{"text":"private delta"}]}]}}]}"#,
+    );
+    let (attributes, result) = run(
+        &context(&config, Some("weave_otel")),
+        &kwargs,
+        Some(&response),
+    );
+    result.unwrap();
+    let output = attributes.get("output.value").unwrap().to_string();
+    assert!(!format!("{attributes:?}").contains("private"));
+    assert!(!output.contains("[112,114]"));
+    assert!(output.contains(r#""finish_reason":"tool_calls""#));
+    assert!(output.contains(r#""name":"lookup""#));
+    assert!(output.contains(r#""id":"call-1""#));
+}
+
+#[test]
+fn private_weave_clears_reasoning() {
+    let config = OpenTelemetryConfig::default();
+    let context = context(&config, Some("weave_otel"));
+    let mut kwargs = map(r#"{"standard_logging_object":{"call_type":"aresponses"}}"#);
+    let response = value(
+        r#"{"id":"resp-1","reasoning":{"summary":"private reasoning"},"instructions":"private instructions",
+        "output":[{"type":"reasoning","summary":[{"text":"private summary"}]},
+                  {"type":"message","content":[{"type":"output_text","text":"private text",
+                    "logprobs":[{"token":"private token","bytes":[42],"logprob":-1}]}]}]}"#,
+    );
+    let (visible, result) = run(&context, &kwargs, Some(&response));
+    result.unwrap();
+    let original = visible.get("output.value").unwrap().to_string();
+    assert!(original.contains("private reasoning"));
+    assert!(original.contains("private summary"));
+    assert!(original.contains("private text"));
+    assert!(original.contains("private instructions"));
+    assert!(original.contains("private token"));
+
+    kwargs.insert(
+        "standard_callback_dynamic_params".to_owned(),
+        value(r#"{"turn_off_message_logging":true}"#),
+    );
+    let (hidden, result_hidden) = run(&context, &kwargs, Some(&response));
+    result_hidden.unwrap();
+    let output = hidden.get("output.value").unwrap().to_string();
+    assert!(!output.contains("private"));
+    assert!(output.contains(r#""reasoning":null"#));
+    assert!(output.contains(r#""id":"resp-1""#));
+    assert!(output.contains("redacted-by-litellm"));
+}
+
+#[rstest]
+#[case::arize("arize", "embedding")]
+#[case::weave("weave_otel", "aembedding")]
+#[case::vector_without_call_type("weave_otel", "")]
+fn private_embedding_keeps_usage(#[case] vendor: &str, #[case] call_type: &str) {
+    let config = OpenTelemetryConfig::default();
+    let context = context(&config, Some(vendor));
+    let mut kwargs = map(&format!(
+        r#"{{"standard_logging_object":{{"call_type":"{call_type}"}}}}"#
+    ));
+    let response = value(
+        r#"{"object":"list","model":"embed-v3","usage":{"total_tokens":7,"prompt_tokens":7},
+            "data":[{"index":0,"object":"embedding","embedding":"private-vector"}]}"#,
+    );
+    let (visible, result) = run(&context, &kwargs, Some(&response));
+    result.unwrap();
+    assert_eq!(
+        visible.get("embedding.vector.0"),
+        Some(&Value::from("private-vector"))
+    );
+
+    kwargs.insert(
+        "standard_callback_dynamic_params".to_owned(),
+        value(r#"{"turn_off_message_logging":true}"#),
+    );
+    let (hidden, result_hidden) = run(&context, &kwargs, Some(&response));
+    result_hidden.unwrap();
+    assert!(!format!("{hidden:?}").contains("private-vector"));
+    assert!(!hidden.contains_key("embedding.vector.0"));
+    assert_eq!(
+        hidden.get("llm.response.model"),
+        Some(&Value::from("embed-v3"))
+    );
+    assert_eq!(hidden.get("llm.token_count.prompt"), Some(&Value::I64(7)));
+    assert_eq!(hidden.get("llm.token_count.total"), Some(&Value::I64(7)));
+    if vendor == "weave_otel" {
+        let output = hidden.get("output.value").unwrap().to_string();
+        assert!(output.contains(r#""data":[]"#));
+        assert!(output.contains(r#""object":"list""#));
+    }
+}
+
+#[rstest]
+#[case::sync(r#"{"call_type":"embedding","standard_logging_object":{}}"#, true)]
+#[case::async_call(r#"{"standard_logging_object":{"call_type":"aembedding"}}"#, true)]
+#[case::images(
+    r#"{"standard_logging_object":{"call_type":"image_generation"}}"#,
+    false
+)]
+fn empty_data_uses_the_call_type(#[case] fields: &str, #[case] embedding: bool) {
+    let config = OpenTelemetryConfig::default();
+    let mut kwargs = map(fields);
+    kwargs.insert(
+        "standard_callback_dynamic_params".to_owned(),
+        value(r#"{"turn_off_message_logging":true}"#),
+    );
+    let response = value(r#"{"data":[],"model":"response-model","usage":{"total_tokens":1}}"#);
+    let (attributes, result) = run(
+        &context(&config, Some("weave_otel")),
+        &kwargs,
+        Some(&response),
+    );
+    result.unwrap();
+    let output = attributes.get("output.value").unwrap().to_string();
+    assert_eq!(output.contains(r#""data":[]"#), embedding);
+    assert_eq!(output.contains("response-model"), embedding);
+    assert_eq!(output.contains("redacted-by-litellm"), !embedding);
+}
+
+#[test]
 fn request_redaction_overrides_span_capture() {
     let mut kwargs = chat_kwargs();
     kwargs.insert(

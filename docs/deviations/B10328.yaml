@@ -1,0 +1,6 @@
+task: B10328
+deviations:
+  - what: Redacted legacy OTel vendor responses clear log probabilities, reasoning items, images, refusals, custom tool inputs and echoed instructions.
+    why: Weave serializes the whole reply. These fields can disclose prompts or reconstruct generated content even after the primary message text has been masked.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L300-L322
+kept_bugs: []

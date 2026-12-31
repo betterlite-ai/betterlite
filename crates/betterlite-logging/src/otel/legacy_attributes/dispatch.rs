@@ -13,7 +13,7 @@ use crate::otel::integrations::langtrace::LangtraceAttributes;
 use crate::otel::integrations::weave_attributes::set_weave_otel_attributes;
 use crate::otel::model::metadata::wire::MetadataMap;
 use crate::otel::model::utils::coercion::OtelModelValue;
-use crate::spend_bodies::redaction::{redact_response, should_redact_message_logging};
+use crate::spend_bodies::redaction::should_redact_message_logging;
 use crate::spend_bodies::support::Fields;
 
 use super::content::set_content_attributes;
@@ -22,8 +22,10 @@ use super::error::LegacyAttributesError;
 use super::request::set_request_attributes;
 use super::response::set_response_attributes;
 use last_wins::LastWins;
+use response::private_response;
 
 mod last_wins;
+mod response;
 mod tests;
 
 const VENDOR_NAMES: [&str; 5] = [
@@ -119,14 +121,9 @@ where
     if let Some(OtelModelValue::Object(options)) = request.get_mut("optional_params") {
         options.remove("messages");
     }
-    let reply = match response {
-        Some(value) => {
-            let original = serde_json::from_value(serde_json::to_value(value)?)?;
-            let projected = redact_response(original);
-            Some(serde_json::from_value(serde_json::to_value(projected)?)?)
-        }
-        None => None,
-    };
+    let reply = response
+        .map(|value| private_response(kwargs, value))
+        .transpose()?;
     LastWins::write(span, |buffered| {
         write_vendor_attributes(buffered, name, &request, reply.as_ref(), true);
     });
