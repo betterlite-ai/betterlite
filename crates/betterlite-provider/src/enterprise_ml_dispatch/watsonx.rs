@@ -12,28 +12,30 @@ use super::context::{ChatContext, ReplacedCall, handler_call};
 use super::error::EnterpriseError;
 
 // every name B5970's WatsonxEnvironment carries, read when the call runs
-pub fn environment(source: &EnvironmentSource<'_>) -> Result<WatsonxEnvironment, EnterpriseError> {
+pub async fn environment(
+    source: &EnvironmentSource<'_>,
+) -> Result<WatsonxEnvironment, EnterpriseError> {
     Ok(WatsonxEnvironment {
-        watsonx_iam_url: source.text("WATSONX_IAM_URL")?,
-        wx_api_key: source.secret("WX_API_KEY")?,
-        watsonx_api_key: source.secret("WATSONX_API_KEY")?,
-        watsonx_apikey: source.secret("WATSONX_APIKEY")?,
-        watsonx_zenapikey: source.secret("WATSONX_ZENAPIKEY")?,
-        watsonx_token: source.secret("WATSONX_TOKEN")?,
-        watsonx_api_base: source.text("WATSONX_API_BASE")?,
-        watsonx_url: source.text("WATSONX_URL")?,
-        wx_url: source.text("WX_URL")?,
-        wml_url: source.text("WML_URL")?,
-        watsonx_project_id: source.text("WATSONX_PROJECT_ID")?,
-        wx_project_id: source.text("WX_PROJECT_ID")?,
-        project_id: source.text("PROJECT_ID")?,
-        watsonx_region: source.text("WATSONX_REGION")?,
-        wx_region: source.text("WX_REGION")?,
-        region: source.text("REGION")?,
-        watsonx_deployment_space_id: source.text("WATSONX_DEPLOYMENT_SPACE_ID")?,
-        watsonx_space_id: source.text("WATSONX_SPACE_ID")?,
-        wx_space_id: source.text("WX_SPACE_ID")?,
-        space_id: source.text("SPACE_ID")?,
+        watsonx_iam_url: source.text("WATSONX_IAM_URL").await?,
+        wx_api_key: source.secret("WX_API_KEY").await?,
+        watsonx_api_key: source.secret("WATSONX_API_KEY").await?,
+        watsonx_apikey: source.secret("WATSONX_APIKEY").await?,
+        watsonx_zenapikey: source.secret("WATSONX_ZENAPIKEY").await?,
+        watsonx_token: source.secret("WATSONX_TOKEN").await?,
+        watsonx_api_base: source.text("WATSONX_API_BASE").await?,
+        watsonx_url: source.text("WATSONX_URL").await?,
+        wx_url: source.text("WX_URL").await?,
+        wml_url: source.text("WML_URL").await?,
+        watsonx_project_id: source.text("WATSONX_PROJECT_ID").await?,
+        wx_project_id: source.text("WX_PROJECT_ID").await?,
+        project_id: source.text("PROJECT_ID").await?,
+        watsonx_region: source.text("WATSONX_REGION").await?,
+        wx_region: source.text("WX_REGION").await?,
+        region: source.text("REGION").await?,
+        watsonx_deployment_space_id: source.text("WATSONX_DEPLOYMENT_SPACE_ID").await?,
+        watsonx_space_id: source.text("WATSONX_SPACE_ID").await?,
+        wx_space_id: source.text("WX_SPACE_ID").await?,
+        space_id: source.text("SPACE_ID").await?,
     })
 }
 
@@ -67,7 +69,7 @@ fn field_object(
 }
 
 // api_key or popped apikey or WATSONX_APIKEY, WATSONX_API_KEY, WX_API_KEY
-fn text_api_key(
+async fn text_api_key(
     base: &DispatchContext<'_>,
     params: &mut Object,
 ) -> Result<Option<SecretString>, EnterpriseError> {
@@ -78,7 +80,7 @@ fn text_api_key(
         return Ok(Some(SecretString::from(value)));
     }
     for name in ["WATSONX_APIKEY", "WATSONX_API_KEY", "WX_API_KEY"] {
-        if let Some(value) = base.env.secret(name)? {
+        if let Some(value) = base.env.secret(name).await? {
             return Ok(Some(value));
         }
     }
@@ -86,7 +88,7 @@ fn text_api_key(
 }
 
 // api_base or the three pops, else WATSONX_API_BASE, WATSONX_URL, WX_URL, WML_URL
-fn text_api_base(
+async fn text_api_base(
     base: &DispatchContext<'_>,
     params: &mut Object,
 ) -> Result<Option<String>, EnterpriseError> {
@@ -101,7 +103,7 @@ fn text_api_base(
         return Ok(Some(value));
     }
     for name in ["WATSONX_API_BASE", "WATSONX_URL", "WX_URL", "WML_URL"] {
-        if let Some(value) = base.env.text(name)? {
+        if let Some(value) = base.env.text(name).await? {
             return Ok(Some(value));
         }
     }
@@ -146,11 +148,11 @@ fn text_credentials(
 }
 
 // _complete_watsonx_text: the key, base and credentials chains, popping the keys it reads like the dict pops
-pub fn text_call(context: &ChatContext<'_>) -> Result<CompletionCall, EnterpriseError> {
+pub async fn text_call(context: &ChatContext<'_>) -> Result<CompletionCall, EnterpriseError> {
     let base = &context.base;
     let mut params: Object = base.optional_params.clone();
-    let mut api_key = text_api_key(base, &mut params)?;
-    let mut api_base = text_api_base(base, &mut params)?;
+    let mut api_key = text_api_key(base, &mut params).await?;
+    let mut api_base = text_api_base(base, &mut params).await?;
     text_credentials(&mut params, &mut api_key, &mut api_base)?;
     Ok(handler_call(
         base,

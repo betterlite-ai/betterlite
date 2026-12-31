@@ -15,8 +15,8 @@ use crate::data_cloud_dispatch::handler::HandlerError;
 use super::globals::OwnedGlobals;
 use super::support::{Fixture, Recorder, environment, logging, redactor};
 
-#[test]
-fn databricks_completion_prefers_the_context_then_the_globals() {
+#[tokio::test]
+async fn databricks_completion_prefers_the_context_then_the_globals() {
     let mut fixture = Fixture::new();
     fixture.environment = environment(&[
         ("DATABRICKS_API_BASE", "https://env.example.com"),
@@ -38,7 +38,8 @@ fn databricks_completion_prefers_the_context_then_the_globals() {
         &fixture,
         globals.borrowed(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(calls.len(), 1);
     let call = &calls[0];
@@ -59,8 +60,8 @@ fn databricks_completion_prefers_the_context_then_the_globals() {
     assert_eq!(call.custom_llm_provider, "databricks");
 }
 
-#[test]
-fn databricks_completion_reads_the_environment_when_no_setting_is_given() {
+#[tokio::test]
+async fn databricks_completion_reads_the_environment_when_no_setting_is_given() {
     let mut fixture = Fixture::new();
     fixture.environment = environment(&[
         ("DATABRICKS_API_BASE", "https://env.example.com"),
@@ -72,7 +73,8 @@ fn databricks_completion_reads_the_environment_when_no_setting_is_given() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(
         calls[0].api_base.as_deref(),
@@ -84,8 +86,8 @@ fn databricks_completion_reads_the_environment_when_no_setting_is_given() {
     );
 }
 
-#[test]
-fn databricks_completion_prefers_the_global_key_over_the_databricks_key() {
+#[tokio::test]
+async fn databricks_completion_prefers_the_global_key_over_the_databricks_key() {
     let mut fixture = Fixture::new();
     fixture.environment = environment(&[("DATABRICKS_API_KEY", "env-key")]);
     let mut globals = OwnedGlobals::empty();
@@ -97,7 +99,8 @@ fn databricks_completion_prefers_the_global_key_over_the_databricks_key() {
         &fixture,
         globals.borrowed(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(
         calls[0].api_key.as_ref().map(ExposeSecret::expose_secret),
@@ -105,8 +108,8 @@ fn databricks_completion_prefers_the_global_key_over_the_databricks_key() {
     );
 }
 
-#[test]
-fn databricks_completion_logs_a_failure_and_returns_the_same_error() {
+#[tokio::test]
+async fn databricks_completion_logs_a_failure_and_returns_the_same_error() {
     let mut fixture = Fixture::new();
     fixture.headers = Some(BTreeMap::from([(
         "X-Request-Tag".to_owned(),
@@ -118,7 +121,8 @@ fn databricks_completion_logs_a_failure_and_returns_the_same_error() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     match outcome {
         Err(DispatchError::Handler(HandlerError::Upstream { status_code })) => {
             assert_eq!(status_code, 500);
@@ -157,8 +161,8 @@ fn handler_errors_report_their_status() {
     assert_eq!(HandlerError::EmptyReply.status_code(), None);
 }
 
-#[test]
-fn databricks_completion_without_a_stream_logs_nothing_on_success() {
+#[tokio::test]
+async fn databricks_completion_without_a_stream_logs_nothing_on_success() {
     let fixture = Fixture::new();
     let handler = Recorder::succeeding();
     let (outcome, _calls, state) = run_arm(
@@ -166,13 +170,14 @@ fn databricks_completion_without_a_stream_logs_nothing_on_success() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert!(state.model_call_details.get("original_response").is_none());
 }
 
-#[test]
-fn databricks_completion_logs_the_opened_stream_once() {
+#[tokio::test]
+async fn databricks_completion_logs_the_opened_stream_once() {
     let mut fixture = Fixture::new();
     fixture.stream = Some(true);
     let handler = Recorder::succeeding();
@@ -181,7 +186,8 @@ fn databricks_completion_logs_the_opened_stream_once() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(
         state.model_call_details.get("original_response"),
@@ -193,8 +199,8 @@ fn databricks_completion_logs_the_opened_stream_once() {
     );
 }
 
-#[test]
-fn snowflake_completion_passes_the_context_values_and_logs_only_a_failure() {
+#[tokio::test]
+async fn snowflake_completion_passes_the_context_values_and_logs_only_a_failure() {
     let mut fixture = Fixture::new();
     fixture.provider = String::from("snowflake");
     fixture.model = String::from("snowflake/claude-3-5-sonnet");
@@ -207,7 +213,8 @@ fn snowflake_completion_passes_the_context_values_and_logs_only_a_failure() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert!(matches!(
         outcome,
         Err(DispatchError::Handler(HandlerError::Upstream {
@@ -227,7 +234,8 @@ fn snowflake_completion_passes_the_context_values_and_logs_only_a_failure() {
         &fixture,
         DispatchGlobals::default(),
         &succeeding,
-    );
+    )
+    .await;
     assert_eq!(answered.ok(), Some(String::from("reply")));
     assert!(
         second_state
@@ -237,8 +245,8 @@ fn snowflake_completion_passes_the_context_values_and_logs_only_a_failure() {
     );
 }
 
-#[test]
-fn dispatch_leaves_unknown_tags_to_the_later_arms() {
+#[tokio::test]
+async fn dispatch_leaves_unknown_tags_to_the_later_arms() {
     let fixture = Fixture::new();
     let handler = Recorder::succeeding();
     let redactor = redactor();
@@ -252,13 +260,14 @@ fn dispatch_leaves_unknown_tags_to_the_later_arms() {
         &fixture.context(DispatchGlobals::default()),
         &handler,
         &mut log,
-    );
+    )
+    .await;
     assert!(outcome.is_none());
     assert!(handler.calls().is_empty());
 }
 
-#[test]
-fn oci_completion_passes_the_context_values_without_a_fallback() {
+#[tokio::test]
+async fn oci_completion_passes_the_context_values_without_a_fallback() {
     let mut fixture = Fixture::new();
     fixture.provider = String::from("oci");
     fixture.model = String::from("oci/cohere.command-r-plus");
@@ -275,7 +284,8 @@ fn oci_completion_passes_the_context_values_without_a_fallback() {
         &fixture,
         globals.borrowed(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     let call = &calls[0];
     assert_eq!(call.api_base, None);
@@ -285,8 +295,8 @@ fn oci_completion_passes_the_context_values_without_a_fallback() {
     assert!(state.model_call_details.get("original_response").is_none());
 }
 
-#[test]
-fn databricks_completion_falls_back_to_the_global_headers() {
+#[tokio::test]
+async fn databricks_completion_falls_back_to_the_global_headers() {
     let mut fixture = Fixture::new();
     fixture.environment = environment(&[("DATABRICKS_API_KEY", "env-key")]);
     let mut globals = OwnedGlobals::empty();
@@ -300,7 +310,8 @@ fn databricks_completion_falls_back_to_the_global_headers() {
         &fixture,
         globals.borrowed(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(
         calls[0]
@@ -311,8 +322,8 @@ fn databricks_completion_falls_back_to_the_global_headers() {
     );
 }
 
-#[test]
-fn databricks_completion_names_the_literal_provider() {
+#[tokio::test]
+async fn databricks_completion_names_the_literal_provider() {
     let mut fixture = Fixture::new();
     fixture.provider = String::from("azure");
     let handler = Recorder::succeeding();
@@ -321,13 +332,14 @@ fn databricks_completion_names_the_literal_provider() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(calls[0].custom_llm_provider, "databricks");
 }
 
-#[test]
-fn databricks_completion_clears_the_provider_config() {
+#[tokio::test]
+async fn databricks_completion_clears_the_provider_config() {
     let mut fixture = Fixture::new();
     fixture.provider_config = Some(ChatConfigTag::A2a);
     let handler = Recorder::succeeding();
@@ -336,13 +348,14 @@ fn databricks_completion_clears_the_provider_config() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(calls[0].provider_config, None);
 }
 
-#[test]
-fn databricks_completion_treats_an_empty_context_setting_as_unset() {
+#[tokio::test]
+async fn databricks_completion_treats_an_empty_context_setting_as_unset() {
     let mut fixture = Fixture::new();
     fixture.environment = environment(&[("DATABRICKS_API_BASE", "https://env.example.com")]);
     fixture.api_base = Some(String::new());
@@ -356,7 +369,8 @@ fn databricks_completion_treats_an_empty_context_setting_as_unset() {
         &fixture,
         globals.borrowed(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     let call = &calls[0];
     assert_eq!(call.api_base.as_deref(), Some("https://global.example.com"));
@@ -366,8 +380,8 @@ fn databricks_completion_treats_an_empty_context_setting_as_unset() {
     );
 }
 
-#[test]
-fn databricks_completion_skips_an_empty_global_key() {
+#[tokio::test]
+async fn databricks_completion_skips_an_empty_global_key() {
     let mut fixture = Fixture::new();
     fixture.environment = environment(&[("DATABRICKS_API_KEY", "env-key")]);
     let mut globals = OwnedGlobals::empty();
@@ -379,7 +393,8 @@ fn databricks_completion_skips_an_empty_global_key() {
         &fixture,
         globals.borrowed(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(
         calls[0].api_key.as_ref().map(ExposeSecret::expose_secret),
@@ -387,8 +402,8 @@ fn databricks_completion_skips_an_empty_global_key() {
     );
 }
 
-#[test]
-fn databricks_completion_skips_an_empty_databricks_key() {
+#[tokio::test]
+async fn databricks_completion_skips_an_empty_databricks_key() {
     let mut fixture = Fixture::new();
     fixture.environment = environment(&[("DATABRICKS_API_KEY", "env-key")]);
     let mut globals = OwnedGlobals::empty();
@@ -399,7 +414,8 @@ fn databricks_completion_skips_an_empty_databricks_key() {
         &fixture,
         globals.borrowed(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(
         calls[0].api_key.as_ref().map(ExposeSecret::expose_secret),
@@ -407,7 +423,7 @@ fn databricks_completion_skips_an_empty_databricks_key() {
     );
 }
 
-fn run_arm(
+async fn run_arm(
     tag: ChatConfigTag,
     fixture: &Fixture,
     globals: DispatchGlobals<'_>,
@@ -424,6 +440,7 @@ fn run_arm(
         env: &env,
     };
     let outcome = dispatch(tag, &fixture.context(globals), handler, &mut log)
+        .await
         .expect("the dispatch table answers");
     (outcome, handler.calls(), state)
 }

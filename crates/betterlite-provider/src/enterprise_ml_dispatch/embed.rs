@@ -138,7 +138,7 @@ async fn watsonx_request(
     source: &EnvironmentSource<'_>,
     transport: &dyn EnterpriseTransport,
 ) -> Result<(String, http::HeaderMap, Vec<u8>), EnterpriseError> {
-    let environment = watsonx::environment(source)?;
+    let environment = watsonx::environment(source).await?;
     let mut params: WatsonxParams = convert(&call.optional_params)?;
     let credentials = get_watsonx_credentials(
         &mut params,

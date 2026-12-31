@@ -20,6 +20,7 @@ use betterlite_provider::databricks_auth::oauth::{
 };
 use betterlite_provider::oci_common::Clock;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -39,17 +40,24 @@ const NOW_SECONDS: i64 = 1_700_000_005;
 struct Offline;
 
 impl OidcHttp for Offline {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: String::from("the b8330 fixture holds no OIDC transport"),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: String::from("the b8330 fixture holds no OIDC transport"),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for Offline {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Err(AzureOidcError::Provider {
-            message: String::from("the b8330 fixture holds no Azure token source"),
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move {
+            Err(AzureOidcError::Provider {
+                message: String::from("the b8330 fixture holds no Azure token source"),
+            })
         })
     }
 }

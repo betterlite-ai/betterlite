@@ -6,8 +6,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 use aws_smithy_async::time::{SharedTimeSource, StaticTimeSource};
 use betterlite_bedrock::aws_settings::sources::Credentials;
-use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
-use betterlite_bedrock::bedrock_embedding_io::error::EmbeddingIoError;
 use betterlite_bedrock::embedding_call::Clock;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_bedrock::transcription::call::NativeTranscription;
@@ -25,6 +23,7 @@ use betterlite_openai::api::audio_file_input::AuthorizedAudioFiles;
 use betterlite_openai::cohere_embedding::TextEncoding;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -53,8 +52,6 @@ pub enum FixtureError {
     Logging(#[from] LoggingStateError),
     #[error(transparent)]
     Redact(#[from] RedactionError),
-    #[error(transparent)]
-    RegionWorker(#[from] EmbeddingIoError),
 }
 
 pub fn instant(seconds: i64) -> Result<SystemTime, FixtureError> {
@@ -114,16 +111,21 @@ impl AuthorizedAudioFiles for Files {
 struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: String::from("the fixture has no OIDC transport"),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: String::from("the fixture has no OIDC transport"),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -186,7 +188,6 @@ pub struct Prepared {
     pub redactor: Redactor,
     pub state: LoggingState,
     pub secrets: SecretLookup,
-    pub workers: ManagedRegionWorker,
     pub signing: AwsSigningExecutor,
     pub encoding: Counting,
     pub files: Files,
@@ -201,7 +202,6 @@ impl Prepared {
             redactor,
             state,
             secrets: secret_lookup(),
-            workers: ManagedRegionWorker::new()?,
             signing: AwsSigningExecutor::default(),
             encoding: Counting,
             files: Files,

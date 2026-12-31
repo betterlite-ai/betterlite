@@ -34,6 +34,7 @@ use betterlite_provider::api::file_contracts::config::{
 use betterlite_provider::manus_files::ManusFilesConfig;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
+use futures_util::FutureExt as _;
 use secrecy::ExposeSecret as _;
 use serde_json::Value;
 use thiserror::Error;
@@ -141,8 +142,15 @@ impl FileContentConfig for ProviderContent {
         mut headers: Headers,
         params: &ContentParams,
     ) -> Result<Headers, ContentError> {
+        // the case environment holds every value, so the async secret read finishes without waiting
         self.provider
             .validate_environment(&mut headers, params.api_key.as_ref())
+            .now_or_never()
+            .ok_or_else(|| {
+                ContentError::Transform(Box::new(StoredTransform {
+                    message: String::from("the environment read did not finish at once"),
+                }))
+            })?
             .map_err(|error| ContentError::Transform(Box::new(error)))?;
         Ok(headers)
     }

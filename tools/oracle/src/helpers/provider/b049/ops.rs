@@ -10,6 +10,7 @@ use betterlite_provider::ragflow_chat::error::RagflowError;
 use betterlite_provider::ragflow_chat::request::{RequestInput, transform_request};
 use betterlite_provider::ragflow_chat::url::complete_url;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use futures_util::FutureExt as _;
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 
@@ -65,20 +66,25 @@ fn credentials<'request>(
     }
 }
 
-fn headers_value(input: &CredentialsInput<'_>, mut headers: BTreeMap<String, String>) -> Value {
+async fn headers_value(
+    input: &CredentialsInput<'_>,
+    mut headers: BTreeMap<String, String>,
+) -> Value {
     let mut params = Object::new();
-    validate_environment(input, &mut headers, &mut params).map_or_else(
-        |error| error_value(&error),
-        |()| {
-            json!({
-                "headers": headers,
-                "stored": params.get(STORED_MODEL_FIELD),
-            })
-        },
-    )
+    validate_environment(input, &mut headers, &mut params)
+        .await
+        .map_or_else(
+            |error| error_value(&error),
+            |()| {
+                json!({
+                    "headers": headers,
+                    "stored": params.get(STORED_MODEL_FIELD),
+                })
+            },
+        )
 }
 
-fn probe(
+async fn probe(
     operation: Operation,
     case: &ProbeCase,
     secrets: &SecretLookup,
@@ -87,7 +93,7 @@ fn probe(
 ) -> Value {
     let input = credentials(case, secrets, environment, sdk);
     match operation {
-        Operation::Provider => provider_info(&input).map_or_else(
+        Operation::Provider => provider_info(&input).await.map_or_else(
             |error| error_value(&error),
             |info| {
                 json!({
@@ -97,11 +103,11 @@ fn probe(
                 })
             },
         ),
-        Operation::Url => complete_url(&input).map_or_else(
+        Operation::Url => complete_url(&input).await.map_or_else(
             |error| error_value(&error),
             |url| json!({"ok": true, "url": url}),
         ),
-        Operation::Headers => headers_value(&input, case.headers.clone()),
+        Operation::Headers => headers_value(&input, case.headers.clone()).await,
     }
 }
 
@@ -112,10 +118,14 @@ pub(super) fn probes(
     cases: &[ProbeCase],
 ) -> Value {
     let secrets = secret_lookup();
-    let found: Vec<Value> = cases
-        .iter()
-        .map(|case| probe(operation, case, &secrets, environment, sdk))
-        .collect();
+    let mut found = Vec::with_capacity(cases.len());
+    for case in cases {
+        // the case environment holds every value, so the async secret reads finish without waiting
+        let value = probe(operation, case, &secrets, environment, sdk)
+            .now_or_never()
+            .unwrap_or_else(|| json!({"pending": true}));
+        found.push(value);
+    }
     json!({"probes": found})
 }
 

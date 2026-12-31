@@ -9,20 +9,22 @@ use serde_json::{Value, json};
 
 use super::fixture::{OneTokenCounter, secrets};
 use super::script::{FlowInput, ReplyCase, RequestCase, SignCase, UrlCase, ValidateCase};
-use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
 use tokio::runtime::Builder;
 
 pub(super) fn flow(input: &FlowInput) -> HelperResult {
     let secrets = secrets();
     let key = input.provider.api_key.as_deref().map(SecretString::from);
-    let info = provider_info(
-        input.provider.api_base.as_deref(),
-        key.as_ref(),
-        &secrets,
-        &input.provider.environment,
-    )
-    .map_err(|error| failure(&error))?;
+    let runtime = Builder::new_current_thread().build().or_config_error()?;
+    let info = runtime
+        .block_on(provider_info(
+            input.provider.api_base.as_deref(),
+            key.as_ref(),
+            &secrets,
+            &input.provider.environment,
+        ))
+        .map_err(|error| failure(&error))?;
     Ok(json!({
         "supported": SUPPORTED_OPENAI_PARAMS,
         "provider": {

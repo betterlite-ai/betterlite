@@ -21,21 +21,20 @@ fn request_view(request: (String, FileParams)) -> Value {
 }
 
 pub(super) async fn headers_and_url(call: &HeadersAndUrl) -> Value {
-    let validated: Vec<Value> = call
-        .validation
-        .iter()
-        .map(|case| {
-            let config = fixture::config(&case.environment, &case.sdk, 0);
-            let key = case.api_key.as_deref().map(SecretString::from);
-            let mut headers = case.headers.clone();
-            config
-                .validate_environment(&mut headers, key.as_ref())
-                .map_or_else(
-                    |_| json!({"raised": true}),
-                    |()| json!({"headers": headers}),
-                )
-        })
-        .collect();
+    let mut validated = Vec::with_capacity(call.validation.len());
+    for case in &call.validation {
+        let config = fixture::config(&case.environment, &case.sdk, 0);
+        let key = case.api_key.as_deref().map(SecretString::from);
+        let mut headers = case.headers.clone();
+        let value = config
+            .validate_environment(&mut headers, key.as_ref())
+            .await
+            .map_or_else(
+                |_| json!({"raised": true}),
+                |()| json!({"headers": headers}),
+            );
+        validated.push(value);
+    }
     let mut urls = Vec::with_capacity(call.urls.len());
     for case in &call.urls {
         let config = fixture::config(&case.environment, &case.sdk, 0);
@@ -59,22 +58,21 @@ pub(super) async fn headers_and_url(call: &HeadersAndUrl) -> Value {
 pub(super) async fn output(input: &Input) -> Value {
     match input {
         Input::HeadersAndUrl(call) => headers_and_url(call).await,
-        Input::CreatePlan(call) => create_plan(call),
+        Input::CreatePlan(call) => create_plan(call).await,
         Input::CreateReply(call) => create_reply(call),
         Input::Requests(call) => requests(call).await,
     }
 }
 
-pub(super) fn create_plan(call: &CreatePlan) -> Value {
-    let plans: Vec<Value> = call
-        .cases
-        .iter()
-        .map(|case| plan_value(&call.environment, call.now, case))
-        .collect();
+pub(super) async fn create_plan(call: &CreatePlan) -> Value {
+    let mut plans = Vec::with_capacity(call.cases.len());
+    for case in &call.cases {
+        plans.push(plan_value(&call.environment, call.now, case).await);
+    }
     json!({"plans": plans})
 }
 
-fn plan_value(environment: &BTreeMap<String, String>, now: i64, case: &PlanCase) -> Value {
+async fn plan_value(environment: &BTreeMap<String, String>, now: i64, case: &PlanCase) -> Value {
     let config = fixture::config(environment, &case.sdk, now);
     let file = FileUpload {
         filename: case.file.filename.clone(),
@@ -83,10 +81,12 @@ fn plan_value(environment: &BTreeMap<String, String>, now: i64, case: &PlanCase)
     };
     let supplied = case.file.present.then_some(&file);
     let litellm_params = fixture::params(case.api_base.as_deref(), case.api_key.as_deref());
-    upload_plan(&config, supplied, &litellm_params).map_or_else(
-        |_| json!({"raised": true}),
-        |plan| json!({"plan": plan_view(&plan)}),
-    )
+    upload_plan(&config, supplied, &litellm_params)
+        .await
+        .map_or_else(
+            |_| json!({"raised": true}),
+            |plan| json!({"plan": plan_view(&plan)}),
+        )
 }
 
 fn plan_view(plan: &TwoStepFileUploadConfig) -> Value {
