@@ -132,8 +132,7 @@ where
     Ok(statuses)
 }
 
-// Management authorization takes a borrowed registry across awaits. Resolve both sources here
-// so it only receives an owned table and never holds the live read guard.
+// Return an owned table because authorization reads the registry again.
 struct EnvLookup<'state> {
     database: &'state dyn DbLookup,
     registry: &'state SharedRegistry,
@@ -145,6 +144,7 @@ impl DbLookup for EnvLookup<'_> {
         server_id: &'lookup str,
     ) -> LookupFuture<'lookup, Option<McpServerTable>> {
         Box::pin(async move {
+            // A reload can remove the fallback server while the database lookup is pending.
             if let Some(row) = self.database.db_table(server_id).await? {
                 return Ok(Some(row));
             }
