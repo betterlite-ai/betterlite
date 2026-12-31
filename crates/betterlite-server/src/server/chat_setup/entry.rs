@@ -14,6 +14,7 @@ use betterlite_http::proxy::{limits::TransportLimits, pool::ClientPool};
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
@@ -131,14 +132,11 @@ impl EntrySections {
 }
 
 // get_llm_provider runs once per deployment, with the custom_llm_provider its entry declares
-pub(super) fn resolve_entry<C>(
+pub(super) fn resolve_entry<C: DeploymentContext>(
     inputs: &EntryInputs<'_, C>,
     deployment: &ModelDeployment,
     sections: EntrySections,
-) -> Result<ChatDeployment, ChatSetupError>
-where
-    C: DeploymentContext,
-{
+) -> Result<ChatDeployment, ChatSetupError> {
     let custom_llm_provider = sections.custom_llm_provider.as_deref();
     let mut chat = ChatDeployment::resolve_with(
         deployment,
@@ -161,12 +159,8 @@ where
         )?;
     }
     if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
-        apply_aiohttp_defaults(
-            &mut chat,
-            deployment,
-            inputs.defaults,
-            inputs.resolution.environment(),
-        )?;
+        let environment = inputs.resolution.environment();
+        apply_aiohttp_defaults(&mut chat, deployment, inputs.defaults, environment)?;
     }
     chat.use_xai_oauth = sections.use_xai_oauth && matches!(provider, Ok(Provider::XaiMistral(_)));
     Ok(chat)
@@ -229,14 +223,10 @@ impl RowInputs {
         }
     }
 
-    pub(crate) fn with_context<T, F>(&self, lookup: F) -> T
-    where
-        F: FnOnce(&ResolutionContext<'_>) -> T,
-    {
+    pub(crate) fn with_context<T, F: FnOnce(&ResolutionContext<'_>) -> T>(&self, lookup: F) -> T {
         let snapshot = self.model_cost.load();
         let names = BTreeSet::new();
-        let context = self.context(&snapshot, &names, &self.environment);
-        lookup(&context)
+        lookup(&self.context(&snapshot, &names, &self.environment))
     }
 
     fn context<'call, E: ?Sized>(
@@ -261,24 +251,33 @@ impl RowInputs {
         deployment: &ModelDeployment,
         litellm_params: &JsonObject,
     ) -> Result<ChatDeployment, RowError> {
-        let sections = EntrySections::of_row(litellm_params, &self.environment)?;
-        self.resolve_in(deployment, sections, &self.environment)
+        self.with_context(|context| {
+            let sections = EntrySections::of_row(litellm_params, &self.environment)?;
+            self.resolve_sections(deployment, sections, context)
+        })
     }
 
-    pub(crate) fn resolve_in<E: ?Sized>(
+    pub(crate) fn resolve_in(
         &self,
         deployment: &ModelDeployment,
         sections: EntrySections,
-        environment: &E,
-    ) -> Result<ChatDeployment, RowError>
-    where
-        for<'call> ResolutionContext<'call, E>: DeploymentContext,
-    {
+        environment: &dyn EnvironmentLookup,
+    ) -> Result<ChatDeployment, RowError> {
         let snapshot = self.model_cost.load();
         let names = BTreeSet::new();
+        let context = self.context(&snapshot, &names, environment);
+        self.resolve_sections(deployment, sections, &context)
+    }
+
+    fn resolve_sections<C: DeploymentContext>(
+        &self,
+        deployment: &ModelDeployment,
+        sections: EntrySections,
+        resolution: &C,
+    ) -> Result<ChatDeployment, RowError> {
         let inputs = EntryInputs {
             defaults: &self.defaults,
-            resolution: &self.context(&snapshot, &names, environment),
+            resolution,
             azure: &self.azure,
             bases: &self.bases,
             credentials: &self.credentials,
