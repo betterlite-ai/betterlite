@@ -12,7 +12,7 @@ use betterlite_config::api::realtime_http_calls::{
 };
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
+use betterlite_config::ptu_pricing::environment_ptu_cost_flag;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
@@ -46,7 +46,6 @@ use betterlite_vertex::credential_sources::sdk::{
     GoogleAuth, HttpPolicy, SystemClock as VertexClock,
 };
 use betterlite_vertex::genai::session::provider::LookupParts;
-use futures_util::FutureExt as _;
 use pyo3::Python;
 use pyo3_async_runtimes::tokio::get_runtime;
 use tokio::sync::Mutex as AsyncMutex;
@@ -139,10 +138,7 @@ fn cost_sections(config: &Config, environment: &BTreeMap<String, String>) -> Cos
     let print = environment.get(PRINT_PAYLOAD_ENV).map(String::as_str);
     CostSections {
         mantle: mantle_globals(&config.sections.bedrock_mantle_inputs, regions),
-        // an environment-only lookup has no manager read, so its answer is ready at the first poll on any thread, runtime or not
-        ptu_cost_attribution: load_ptu_cost_flag(&SecretLookup::environment_only(), environment)
-            .now_or_never()
-            .unwrap_or_default(),
+        ptu_cost_attribution: environment_ptu_cost_flag(environment),
         emit: EmitSettings::from_env(print),
     }
 }

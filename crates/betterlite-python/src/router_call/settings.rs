@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::ptu_pricing::environment_ptu_cost_flag;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::cooldown_decisions::Raw as CooldownView;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -11,8 +12,6 @@ use betterlite_router::retry_policy::policy::RetryPolicy;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_sdk::router_completion::RouterSettings;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 
@@ -101,10 +100,10 @@ fn router_parts(
         search_tools: Vec::new(),
         cache_responses: settings.cache_responses,
         environment: environment.clone(),
-        // an environment-only lookup has no manager read, so its answer is ready at the first poll on any thread, runtime or not
-        construction: RouterConstruction::read(&SecretLookup::environment_only(), environment)
-            .now_or_never()
-            .unwrap_or_default(),
+        construction: RouterConstruction::from_snapshot(
+            environment.clone(),
+            environment_ptu_cost_flag(environment),
+        ),
         timezones: TimeZoneDatabase::from_env(),
     }
 }

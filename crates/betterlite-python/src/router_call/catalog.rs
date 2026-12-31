@@ -8,6 +8,7 @@ use self::{selection::Picker, settings_target::Target};
 use super::convert::{ConvertError, NativeErrorPayload as Payload, VALUE_ERROR};
 use super::{endpoints::request::check_size, error::native, native::NativeRouter};
 use crate::completion::setup::runtime_config;
+use betterlite_config::ptu_pricing::environment_ptu_cost_flag;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -22,7 +23,6 @@ use betterlite_router::strategy_dispatch::args::SelectorArgs;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
 use betterlite_router_ports::proxy_router::model_info::InstalledRouter;
 use betterlite_router_ports::proxy_router::pre_call_inputs::{RouterParams, RouterTokenLimits};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
@@ -102,10 +102,7 @@ fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> 
     let client = Arc::new(session.client.clone());
     let counter = runtime_counter(&runtime_config(), &client, &session.catalog);
     let live = Live {
-        // an environment-only lookup has no manager read, so its answer is ready at the first poll on any thread, runtime or not
-        config: RouterConstruction::read(&SecretLookup::environment_only(), env)
-            .now_or_never()
-            .unwrap_or_default(),
+        config: RouterConstruction::from_snapshot(env.clone(), environment_ptu_cost_flag(env)),
         router: shared,
         counter: Arc::new(checked(counter)?),
         admission: Arc::new(Semaphore::new(4)),
