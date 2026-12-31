@@ -1,6 +1,7 @@
 use super::ports::PromptManagementError;
 use crate::completion_options::error::CompletionOptionsError;
 use betterlite_context::non_default_params::error::NonDefaultParamsError;
+use betterlite_core::api::responses_parameters::error::ResponsesParametersError;
 use betterlite_core::message_utilities::validators::ValidationError;
 use betterlite_models::headers::affinity::AffinityError;
 use betterlite_models::params::ParameterError;
@@ -54,6 +55,8 @@ pub enum CompletionRequestError {
     Parameters(#[from] ParameterError),
     #[error(transparent)]
     NonDefault(#[from] NonDefaultParamsError),
+    #[error(transparent)]
+    NestedDrops(#[from] ResponsesParametersError),
     #[error(transparent)]
     PromptHook(#[from] PromptManagementError),
     #[error(transparent)]

@@ -113,11 +113,13 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
     Ok(Arc::clone(stored))
 }
 
-pub fn stop_on_close<Owner: Send + Sync + 'static>(
+pub fn stop_on_close<Owner>(
     tracker: &TaskTracker,
     runtime: Arc<PassThroughRuntime>,
     owner: Weak<Owner>,
-) {
+) where
+    Owner: Send + Sync + 'static,
+{
     let Ok(handle) = Handle::try_current() else {
         return;
     };

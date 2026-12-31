@@ -55,6 +55,7 @@ description: |-
   the caller's.
 scope:
   paths:
+    - "tools/oracle/src/helpers/models/provider_defaults_a.rs"
     - crates/betterlite-models/src/provider_defaults_a/policies.rs
     - crates/betterlite-models/src/provider_defaults_a/resolve.rs
     - crates/betterlite-models/src/provider_defaults_a/resolve/tests.rs
