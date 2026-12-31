@@ -18,6 +18,7 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json as Field;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use futures_util::future::join_all;
 use std::cell::Cell;
@@ -106,16 +107,16 @@ fn registered_rows(
                 .insert("model_name".to_owned(), Field::Text(row.model_name.clone()));
         }
     }
-    let mut lookup = router.catalog_queries(&snapshot, &indexes).lookup;
     // Infer only at the wildcard stage and capture the same registrations before the cost map can change.
-    let patterns = Cell::new(None);
-    let index = &snapshot.pattern_router;
-    let infer = |name: &str| {
-        let provider = (router.inferred)(name);
-        patterns.set(index.get_pattern_rows(name, provider.as_deref()));
-        provider
+    let (index, patterns) = (&snapshot.pattern_router, Cell::new(None));
+    let lookup = CatalogLookup {
+        inferred_provider: &|name| {
+            let provider = (router.inferred)(name);
+            patterns.set(index.get_pattern_rows(name, provider.as_deref()));
+            provider
+        },
+        ..router.catalog_queries(&snapshot, &indexes).lookup
     };
-    lookup.inferred_provider = &infer;
     let mut rows = lookup.get_model_list(Some(model), None).map_err(|error| {
         let text = error.to_string();
         let failure = response::proxy_failure("internal_server_error", None, "500", &text);
