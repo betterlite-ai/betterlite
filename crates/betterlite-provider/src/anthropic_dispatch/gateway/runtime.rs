@@ -19,7 +19,6 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::reload::CatalogInput;
@@ -101,8 +100,6 @@ pub struct AnthropicRuntime {
     pub patterns: CandidatePatterns,
     pub model_cost: Arc<CatalogStore>,
     pub catalogs: Arc<CapabilityCatalogs>,
-    // The Mistral effort selector borrows a plain map, so it reads a copy of the packaged one.
-    pub map: ModelCostMap,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
     pub known_model_names: BTreeSet<String>,
@@ -156,8 +153,6 @@ impl AnthropicRuntime {
     {
         let media = media_source.media_client(config);
         let sources = RuntimeCatalogs::from(catalog);
-        let packaged = &sources.capabilities.packaged_snapshot.cost_map;
-        let (entries, vertex) = (packaged.entries.clone(), packaged.vertex.clone());
         let options = &config.sections.anthropic_option_primitives;
         Ok(Self {
             counter: runtime_counter(config, &media.client, &sources.model_cost.load().catalog)?,
@@ -166,7 +161,6 @@ impl AnthropicRuntime {
             beta,
             model_cost: sources.model_cost,
             patterns: CandidatePatterns::new()?,
-            map: ModelCostMap { entries, vertex },
             catalogs: sources.capabilities,
             provider_catalog: Catalog::new(),
             environment: environment(config),

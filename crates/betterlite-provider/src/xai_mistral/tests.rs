@@ -579,8 +579,9 @@ async fn transcription_honours_a_request_level_drop_flag(
 
 use crate::anthropic_dispatch::tests::gateway::support::{environment_secrets, live_runtime};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_openai::xai_login::listener::PREFERRED_PORT;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
@@ -806,6 +807,7 @@ async fn streams_the_search_bridge() {
     assert_eq!(fields.get("stream").unwrap(), true);
 }
 
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 #[tokio::test]
@@ -926,4 +928,46 @@ fn xai_preserves_refusals_and_service_tiers() {
     result.service_tier = Some("priority".to_owned());
     let tiered: Object = convert(client_completion(result, false).unwrap()).unwrap();
     assert_eq!(tiered["service_tier"], "priority");
+}
+
+// the effort selector reads the live map, so each swap's reasoning_effort_levels decide the rounded effort
+#[test]
+fn mistral_effort_follows_a_swapped_cost_map() {
+    let (config, client, _catalog) = shared_environment(BTreeMap::new());
+    let store = Arc::new(CatalogStore::default());
+    let secrets = || environment_secrets(BTreeMap::new());
+    let regional = RegionalRuntime::new(&config, &*client, Arc::clone(&store), secrets()).unwrap();
+    let mut deployment = listed("mistral/mistral-live");
+    deployment.anthropic = Some(Arc::new(live_runtime(
+        &config,
+        &client,
+        Arc::clone(&store),
+        secrets(),
+    )));
+    deployment.regional = Some(Arc::new(regional));
+    let chat = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}"#).unwrap(),
+    }));
+    let sent = |levels: &str| {
+        let source = format!(
+            r#"{{"mistral/mistral-live":{{"litellm_provider":"mistral","mode":"chat","supports_reasoning":true,"reasoning_effort_levels":{levels}}}}}"#
+        );
+        store.store(Arc::new(CatalogSnapshot {
+            catalog: Arc::new(
+                ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap(),
+            ),
+            cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+            provenance: CatalogProvenance::default(),
+        }));
+        let prepared = XaiMistral.prepare(&chat, &deployment, &catalog()).unwrap();
+        let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
+            panic!("wrong provider")
+        };
+        let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+        body["reasoning_effort"].clone()
+    };
+    assert_eq!(sent(r#"["high"]"#), "high");
+    assert_eq!(sent(r#"["low"]"#), "low");
 }
