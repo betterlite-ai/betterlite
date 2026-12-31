@@ -5,9 +5,8 @@ use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
-use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_completion::TextCompletionResult;
-use betterlite_core::operation::text_stream::TextStreamResult;
+use betterlite_core::operation::text_stream::{TextStreamFailure, TextStreamResult};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
@@ -116,7 +115,7 @@ fn replay_stream(
     let start = (chunks.into_iter(), call.exit.clone(), logging, hidden);
     let replayed = stream::unfold(start, |(mut pending, exit, state, params)| async move {
         if let Some(chunk) = pending.next() {
-            let item = Ok::<Json, StreamError>(Json::Object(chunk));
+            let item = Ok::<Json, TextStreamFailure>(Json::Object(chunk));
             return Some((item, (pending, exit, state, params)));
         }
         if let (Some(success), Some(shared)) = (exit, state) {

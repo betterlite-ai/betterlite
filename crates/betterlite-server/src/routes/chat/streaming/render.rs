@@ -1,8 +1,12 @@
 use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::operation::chat::provider_refusal;
+use betterlite_error::envelope::WireField;
 use betterlite_foundry::model_router::is_model_router_call;
-use betterlite_http::{error::HttpError, proxy::timed_out};
+use betterlite_http::error::{FailureMapping, HttpError, ProviderFailure, StreamReadError};
+use betterlite_http::proxy::timed_out;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::vertex::VertexChatFailure;
 use betterlite_openai::stream::SseParser;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
@@ -191,25 +195,44 @@ async fn stepped_caller(
     })
 }
 
+// what one upstream read gave: the events it completed, or the provider's own failure
+pub(super) enum Batch {
+    Events(Vec<Vec<u8>>),
+    Failed(Box<ProviderFailure>),
+}
+
 // A final unterminated SSE event can still carry the provider's last usage report.
 pub(super) async fn next_batch(
-    upstream: &mut BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    upstream: &mut BoxStream<'static, Result<Vec<u8>, StreamReadError>>,
     parser: &mut SseParser,
     origin: &Origin,
     usage: &Accumulator,
-) -> io::Result<Vec<Vec<u8>>> {
-    let read = upstream.next().await.transpose().map_err(timed_out);
+) -> io::Result<Batch> {
+    let read = match upstream.next().await {
+        Some(Err(StreamReadError::Provider(failure))) => return Ok(Batch::Failed(failure)),
+        Some(Err(StreamReadError::Transport(error))) => Err(timed_out(error)),
+        Some(Err(StreamReadError::Connection(error))) => return Err(io::Error::other(error)),
+        Some(Err(
+            cause @ (StreamReadError::Timeout(_)
+            | StreamReadError::Encode(_)
+            | StreamReadError::Local(_)
+            | StreamReadError::Unsupported(_)),
+        )) => return Err(io::Error::other(cause)),
+        Some(Ok(bytes)) => Ok(Some(bytes)),
+        None => Ok(None),
+    };
     if let (Err(error), Origin::Provider(provider)) = (&read, origin)
         && usage.is_terminal_reset(&provider.slug, error)
     {
-        return Ok(vec![b"[DONE]".to_vec()]);
+        return Ok(Batch::Events(vec![b"[DONE]".to_vec()]));
     }
     if let Some(bytes) = read.map_err(io::Error::other)? {
-        return parser.push(&bytes).map_err(io::Error::other);
+        let events = parser.push(&bytes).map_err(io::Error::other)?;
+        return Ok(Batch::Events(events));
     }
     let mut last = parser.finish();
     last.push(b"[DONE]".to_vec());
-    Ok(last)
+    Ok(Batch::Events(last))
 }
 
 pub(super) async fn close(
@@ -242,4 +265,36 @@ pub(super) fn stream_chunk(
         kind: ChunkKind::ModelStream,
         hidden,
     })
+}
+
+// a Vertex refusal or rejection reaches the error mapper with its status and text, and a broken read keeps its typed cause; nothing is logged, since the text can echo a credential
+pub(super) fn vertex_failure(failure: VertexChatFailure) -> StreamReadError {
+    let (status, message) = match failure {
+        VertexChatFailure::Provider {
+            status,
+            body,
+            headers,
+        } => {
+            // VertexAIError carries only the message. Dispatch supplies a synthetic type.
+            (status, provider_refusal(status, &headers, &body).message)
+        }
+        VertexChatFailure::Rejected {
+            status, message, ..
+        } => (status, message),
+        VertexChatFailure::Timeout => return StreamReadError::Transport(HttpError::Timeout),
+        VertexChatFailure::Transport { source } => return StreamReadError::Connection(source),
+        VertexChatFailure::Encode { source } => return StreamReadError::Encode(source),
+        VertexChatFailure::Unsupported { operation } => {
+            return StreamReadError::Unsupported(operation);
+        }
+    };
+    let refused = ProviderFailure {
+        status: Some(status),
+        code: None,
+        error_type: WireField::MISSING,
+        param: WireField::MISSING,
+        message,
+        mapping: FailureMapping::Raw,
+    };
+    StreamReadError::Provider(Box::new(refused))
 }

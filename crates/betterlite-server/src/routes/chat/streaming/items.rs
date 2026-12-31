@@ -1,4 +1,4 @@
-use super::render::{close, next_batch, stream_chunk};
+use super::render::{Batch, close, next_batch, stream_chunk};
 use crate::routes::chat::routed::stream::{RoutedItems, event as routed_event};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
@@ -9,7 +9,7 @@ use std::fmt::Display;
 use std::sync::{Arc, PoisonError};
 use std::vec::IntoIter;
 
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{ProviderFailure, StreamReadError};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -23,7 +23,8 @@ use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, 
 use crate::app::inference::chat_stream::logging::finish_billing;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
-use crate::server::error::STREAM_FAILURE_MESSAGE;
+use crate::routes::completions::streaming::frames::failure_envelope;
+use crate::server::error::{STREAM_FAILURE_MESSAGE, reported_status};
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };
@@ -33,7 +34,7 @@ type Item = Result<StreamItem, StreamFailure>;
 
 // The provider's SSE as CustomStreamWrapper hands it to the generator, one chunk per event
 pub(crate) struct UpstreamItems {
-    pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, StreamReadError>>,
     pub(crate) model: String,
     pub(crate) include_usage: bool,
     pub(crate) executor: Arc<ChatExecutor>,
@@ -88,6 +89,7 @@ where
         parser: SseParser::default(),
         buffered: IntoIter::default(),
         billing,
+        sent: false,
     };
     async_stream::stream! {
         loop {
@@ -120,6 +122,8 @@ struct Reader {
     billing: Arc<Billing>,
     usage: Accumulator,
     report: Option<JsonObject>,
+    // whether a chunk reached the client, which decides how a provider failure reads
+    sent: bool,
 }
 
 impl Reader {
@@ -146,11 +150,12 @@ impl Reader {
         loop {
             let Some(event) = self.buffered.next() else {
                 let upstream = &mut self.source.upstream;
-                self.buffered =
-                    match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
-                        Ok(events) => events.into_iter(),
-                        Err(error) => return Err(relay_failure(&error)),
-                    };
+                let read = next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await;
+                self.buffered = match read {
+                    Ok(Batch::Events(events)) => events.into_iter(),
+                    Ok(Batch::Failed(failure)) => return Err(self.refused(&failure)),
+                    Err(error) => return Err(relay_failure(&error)),
+                };
                 continue;
             };
             return Ok(event);
@@ -164,7 +169,10 @@ impl Reader {
                 Err(failure) => return Read::Failed(failure),
             };
             match self.decode(&event) {
-                Decoded::Chunk(body) => return Read::Visible(self.logged_chunk(body, None)),
+                Decoded::Chunk(body) => {
+                    self.sent = true;
+                    return Read::Visible(self.logged_chunk(body, None));
+                }
                 Decoded::Skipped => {}
                 Decoded::Done => {
                     let source = &self.source;
@@ -190,13 +198,26 @@ impl Reader {
         }
     }
 
+    // before any chunk a provider failure keeps the relay's own 500, as a broken read always did
+    fn refused(&self, failure: &ProviderFailure) -> StreamFailure {
+        if !self.sent {
+            return relay_failure(&"the provider failed the stream before any content");
+        }
+        let redactor = Some(&self.source.executor.redactor);
+        match failure_envelope(failure, &self.source.model, &self.origin, redactor) {
+            Ok(envelope) => provider_failure(envelope.as_bytes()),
+            Err(error) => relay_failure(&error),
+        }
+    }
+
     fn decode(&mut self, event: &[u8]) -> Decoded {
         if event == b"[DONE]" {
             return Decoded::Done;
         }
         let source = &self.source;
         let redactor = Some(&source.executor.redactor);
-        let sanitized = match Event::decode(event, &source.model, &self.origin, redactor) {
+        let sanitized = match Event::decode(event, &source.model, &self.origin, redactor, self.sent)
+        {
             Ok(Event::Chunk(bytes)) => bytes,
             Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
             Err(error) => return Decoded::Failed(relay_failure(&error)),
@@ -288,11 +309,7 @@ pub(crate) fn reported_failure(mut failure: StreamFailure, error: Option<&Json>)
             FailureParam::Null
         }
     };
-    let status = match fields.get("code") {
-        Some(Json::Text(text)) => text.parse::<u16>().ok(),
-        Some(Json::Number(number)) => number.to_string().parse::<u16>().ok(),
-        Some(Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_)) | None => None,
-    };
+    let status = fields.get("code").and_then(reported_status);
     failure.status_code = Some(status.unwrap_or(500));
     failure
 }
