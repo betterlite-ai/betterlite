@@ -329,6 +329,70 @@ async fn manager_snapshot_resolution_does_not_consult_the_live_cell() {
     assert_eq!(snapshot_manager.reads(), vec!["db-password".to_owned()]);
 }
 
+fn install_aws_secrets(lookup: &SecretLookup, client: &Arc<FakeAwsSecrets>, primary: Option<&str>) {
+    let settings = SecretManagerSettings {
+        primary_secret_name: primary.map(str::to_owned),
+        optional_params: CustomParams::new(),
+    };
+    let mut state = manager_state(aws_secrets_client_with(client), Some(settings));
+    state.system = Some(KeyManagementSystem::AwsSecretManager);
+    *lookup.manager.write().unwrap() = Some(Arc::new(state));
+}
+
+#[rstest]
+#[case::field(
+    Some(r#"{"DB_PASSWORD":"from-primary","OTHER":"other"}"#),
+    Some("from-primary")
+)]
+#[case::absent(None, None)]
+#[case::empty(Some(""), None)]
+#[case::missing_field(Some(r#"{"OTHER":"other"}"#), None)]
+#[case::malformed(Some("malformed"), Some("fallback"))]
+#[tokio::test]
+async fn aws_bootstrap_primary_reads_local_json_without_a_request(
+    #[case] document: Option<&str>,
+    #[case] expected: Option<&str>,
+    #[values(
+        "AWS_REGION",
+        "AWS_REGION_NAME",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_BEDROCK_RUNTIME_ENDPOINT"
+    )]
+    primary: &str,
+) {
+    let lookup = base_lookup();
+    let client = Arc::new(FakeAwsSecrets::returning(Some("remote")));
+    install_aws_secrets(&lookup, &client, Some(primary));
+    let mut variables = environment(&[("DB_PASSWORD", "fallback")]);
+    if let Some(text) = document {
+        variables.insert(primary.to_owned(), text.to_owned());
+    }
+    let found = lookup
+        .get_secret_str(&variables, "os.environ/DB_PASSWORD", None)
+        .await
+        .unwrap();
+    assert_eq!(found.as_ref().map(ExposeSecret::expose_secret), expected);
+    assert!(client.reads().is_empty());
+}
+
+#[tokio::test]
+async fn aws_bootstrap_field_takes_precedence_over_a_local_primary() {
+    let lookup = base_lookup();
+    let client = Arc::new(FakeAwsSecrets::returning(Some("remote")));
+    install_aws_secrets(&lookup, &client, Some("AWS_REGION"));
+    let variables = environment(&[
+        ("AWS_REGION", r#"{"AWS_REGION_NAME":"from-primary"}"#),
+        ("AWS_REGION_NAME", "local"),
+    ]);
+    let found = lookup
+        .get_secret_str(&variables, "os.environ/AWS_REGION_NAME", None)
+        .await
+        .unwrap();
+    assert_eq!(found.unwrap().expose_secret(), "local");
+    assert!(client.reads().is_empty());
+}
+
 #[rstest]
 #[case::access_key_id("AWS_ACCESS_KEY_ID")]
 #[case::secret_access_key("AWS_SECRET_ACCESS_KEY")]
@@ -342,14 +406,8 @@ async fn aws_bootstrap_references_bypass_direct_and_primary_reads(
     #[values(Some("local"), Some(""), None)] expected: Option<&str>,
 ) {
     let client = Arc::new(FakeAwsSecrets::returning(Some("remote")));
-    let settings = SecretManagerSettings {
-        primary_secret_name: primary.map(str::to_owned),
-        optional_params: CustomParams::new(),
-    };
-    let mut state = manager_state(aws_secrets_client_with(&client), Some(settings));
-    state.system = Some(KeyManagementSystem::AwsSecretManager);
     let lookup = base_lookup();
-    *lookup.manager.write().unwrap() = Some(Arc::new(state));
+    install_aws_secrets(&lookup, &client, primary);
     let reference = format!("os.environ/{name}");
     let variables = expected.map_or_else(BTreeMap::new, |value| environment(&[(name, value)]));
     let found = lookup
@@ -372,16 +430,8 @@ async fn an_aws_secret_manager_reference_reads_the_manager() {
     let (logs, _guard) = capture_logs();
     let variables = environment(&[("DB_PASSWORD", "env-value")]);
     let answering = Arc::new(FakeAwsSecrets::returning(Some("manager-value")));
-    let mut state = manager_state(
-        aws_secrets_client_with(&answering),
-        Some(SecretManagerSettings::default()),
-    );
-    state.system = Some(KeyManagementSystem::AwsSecretManager);
     let lookup = base_lookup();
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(state));
+    install_aws_secrets(&lookup, &answering, None);
     let managed = lookup
         .get_secret(&variables, "os.environ/DB_PASSWORD", None)
         .await
@@ -393,15 +443,7 @@ async fn an_aws_secret_manager_reference_reads_the_manager() {
     assert_eq!(answering.reads(), vec!["DB_PASSWORD".to_owned()]);
     assert!(!logs.text().contains("Defaulting to os.environ value"));
     let failing = Arc::new(FakeAwsSecrets::failing());
-    let mut failing_state = manager_state(
-        aws_secrets_client_with(&failing),
-        Some(SecretManagerSettings::default()),
-    );
-    failing_state.system = Some(KeyManagementSystem::AwsSecretManager);
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(failing_state));
+    install_aws_secrets(&lookup, &failing, None);
     let fallback = lookup
         .get_secret(&variables, "os.environ/DB_PASSWORD", None)
         .await

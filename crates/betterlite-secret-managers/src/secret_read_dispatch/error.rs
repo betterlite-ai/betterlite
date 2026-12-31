@@ -5,6 +5,7 @@ use tokio::task::JoinError;
 
 use super::protocols::{AwsSecretsManagerError, AzureKeyVaultError, InfisicalError};
 use crate::aws_kms::AwsKmsError;
+use crate::aws_secret_reads::PrimarySecretError;
 use crate::custom_interface::CustomSecretError;
 use crate::google_kms::GoogleKmsError;
 use crate::google_secret_manager::GoogleSecretManagerError;
@@ -29,6 +30,8 @@ pub enum SecretDispatchError {
     AwsKmsUtf8(#[source] Utf8Error),
     #[error("AWS Secrets Manager read failed")]
     AwsSecretManager(#[source] AwsSecretsManagerError),
+    #[error("AWS Secrets Manager primary secret parsing failed")]
+    AwsPrimary(#[from] PrimarySecretError),
     #[error("Google Secret Manager read failed")]
     GoogleSecretManager(#[source] GoogleSecretManagerError),
     #[error("No secret found in Google Secret Manager for {secret_name}")]
