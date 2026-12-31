@@ -23,6 +23,7 @@ use betterlite_sdk::completion_request::ports::{
     ProviderLookup,
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
+use chrono::Utc;
 
 use super::{ChatTarget, Leg, model_info_id, record_attempt, text};
 use crate::app::inference::completion_target::CompletionError;
@@ -49,6 +50,20 @@ fn logged_proxy_request(request: &RequestMap) -> Json {
         }
     }
     Json::Object(logged)
+}
+
+// Intake strips the body flag and sets it only for caller deadlines. Every hop
+// has a newly resolved timeout and must replace the previous attempt's start.
+fn record_deadline(environment: &mut SetupEnvironment, request: &RequestMap) {
+    let caller = matches!(request.get("client_side_timeout"), Some(Json::Bool(true)));
+    let params = &mut environment.litellm_params;
+    params.insert("client_side_timeout".to_owned(), Json::Bool(caller));
+    let limit = request.get("timeout").cloned().unwrap_or(Json::Null);
+    params.insert("timeout".to_owned(), limit);
+    environment.update.additional_params.insert(
+        "api_call_start_time".to_owned(),
+        Json::Text(Utc::now().to_rfc3339()),
+    );
 }
 
 pub(super) fn attempt_environment(model: String, request: &RequestMap) -> SetupEnvironment {
@@ -88,6 +103,7 @@ pub(super) fn attempt_environment(model: String, request: &RequestMap) -> SetupE
             *base = mask_api_base(base);
         }
     }
+    record_deadline(&mut environment, request);
     environment
 }
 
@@ -196,6 +212,7 @@ impl ChatTarget {
         let started = Instant::now();
         let calls = bounded_calls(self, &deployment, &request).await?;
         request.shift_remove(STARTUP_INDEX);
+        request.shift_remove("client_side_timeout");
         if calls.bedrock_key.is_some() {
             request.retain(|name, _| !AUTHENTICATION_PARAMS.contains(&name.as_str()));
         }
