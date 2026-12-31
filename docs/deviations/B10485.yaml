@@ -1,0 +1,6 @@
+task: B10485
+deviations:
+  - what: Vector store file calls exclude provider keys and tokens from SDK logging parameters and model call details.
+    why: The generic parameter dump can expose credentials to logging callbacks. The OpenAI client receives the selected key separately.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/vector_store_files/main.py#L265-L280
+kept_bugs: []

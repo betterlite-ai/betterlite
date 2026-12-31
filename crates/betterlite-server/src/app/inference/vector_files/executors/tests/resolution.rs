@@ -43,8 +43,61 @@ fn assert_private_log(handle: &LoggingHandle, key: &str) {
     assert!(log.optional_params.contains_key("vector_store_id"));
     assert!(!log.litellm_params.contains_key("api_key"));
     assert!(!log.litellm_params.contains_key("_vector_file_selection"));
+    let params = serde_json::to_string(&log.litellm_params).unwrap();
+    assert!(!params.contains(key));
     let details = serde_json::to_string(&log.model_call_details).unwrap();
     assert!(!details.contains(key));
+}
+
+fn credential_server(address: SocketAddr) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:
+  - model_name: vs-group
+    model_info: {{id: vs-one}}
+    litellm_params: {{model: openai/embedding, litellm_credential_name: files}}
+litellm_settings: {{api_base: 'http://{address}', api_key: sk-global}}
+credential_list:
+  - credential_name: files
+    credential_info: {{}}
+    credential_values: {{api_key: sk-files, azure_ad_token: azure-private, aws_session_token: aws-private, extra_query: {{limit: 8}}}}"
+    );
+    configured(&source)
+}
+
+#[rstest]
+#[case::named(false)]
+#[case::deployment(true)]
+#[tokio::test]
+async fn named_tokens_stay_out_of_both_logs(#[case] deployment: bool) {
+    let mock = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let state = credential_server(mock.address);
+    let handle = logging(0.0_f64);
+    with_resolution(&state, "vs_a", async {
+        let args = if deployment {
+            let resolved = hint_overlay(&state, "vs-group").await;
+            assert!(!resolved.contains_key("azure_ad_token"));
+            assert!(!resolved.contains_key("aws_session_token"));
+            resolved
+        } else {
+            serde_json::from_str(r#"{"vector_store_id":"vs_a","litellm_credential_name":"files"}"#)
+                .unwrap()
+        };
+        let sdk = VectorFileCalls::new(&state);
+        Box::pin(sdk.call(FileRoute::List, &args, Some(&handle)))
+            .await
+            .unwrap();
+    })
+    .await;
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, "GET /vector_stores/vs_a/files?limit=8 HTTP/1.1");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-files")
+    );
+    for secret in ["azure-private", "aws-private", "sk-files"] {
+        assert_private_log(&handle, secret);
+    }
 }
 
 async fn planned_list(

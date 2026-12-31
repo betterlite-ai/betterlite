@@ -16,7 +16,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRunt
 use opentelemetry::{Context, context::FutureExt as _};
 use strum::VariantArray as _;
 
-use super::calls::{CheckedDestination, FileRoute, VectorFileCalls, destination};
+use super::calls::{CheckedDestination, FileRoute, VectorFileCalls, destination, public_argument};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::CallExecutors;
@@ -108,7 +108,7 @@ impl GenericCallExecutor for Executor {
                 .entry("_hidden_params".to_owned())
                 .or_insert(Json::Null);
         }
-        request.args.shift_remove("api_key");
+        request.args.retain(|name, _| public_argument(name));
         let update = MetadataUpdate {
             logging,
             call_type: &request.call_type,

@@ -9,6 +9,8 @@ mod write;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_auth::auth_model_lists::parameters::CREDENTIAL_FIELDS;
+use betterlite_config::credentials::CredentialItem;
 use betterlite_core::api::vector_file_provider::{
     CredentialLookup, CredentialLookupError, OperationKwargs,
 };
@@ -19,6 +21,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_redact::secret::Redactor;
+use betterlite_redact::setting_redaction::is_secret_setting;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -107,16 +110,11 @@ impl VectorFileCalls {
             .map_or_else(|| (self.next_id)().to_string(), str::to_owned);
         let model = text(args, "model").unwrap_or_default();
         let mut public = args.clone();
-        public.shift_remove("api_key");
-        let log = logging_state(
-            &self.redactor,
-            <&str>::from(route_type),
-            model,
-            &call_id,
-            &public,
-        )
-        .map_err(|error| plain_error(&error.to_string()))?;
-        Ok(Mutex::new(log))
+        public.retain(|name, _| public_argument(name));
+        let route = <&str>::from(route_type);
+        logging_state(&self.redactor, route, model, &call_id, &public)
+            .map(Mutex::new)
+            .map_err(|error| GenericError::from(plain_error(&error.to_string())))
     }
 
     fn arguments(&self, route: FileRoute, args: &RequestMap) -> Result<Arguments, GenericError> {
@@ -185,21 +183,31 @@ impl VectorFileCalls {
             return Ok(RequestMap::new());
         };
         let mut fields = selected_credential(&self.credentials, name)
+            .map(|item| snapshot(&[item]).values(name))
             .unwrap_or_else(|| registry.credentials.credential_values(name));
         if fields.contains_key("api_key") {
             args.api_key = field::<String>(&fields, "api_key")
                 .map_err(|error| arguments::bad_request(error.to_string()))?
                 .map(SecretString::from);
-            fields.shift_remove("api_key");
         }
+        fields.retain(|name, _| !is_secret_setting(name));
         Ok(fields)
     }
 }
 
-fn selected_credential(registry: &CredentialRegistry, name: &str) -> Option<RequestMap> {
-    registry
-        .find_credential(name)
-        .map(|item| snapshot(&[item]).values(name))
+fn selected_credential(registry: &CredentialRegistry, name: &str) -> Option<CredentialItem> {
+    let mut item = registry.find_credential(name)?;
+    // Only the OpenAI key has a provider binding. Leave other secrets in the typed registry.
+    let values = &mut item.credential_values.0;
+    values.retain(|param, _| param == "api_key" || !is_secret_setting(param));
+    Some(item)
+}
+
+pub(crate) fn public_argument(name: &str) -> bool {
+    if name == "vertex_ai_credentials" || name == catalog::SELECTION {
+        return false;
+    }
+    !CREDENTIAL_FIELDS.contains(&name) || !is_secret_setting(name)
 }
 
 struct Invocation<'call> {

@@ -281,7 +281,9 @@ async fn broken_alternate_ca_only_affects_verified_requests() {
 fn install_managed_store(state: &ServerState) {
     let entry = CredentialEntry {
         credential_name: "live".to_owned(),
-        credential_values: serde_json::from_str(r#"{"api_key":"sk-live"}"#).unwrap(),
+        credential_values: serde_json::from_str(
+            r#"{"api_key":"sk-live","azure_ad_token":"managed-private","aws_session_token":"managed-session"}"#,
+        ).unwrap(),
     };
     let store =
         serde_json::from_str(r#"{"vector_store_id":"vs_a","litellm_credential_name":"live"}"#)
@@ -295,6 +297,7 @@ fn install_managed_store(state: &ServerState) {
 }
 
 #[rstest]
+#[case::create(FileRoute::Create)]
 #[case::list(FileRoute::List)]
 #[case::retrieve(FileRoute::Retrieve)]
 #[case::content(FileRoute::Content)]
@@ -302,35 +305,36 @@ fn install_managed_store(state: &ServerState) {
 #[case::delete(FileRoute::Delete)]
 #[tokio::test]
 async fn shared_registry_values_take_precedence(#[case] route: FileRoute) {
-    let mock = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            r#"{"id":"f"}"#,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let headers = [("content-type", "application/json")];
+    let mock = serve(reply("200 OK", &headers, r#"{"id":"f"}"#), Duration::ZERO).unwrap();
     let state = direct_server(mock.address);
     let calls = VectorFileCalls::new(&state);
     install_managed_store(&state);
     let args = serde_json::from_str(
-        r#"{"vector_store_id":"vs_a","file_id":"f","attributes":{},"api_key":"sk-original"}"#,
+        r#"{"vector_store_id":"vs_a","file_id":"f","attributes":{},"api_key":"sk-original","aws_web_identity_token":"request-private","vertex_ai_credentials":"vertex-private"}"#,
     )
     .unwrap();
     let handle = logging(0.0_f64);
     Box::pin(calls.call(route, &args, Some(&handle)))
         .await
         .unwrap();
-    assert!(
-        !handle
-            .state
-            .lock()
-            .unwrap()
-            .litellm_params
-            .contains_key("api_key")
-    );
     let sent = mock.finish().unwrap();
+    let log = handle.state.lock().unwrap();
+    let params = serde_json::to_string(&log.litellm_params).unwrap();
+    let details = serde_json::to_string(&log.model_call_details).unwrap();
+    let secrets = [
+        "managed-private",
+        "managed-session",
+        "sk-live",
+        "sk-original",
+        "request-private",
+        "vertex-private",
+    ];
+    for secret in secrets {
+        assert!(!params.contains(secret));
+        assert!(!details.contains(secret));
+    }
+    assert!(!log.litellm_params.contains_key("api_key"));
     assert!(
         sent.head
             .to_ascii_lowercase()
@@ -373,20 +377,24 @@ async fn provider_key_precedes_globals_without_entering_kwargs(
 }
 
 #[rstest]
-#[case::credentials(Some("http://chosen.test"), Some("sk-selected"))]
-#[case::defaults(None, None)]
+#[case::credentials(true, Some("http://chosen.test"), Some("sk-selected"))]
+#[case::defaults(true, None, None)]
+#[case::store_key(false, None, Some("sk-store"))]
+#[case::store_base(false, Some("http://store.test"), None)]
+#[case::store_model(false, None, None)]
 fn selected_fields_override_other_attempt_defaults(
+    #[case] concrete: bool,
     #[case] base: Option<&str>,
     #[case] key: Option<&str>,
 ) {
     let hint = ModelHint {
         target: "chosen".to_owned(),
-        concrete_model: Some("openai/concrete".to_owned()),
+        concrete_model: concrete.then(|| "openai/concrete".to_owned()),
         base: base.map(str::to_owned),
         key: key.map(|value| SecretString::from(value.to_owned())),
     };
     let args = serde_json::from_str(
-        r#"{"vector_store_id":"vs_a","model":"openai/*","api_base":"http://other.test","api_key":"sk-other"}"#,
+        r#"{"vector_store_id":"vs_a","model":"openai/other","api_base":"http://other.test","api_key":"sk-other"}"#,
     ).unwrap();
     let parsed = parse(
         FileRoute::List,
@@ -395,17 +403,50 @@ fn selected_fields_override_other_attempt_defaults(
         Some(&hint),
     )
     .unwrap();
-    assert_eq!(parsed.fields["model"], "openai/concrete");
+    let model = if concrete {
+        "openai/concrete"
+    } else {
+        "openai/other"
+    };
+    assert_eq!(parsed.fields["model"], model);
+    let expected_base = base.or((!concrete).then_some("http://other.test"));
     assert_eq!(
         parsed
             .fields
             .get("api_base")
             .map(|value| value.as_str().unwrap()),
-        base
+        expected_base
     );
     assert!(parsed.fields.get("api_key").is_none());
+    let expected_key = key.or((!concrete).then_some("sk-other"));
     assert_eq!(
         parsed.api_key.as_ref().map(ExposeSecret::expose_secret),
-        key
+        expected_key
     );
+}
+
+#[test]
+fn explicit_key_bypasses_an_invalid_named_key() {
+    let registry = CredentialRegistry::default();
+    let item = serde_json::from_str(
+        r#"{"credential_name":"files","credential_info":{},"credential_values":{"api_key":false,"limit":5}}"#,
+    ).unwrap();
+    registry.upsert_credentials(vec![item]);
+    let mut args =
+        serde_json::from_str(r#"{"vector_store_id":"vs_a","litellm_credential_name":"files"}"#)
+            .unwrap();
+    let Err(error) = parse(FileRoute::List, &args, &registry, None) else {
+        panic!("a credential with a boolean API key was accepted");
+    };
+    let failure = generic_failure(error);
+    assert_eq!(failure.status(), 400);
+    assert!(failure.to_string().contains("api_key"));
+    args.insert("api_key".to_owned(), Json::Text("sk-explicit".to_owned()));
+    let parsed = parse(FileRoute::List, &args, &registry, None).unwrap();
+    assert_eq!(parsed.fields["limit"].as_i64(), Some(5));
+    assert_eq!(
+        parsed.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("sk-explicit")
+    );
+    assert!(parsed.fields.get("api_key").is_none());
 }

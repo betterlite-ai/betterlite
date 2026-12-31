@@ -13,8 +13,8 @@ use opentelemetry::{Context, context::FutureExt as _};
 use secrecy::SecretString;
 use uuid::Uuid;
 
+use super::{public_argument, selected_credential};
 use crate::api::file_content_route::catalog::{ConfigCatalog, failed};
-use crate::api::proxy_endpoint_support::CREDENTIAL_FIELDS;
 use crate::credentials::registry::CredentialRegistry;
 use crate::state::ServerState;
 use crate::state::request_setup::snapshot;
@@ -96,12 +96,12 @@ impl CredentialSource for FileCatalog {
         };
         let row = &selected.deployment;
         let item = text(&row.litellm_params, "litellm_credential_name")
-            .and_then(|name| self.credentials.find_credential(name));
+            .and_then(|name| selected_credential(&self.credentials, name));
         let credentials = selected_credentials(&selected, &snapshot(item.as_slice()))
             .map_err(|error| failed(&error))?;
         let key = credentials.secret("api_key");
         let mut fields = credentials.fields;
-        fields.retain(|name, _| !CREDENTIAL_FIELDS.contains(&name.as_str()));
+        fields.retain(|name, _| public_argument(name));
         // Team fallback can inspect two candidates and apply neither. Only an applied projection carries its token.
         if text(&fields, "custom_llm_provider") == Some("openai") {
             let context = Context::current();

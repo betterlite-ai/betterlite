@@ -15,9 +15,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_path_to_error::Segment;
 
-use super::catalog::{ModelHint, SELECTION};
-use super::{FileRoute, selected_credential};
+use super::catalog::ModelHint;
+use super::{FileRoute, public_argument, selected_credential};
 use crate::credentials::registry::CredentialRegistry;
+use crate::state::request_setup::snapshot;
 
 pub(super) fn parse(
     route: FileRoute,
@@ -26,7 +27,8 @@ pub(super) fn parse(
     hint: Option<&ModelHint>,
 ) -> Result<Arguments, GenericError> {
     let mut fields = args.clone();
-    fill_missing(&mut fields, credentials)?;
+    fields.retain(|name, _| name == "api_key" || public_argument(name));
+    let mut named_key = fill_missing(&mut fields, credentials)?;
     // list_data copies query parameters as text.
     if route == FileRoute::List
         && let Some(Json::Text(limit)) = fields.get("limit")
@@ -40,8 +42,8 @@ pub(super) fn parse(
         );
     }
     if let Some(selected) = hint {
-        fields.shift_remove(SELECTION);
         if let Some(model) = &selected.concrete_model {
+            named_key = None;
             fields.shift_remove("api_key");
             fields.shift_remove("api_base");
             fields.insert("model".to_owned(), Json::Text(model.clone()));
@@ -52,29 +54,38 @@ pub(super) fn parse(
     }
     let data = serde_json::to_value(fields).map_err(|error| plain_error(&error.to_string()))?;
     let mut input: Arguments = bind(&data)?;
-    if let Some(key) = hint.and_then(|selected| selected.key.as_ref()) {
-        input.api_key = Some(key.clone());
-    }
+    input.api_key = hint
+        .and_then(|selected| selected.key.clone())
+        .or(input.api_key)
+        .or(named_key);
     Ok(input)
 }
 
 fn fill_missing(
     fields: &mut RequestMap,
     credentials: &CredentialRegistry,
-) -> Result<(), GenericError> {
+) -> Result<Option<SecretString>, GenericError> {
     let Some(name) = field::<String>(fields, "litellm_credential_name")
         .map_err(|error| bad_request(error.to_string()))?
     else {
-        return Ok(());
+        return Ok(None);
     };
-    if let Some(values) = selected_credential(credentials, &name) {
-        for (key, value) in values {
+    let mut named_key = None;
+    if let Some(mut item) = selected_credential(credentials, &name) {
+        if let Some(key) = item.credential_values.0.remove("api_key")
+            && !fields.contains_key("api_key")
+        {
+            named_key = serde_json::to_value(key.expose_json())
+                .and_then(serde_json::from_value)
+                .map_err(|_| bad_request("api_key must be a string".to_owned()))?;
+        }
+        for (key, value) in snapshot(&[item]).values(&name) {
             fields.entry(key).or_insert(value);
         }
     } else if !name.is_empty() {
         tracing::warn!(credential = %name, "unknown vector store credential");
     }
-    Ok(())
+    Ok(named_key)
 }
 
 pub(super) fn bad_request(message: String) -> GenericError {
