@@ -336,6 +336,48 @@ fn assert_openrouter_headers(headers: &HeaderMap, edit: bool, price: &str) {
     }
 }
 
+#[rstest]
+#[case::generation(false)]
+#[case::edit(true)]
+#[tokio::test]
+async fn unpriced_image_uses_model_rate(#[case] edit: bool) {
+    let headers = [("content-type", "application/json")];
+    let reply = http_reply("200 OK", &headers, HEADER_PRICED);
+    let serving = serve(reply, Duration::ZERO).unwrap();
+    let base = format!("http://{}/api/v1", serving.address);
+    let config = load(&format!(
+        r#"model_list:
+  - model_name: other-image
+    litellm_params: {{model: openrouter/google/gemini-2.5-flash-image, api_base: "{base}", api_key: sk-other}}
+    model_info: {{id: other, output_cost_per_image: 0.53}}
+  - model_name: openrouter-image
+    litellm_params: {{model: openrouter/google/gemini-2.5-flash-image, api_base: "{base}", api_key: sk-upstream}}
+    model_info: {{id: selected, output_cost_per_image: 0.16}}
+general_settings: {{master_key: sk-test}}
+router_settings: {{num_retries: 0}}
+"#
+    ));
+    let fixture = Fixture::new(&config, executor(&config));
+    let request = if edit {
+        let parts = [
+            ("model", None, "openrouter-image"),
+            ("prompt", None, "paint"),
+            ("image", Some("a.png"), "abc"),
+        ];
+        edit_request("/v1/images/edits", &parts)
+    } else {
+        generation_request(
+            "/v1/images/generations",
+            r#"{"model":"openrouter-image","prompt":"paint"}"#,
+        )
+    };
+    let answered = answer(fixture.router.oneshot(request).await.unwrap()).await;
+    assert_eq!(answered.status, 200);
+    serving.finish().unwrap();
+    assert_eq!(answered.headers["x-litellm-model-id"], "selected");
+    assert_eq!(answered.headers["x-litellm-response-cost"], "0.16");
+}
+
 // an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params
 #[tokio::test]
 async fn openrouter_cost_headers() {
