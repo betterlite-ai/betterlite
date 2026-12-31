@@ -206,10 +206,10 @@ async fn pre_routing_arms_once() {
     assert_eq!(target.children().len(), 1);
     let parents = target.parents();
     assert_eq!(parents.len(), 2);
-    for parent in &parents {
-        assert_eq!(model_of(parent), TIER);
-        assert_compacted(parent);
-    }
+    let models: Vec<String> = parents.iter().map(model_of).collect();
+    assert_eq!(models, vec![String::from(TIER), String::from(TIER)]);
+    assert_compacted(&parents[0]);
+    assert_compacted(&parents[1]);
 }
 
 #[tokio::test]

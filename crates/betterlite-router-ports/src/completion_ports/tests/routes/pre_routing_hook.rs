@@ -14,6 +14,7 @@ use betterlite_router::router_core::services::RouteServices;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{CallCompaction, Routing as _};
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
+use rstest::rstest;
 use serde_json::from_str;
 
 use super::super::routed;
@@ -162,26 +163,29 @@ async fn the_sync_pick_never_runs_the_hook() {
 }
 
 // the hook arms the call by its own pick, the arming table only arms a router with no hook, and either way once
+#[rstest]
+#[case::arming_hook(Some(true), &["chat"])]
+#[case::silent_hook(Some(false), &[])]
+#[case::no_hook(None, &["chat"])]
 #[tokio::test]
-async fn the_call_is_armed_once_by_the_hook_or_else_by_the_table() {
+async fn the_call_is_armed_once_by_the_hook_or_else_by_the_table(
+    #[case] hook_arms: Option<bool>,
+    #[case] expected: &[&str],
+) {
     let request = chat_request("chat");
     let messages = request.get("messages").cloned().unwrap();
-    let arming = tier_hook(None, true);
-    let silent = tier_hook(None, false);
-    let cases = [
-        (routed(tiers(), Hooked(Arc::clone(&arming))), vec!["chat"]),
-        (routed(tiers(), Hooked(Arc::clone(&silent))), Vec::new()),
-        (routed(tiers(), Services), vec!["chat"]),
-    ];
-    for (routing, expected) in cases {
-        let handle = Arms::default();
-        let selection = Selection("chat", &messages, None, &request, None, Some(&handle));
-        let picked = routing.select_editing(&selection).await.unwrap();
-        assert_eq!(*lock(&handle.0), expected);
-        assert_eq!(picked.removed, Vec::<String>::new());
-    }
-    assert_eq!(lock(&arming.models).len(), 1);
-    assert_eq!(lock(&silent.models).len(), 1);
+    let hook = hook_arms.map(|arms| tier_hook(None, arms));
+    let routing = match &hook {
+        Some(found) => routed(tiers(), Hooked(Arc::clone(found))),
+        None => routed(tiers(), Services),
+    };
+    let handle = Arms::default();
+    let selection = Selection("chat", &messages, None, &request, None, Some(&handle));
+    let picked = routing.select_editing(&selection).await.unwrap();
+    assert_eq!(*lock(&handle.0), expected);
+    assert_eq!(picked.removed, Vec::<String>::new());
+    let seen = hook.as_ref().map(|found| lock(&found.models).len());
+    assert_eq!(seen, hook_arms.map(|_| 1_usize));
 }
 
 #[tokio::test]
