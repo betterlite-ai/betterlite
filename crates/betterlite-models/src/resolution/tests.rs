@@ -125,11 +125,11 @@ fn lookup_provider_names(
 
 #[test]
 fn lookup_explicit_key_skips_the_provider_key() {
+    let base = "https://provider.test/v1";
     let mut reader = Recording::default();
-    reader.values.insert(
-        "GROQ_API_BASE".to_owned(),
-        "https://provider.test/v1".to_owned(),
-    );
+    reader
+        .values
+        .insert("GROQ_API_BASE".to_owned(), base.to_owned());
     let catalog = test_catalog();
     let names = BTreeSet::new();
     let environment: &dyn EnvironmentLookup = &reader;
@@ -140,23 +140,17 @@ fn lookup_explicit_key_skips_the_provider_key() {
         ..bare("groq/m", None)
     };
     let resolved = resolve(&request, &inputs).unwrap();
-    assert_eq!(
-        resolved.api_base.as_deref(),
-        Some("https://provider.test/v1")
-    );
+    assert_eq!(resolved.api_base.as_deref(), Some(base));
     assert_eq!(resolved.api_key.unwrap().expose_secret(), "given");
     assert_eq!(reader.asked.into_inner().unwrap(), ["GROQ_API_BASE"]);
 }
 
-fn context<'context, E>(
+fn context<'context, E: ?Sized>(
     catalog: &'context ModelCatalog,
     known: &'context BTreeSet<String>,
     custom: &'context BTreeSet<String>,
     environment: &'context E,
-) -> ResolutionContext<'context, E>
-where
-    E: ?Sized,
-{
+) -> ResolutionContext<'context, E> {
     ResolutionContext {
         catalog,
         known_model_names: known,

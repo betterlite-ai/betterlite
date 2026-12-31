@@ -318,14 +318,9 @@ fn openai_chain_lookup_order(
     let entry = format!("{{model_name: g, litellm_params: {{model: {params}}}}}");
     let resolved = resolved_with(&entry, &OpenAiDefaults::default(), None, &vars);
     let key = resolved.api_key.as_ref().map(ExposeSecret::expose_secret);
-    assert_eq!(
-        (
-            resolved.api_base.as_str(),
-            key,
-            resolved.organization.as_deref()
-        ),
-        expected
-    );
+    let base = resolved.api_base.as_str();
+    let organization = resolved.organization.as_deref();
+    assert_eq!((base, key, organization), expected);
     assert_eq!(vars.asked.into_inner().unwrap(), names);
 }
 
