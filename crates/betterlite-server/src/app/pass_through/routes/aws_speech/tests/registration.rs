@@ -8,7 +8,6 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
 use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
@@ -78,14 +77,10 @@ fn detail(reply: &Reply) -> String {
         .detail
 }
 
-// the loader does not take the key yet, so the test puts it in the loaded document the mount reads
-fn gated(setting: ConfigValue) -> Router {
-    let mut config = loaded(MASTER);
-    config
-        .document
-        .general_settings
-        .insert(AGENT_RUNTIME_SETTING.to_owned(), setting);
-    booted(&state_for(&config))
+fn gated(value: &str) -> Router {
+    booted(&state_for(&loaded(&format!(
+        "{MASTER}  {AGENT_RUNTIME_SETTING}: {value}\n"
+    ))))
 }
 
 // the agent-runtime gate answers before the body read and any signing, so each method proves it reached the route
@@ -97,7 +92,7 @@ fn gated(setting: ConfigValue) -> Router {
 #[case::patch("PATCH")]
 #[tokio::test]
 async fn bedrock_serves_its_five_methods(#[case] method: &str) {
-    let app = gated(ConfigValue::Bool(true));
+    let app = gated("true");
     let reply = call(app, method, AGENT_ENDPOINT, None, "{}").await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(detail(&reply), DISABLED);
@@ -163,13 +158,30 @@ async fn comprehend_reads_the_region_through_the_secret_lookup(
     assert_eq!(detail(&reply), answer);
 }
 
+// the body is no object, so an open gate answers from the body read before any signing
 #[rstest]
-#[case::flag(ConfigValue::Bool(true))]
-#[case::text(ConfigValue::Text("true".to_owned()))]
+#[case::flag("true", true)]
+#[case::text("\"true\"", true)]
+#[case::padded_text("\" True \"", true)]
+#[case::flag_off("false", false)]
+#[case::text_yes("\"yes\"", false)]
+#[case::null("~", false)]
 #[tokio::test]
-async fn the_agent_runtime_gate_reads_the_loaded_general_settings(#[case] setting: ConfigValue) {
-    let app = gated(setting);
-    let reply = call(app, "POST", AGENT_ENDPOINT, None, "{}").await;
-    assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    assert_eq!(detail(&reply), DISABLED);
+async fn the_agent_runtime_gate_reads_the_loaded_section(
+    #[case] value: &str,
+    #[case] disabled: bool,
+) {
+    let reply = call(gated(value), "POST", AGENT_ENDPOINT, None, "[1]").await;
+    assert_eq!(reply.status == StatusCode::FORBIDDEN, disabled);
+    assert_eq!(
+        String::from_utf8_lossy(&reply.body).contains(DISABLED),
+        disabled
+    );
+}
+
+#[tokio::test]
+async fn an_absent_agent_runtime_flag_leaves_the_gate_open() {
+    let app = booted(&state_for(&loaded(MASTER)));
+    let reply = call(app, "POST", AGENT_ENDPOINT, None, "[1]").await;
+    assert_ne!(reply.status, StatusCode::FORBIDDEN);
 }

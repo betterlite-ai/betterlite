@@ -12,21 +12,18 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server_passthrough::passthrough_processor::{PassthroughCall, PassthroughProcessor};
 use indexmap::IndexMap;
-use rstest::rstest;
 use secrecy::ExposeSecret as _;
-use serde_json::Number;
 
-use super::{AGENT_RUNTIME_SETTING, Detail, MASTER, MASTER_KEY, loaded};
+use super::{Detail, MASTER_KEY, loaded};
 use crate::api::llm_api_exception::{LlmApiAnswer, StatusAnswer};
 use crate::api::proxy_endpoint_support::ModelNameCatalog as _;
 use crate::app::edge::layers::error_map::ProxyFailure;
 use crate::app::pass_through::routes::aws_speech::adapters::{
     Answered, AnsweredProcessor, RouterCatalog,
 };
-use crate::app::pass_through::routes::aws_speech::{agent_runtime_settings, caller_filters};
+use crate::app::pass_through::routes::aws_speech::caller_filters;
 use crate::bedrock_llm_route::BedrockRouter;
 use crate::passthrough_route_helpers::models::RouterModels as _;
 use crate::proxy_router::handle::RouterHandle;
@@ -91,31 +88,6 @@ async fn caller_filters_stay_empty_without_settings() {
     assert!(filters.master_key.is_none());
     assert!(filters.litellm_key_header_name.is_none());
     assert!(filters.endpoint_headers.is_empty());
-}
-
-#[rstest]
-#[case::flag_on(Some(ConfigValue::Bool(true)), Some(JsonValue::Bool(true)))]
-#[case::flag_off(Some(ConfigValue::Bool(false)), Some(JsonValue::Bool(false)))]
-#[case::text(
-    Some(ConfigValue::Text("TRUE".to_owned())),
-    Some(JsonValue::String("TRUE".to_owned()))
-)]
-#[case::number(Some(ConfigValue::Number(Number::from(1_u8))), None)]
-#[case::absent(None, None)]
-fn agent_runtime_settings_keep_a_bool_or_a_string(
-    #[case] setting: Option<ConfigValue>,
-    #[case] expected: Option<JsonValue>,
-) {
-    let mut config = loaded(MASTER);
-    if let Some(value) = setting {
-        config
-            .document
-            .general_settings
-            .insert(AGENT_RUNTIME_SETTING.to_owned(), value);
-    }
-    let settings = agent_runtime_settings(&config);
-    assert_eq!(settings.get(AGENT_RUNTIME_SETTING), expected.as_ref());
-    assert!(settings.len() <= 1);
 }
 
 #[test]

@@ -8,10 +8,8 @@ use std::sync::Arc;
 use axum::Router;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
 
 use self::adapters::{Answered, AnsweredProcessor, RouterCatalog, SecretEnvironment};
 use super::deps::{PassThroughState, RequestRoutes};
@@ -24,13 +22,14 @@ const AGENT_RUNTIME_SETTING: &str = "disable_bedrock_agent_runtime_passthrough";
 
 // B3621's one router, inside the auth layers the app puts around every family
 pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
-    router_in.merge(router(Arc::new(bedrock_deps(ps))))
-}
-
-fn bedrock_deps(ps: &PassThroughState) -> BedrockComprehendDeps<Answered> {
     let server = &ps.routes.server;
     let shared = &server.shared;
-    BedrockComprehendDeps {
+    let agent_runtime_disabled = ps
+        .config
+        .sections
+        .passthrough_request_policies
+        .bedrock_agent_runtime_disabled;
+    let deps = BedrockComprehendDeps::<Answered> {
         processor: Arc::new(AnsweredProcessor {
             processor: Arc::clone(&ps.pipeline.processor),
         }),
@@ -47,26 +46,13 @@ fn bedrock_deps(ps: &PassThroughState) -> BedrockComprehendDeps<Answered> {
             secrets: Arc::clone(&ps.secrets),
             environment: Arc::clone(&ps.environment),
         }),
-        general_settings: agent_runtime_settings(&ps.config),
+        general_settings: BTreeMap::from([(
+            AGENT_RUNTIME_SETTING.to_owned(),
+            JsonValue::Bool(agent_runtime_disabled),
+        )]),
         filters: caller_filters(server),
-    }
-}
-
-// the one general_settings key the routes read, as the loaded document holds it
-fn agent_runtime_settings(config: &Config) -> BTreeMap<String, JsonValue> {
-    let value = match config.document.general_settings.get(AGENT_RUNTIME_SETTING) {
-        Some(ConfigValue::Bool(flag)) => JsonValue::Bool(*flag),
-        Some(ConfigValue::Text(text)) => JsonValue::String(text.clone()),
-        // agent_runtime_disabled reads only a bool or a string, so any other shape leaves the route open
-        Some(
-            ConfigValue::Null
-            | ConfigValue::Number(_)
-            | ConfigValue::List(_)
-            | ConfigValue::Object(_),
-        )
-        | None => return BTreeMap::new(),
     };
-    BTreeMap::from([(AGENT_RUNTIME_SETTING.to_owned(), value)])
+    router_in.merge(router(Arc::new(deps)))
 }
 
 // what _caller_headers_without_litellm_secrets drops: the master key, the operator's key header names and the authenticated secrets
