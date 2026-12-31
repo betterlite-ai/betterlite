@@ -33,12 +33,12 @@ use indexmap::IndexMap;
 use tokio::sync::OnceCell;
 
 use super::host::logging_state;
-use super::port::NativeRequest;
-use super::port::stream::StreamServices;
+use super::port::{NativeRequest, stream::StreamServices};
 use crate::passthrough_runtime::PassThroughRuntime;
 use crate::state::shared::Shared;
 use failure::StreamFailureLog;
 
+mod deferred;
 mod failure;
 pub(crate) mod replay;
 mod tests;
@@ -48,6 +48,7 @@ pub(super) struct GatewayStreamSeams {
     pub(super) failure_status: Arc<OnceCell<u16>>,
     runtime: Arc<PassThroughRuntime>,
     state: Arc<Mutex<LoggingState>>,
+    slots: Arc<StreamSlots>,
     redactor: Arc<Redactor>,
     // the router hands every result on as Other, so the stream keeps whether the handler assembled a ModelResponse
     assembled: Arc<AtomicBool>,
@@ -195,17 +196,16 @@ fn stream_port(
     let seams = Arc::new(GatewayStreamSeams {
         failure_status: Arc::default(),
         runtime: Arc::clone(runtime),
+        slots: Arc::new(StreamSlots::default()),
         state,
         redactor,
         assembled: Arc::clone(&assembled),
     });
     let logging_obj = logging_object(runtime, assembled);
-    let slots = Arc::new(StreamSlots::default());
-    slots.arm_failure_hook(Arc::<GatewayStreamSeams>::clone(&seams));
     let deps = StreamDeps {
         seams: Arc::clone(&seams),
         worker: Arc::clone(&runtime.messages_worker),
-        slots,
+        slots: Arc::clone(&seams.slots),
         clock: Arc::clone(&runtime.clock),
         success_handler: Arc::clone(&runtime.passthrough),
     };
@@ -273,6 +273,7 @@ impl StreamLog {
             tasks: self.seams.runtime.tasks.clone(),
             boundaries: self.boundaries,
             superseded: self.superseded,
+            slots: Arc::clone(&self.seams.slots),
         }
     }
 }

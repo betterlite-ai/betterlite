@@ -1,12 +1,12 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-
 use axum::Json as AxumJson;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_logging::logging_state::LoggingState;
@@ -26,11 +26,14 @@ use crate::api::anthropic_messages_routes::hooks::{
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::response_tail;
+use crate::app::inference::stream_generator::native::NativeLog;
 use crate::app::inference::success_logging::FullReply;
+use crate::app::inference::success_logging::deferred::StreamSuccess;
 use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::custom_headers::custom_headers;
 use crate::first_byte_sse::ProducedResponse;
 use crate::messages_first_chunk::answer::first_chunk_answer;
+use crate::pre_call::route_type::RouteType;
 use crate::shared_stream::call::{SharedCall, SharedSource};
 
 pub(super) async fn stream_answer(
@@ -59,74 +62,56 @@ pub(super) async fn stream_answer(
             return Box::pin(fail(pipeline, request, failure)).await;
         }
     };
-    let mut headers = response_headers(
-        &pipeline,
-        &key,
-        &inputs,
-        inputs.hidden.get("response_cost").cloned(),
-    );
+    let cost = inputs.hidden.get("response_cost").cloned();
+    let mut headers = response_headers(&pipeline, &key, &inputs, cost);
     if let Some(additional) = callback {
         headers.extend(additional);
     }
-    let stream = StreamAnswer {
-        inputs,
-        headers,
-        source,
-    };
-    open_stream(pipeline, key, stream, parts).await
+    let (call, model) = stream_call(&pipeline, key, inputs, source, parts);
+    let body = pipeline.streams.serve(call, model.as_deref()).await;
+    let include_id = pipeline.settings.include_call_id_in_error_body;
+    first_chunk_answer(body, headers, None, include_id).await
 }
 
-struct StreamAnswer {
-    inputs: AnswerInputs,
-    headers: HeaderMap,
-    source: SharedSource,
-}
-
-async fn open_stream(
-    pipeline: Arc<MessagesPipeline>,
+fn stream_call(
+    pipeline: &MessagesPipeline,
     key: MessagesKey,
-    stream: StreamAnswer,
-    parts: Parts,
-) -> ProducedResponse {
-    let StreamAnswer {
-        mut inputs,
-        headers,
-        source,
-    } = stream;
+    mut inputs: AnswerInputs,
+    source: SharedSource,
+    mut parts: Parts,
+) -> (SharedCall<UserAPIKeyAuth>, Option<String>) {
     if let Some(model) = inputs.client_model.as_deref() {
         inputs.data.insert(
             CLIENT_MODEL_KEY.to_owned(),
             JsonValue::String(model.to_owned()),
         );
     }
-    let call = SharedCall {
-        source,
-        key: key.auth.clone(),
-        request_data: decision_object(&inputs.data),
-        request: Some(parts),
-    };
+    let auth = key.auth.clone();
+    let request_data = decision_object(&inputs.data);
     let on_failure = DetachedHook {
         hooks: Arc::clone(&pipeline.hooks),
         key,
         data: inputs.data,
     };
-    inputs
-        .logging
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .parked
-        .on_detached_failure = Some(Arc::new(on_failure));
-    let body = pipeline
-        .streams
-        .serve(call, inputs.client_model.as_deref())
-        .await;
-    first_chunk_answer(
-        body,
-        headers,
-        None,
-        pipeline.settings.include_call_id_in_error_body,
-    )
-    .await
+    let logging = inputs.logging;
+    let mut state = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    state.parked.on_detached_failure = Some(Arc::new(on_failure));
+    drop(state);
+    // The generator has the server ports, while only the pipeline knows the request's logging object.
+    parts.extensions.insert(NativeLog {
+        route_type: RouteType::AnthropicMessages,
+        success: Arc::new(StreamSuccess {
+            state: logging,
+            exit: pipeline.success.clone(),
+        }),
+    });
+    let call = SharedCall {
+        source,
+        key: auth,
+        request_data,
+        request: Some(parts),
+    };
+    (call, inputs.client_model)
 }
 
 pub(super) async fn message_answer(
@@ -217,14 +202,10 @@ async fn finish_message(
     data: JsonMap,
     mut answer: MessageAnswer,
 ) -> ProducedResponse {
+    let headers = &request.parts.headers;
     let hooked = pipeline
         .hooks
-        .post_call_response_headers_hook(
-            &request.key,
-            &data,
-            Some(&answer.body),
-            &request.parts.headers,
-        )
+        .post_call_response_headers_hook(&request.key, &data, Some(&answer.body), headers)
         .await;
     match hooked {
         Ok(Some(callback)) => answer.headers.extend(callback),
@@ -238,10 +219,8 @@ async fn finish_message(
         }
     }
     let serialized = JsonValue::Object(answer.body.clone()).to_string();
-    if let Err(error) = check_response_size(
-        serialized.as_bytes(),
-        pipeline.settings.max_response_size_mb,
-    ) {
+    let limit = pipeline.settings.max_response_size_mb;
+    if let Err(error) = check_response_size(serialized.as_bytes(), limit) {
         let failure = MessagesFailure {
             kind: FailureKind::Proxy(Box::new(error.into_proxy_exception())),
             data,

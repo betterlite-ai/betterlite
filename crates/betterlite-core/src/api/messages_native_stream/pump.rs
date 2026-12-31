@@ -81,15 +81,12 @@ where
         }
     }
 
-    async fn process<E>(
+    async fn process<E: Send + Sync>(
         &mut self,
         source: SseChunk,
         queue: &ClientQueue<E>,
         registry: &StreamRegistry,
-    ) -> Step
-    where
-        E: Send + Sync,
-    {
+    ) -> Step {
         self.logging.record_first_chunk();
         let chunk = match (&mut self.http, source) {
             (Some(http), SseChunk::Bytes(bytes)) => {
@@ -190,12 +187,8 @@ where
             self.bill(true);
             return;
         }
-        if self.http.is_some() {
-            let _queued = queue.write_http(None).await;
-            self.bill(queue.client_detached.load(Ordering::SeqCst));
-            return;
-        }
-        if !self.saw_terminal
+        if self.http.is_none()
+            && !self.saw_terminal
             && !queue
                 .enqueue(QueueItem::Chunk(incomplete_error_sse_event()))
                 .await
@@ -203,8 +196,16 @@ where
             self.bill(true);
             return;
         }
+        // The HTTP reader can claim the staged log on drop as soon as the upstream finishes.
         self.bill(false);
-        if !queue.enqueue(QueueItem::End).await {
+        if let Some(http) = &self.http {
+            let _queued = queue.write_http(None).await;
+            if http.superseded.load(Ordering::Acquire) {
+                drop(http.slots.take_pending());
+            } else if queue.client_detached.load(Ordering::SeqCst) {
+                let _dispatched = self.logging.dispatch_pending_logging();
+            }
+        } else if !queue.enqueue(QueueItem::End).await {
             let _dispatched = self.logging.dispatch_pending_logging();
         }
     }

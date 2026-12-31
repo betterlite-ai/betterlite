@@ -32,13 +32,29 @@ use betterlite_logging::passthrough_stream_logging::object::{
 };
 use betterlite_logging::passthrough_stream_logging::router::StreamLoggingRouter;
 use betterlite_models::decisions::Json;
+use tokio::sync::OnceCell;
 
 use super::super::port::stream::StreamServices;
 use super::{GatewayStreamSeams, logging_object, logging_state};
 use crate::pass_through_lifecycle::handler::logging::call_log_snapshot;
 
+// The slots own the hook, so retaining the seams here would keep every stream alive.
+struct DetachedHook {
+    state: Arc<Mutex<LoggingState>>,
+    failure_status: Arc<OnceCell<u16>>,
+}
+
+impl GatewayStreamSeams {
+    pub(in super::super) fn arm_failure_hook(&self) {
+        self.slots.arm_failure_hook(Arc::new(DetachedHook {
+            state: Arc::clone(&self.state),
+            failure_status: Arc::clone(&self.failure_status),
+        }));
+    }
+}
+
 #[async_trait]
-impl PostCallFailureHook for GatewayStreamSeams {
+impl PostCallFailureHook for DetachedHook {
     async fn post_call_failure(&self, error: &ReportedFailure) -> Result<(), HookFailure> {
         let hook = self
             .state

@@ -43,8 +43,7 @@ use betterlite_sdk::router_generic::ports::{
     ActiveStream, MessagesCall, MessagesCallAnswer, MessagesLog,
 };
 use chrono::{DateTime, FixedOffset, Utc};
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
@@ -73,6 +72,7 @@ use crate::routes::anthropic_messages::messages_routing;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
+mod deferred;
 mod disconnect;
 mod refusal;
 
@@ -900,8 +900,7 @@ async fn stream_logging_preserves_the_first_chunk_time_and_late_request_writes()
         Some(&Json::Text(first.to_rfc3339()))
     );
     assert_eq!(logged_response(&call)["model"], requested);
-    let swapped = state.lock().unwrap();
-    assert_eq!(swapped.litellm_call_id, "messages-host");
+    assert_eq!(state.lock().unwrap().litellm_call_id, "messages-host");
 }
 
 #[tokio::test]

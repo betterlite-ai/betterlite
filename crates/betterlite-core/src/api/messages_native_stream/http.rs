@@ -16,6 +16,7 @@ use crate::api::api_boundaries::ApiLimits;
 use crate::api::messages_sse_events::stream::MessagesProviderStream;
 use crate::api::messages_stream_logging::MessagesStreamLogging;
 use crate::api::messages_stream_logging::seams::{ReportedFailure, StreamSeams};
+use crate::api::messages_stream_logging::slots::StreamSlots;
 
 #[async_trait]
 impl<S, E> MessagesProviderStream for ClientRelay<S, E>
@@ -39,6 +40,7 @@ pub struct HttpRelay<S, F> {
     pub limits: RelayLimits,
     pub registry: Arc<StreamRegistry>,
     pub superseded: Arc<AtomicBool>,
+    pub slots: Arc<StreamSlots>,
     pub tasks: TaskTracker,
 }
 
@@ -59,6 +61,7 @@ impl<S: StreamSeams + 'static, F: StreamFailureLogging + 'static> HttpRelay<S, F
         );
         pump.http = Some(HttpMode {
             superseded: self.superseded,
+            slots: self.slots,
             tasks: self.tasks,
             truncated: false,
         });
@@ -68,6 +71,7 @@ impl<S: StreamSeams + 'static, F: StreamFailureLogging + 'static> HttpRelay<S, F
 
 pub(super) struct HttpMode {
     pub(super) superseded: Arc<AtomicBool>,
+    pub(super) slots: Arc<StreamSlots>,
     pub(super) tasks: TaskTracker,
     truncated: bool,
 }

@@ -2,7 +2,7 @@ use std::error::Error as _;
 use std::io::{Error as IoError, ErrorKind};
 use std::iter::successors;
 use std::str::from_utf8;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
@@ -124,7 +124,36 @@ fn read_failure(error: &HttpError, status: &OnceCell<u16>, httpx: bool) -> Repor
     }
 }
 
-struct HostSseStream<S>(S);
+struct HostSseStream<S> {
+    inner: S,
+    pending: Option<PendingLog>,
+}
+
+struct PendingLog {
+    seams: Arc<GatewayStreamSeams>,
+    superseded: Arc<AtomicBool>,
+}
+
+impl<S> HostSseStream<S> {
+    fn finish(&mut self, teardown: bool) {
+        if let Some(log) = self.pending.take()
+            && !log.superseded.load(Ordering::Acquire)
+        {
+            let parking = if teardown {
+                None
+            } else {
+                log.seams.armed_parking()
+            };
+            log.seams.submit(parking.as_deref());
+        }
+    }
+}
+
+impl<S> Drop for HostSseStream<S> {
+    fn drop(&mut self) {
+        self.finish(true);
+    }
+}
 
 pub(in super::super) fn host_stream(
     inner: Reads,
@@ -139,8 +168,24 @@ pub(in super::super) fn host_stream(
         first: log.as_ref().map(|logging| Arc::clone(&logging.seams)),
     };
     match log {
-        Some(logging) => Box::new(HostSseStream(logging.relay().start(source).relay)),
-        None => Box::new(HostSseStream(source)),
+        Some(logging) => {
+            let seams = Arc::clone(&logging.seams);
+            seams.arm_failure_hook();
+            seams.defer();
+            let relay = logging.relay();
+            let pending = PendingLog {
+                seams,
+                superseded: Arc::clone(&relay.superseded),
+            };
+            Box::new(HostSseStream {
+                inner: relay.start(source).relay,
+                pending: Some(pending),
+            })
+        }
+        None => Box::new(HostSseStream {
+            inner: source,
+            pending: None,
+        }),
     }
 }
 
@@ -150,10 +195,15 @@ where
     S: MessagesProviderStream<Error = ReportedFailure> + Send,
 {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
-        self.0
+        let chunk = self
+            .inner
             .next_chunk()
             .await
-            .map_err(|error| raised("InternalServerError", error.message, Some(500_u16)))
+            .map_err(|error| raised("InternalServerError", error.message, Some(500_u16)))?;
+        if chunk.is_none() {
+            self.finish(false);
+        }
+        Ok(chunk)
     }
 }
 
