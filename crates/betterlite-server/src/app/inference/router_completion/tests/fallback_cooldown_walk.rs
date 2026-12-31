@@ -12,6 +12,7 @@ use betterlite_logging::logging_failure::FailureClock;
 use betterlite_logging::logging_state::events::{LoggingEvent, should_run_logging};
 use betterlite_models::decisions::Json;
 use betterlite_router::cooldown_policy::failed_call::CallWindow;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::completion_ports::fallback_cooldown::LoggedFallbacks;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_sdk::call_setup::RequestMap;
@@ -109,11 +110,16 @@ async fn fallback_cooldown_counts_the_failed_backup_once_and_blocks_the_next_pic
     assert_eq!(facts.cooldown_time.to_bits(), 30.0_f64.to_bits());
 }
 
-fn assert_override(handle: &LoggingHandle, group: &str) {
+fn assert_override(state: &ServerState, handle: &LoggingHandle, group: &str) {
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let backup = &catalog.models[catalog.id_index["dep-backup"]];
+    let mut params = backup.litellm_params.clone();
+    params.insert("api_key".to_owned(), json(r#""invalid-override""#));
+    let expected = generate_model_id(group, &params);
     let logged = handle.state.lock().unwrap();
     let info = object_fields(&logged.litellm_params["model_info"]);
     assert_eq!(info["original_model_id"], json(r#""dep-backup""#));
-    assert_ne!(info["id"], info["original_model_id"]);
+    assert_eq!(info["id"], Json::Text(expected));
     let metadata = object_fields(&logged.litellm_params["metadata"]);
     assert_eq!(metadata["model_group"], Json::Text(group.to_owned()));
     assert_eq!(metadata["deployment_model_name"], json(r#""backup""#));
@@ -140,13 +146,16 @@ async fn fallback_cooldown_rejected_override_leaves_the_configured_backup_availa
     let state = cooldown_state(&source);
     let completion = router_completion(&state).unwrap().completion;
     let handle = logging(0.0_f64);
+    let mut request = json_request(PRIMARY);
+    let literal = json(r#""os.environ/UNSET""#);
+    request.insert("user".to_owned(), literal.clone());
     let error = completion
-        .acompletion(json_request(PRIMARY), Some(&handle), None)
+        .acompletion(request, Some(&handle), None)
         .await
         .err()
         .unwrap();
     assert_eq!(error.class.metadata().status_code, 500);
-    assert_override(&handle, group);
+    assert_override(&state, &handle, group);
     let runtime = state.token_limits.as_ref().unwrap();
     assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 0);
     completion
@@ -155,6 +164,7 @@ async fn fallback_cooldown_rejected_override_leaves_the_configured_backup_availa
         .unwrap();
     let sent = upstream.finish().unwrap();
     assert!(sent[1].head.contains("Bearer invalid-override"));
+    assert_eq!(json_request(&sent[1].body)["user"], literal);
     assert!(sent[2].head.contains("Bearer backup-key"));
 }
 
@@ -205,7 +215,7 @@ async fn fallback_cooldown_override_uses_the_backup_tls_policy(#[case] verify: b
     assert_eq!(accepted.unwrap(), !verify);
     assert_eq!(answer.err().unwrap().class.metadata().status_code, 500);
     assert_eq!(primary.finish().unwrap().len(), 1);
-    assert_override(&handle, "backup");
+    assert_override(&state, &handle, "backup");
 }
 
 const PRIMARY_START: i64 = 1_800_000_000;

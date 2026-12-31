@@ -21,7 +21,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
-use super::identity::{STARTUP_INDEX, r#override, position};
+use super::identity::r#override;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
@@ -179,14 +179,9 @@ impl DeploymentPick for ChatTarget {
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
-        let index = if request.contains_key(STARTUP_INDEX) {
-            position(request)
-        } else {
-            wanted.and_then(|id| startup.iter().position(|row| row.model_id == id))
-        };
-        let selected = index.and_then(|slot| startup.get(slot));
-        let matching = selected.filter(|row| Some(row.model_id.as_str()) == wanted);
-        let declared = matching.and_then(|_| self.rows.declarations.get(index?)?.as_deref());
+        let index = r#override::startup_index(startup, request, wanted);
+        let matching = index.and_then(|slot| startup.get(slot));
+        let declared = index.and_then(|slot| self.rows.declarations.get(slot)?.as_deref());
         let change = r#override::resolution_override(self, request, matching, declared);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
             r#override::for_attempt(found, request)?
@@ -209,7 +204,8 @@ impl DeploymentPick for ChatTarget {
             }
             rebuilt
         };
-        if wanted.is_some() {
+        if let Some(id) = wanted {
+            id.clone_into(&mut picked.model_id);
             sdk::apply_timeout(request, &mut picked)?;
         }
         Ok(picked)
