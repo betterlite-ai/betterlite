@@ -1,14 +1,34 @@
+mod failures;
+mod held_socket;
+mod lifetimes;
+mod settings;
+mod shared;
+mod targets;
+mod writes;
+
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use async_trait::async_trait;
+use axum::Router;
+use axum::http::Extensions;
+use betterlite_auth::reservation_settlement::error::SettlementError;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_logging::logging_state::types::DynamicCallbacks;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_server_base::middleware::budget_release::ReservationReleaser;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use chrono::DateTime;
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 
 use crate::app::pass_through::routes::deps::logging::PassThroughLogs;
 use crate::app::pass_through::routes::deps::pool::SharedClientPool;
@@ -22,6 +42,38 @@ use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 
 const PUBLIC_KEY: &str = "pk-team";
+
+#[derive(Default)]
+struct Releases(AtomicUsize);
+
+#[async_trait]
+impl ReservationReleaser for Releases {
+    type Reservation = ReservationHandle;
+    type Error = SettlementError;
+
+    async fn release(&self, _reservation: &ReservationHandle) -> Result<(), SettlementError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn reserve(extensions: &Extensions) {
+    let slot = extensions
+        .get::<ReservationSlot<ReservationHandle>>()
+        .unwrap();
+    slot.set(ReservationHandle::new(
+        Decimal::ONE,
+        Vec::new(),
+        Decimal::ZERO,
+    ));
+}
+
+async fn listen(app: Router, serving: &mut JoinSet<()>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    serving.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}
 
 fn server_state() -> Arc<ServerState> {
     let config = ConfigLoader {

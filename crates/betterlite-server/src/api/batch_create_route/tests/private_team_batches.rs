@@ -242,7 +242,7 @@ async fn team_key_serves_default() {
         "GET /v1/batches/777 Bearer sk-hidden-east",
         "POST /v1/batches/777/cancel Bearer sk-hidden-east",
     ];
-    assert!(seen_lines(&seen) == expected);
+    assert_eq!(seen_lines(&seen), expected);
     assert_success_hooks(&hooks);
 }
 
@@ -252,7 +252,7 @@ async fn fallback_without_team_match() {
     let settings = config(&openai_fallback(&base));
     let gateway = router(state_for(&settings), Router::new(), Router::new());
     send(&gateway, "outside", Method::GET, "/v1/batches/777", "").await;
-    assert!(seen_lines(&seen) == [FALLBACK_REQUEST]);
+    assert_eq!(seen_lines(&seen), [FALLBACK_REQUEST]);
 }
 
 #[tokio::test]
@@ -266,8 +266,11 @@ async fn caller_slot_is_never_trusted() {
     let Ok(args) = access.provider_args(&caller.principal, "vertex_ai", fields.clone()) else {
         panic!("no authorized deployment should leave the fallback available");
     };
-    assert!(serde_json::to_string(&args.fields).unwrap() == r#"{"input_file_id":"file"}"#);
-    assert!(serde_json::to_string(&fields).unwrap() == raw);
+    assert_eq!(
+        serde_json::to_string(&args.fields).unwrap(),
+        r#"{"input_file_id":"file"}"#
+    );
+    assert_eq!(serde_json::to_string(&fields).unwrap(), raw);
     assert!(!args.team);
     assert!(args.key.is_none());
 }
@@ -335,7 +338,7 @@ async fn private_fallback_error(#[case] body: &'static str, #[case] expected: St
     let (base, seen, _tasks) = upstream(StatusCode::FORBIDDEN, body).await;
     let server = state_for(&config(&openai_fallback(&base)));
     let observed = failed_retrieval(server, "outside", "/v1/batches/777", expected, &seen).await;
-    assert!(seen_lines(&seen) == [FALLBACK_REQUEST]);
+    assert_eq!(seen_lines(&seen), [FALLBACK_REQUEST]);
     assert!(!observed.contains("rejected"));
 }
 
@@ -363,9 +366,9 @@ async fn failed_retrieval(
     assert!(!observed.contains(token));
     public(&observed);
     let message = "Batch retrieval failed";
-    assert!(error_text(&json, "code") == expected.as_str());
-    assert!(error_text(&json, "message") == message);
-    assert!(error_text(&json, "type") == "internal_server_error");
+    assert_eq!(error_text(&json, "code"), expected.as_str());
+    assert_eq!(error_text(&json, "message"), message);
+    assert_eq!(error_text(&json, "type"), "internal_server_error");
     assert!(json["error"]["param"].is_null());
     assert!(failure.contains(message));
     assert!(output.contains(message));
