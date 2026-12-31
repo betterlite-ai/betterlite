@@ -1,7 +1,9 @@
 use betterlite_config::loader::ConfigError;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_core::api::response_synthetic_events::error::SyntheticEventsError;
+use betterlite_core::api::responses_create::error::RoundError;
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
+use betterlite_core::api::responses_mcp_dispatch::interception::SessionFailure;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
@@ -78,6 +80,23 @@ pub(crate) enum Failure {
     Gateway { message: String },
     #[error("the responses call answered something that is not a Responses response")]
     Answer,
+}
+
+impl From<Failure> for RoundError {
+    fn from(error: Failure) -> Self {
+        Self::Session(match error {
+            Failure::Create(source) => SessionFailure::Create(source),
+            Failure::Convert(ConvertError::Json { source }) => SessionFailure::Payload(source),
+            Failure::Convert(ConvertError::Request { message }) => SessionFailure::Request(message),
+            Failure::Logging(source) => SessionFailure::Logging(source),
+            Failure::Rewrite(source) => SessionFailure::Rewrite(source),
+            Failure::Redaction(source) => SessionFailure::Redaction(source),
+            Failure::Synthetic { source } => SessionFailure::Synthetic(source),
+            Failure::Encode { source } => SessionFailure::Encode(source),
+            Failure::Gateway { message } => SessionFailure::Gateway(message),
+            Failure::Answer => SessionFailure::Answer,
+        })
+    }
 }
 
 impl Failure {

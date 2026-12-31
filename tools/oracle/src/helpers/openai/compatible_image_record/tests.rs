@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use betterlite_config::sections::compatible_image_credentials::Host;
+use betterlite_openai::compatible_image_hosts::Host;
 
 use super::Input;
 use betterlite_oracle_runner::case::helper::{HelperCase, validate_helper};

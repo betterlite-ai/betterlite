@@ -1,0 +1,29 @@
+# An admin's create answers 500 "Prisma client not initialized" when no database is connected.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L632-L639
+name: agents-create-no-database-500
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/agents
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    agent_name: research
+    agent_card_params:
+      protocolVersion: "1.0"
+      name: research
+      description: Finds papers
+      url: http://127.0.0.1:9/research
+      version: "1.0.0"
+      defaultInputModes: [text]
+      defaultOutputModes: [text]
+      capabilities: {streaming: false}
+      skills: []
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

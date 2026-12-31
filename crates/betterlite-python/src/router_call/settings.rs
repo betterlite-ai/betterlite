@@ -15,6 +15,8 @@ use betterlite_sdk::router_completion::RouterSettings;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 
+use crate::cost::settings::SettingsWire;
+
 use super::convert::{
     BooleanValue, ConvertError, FieldValue, NumberValue, OBJECT, ObjectValue, field, object_text,
 };
@@ -45,6 +47,7 @@ pub(crate) struct RouterConfig {
     pub(crate) routing_strategy: RoutingStrategy,
     pub(crate) retry_policy: Option<RetryPolicy>,
     pub(crate) environment: BTreeMap<String, String>,
+    pub(crate) costs: SettingsWire,
 }
 
 pub(crate) fn parse_with_environment(
@@ -78,6 +81,7 @@ pub(crate) fn parse_with_environment(
         routing_strategy: strategy,
         retry_policy,
         environment,
+        costs: parse::cost_settings(&fields)?,
     })
 }
 
