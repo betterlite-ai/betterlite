@@ -14,23 +14,33 @@ use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::routing_timeouts::Settings as TimeoutSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use rstest::rstest;
+use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
+mod private_team_batches;
+
+use super::access::upload_timeout;
 use super::{BatchCreateRouteState, create};
 use crate::auth_context::testing::caller_through_key_stage;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::routes;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_in};
 use crate::state::ServerState;
 
 const MASTER: &str = "batch-create-test-key";
@@ -136,7 +146,8 @@ pub(in crate::api) async fn upstream(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(line);
-            (status, [(CONTENT_TYPE, "application/json")], body).into_response()
+            let reply = body.replace("<authorization>", &authorization);
+            (status, [(CONTENT_TYPE, "application/json")], reply).into_response()
         }
     });
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -398,4 +409,86 @@ async fn auth_invalid() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     assert_eq!(error_text(&answer, "type"), "no_db_connection");
     assert_eq!(error_text(&answer, "code"), "400");
+}
+
+pub(in crate::api) fn vertex_account(identity: &str) -> String {
+    let key = include_str!(
+        "../../utility_routes/provider_counter/vertex/fixtures/service_account_key.pem"
+    );
+    let pem = serde_json::to_string(key).unwrap();
+    format!(
+        r#"{{"type":"service_account","project_id":"account-project","private_key_id":"test-key","private_key":{pem},"client_email":"{identity}@example.com"}}"#
+    )
+}
+
+pub(in crate::api) fn assert_issuer(headers: &str, identity: &str) {
+    let (_, signed) = headers.split_once("Bearer ").unwrap();
+    let claims = URL_SAFE_NO_PAD
+        .decode(signed.split('.').nth(1).unwrap())
+        .unwrap();
+    let fields = serde_json::from_slice::<JsonValue>(&claims).unwrap();
+    assert_eq!(fields["iss"], format!("{identity}@example.com"));
+}
+
+#[rstest]
+#[case::package("", "", "6000")]
+#[case::environment("router_settings: {timeout: 30}", "0.2", "0.2")]
+#[case::explicit_default("router_settings: {timeout: 0.2}", "6000", "6000")]
+#[case::config("litellm_settings: {request_timeout: 7}", "30", "7")]
+#[case::zero_router("router_settings: {timeout: 0}", "", "6000")]
+#[case::package_first("router_settings: {default_litellm_params: {timeout: 5}}", "", "6000")]
+fn inherited_upload_seconds(#[case] source: &str, #[case] env: &str, #[case] expected: &str) {
+    let settings = ConfigLoader {
+        lookup: BTreeMap::from([("REQUEST_TIMEOUT".to_owned(), env.to_owned())]),
+    }
+    .load(&format!(
+        "general_settings: {{master_key: sk-test}}\n{source}"
+    ))
+    .unwrap();
+    let mut params = JsonObject::new();
+    params.insert("timeout".to_owned(), Json::Text(String::new()));
+    params.insert("request_timeout".to_owned(), Json::Null);
+    let deadline = upload_timeout(&Object::new(), &params, &settings.sections.routing_timeouts);
+    assert_eq!(deadline, Json::Text(expected.to_owned()));
+}
+
+#[rstest]
+#[case::timeout(r#"{"timeout":"30","request_timeout":"12"}"#, r#""30""#)]
+#[case::request_timeout(r#"{"request_timeout":"12"}"#, r#""12""#)]
+#[case::header(r#"{"timeout":30.0,"request_timeout":12}"#, "30.0")]
+#[case::fractional(r#"{"timeout":null,"request_timeout":0.25}"#, "0.25")]
+#[case::zero(r#"{"timeout":0,"request_timeout":12}"#, "12")]
+#[case::empty(r#"{"timeout":"","request_timeout":null}"#, r#""0.2""#)]
+fn caller_upload_seconds(#[case] body: &str, #[case] expected: &str) {
+    let settings = TimeoutSettings::default();
+    let request = serde_json::from_str::<Object>(body).unwrap();
+    let mut params = JsonObject::new();
+    params.insert("timeout".to_owned(), Json::Text("0.2".to_owned()));
+    let deadline = upload_timeout(&request, &params, &settings);
+    assert_eq!(serde_json::to_string(&deadline).unwrap(), expected);
+}
+
+#[derive(Deserialize)]
+struct Deployments {
+    model_list: Vec<ModelEntry>,
+}
+
+// Keep the full deployment rows, including credentials and buckets omitted by the minimal test router.
+pub(in crate::api) fn state_with_entries(
+    source: &str,
+    env: BTreeMap<String, String>,
+) -> Arc<ServerState> {
+    let settings = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load(source)
+    .unwrap();
+    let server = state_in(&settings, env);
+    let (models, _) = parse_view::<Deployments>(source).unwrap();
+    let shared = &server.shared;
+    let construction = RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
+    let mut parts = RouterParts::from_config(&settings, false, construction);
+    parts.entries = models.model_list;
+    assert!(shared.router.install(ProxyRouter::build(parts).unwrap()));
+    server
 }
