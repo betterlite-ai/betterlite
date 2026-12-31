@@ -134,10 +134,7 @@ impl MessagesDispatch for GatewayMessagesDispatch {
             settle(&hooks, &request, sent).await
         }
         .await;
-        if let (Err(error), Some(record)) = (&result, attempt) {
-            record.report(error).await;
-        }
-        result
+        bridge::logging::finish(attempt, result).await
     }
 }
 fn call_settings(config: &Config) -> CallSettings {
@@ -211,11 +208,11 @@ impl GatewayRouterMessages {
         let attempt = self.parts.attempt(logging.as_ref());
         let reply =
             bridge::chat_entry(&self.parts, &self.host, call, logging, attempt.as_ref()).await;
-        if let (Err(error), Some(record)) = (&reply, attempt) {
-            record.report(error).await;
-        }
+        let answer = bridge::logging::finish(attempt, reply)
+            .await
+            .map_err(chat_failure)?;
         Ok(MessagesCallAnswer {
-            answer: reply.map_err(chat_failure)?,
+            answer,
             source: Arc::new(StreamFacts { model }),
         })
     }

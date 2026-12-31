@@ -167,6 +167,16 @@ impl GatewayParts {
     }
 }
 
+pub(in super::super) async fn finish<T>(
+    attempt: Option<Attempt<'_>>,
+    outcome: Result<T, MessagesCallError>,
+) -> Result<T, MessagesCallError> {
+    if let (Some(record), Err(error)) = (attempt, &outcome) {
+        record.report(error).await;
+    }
+    outcome
+}
+
 impl Attempt<'_> {
     pub(in super::super) async fn report(&self, error: &MessagesCallError) {
         let end_time = self.failed_at.unwrap_or_else(|| (self.log.clock)());
