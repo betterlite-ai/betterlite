@@ -28,56 +28,73 @@ use crate::app::inference::router_completion::chat_target::tests::{Delivery, del
 use crate::state::ServerState;
 
 const EMBEDDING: &str = "aembedding";
+const RESPONSES: &str = "aresponses";
 
 // what the stand-in saw during its own call: the arguments, the handle and the deployment already stamped on it
 struct Sighting {
     args: RequestMap,
     handle: Option<LoggingHandle>,
-    stamped: Option<Json>,
+    stamped: Option<String>,
 }
 
-// an aembedding executor in the assembled list that answers the scripted failure, or an embedding
+enum Reply {
+    Embedding(Option<ErrorClass>),
+    Responses,
+}
+
 struct Inspecting {
-    failure: Option<ErrorClass>,
+    reply: Reply,
     seen: Mutex<Vec<Sighting>>,
 }
 
 #[async_trait]
 impl GenericCallExecutor for Inspecting {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let stamped = request.logging.as_ref().and_then(stamped_id);
+        let stamped = request.logging.as_ref().and_then(|handle| {
+            let state = handle.state.lock().unwrap();
+            model_info_id(&state.litellm_params).map(str::to_owned)
+        });
+        let outcome = match &self.reply {
+            Reply::Embedding(Some(class)) => Err(GenericError::from(class.clone())),
+            Reply::Embedding(None) => Ok(GenericOutcome::Json(
+                serde_json::from_str(EMBEDDINGS).unwrap(),
+            )),
+            Reply::Responses => Ok(response_stream(&request.args)),
+        };
         self.seen.lock().unwrap().push(Sighting {
             args: request.args,
             handle: request.logging,
             stamped,
         });
-        match &self.failure {
-            Some(class) => Err(GenericError::from(class.clone())),
-            None => Ok(GenericOutcome::Json(
-                serde_json::from_str(EMBEDDINGS).unwrap(),
-            )),
-        }
+        outcome
     }
 }
 
-// RouterCalls over the startup router, the stand-in in its list and a recording failure callback in the state's registry
-fn calls_with(failure: Option<ErrorClass>) -> (RouterCalls, Arc<Inspecting>, Arc<Delivery>) {
-    let state = installed(EMBED_CONFIG);
-    let seen = delivery(&state);
-    let assembled = completion_parts(&state).unwrap();
+fn inspecting_calls(state: &Arc<ServerState>, reply: Reply) -> (RouterCalls, Arc<Inspecting>) {
+    let name = match &reply {
+        Reply::Embedding(_) => EMBEDDING,
+        Reply::Responses => RESPONSES,
+    };
     let stand_in = Arc::new(Inspecting {
-        failure,
+        reply,
         seen: Mutex::new(Vec::new()),
     });
     let listed: Arc<dyn GenericCallExecutor> = Arc::<Inspecting>::clone(&stand_in);
     let calls = assemble(
-        &state,
-        &proxy_seam(&state).unwrap(),
-        assembled,
-        vec![(String::from(EMBEDDING), listed)],
-        sdk_call(&state),
+        state,
+        &proxy_seam(state).unwrap(),
+        completion_parts(state).unwrap(),
+        vec![(name.to_owned(), listed)],
+        sdk_call(state),
     )
     .unwrap();
+    (calls, stand_in)
+}
+
+fn calls_with(failure: Option<ErrorClass>) -> (RouterCalls, Arc<Inspecting>, Arc<Delivery>) {
+    let state = installed(EMBED_CONFIG);
+    let seen = delivery(&state);
+    let (calls, stand_in) = inspecting_calls(&state, Reply::Embedding(failure));
     (calls, stand_in, seen)
 }
 
@@ -102,32 +119,22 @@ fn routed() -> RequestMap {
     json_request(r#"{"model":"embed","input":["hi"]}"#)
 }
 
-fn stamped_id(handle: &LoggingHandle) -> Option<Json> {
-    let state = handle.state.lock().unwrap();
-    match state.litellm_params.get("model_info") {
-        Some(Json::Object(info)) => info.get("id").cloned(),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
-        | None => None,
-    }
-}
-
-fn embed_id(id: &str) -> Option<Json> {
-    Some(Json::Text(id.to_owned()))
-}
-
 // the async and the sync failure callbacks the state's registry delivered
 fn logged(seen: &Delivery) -> (usize, usize) {
     let asynchronous = seen.asynchronous.lock().unwrap().len();
     (asynchronous, seen.sync.lock().unwrap().len())
 }
 
-// the executor got the caller's own handle, with the picked deployment stamped before it ran
-fn assert_reached_stamped(stand_in: &Inspecting, handle: &LoggingHandle, id: &str) {
+// A later attempt overwrites the shared state, so compare the stamp captured at each dispatch.
+fn assert_reached_stamped(stand_in: &Inspecting, handle: &LoggingHandle, expected: &[&str]) {
     let sightings = stand_in.seen.lock().unwrap();
-    let last = sightings.last().unwrap();
-    let given = last.handle.as_ref().unwrap();
-    assert!(Arc::ptr_eq(&given.state, &handle.state));
-    assert_eq!(last.stamped, embed_id(id));
+    assert_eq!(sightings.len(), expected.len());
+    for (sighting, &id) in sightings.iter().zip(expected) {
+        let given = sighting.handle.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&given.state, &handle.state));
+        assert_eq!(model_info_id(&sighting.args), Some(id));
+        assert_eq!(sighting.stamped.as_deref(), Some(id));
+    }
 }
 
 #[tokio::test]
@@ -139,8 +146,7 @@ async fn a_failed_attempt_stamps_its_deployment_and_logs_once() {
         panic!("the stand-in failed this attempt");
     };
     assert_eq!(class_message(&error.class()), "embedding failed");
-    assert_eq!(stand_in.seen.lock().unwrap().len(), 1);
-    assert_reached_stamped(&stand_in, &handle, "embed-one");
+    assert_reached_stamped(&stand_in, &handle, &["embed-one"]);
     // aembedding marks the object async, so the sync custom loggers are skipped
     assert_eq!(logged(&seen), (1, 0));
     let events = seen.asynchronous.lock().unwrap();
@@ -175,7 +181,7 @@ async fn a_successful_attempt_reaches_its_executor_already_stamped() {
     let Ok(GenericOutcome::Json(_)) = calls.generic.generic_call(request).await else {
         panic!("the stand-in answered an embedding");
     };
-    assert_reached_stamped(&stand_in, &handle, "embed-one");
+    assert_reached_stamped(&stand_in, &handle, &["embed-one"]);
     assert_eq!(logged(&seen), (0, 0));
 }
 
@@ -194,8 +200,7 @@ async fn a_retry_on_the_same_handle_stamps_its_deployment_and_logs_nothing_more(
     let Err(_) = wrapped.call(embedding(retried, Some(handle.clone()))).await else {
         panic!("the stand-in failed the retry");
     };
-    assert_eq!(stand_in.seen.lock().unwrap().len(), 2);
-    assert_reached_stamped(&stand_in, &handle, "embed-two");
+    assert_reached_stamped(&stand_in, &handle, &["embed-one", "embed-two"]);
     assert_eq!(logged(&seen), (1, 0));
 }
 
@@ -264,60 +269,36 @@ impl GenericStream for ResponseEvents {
     }
 }
 
-#[derive(Default)]
-struct ResponseAttempts(Mutex<Vec<String>>);
-
-#[async_trait]
-impl GenericCallExecutor for ResponseAttempts {
-    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let id = model_info_id(&request.args).unwrap();
-        self.0.lock().unwrap().push(id.to_owned());
-        let events = match id {
-            "primary-one" => {
-                let failure = mid_stream_failure(
-                    plain_error("interrupted"),
-                    "partial".to_owned(),
-                    false,
-                    "primary",
-                    Some("openai"),
-                );
-                vec![Ok(PARTIAL.to_vec()), Err(GenericError::from(failure.class))]
-            }
-            "backup-one" => {
-                assert!(matches!(request.args.get("input"), Some(Json::List(_))));
-                vec![Ok(RESUMED.to_vec())]
-            }
-            other => panic!("unexpected deployment {other}"),
-        };
-        Ok(GenericOutcome::Stream(Box::new(ResponseEvents(
-            events.into_iter(),
-        ))))
-    }
+fn response_stream(args: &RequestMap) -> GenericOutcome {
+    let events = match model_info_id(args).unwrap() {
+        "primary-one" => {
+            let failure = mid_stream_failure(
+                plain_error("interrupted"),
+                "partial".to_owned(),
+                false,
+                "primary",
+                Some("openai"),
+            );
+            vec![Ok(PARTIAL.to_vec()), Err(GenericError::from(failure.class))]
+        }
+        "backup-one" => {
+            assert!(matches!(args.get("input"), Some(Json::List(_))));
+            vec![Ok(RESUMED.to_vec())]
+        }
+        other => panic!("unexpected deployment {other}"),
+    };
+    GenericOutcome::Stream(Box::new(ResponseEvents(events.into_iter())))
 }
 
-fn stream_request(key: &str) -> GenericRequest {
+fn stream_request(key: &str, handle: &LoggingHandle) -> GenericRequest {
     let fields = serde_json::from_str(key).unwrap();
     let caller = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
     GenericRequest {
-        call_type: "aresponses".to_owned(),
+        call_type: RESPONSES.to_owned(),
         args: json_request(r#"{"model":"primary","input":"hello","stream":true}"#),
-        logging: Some(logging(0.0)),
+        logging: Some(handle.clone()),
         caller: Some(Arc::new(caller)),
     }
-}
-
-fn response_calls(state: &Arc<ServerState>) -> (RouterCalls, Arc<ResponseAttempts>) {
-    let attempts = Arc::new(ResponseAttempts::default());
-    let executor: Arc<dyn GenericCallExecutor> = Arc::<ResponseAttempts>::clone(&attempts);
-    let calls = assemble(
-        state,
-        &proxy_seam(state).unwrap(),
-        completion_parts(state).unwrap(),
-        vec![("aresponses".to_owned(), executor)],
-        sdk_call(state),
-    )
-    .unwrap();
-    (calls, attempts)
 }
 
 #[rstest]
@@ -338,28 +319,26 @@ async fn responses_stream_recovery_checks_the_authenticated_caller(
         "general_settings: {enforce_fallback_model_access: true, enforce_fallback_budget: true}\n",
     );
     let state = installed(&config);
-    let (calls, attempts) = response_calls(&state);
+    let (calls, attempts) = inspecting_calls(&state, Reply::Responses);
+    let handle = logging(0.0);
     let outcome = calls
         .call_types
-        .call_with(stream_request(key))
+        .call_with(stream_request(key, &handle))
         .await
         .unwrap();
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("expected a Responses stream");
     };
     assert_eq!(stream.next_chunk().await.unwrap().as_deref(), Some(PARTIAL));
-    assert_eq!(attempts.0.lock().unwrap().as_slice(), ["primary-one"]);
+    assert_reached_stamped(&attempts, &handle, &["primary-one"]);
     let next = stream.next_chunk().await;
     if allowed {
         assert_eq!(next.unwrap().as_deref(), Some(RESUMED));
-        assert_eq!(
-            attempts.0.lock().unwrap().as_slice(),
-            ["primary-one", "backup-one"]
-        );
+        assert_reached_stamped(&attempts, &handle, &["primary-one", "backup-one"]);
     } else {
         let error = next.unwrap_err();
         assert!(class_message(&error.class()).contains("interrupted"));
-        assert_eq!(attempts.0.lock().unwrap().as_slice(), ["primary-one"]);
+        assert_reached_stamped(&attempts, &handle, &["primary-one"]);
     }
     stream.close().await;
 }
