@@ -100,7 +100,7 @@ impl ExecutorParts {
         picked.map_err(|error| GenericError::from(error.class))
     }
 
-    // function_setup's logging object, since the router's call type table hands an executor none
+    // function_setup's logging object for the provider call; update_response_metadata reads the request's handle, which moderation's table call leaves None
     fn logging(&self, request: &GenericRequest) -> Result<LoggingState, GenericError> {
         let args = &request.args;
         let call_id = args.get("litellm_call_id").and_then(Json::optional_str);
