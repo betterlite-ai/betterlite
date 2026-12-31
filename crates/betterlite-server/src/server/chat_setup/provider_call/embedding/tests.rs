@@ -287,9 +287,41 @@ impl Scheduler for IdentityEndpoint {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+enum MetadataProtocol {
+    Arc,
+    Imds,
+}
+
 impl IdentityEndpoint {
-    fn metadata_reply(&self, status: u16, header: (&str, &str), token: &str) -> MetadataResponse {
-        if self.posts.fetch_add(1, Ordering::SeqCst) == 0 {
+    fn metadata_reply(
+        &self,
+        protocol: MetadataProtocol,
+        request: &MetadataRequest,
+    ) -> MetadataResponse {
+        let first = self.posts.fetch_add(1, Ordering::SeqCst) == 0;
+        let (status, header, token) = match protocol {
+            MetadataProtocol::Arc => {
+                assert_eq!(request.url, "http://arc.test/token");
+                if !first {
+                    assert_eq!(request.headers[1].1.expose_secret(), "Basic secret");
+                }
+                let challenge = ("WWW-Authenticate", "Basic realm=fixture.key");
+                (401, challenge, "arc-token")
+            }
+            MetadataProtocol::Imds => {
+                assert_eq!(request.headers[0].1.expose_secret(), "fixture-id");
+                self.imds_timeouts.lock().unwrap().push(request.timeout);
+                let delay = if self.slow_imds.load(Ordering::SeqCst) {
+                    "86400"
+                } else {
+                    "3"
+                };
+                (429, ("Retry-After", delay), "imds-token")
+            }
+        };
+        if first {
             return MetadataResponse {
                 status,
                 headers: vec![(header.0.to_owned(), header.1.to_owned())],
@@ -307,28 +339,12 @@ impl IdentityEndpoint {
 
 impl ArcTransport for IdentityEndpoint {
     fn get(&self, request: &MetadataRequest) -> io::Result<MetadataResponse> {
-        assert_eq!(request.url, "http://arc.test/token");
-        let reply = self.metadata_reply(
-            401,
-            ("WWW-Authenticate", "Basic realm=fixture.key"),
-            "arc-token",
-        );
-        if reply.status == 200 {
-            assert_eq!(request.headers[1].1.expose_secret(), "Basic secret");
-        }
-        Ok(reply)
+        Ok(self.metadata_reply(MetadataProtocol::Arc, request))
     }
 }
 impl ImdsTransport for IdentityEndpoint {
     fn get(&self, request: &MetadataRequest) -> io::Result<MetadataResponse> {
-        assert_eq!(request.headers[0].1.expose_secret(), "fixture-id");
-        self.imds_timeouts.lock().unwrap().push(request.timeout);
-        let delay = if self.slow_imds.load(Ordering::SeqCst) {
-            "86400"
-        } else {
-            "3"
-        };
-        Ok(self.metadata_reply(429, ("Retry-After", delay), "imds-token"))
+        Ok(self.metadata_reply(MetadataProtocol::Imds, request))
     }
 }
 
