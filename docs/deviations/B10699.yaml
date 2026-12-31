@@ -1,0 +1,15 @@
+task: B10699
+deviations:
+  - what: A provider_specific_fields id that is not a string, a created that is not a non-negative integer, or a system_fingerprint that is not a string stays only in the nested object, and the chunk root keeps its typed value. LiteLLM sets each entry on the root whatever its type.
+    why: The chunk's id, created and system_fingerprint are typed as a string, an unsigned integer and a string, and a wrong-typed value there would break clients that read them by that type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L814-L816
+  - what: A provider_specific_fields entry named object, model, choices, usage, service_tier or provider_specific_fields stays nested and doesn't replace the typed root field. LiteLLM's setattr would overwrite it.
+    why: Those keys carry the chunk's own wire shape and the gateway's model restamp, and a provider extension replacing them would corrupt the chunk.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L814-L816
+  - what: Deciding whether a chunk carries output, betterlite ignores the delta's provider_specific_fields and counts a delta role only when the choice has no finish_reason. LiteLLM counts any delta provider_specific_fields and counts a role only before the first chunk was sent.
+    why: The gateway's MCP loop has already added its metadata to the delta's provider_specific_fields when the shared projection runs, and the projection reads one event at a time with no record of the earlier ones.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L847-L860
+  - what: A usage-only chunk with no choices keeps the provider's other root keys. LiteLLM returns that chunk before it copies the upstream extra attributes.
+    why: The projection preserves upstream root keys on every chunk it relays, and a key the provider sent on its usage chunk adds data without changing any field LiteLLM sends.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1496-L1499
+kept_bugs: []
