@@ -265,21 +265,24 @@ async fn resolve_file(state: &ServerState, id: &str) -> RequestMap {
     args
 }
 
-fn store_server(deployed: SocketAddr, store: SocketAddr, model: &str) -> Arc<ServerState> {
-    let source = format!(
+fn store_server(
+    global: SocketAddr,
+    deployment: SocketAddr,
+    file_params: &str,
+    registry: &str,
+) -> Arc<ServerState> {
+    configured(&format!(
         "model_list:
   - model_name: vs-group
     model_info: {{id: vs-file}}
-    litellm_params: {{model: openai/embedding, api_base: 'http://{deployed}', api_key: sk-deployment}}
+    litellm_params: {{model: openai/embedding{file_params}}}
   - model_name: store-group
     model_info: {{id: vs-store}}
-    litellm_params: {{model: openai/other, api_base: 'http://{deployed}', api_key: sk-other}}
+    litellm_params: {{model: openai/other, api_base: 'http://{deployment}', api_key: sk-other}}
+litellm_settings: {{api_base: 'http://{global}', api_key: sk-global}}
 router_settings: {{num_retries: 0}}
-vector_store_registry:
-  - vector_store_name: files
-    litellm_params: {{vector_store_id: vs_a, custom_llm_provider: openai, api_base: 'http://{store}', api_key: sk-store{model}}}"
-    );
-    configured(&source)
+{registry}"
+    ))
 }
 
 #[rstest]
@@ -293,7 +296,15 @@ async fn store_credentials_override_file_resolution(
 ) {
     let deployment = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let store = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
-    let state = store_server(deployment.address, store.address, model);
+    let address = deployment.address;
+    let file_params = format!(", api_base: 'http://{address}', api_key: sk-deployment");
+    let registry = format!(
+        "vector_store_registry:
+  - vector_store_name: files
+    litellm_params: {{vector_store_id: vs_a, custom_llm_provider: openai, api_base: 'http://{}', api_key: sk-store{model}}}",
+        store.address
+    );
+    let state = store_server(address, address, &file_params, &registry);
     let calls = router_calls(&state).unwrap();
     with_resolution(&state, "vs_a", async {
         let mut args = resolve_file(&state, "vs_a").await;
@@ -348,21 +359,6 @@ async fn resolved_key_only_reaches_provider(#[case] route: FileRoute) {
     assert_private_log(&handle, "sk-deployment");
 }
 
-fn model_only_server(default: SocketAddr, store: SocketAddr, registry: &str) -> Arc<ServerState> {
-    configured(&format!(
-        "model_list:
-  - model_name: vs-group
-    model_info: {{id: vs-file}}
-    litellm_params: {{model: openai/embedding}}
-  - model_name: store-group
-    model_info: {{id: vs-store}}
-    litellm_params: {{model: openai/other, api_base: 'http://{store}', api_key: sk-other}}
-litellm_settings: {{api_base: 'http://{default}', api_key: sk-global}}
-router_settings: {{num_retries: 0}}
-{registry}"
-    ))
-}
-
 async fn unified_store_args(state: &ServerState, id: &str) -> RequestMap {
     let mut args = resolve_file(state, id).await;
     let deps = StoreDeps {
@@ -385,7 +381,7 @@ async fn unified_store_args(state: &ServerState, id: &str) -> RequestMap {
 async fn unified_store_routes_after_file_resolution(#[case] fields: &str, #[case] model: &str) {
     let file = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let store = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
-    let state = model_only_server(file.address, store.address, "");
+    let state = store_server(file.address, store.address, "", "");
     let id = URL_SAFE_NO_PAD.encode(format!(
         "litellm_proxy:vector_store;{fields};resource_id,vs_provider"
     ));
@@ -416,7 +412,7 @@ async fn unified_store_routes_after_file_resolution(#[case] fields: &str, #[case
 #[tokio::test]
 async fn unified_store_rejects_mismatched_overlay(#[case] field: &str, #[case] value: &str) {
     let mock = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
-    let state = model_only_server(mock.address, mock.address, "");
+    let state = store_server(mock.address, mock.address, "", "");
     let id = URL_SAFE_NO_PAD
         .encode("litellm_proxy:vector_store;model_id,vs-store;resource_id,vs_provider");
     let calls = router_calls(&state).unwrap();
@@ -439,7 +435,7 @@ async fn model_only_store_keeps_deployment_credentials() {
     let registry = "vector_store_registry:
   - vector_store_name: files
     litellm_params: {vector_store_id: vs_a, custom_llm_provider: openai, model: store-group}";
-    let state = model_only_server(global.address, deployed.address, registry);
+    let state = store_server(global.address, deployed.address, "", registry);
     with_resolution(&state, "vs_a", async {
         let mut args = resolve_file(&state, "vs_a").await;
         apply_configured_store(&state, true, &mut args);
