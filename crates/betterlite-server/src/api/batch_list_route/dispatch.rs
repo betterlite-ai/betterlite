@@ -20,6 +20,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use futures_util::future::join_all;
+use std::cell::Cell;
 use std::sync::Arc;
 pub(super) enum ModelListKind {
     Model,
@@ -46,15 +47,18 @@ pub(super) async fn list_model_or_target(
         max_recurse_depth,
         kind,
     } = request;
-    let grants = credentials::RouteModelGrant {
+    let credentials = match authorized_model_credentials(
+        state,
+        principal,
         rule,
         max_recurse_depth,
+        (model, &kind),
+    )
+    .await
+    {
+        Ok(credentials) => credentials,
+        Err(response) => return *response,
     };
-    let credentials =
-        match authorized_model_credentials(state, principal, grants, model, &kind).await {
-            Ok(credentials) => credentials,
-            Err(response) => return *response,
-        };
     match kind {
         ModelListKind::Target => list_target_deployments(state, input, model).await,
         ModelListKind::Model => list_model_page(state, input, model, credentials).await,
@@ -102,7 +106,16 @@ fn registered_rows(
                 .insert("model_name".to_owned(), Field::Text(row.model_name.clone()));
         }
     }
-    let lookup = router.catalog_queries(&snapshot, &indexes).lookup;
+    let mut lookup = router.catalog_queries(&snapshot, &indexes).lookup;
+    // Infer only at the wildcard stage and capture the same registrations before the cost map can change.
+    let patterns = Cell::new(None);
+    let index = &snapshot.pattern_router;
+    let infer = |name: &str| {
+        let provider = (router.inferred)(name);
+        patterns.set(index.get_pattern_rows(name, provider.as_deref()));
+        provider
+    };
+    lookup.inferred_provider = &infer;
     let mut rows = lookup.get_model_list(Some(model), None).map_err(|error| {
         let text = error.to_string();
         let failure = response::proxy_failure("internal_server_error", None, "500", &text);
@@ -113,19 +126,10 @@ fn registered_rows(
             row.model_name = group;
         }
     }
-    // Wildcard copies come from PatternCatalog, which holds the original registration beside each substitution.
-    if rows
-        .first()
-        .is_some_and(|row| !snapshot.name_index.contains_key(&row.model_name))
-    {
-        let provider = (lookup.inferred_provider)(model);
-        let patterns = snapshot
-            .pattern_router
-            .get_pattern_rows(model, provider.as_deref());
-        for (row, (_, registered)) in rows.iter_mut().zip(patterns.unwrap_or_default()) {
-            if let Some(source) = registered {
-                row.model_name = source.model_name;
-            }
+    let matched = patterns.into_inner().unwrap_or_default();
+    for (row, (_, registered)) in rows.iter_mut().zip(matched) {
+        if let Some(source) = registered {
+            row.model_name = source.model_name;
         }
     }
     Ok(rows)
@@ -145,15 +149,19 @@ async fn list_model_page(
 async fn authorized_model_credentials(
     state: &BatchListRouteState,
     principal: Option<&Principal>,
-    grants: credentials::RouteModelGrant,
-    model: &str,
-    kind: &ModelListKind,
+    rule: Arc<ModelPatternRule>,
+    max_recurse_depth: i64,
+    (model, kind): (&str, &ModelListKind),
 ) -> Result<JsonObject, Box<Response>> {
     let Some(caller) = principal else {
         return Err(Box::new(response::no_router_failure()));
     };
     let catalog = credentials::RouteCatalog {
         server: &state.server,
+    };
+    let grants = credentials::RouteModelGrant {
+        rule,
+        max_recurse_depth,
     };
     // the target group's name is granted on its own, so a blocked or missing first row never decides the listing
     if matches!(kind, ModelListKind::Target) {

@@ -7,9 +7,10 @@ mod support;
 mod uploads;
 mod vector_stores;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::routing::get;
+use axum::{Extension, Router};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -25,12 +26,15 @@ use futures_util::future::join;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
 use self::support::{FILES, Scenario, boot, call, finish_upstream, upstream};
 use crate::api::batch_list_route::credentials::text_field;
+use crate::api::batch_list_route::{self, BatchListRouteState};
+use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
@@ -598,4 +602,55 @@ router_settings:
             .iter()
             .all(|call| call.head.contains("Bearer sk-team"))
     );
+}
+
+// Keep independent auth lookups outside the measured interval between target expansion and dispatch.
+fn authenticated_batches(server: &Arc<ServerState>) -> Router {
+    let principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"caller","auth_method":"api_key"}"#,
+    )
+    .unwrap();
+    Router::new()
+        .route("/v1/batches", get(batch_list_route::list))
+        .layer(Extension(AuthContext { principal }))
+        .with_state(Arc::new(BatchListRouteState::new(server)))
+}
+
+#[tokio::test]
+async fn live_batch_inference_reload() {
+    let body = r#"{"object":"list","data":[{"id":"batch_before","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000000}],"first_id":"batch_before","last_id":"batch_before","has_more":false}"#;
+    let listener = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
+    let source = format!(
+        "general_settings: {{master_key: sk-live}}
+model_list:
+  - model_name: 'openai/*'
+    litellm_params: {{model: 'openai/*', api_base: 'http://{}/v1', api_key: sk-before}}
+    model_info: {{id: pattern}}
+",
+        listener.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let server = state_for(&config);
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let mut live = ProxyRouter::build(parts).unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&reads);
+    // The first answer expands the bare name. A second lookup would see the reloaded map.
+    live.inferred = Box::new(move |name| {
+        if name != "gpt-4o" {
+            return None;
+        }
+        let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+        Some(if first { "openai" } else { "bedrock" }.to_owned())
+    });
+    assert!(server.shared.router.install(live));
+    let gateway = authenticated_batches(&server);
+    let result = list(gateway, "target_model_names=gpt-4o", StatusCode::OK).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert!(result.contains(r#""id":"batch_before""#), "{result}");
+    assert!(upstream(listener).await.head.contains("Bearer sk-before"));
 }
