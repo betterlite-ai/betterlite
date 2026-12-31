@@ -357,6 +357,17 @@ impl ReplicaPair {
         }
     }
 
+    // The pair's own stores, so key auth installs; the reconnect's recreate never reaches their pools.
+    pub(crate) fn serving(&self, config: &Config) -> ServingDatabase {
+        let url = &self.writer.options.url;
+        let pool = NativePoolProvider
+            .build(url, None)
+            .expect("the writer pool builds");
+        let mut database = ServingDatabase::new(config, Arc::new(pool), url);
+        database.stores = self.stores.clone();
+        database
+    }
+
     // what the replica probe records when the reader stops answering
     pub(crate) fn degrade(&self) {
         self.stores
