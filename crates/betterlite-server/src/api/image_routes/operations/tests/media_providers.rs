@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams};
 use betterlite_provider::api::image_contracts::generation::BaseImageGenerationConfig as _;
@@ -19,6 +19,7 @@ fn openrouter_generation_config_answers_its_params() {
     let config = OpenRouterGeneration {
         auth: ImageHeaders::new(),
         kept: &kept,
+        clock: || 7_u64,
     };
     let model = "google/gemini-2.5-flash-image";
     assert_eq!(
@@ -49,7 +50,8 @@ async fn route_openrouter_generation_posts_the_chat_body() {
         Some(&base),
         Some("sk-openrouter"),
     );
-    let (route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-env")]);
+    let (mut route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-env")]);
+    Arc::get_mut(&mut route.executor).expect("one owner").clock = || 1_700_000_000_u64;
     let mut optional = sized("1792x1024");
     optional.insert(String::from("quality"), Json::Text(String::from("high")));
     let answer = generated(&route, &optional).await.expect("the generation");
@@ -66,6 +68,7 @@ async fn route_openrouter_generation_posts_the_chat_body() {
             r#"{"model":"google/gemini-2.5-flash-image","messages":[{"role":"user","content":"a lighthouse"}],"n":1,"image_config":{"aspect_ratio":"16:9","image_size":"4K"}}"#
         )
     );
+    assert_field(&answer.body, &["created"], "1700000000");
     assert_field(&answer.body, &["data", "0", "b64_json"], r#""QUJD""#);
     assert_field(
         &answer.body,
@@ -112,6 +115,31 @@ async fn route_openrouter_generation_without_usage_keeps_only_the_model() {
         &["_hidden_params"],
         r#"{"model":"google/gemini-2.5-flash-image"}"#,
     );
+}
+
+// a clock past what a timestamp holds fails the generation instead of stamping a wrapped time
+#[tokio::test]
+async fn route_openrouter_generation_rejects_a_clock_past_the_timestamp_range() {
+    let serving = answering(OPENROUTER_REPLY);
+    let base = format!("http://{}/api/v1", serving.address);
+    let config = loaded(
+        "openrouter/google/gemini-2.5-flash-image",
+        Some(&base),
+        Some("sk-openrouter"),
+    );
+    let (mut route, _reader) = recorded(&config, &[]);
+    Arc::get_mut(&mut route.executor).expect("one owner").clock = || u64::MAX;
+    let Err(failure) = generated(&route, &IndexMap::new()).await else {
+        panic!("the clock does not fit");
+    };
+    assert!(
+        failure
+            .message
+            .contains("the clock's 18446744073709551615 seconds do not fit a timestamp"),
+        "{}",
+        failure.message
+    );
+    serving.finish().expect("the request");
 }
 
 // validate_environment takes the deployment's key, then litellm.api_key, then OPENROUTER_API_KEY, and sends Bearer None without any

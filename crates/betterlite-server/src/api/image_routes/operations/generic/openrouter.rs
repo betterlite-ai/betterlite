@@ -1,3 +1,4 @@
+use std::num::TryFromIntError;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
@@ -16,23 +17,26 @@ use betterlite_provider::api::image_contracts::generation::{
 };
 use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
 
-use super::super::super::success::now_seconds;
 use super::super::seam::{Kept, RouteImageOperations, configured_secret};
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum OpenRouterCallError {
+pub(in crate::api::image_routes::operations) enum OpenRouterCallError {
     #[error(transparent)]
     Contract(#[from] ImageContractError),
     #[error(transparent)]
     Reply(#[from] OpenRouterError),
     #[error("the OpenRouter hidden params could not be written as JSON: {0}")]
     Hidden(#[source] serde_json::Error),
+    #[error("the clock's {0} seconds do not fit a timestamp")]
+    Clock(u64, #[source] TryFromIntError),
 }
 
 // OpenRouterImageGenerationConfig behind B2450's handler; its reply's hidden params wait in kept for the route's cost header
 pub(in crate::api::image_routes::operations) struct OpenRouterGeneration<'call> {
     pub(in crate::api::image_routes::operations) auth: ImageHeaders,
     pub(in crate::api::image_routes::operations) kept: &'call Mutex<Option<Kept>>,
+    // ChatExecutor's clock, in Unix seconds
+    pub(in crate::api::image_routes::operations) clock: fn() -> u64,
 }
 
 impl BaseImageGenerationConfig for OpenRouterGeneration<'_> {
@@ -82,7 +86,9 @@ impl BaseImageGenerationConfig for OpenRouterGeneration<'_> {
     ) -> Result<ImageResponse, Self::Error> {
         let mut model_response = reply.model_response.clone();
         // ImageResponse() stamps its creation time, which B2450's empty target leaves at zero
-        model_response.created = now_seconds();
+        let seconds = (self.clock)();
+        model_response.created =
+            i64::try_from(seconds).map_err(|source| OpenRouterCallError::Clock(seconds, source))?;
         let empty = ImageHiddenParams::default();
         let (response, hidden) =
             transform_response(reply.raw_response, model_response, empty, reply.model)?;
@@ -113,5 +119,6 @@ pub(super) async fn resolved_config<'call>(
     Ok(OpenRouterGeneration {
         auth,
         kept: &operations.kept,
+        clock: operations.calls.executor.clock,
     })
 }

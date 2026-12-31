@@ -1,8 +1,11 @@
 #![cfg(test)]
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use betterlite_core::api::image_edit_call::send::ImageEditProvider as _;
+use betterlite_http_fixture::reply::reply as http_reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_provider::api::image_contracts::edit::BaseImageEditConfig as _;
 
 use super::super::openrouter::{OpenRouterEdit, OpenRouterEdits};
@@ -33,6 +36,7 @@ async fn openrouter_edit_configs_answer_their_params() {
         auth: ImageHeaders::new(),
         url: String::new(),
         kept: &kept,
+        clock: || 7_u64,
     };
     assert_eq!(
         config.get_supported_openai_params(model),
@@ -69,10 +73,20 @@ const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choi
 // OpenRouterImageEditConfig sends one JSON chat body, the upload as a data URL before the prompt, and its reply splits the prompt tokens around the input image
 #[tokio::test]
 async fn edit_route_openrouter_edit_posts_one_chat_body() {
-    let serving = answering(OPENROUTER_REPLY);
+    let headers = [
+        ("content-type", "application/json"),
+        ("x-ratelimit-remaining-requests", "9"),
+        ("x-litellm-response-cost", "5"),
+    ];
+    let serving = serve(
+        http_reply("200 OK", &headers, OPENROUTER_REPLY),
+        Duration::ZERO,
+    )
+    .expect("the fixture serves");
     let base = format!("http://{}/api/v1/", serving.address);
     let config = loaded(OPENROUTER_MODEL, Some(&base), Some("sk-openrouter"));
-    let (route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-env")]);
+    let (mut route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-env")]);
+    Arc::get_mut(&mut route.executor).expect("one owner").clock = || 1_700_000_000_u64;
     let mut options = one_image();
     options.insert(String::from("size"), Json::Text(String::from("1792x1024")));
     options.insert(String::from("quality"), Json::Text(String::from("high")));
@@ -91,6 +105,7 @@ async fn edit_route_openrouter_edit_posts_one_chat_body() {
             r#"{"model":"google/gemini-2.5-flash-image","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}},{"type":"text","text":"repaint the door"}]}],"modalities":["image","text"],"n":1,"image_config":{"aspect_ratio":"16:9","image_size":"4K"}}"#
         )
     );
+    assert_eq!(answer.reply.created, 1_700_000_000);
     assert_eq!(answer.reply.data[0].b64_json.as_deref(), Some("QUJD"));
     let usage = &answer.reply.usage;
     assert_eq!(usage.input_tokens, 20);
@@ -101,11 +116,26 @@ async fn edit_route_openrouter_edit_posts_one_chat_body() {
     let Json::Object(answered) = &answer.body else {
         panic!("the edit answers an object");
     };
+    let Json::Object(hidden) = &answered["_hidden_params"] else {
+        panic!("the edit keeps its hidden params");
+    };
+    assert_eq!(hidden["model"], body(r#""google/gemini-2.5-flash-image""#));
     assert_eq!(
-        answered["_hidden_params"],
-        body(
-            r#"{"additional_headers":{"llm_provider-x-litellm-response-cost":2.0},"response_cost_details":{"upstream_inference_cost":1.5},"model":"google/gemini-2.5-flash-image"}"#
-        )
+        hidden["response_cost_details"],
+        body(r#"{"upstream_inference_cost":1.5}"#)
+    );
+    let Json::Object(provider) = &hidden["additional_headers"] else {
+        panic!("the edit keeps its provider headers");
+    };
+    // the reply's own cost header loses to the cost the transform reported
+    assert_eq!(
+        provider["llm_provider-x-litellm-response-cost"],
+        body("2.0")
+    );
+    assert_eq!(provider["x-ratelimit-remaining-requests"], body(r#""9""#));
+    assert_eq!(
+        provider["llm_provider-x-ratelimit-remaining-requests"],
+        body(r#""9""#)
     );
     assert!(reads(&reader).is_empty());
 }
@@ -137,10 +167,36 @@ async fn edit_route_openrouter_edit_reads_its_key_and_base() {
     let Json::Object(answered) = &answer.body else {
         panic!("the edit answers an object");
     };
-    assert_eq!(
-        answered["_hidden_params"],
-        body(r#"{"model":"google/gemini-2.5-flash-image"}"#)
+    let Json::Object(hidden) = &answered["_hidden_params"] else {
+        panic!("the edit keeps its hidden params");
+    };
+    assert_eq!(hidden["model"], body(r#""google/gemini-2.5-flash-image""#));
+    assert!(!hidden.contains_key("response_cost_details"));
+    let Json::Object(provider) = &hidden["additional_headers"] else {
+        panic!("the edit keeps its provider headers");
+    };
+    assert!(!provider.contains_key("llm_provider-x-litellm-response-cost"));
+}
+
+// a clock past what a timestamp holds fails the edit instead of stamping a wrapped time
+#[tokio::test]
+async fn edit_route_openrouter_edit_rejects_a_clock_past_the_timestamp_range() {
+    let serving = answering(OPENROUTER_REPLY);
+    let base = format!("http://{}/api/v1", serving.address);
+    let config = loaded(OPENROUTER_MODEL, Some(&base), Some("sk-openrouter"));
+    let (mut route, _reader) = recorded(&config, &[]);
+    Arc::get_mut(&mut route.executor).expect("one owner").clock = || u64::MAX;
+    let Err(failure) = edited(&route, &one_image()).await else {
+        panic!("the clock does not fit");
+    };
+    assert!(
+        failure
+            .message
+            .contains("the clock's 18446744073709551615 seconds do not fit a timestamp"),
+        "{}",
+        failure.message
     );
+    serving.finish().expect("the request");
 }
 
 // litellm.api_key stands in for the deployment's key, so OPENROUTER_API_KEY is never read and the base still is

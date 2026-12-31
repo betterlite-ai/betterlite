@@ -1,3 +1,4 @@
+use std::num::TryFromIntError;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_context::media_config_selection::image_edit::ImageEditConfigTag;
@@ -10,6 +11,7 @@ use betterlite_core::api::image_input_options::selection::{
 };
 use betterlite_core::operation::image_edit::ImageEditResult;
 use betterlite_core::operation::image_generation::ImageGenerationResult;
+use betterlite_models::call_helpers::headers::set_provider_response_headers;
 use betterlite_openai::api::image_contracts::records::{
     ImageFiles, ImageHeaders, ImageParams, ImageResponse,
 };
@@ -25,12 +27,12 @@ use betterlite_provider::api::image_contracts::error::ImageContractError;
 use betterlite_provider::gateway_provider_dispatch::images::{
     ImageConfig, ImageTag, openrouter_config,
 };
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::ImageCalls;
 use super::super::operations::answer::generated;
 use super::super::operations::seam::{openrouter_secrets, with_hidden_params};
-use super::super::success::now_seconds;
 use super::handler::{OwnedEdit, handled};
 
 // OpenRouterImageEditConfig through B2451's handler: one JSON chat request carrying every upload, its reply's cost kept for the route
@@ -79,6 +81,7 @@ impl ImageEditProvider for OpenRouterEdits<'_> {
                 auth,
                 url,
                 kept: self.kept,
+                clock: self.calls.executor.clock,
             };
             handled(self.calls, &config, &edit).await
         })))
@@ -146,6 +149,8 @@ pub(super) enum OpenRouterEditError {
     Reply(#[from] OpenRouterError),
     #[error(transparent)]
     Edit(#[from] ImageEditError),
+    #[error("the clock's {0} seconds do not fit a timestamp")]
+    Clock(u64, #[source] TryFromIntError),
 }
 
 // OpenRouterException keeps the status the transform set, a 500 for a reply it could not convert
@@ -158,7 +163,9 @@ impl From<OpenRouterEditError> for ImageEditError {
                 message: error.message,
                 status_code_is_synthesized: false,
             }),
-            OpenRouterEditError::Contract(_) => Self::Raised(failure.to_string()),
+            OpenRouterEditError::Contract(_) | OpenRouterEditError::Clock(..) => {
+                Self::Raised(failure.to_string())
+            }
         }
     }
 }
@@ -169,6 +176,8 @@ pub(super) struct OpenRouterEdit<'call> {
     pub(super) auth: ImageHeaders,
     pub(super) url: String,
     pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
+    // ChatExecutor's clock, in Unix seconds
+    pub(super) clock: fn() -> u64,
 }
 
 impl BaseImageEditConfig for OpenRouterEdit<'_> {
@@ -199,8 +208,15 @@ impl BaseImageEditConfig for OpenRouterEdit<'_> {
         &self,
         reply: ImageEditReply<'_>,
     ) -> Result<ImageResponse, OpenRouterEditError> {
-        let (response, hidden) =
-            transform_response(reply.raw_response, now_seconds(), reply.model)?;
+        let seconds = (self.clock)();
+        let created =
+            i64::try_from(seconds).map_err(|source| OpenRouterEditError::Clock(seconds, source))?;
+        let (response, mut hidden) = transform_response(reply.raw_response, created, reply.model)?;
+        // async_image_edit_handler lays the reply's headers under the transform's, so the reported cost wins a collision
+        let upstream: IndexMap<String, String> =
+            reply.raw_response.headers.clone().into_iter().collect();
+        hidden.additional_headers =
+            set_provider_response_headers(&hidden.additional_headers, &upstream).additional_headers;
         let params = serde_json::to_value(&hidden)
             .and_then(serde_json::from_value)
             .map_err(ImageEditError::Json)?;
