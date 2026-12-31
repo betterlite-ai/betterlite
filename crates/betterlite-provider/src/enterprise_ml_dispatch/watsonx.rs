@@ -24,9 +24,9 @@ pub async fn environment(
         watsonx_zenapikey: credentials.watsonx_zenapikey,
         watsonx_token: credentials.watsonx_token,
         watsonx_api_base: credentials.api_base,
-        watsonx_url: source.text("WATSONX_URL").await?,
-        wx_url: source.text("WX_URL").await?,
-        wml_url: source.text("WML_URL").await?,
+        watsonx_url: credentials.url,
+        wx_url: credentials.wx_url,
+        wml_url: credentials.wml_url,
         watsonx_project_id: source.text("WATSONX_PROJECT_ID").await?,
         wx_project_id: source.text("WX_PROJECT_ID").await?,
         project_id: source.text("PROJECT_ID").await?,
@@ -40,10 +40,13 @@ pub async fn environment(
     })
 }
 
-// the endpoints and keys the token exchange and the chat call authenticate with
+// the IAM URL, the four names of the API base chain and the keys
 struct Credentials {
     iam_url: Option<String>,
     api_base: Option<String>,
+    url: Option<String>,
+    wx_url: Option<String>,
+    wml_url: Option<String>,
     wx_api_key: Option<SecretString>,
     watsonx_api_key: Option<SecretString>,
     watsonx_apikey: Option<SecretString>,
@@ -55,6 +58,9 @@ async fn read_credentials(source: &EnvironmentSource<'_>) -> Result<Credentials,
     Ok(Credentials {
         iam_url: source.text("WATSONX_IAM_URL").await?,
         api_base: source.text("WATSONX_API_BASE").await?,
+        url: source.text("WATSONX_URL").await?,
+        wx_url: source.text("WX_URL").await?,
+        wml_url: source.text("WML_URL").await?,
         wx_api_key: source.secret("WX_API_KEY").await?,
         watsonx_api_key: source.secret("WATSONX_API_KEY").await?,
         watsonx_apikey: source.secret("WATSONX_APIKEY").await?,
