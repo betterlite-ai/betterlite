@@ -19,12 +19,16 @@ use serde::de::value::{Error as NameError, StrDeserializer};
 
 use super::compression::ArmingState;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::guardrails::pre_call_hook::PreCallHook;
 use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::ports::PreCallHooks;
 use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::step::{finish_video_guardrails, is_video_prompt_route};
 use crate::proxy_logging::state::{ProxyLogging, callbacks};
+use crate::proxy_logging::stream_guardrails::stream_parts;
 
 // the v3 and legacy limiters raise ProxyRateLimitError, which reaches the hook's caller as a 429 proxy exception
 const RATE_LIMIT_CODE: &str = "429";
@@ -34,6 +38,35 @@ pub(super) const RAISED_STATUS: u16 = 500;
 pub(super) struct ProxyPreCallHooks {
     pub(super) logging: Arc<ProxyLogging>,
     pub(super) context: ArmingState,
+}
+
+type ActiveHooks = (Arc<PreCallHook>, Vec<Arc<dyn ProxyCallback>>);
+
+impl ProxyPreCallHooks {
+    async fn active_hooks(&self) -> Result<Option<ActiveHooks>, PreCallFailure> {
+        let context = self
+            .context
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let installed = self
+            .logging
+            .pre_call
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(hook) = installed else {
+            return Ok(None);
+        };
+        let mut listed = callbacks::callbacks(&self.logging).await;
+        listed.retain(|callback| {
+            callback
+                .guardrail()
+                .and_then(|guard| guard.guardrail_name())
+                .is_none_or(|name| !context.suppressed_guardrails.contains(name))
+        });
+        Ok(Some((hook, listed)))
+    }
 }
 
 #[async_trait]
@@ -48,44 +81,55 @@ where
         route_type: RouteType,
         skip_guardrails: bool,
     ) -> Result<JsonMap, PreCallFailure> {
-        let context = self
-            .context
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()?;
-        let installed = self
-            .logging
-            .pre_call
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let Some(hook) = installed else {
+        let Some((hook, listed)) = self.active_hooks().await? else {
             return Ok(data);
-        };
-        let mut listed = callbacks::callbacks(&self.logging).await;
-        listed.retain(|callback| {
-            callback
-                .guardrail()
-                .and_then(|guard| guard.guardrail_name())
-                .is_none_or(|name| !context.suppressed_guardrails.contains(name))
-        });
-        let mode = if skip_guardrails {
-            PreCallMode::SkipGuardrails
-        } else {
-            PreCallMode::Full
         };
         let request = PreCallRequest {
             call_type: hook_call_type(route_type),
-            mode,
+            mode: if skip_guardrails {
+                PreCallMode::SkipGuardrails
+            } else {
+                PreCallMode::Full
+            },
             endpoint_type: EndpointType::Generic,
             logging: None,
         };
         let auth: &UserAPIKeyAuth = key.borrow();
+        let call_id = data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
         hook.run(Some(auth), Some(data), &listed, request)
             .await
             .map(Option::unwrap_or_default)
-            .map_err(hook_failure)
+            .map_err(|error| route_failure(error, route_type, call_id, &self.logging))
     }
+}
+
+fn route_failure(
+    error: ProxyHookError,
+    route: RouteType,
+    call_id: Option<String>,
+    logging: &ProxyLogging,
+) -> PreCallFailure {
+    if !is_video_prompt_route(route) {
+        return hook_failure(error);
+    }
+    if let Some(parts) = stream_parts(logging) {
+        finish_video_guardrails(&parts.pipelines.hooks);
+    }
+    // The video endpoints wrap guardrail rejections through the common API exception handler.
+    if let ProxyHookError::GuardrailRaised {
+        message, status, ..
+    } = error
+    {
+        let mut exception = proxy_exception(message, openai_error_type_for(status), status);
+        if let Some(id) = call_id {
+            exception.headers.insert("x-litellm-call-id".to_owned(), id);
+        }
+        return PreCallFailure::Proxy(Box::new(exception));
+    }
+    hook_failure(error)
 }
 
 // LiteLLM hands the hooks the route type as a string, which CallTypes may not name

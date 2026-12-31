@@ -7,6 +7,7 @@ use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 pub(super) fn request_call_id(headers: &HeaderMap) -> String {
     resolve_call_id(
@@ -55,6 +56,9 @@ pub(super) fn success_headers(
         .ok()
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default();
+    let response_cost = extra.iter().find_map(|(name, value)| {
+        (name == RESPONSE_COST_HEADER && value.is_number()).then(|| value.clone())
+    });
     custom_headers(
         &CustomHeadersInput {
             key,
@@ -64,7 +68,7 @@ pub(super) fn success_headers(
             api_base: Some(target.api_base.to_owned()),
             version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             model_region,
-            response_cost: None,
+            response_cost,
             hidden_params,
             fastest_batch: None,
             request_data,

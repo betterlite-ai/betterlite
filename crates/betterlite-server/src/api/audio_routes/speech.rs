@@ -20,6 +20,7 @@ use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::speech_chat_bridge::media_type::resolve_speech_media_type;
+use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
 use betterlite_router::routing_timeouts::plan::RequestTimeouts;
 use betterlite_router::routing_timeouts::seconds::Seconds;
@@ -27,6 +28,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
+use serde_json::Number;
 use std::{io, mem, str::from_utf8};
 pub(super) async fn speech(
     State(state): State<AudioState>,
@@ -148,12 +150,16 @@ async fn success_response(
         api_base: &served.api_base,
         cache_key: None,
     };
+    let response_cost = served.response_cost.and_then(|cost| {
+        let value = cost.normalize().to_string().parse::<Number>().ok()?;
+        Some((RESPONSE_COST_HEADER.to_owned(), JsonValue::Number(value)))
+    });
     let mut response_headers = success_headers(
         sections.detailed_timing,
         key_view(call.caller.auth.as_ref()),
         &target,
         data,
-        Vec::new(),
+        response_cost.into_iter().collect(),
     );
     // the speech answer is a byte stream, so the headers hook reads null as the response
     call.served(data, &JsonValue::Null, &mut response_headers)

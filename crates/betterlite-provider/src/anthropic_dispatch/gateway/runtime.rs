@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::anthropic_completion::OptionValues;
@@ -48,6 +47,7 @@ use crate::self_hosted_dispatch::runtime::MediaSource;
 
 pub struct AnthropicBases {
     pub globals: Globals,
+    pub use_bearer_for_custom_base: bool,
 }
 
 impl AnthropicBases {
@@ -61,6 +61,7 @@ impl AnthropicBases {
                 anthropic_key: credentials.anthropic_key.clone(),
                 api_key: sdk.api_key.clone(),
             },
+            use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
         }
     }
 }
@@ -73,7 +74,6 @@ pub struct AnthropicRuntime {
     pub counter: Counter,
     pub bedrock: Option<BedrockRuntime>,
     pub bases: AnthropicBases,
-    pub settings: AnthropicSettings,
     pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
     pub map: ModelCostMap,
@@ -134,7 +134,6 @@ impl AnthropicRuntime {
             counter: runtime_counter(config, &media.client, &catalog)?,
             bedrock: None,
             bases: AnthropicBases::new(config),
-            settings: settings(config),
             beta,
             catalog,
             map,
@@ -204,17 +203,6 @@ fn hf() -> HfConfigClient<NoHfConfig> {
     HfConfigClient {
         client: NoHfConfig,
         base_url: HF_CONFIG_BASE_URL.to_owned(),
-    }
-}
-
-fn settings(config: &Config) -> AnthropicSettings {
-    let credentials = &config.sections.anthropic_credentials;
-    AnthropicSettings {
-        api_key: credentials.api_key.clone(),
-        auth_token: credentials.auth_token.clone(),
-        api_base: credentials.api_base.clone(),
-        use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
-        anthropic_version: AnthropicSettings::default().anthropic_version,
     }
 }
 
