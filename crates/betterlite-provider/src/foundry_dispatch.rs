@@ -12,7 +12,7 @@ use crate::operation::{
     ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
 };
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, Upstream};
+use crate::prepared::{PreparedRequest, TextHeaders, Upstream};
 use crate::provider::Adapter;
 use crate::transform_retry::send_with_retry;
 
@@ -89,11 +89,12 @@ fn prepare_chat(
 ) -> Result<PreparedRequest, OperationError> {
     let environment_api_base = composition.environment.lookup(API_BASE_VAR);
     let environment_api_key = composition.secret(API_KEY_VAR);
+    let public = TextHeaders::current().map(|text| TextHeaders::public_values(&text.merged));
     let call = chat::Call {
         model: &operation.model,
         request: &operation.request,
         extra_headers: None,
-        headers: None,
+        headers: public.as_ref(),
         // get_llm_provider fills AZURE_AI_API_BASE before the branch reads litellm.api_base
         api_base: Some(deployment.api_base.as_str())
             .filter(|base| !base.is_empty())

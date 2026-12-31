@@ -245,6 +245,9 @@ fn assembled(
 
 fn header_map(headers: &Headers, extra: Option<&Headers>) -> Result<HeaderMap, PrepareError> {
     let mut map = HeaderMap::new();
+    if let Some(text) = TextHeaders::current() {
+        insert_sources(&mut map, text.sources())?;
+    }
     for (name, value) in headers.iter().chain(extra.into_iter().flatten()) {
         let header_name =
             HeaderName::try_from(name.as_str()).map_err(|source| PrepareError::HeaderName {
@@ -258,9 +261,6 @@ fn header_map(headers: &Headers, extra: Option<&Headers>) -> Result<HeaderMap, P
             })?;
         header_value.set_sensitive(true);
         map.insert(header_name, header_value);
-    }
-    if let Some(text) = TextHeaders::current() {
-        insert_sources(&mut map, text.sources())?;
     }
     map.insert(CONTENT_TYPE, HeaderValue::from_static(JSON_CONTENT_TYPE));
     Ok(map)
