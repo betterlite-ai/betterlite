@@ -7,18 +7,27 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
+use aws_lc_rs::signature::RsaKeyPair;
 use axum::http::{Method, Uri, header::ALLOW, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::vertex_credential_sources::credential_source::{
+    CredentialSource, decode_vertex_credentials,
+};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{DecodedJson, RequestBodyError};
 use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::request_body::decode_request_body;
+use rustls::pki_types::{PrivatePkcs8KeyDer, pem::PemObject as _};
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
 
 use self::provider::Provider;
 use self::sdk::Arguments;
+use super::anthropic_messages_routes::errors::blocked::decision_json;
 use super::responses_read_routes::error::pre_call_failure;
 use super::vector_file_routes::failure::detail_response;
 use super::vector_management_read::query::QueryError;
@@ -71,6 +80,12 @@ impl<'path> Operation<'path> {
             Self::Delete(id) => (id, RouteType::VectorStoreDelete, Object::new()),
             Self::Update(id) => {
                 let data = update(body).map_err(|error| Box::new(body_failure(&error)))?;
+                if let Some(field) = ACCOUNT_FIELDS
+                    .into_iter()
+                    .find(|field| data.contains_key(*field))
+                {
+                    return Err(Box::new(reserved_account(field)));
+                }
                 validate_destination(&data)?;
                 (id, RouteType::VectorStoreUpdate, data)
             }
@@ -131,10 +146,8 @@ impl Call<'_> {
     where
         Source: ClientSource<Client: WriteTransport>,
     {
-        let (route_type, data) = match operation
-            .data(self.stores, self.key, self.request, body)
-            .await
-        {
+        let request_data = operation.data(self.stores, self.key, self.request, body);
+        let (route_type, data) = match request_data.await {
             Ok(pair) => pair,
             Err(response) => return *response,
         };
@@ -166,21 +179,87 @@ impl Call<'_> {
     }
 }
 
+pub(crate) const ACCOUNT_FIELDS: [&str; 2] = ["vertex_credentials", "vertex_ai_credentials"];
+
+pub(crate) fn reserved_account(field: &str) -> Response {
+    detail_response(
+        400,
+        &format!("{field} is reserved for server configuration"),
+    )
+}
+
 pub(super) fn validate_destination(data: &Object) -> Result<(), Box<Response>> {
-    // A caller-supplied destination or header could send configured credentials to another host.
+    // Validate both caller credentials before the trusted store overlay can hide either one.
     if let Some(field) = ["api_base", "base_url", "extra_headers", "mock_response"]
         .into_iter()
-        .chain(["vertex_credentials", "vertex_ai_credentials"])
         .chain(["vertex_project", "vertex_ai_project"])
         .chain(["vertex_location", "vertex_ai_location"])
         .find(|field| data.contains_key(*field))
+        .or_else(|| {
+            ACCOUNT_FIELDS.into_iter().find(|field| {
+                data.get(*field)
+                    .is_some_and(|value| !valid_account(&decision_json(value)))
+            })
+        })
     {
-        return Err(Box::new(detail_response(
-            400,
-            &format!("{field} is reserved for server configuration"),
-        )));
+        return Err(Box::new(reserved_account(field)));
     }
     Ok(())
+}
+
+// The general loader also accepts untagged accounts and discards URL fields.
+#[derive(Deserialize)]
+struct CallerAccount {
+    #[serde(rename = "type")]
+    kind: String,
+    private_key: SecretString,
+    #[serde(flatten)]
+    fields: BTreeMap<String, String>,
+}
+
+pub(crate) fn valid_account(value: &Json) -> bool {
+    match value {
+        Json::Text(text) => inline_account(text.as_bytes()),
+        Json::Object(fields) => {
+            serde_json::to_vec(fields).is_ok_and(|bytes| inline_account(&bytes))
+        }
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => false,
+    }
+}
+
+#[must_use]
+pub fn inline_account(bytes: &[u8]) -> bool {
+    let Ok(CredentialSource::ServiceAccount(account)) = decode_vertex_credentials(bytes) else {
+        return false;
+    };
+    let Ok(caller) = serde_json::from_slice::<CallerAccount>(bytes) else {
+        return false;
+    };
+    let pem = caller.private_key.expose_secret().as_bytes();
+    let Ok(key) = PrivatePkcs8KeyDer::from_pem_slice(pem) else {
+        return false;
+    };
+    caller.kind == "service_account"
+        && !account.client_email.trim().is_empty()
+        && caller
+            .fields
+            .iter()
+            .all(|(name, text)| google_field(name, text))
+        && RsaKeyPair::from_pkcs8(key.secret_pkcs8_der()).is_ok()
+}
+
+fn google_field(name: &str, value: &str) -> bool {
+    match name {
+        "client_email" | "client_id" | "project_id" | "private_key_id" => true,
+        "universe_domain" => value == "googleapis.com",
+        "token_uri" => value == "https://oauth2.googleapis.com/token",
+        "auth_uri" => value == "https://accounts.google.com/o/oauth2/auth",
+        "auth_provider_x509_cert_url" => value == "https://www.googleapis.com/oauth2/v1/certs",
+        "client_x509_cert_url" => {
+            value.starts_with("https://www.googleapis.com/robot/v1/metadata/x509/")
+        }
+        _ => false,
+    }
 }
 
 // The shared wildcard must report a method mismatch before route admission or authentication.

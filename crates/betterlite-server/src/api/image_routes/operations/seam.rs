@@ -19,6 +19,7 @@ use betterlite_error::dispatch::RawException;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ProviderIdentity;
+use betterlite_openai::edenai_image::ImageReply;
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -33,6 +34,7 @@ use super::{azure, bedrock, bfl, generic, openai};
 pub(super) enum Kept {
     Sdk(ImageGenerationResult),
     Reply(ImageGenerationReply),
+    Eden(ImageReply),
 }
 
 // B998's operations for one route call; the OpenAI arm's own reply and raw body wait here for the route's answer
@@ -71,6 +73,16 @@ impl RouteImageOperations<'_> {
                 }
             }
             (Ok(_answer), Some(Kept::Reply(reply))) => answered(reply),
+            (Ok(_answer), Some(Kept::Eden(image))) => {
+                let mut result = answered(image.reply)?;
+                if let Json::Object(body) = &mut result.body {
+                    body.insert(
+                        "_hidden_params".to_owned(),
+                        Json::Object(image.hidden_params),
+                    );
+                }
+                Ok(result)
+            }
             (Ok(planned), None) => generated(planned.response),
             (Err(ImageGenerationException::Mapped { class, message }), _kept) => Err(
                 error::provider_failure(class.metadata().status_code, message),
