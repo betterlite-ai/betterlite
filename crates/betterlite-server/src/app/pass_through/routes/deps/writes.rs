@@ -162,24 +162,34 @@ impl Writer {
             let Some(value) = edit.changed.get() else {
                 return Ok((response, None));
             };
-            let mut client = self.session().await?;
-            let (tx, stored) = locked_general(&mut client).await?;
-            let mut row = stored.unwrap_or_default();
             // The edit ran without locks. Retry only when its input changed under it.
-            if row.get(PASS_THROUGH_FIELD).unwrap_or(&JsonValue::Null) != &edit.original {
-                continue;
+            if let Some(snapshot) = self.commit(&edit, value).await? {
+                return Ok((response, Some(snapshot)));
             }
-            let before = JsonValue::Object(row.clone().into_iter().collect());
-            row.insert(PASS_THROUGH_FIELD.to_owned(), value.clone());
-            tx.write_values(SECTION, &row).await?;
-            let version = self.issued.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-            tx.commit().await.map_err(database_error)?;
-            drop(client);
-            let after = JsonValue::Object(row.into_iter().collect());
-            record(self, &edit.caller, before, after);
-            let endpoints = value.clone();
-            return Ok((response, Some(Snapshot { version, endpoints })));
         }
+    }
+
+    async fn commit(
+        &self,
+        edit: &Edit,
+        value: &JsonValue,
+    ) -> Result<Option<Snapshot>, ConfigFieldError> {
+        let mut client = self.session().await?;
+        let (tx, stored) = locked_general(&mut client).await?;
+        let mut row = stored.unwrap_or_default();
+        if row.get(PASS_THROUGH_FIELD).unwrap_or(&JsonValue::Null) != &edit.original {
+            return Ok(None);
+        }
+        let before = JsonValue::Object(row.clone().into_iter().collect());
+        row.insert(PASS_THROUGH_FIELD.to_owned(), value.clone());
+        tx.write_values(SECTION, &row).await?;
+        let version = self.issued.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        tx.commit().await.map_err(database_error)?;
+        drop(client);
+        let after = JsonValue::Object(row.into_iter().collect());
+        record(self, &edit.caller, before, after);
+        let endpoints = value.clone();
+        Ok(Some(Snapshot { version, endpoints }))
     }
 
     async fn edit(

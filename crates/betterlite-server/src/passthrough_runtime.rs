@@ -7,6 +7,7 @@ pub mod rates;
 pub mod streams;
 mod tests;
 use self::assembly::AssemblyCallRegistry;
+use self::cost::B068Costs;
 use self::rates::{CatalogSpeechRates, SharedPrices};
 use self::streams::LoggingObjects;
 use crate::cost_service::CostService;
@@ -119,9 +120,14 @@ pub struct PassThroughRuntime {
 }
 impl PassThroughRuntime {
     #[must_use]
-    // ast-grep-ignore: no-one-line-functions - B8931's fixed constructor name
     pub fn new(inputs: RuntimeInputs) -> Self {
-        graph::assemble(inputs)
+        let costs = Arc::new(B068Costs {
+            service: Arc::clone(&inputs.cost_service),
+            counter: Arc::clone(&inputs.billing_counter),
+        });
+        let prices = Arc::clone(&inputs.prices);
+        let rates = Arc::new(CatalogSpeechRates { prices });
+        graph::assemble(inputs, &costs, rates)
     }
     // One request's reservation binding, as B10088 hands it to the logging state.
     #[must_use]

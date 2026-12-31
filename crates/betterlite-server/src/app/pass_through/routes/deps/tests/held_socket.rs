@@ -168,25 +168,25 @@ struct Call {
     done: Notify,
 }
 
+async fn relay(call: Arc<Call>, socket: Arc<dyn RouteSocket>) -> Response {
+    let args = WebSocketArgs {
+        target: call.target.clone(),
+        custom_headers: IndexMap::new(),
+        forward_headers: false,
+        endpoint: Some(socket.path().to_owned()),
+        cost_per_request: Some(Decimal::ONE),
+        accept_websocket: true,
+        setup_model_rewriter: None,
+    };
+    let auth = default_management_auth(None).unwrap();
+    call.ps.relay.relay(&args, socket.as_ref(), &auth).await;
+    call.done.notify_one();
+    Response::new(Body::empty())
+}
+
 async fn relay_socket(State(call): State<Arc<Call>>, req: Request) -> Response {
     let serving = Arc::clone(&call.ps.sockets);
-    let route: SocketRoute = Box::new(move |socket, _key| {
-        Box::pin(async move {
-            let args = WebSocketArgs {
-                target: call.target.clone(),
-                custom_headers: IndexMap::new(),
-                forward_headers: false,
-                endpoint: Some(socket.path().to_owned()),
-                cost_per_request: Some(Decimal::ONE),
-                accept_websocket: true,
-                setup_model_rewriter: None,
-            };
-            let auth = default_management_auth(None).unwrap();
-            call.ps.relay.relay(&args, socket.as_ref(), &auth).await;
-            call.done.notify_one();
-            Response::new(Body::empty())
-        })
-    });
+    let route: SocketRoute = Box::new(move |socket, _key| Box::pin(relay(call, socket)));
     serving.serve(req, SocketAuth::Route, route).await
 }
 

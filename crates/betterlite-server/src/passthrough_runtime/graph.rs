@@ -43,23 +43,19 @@ use betterlite_logging::passthrough_stream_logging::types::{
 use betterlite_server_passthrough::pass_through_logging::vertex_ai_live_logging::VertexAiLiveLogger;
 use std::sync::Arc;
 
-pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
+pub(super) fn assemble(
+    inputs: RuntimeInputs,
+    costs: &Arc<B068Costs>,
+    rates: Arc<CatalogSpeechRates>,
+) -> super::PassThroughRuntime {
     let logger = Arc::new(PassThroughEndpointLogging {
         injected_log_dispatch: None,
     });
-    let costs = Arc::new(B068Costs {
-        service: Arc::clone(&inputs.cost_service),
-        counter: Arc::clone(&inputs.billing_counter),
-    });
-    let rates_prices = Arc::clone(&inputs.prices);
-    let rates = Arc::new(CatalogSpeechRates {
-        prices: rates_prices,
-    });
     let tinyfish = Arc::new(tinyfish_billing(&inputs));
-    let payload = passthrough_payload(&inputs, &costs);
-    let parts = provider_leaves(&inputs, &costs, &payload, Arc::clone(&tinyfish));
-    let stream = stream_parts(&inputs, &costs, &parts);
-    let services = log_services(&inputs, &costs, &payload, parts);
+    let payload = passthrough_payload(&inputs, costs);
+    let parts = provider_leaves(&inputs, costs, &payload, Arc::clone(&tinyfish));
+    let stream = stream_parts(&inputs, costs, &parts);
+    let services = log_services(&inputs, costs, &payload, parts);
     let dispatcher = Arc::new(ProviderLogDispatcher::new(ProviderLogHandlers::production(
         services,
     )));
