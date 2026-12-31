@@ -1,0 +1,19 @@
+task: B10458
+deviations:
+  - what: >-
+      Pass-through and vector store search and create calls refuse a user_config whose deployments,
+      search tools or fallback targets set a destination such as api_base, with a 400 that names the
+      field, before any provider credential is looked up.
+    why: >-
+      LiteLLM builds the user router from the config as given, so a caller can point a row at their
+      own host and receive the proxy's environment credentials, such as GIGACHAT_ACCESS_TOKEN or
+      OPENAI_API_KEY. This is the same security fix B10483 applies to rerank, search and decisions.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
+kept_bugs:
+  - what: >-
+      The GigaChat router-model handler forwards the whole request body as json, so the upstream
+      request body still carries the top-level user_config after the user router takes its copy.
+    why: >-
+      LiteLLM sends that body upstream as it is, and the provider ignores the extra key, so a working
+      setup sees the same request. Only the data's own user_config key is taken out.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3967
