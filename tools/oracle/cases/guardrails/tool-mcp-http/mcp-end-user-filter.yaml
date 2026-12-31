@@ -1,0 +1,86 @@
+# an end user limited to the github MCP server loses jira tools on /v1/messages, while open and anonymous callers keep all three
+kind: http_scenario
+name: guardrails-tool-mcp-http-mcp-end-user-filter
+config: |
+  general_settings: {master_key: oracle-master, database_url: "{{postgres}}"}
+  model_list:
+    - model_name: claude
+      litellm_params: {model: anthropic/claude-oracle, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: chat
+      litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: mcp-end-user
+      litellm_params: {guardrail: mcp_end_user_permission, mode: pre_call}
+steps:
+  - name: restricted-end-user
+    request:
+      method: POST
+      path: /end_user/new
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {user_id: eu-restricted, object_permission: {mcp_servers: [github]}}
+  - name: open-end-user
+    request:
+      method: POST
+      path: /end_user/new
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {user_id: eu-open}
+  - name: messages-restricted
+    request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-end-user-id: eu-restricted}
+      body: &messages
+        model: claude
+        max_tokens: 256
+        messages: [{role: user, content: File the bug everywhere.}]
+        tools:
+          - {name: github-create_issue, description: Open a GitHub issue., input_schema: {type: object, properties: {title: {type: string}}}}
+          - {name: jira-create_ticket, description: Open a Jira ticket., input_schema: {type: object, properties: {title: {type: string}}}}
+          - {name: local_lookup, description: Look up a local note., input_schema: {type: object, properties: {query: {type: string}}}}
+    upstream: [&message_answer {status: 200, headers: {content-type: application/json}, body: {id: msg_end_user, type: message, role: assistant, model: claude-oracle, content: [{type: text, text: Filed.}], stop_reason: end_turn, stop_sequence: null, usage: {input_tokens: 40, output_tokens: 2}}}]
+    compare: {headers: [content-type, x-litellm-applied-guardrails], upstream_headers: [x-api-key, content-type]}
+  - name: messages-open
+    request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-end-user-id: eu-open}
+      body: *messages
+    upstream: [*message_answer]
+    compare: {headers: [content-type, x-litellm-applied-guardrails], upstream_headers: [x-api-key, content-type]}
+  - name: messages-anonymous
+    request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: *messages
+    upstream: [*message_answer]
+    compare: {headers: [content-type, x-litellm-applied-guardrails], upstream_headers: [x-api-key, content-type]}
+  - name: chat-restricted
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-end-user-id: eu-restricted}
+      body:
+        model: chat
+        messages: [{role: user, content: File the bug everywhere.}]
+        tools:
+          - {type: function, function: {name: github-create_issue, description: Open a GitHub issue., parameters: {type: object, properties: {title: {type: string}}}}}
+          - {type: function, function: {name: jira-create_ticket, description: Open a Jira ticket., parameters: {type: object, properties: {title: {type: string}}}}}
+          - {type: function, function: {name: local_lookup, description: Look up a local note., parameters: {type: object, properties: {query: {type: string}}}}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-end-user
+          object: chat.completion
+          created: 1700000000
+          model: gpt-oracle
+          system_fingerprint: fp_oracle
+          choices: [{index: 0, message: {role: assistant, content: Filed., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}]
+          usage: {prompt_tokens: 40, completion_tokens: 2, total_tokens: 42}
+    compare:
+      headers: [content-type, x-litellm-applied-guardrails]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /upstream/0/body, why: "LiteLLM reads the end user only at the top level and in litellm_metadata, so chat forwards all three tools, while B3815 also reads metadata and drops jira-create_ticket (docs/deviations/B3815.yaml)"}
