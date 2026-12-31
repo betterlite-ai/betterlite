@@ -261,23 +261,54 @@ async fn head_is_refused_with_the_listed_methods(#[case] path: &str, #[case] all
 }
 
 #[rstest]
-#[case::fal("/fal_ai/fal-ai/flux/schnell")]
-#[case::assemblyai("/assemblyai/v2/transcript")]
-#[case::eu_assemblyai("/eu.assemblyai/v2/transcript")]
-#[case::tinyfish("/tinyfish/v1/automation/run")]
+#[case::fal("GET", "/fal_ai/fal-ai/flux/schnell")]
+#[case::fal_put("PUT", "/fal_ai/fal-ai/flux/schnell")]
+#[case::assemblyai("POST", "/assemblyai/v2/transcript")]
+#[case::eu_assemblyai("DELETE", "/eu.assemblyai/v2/transcript")]
+#[case::tinyfish_get("GET", "/tinyfish/v1/automation/run")]
+#[case::tinyfish_post("POST", "/tinyfish/v1/automation/run")]
 #[tokio::test]
-async fn each_path_needs_a_key(
-    #[case] path: &str,
-    #[values("GET", "POST", "PUT", "HEAD")] method: &str,
-) {
+async fn each_path_needs_a_key(#[case] method: &str, #[case] path: &str) {
     let reply = call(app(&plain()), request(method, path)).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    if method != "HEAD" {
-        let parsed: Failure = serde_json::from_slice(&reply.body).unwrap();
-        assert_eq!(parsed.error.kind, "auth_error");
-        assert_eq!(parsed.error.param, "None");
-        assert_eq!(parsed.error.code, "401");
-    }
+    let parsed: Failure = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(parsed.error.kind, "auth_error");
+    assert_eq!(parsed.error.param, "None");
+    assert_eq!(parsed.error.code, "401");
+}
+
+// FastAPI refuses the method before the route's user_api_key_auth dependency runs
+#[rstest]
+#[case::fal_head("HEAD", "/fal_ai/fal-ai/flux/schnell", LISTED)]
+#[case::assemblyai_trace("TRACE", "/assemblyai/v2/transcript", LISTED)]
+#[case::eu_options("OPTIONS", "/eu.assemblyai/", LISTED)]
+#[case::tinyfish_put("PUT", "/tinyfish/v1/automation/run", TINYFISH_LISTED)]
+#[case::tinyfish_delete("DELETE", "/tinyfish/", TINYFISH_LISTED)]
+#[case::tinyfish_head("HEAD", "/tinyfish/v1/runs", TINYFISH_LISTED)]
+#[case::native_item("PATCH", "/tinyfish/v1/files/file-1", "GET")]
+#[tokio::test]
+async fn an_unlisted_method_is_refused_without_a_key(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] allow: &str,
+) {
+    let reply = call(app(&plain()), request(method, path)).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.allow.as_deref(), Some(allow));
+}
+
+#[tokio::test]
+async fn a_keyed_tinyfish_put_is_refused_before_its_body_is_read() {
+    let mut malformed = keyed("PUT", "/tinyfish/v1/automation/run");
+    malformed.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    *malformed.body_mut() = Body::from(r#"{"url": "#);
+    let reply = call(app(&plain()), malformed).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.allow.as_deref(), Some(TINYFISH_LISTED));
+    assert_eq!(detail(&reply), "Method Not Allowed");
 }
 
 #[tokio::test]
@@ -407,6 +438,7 @@ async fn a_native_path_names_the_first_partial_match(
     assert_eq!(reply.allow.as_deref(), Some(allow));
 }
 
+// Starlette redirects before any dependency runs, so no key is needed
 #[rstest]
 #[case::fal("/fal_ai", "/fal_ai/")]
 #[case::assemblyai("/assemblyai?speech=1", "/assemblyai/?speech=1")]
@@ -416,16 +448,16 @@ async fn a_native_path_names_the_first_partial_match(
 async fn a_slashless_prefix_redirects_to_its_slash_form(
     #[case] path: &str,
     #[case] location: &str,
-    #[values("GET", "POST", "PUT", "HEAD")] method: &str,
+    #[values("GET", "POST", "PUT", "HEAD", "TRACE")] method: &str,
 ) {
-    let reply = call(app(&plain()), keyed(method, path)).await;
+    let reply = call(app(&plain()), request(method, path)).await;
     assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(reply.location.as_deref(), Some(location));
 }
 
 #[tokio::test]
 async fn a_slash_redirect_names_the_request_host() {
-    let mut redirected = keyed("GET", "/tinyfish");
+    let mut redirected = request("GET", "/tinyfish");
     redirected
         .headers_mut()
         .insert(header::HOST, HeaderValue::from_static("proxy.example"));

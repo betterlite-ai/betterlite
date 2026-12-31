@@ -5,13 +5,11 @@ mod tests;
 use std::sync::{Arc, PoisonError};
 
 use axum::Router;
-use axum::extract::{Path, Request, State};
+use axum::extract::{MatchedPath, Path, Request, State};
 use axum::http::header::{ALLOW, LOCATION};
-use axum::http::{Method, StatusCode, Uri};
-use axum::middleware::{Next, from_fn};
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{MethodFilter, any, on};
-use betterlite_auth::route_match::canonical::decoded_route_path;
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::passthrough_request_policies::Settings as PassThroughTimeoutSettings;
 use betterlite_config::sections::tinyfish_route::Raw as TinyfishRouteRaw;
@@ -133,18 +131,43 @@ fn saas_routes(saas: Arc<SaasMount>) -> Router {
         .route(TINYFISH_ROOT, tinyfish.clone())
         .route("/tinyfish/{*endpoint}", tinyfish)
         .with_state(saas)
-        // FastAPI lists no HEAD on these routes, so axum's implicit HEAD on GET is refused like any unlisted method
-        .route_layer(from_fn(refuse_head))
-        .method_not_allowed_fallback(|uri: Uri| async move { refusal(uri.path()) })
         .merge(slash_redirects())
 }
 
 fn slash_redirects() -> Router {
     let mut slashless = Router::new();
     for root in ROOTS {
-        slashless = slashless.route(root.trim_end_matches('/'), any(slash_redirect));
+        let redirect = any(|request: Request| async move { slash_redirect(&request) });
+        slashless = slashless.route(root.trim_end_matches('/'), redirect);
     }
     slashless
+}
+
+// the auth stage calls this first: Starlette picks the route, its redirect or its 405 before any dependency runs
+pub(crate) fn method_error(route: &str, request: &Request) -> Option<Response> {
+    let pattern = request.extensions().get::<MatchedPath>()?.as_str();
+    if ROOTS
+        .iter()
+        .any(|root| root.trim_end_matches('/') == pattern)
+    {
+        return Some(slash_redirect(request));
+    }
+    let root = ROOTS.iter().find(|root| pattern.starts_with(**root))?;
+    let method = request.method();
+    // FastAPI adds no HEAD to these routes, unlike axum's GET
+    let listed = if *root == TINYFISH_ROOT {
+        matches!(*method, Method::GET | Method::POST)
+    } else {
+        matches!(
+            *method,
+            Method::GET | Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+        )
+    };
+    if listed {
+        return None;
+    }
+    let refusal = detail_response(405, "Method Not Allowed");
+    Some(([(ALLOW, first_partial(route))], refusal).into_response())
 }
 
 async fn dispatch(
@@ -168,8 +191,8 @@ async fn dispatch(
     }
 }
 
-// Starlette's redirect_slashes: the route with a slash matches, so it answers 307 before any dependency runs
-async fn slash_redirect(request: Request) -> Response {
+// Starlette's redirect_slashes answers any method once the slash form matches a route
+fn slash_redirect(request: &Request) -> Response {
     let uri = request.uri();
     let host = RequestHost::read(uri, request.headers());
     let mut location = if host.authority.is_empty() {
@@ -184,19 +207,6 @@ async fn slash_redirect(request: Request) -> Response {
         location.push_str(query);
     }
     (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, location)]).into_response()
-}
-
-async fn refuse_head(request: Request, next: Next) -> Response {
-    if *request.method() == Method::HEAD {
-        return refusal(request.uri().path());
-    }
-    next.run(request).await
-}
-
-fn refusal(path: &str) -> Response {
-    let route = decoded_route_path(path).unwrap_or_default();
-    let allow = first_partial(&route);
-    ([(ALLOW, allow)], detail_response(405, "Method Not Allowed")).into_response()
 }
 
 // Starlette answers 405 with the first route whose path matched, and LiteLLM's native file and batch routes come first
