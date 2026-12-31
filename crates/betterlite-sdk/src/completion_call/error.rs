@@ -103,7 +103,8 @@ pub fn into_call_error(
     let response = provider_response(error);
     // only an openai SDK error holds the answer's body and text; other families raise without them
     let sdk_response = response.filter(|_| is_openai_family(provider));
-    let sent = sdk_response.and_then(|answer| sent_body(&answer.body));
+    let answered = sdk_response.and_then(|answer| answer_body(&answer.body));
+    let (sent, body) = answered.map_or((None, None), |(sent, body)| (Some(sent), body));
     let raw = RawException {
         model: model.to_owned(),
         custom_llm_provider: provider.to_owned(),
@@ -111,7 +112,7 @@ pub fn into_call_error(
         status_code: status,
         status_code_is_synthesized: status.is_none(),
         message: Some(message),
-        body: sent.as_ref().and_then(provider_body),
+        body,
         exception_type: String::new(),
     };
     // exception_type() classifies an openai SDK error on its message, which holds the provider's whole answer
@@ -124,28 +125,26 @@ pub fn into_call_error(
     call_error.sent_body = sent.map(Box::new);
     call_error
 }
-// openai's _make_status_error: the error object of a JSON mapping, the whole decoded body without one, and the answer's text when it is no JSON
+// openai's _make_status_error: the error object of a JSON mapping, the whole decoded body without one, and the answer's text when it is no JSON.
+// The second part is the type, param and code openai.APIError reads off that body; its message stays out, so the class message stays the one dispatch builds.
 #[must_use]
-pub fn sent_body(bytes: &[u8]) -> Option<Json> {
+pub fn answer_body(bytes: &[u8]) -> Option<(Json, Option<RawExceptionBody>)> {
     let text = std::str::from_utf8(bytes).ok()?;
-    Some(match serde_json::from_str(text) {
+    let sent = match serde_json::from_str(text) {
         Ok(Json::Object(mut fields)) => fields
             .shift_remove("error")
             .unwrap_or_else(|| Json::Object(fields)),
         Ok(other) => other,
         Err(_) => Json::Text(text.trim().to_owned()),
-    })
-}
-// the type, param and code openai.APIError reads off the body; the body's message stays out, so the class message stays the one dispatch builds
-#[must_use]
-pub fn provider_body(sent: &Json) -> Option<RawExceptionBody> {
-    let encoded = serde_json::to_vec(sent).ok()?;
-    let body = serde_json::from_slice::<RawExceptionBody>(&encoded).ok()?;
-    Some(RawExceptionBody {
+    };
+    let encoded = serde_json::to_vec(&sent).ok();
+    let decoded = encoded.and_then(|json| serde_json::from_slice::<RawExceptionBody>(&json).ok());
+    let body = decoded.map(|read| RawExceptionBody {
         message: None,
         error: None,
-        ..body
-    })
+        ..read
+    });
+    Some((sent, body))
 }
 // only a provider answer carries a status body and headers, reached directly or through the MCP loop
 fn provider_response(error: &CompletionCallError) -> Option<&UpstreamResponse> {

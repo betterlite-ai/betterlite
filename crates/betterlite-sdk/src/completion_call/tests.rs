@@ -31,9 +31,7 @@ use rstest::rstest;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::response_headers::ResponseHeaders;
-use crate::completion_call::error::{
-    CompletionCallError, into_call_error, provider_body, sent_body,
-};
+use crate::completion_call::error::{CompletionCallError, answer_body, into_call_error};
 use crate::router_completion::types::RouterError;
 
 const USER: &str = r#"{"role":"user","content":"hi"}"#;
@@ -274,24 +272,22 @@ fn a_provider_400_naming_a_rate_limit_classifies_on_the_answer(
 
 #[rstest]
 fn replays_the_provider_body_corpus(#[files("fuzz/corpus/provider_body/*")] path: PathBuf) {
-    let wrapped = sent_body(include_bytes!("../../fuzz/corpus/provider_body/wrapped"));
+    let wrapped = answer_body(include_bytes!("../../fuzz/corpus/provider_body/wrapped"));
     let param = wrapped
-        .as_ref()
-        .and_then(provider_body)
+        .and_then(|(_, body)| body)
         .and_then(|body| body.param);
     assert_eq!(param.as_deref(), Some("temperature"));
-    let not_json = sent_body(include_bytes!("../../fuzz/corpus/provider_body/not_json"));
-    assert!(not_json.as_ref().and_then(provider_body).is_none());
+    let not_json = answer_body(include_bytes!("../../fuzz/corpus/provider_body/not_json"));
+    assert!(not_json.is_some_and(|(_, body)| body.is_none()));
     let bytes = fs::read(path).unwrap();
-    let sent = sent_body(&bytes);
-    let _body = sent.as_ref().and_then(provider_body);
+    let _answer = answer_body(&bytes);
     let array: Json = serde_json::from_str(r#"[{"error":"kept whole"}]"#).unwrap();
-    let kept = sent_body(include_bytes!("../../fuzz/corpus/provider_body/array"));
-    assert_eq!(kept, Some(array));
+    let kept = answer_body(include_bytes!("../../fuzz/corpus/provider_body/array"));
+    assert_eq!(kept.map(|(sent, _)| sent), Some(array));
     let scalar: Json = serde_json::from_str("7").unwrap();
-    let number = sent_body(include_bytes!("../../fuzz/corpus/provider_body/scalar"));
-    assert_eq!(number, Some(scalar));
-    let refused = sent_body(include_bytes!(
+    let number = answer_body(include_bytes!("../../fuzz/corpus/provider_body/scalar"));
+    assert_eq!(number.map(|(sent, _)| sent), Some(scalar));
+    let refused = answer_body(include_bytes!(
         "../../fuzz/corpus/provider_body/invalid_utf8"
     ));
     assert_eq!(refused, None);
