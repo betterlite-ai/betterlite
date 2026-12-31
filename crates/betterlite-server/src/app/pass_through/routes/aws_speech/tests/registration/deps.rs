@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::dev_auth_mode::AuthModeSwitch;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
@@ -17,7 +19,7 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
-use super::{AGENT_RUNTIME_SETTING, MASTER, MASTER_KEY, loaded};
+use super::{AGENT_RUNTIME_SETTING, Detail, MASTER, MASTER_KEY, loaded};
 use crate::api::llm_api_exception::{LlmApiAnswer, StatusAnswer};
 use crate::api::proxy_endpoint_support::ModelNameCatalog as _;
 use crate::app::edge::layers::error_map::ProxyFailure;
@@ -31,6 +33,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::{load_config, router_from_config};
 use crate::router_views::RouterViews;
 use crate::routes::tests::state_for;
+use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 
 const FILTERED: &str = "general_settings:
   master_key: sk-aws-routes-master
@@ -44,15 +47,24 @@ const FILTERED: &str = "general_settings:
       target: http://127.0.0.1:9/bare
 ";
 
+struct AnyCaller;
+
+#[async_trait]
+impl CustomAuth for AnyCaller {
+    async fn authenticate(&self, _request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
+        Ok(JsonData::Object(BTreeMap::new()))
+    }
+}
+
 #[tokio::test]
 async fn caller_filters_carry_every_secret_the_proxy_knows() {
     let mut state = state_for(&loaded(FILTERED));
-    let flags = &mut Arc::get_mut(&mut state)
-        .unwrap()
-        .auth_backend_dispatch
+    let held = Arc::get_mut(&mut state).unwrap();
+    held.auth_backend_dispatch
         .settings
-        .flags;
-    flags.enable_oauth2_proxy_auth = AuthModeSwitch(true);
+        .flags
+        .enable_oauth2_proxy_auth = AuthModeSwitch(true);
+    held.virtual_key_auth.custom = Some(Arc::new(AnyCaller));
     let filters = caller_filters(&state);
     let master = filters
         .master_key
@@ -65,7 +77,7 @@ async fn caller_filters_carry_every_secret_the_proxy_knows() {
     );
     assert!(filters.auth_mode.enable_oauth2_proxy_auth.0);
     assert!(!filters.auth_mode.enable_jwt_auth.0);
-    assert!(!filters.custom_auth_configured);
+    assert!(filters.custom_auth_configured);
     let declared = IndexMap::from([(
         "litellm_user_api_key".to_owned(),
         Json::Text("x-endpoint-key".to_owned()),
@@ -184,6 +196,9 @@ async fn a_raised_http_exception_answers_its_status_and_detail() {
     let response = Answered(teapot()).into_response();
     assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
     assert!(response.extensions().get::<ProxyFailure>().is_none());
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer: Detail = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer.detail, "short and stout");
 }
 
 #[test]

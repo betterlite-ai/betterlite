@@ -18,12 +18,10 @@ use crate::state::ServerState;
 
 const MASTER_KEY: &str = "sk-aws-routes-master";
 const MASTER: &str = "general_settings:\n  master_key: sk-aws-routes-master\n";
-const COUNT_TOKENS: &str = "/bedrock/model/registration-model/count_tokens";
 const AGENT_ENDPOINT: &str = "/bedrock/agents/registration-agent/sessions";
 const OPERATION_PATH: &str = "/comprehendmedical/DetectPHI";
 const SDK_PATH: &str = "/comprehendmedical";
 const AGENT_RUNTIME_SETTING: &str = "disable_bedrock_agent_runtime_passthrough";
-const MODEL_REQUIRED: &str = "Model is required in request body";
 const DISABLED: &str = "bedrock-agent-runtime pass-through is disabled on this proxy.";
 const STREAM_MEMBER: &str = "'stream' is not a Comprehend Medical request member";
 const MISSING_REGION: &str = "AWS region not found. Set AWS_REGION_NAME in the proxy environment.";
@@ -34,16 +32,6 @@ const UNSUPPORTED: &str = "Unsupported Comprehend Medical operation: DetectNothi
 #[derive(Deserialize)]
 struct Detail {
     detail: String,
-}
-
-#[derive(Deserialize)]
-struct ErrorDetail {
-    detail: ErrorMessage,
-}
-
-#[derive(Deserialize)]
-struct ErrorMessage {
-    error: String,
 }
 
 struct Reply {
@@ -90,7 +78,17 @@ fn detail(reply: &Reply) -> String {
         .detail
 }
 
-// a count_tokens endpoint answers its model check before any upstream call, so each method proves it reached B3620's route
+// the loader does not take the key yet, so the test puts it in the loaded document the mount reads
+fn gated(setting: ConfigValue) -> Router {
+    let mut config = loaded(MASTER);
+    config
+        .document
+        .general_settings
+        .insert(AGENT_RUNTIME_SETTING.to_owned(), setting);
+    booted(&state_for(&config))
+}
+
+// the agent-runtime gate answers before the body read and any signing, so each method proves it reached the route
 #[rstest]
 #[case::get("GET")]
 #[case::post("POST")]
@@ -99,15 +97,14 @@ fn detail(reply: &Reply) -> String {
 #[case::patch("PATCH")]
 #[tokio::test]
 async fn bedrock_serves_its_five_methods(#[case] method: &str) {
-    let app = booted(&state_for(&loaded(MASTER)));
-    let reply = call(app, method, COUNT_TOKENS, None, "{}").await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    let answer: ErrorDetail = serde_json::from_slice(&reply.body).unwrap();
-    assert_eq!(answer.detail.error, MODEL_REQUIRED);
+    let app = gated(ConfigValue::Bool(true));
+    let reply = call(app, method, AGENT_ENDPOINT, None, "{}").await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(detail(&reply), DISABLED);
 }
 
 #[rstest]
-#[case::bedrock_trace("TRACE", COUNT_TOKENS)]
+#[case::bedrock_trace("TRACE", AGENT_ENDPOINT)]
 #[case::operation_get("GET", OPERATION_PATH)]
 #[case::operation_put("PUT", OPERATION_PATH)]
 #[case::operation_delete("DELETE", OPERATION_PATH)]
@@ -166,18 +163,12 @@ async fn comprehend_reads_the_region_through_the_secret_lookup(
     assert_eq!(detail(&reply), answer);
 }
 
-// the loader does not take the key yet, so the test puts it in the loaded document the mount reads
 #[rstest]
 #[case::flag(ConfigValue::Bool(true))]
 #[case::text(ConfigValue::Text("true".to_owned()))]
 #[tokio::test]
 async fn the_agent_runtime_gate_reads_the_loaded_general_settings(#[case] setting: ConfigValue) {
-    let mut config = loaded(MASTER);
-    config
-        .document
-        .general_settings
-        .insert(AGENT_RUNTIME_SETTING.to_owned(), setting);
-    let app = booted(&state_for(&config));
+    let app = gated(setting);
     let reply = call(app, "POST", AGENT_ENDPOINT, None, "{}").await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(detail(&reply), DISABLED);
