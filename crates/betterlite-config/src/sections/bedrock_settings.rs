@@ -137,18 +137,17 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let mut settings = Settings::default();
+        let mut deployments = Vec::with_capacity(self.model_list.len());
+        let mut embedding_targets = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
-            let mut raw = deployment.litellm_params;
-            let resolver = Resolver { index, lookup };
-            let value = raw.aws_bedrock_runtime_endpoint.take();
-            let endpoint = resolver.value(value, "aws_bedrock_runtime_endpoint")?;
-            let aws = snapshot(raw, index, lookup)?;
-            let target = (aws.region_name.clone(), endpoint);
-            settings.embedding_targets.push(target);
-            settings.deployments.push(aws.with_environment(lookup));
+            let (aws, endpoint) = snapshot(deployment.litellm_params, index, lookup)?;
+            embedding_targets.push((aws.region_name.clone(), endpoint));
+            deployments.push(aws.with_environment(lookup));
         }
-        Ok(settings)
+        Ok(Settings {
+            deployments,
+            embedding_targets,
+        })
     }
 }
 
@@ -186,11 +185,14 @@ where
     }
 }
 
-fn snapshot<L>(raw: RawParams, index: usize, lookup: &L) -> Result<AwsSettings, ConfigError>
+type Snapshot = (AwsSettings, Option<String>);
+fn snapshot<L>(raw: RawParams, index: usize, lookup: &L) -> Result<Snapshot, ConfigError>
 where
     L: EnvironmentLookup,
 {
     let resolver = Resolver { index, lookup };
+    let value = raw.aws_bedrock_runtime_endpoint;
+    let endpoint = resolver.value(value, "aws_bedrock_runtime_endpoint")?;
     let configured = AwsSettings {
         access_key_id: resolver.secret(raw.access_key_id, "aws_access_key_id")?,
         secret_access_key: resolver.secret(raw.secret_access_key, "aws_secret_access_key")?,
@@ -209,7 +211,7 @@ where
             .lookup("AWS_BEARER_TOKEN_BEDROCK")
             .map(SecretString::from),
     };
-    Ok(configured)
+    Ok((configured, endpoint))
 }
 
 mod tests;
