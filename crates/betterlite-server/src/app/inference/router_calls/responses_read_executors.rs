@@ -6,12 +6,11 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_core::api::responses_stream_primitives::decode::JsonShape as _;
-use betterlite_error::error::details::ApiDetails;
-use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -21,7 +20,6 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, IdSource as _, WrapperClock as _};
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_container::stack::init;
@@ -30,8 +28,9 @@ use chrono::{DateTime, FixedOffset};
 
 use super::error::RouterCallsError;
 use super::{CallExecutors, chat_target};
+use crate::api::responses_read_routes::processor::calls::{ProviderCallFailure, ProviderCalls};
 use crate::api::responses_read_routes::processor::{
-    ProviderBody, ProviderCalls, ProviderFailure, ProviderOperation, ProviderRequest,
+    ProviderBody, ProviderOperation, ProviderRequest,
 };
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::{DeploymentPick as _, resolve_deployment};
@@ -39,7 +38,6 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::RouterSeam;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
-use crate::app::inference::router_routing::failure::wire_text;
 use crate::state::ServerState;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
@@ -82,11 +80,12 @@ struct ExecutorParts {
     redactor: Arc<Redactor>,
 }
 
-// the answer before update_response_metadata, with the deployment that served it
+// the answer before update_response_metadata, with the deployment that served it and the provider's processed headers
 struct Answered<'call> {
     request: &'call GenericRequest,
     deployment: &'call ChatDeployment,
     body: Json,
+    additional_headers: AdditionalHeaders,
     start: DateTime<FixedOffset>,
 }
 
@@ -136,14 +135,23 @@ impl ExecutorParts {
             request,
             deployment,
             mut body,
+            additional_headers,
             start,
         } = answer;
         if let Json::Object(fields) = &mut body {
             let mut hidden = JsonObject::new();
-            hidden.insert(
-                String::from("model_id"),
-                Json::Text(deployment.model_id.clone()),
-            );
+            // response_metadata reads model_id from the router's model_info only, so a call no deployment served has none
+            if let Some(Json::Object(info)) = request.args.get("model_info")
+                && let Some(id) = info.get("id")
+            {
+                hidden.insert(String::from("model_id"), id.clone());
+            }
+            if !additional_headers.is_empty() {
+                hidden.insert(
+                    String::from("additional_headers"),
+                    Json::Object(additional_headers),
+                );
+            }
             hidden.insert(
                 String::from("api_base"),
                 Json::Text(deployment.api_base.clone()),
@@ -151,7 +159,7 @@ impl ExecutorParts {
             fields.insert(String::from(HIDDEN_PARAMS), Json::Object(hidden));
         }
         let update = MetadataUpdate {
-            logging: None,
+            logging: request.logging.as_ref(),
             call_type: &request.call_type,
             model: request.args.get("model").and_then(Json::optional_str),
             request: &request.args,
@@ -181,9 +189,17 @@ impl GenericCallExecutor for ReadExecutor {
             operation: self.operation,
             data: converted::<_, JsonMap>(&request.args).map_err(GenericError::from)?,
             logging: self.parts.logging(&request)?,
+            litellm_metadata: match request.args.get("litellm_metadata") {
+                Some(Json::Object(metadata)) => Some(metadata.clone()),
+                Some(
+                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
+                )
+                | None => None,
+            },
         };
         let reply = self.reads.call(provider, &deployment).await;
-        let body = match reply.map_err(|failure| failed(ApiFailure::from(*failure)))? {
+        let (body, additional_headers) = reply.map_err(|failure| failed(*failure))?;
+        let converted_body = match body {
             ProviderBody::Response(response) => converted(&*response),
             ProviderBody::Delete(result) => converted(&result),
             ProviderBody::InputItems(items) => Ok(items),
@@ -191,52 +207,18 @@ impl GenericCallExecutor for ReadExecutor {
         let answer = Answered {
             request: &request,
             deployment: &deployment,
-            body: body.map_err(GenericError::from)?,
+            body: converted_body.map_err(GenericError::from)?,
+            additional_headers,
             start,
         };
         Ok(self.parts.answered(answer).await)
     }
 }
 
-// the provider's exception as openai.APIError carries it: the status and the body's type, param and code
-struct ApiFailure {
-    status: u16,
-    message: String,
-    error_type: Option<String>,
-    param: Option<String>,
-    code: Option<String>,
-    headers: Option<Box<ResponseHeaders>>,
-}
-
-impl From<ProviderFailure> for ApiFailure {
-    fn from(failure: ProviderFailure) -> Self {
-        Self {
-            status: failure.status,
-            message: failure.message,
-            error_type: wire_text(failure.error_type),
-            param: wire_text(failure.param),
-            code: wire_text(failure.code),
-            headers: failure.headers,
-        }
-    }
-}
-
-fn failed(failure: ApiFailure) -> GenericError {
-    let class = ErrorClass::Api(Box::new(ApiDetails {
-        context: ErrorContext {
-            message: failure.message,
-            model: None,
-            provider: None,
-            max_retries: None,
-            num_retries: None,
-            body_type: failure.error_type,
-            body_param: failure.param,
-            body_code: failure.code,
-        },
-        status: failure.status,
-    }));
+// the router sees the provider's exception with its class, so a class-specific retry policy applies
+fn failed(failure: ProviderCallFailure) -> GenericError {
     GenericError::Failed(Box::new(GenericFailure {
-        cause: FailureCause::Class(class),
+        cause: FailureCause::Class(failure.class),
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
         response_headers: failure.headers,

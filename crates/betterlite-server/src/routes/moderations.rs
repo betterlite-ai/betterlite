@@ -34,7 +34,7 @@ use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
 use self::hooks::{Call, Failure};
-use self::render::{refusal, render_failure, routed_failure};
+use self::render::{render_failure, routed_failure};
 
 mod hooks;
 mod render;
@@ -126,10 +126,7 @@ async fn serve(
     call: &mut Call<'_>,
     body: &[u8],
 ) -> Result<Response, Failure> {
-    let request = call.prepare(state, caller, body).await?;
-    if request.model.is_none() {
-        return Err(Failure::Call(refusal()));
-    }
+    call.prepare(state, caller, body).await?;
     let route_type = <&'static str>::from(RouteType::Moderation);
     let admin = auth_is_proxy_admin(call.key);
     let outcome = route_request(&state.server, route_type, call.data.clone(), admin)
@@ -153,10 +150,7 @@ fn answered(
             "the moderation call answered a stream",
         )));
     };
-    let model_id = hidden
-        .get("model_id")
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default();
+    let model_id = hidden.get("model_id").and_then(JsonValue::as_str);
     let api_base = hidden
         .get("api_base")
         .and_then(JsonValue::as_str)
@@ -180,7 +174,7 @@ fn answered(
         model_region: key.allowed_model_region.clone(),
         key,
         call_id: Some(call.id.to_owned()),
-        model_id: Some(model_id.to_owned()),
+        model_id: model_id.map(str::to_owned),
         cache_key: None,
         api_base: Some(api_base.to_owned()),
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
@@ -199,7 +193,7 @@ fn answered(
 
 // the served deployment as the response's _hidden_params name it
 struct Served<'hidden> {
-    model_id: &'hidden str,
+    model_id: Option<&'hidden str>,
     api_base: &'hidden str,
     model_name: Option<&'hidden str>,
 }
@@ -219,7 +213,7 @@ fn response_metadata(served: Served<'_>, call: &Call<'_>) -> HiddenParams {
         phases: None,
         call_id: Some(call.id),
         api_base: Some(HiddenJson::Text(served.api_base.to_owned())),
-        model_id: Some(HiddenJson::Text(served.model_id.to_owned())),
+        model_id: served.model_id.map(|id| HiddenJson::Text(id.to_owned())),
         // the handler reads no cost back and passes none to get_custom_headers
         response_cost: HiddenJson::Null,
         additional_headers: None,

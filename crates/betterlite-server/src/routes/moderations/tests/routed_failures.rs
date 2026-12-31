@@ -43,7 +43,6 @@ fn router_failure_takes_the_proxy_exception_code(
 
 #[rstest]
 #[case::missing_model(MessagesCallError::MissingModel, 400)]
-#[case::blocked(MessagesCallError::Blocked, 403)]
 #[case::user_config(MessagesCallError::UserConfig, 400)]
 fn router_failure_outside_a_call_has_no_type_or_param(
     #[case] error: MessagesCallError,
@@ -55,4 +54,18 @@ fn router_failure_outside_a_call_has_no_type_or_param(
     assert_eq!(failure.message, error.to_string());
     assert_eq!(failure.error_type.as_deref(), Some("None"));
     assert_eq!(failure.param.as_deref(), Some("None"));
+}
+
+// litellm.PermissionDeniedError carries type and param as None, which the envelope writes as null
+#[test]
+fn router_failure_for_a_blocked_model_has_null_type_and_param() {
+    let failure = routed_failure(&MessagesCallError::Blocked);
+    assert_eq!(failure.status, 403);
+    assert_eq!(failure.code.as_deref(), Some("403"));
+    assert_eq!(
+        failure.message,
+        "litellm.PermissionDeniedError: Model is blocked"
+    );
+    assert_eq!(failure.error_type, None);
+    assert_eq!(failure.param, None);
 }

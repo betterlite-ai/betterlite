@@ -237,22 +237,28 @@ fn body_response(input: BodyResponse<'_>) -> Response {
         request_data,
         ..
     } = input;
+    let hidden = &outcome.hidden;
+    // common_request_processing hands get_custom_headers the answer's additional_headers as keyword arguments
+    let mut extra = Vec::new();
+    if let Some(JsonValue::Object(additional)) = hidden.get("additional_headers") {
+        extra.extend(additional.clone());
+    }
     let headers_input = CustomHeadersInput {
         key: key.headers.clone(),
         call_id: Some(call_id.to_owned()),
-        model_id: Some(outcome.model_id.clone()),
+        model_id: (!outcome.model_id.is_empty()).then(|| outcome.model_id.clone()),
         cache_key: None,
         api_base: Some(outcome.api_base.clone()),
         version: Some(state.version.clone()),
-        model_region: None,
-        response_cost: None,
-        hidden_params: outcome.hidden.clone(),
+        model_region: key.headers.allowed_model_region.clone(),
+        response_cost: hidden.get("response_cost").cloned(),
+        hidden_params: hidden.clone(),
         fastest_batch: None,
         request_data,
         timeout: None,
         logging: None,
         read_timing_from_logging: false,
-        extra: Vec::new(),
+        extra,
     };
     let headers = custom_headers(&headers_input, state.detailed_timing);
     let mut response = body;
@@ -270,6 +276,7 @@ fn response_body(input: &BodyResponse<'_>) -> Response {
                 model::override_response_model(
                     &mut answer,
                     &input.request_data,
+                    &input.outcome.hidden,
                     input.client_model.as_deref(),
                 );
                 if let Err(error) = input

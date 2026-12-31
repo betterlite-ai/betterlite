@@ -45,19 +45,6 @@ pub(super) fn render_failure(failure: Failure, call_id: &str, include_call_id: b
         .into_response()
 }
 
-// the moderation_model fallback's refusal when neither the request nor general_settings names a model
-pub(super) fn refusal() -> ModerationFailure {
-    ModerationFailure {
-        status: 400,
-        error_type: Some(String::from("invalid_request_error")),
-        param: Some(String::from("model")),
-        code: Some(String::from("moderation_model_required")),
-        message: String::from(
-            "the request names no moderation model and general_settings.moderation_model is not set",
-        ),
-    }
-}
-
 // the handler's except over route_request: ProxyException(message, type, param, code=status_code), whose code a router with no deployment turns into 429
 pub(super) fn routed_failure(error: &MessagesCallError) -> ModerationFailure {
     let (status, error_type, param) = match error {
@@ -66,9 +53,10 @@ pub(super) fn routed_failure(error: &MessagesCallError) -> ModerationFailure {
             call.error_type.clone(),
             call.param.clone(),
         ),
+        // PermissionDeniedError sets type and param to None, which the envelope writes as null
+        MessagesCallError::Blocked => (error.status(), None, None),
         MessagesCallError::Steps(_)
         | MessagesCallError::Context(_)
-        | MessagesCallError::Blocked
         | MessagesCallError::MissingModel
         | MessagesCallError::NotFound(_)
         | MessagesCallError::UserConfig => (

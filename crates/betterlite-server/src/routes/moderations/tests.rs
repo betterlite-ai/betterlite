@@ -949,7 +949,13 @@ async fn router_moderation_outside_the_model_list_reaches_the_router_branch() {
         (String::from("OPENAI_API_KEY"), String::from("env-key")),
     ]);
     let source = "model_list:\n  - model_name: guard\n    litellm_params: {model: openai/other-moderation, api_base: 'http://127.0.0.1:1/v1', api_key: oracle-key}\n";
-    let state = installed(state_in(&config(source), environment));
+    // the loader reads OPENAI_API_KEY and OPENAI_BASE_URL into the completion client's credentials
+    let loaded = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(source)
+    .expect("config");
+    let state = installed(state_in(&loaded, environment));
     let reply = exchange(
         routes(&state),
         request(
@@ -967,6 +973,8 @@ async fn router_moderation_outside_the_model_list_reaches_the_router_branch() {
         sent.contains(r#""model":"omni-moderation-latest""#),
         "{sent}"
     );
+    // response_metadata names a model id only for a deployment the router picked
+    assert_eq!(header_text(&reply, "x-litellm-model-id"), None);
 }
 
 // router.amoderation calls the SDK once, so a 500 ends after the SDK's own two retries even with router retries set

@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use betterlite_core::api::response_id_codecs::response::get_model_id_from_response_id;
 use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -16,6 +17,10 @@ const GET_BODY: &str = r#"{"id":"resp_read","model":"read-model","object":"respo
 const CANCEL_BODY: &str = r#"{"id":"resp_read","model":"read-model","object":"response","created_at":2,"status":"cancelled","output":[]}"#;
 const DELETE_BODY: &str = r#"{"id":"resp_read","object":"response","deleted":true}"#;
 const ITEMS_BODY: &str = r#"{"object":"list","data":[{"id":"item_1"}],"has_more":false}"#;
+const RATE_HEADERS: [(&str, &str); 2] = [
+    ("content-type", "application/json"),
+    ("x-ratelimit-remaining-requests", "7"),
+];
 const REJECTED: &str = r#"{"error":{"message":"Invalid input","type":"invalid_request_error","param":"input","code":"invalid_input"}}"#;
 const READ_ARGS: &str =
     r#"{"model":"read-group","response_id":"resp_read","litellm_call_id":"read-call"}"#;
@@ -29,24 +34,33 @@ fn read_config(address: SocketAddr) -> String {
     )
 }
 
+// only GET re-encodes the returned id, with the routed litellm_metadata.model_info.id
 #[rstest]
-#[case::get("aget_responses", "GET /v1/responses/resp_read", GET_BODY)]
-#[case::delete("adelete_responses", "DELETE /v1/responses/resp_read", DELETE_BODY)]
+#[case::get("aget_responses", "GET /v1/responses/resp_read", GET_BODY, true)]
+#[case::delete(
+    "adelete_responses",
+    "DELETE /v1/responses/resp_read",
+    DELETE_BODY,
+    false
+)]
 #[case::cancel(
     "acancel_responses",
     "POST /v1/responses/resp_read/cancel",
-    CANCEL_BODY
+    CANCEL_BODY,
+    false
 )]
 #[case::input_items(
     "alist_input_items",
     "GET /v1/responses/resp_read/input_items",
-    ITEMS_BODY
+    ITEMS_BODY,
+    false
 )]
 #[tokio::test]
 async fn read_executors_answer_from_the_routed_deployment(
     #[case] name: &str,
     #[case] line: &str,
     #[case] body: &str,
+    #[case] encoded: bool,
 ) {
     let upstream = serve(reply("200 fixture", &JSON_HEADERS, body), Duration::ZERO).unwrap();
     let address = upstream.address;
@@ -73,7 +87,17 @@ async fn read_executors_answer_from_the_routed_deployment(
         panic!("the fixture body is an object");
     };
     assert_eq!(fields.get("object"), expected.get("object"));
-    assert_eq!(fields.get("id"), expected.get("id"));
+    if encoded {
+        let Some(Json::Text(id)) = fields.get("id") else {
+            panic!("{name} answered no id: {fields:?}");
+        };
+        assert_eq!(
+            get_model_id_from_response_id(Some(id)).as_deref(),
+            Some("read-one")
+        );
+    } else {
+        assert_eq!(fields.get("id"), expected.get("id"));
+    }
     let sent = upstream.finish().unwrap();
     assert!(sent.line.starts_with(line), "{}", sent.line);
     assert!(sent.head.contains("deployment-key"), "{}", sent.head);
@@ -97,7 +121,7 @@ fn read_executors_register_the_five_call_types(#[case] name: &str) {
 #[tokio::test]
 async fn read_executors_moderation_failure_keeps_the_provider_fields() {
     let upstream = serve(
-        reply("400 fixture", &JSON_HEADERS, REJECTED),
+        reply("400 fixture", &RATE_HEADERS, REJECTED),
         Duration::ZERO,
     )
     .unwrap();
@@ -121,6 +145,8 @@ async fn read_executors_moderation_failure_keeps_the_provider_fields() {
         Some("invalid_request_error")
     );
     assert_eq!(details.context.body_param.as_deref(), Some("input"));
+    let headers = failure.response_headers.as_ref().expect("provider headers");
+    assert_eq!(headers.get("x-ratelimit-remaining-requests"), Some("7"));
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/moderations HTTP/1.1");
     assert!(

@@ -9,14 +9,16 @@ use betterlite_core::api::responses_read_http::config::{
     NoWorkloadIdentity, OpenAiReadConfig, ReadEnvironment,
 };
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::response_resources::request::InputItemsOrder;
 use betterlite_redact::secret::Redactor;
 
+use super::calls::{ProviderCallFailure, ProviderCalls};
 use super::{
-    ProviderBody, ProviderCalls, ProviderFailure, ProviderOperation, ProviderRequest,
+    ProviderBody, ProviderFailure, ProviderOperation, ProviderReply, ProviderRequest,
     ProxiedSource, ServerProcessor, extra_headers, provider_label, text,
 };
 
@@ -32,22 +34,23 @@ pub(super) async fn read(
     calls: &ProviderCalls,
     request: ProviderRequest,
     deployment: &ChatDeployment,
-) -> Result<ProviderBody, Box<ProviderFailure>> {
+) -> Result<ProviderReply, Box<ProviderCallFailure>> {
     let call = match request.operation {
         ProviderOperation::Get => ReadCall::Retrieve(ResponsesRetrieveCall {
-            identity: read_identity(&request.data, deployment),
+            identity: read_identity(&request, deployment),
             extra_query: None,
             extra_body: None,
             aget_responses: None,
         }),
         ProviderOperation::InputItems => {
-            ReadCall::InputItems(input_items_call(&request.data, deployment))
+            ReadCall::InputItems(input_items_call(&request, deployment))
         }
         ProviderOperation::Delete | ProviderOperation::Cancel => {
-            return Err(Box::new(ProviderFailure::status(
+            let failure = ProviderFailure::status(
                 500,
                 String::from("a write operation reached the read lifecycle"),
-            )));
+            );
+            return Err(Box::new(ProviderCallFailure::api(failure, None)));
         }
     };
     let lifecycle = read_lifecycle(calls, deployment);
@@ -58,7 +61,7 @@ async fn run_read_call(
     lifecycle: ReadLifecycle,
     call: ReadCall,
     mut logging: LoggingState,
-) -> Result<ProviderBody, Box<ProviderFailure>> {
+) -> Result<ProviderReply, Box<ProviderCallFailure>> {
     let env = ServerProcessor::env(&lifecycle.redactor);
     let log = LifecycleLog {
         state: &mut logging,
@@ -69,15 +72,16 @@ async fn run_read_call(
             let reply = lifecycle
                 .aget_responses(&retrieve_call, log)
                 .await
-                .map_err(|error| Box::new(ProviderFailure::from_lifecycle(error.as_ref())))?;
-            Ok(ProviderBody::Response(Box::new(reply.response)))
+                .map_err(|error| Box::new(ProviderCallFailure::from_lifecycle(error.as_ref())))?;
+            let body = ProviderBody::Response(Box::new(reply.response));
+            Ok((body, reply.additional_headers))
         }
         ReadCall::InputItems(items_call) => {
             let items = lifecycle
                 .alist_input_items(items_call, log)
                 .await
-                .map_err(|error| Box::new(ProviderFailure::from_lifecycle(error.as_ref())))?;
-            Ok(ProviderBody::InputItems(items))
+                .map_err(|error| Box::new(ProviderCallFailure::from_lifecycle(error.as_ref())))?;
+            Ok((ProviderBody::InputItems(items), AdditionalHeaders::new()))
         }
     }
 }
@@ -103,7 +107,8 @@ fn read_lifecycle(calls: &ProviderCalls, deployment: &ChatDeployment) -> ReadLif
     }
 }
 
-fn read_identity(data: &JsonMap, deployment: &ChatDeployment) -> ReadIdentity {
+fn read_identity(request: &ProviderRequest, deployment: &ChatDeployment) -> ReadIdentity {
+    let data = &request.data;
     ReadIdentity {
         response_id: text(data, "response_id").unwrap_or_default(),
         custom_llm_provider: Some(provider_label(deployment)),
@@ -114,15 +119,19 @@ fn read_identity(data: &JsonMap, deployment: &ChatDeployment) -> ReadIdentity {
         ssl_verify: None,
         litellm_call_id: text(data, "litellm_call_id"),
         metadata: None,
-        litellm_metadata: None,
+        litellm_metadata: request.litellm_metadata.clone(),
     }
 }
 
-fn input_items_call(data: &JsonMap, deployment: &ChatDeployment) -> ResponsesInputItemsCall {
+fn input_items_call(
+    request: &ProviderRequest,
+    deployment: &ChatDeployment,
+) -> ResponsesInputItemsCall {
+    let data = &request.data;
     let limit = data.contains_key("limit").then_some(limit_value(data));
     let order = data.contains_key("order").then_some(order_value(data));
     ResponsesInputItemsCall {
-        identity: read_identity(data, deployment),
+        identity: read_identity(request, deployment),
         after: text(data, "after"),
         before: text(data, "before"),
         include: include_value(data),

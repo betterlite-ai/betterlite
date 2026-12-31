@@ -640,7 +640,7 @@ async fn answer_provider_after(
     let received = read_request(&mut stream).await;
     sleep(delay).await;
     let head = format!(
-        "HTTP/1.1 {status} X\r\ncontent-length: {}\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n",
+        "HTTP/1.1 {status} X\r\ncontent-length: {}\r\ncontent-type: application/json\r\nx-ratelimit-remaining-requests: 7\r\nconnection: close\r\n\r\n",
         reply.len()
     );
     let _write_result = stream.write_all(format!("{head}{reply}").as_bytes()).await;

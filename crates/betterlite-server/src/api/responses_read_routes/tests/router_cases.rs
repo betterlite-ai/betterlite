@@ -5,12 +5,13 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::{Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::response_id_codecs::response::build_response_id;
 use tokio::net::TcpListener;
 
 use super::harness::{
-    Answer, ProviderCall, completion_default, config, error_member, exchange, no_cache_store,
-    provider_request, read_state, routed_state, router_for,
+    Answer, ProviderCall, config, error_member, exchange, no_cache_store, provider_request,
+    read_state, routed_state, router_for,
 };
 use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
 use crate::auth::auth_key_lookup::tests::master_caller;
@@ -44,7 +45,13 @@ async fn by_id_rig() -> (Router, TcpListener, String) {
     let processor: Arc<dyn ResponsesProcessor> = Arc::new(ServerProcessor {
         state: Arc::clone(&server),
     });
-    let (state, _recorder) = read_state(&server, completion_default(), processor, no_cache_store());
+    // no completion_model, so the request reaches route_request with no model and only the id can route it
+    let (state, _recorder) = read_state(
+        &server,
+        ModelDefaults::default(),
+        processor,
+        no_cache_store(),
+    );
     let encoded = build_response_id(Some("openai"), Some("dep-b"), "resp_upstream");
     (router_for(state), second, encoded)
 }
@@ -76,10 +83,14 @@ pub(super) fn assert_served(answered: &ByIdAnswer, method: &Method) {
     );
 }
 
-// _handle_llm_api_exception's ProxyException: the provider's status, its code as text and the call id header
+// _handle_llm_api_exception's ProxyException: the provider's status, its code as text, its rate limit header and the call id header
 pub(super) fn assert_failed(answered: &ByIdAnswer, status: u16) {
     let ByIdAnswer { answer, .. } = answered;
     assert_eq!(answer.status.as_u16(), status);
+    assert_eq!(
+        answer.header("x-ratelimit-remaining-requests").as_deref(),
+        Some("7")
+    );
     assert_eq!(
         error_member(&answer.json(), "code"),
         JsonValue::String(status.to_string())
