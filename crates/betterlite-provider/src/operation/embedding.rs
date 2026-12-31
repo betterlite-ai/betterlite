@@ -37,15 +37,7 @@ mod tests;
 const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api_key deployment_id \
     organization base_url default_headers timeout max_retries encoding_format aembedding \
     headers extra_headers drop_params additional_drop_params allowed_openai_params";
-const PLAIN: &[&str] = &[
-    "openai",
-    "azure",
-    "litellm_proxy",
-    "together_ai",
-    "nebius",
-    "wandb",
-    "cometapi",
-];
+const PLAIN: &str = "openai azure litellm_proxy together_ai nebius wandb cometapi";
 const OPENAI_BRANCH: [&str; 4] = ["openai", "together_ai", "nvidia_nim", "litellm_proxy"];
 const OPENAI_TRANSPORT: [&str; 3] = ["headers", "extra_headers", "encoding_format"];
 const TYPED: [&str; 5] = ["model", "input", "dimensions", "user", "encoding_format"];
@@ -133,7 +125,7 @@ impl Supported {
     #[must_use]
     pub fn for_provider(provider: &str, model: &str) -> Option<Self> {
         Some(Self(match provider {
-            slug if PLAIN.contains(&slug) => &[],
+            slug if PLAIN.split(' ').any(|plain| plain == slug) => &[],
             "ovhcloud" => &ovhcloud_embedding::request::SUPPORTED_OPENAI_PARAMS,
             "cohere" => &cohere_embedding::SUPPORTED_OPENAI_PARAMS,
             "infinity" => &infinity_embedding::SUPPORTED_OPENAI_PARAMS,
@@ -210,8 +202,8 @@ pub fn checked_request(
     let (policy, call_drop) = parameter_policy(&fields, deployment)?;
     let (passed, special) = arguments(request, fields)?;
     let support = Supported::for_provider(provider, &deployment.model).unwrap_or(Supported(&[]));
-    let native =
-        PLAIN.contains(&provider) || matches!(provider, "vertex_ai" | "voyage" | "infinity");
+    let native = PLAIN.split(' ').any(|plain| plain == provider)
+        || matches!(provider, "vertex_ai" | "voyage" | "infinity");
     let names = native.then(|| support.supported_openai_params(&deployment.model));
     let returned = embedding_optional_params(&ParamsRequest {
         model: &deployment.model,

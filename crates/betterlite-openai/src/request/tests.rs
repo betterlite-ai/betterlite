@@ -6,6 +6,7 @@ use secrecy::ExposeSecret as _;
 use serde_json::Value;
 
 use crate::chat::{ChatRequest, RequestError};
+use crate::embedding::{EmbeddingError, EmbeddingInput, EmbeddingRequest, EncodingFormat};
 
 #[test]
 fn a_null_disable_fallbacks_leaves_fallbacks_on() {
@@ -497,4 +498,54 @@ fn an_embedding_passthrough_keeps_the_chat_size_limit() {
         serde_json::to_value(entries).unwrap(),
     );
     super::passthrough_headers(&passthrough, None, [None, None]).unwrap_err();
+}
+
+#[rstest]
+#[case::none(r#""none""#, None, Some("none"))]
+#[case::other_text(r#""uint8""#, None, Some("uint8"))]
+#[case::empty(r#""""#, None, Some(""))]
+#[case::float(r#""float""#, Some(EncodingFormat::Float), None)]
+#[case::base64(r#""base64""#, Some(EncodingFormat::Base64), None)]
+#[case::null("null", None, None)]
+fn a_client_format_other_than_float_or_base64_waits_in_the_passthrough(
+    #[case] format: &str,
+    #[case] typed: Option<EncodingFormat>,
+    #[case] text: Option<&str>,
+) {
+    let body = format!(r#"{{"model":"m","input":"hi","encoding_format":{format}}}"#);
+    let request = super::embedding_request(body.as_bytes()).unwrap();
+    assert_eq!(request.encoding_format, typed);
+    let kept = request.passthrough.get("encoding_format");
+    assert_eq!(kept.and_then(Value::as_str), text);
+    assert_eq!(request.input, EmbeddingInput::Text(String::from("hi")));
+    assert_eq!(request.model.as_deref(), Some("m"));
+}
+
+#[test]
+fn an_absent_client_format_stays_absent() {
+    let request = super::embedding_request(br#"{"input":"hi","custom":1}"#).unwrap();
+    assert_eq!(request.encoding_format, None);
+    assert_eq!(request.passthrough.keys().collect::<Vec<_>>(), ["custom"]);
+}
+
+#[rstest]
+#[case::number("3")]
+#[case::list(r#"["float"]"#)]
+fn a_client_format_of_the_wrong_type_is_refused(#[case] format: &str) {
+    let body = format!(r#"{{"input":"hi","encoding_format":{format}}}"#);
+    super::embedding_request(body.as_bytes()).unwrap_err();
+}
+
+#[test]
+fn the_embedding_parser_keeps_a_client_format_text_and_its_mock_check() {
+    let parsed = EmbeddingRequest::parse(br#"{"input":"hi","encoding_format":"none"}"#).unwrap();
+    assert_eq!(
+        parsed
+            .passthrough
+            .get("encoding_format")
+            .and_then(Value::as_str),
+        Some("none")
+    );
+    let mocked = EmbeddingRequest::parse(br#"{"input":"hi","mock_delay":1}"#);
+    assert!(matches!(mocked, Err(EmbeddingError::Unsupported { name }) if name == "mock_delay"));
 }

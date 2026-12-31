@@ -8,6 +8,7 @@ use serde::ser::{SerializeMap as _, Serializer};
 use serde_json::Value;
 
 use crate::chat::{ChatRequest, RequestError};
+use crate::embedding::EmbeddingRequest;
 use crate::openai_base_config::Headers;
 
 mod tests;
@@ -27,6 +28,29 @@ const CREDENTIAL_HEADERS: &str = "authorization proxy-authorization cookie set-c
 struct HeaderFields {
     headers: Option<HeaderEntries>,
     extra_headers: Option<HeaderEntries>,
+}
+
+// main.py types encoding_format as text, so a value other than float or base64 waits in the passthrough
+#[derive(serde::Deserialize)]
+struct EmbeddingFields {
+    encoding_format: Option<Value>,
+    #[serde(flatten)]
+    request: EmbeddingRequest,
+}
+
+pub fn embedding_request(bytes: &[u8]) -> Result<EmbeddingRequest, serde_json::Error> {
+    let fields: EmbeddingFields = serde_json::from_slice(bytes)?;
+    let mut request = fields.request;
+    match fields.encoding_format {
+        Some(Value::String(text)) if !matches!(text.as_str(), "float" | "base64") => {
+            let name = String::from("encoding_format");
+            request.passthrough.insert(name, Value::String(text));
+        }
+        typed @ (None | Some(_)) => {
+            request.encoding_format = serde_json::from_value(typed.unwrap_or_default())?;
+        }
+    }
+    Ok(request)
 }
 
 impl From<serde_json::Error> for RequestError {

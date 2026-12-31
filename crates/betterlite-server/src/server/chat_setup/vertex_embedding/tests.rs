@@ -235,6 +235,18 @@ fn two_vertex_rows_without_ids_each_keep_their_own_pins() {
 }
 
 #[test]
+fn two_vertex_rows_without_ids_fill_two_pin_entries() {
+    let config = load_config(TWO_PROJECTS);
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let embedding = &config.sections.vertex_embedding_dispatch;
+    let pinned = super::pinned_deployments(&chat.deployments, embedding).unwrap();
+    assert_eq!(pinned.len(), 2);
+    for deployment in &chat.deployments {
+        assert!(pinned.contains_key(&deployment.model_id));
+    }
+}
+
+#[test]
 fn an_explicit_id_still_selects_its_original_pins() {
     let rows = pinned_projects(TWO_IDS);
     assert_eq!(

@@ -23,13 +23,7 @@ use super::metadata::requester_metadata;
 use super::system_first::instructions_first;
 
 const NONE_FORMAT: &str = "none";
-const NEVER_SENT: [&str; 5] = [
-    "mock_response",
-    "mock_tool_calls",
-    "headers",
-    "extra_headers",
-    "default_headers",
-];
+const NEVER_SENT: &str = "mock_response mock_tool_calls headers extra_headers default_headers";
 
 // What a prepared chat call keeps for the failure log.
 pub struct ChatPlan {
@@ -190,13 +184,9 @@ pub(crate) fn embedding_prepared(
     body: EmbeddingBody<'_>,
 ) -> Result<PreparedRequest, OperationError> {
     let mut fields = request_fields(body.request, "embeddings")?;
-    fields.insert(
-        String::from("model"),
-        JsonValue::Text(body.model.to_owned()),
-    );
-    for name in NEVER_SENT {
-        fields.shift_remove(name);
-    }
+    fields.retain(|name, _value| !NEVER_SENT.split(' ').any(|never| name == never));
+    let model = JsonValue::Text(body.model.to_owned());
+    fields.insert(String::from("model"), model);
     match requested_encoding_format(&body) {
         Some(format) => {
             fields.insert(String::from("encoding_format"), JsonValue::Text(format));

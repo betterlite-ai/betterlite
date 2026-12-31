@@ -714,6 +714,45 @@ async fn compatible_embeddings_share_the_header_and_format_policy(#[case] slug: 
     assert_eq!(fields.get("input_type").map(String::as_str), Some("query"));
 }
 
+// main.py takes the call's format text before the configured default, and a trimmed none in any case drops the field
+#[rstest]
+#[case::none("none", None)]
+#[case::padded_upper_none(" NONE ", None)]
+#[case::other_text("uint8", Some("uint8"))]
+#[case::empty_takes_the_default("", Some("base64"))]
+#[case::typed("float", Some("float"))]
+#[tokio::test]
+async fn a_client_format_text_reaches_the_openai_format_resolution(
+    #[case] format: &str,
+    #[case] expected: Option<&str>,
+) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        BASE64_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n- model_name: emb\n  litellm_params: {{model: openai/text-embedding-3-small, api_key: own, api_base: 'http://{}/v1'}}\n",
+        upstream.address
+    );
+    let env = BTreeMap::from([(
+        String::from("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT"),
+        String::from("base64"),
+    )]);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load(&source)
+    .unwrap();
+    let body = format!(r#"{{"model":"emb","input":"hello","encoding_format":"{format}"}}"#);
+    let response = post_to(state_in(&config, env), None, &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    let fields: BTreeMap<String, String> = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(fields.get("encoding_format").map(String::as_str), expected);
+}
+
 struct InspectVertex;
 
 #[async_trait]
