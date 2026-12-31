@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_context::chat_config_selection::azure::is_o_series_model;
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::model_capability_predicates::CapabilityRequest;
-use betterlite_models::model_catalog_keys::strip_dated_snapshot_suffix;
+use betterlite_models::model_catalog_keys::strip_model_name;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::source::{CatalogSnapshot, derived::CatalogDerived};
 use indexmap::IndexSet;
@@ -171,7 +172,7 @@ impl<'catalog> Capabilities<'catalog> {
         let Some((provider, name)) = model.split_once('/') else {
             return read(self.entry(model)?);
         };
-        let stripped = strip_dated_snapshot_suffix(name);
+        let stripped = strip_model_name(name, Some(provider), get_bedrock_base_model);
         let qualified = format!("{provider}/{stripped}");
         let candidates = [model, name, &qualified, &stripped];
         let primary = candidates

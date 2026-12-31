@@ -295,6 +295,7 @@ pub(super) fn failure(status: u16, error_type: Option<&str>, message: &str) -> C
 }
 
 pub mod answer;
+pub mod openai;
 pub mod overrides;
 pub mod reasoning;
 mod tests;

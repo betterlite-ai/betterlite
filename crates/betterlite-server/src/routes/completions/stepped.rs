@@ -12,9 +12,11 @@ use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::request_params::merged_request;
+use betterlite_openai::completion_chat_bridge::openai as openai_text;
 use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::reasoning_models::{ReasoningPolicy, select_policy};
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
 use betterlite_provider::api::chat_params::ChatParams;
@@ -186,7 +188,9 @@ pub(super) async fn chat(
     let openai = slug == "openai"
         && (fields.contains_key("extra_body")
             || fields.contains_key("base_model")
-            || call.request.logprobs.is_some());
+            || call.request.logprobs.is_some()
+            || select_policy(&call.deployment.litellm_model, &executor.catalog)
+                == ReasoningPolicy::Gpt5);
     if (!openai && slug != "azure") || (!stream && executor.mock.responses.contains_key(id)) {
         return Box::pin(chat_bridge(calls, &call, mode)).await;
     }
@@ -269,26 +273,20 @@ async fn openai_operation(
     paths: &[String],
 ) -> Result<OperationRequest, OperationError> {
     let request = &mut chat.request;
-    if request.passthrough.shift_remove("logprobs").is_some() {
-        let live = calls.execution.model_cost.load();
-        let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
-        let flags = Capabilities::live(&live, &calls.catalog_keys);
-        let config = Reasoning::for_model(&chat.model, flags, Some(&sets));
-        let metadata = MetadataState::build(&calls.state.config, &live, None);
-        let params = ChatParams {
-            resolution: &metadata.resolution(),
-            cost_map: &metadata.cost_map,
-        };
-        request.logprobs =
-            overrides::depth_flag(request, &call.deployment, &config, paths, |hint| {
-                params
-                    .supported_with_catalog(&chat.model, Some("openai"), hint, &config.catalog)
-                    .is_some_and(|names| names.iter().any(|key| key == "logprobs"))
-            })
-            .await
-            .map_err(|source| OperationError::Parameters { source })?;
-    }
-    request.passthrough.shift_remove("base_model");
+    let live = calls.execution.model_cost.load();
+    let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
+    let flags = Capabilities::live(&live, &calls.catalog_keys);
+    let config = Reasoning::for_model(&chat.model, flags, Some(&sets));
+    let metadata = MetadataState::build(&calls.state.config, &live, None);
+    let params = ChatParams {
+        resolution: &metadata.resolution(),
+        cost_map: &metadata.cost_map,
+    };
+    openai_text::prepare(request, &call.deployment, &config, paths, |hint| {
+        params.supported_with_catalog(&chat.model, Some("openai"), hint, &config.catalog)
+    })
+    .await
+    .map_err(|source| OperationError::Parameters { source })?;
     if call.request.stream.is_none() {
         let marker = TEXT_COMPLETION_STREAM_ABSENT.to_owned();
         request.passthrough.insert(marker, JsonValue::Bool(true));

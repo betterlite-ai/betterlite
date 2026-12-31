@@ -23,7 +23,7 @@ use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL
 use betterlite_models::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::source::CatalogSnapshot;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
 use betterlite_openai::completion_chat_bridge::reasoning::KeyCache;
 use betterlite_prompts::factory::PromptFactory;
@@ -79,7 +79,7 @@ pub struct AnthropicRuntime {
     pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
     // Azure's case-insensitive lookup needs the declaration order of the active catalog.
-    pub(crate) catalog_snapshot: Arc<CatalogSnapshot>,
+    pub(crate) catalog_store: Arc<CatalogStore>,
     pub(crate) catalog_keys: KeyCache,
     pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
@@ -131,33 +131,34 @@ impl AnthropicRuntime {
         beta: Arc<BetaConfigLoader>,
         secrets: LiveSecrets,
     ) -> Result<Self, RuntimeError> {
-        Self::with_snapshot(
+        Self::with_catalog_store(
             config,
             media_source,
-            Arc::new(CatalogSnapshot::from(catalog)),
+            Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(catalog)))),
             beta,
             secrets,
         )
     }
 
-    pub fn with_snapshot(
+    pub fn with_catalog_store(
         config: &Config,
         media_source: &dyn MediaSource,
-        catalog_snapshot: Arc<CatalogSnapshot>,
+        catalog_store: Arc<CatalogStore>,
         beta: Arc<BetaConfigLoader>,
         secrets: LiveSecrets,
     ) -> Result<Self, RuntimeError> {
+        let catalog = Arc::clone(&catalog_store.load().catalog);
         let media = media_source.media_client(config);
         let (map, source, patterns) = bundled_catalogs()?;
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);
         Ok(Self {
-            counter: runtime_counter(config, &media.client, &catalog_snapshot.catalog)?,
+            counter: runtime_counter(config, &media.client, &catalog)?,
             bedrock: None,
             bases: AnthropicBases::new(config),
             beta,
-            catalog: Arc::clone(&catalog_snapshot.catalog),
-            catalog_snapshot,
+            catalog,
+            catalog_store,
             catalog_keys: KeyCache::default(),
             map,
             patterns,

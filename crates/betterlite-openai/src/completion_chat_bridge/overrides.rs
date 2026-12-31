@@ -7,13 +7,8 @@ use betterlite_prompts::arguments::json::{Json, Object};
 use indexmap::IndexMap;
 use serde_json::Value;
 
-use super::reasoning::Reasoning;
-use crate::chat::ChatRequest;
 use crate::chat::deployment::ChatDeployment;
 use crate::openai_base_config::Object as Params;
-use crate::reasoning_models::{
-    ReasoningPolicy, effort_level, effort_resolves_to_none, select_policy,
-};
 use crate::text_completion_execution::request::LISTS;
 use crate::text_completion_request::CompletionRequest;
 
@@ -128,78 +123,6 @@ pub fn take_openai(fields: &mut IndexMap<String, Value>, drops: &[String]) -> Va
         name != "stream" && !drops.contains(name) && !drops.contains(&format!("extra_body.{name}"))
     });
     Value::Object(extra)
-}
-
-async fn active_reasoning(
-    request: &mut ChatRequest,
-    config: &Reasoning<'_>,
-    drops: &[String],
-) -> bool {
-    let fields = &mut request.passthrough;
-    let key = "reasoning_effort";
-    let effort = effort_level(fields.get(key))
-        .or(request.reasoning_effort.as_deref())
-        .filter(|_| !drops.iter().any(|name| name == key));
-    let mut flags = &config.flags;
-    let model = format!("openai/{}", config.model);
-    let none = effort_resolves_to_none(&mut flags, &model, effort).await;
-    if let Some(level) = effort {
-        // The generic chat validator lacks GPT-5's reasoning_effort parameter.
-        request.reasoning_effort = Some(level.to_owned());
-        fields.shift_remove(key);
-        let allowed = fields
-            .entry(String::from("allowed_openai_params"))
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Value::Array(names) = allowed {
-            names.push(Value::from(key));
-        }
-    }
-    if !none {
-        request.top_p = None;
-        request.top_logprobs = None;
-        fields.shift_remove("top_logprobs");
-    }
-    !none
-}
-
-pub async fn depth_flag<Supports>(
-    request: &mut ChatRequest,
-    deployment: &ChatDeployment,
-    config: &Reasoning<'_>,
-    drops: &[String],
-    supports: Supports,
-) -> Result<Option<bool>, ParameterError>
-where
-    Supports: Fn(Option<&str>) -> bool,
-{
-    let native = supports(None);
-    let active = native
-        && select_policy(config.model, &config.catalog) == ReasoningPolicy::Gpt5
-        && active_reasoning(request, config, drops).await;
-    let key = String::from("logprobs");
-    if drops.contains(&key) {
-        return Ok(None);
-    }
-    let fields = &request.passthrough;
-    let allowed = fields
-        .get("allowed_openai_params")
-        .and_then(Value::as_array);
-    let explicit = allowed.is_some_and(|list| list.iter().any(|name| name == "logprobs"));
-    if !active && (native || explicit) {
-        return Ok(Some(true));
-    }
-    // A base-model hint expands validation only. The deployment still maps its own names.
-    let base = fields.get("base_model").and_then(Value::as_str);
-    let admitted = !native && base.is_some_and(|hint| supports(Some(hint)));
-    let drop = fields.get("drop_params").and_then(Value::as_bool);
-    let enabled = drop.or(deployment.drop_policy.drop_params) == Some(true);
-    if deployment.global_drop_params || enabled || admitted {
-        return Ok(None);
-    }
-    Err(ParameterError::Unsupported {
-        model: deployment.litellm_model.clone(),
-        names: vec![key],
-    })
 }
 
 pub fn drop_paths(

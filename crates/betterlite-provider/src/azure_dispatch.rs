@@ -128,13 +128,18 @@ fn call_request(
     request: &OperationRequest,
     deployment: &Deployment,
 ) -> Result<call::Request, OperationError> {
-    let catalog = deployment
-        .anthropic
-        .as_ref()
-        .map(|runtime| Capabilities::live(&runtime.catalog_snapshot, &runtime.catalog_keys));
     match request.kind() {
-        RequestKind::Chat(chat) => chat_call(chat, deployment, false, catalog),
-        RequestKind::Stream(chat) => chat_call(chat, deployment, true, catalog),
+        RequestKind::Chat(chat) | RequestKind::Stream(chat) => {
+            let live = deployment
+                .anthropic
+                .as_ref()
+                .map(|runtime| (runtime.catalog_store.load(), &runtime.catalog_keys));
+            let catalog = live
+                .as_ref()
+                .map(|(snapshot, keys)| Capabilities::live(snapshot, keys));
+            let stream = matches!(request.kind(), RequestKind::Stream(_));
+            chat_call(chat, deployment, stream, catalog)
+        }
         RequestKind::Embedding(embedding) => Ok(call::Request::Embedding(Box::new(
             embedding_call(embedding, deployment)?,
         ))),

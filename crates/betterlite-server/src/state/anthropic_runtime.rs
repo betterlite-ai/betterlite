@@ -13,10 +13,10 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let runtime = AnthropicRuntime::with_snapshot(
+        let runtime = AnthropicRuntime::with_catalog_store(
             config,
             shared,
-            shared.model_cost.load(),
+            Arc::clone(&shared.model_cost),
             Arc::clone(&shared.model_sync.beta_headers),
             shared.live_secrets.clone(),
         )
