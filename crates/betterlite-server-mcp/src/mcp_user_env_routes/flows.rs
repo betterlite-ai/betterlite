@@ -83,6 +83,17 @@ fn env_snapshot(servers: Vec<MCPServer>) -> ServerRegistry {
     ServerRegistry::new(settings, Vec::new(), servers)
 }
 
+async fn list_snapshot(registry: &SharedRegistry, mode: ManagementMode) -> ServerRegistry {
+    let servers = match mode {
+        ManagementMode::Restricted => Vec::new(),
+        ManagementMode::ViewAll => {
+            let live = registry.read().await;
+            live.get_registry().into_iter().cloned().collect()
+        }
+    };
+    env_snapshot(servers)
+}
+
 pub(crate) async fn list_statuses<Access, Sources>(
     state: &UserEnvRoutesState<Access, Sources>,
     auth: &UserAPIKeyAuth,
@@ -96,15 +107,8 @@ where
     if user_id.is_empty() {
         return Ok(Vec::new());
     }
-    let servers = match state.mode {
-        ManagementMode::Restricted => Vec::new(),
-        ManagementMode::ViewAll => {
-            let live = state.registry.read().await;
-            live.get_registry().into_iter().cloned().collect()
-        }
-    };
     let accessible = {
-        let snapshot = env_snapshot(servers);
+        let snapshot = list_snapshot(&state.registry, state.mode).await;
         resolve_accessible_mcp_servers(&snapshot, state.sources.as_ref(), auth, state.mode)
             .await
             .map_err(UserEnvRouteError::Sources)?

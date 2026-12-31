@@ -17,7 +17,8 @@ use rstest::rstest;
 use tokio::sync::Notify;
 
 use super::support::{
-    ADMIN, Harness, MEMBER, REGISTRY_SERVER, call, capture, context, delete, get, post, server_uri,
+    ADMIN, Harness, MEMBER, REGISTRY_SERVER, SERVER_ONE, SourcesAnswer, call, capture, context,
+    delete, get, post, server_uri,
 };
 use crate::mcp::management_server_access::AccessibleServerSources;
 use crate::mcp_user_env_routes::router::USER_ENV_VARS_STATUS_PATH;
@@ -93,6 +94,23 @@ async fn a_database_hit_does_not_wait_for_a_registry_reload() {
     drop(writer);
     assert_eq!(reply.status(), StatusCode::OK);
     assert!(reply.text().contains("TOKEN"));
+}
+
+#[tokio::test]
+async fn restricted_lists_leave_registry_reads_to_the_access_sources() {
+    let harness = Harness::new().answering_from(SourcesAnswer::Servers(vec![SERVER_ONE]));
+    let registry = harness.registry();
+    let app = harness.router_over(Arc::clone(&registry));
+    let writer = registry.write().await;
+    let request = get(USER_ENV_VARS_STATUS_PATH, Some(&context(MEMBER)));
+    let reply = call(app, request).now_or_never().unwrap();
+    drop(writer);
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert!(reply.text().contains("srv-1"));
+    assert_eq!(
+        harness.journal(),
+        ["sources:contexts", "sources:tables", "bulk:user-1:srv-1"]
+    );
 }
 
 struct LiveAccess {
