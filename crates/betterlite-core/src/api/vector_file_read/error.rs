@@ -1,5 +1,6 @@
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::envelope::WireField;
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
@@ -45,6 +46,23 @@ pub struct SdkFailure {
 // LiteLLM's exception_type(model=None, custom_llm_provider=..., original_exception=...)
 #[must_use]
 pub fn failure(error: &VectorFileReadError, redactor: &Redactor) -> SdkFailure {
+    let (projected, message) = exception_class(error, redactor);
+    let metadata = projected.metadata();
+    SdkFailure {
+        class: class_name(&projected).to_owned(),
+        status: metadata.status_code,
+        kind: metadata.error_type,
+        param: metadata.param,
+        code: metadata
+            .openai_code
+            .map_or(WireField::Null, WireField::Text),
+        message,
+    }
+}
+
+// Keep the class available to the router before projecting it into the SDK response.
+#[must_use]
+pub fn exception_class(error: &VectorFileReadError, redactor: &Redactor) -> (ErrorClass, String) {
     let (provider, status, class, message) = raised(error);
     // an answered status names the class itself; only a failure without one reads its text for a family
     let (error_str, dispatch_message) = if status.is_some() && !synthesized(error) {
@@ -66,17 +84,7 @@ pub fn failure(error: &VectorFileReadError, redactor: &Redactor) -> SdkFailure {
         })),
         redactor,
     );
-    let metadata = projected.metadata();
-    SdkFailure {
-        class: class_name(&projected).to_owned(),
-        status: metadata.status_code,
-        kind: metadata.error_type,
-        param: metadata.param,
-        code: metadata
-            .openai_code
-            .map_or(WireField::Null, WireField::Text),
-        message,
-    }
+    (projected, message)
 }
 
 // The provider, its status, the class exception_type saw and the text it mapped
