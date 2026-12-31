@@ -11,7 +11,9 @@ use betterlite_auth::entity_model_access::error::EntityModelAccessError;
 use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_resolved_model};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::cost::prompt_cache_scenarios::PriceEnvironment;
-use betterlite_core::cost::prompt_cache_scenarios::prompt_cache_prediction::has_request_transforms;
+use betterlite_core::cost::prompt_cache_scenarios::prompt_cache_prediction::{
+    LoggerTransforms, has_request_transforms,
+};
 use betterlite_core::cost::prompt_cache_scenarios::service::{
     CatalogCacheCostService, PromptCacheMinimum,
 };
@@ -47,7 +49,12 @@ use crate::routing::cache_alternatives::config::CacheRoutingConfig;
 use crate::routing::cache_alternatives::host::{CacheRoutingHost, CapacityLimiter};
 use crate::state::ServerState;
 use crate::state::entity_model_access::content::production_rule;
+use crate::state::sdk_callbacks::Slot as SdkCallbacks;
 use crate::virtual_key_auth::ports::Clock as BillingClock;
+
+pub(crate) trait RequestTransforms {
+    fn request_transforms(&self, sdk: &SdkCallbacks) -> Vec<LoggerTransforms<'static>>;
+}
 
 // _choose_cached_model's proxy reads, taken once per call before the comparison starts
 pub struct CacheRoutingSources {

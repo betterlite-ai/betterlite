@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod cache_host;
+mod context;
 
 use std::sync::Arc;
 

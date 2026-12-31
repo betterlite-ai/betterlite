@@ -14,7 +14,6 @@ use betterlite_router::routing_baselines::baseline::{
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router::strategy_registration::registry::{Registries, StrategyKey};
 use betterlite_router_ports::proxy_router::model_info::tables::live_registration_info;
-use chrono::Utc;
 use tokio::sync::OnceCell;
 
 use super::{Attempt, RouterRouteEmbedder};
@@ -96,5 +95,6 @@ async fn price(attempt: &Attempt<'_>, strategy: &ComplexityStrategy) -> Option<B
         prices: &cost.lookup,
         database: &cost.database,
     };
-    resolver.resolve(&names, &resolution, Utc::now()).await
+    let now = service.state.virtual_key_auth.clock.now();
+    resolver.resolve(&names, &resolution, now).await
 }

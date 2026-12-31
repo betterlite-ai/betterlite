@@ -33,6 +33,9 @@ use betterlite_router::semantic_router::service::AutoRouter;
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router::tag_routing::request::metadata_variable_name;
 use betterlite_sdk::router_completion::ports::CallCompaction;
+use rand::Rng;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use self::error::{failure, internal};
 use self::messages::caller_request;
@@ -52,6 +55,7 @@ pub struct ServerHook<'call> {
     pub surface: Surface,
     pub compaction: Option<&'call dyn CallCompaction>,
     pub model_hop_armed: bool,
+    pub deadline: Instant,
 }
 
 struct Attempt<'call> {
@@ -59,17 +63,16 @@ struct Attempt<'call> {
     live: &'call LiveStrategies,
     snapshot: Snapshot<RouterRouteEmbedder>,
     privacy: PrivacyContext,
+    random: Mutex<&'call mut (dyn Rng + Send)>,
 }
 
-impl LiveStrategies {
-    fn session_bindings(&self) -> Result<Bindings<'_>, ErrorClass> {
-        let local = self.bindings.as_ref().map_err(internal)?;
-        Ok(self
-            .claims
-            .as_ref()
-            .and_then(|claims| claims.shared.as_ref())
-            .map_or(Bindings::Local(local), Bindings::Redis))
-    }
+fn session_bindings(live: &LiveStrategies) -> Result<Bindings<'_>, ErrorClass> {
+    let local = live.bindings.as_ref().map_err(internal)?;
+    Ok(live
+        .claims
+        .as_ref()
+        .and_then(|claims| claims.shared.as_ref())
+        .map_or(Bindings::Local(local), Bindings::Redis))
 }
 
 impl ServerHook<'_> {
@@ -77,6 +80,7 @@ impl ServerHook<'_> {
         &self,
         call: HookCall<'_>,
         arm: Option<&dyn CompactionArm>,
+        random: &mut (dyn Rng + Send),
     ) -> Result<Option<PreRoutingResponse>, HookError> {
         let shared = &self.state.shared;
         let live = shared
@@ -90,7 +94,7 @@ impl ServerHook<'_> {
             aliases: self.router.indexes_snapshot().aliases.clone(),
             settings: sections.tag_routing.clone(),
         };
-        let bindings = live.session_bindings()?;
+        let bindings = session_bindings(live)?;
         let disabled = shared.config_sync.runtime_overrides.current(
             "turn_off_message_logging",
             &sections.logging_privacy.turn_off_message_logging,
@@ -98,6 +102,7 @@ impl ServerHook<'_> {
         );
         let attempt = Attempt {
             service: self,
+            random: Mutex::new(random),
             snapshot,
             live,
             privacy: PrivacyContext {
@@ -187,7 +192,7 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
         let messages = messages::resolve(self.service, &call).await?;
         let routed = decide(
             router,
-            Some(&messages),
+            (call.messages.is_some() || !messages.is_empty()).then_some(messages.as_slice()),
             &caller_request(call.request_kwargs),
             self.privacy,
         )

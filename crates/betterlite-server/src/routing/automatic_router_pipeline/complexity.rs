@@ -26,7 +26,6 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
-use rand::{make_rng, rngs::StdRng};
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
 use super::{
@@ -188,7 +187,7 @@ impl Attempt<'_> {
             compaction: Some(self.service),
             translations: None,
             encrypted_task: None,
-            deadline: None,
+            deadline: Some(self.service.deadline),
         };
         let body = mapping_field(kwargs, "proxy_server_request")
             .and_then(|proxy| mapping_field(proxy, "body"));
@@ -212,10 +211,11 @@ impl Attempt<'_> {
             },
             request_kwargs: call.request_kwargs,
         };
+        let mut random = self.random.lock().await;
         let turn = ComplexityCall {
             request,
             observations: &observations,
-            random: &mut make_rng::<StdRng>(),
+            random: *random,
         };
         Box::pin(decide(strategy, ports, turn))
             .await

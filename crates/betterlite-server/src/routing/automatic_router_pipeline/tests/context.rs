@@ -1,0 +1,175 @@
+use std::future::pending;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use betterlite_auth::auth_errors::request_state::ReceivedClock;
+use betterlite_models::decisions::Json;
+use betterlite_prompts::message_content::Message;
+use betterlite_router::automatic_router_pipeline::HookCall;
+use betterlite_router::cache_cost_routing::PreRoutingResponse;
+use betterlite_router::compaction_history::contracts::Surface;
+use betterlite_router::complexity_placement_gates::eligibility::{
+    EligibilityError, EligibilityProbe, GroupEligibility,
+};
+use betterlite_router::pre_routing_registry::Request;
+use betterlite_router::router_predicates::JsonMap;
+use chrono::{DateTime, Utc};
+use rand::{SeedableRng as _, rngs::StdRng};
+use rstest::rstest;
+use tokio::time::{Instant, timeout};
+
+use crate::proxy_router::tests::router_over;
+use crate::routes::tests::{empty_config, state_for};
+use crate::routing::automatic_router_pipeline::ServerHook;
+use crate::routing::strategy_registration::start;
+use crate::state::ServerState;
+
+const MODELS: &str = r#"[
+    {"model_name":"smart","litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"fast","MEDIUM":"big"}}}},
+    {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
+    {"model_name":"big","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"variable"}},
+    {"model_name":"big","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"id":"fixed"}}
+]"#;
+
+struct Health(bool);
+
+#[async_trait]
+impl GroupEligibility for Health {
+    async fn can_serve(&self, probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
+        assert!(probe.health_check_probe);
+        if self.0 {
+            pending::<()>().await;
+        }
+        Ok(true)
+    }
+}
+
+async fn route(
+    state: &Arc<ServerState>,
+    surface: Surface,
+    messages: Option<&[Message]>,
+    input: Option<&Json>,
+    health: &Health,
+) -> Option<PreRoutingResponse> {
+    let router = state.shared.router.get().unwrap();
+    let service = ServerHook {
+        state,
+        router: &router,
+        caller: None,
+        eligibility: health,
+        surface,
+        compaction: None,
+        model_hop_armed: false,
+        deadline: Instant::now() + Duration::from_secs(2),
+    };
+    let mut kwargs = JsonMap::new();
+    let request = Request::default();
+    let call = HookCall {
+        model: "smart",
+        request_kwargs: &mut kwargs,
+        messages,
+        input,
+        specific_deployment: false,
+        request: &request,
+    };
+    let mut rng = StdRng::seed_from_u64(42);
+    service.hook(call, None, &mut rng).await.unwrap()
+}
+
+#[rstest]
+#[case::chat(Surface::Chat)]
+#[case::responses(Surface::Responses)]
+#[tokio::test]
+async fn absent_conversation_skips_semantic_index(#[case] surface: Surface) {
+    let state = state_for(&empty_config());
+    let entries = serde_json::from_str(
+        r#"[
+        {"model_name":"smart","litellm_params":{"model":"auto_router/semantic",
+            "auto_router_config":"{\"routes\":[{\"name\":\"fast\",\"utterances\":[\"hello\"]}]}",
+            "auto_router_default_model":"fast","auto_router_embedding_model":"embed"}},
+        {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}}
+    ]"#,
+    )
+    .unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+    start(&state).await.unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    assert!(
+        live.registration
+            .published
+            .load()
+            .semantic
+            .entries
+            .contains_key("smart")
+    );
+    assert_eq!(
+        route(&state, surface, None, None, &Health(false)).await,
+        None
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_probe_uses_remaining_deadline() {
+    let state = state_for(&empty_config());
+    let entries = serde_json::from_str(MODELS).unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+    start(&state).await.unwrap();
+    let messages: Vec<Message> =
+        serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
+    let start_time = Instant::now();
+    let pick = route(&state, Surface::Chat, Some(&messages), None, &Health(true));
+    let answer = timeout(Duration::from_secs(3), pick)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.model, "fast");
+    assert_eq!(start_time.elapsed(), Duration::from_secs(2));
+}
+
+struct Billing(DateTime<Utc>);
+
+impl ReceivedClock for Billing {
+    fn now(&self) -> DateTime<Utc> {
+        self.0
+    }
+}
+
+#[rstest]
+#[case::peak("2025-01-03T08:59:59Z", "variable")]
+#[case::off_peak("2025-01-03T09:00:00Z", "fixed")]
+#[tokio::test]
+async fn baseline_uses_billing_time(#[case] when: &str, #[case] expected: &str) {
+    let mut state = state_for(&empty_config());
+    Arc::get_mut(&mut state).unwrap().virtual_key_auth.clock =
+        Arc::new(Billing(when.parse().unwrap()));
+    let entries = serde_json::from_str(MODELS).unwrap();
+    let router = router_over(&state.config, entries);
+    let prices: JsonMap = serde_json::from_str(r#"{
+        "fixed":{"input_cost_per_token":2,"output_cost_per_token":2,"cache_read_input_token_cost":2},
+        "variable":{"input_cost_per_token":3,"output_cost_per_token":3,"cache_read_input_token_cost":3,
+            "off_peak_pricing":{"hours_utc":"09:00-10:00","input_cost_per_token":1,"output_cost_per_token":1,"cache_read_input_token_cost":1}}
+    }"#).unwrap();
+    router.registry.lock().unwrap().model_cost.extend(prices);
+    assert!(state.shared.router.install(router));
+    start(&state).await.unwrap();
+    let messages: Vec<Message> =
+        serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
+    let answer = route(&state, Surface::Chat, Some(&messages), None, &Health(false))
+        .await
+        .unwrap();
+    assert_eq!(
+        answer.routing_decision.unwrap()["savings_baseline_deployment_id"],
+        Json::Text(expected.to_owned())
+    );
+}

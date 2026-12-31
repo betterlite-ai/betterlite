@@ -26,7 +26,10 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::CallCompaction;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 use indexmap::IndexMap;
+use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
+use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::proxy_logging::testing::proxy_logging_with_limiter;
 use crate::proxy_router::tests::{router_from_config, router_over};
@@ -293,6 +296,7 @@ async fn live_hook_routes_each_surface(#[case] surface: Surface) {
         surface,
         compaction: None,
         model_hop_armed: false,
+        deadline: Instant::now() + Duration::from_secs(10),
     };
     let mut kwargs = serde_json::from_str(r#"{"metadata":{}}"#).unwrap();
     let messages =
@@ -308,7 +312,11 @@ async fn live_hook_routes_each_surface(#[case] surface: Surface) {
         specific_deployment: false,
         request: &request,
     };
-    let selected = hook.hook(call, None).await.unwrap().unwrap();
+    let selected = hook
+        .hook(call, None, &mut StdRng::seed_from_u64(42))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(selected.model, "fast");
     let decision = selected.routing_decision.unwrap();
     assert_eq!(
@@ -358,6 +366,7 @@ async fn trusted_member_identity(#[case] actor: Option<&str>, #[case] status: u1
         surface: Surface::Chat,
         compaction: None,
         model_hop_armed: false,
+        deadline: Instant::now() + Duration::from_secs(10),
     };
     let mut kwargs: JsonMap = serde_json::from_str(
         r#"{"metadata":{"user_api_key_auth":{"team_id":"owner","user_id":"forged"}}}"#,
@@ -373,7 +382,10 @@ async fn trusted_member_identity(#[case] actor: Option<&str>, #[case] status: u1
         specific_deployment: false,
         request: &request,
     };
-    let error = hook.hook(call, None).await.unwrap_err();
+    let error = hook
+        .hook(call, None, &mut StdRng::seed_from_u64(42))
+        .await
+        .unwrap_err();
     let HookError::Raised { class } = error else {
         panic!("expected a member access refusal")
     };

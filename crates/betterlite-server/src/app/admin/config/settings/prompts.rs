@@ -42,6 +42,7 @@ use betterlite_server_ops::prompt_cache_routes::{
 use self::pricing::{Prices, Rows};
 use crate::api::file_content_route::catalog::ConfigCatalog;
 use crate::proxy_logging::state::{ProxyLogging, listed_callbacks};
+use crate::routing::automatic_router_pipeline::cache_host::RequestTransforms;
 use crate::routing::routing_value_store::wall_clock;
 use crate::state::{
     ServerState,
@@ -249,8 +250,8 @@ impl ModelCatalog for Catalog {
     }
 }
 
-impl ProxyLogging {
-    pub(crate) fn request_transforms(&self, sdk: &SdkCallbacks) -> Vec<LoggerTransforms<'static>> {
+impl RequestTransforms for ProxyLogging {
+    fn request_transforms(&self, sdk: &SdkCallbacks) -> Vec<LoggerTransforms<'static>> {
         let builtin = self
             .proxy_hook_mapping
             .read()

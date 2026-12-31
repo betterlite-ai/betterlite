@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::routing_probe_ipc::OPERATION_DEADLINE;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
@@ -25,10 +26,11 @@ use betterlite_server::server::inputs::StartupOutputs;
 use betterlite_server::server::shared_state::shared_from_startup;
 use betterlite_server::state::ServerState;
 use futures_util::future::join_all;
-use rand::{SeedableRng as _, rngs::StdRng};
+use rand::{Rng, SeedableRng as _, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::runtime::Builder;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -94,7 +96,7 @@ struct Outcome {
 
 pub(crate) fn run(
     input: &Input,
-    _random: &mut InjectedRandom<'_>,
+    random: &mut InjectedRandom<'_>,
 ) -> Result<ProbeOutput, OperationError> {
     let script = Script {
         model_list: input.model_list.clone(),
@@ -102,18 +104,21 @@ pub(crate) fn run(
         mode: Mode::Sequential,
         surface: Surface::Chat,
     };
-    let Some(result) = execute(&script)?.outcomes.pop() else {
+    let Some(result) = execute(&script, random)?.outcomes.pop() else {
         return Err(invalid("missing turn"));
     };
     Ok(ProbeOutput::AutomaticRouterPipeline(result))
 }
 
-pub(crate) fn execute(input: &Script) -> Result<Trace, OperationError> {
+pub(crate) fn execute(
+    input: &Script,
+    random: &mut (dyn Rng + Send),
+) -> Result<Trace, OperationError> {
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(invalid)?;
-    runtime.block_on(drive(input))
+    runtime.block_on(drive(input, random))
 }
 
 async fn setup(
@@ -144,7 +149,7 @@ async fn setup(
     Ok(state)
 }
 
-async fn drive(input: &Script) -> Result<Trace, OperationError> {
+async fn drive(input: &Script, random: &mut (dyn Rng + Send)) -> Result<Trace, OperationError> {
     let provider = Arc::new(Provider {
         sent: Mutex::new(Vec::new()),
         cancel: (input.mode == Mode::CancelFirst).then(CancellationToken::new),
@@ -162,8 +167,9 @@ async fn drive(input: &Script) -> Result<Trace, OperationError> {
         surface: input.surface,
         compaction: None,
         model_hop_armed: false,
+        deadline: Instant::now() + OPERATION_DEADLINE,
     };
-    let outcomes = turns(&service, input, provider.cancel.as_ref()).await?;
+    let outcomes = turns(&service, input, provider.cancel.as_ref(), random).await?;
     let provider_requests = provider
         .sent
         .lock()
@@ -179,15 +185,21 @@ async fn turns(
     service: &ServerHook<'_>,
     input: &Script,
     cancel: Option<&CancellationToken>,
+    random: &mut (dyn Rng + Send),
 ) -> Result<Vec<Output>, OperationError> {
     let mut outcomes: Vec<Output> = Vec::new();
     for (index, turn) in input.turns.iter().enumerate() {
         if input.mode == Mode::Concurrent && index == 1 {
-            let calls = input
-                .turns
-                .iter()
-                .skip(1)
-                .map(|row| attempt(service, row, row.request_kwargs.clone(), None));
+            let calls = input.turns.iter().skip(1).map(|row| async move {
+                attempt(
+                    service,
+                    row,
+                    row.request_kwargs.clone(),
+                    None,
+                    &mut StdRng::seed_from_u64(1),
+                )
+                .await
+            });
             for answer in join_all(calls).await {
                 outcomes.push(answer?);
             }
@@ -197,7 +209,7 @@ async fn turns(
             Some(previous) if input.mode == Mode::Attempts => previous.0.request_kwargs.clone(),
             Some(_) | None => turn.request_kwargs.clone(),
         };
-        outcomes.push(attempt(service, turn, kwargs, cancel.filter(|_| index == 0)).await?);
+        outcomes.push(attempt(service, turn, kwargs, cancel.filter(|_| index == 0), random).await?);
     }
     Ok(outcomes)
 }
@@ -207,6 +219,7 @@ async fn attempt(
     turn: &Turn,
     mut kwargs: JsonMap,
     cancel: Option<&CancellationToken>,
+    random: &mut (dyn Rng + Send),
 ) -> Result<Output, OperationError> {
     let request = Request::default();
     let call = HookCall {
@@ -217,7 +230,7 @@ async fn attempt(
         specific_deployment: false,
         request: &request,
     };
-    let future = Box::pin(service.hook(call, None));
+    let future = Box::pin(service.hook(call, None, random));
     let result = match cancel {
         Some(token) => token.run_until_cancelled(future).await,
         None => Some(future.await),
