@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use axum::body::to_bytes;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE};
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::operation::chat::ChatStreamAnswer;
 use betterlite_error::envelope::WireField;
@@ -28,6 +28,7 @@ use crate::state::ServerState;
 const REQUEST: &[u8] =
     br#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 const PRIVATE: &str = "sk-private-provider-text";
+const UNAVAILABLE: &str = r#""type":null,"param":null,"code":"429""#;
 const REFUSED: &str = "data: {\"error\":{\"message\":\"upstream refused\",\"code\":429}}\n\n";
 const NO_HEALTHY: &str =
     "data: {\"error\":{\"message\":\"No healthy deployment available\",\"code\":400}}\n\n";
@@ -151,31 +152,49 @@ async fn chat_provider_failure(
 }
 
 #[rstest]
-#[case::string_error(r#"{"error":"No healthy deployment available"}"#)]
-#[case::plain("No healthy deployment available sk-private-provider-text")]
-#[case::quoted(r#""No healthy deployment available""#)]
-#[case::flat(r#"{"message":"No healthy deployment available","code":503}"#)]
+#[case::string_error(br#"{"error":"No healthy deployment available"}"#, None, UNAVAILABLE)]
+#[case::plain(
+    b"No healthy deployment available sk-private-provider-text",
+    None,
+    UNAVAILABLE
+)]
+#[case::quoted(br#""No healthy deployment available""#, None, UNAVAILABLE)]
+#[case::flat(
+    br#"{"message":"No healthy deployment available","code":503}"#,
+    None,
+    UNAVAILABLE
+)]
+#[case::latin1(
+    b"{\"error\":{\"message\":\"priv\xe9 sk-private-provider-text\",\"type\":\"invalid_request_error\",\"param\":\"messages\"}}",
+    Some(HeaderValue::from_static("application/json; charset=iso-8859-1")),
+    r#""type":"invalid_request_error","param":"messages","code":"400""#
+)]
 #[tokio::test]
-async fn follow_up_unavailable(#[case] body: &str) {
+async fn follow_up_refusal(
+    #[case] body: &[u8],
+    #[case] mime: Option<HeaderValue>,
+    #[case] fields: &str,
+) {
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let response = UpstreamResponse {
         status: 400,
-        headers: HeaderMap::new(),
-        body: body.as_bytes().to_vec(),
+        headers: HeaderMap::from_iter(mime.map(|value| (CONTENT_TYPE, value))),
+        body: body.to_vec(),
     };
     let refused = ChatMcpError::Completion(ChatError::Provider {
         response: Box::new(response),
     });
     let read = StreamReadError::from(refused);
     assert_eq!(read.status(), Some(400));
-    assert!(!format!("{read:?} {read}").contains("No healthy"));
+    let diagnostic = format!("{read:?} {read}");
+    assert!(!diagnostic.contains("No healthy"));
+    assert!(!diagnostic.contains(PRIVATE));
     let upstream = vec![
         Ok(FIRST.as_bytes().to_vec()),
         Err(read),
         Ok(LAST.as_bytes().to_vec()),
     ];
-    let expected = terminal(r#""type":null,"param":null,"code":"429""#);
-    assert_terminal(streamed(&state, upstream).await, &expected);
+    assert_terminal(streamed(&state, upstream).await, &terminal(fields));
 }
 
 // after the first delta a symbolic or absent code still forwards the event's body, ProxyException's phrases set the code, and a credential in type or param is redacted

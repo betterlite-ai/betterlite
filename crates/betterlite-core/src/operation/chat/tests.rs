@@ -156,3 +156,40 @@ fn refusal_respects_charset() {
         "priv\u{e9}: No healthy deployment available"
     );
 }
+
+#[rstest]
+#[case::nested(
+    b"{\"error\":{\"message\":\"priv\xe9\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":429}}",
+    "priv\u{e9}",
+    "invalid_request_error",
+    "messages"
+)]
+#[case::flat(
+    b"{\"message\":\"priv\xe9\",\"type\":\"refus\xe9\",\"param\":\"entr\xe9e\"}",
+    "priv\u{e9}",
+    "refus\u{e9}",
+    "entr\u{e9}e"
+)]
+#[case::valid_utf8_bytes(
+    b"{\"error\":{\"message\":\"\xc3\xa9\",\"type\":\"requests\",\"param\":\"model\"}}",
+    "\u{c3}\u{a9}",
+    "requests",
+    "model"
+)]
+fn structured_refusal_charset(
+    #[case] body: &[u8],
+    #[case] message: &str,
+    #[case] kind: &str,
+    #[case] param: &str,
+) {
+    let mime = HeaderValue::from_static("application/json; charset=iso-8859-1");
+    let headers = HeaderMap::from_iter([(CONTENT_TYPE, mime)]);
+    let read = refused(headers, body.to_vec());
+    let StreamReadError::Provider(detail) = read else {
+        panic!("expected a structured refusal");
+    };
+    assert_eq!(detail.message, message);
+    assert_eq!(detail.status, Some(400));
+    assert_eq!(detail.error_type, WireField::Text(kind.to_owned()));
+    assert_eq!(detail.param, WireField::Text(param.to_owned()));
+}

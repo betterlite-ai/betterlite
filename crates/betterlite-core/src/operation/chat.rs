@@ -166,12 +166,13 @@ enum Refusal {
 // The HTTP status wins even when the provider includes a different or symbolic code.
 #[must_use]
 pub fn provider_refusal(status: u16, headers: &HeaderMap, body: &[u8]) -> ProviderFailure {
-    let (kind, param, message) = match serde_json::from_slice(body) {
+    let decoded = body_text(headers, body).unwrap_or_default();
+    let (kind, param, message) = match serde_json::from_str(&decoded) {
         Ok(Refusal::Nested { error: fields } | Refusal::Flat(fields)) => {
             (fields.kind, fields.param, fields.message)
         }
         Ok(Refusal::Message { error: text } | Refusal::Text(text)) => (None, None, Some(text)),
-        Err(_) => (None, None, body_text(headers, body).ok()),
+        Err(_) => (None, None, Some(decoded)),
     };
     ProviderFailure {
         status: Some(status),
