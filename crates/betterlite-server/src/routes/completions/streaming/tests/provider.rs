@@ -455,6 +455,9 @@ async fn native_read(late: bool) -> CompletionStreamAnswer {
     }
 }
 
+const GEMINI_CONTENT: &str =
+    r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"good"}]},"index":0}]}"#;
+
 // The message deliberately lacks a classification hint. Only the embedded code identifies the status.
 #[rstest]
 #[case::rate_limit(
@@ -474,11 +477,10 @@ async fn gemini_private_stream_error(
     #[case] fields: &str,
 ) {
     let secret = "sk-embedded-gemini-secret-abcdefghijklmnopqrstuvwxyz";
-    let content = r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"good"}]},"index":0}]}"#;
     let refused = format!(
         r#"data: {{"error":{{"code":{code},"status":"{label}","message":"refused {secret}"}}}}"#
     );
-    let response = format!("{content}\n\n{refused}\n\n{content}\n\n");
+    let response = format!("{GEMINI_CONTENT}\n\n{refused}\n\n{GEMINI_CONTENT}\n\n");
     let reply = provider_reply("200 OK", "text/event-stream", &response);
     let setup = ("gemini/gemini-2.0-flash", "", false);
     let (logs, _guard) = capture_logs(Level::DEBUG);
@@ -502,4 +504,20 @@ async fn gemini_private_stream_error(
     let first = serde_json::to_string(&written[0]).unwrap();
     assert!(first.contains(r#""content":"good""#));
     assert_eq!(written[1], terminal(fields));
+}
+
+#[tokio::test]
+async fn gemini_rejects_non_object() {
+    let response = format!("{GEMINI_CONTENT}\n\ndata: 429\n\n{GEMINI_CONTENT}\n\n");
+    let reply = provider_reply("200 OK", "text/event-stream", &response);
+    let setup = ("gemini/gemini-2.0-flash", "", false);
+    let (status, _, bytes, _) =
+        provider_answer(CHAT_REQUEST, &reply, "/v1/chat/completions", setup).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = String::from_utf8(bytes).unwrap();
+    let written = events(&text);
+    assert_eq!(written.len(), 2, "{text}");
+    let failure = serde_json::to_string(&written[1]).unwrap();
+    assert!(failure.contains(r#""code":"500""#), "{text}");
+    assert!(!text.contains("[DONE]"));
 }

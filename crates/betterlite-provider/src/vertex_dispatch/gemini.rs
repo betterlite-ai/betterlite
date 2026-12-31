@@ -15,6 +15,7 @@ use betterlite_prompts::message_content::Message;
 use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_call::{CallDeps, GeminiCall, GeminiReply, completion};
 use betterlite_vertex::gemini_http::call::{Clients, SuppliedClient};
+use betterlite_vertex::gemini_http::error::get_error_class;
 use betterlite_vertex::gemini_http::error::{GeminiHttpError, GeminiStreamError};
 use betterlite_vertex::gemini_http::post::{self, GeminiPost, OpenFuture, PostFuture, PostRequest};
 use betterlite_vertex::gemini_request::error::RequestError;
@@ -212,22 +213,26 @@ fn request_failure(cause: RequestError) -> VertexChatFailure {
     }
 }
 
-// Embedded errors are provider answers. The local rejection logger would expose their messages.
 pub(super) fn stream_failure(error: GeminiStreamError) -> VertexChatFailure {
     match error {
         GeminiStreamError::Http(http) => http_failure(http),
         GeminiStreamError::Timeout => VertexChatFailure::Timeout,
         GeminiStreamError::Body { source } => read_failure(source),
         GeminiStreamError::Chunk(StreamError::Embedded { status, message }) => {
-            provider_failure(&VertexAiError {
-                status_code: status,
-                message,
-                headers: None,
-            })
+            let vertex = get_error_class(message, status, &HeaderMap::new());
+            provider_failure(&vertex)
         }
         other @ (GeminiStreamError::Line { .. }
         | GeminiStreamError::TooLarge { .. }
-        | GeminiStreamError::Chunk(_)) => rejected(500, VertexRejection::Body, &other),
+        | GeminiStreamError::Chunk(
+            StreamError::Utf8 { .. }
+            | StreamError::NotAnObject
+            | StreamError::TooLarge { .. }
+            | StreamError::Decode(_)
+            | StreamError::Candidates(_)
+            | StreamError::Usage(_)
+            | StreamError::Close,
+        )) => rejected(500, VertexRejection::Body, &other),
     }
 }
 
