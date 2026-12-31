@@ -6,9 +6,7 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::error::ProviderDefaultsError;
-use betterlite_models::provider_defaults_a::policies::{
-    MantleEndpoint, ModelSets, ProviderPolicies,
-};
+use betterlite_models::provider_defaults_a::policies::{MantleEndpoint, ProviderPolicies};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{
     ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
@@ -117,7 +115,7 @@ fn resolve_with(
     let known_model_names = BTreeSet::new();
     let custom_providers = BTreeSet::new();
     let policies = ProviderPolicies {
-        models: ModelSets::default(),
+        models: Arc::default(),
         mantle,
     };
     resolve(
