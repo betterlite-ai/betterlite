@@ -62,7 +62,7 @@ impl ContinuationExecutor for Continuation {
         // the nested call has a bridge slot of its own, so its chat answer never stands in for the request's
         let mut nested = self.provider.clone();
         nested.bridged = BridgedReply::default();
-        let dispatched = Dispatched::new(nested, self.logging(&call.model)?);
+        let dispatched = Dispatched::new(nested, self.logging(&call.model)?, None);
         let answer = dispatched.execute(request).await?;
         match answer {
             Created::Responses(stamped) => Ok(transcode(&stamped.response)?),
@@ -81,7 +81,7 @@ impl ContinuationExecutor for Continuation {
 }
 
 impl Continuation {
-    fn logging(&self, model: &str) -> Result<LoggingState, ContinuationError> {
+    pub(super) fn logging(&self, model: &str) -> Result<LoggingState, ContinuationError> {
         let init: LoggingInit = transcode(&LogSeed {
             model,
             call_type: "aresponses",

@@ -1,6 +1,5 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
-use axum::response::Response;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
@@ -20,7 +19,7 @@ use betterlite_sdk::call_setup::RequestMap;
 
 use super::dispatch::Dispatched;
 use super::stream::cache::StreamWrite;
-use crate::api::responses_read_routes::error::internal;
+
 use crate::app::inference::response_cache::Found;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
@@ -70,22 +69,7 @@ pub(super) struct Lookup<'call> {
     pub(super) streaming: bool,
 }
 
-// the hit is recorded on the request's own state, which the route takes back for the dispatch
-pub(super) async fn look_up(
-    lookup: Lookup<'_>,
-    logging: Mutex<LoggingState>,
-) -> Result<(Looked, LoggingState), Box<Response>> {
-    let shared = Arc::new(logging);
-    let looked = find_answer(lookup, &shared).await;
-    let Some(owned) = Arc::into_inner(shared) else {
-        let kept = internal("the response cache kept the Responses logging state");
-        return Err(Box::new(kept));
-    };
-    let state = owned.into_inner().unwrap_or_else(PoisonError::into_inner);
-    Ok((looked, state))
-}
-
-async fn find_answer(lookup: Lookup<'_>, logging: &Arc<Mutex<LoggingState>>) -> Looked {
+pub(super) async fn look_up(lookup: Lookup<'_>, logging: &Arc<Mutex<LoggingState>>) -> Looked {
     let begun = lookup.step.and_then(|step| {
         step.begin(AttemptInput {
             call_type: CachingSupportedCallType::Aresponses,
@@ -98,7 +82,7 @@ async fn find_answer(lookup: Lookup<'_>, logging: &Arc<Mutex<LoggingState>>) -> 
         return Looked::Call(None);
     };
     let found = attempt.found().await;
-    // the writes never read the logging state, and the route needs its only handle back
+    // Cache writes must not retain the request log after a stream closes.
     attempt.logging = None;
     // a replayed chat stream has no Responses body to send, so the call goes upstream
     let Found::Hit {

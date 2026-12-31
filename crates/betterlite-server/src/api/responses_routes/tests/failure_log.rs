@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::app::inference::router_routing::failure::generic_failure;
+use crate::app::inference::sdk_hooks::messages::status_class;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -11,17 +13,17 @@ use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_core::dispatch::error::DispatchError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::RESPONSE;
 use super::blocked_create_body_and_stream::{Block, services};
 use crate::api::responses_routes::blocked::FailureReporter;
-use crate::api::responses_routes::failed::{CreateExit, FailedCreate};
+use crate::api::responses_routes::failed::{CreateExit, FailedCreate, attempt_failed};
 use crate::api::responses_routes::handler::{CreateState, create};
 use crate::app::inference::failure_logging::tests::{CALL_ID, exit, request_state};
 use crate::management_effects::wrapper::default_management_auth;
@@ -256,14 +258,9 @@ async fn responses_failure_log_background_create_logs_once_and_runs_no_failure_h
         data: &data,
         call_id: CALL_ID,
     };
-    let error = DispatchError::Rejected {
-        status: 500,
-        error_type: String::new(),
-        param: None,
-        code: String::from("500"),
-        message: String::from("boom"),
-    };
-    let response = route.call_failed(error, failed).await;
+    let error = GenericError::from(status_class(500, "boom").unwrap());
+    attempt_failed(&route.exit, &logging, &error).await;
+    let response = route.call_failed(generic_failure(error), failed).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
     assert_eq!(test.hooks.calls().failures, hook_calls);

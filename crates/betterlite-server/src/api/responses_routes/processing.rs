@@ -1,9 +1,9 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use super::answer::{AnswerRequest, CalledRequest, answer};
 use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
-use crate::api::response_tail::{header_cost, header_input, logging_view};
+use crate::api::response_tail::{header_cost, header_input, header_view, logging_view};
 use crate::api::responses_read_routes::error::internal;
 use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
@@ -172,17 +172,32 @@ pub(super) async fn answered(
     request: &AnswerRequest<'_>,
     called: &mut CalledRequest,
 ) -> ProducedResponse {
-    if let ResponsesResult::Responses(stamped) = &created {
-        let hidden: Object = match transcode(&stamped.hidden) {
-            Ok(fields) => fields,
-            Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
-        };
-        if let Some(JsonValue::Object(extra)) = hidden.get("additional_headers") {
-            headers.extra.extend(extra.clone());
-        }
-        headers.response_cost =
-            header_cost(&hidden, &called.hooked.data).filter(|cost| is_truthy(Some(cost)));
-        headers.hidden_params = hidden;
+    let hidden = &headers.hidden_params;
+    headers.model_id = hidden
+        .get("model_id")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    headers.api_base = hidden
+        .get("api_base")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    headers.timeout = hidden.get("timeout").and_then(JsonValue::as_f64);
+    if let Some(JsonValue::Object(extra)) = hidden.get("additional_headers") {
+        headers.extra.extend(extra.clone());
+    }
+    headers.response_cost =
+        header_cost(hidden, &called.hooked.data).filter(|cost| is_truthy(Some(cost)));
+    let view = {
+        let log = called
+            .log
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        header_view(&log)
+    };
+    match view {
+        Ok(logging) => headers.logging = Some(logging),
+        Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
     }
     answer(state, created, request, &headers.hidden_params, called).await
 }

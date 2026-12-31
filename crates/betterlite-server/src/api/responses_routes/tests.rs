@@ -52,6 +52,21 @@ use crate::routes::tests::state_for as bare_state;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 
+use crate::app::inference::router_calls::calls_over;
+use crate::app::inference::router_completion::{proxy_seam, router_completion};
+use crate::spend::estimates::counter::TokenizerCounter;
+use crate::state::ServerState;
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::readers::team_id;
+use betterlite_http_fixture::server::serve_each;
+use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::executors::GenericExecutors;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::AttemptScope;
+use std::sync::Arc;
+use std::{net::SocketAddr, sync::Mutex};
+
 fn install(state: &ServerState) {
     assert!(
         state
@@ -67,9 +82,6 @@ fn state_for(config: &Config) -> Arc<ServerState> {
     install(&state);
     state
 }
-use crate::spend::estimates::counter::TokenizerCounter;
-use crate::state::ServerState;
-use std::sync::Arc;
 
 // intake keeps a client mock_response only for a key or team whose metadata allows it, never for the master key, as add_litellm_data_to_request does
 const MOCK_KEY: &str = r#"{"metadata":{"allow_client_mock_response":true}}"#;
@@ -677,18 +689,6 @@ async fn stream_estimate_reads_the_shared_tool_calls_cache() {
     assert_terminal_usage(&events, 16, 1, "0.00005");
 }
 
-use crate::app::inference::router_calls::calls_over;
-use crate::app::inference::router_completion::{proxy_seam, router_completion};
-use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::readers::team_id;
-use betterlite_http_fixture::server::serve_each;
-use betterlite_router::router_observations::logged::model_info_id;
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::executors::GenericExecutors;
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use betterlite_sdk::router_completion::types::AttemptScope;
-use std::{net::SocketAddr, sync::Mutex};
-
 const FAILURE: &str = r#"{"error":{"message":"try again","type":"server_error"}}"#;
 const JSON_TYPE: [(&str, &str); 1] = [("content-type", "application/json")];
 
@@ -790,7 +790,11 @@ async fn router_create_preserves_provider_failure_headers() {
 #[tokio::test]
 async fn router_create_stream_reaches_the_client(#[case] early: bool) {
     let events = estimate_stream("response.completed", Some(TEXT_DELTA), RESPONSE);
-    let data = if early { "data: [DONE]\n\n" } else { &events };
+    let data = if early {
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"discarded\"}}\n\ndata: [DONE]\n\n"
+    } else {
+        &events
+    };
     let headers = [("content-type", "text/event-stream")];
     let primary = serve(reply("200 OK", &headers, data), Duration::ZERO).unwrap();
     let backup = early.then(|| serve(reply("200 OK", &headers, &events), Duration::ZERO).unwrap());
@@ -799,18 +803,14 @@ async fn router_create_stream_reaches_the_client(#[case] early: bool) {
         backup.as_ref().map(|server| server.address),
     );
     let app = router(state, Router::new(), Router::new());
-    let response = app
-        .oneshot(
-            Request::post("/responses")
-                .header("authorization", "Bearer sk-test-master")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"model":"primary","input":"hello","stream":true}"#,
-                ))
-                .unwrap(),
-        )
-        .await
+    let request = Request::post("/responses")
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"model":"primary","input":"hello","stream":true}"#,
+        ))
         .unwrap();
+    let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
         response.headers()["content-type"]
@@ -818,11 +818,14 @@ async fn router_create_stream_reaches_the_client(#[case] early: bool) {
             .unwrap()
             .starts_with("text/event-stream")
     );
+    let id = if early { "backup-id" } else { "primary-id" };
+    assert_eq!(response.headers()["x-litellm-model-id"], id);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body = from_utf8(&bytes).unwrap();
     assert!(body.contains("response.completed"), "{body}");
     assert!(body.contains("response.output_text.delta"));
     assert!(!body.contains("response.failed"));
+    assert_eq!(parse_events(body).len(), 3);
     assert_eq!(
         primary.finish().unwrap().line,
         "POST /v1/responses HTTP/1.1"
@@ -859,7 +862,12 @@ fn capture_attempt(state: &Arc<ServerState>) -> Arc<Mutex<AttemptScope>> {
     };
     table.executors =
         GenericExecutors::new(vec![("aresponses".to_owned(), Arc::new(probe))]).unwrap();
-    assert!(state.shared.router_calls.set(calls).is_ok());
+    state
+        .shared
+        .router_calls
+        .set(calls)
+        .map_err(|_| "router already initialized")
+        .unwrap();
     observed
 }
 
@@ -888,4 +896,49 @@ async fn router_create_passes_the_caller() {
     let log = handle.state.lock().unwrap();
     assert_eq!(log.litellm_call_id, "observed-create");
     assert_eq!(model_info_id(&log.litellm_params), Some("primary-id"));
+}
+
+#[tokio::test]
+async fn router_create_checks_the_request_router_configuration() {
+    let state = routed_server(SocketAddr::from(([127, 0, 0, 1], 1)), None);
+    let app = router(state, Router::new(), Router::new());
+    let body = r#"{"model":"private","input":"hello","user_config":{"model_list":[{"model_name":"private","litellm_params":{"model":"openai/gpt-4o","api_key":"os.environ/OPENAI_API_KEY"}}]}}"#;
+    let request = Request::post("/v1/responses")
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    assert!(
+        from_utf8(&bytes)
+            .unwrap()
+            .contains("Environment variable references")
+    );
+}
+
+#[tokio::test]
+async fn router_create_direct_uses_supplied_credentials_without_a_router() {
+    let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings: {master_key: sk-test-master}")
+    .unwrap();
+    let app = router(bare_state(&config), Router::new(), Router::new());
+    let body = format!(
+        r#"{{"model":"openai/gpt-4o","input":"hello","api_key":"sk-direct","api_base":"http://{}/v1"}}"#,
+        upstream.address
+    );
+    let request = Request::post("/v1/responses")
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let captured = upstream.finish().unwrap();
+    assert!(captured.head.contains("Bearer sk-direct"));
+    assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
 }

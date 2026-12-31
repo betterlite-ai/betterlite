@@ -10,6 +10,7 @@ pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
 mod ports;
+mod responses_executors;
 pub mod route_embedder;
 pub(crate) mod slot;
 pub(crate) mod stream_facts;
@@ -48,6 +49,7 @@ use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::{CallPorts, call_ports};
+use self::responses_executors::{BoundResponses, responses_executors};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::completion_target::Client;
@@ -122,6 +124,7 @@ pub(crate) fn calls_over(
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
+    executors.extend(responses_executors(state, seam)?);
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
@@ -241,8 +244,11 @@ fn single_and_table(
             direct: Arc::new(move || vector::direct(&weak)),
         }),
     };
-    let table = call_types(ports.source, generic, &ports.generic, executors, owners)
+    let mut table = call_types(ports.source, generic, &ports.generic, executors, owners)
         .map_err(RouterCallsError::Executors)?;
+    if let Some(fresh) = Arc::get_mut(&mut table) {
+        fresh.responses = Arc::new(BoundResponses(Arc::clone(&fresh.responses)));
+    }
     Ok((single, table))
 }
 
