@@ -4,7 +4,7 @@ pub mod ports;
 pub mod routes;
 pub mod sockets;
 
-use std::future::{Future, Ready, ready};
+use std::future::{Future, ready};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -144,12 +144,6 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     };
     let with_openai = openai_common::mount_public(router, &ps);
     langfuse::mount_public(with_openai, &ps)
-}
-
-#[cfg_attr(test, mutants::skip)]
-pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
-    // the area owner fills this startup step
-    ready(())
 }
 
 pub(crate) fn configured_route(
