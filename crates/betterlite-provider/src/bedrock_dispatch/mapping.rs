@@ -88,9 +88,7 @@ pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env Ant
     let names = supported(input, &parent, env, catalogs).await;
     #[rustfmt::skip]
     let Requested { selected, mut existing, policy, drop_flags, extra_body } = split(input, &names)?;
-    let model = &input.call.model;
-    let lookup = CatalogLookup(env.metadata.model_cost);
-    let models = env.metadata.resolution.catalog;
+    let (model, lookup, models) = (&input.call.model, CatalogLookup(env.metadata.model_cost), env.metadata.resolution.catalog);
     #[rustfmt::skip]
     let mapped = match input.call.mapping_tag {
         Tag::Converse|Tag::Nova=>{

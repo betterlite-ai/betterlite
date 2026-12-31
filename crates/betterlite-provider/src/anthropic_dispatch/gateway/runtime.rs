@@ -101,8 +101,8 @@ pub struct AnthropicRuntime {
     pub patterns: CandidatePatterns,
     pub model_cost: Arc<CatalogStore>,
     pub catalogs: Arc<CapabilityCatalogs>,
-    // The existing Mistral effort selector takes the packaged map by reference.
-    pub map: Arc<ModelCostMap>,
+    // The Mistral effort selector borrows a plain map, so it reads a copy of the packaged one.
+    pub map: ModelCostMap,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
     pub known_model_names: BTreeSet<String>,
@@ -155,28 +155,25 @@ impl AnthropicRuntime {
         RuntimeCatalogs: From<Source>,
     {
         let media = media_source.media_client(config);
-        let RuntimeCatalogs {
-            model_cost,
-            capabilities,
-        } = RuntimeCatalogs::from(catalog);
-        let snapshot = model_cost.load();
+        let sources = RuntimeCatalogs::from(catalog);
+        let packaged = &sources.capabilities.packaged_snapshot.cost_map;
+        let (entries, vertex) = (packaged.entries.clone(), packaged.vertex.clone());
         let options = &config.sections.anthropic_option_primitives;
-        let defaults = option_defaults(&options.litellm_settings);
         Ok(Self {
-            counter: runtime_counter(config, &media.client, &snapshot.catalog)?,
+            counter: runtime_counter(config, &media.client, &sources.model_cost.load().catalog)?,
             bedrock: None,
             bases: AnthropicBases::new(config),
             beta,
-            model_cost,
+            model_cost: sources.model_cost,
             patterns: CandidatePatterns::new()?,
-            map: Arc::clone(&capabilities.packaged_snapshot.cost_map),
-            catalogs: capabilities,
+            map: ModelCostMap { entries, vertex },
+            catalogs: sources.capabilities,
             provider_catalog: Catalog::new(),
             environment: environment(config),
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             credentials: GlobalCredentials::from(config),
-            defaults,
+            defaults: option_defaults(&options.litellm_settings),
             legacy_defaults: legacy_defaults(config),
             budgets: config.sections.anthropic_capability_catalog,
             max_tokens: options.default_chat_max_tokens,

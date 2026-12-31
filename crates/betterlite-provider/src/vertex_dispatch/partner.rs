@@ -49,12 +49,8 @@ where
         extra_headers: entries.into_iter().collect(),
         timeout: Some(request.timeout),
     };
-    let pending = completion(
-        input,
-        runtime.capabilities.catalog.load(),
-        &runtime.partner,
-        client,
-    );
+    let snapshot = runtime.capabilities.catalog.load();
+    let pending = completion(input, snapshot, &runtime.partner, client);
     match Box::pin(pending).await {
         Ok(VertexPartnerResult::Chat(response)) => Ok(VertexChatAnswer::Complete {
             body: serde_json::to_vec(&response)?,
