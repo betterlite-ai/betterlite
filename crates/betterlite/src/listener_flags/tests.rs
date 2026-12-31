@@ -131,6 +131,8 @@ fn granian(#[case] args: &[&str], #[case] tls: Option<TlsFiles>) {
     ListenerFlagsError::NegativeGunicornSetting { flag: "--max_requests_before_restart_jitter", value: -1 }, "--max_requests_before_restart_jitter")]
 #[case::disabled_gunicorn_limit(&["--run_gunicorn", "--max_requests_before_restart", "0", "--max_requests_before_restart_jitter", "-1"],
     ListenerFlagsError::NegativeGunicornSetting { flag: "--max_requests_before_restart_jitter", value: -1 }, "--max_requests_before_restart_jitter")]
+#[case::gunicorn_checks_limit_first(&["--run_gunicorn", "--max_requests_before_restart", "-1", "--max_requests_before_restart_jitter", "-2"],
+    ListenerFlagsError::NegativeGunicornSetting { flag: "--max_requests_before_restart", value: -1 }, "--max_requests_before_restart")]
 fn invalid_limits_name_the_flag(
     #[case] args: &[&str],
     #[case] error: ListenerFlagsError,

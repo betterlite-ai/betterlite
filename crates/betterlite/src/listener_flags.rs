@@ -30,9 +30,9 @@ pub fn listener_options(flags: &ListenerFlags) -> Result<ListenerOptions, Listen
         None => (
             flags.keepalive_timeout.unwrap_or(5),
             flags.limit_concurrency,
-            uvicorn_limit(flags)?,
+            request_limit(flags)?,
         ),
-        Some(Backend::Gunicorn) => (2, None, gunicorn_limit(flags)?),
+        Some(Backend::Gunicorn) => (2, None, request_limit(flags)?),
         Some(Backend::Hypercorn) => (5, None, None),
         Some(Backend::Granian) => (30, None, None),
     };
@@ -52,32 +52,28 @@ pub fn listener_options(flags: &ListenerFlags) -> Result<ListenerOptions, Listen
     })
 }
 
-fn uvicorn_limit(flags: &ListenerFlags) -> Result<Option<RequestLimit>, ListenerFlagsError> {
+fn request_limit(flags: &ListenerFlags) -> Result<Option<RequestLimit>, ListenerFlagsError> {
     let Some(limit) = flags.max_requests_before_restart else {
         return Ok(None);
     };
-    let value = flags.max_requests_jitter.unwrap_or_default();
-    let jitter =
-        u64::try_from(value).map_err(|_error| ListenerFlagsError::NegativeJitter { value })?;
-    Ok(Some(RequestLimit { limit, jitter }))
-}
-
-fn gunicorn_limit(flags: &ListenerFlags) -> Result<Option<RequestLimit>, ListenerFlagsError> {
-    let Some(limit) = flags.max_requests_before_restart else {
-        return Ok(None);
-    };
-    if limit < 0 {
+    let gunicorn = flags.launcher == Some(Backend::Gunicorn);
+    if gunicorn && limit < 0 {
         return Err(ListenerFlagsError::NegativeGunicornSetting {
             flag: "--max_requests_before_restart",
             value: limit,
         });
     }
-    // Gunicorn validates jitter even when an explicit zero disables recycling.
     let value = flags.max_requests_jitter.unwrap_or_default();
-    let jitter =
-        u64::try_from(value).map_err(|_error| ListenerFlagsError::NegativeGunicornSetting {
-            flag: "--max_requests_before_restart_jitter",
-            value,
-        })?;
-    Ok((limit != 0).then_some(RequestLimit { limit, jitter }))
+    let jitter = u64::try_from(value).map_err(|_error| {
+        if gunicorn {
+            ListenerFlagsError::NegativeGunicornSetting {
+                flag: "--max_requests_before_restart_jitter",
+                value,
+            }
+        } else {
+            ListenerFlagsError::NegativeJitter { value }
+        }
+    })?;
+    // Gunicorn validates jitter even when an explicit zero disables recycling.
+    Ok((!gunicorn || limit != 0).then_some(RequestLimit { limit, jitter }))
 }
