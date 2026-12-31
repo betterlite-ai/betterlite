@@ -9,7 +9,7 @@ use betterlite_server_management::python_hooks::PythonHooks;
 use super::error::ConfigLoadError;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
 
-pub fn bootstrap_secrets(
+pub async fn bootstrap_secrets(
     secrets: Arc<SecretLookup>,
     config: &Config,
     config_file_path: Option<&Path>,
@@ -28,6 +28,7 @@ pub fn bootstrap_secrets(
             environment,
             config.litellm_settings.ssl_verify.as_ref(),
         )
+        .await
         .map_err(|source| ConfigLoadError::SecretsManager(Box::new(source)))?;
     Ok(secrets)
 }

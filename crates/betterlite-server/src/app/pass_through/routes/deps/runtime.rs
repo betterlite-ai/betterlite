@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use betterlite_bedrock::aws_endpoints::error::AwsEndpointError;
 use betterlite_bedrock::aws_endpoints::sts::{StsClientKwargs, StsSettings, sts_client_kwargs};
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::Sections;
 use betterlite_config::tls::Verification;
 use betterlite_core::cost::prepare::BillingTokenCounter;
@@ -204,7 +203,11 @@ fn counters(state: &ServerState) -> Result<Counters, DepsError> {
     let billing: Arc<dyn BillingTokenCounter> = Arc::new(TokenizerCounter {
         counter: Arc::clone(&chat.counter),
     });
-    let ptu = load_ptu_cost_flag(&state.shared.secrets, &state.shared.environment);
+    let ptu = state
+        .config
+        .sections
+        .deployment_construction
+        .ptu_cost_attribution;
     let costs =
         server_stream_costs(state, Arc::clone(&billing), ptu).ok_or(DepsError::CostService)?;
     let collected = CollectedCounter::bundled().ok_or(DepsError::Tokenizer)?;

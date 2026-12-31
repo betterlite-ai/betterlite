@@ -163,6 +163,8 @@ pub async fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootE
     let search_tools = search::entries(config, secrets, references).await?;
     let cache_enabled = cache.runtime.slot.get().is_some();
     let construction = RouterConstruction::read(secrets, environment).await;
+    config.sections.deployment_construction.ptu_cost_attribution =
+        construction.ptu_cost_attribution;
     let mut parts = RouterParts::from_config(config, cache_enabled, construction);
     parts.entries = entries;
     parts.generated_ids = generated_ids;

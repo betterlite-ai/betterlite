@@ -486,7 +486,13 @@ pub(in crate::api) fn state_with_entries(
     let server = state_in(&settings, env);
     let (models, _) = parse_view::<Deployments>(source).unwrap();
     let shared = &server.shared;
-    let construction = RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
+    let construction = RouterConstruction::from_snapshot(
+        shared.environment.clone(),
+        settings
+            .sections
+            .deployment_construction
+            .ptu_cost_attribution,
+    );
     let mut parts = RouterParts::from_config(&settings, false, construction);
     parts.entries = models.model_list;
     assert!(shared.router.install(ProxyRouter::build(parts).unwrap()));

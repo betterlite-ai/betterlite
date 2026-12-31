@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
 use betterlite_core::api::messages_advisor::sub_call::{
     AdvisorSubCall, AdvisorSubCalls, install, status_class, wired_port,
@@ -67,10 +66,11 @@ fn messages_router(state: &Arc<ServerState>, success: SuccessExit) -> Router {
         streams: Arc::new(ProxyMessagesStreams {
             state: Arc::clone(state),
             redactor: Some(Arc::clone(&state.redactor)),
-            ptu_cost_attribution: load_ptu_cost_flag(
-                &state.shared.secrets,
-                &state.shared.environment,
-            ),
+            ptu_cost_attribution: state
+                .config
+                .sections
+                .deployment_construction
+                .ptu_cost_attribution,
         }),
         calls,
         router_slot: Some(Arc::clone(&state.shared.router_views)),

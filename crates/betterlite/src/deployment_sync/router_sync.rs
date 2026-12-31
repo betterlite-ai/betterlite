@@ -117,11 +117,14 @@ async fn try_change_router(
         if deployments.is_empty() && !has_tools {
             return Ok(());
         }
-        sync.ports.router.build(RouterBuild {
-            deployments,
-            search_tools,
-            fallback_budget_check: &ROUTER_FALLBACK_BUDGET_CHECK,
-        });
+        sync.ports
+            .router
+            .build(RouterBuild {
+                deployments,
+                search_tools,
+                fallback_budget_check: &ROUTER_FALLBACK_BUDGET_CHECK,
+            })
+            .await;
         return Ok(());
     }
     if let (true, Some(tools)) = (sync.ports.router.exists(), search_tools) {

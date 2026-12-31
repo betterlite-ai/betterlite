@@ -153,6 +153,10 @@ async fn pre_overlay_ptu_flag_reads_the_overlay(
     run_without_cache(&env, &mut config)
         .await
         .expect("the router installs");
-    assert!(env.router().is_some());
+    assert_eq!(env.router().unwrap().ptu_cost_attribution, !warns);
+    assert_eq!(
+        config.sections.deployment_construction.ptu_cost_attribution,
+        !warns
+    );
     assert_eq!(captured.contents().contains(UNATTRIBUTED_PTU), warns);
 }
