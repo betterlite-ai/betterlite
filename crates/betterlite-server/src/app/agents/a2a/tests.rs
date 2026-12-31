@@ -13,26 +13,33 @@ use betterlite_a2a::send::error::{SendCallError, SendEntryError};
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_core::agents::provider::a2a::JsonRpcId;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_proxy::agent_endpoints::a2a_stream::error::StreamError;
-use betterlite_proxy::agent_endpoints::a2a_stream::ports::StreamOpen;
+use betterlite_proxy::agent_endpoints::a2a_stream::ports::{StreamOpen, UpstreamAgentStream as _};
 use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{
-    AgentFinder as _, AgentGate as _, PortFailure,
+    AgentFinder as _, AgentGate as _, AgentSend as _, FailureHook as _, PortFailure, SendRequest,
+    SuccessHook as _,
 };
+use futures_util::StreamExt as _;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::hooks::hook_failure;
+use super::hooks::{A2aLogging, hook_failure};
 use super::lookup::A2aAccess;
 use super::routes;
-use super::send::{EntryError, port_failure, wire_request};
+use super::runtime::a2a_runtime;
+use super::send::{A2aSend, EntryError, port_failure, wire_request};
 use super::state::route_state;
-use super::stream::{stream_call, stream_error};
+use super::stream::{A2aUpstream, stream_call, stream_error};
 use crate::app::agents::a2a_ports::error::A2aProviderError;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
 use crate::app::agents::services::tests::{Groups, access_reads};
+use crate::app::inference::chat_stream::tests::logging_state;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::testing::proxy_logging;
 use crate::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
@@ -41,6 +48,7 @@ const AGENT: &str = r#"{"agent_id":"agent-1","agent_name":"helper","agent_card_p
 const MANAGED: &str = r#"{"agent_id":"agent-2","agent_name":"managed","agent_card_params":{},"identity_managed":true}"#;
 const PARAMS: &str =
     r#"{"message":{"messageId":"m-1","role":"user","parts":[{"kind":"text","text":"hi"}]}}"#;
+const MISSING_CLIENT: &str = "Either a2a_client or api_base is required for standard A2A flow";
 
 fn agent(text: &str) -> AgentResponse {
     serde_json::from_str(text).unwrap()
@@ -265,10 +273,112 @@ fn stream_call_converts_the_open_request() {
 }
 
 #[rstest]
-#[case::call(
-    SendEntryError::Call(SendCallError::MissingClient),
-    "Either a2a_client or api_base is required for standard A2A flow"
+#[case::hooked(
+    Ok(json(r#"{"result":"hooked"}"#)),
+    r#"Ok(Object {"result": String("hooked")})"#
 )]
+#[case::refused(
+    Err(ProxyHookError::Http { status: 403, detail: "denied".to_owned() }),
+    r#"Err(Http { status: 403, detail: String("denied") })"#
+)]
+#[tokio::test]
+async fn success_hook_answers_what_the_proxy_hooks_return(
+    #[case] hooked: Result<AgentJson, ProxyHookError>,
+    #[case] expected: &str,
+) {
+    let test = proxy_logging().unwrap();
+    test.hooks.set_success(hooked);
+    let hooks = A2aLogging {
+        logging: Arc::clone(&test.logging),
+    };
+    let answer = hooks
+        .post_call_success(&key(), &mut JsonMap::new(), json(r#"{"result":"agent"}"#))
+        .await;
+    assert_eq!(format!("{answer:?}"), expected);
+    assert_eq!(test.hooks.calls().successes, 1);
+}
+
+#[tokio::test]
+async fn failure_hook_hands_the_error_text_to_the_proxy_hooks_once() {
+    let test = proxy_logging().unwrap();
+    let hooks = A2aLogging {
+        logging: Arc::clone(&test.logging),
+    };
+    hooks
+        .post_call_failure(&key(), &mut JsonMap::new(), &SendCallError::MissingClient)
+        .await;
+    let handed = test.hooks.handed_failures();
+    assert_eq!(handed.len(), 1);
+    assert_eq!(
+        handed[0].error,
+        ProxyHookError::Other(MISSING_CLIENT.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn send_without_an_agent_url_fails_by_name() {
+    let state = state_for(&empty_config());
+    let send = A2aSend {
+        runtime: Arc::new(a2a_runtime(&state).unwrap()),
+    };
+    let request = SendRequest {
+        request_id: json(r#""req-3""#),
+        params: serde_json::from_str(PARAMS).unwrap(),
+        model: "a2a_agent/helper".to_owned(),
+        api_base: None,
+        litellm_params: BTreeMap::new(),
+        agent_id: "agent-1".to_owned(),
+        metadata: json("{}"),
+        proxy_server_request: None,
+        agent_extra_headers: None,
+    };
+    let failed = send.send(request, &mut logging_state()).await.unwrap_err();
+    assert_eq!(
+        format!("{failed:?}"),
+        format!("Failed {{ message: {MISSING_CLIENT:?} }}")
+    );
+}
+
+#[tokio::test]
+async fn upstream_stream_without_an_agent_url_yields_one_error() {
+    let state = state_for(&empty_config());
+    let upstream = A2aUpstream {
+        runtime: Arc::new(a2a_runtime(&state).unwrap()),
+    };
+    let open = StreamOpen {
+        request_id: json(r#""req-4""#),
+        params: serde_json::from_str(PARAMS).unwrap(),
+        api_base: None,
+        litellm_params: None,
+        agent_id: Some("agent-1".to_owned()),
+        metadata: None,
+        proxy_server_request: None,
+        agent_extra_headers: None,
+    };
+    let events: Vec<_> = upstream.stream(open).collect().await;
+    let [Err(StreamError::Agent(failed))] = events.as_slice() else {
+        panic!("a stream without an agent url yields one agent error");
+    };
+    assert_eq!(failed.to_string(), MISSING_CLIENT);
+}
+
+#[rstest]
+#[case::default_blocks_private_hosts("", false)]
+#[case::allowed_host("general_settings:\n  user_url_allowed_hosts: [127.0.0.1]\n", true)]
+#[tokio::test]
+async fn push_urls_follow_the_allowed_hosts(#[case] yaml: &str, #[case] allowed: bool) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let built = route_state(&state_for(&config)).unwrap();
+    let validated = built.push_urls.validate_url("https://127.0.0.1/hook").await;
+    assert_eq!(validated.is_ok(), allowed);
+}
+
+#[rstest]
+#[case::call(SendEntryError::Call(SendCallError::MissingClient), MISSING_CLIENT)]
 #[case::bridge(
     SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::Delivery)),
     "the A2A client could not be created"
