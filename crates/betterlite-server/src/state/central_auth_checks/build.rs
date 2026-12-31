@@ -25,13 +25,13 @@ use betterlite_cache::coordinator::EventDrivenCacheCoordinator;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
 use self::stores::{invalidation_writer, org_lookup, permission_store};
 use super::alerts::BudgetAlerts;
+use super::budget_rows::ProxyBudget;
 use super::collaborators;
 use super::default_budget::DefaultBudgets;
 use super::end_users::ProductionEndUsers;
@@ -137,7 +137,7 @@ fn collaborator_parts<'build>(
     collaborators::Parts {
         state: parts.state,
         slot: parts.slot,
-        store: parts.store.map(|stores| &stores.writer),
+        stores: parts.store,
         cache: Arc::<GatewayCache>::clone(&parts.cache),
         team_lookup: Arc::clone(&parts.team_lookup),
         org: Arc::clone(&parts.org),
@@ -152,14 +152,9 @@ fn collaborator_parts<'build>(
 }
 
 fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
-    let global_spend = parts.store.and_then(|stores| {
-        global_spend(
-            parts.slot,
-            &stores.writer,
-            parts.deadline_seconds,
-            parts.tasks,
-        )
-    });
+    let global_spend = parts
+        .store
+        .and_then(|stores| global_spend(parts.slot, stores, parts.deadline_seconds, parts.tasks));
     Arc::new(ProductionFetches {
         team_lookup: Arc::clone(&parts.team_lookup),
         users: Some(Arc::clone(&parts.users)),
@@ -214,13 +209,13 @@ fn team_lookup(
 
 fn global_spend(
     slot: &PortsInstall,
-    store: &Arc<PostgresStore>,
+    stores: &RoutedStores,
     deadline_seconds: f64,
     tasks: &TaskTracker,
 ) -> Option<GlobalSpendFetcher> {
     let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?;
     Some(GlobalSpendFetcher {
-        rows: Arc::<PostgresStore>::clone(store),
+        rows: Arc::new(ProxyBudget(stores.clone())),
         cache: Arc::new(MemoryCache { operations: memory }),
         coordinator: EventDrivenCacheCoordinator::new(
             GLOBAL_SPEND_COORDINATOR.to_owned(),

@@ -14,7 +14,7 @@ use betterlite_auth::auth_resource_grants::vector_store::{
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::database_failures::deadline::DbLookupError;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -24,7 +24,7 @@ use super::read_context::{read_context, session_fault};
 
 // B749's vector store check over one fresh object-permission row read; without a store it skips as LiteLLM's prisma_client None does, and the session opens only inside the row read
 pub(super) struct ObjectPermissions {
-    pub(super) store: Option<Arc<PostgresStore>>,
+    pub(super) stores: Option<RoutedStores>,
     pub(super) deadline_seconds: f64,
     pub(super) tasks: TaskTracker,
 }
@@ -38,7 +38,7 @@ impl ResourceGrantPort for ObjectPermissions {
     ) -> Result<(), VectorStoreCheckError> {
         let projected = projected_body(body);
         let request = VectorStoreRequest {
-            database: self.store.is_some(),
+            database: self.stores.is_some(),
             body: &projected,
             key: token,
             team,
@@ -53,17 +53,19 @@ impl ObjectPermissionRows for ObjectPermissions {
         &self,
         object_permission_id: &str,
     ) -> Result<Option<LiteLLMObjectPermissionTable>, VectorStoreLookupFailure> {
-        let Some(store) = self.store.as_ref() else {
+        let Some(stores) = self.stores.as_ref() else {
             return Ok(None);
         };
-        let session = store
-            .session()
-            .await
-            .map_err(|error| VectorStoreLookupFailure {
-                source: Box::new(AuthReadError::<RowError>::Lookup(DbLookupError::Database(
-                    session_fault(&error),
-                ))),
-            })?;
+        let session =
+            stores
+                .read_target()
+                .session()
+                .await
+                .map_err(|error| VectorStoreLookupFailure {
+                    source: Box::new(AuthReadError::<RowError>::Lookup(DbLookupError::Database(
+                        session_fault(&error),
+                    ))),
+                })?;
         let rows = open_grant_rows(
             Arc::new(session),
             ObjectPermissionTable,
