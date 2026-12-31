@@ -4,6 +4,7 @@ use betterlite_core::api::messages_stream_logging::seams::{
     LoggingFuture, LoggingJob, ReportedFailure,
 };
 use betterlite_core::api::messages_stream_logging::{Logged, MessagesStreamLogging};
+use betterlite_logging::logging_state::events::update_completion_start_time;
 use betterlite_logging::passthrough_stream_lifecycle::ports::{
     DeferredStreamLogging as _, StreamJobKind, StreamLoggingJob,
 };
@@ -13,6 +14,14 @@ use super::GatewayStreamSeams;
 use crate::proxy_logging::deferred_stream::RequestParking;
 
 impl GatewayStreamSeams {
+    pub(in super::super) fn first_chunk(&self) {
+        // A fallback shares the request state but replaces this stream and its still-empty log slot.
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.completion_start_time.is_none() {
+            update_completion_start_time(&mut state, self.runtime.clock.now());
+        }
+    }
+
     pub(in super::super) fn bill(
         &self,
         logging: &MessagesStreamLogging<Self>,
@@ -30,7 +39,7 @@ impl GatewayStreamSeams {
     }
 
     // Only the reader polls with the request context. The pump leaves its success job here before EOF.
-    pub(in super::super) fn defer(&self) {
+    pub(super) fn defer(&self) {
         self.slots
             .fields
             .lock()

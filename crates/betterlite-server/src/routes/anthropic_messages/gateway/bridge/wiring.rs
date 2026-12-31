@@ -1,5 +1,6 @@
 use std::borrow::Borrow;
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::api::rerank_routes::direct::environment;
 use crate::app::inference::router_completion::RouterSeam;
@@ -8,6 +9,7 @@ use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::messages_native_stream::RelayLimits;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget, from_config};
 use betterlite_vertex::credential_sources::sdk::{
@@ -16,6 +18,8 @@ use betterlite_vertex::credential_sources::sdk::{
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::super::host::GatewayHost;
+use super::super::port::NativeRequest;
 use super::super::port::stream::StreamServices;
 use super::super::standins::SummaryTarget;
 use super::super::{
@@ -112,6 +116,31 @@ impl GatewayParts {
             Ok(polyfill)
         });
         self
+    }
+
+    pub(super) fn bridge_logging(&self) -> Option<&BridgeLogging> {
+        self.polyfill
+            .as_ref()
+            .ok()
+            .and_then(|polyfill| polyfill.logging.as_ref())
+    }
+
+    pub(in super::super) fn native_request(
+        &self,
+        host: Arc<GatewayHost>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+        superseded: Arc<AtomicBool>,
+    ) -> NativeRequest {
+        let streams = self
+            .bridge_logging()
+            .map(|wiring| Arc::clone(&wiring.streams));
+        NativeRequest {
+            host,
+            logging,
+            shared: Weak::clone(&self.shared),
+            superseded,
+            streams,
+        }
     }
 }
 

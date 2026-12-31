@@ -3,7 +3,7 @@ use std::io::{Error as IoError, ErrorKind};
 use std::iter::successors;
 use std::str::from_utf8;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
@@ -18,7 +18,6 @@ use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream;
 use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
@@ -27,8 +26,6 @@ use hyper::Error as HyperError;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use super::super::GatewayParts;
-use super::super::host::GatewayHost;
 use super::super::stream_logging::{GatewayStreamSeams, StreamLog};
 use super::{NativeRequest, PortError};
 use crate::app::inference::failure_logging::FailureExit;
@@ -40,26 +37,6 @@ pub(in super::super) struct StreamServices {
     pub(in super::super) limits: Result<RelayLimits, RelayConfigError>,
     pub(in super::super) httpx: bool,
     pub(in super::super) next_id: fn() -> Uuid,
-}
-
-impl NativeRequest {
-    pub(in super::super) fn new(
-        parts: &GatewayParts,
-        host: Arc<GatewayHost>,
-        logging: Option<Arc<Mutex<LoggingState>>>,
-        superseded: Arc<AtomicBool>,
-    ) -> Self {
-        let streams = parts
-            .bridge_logging()
-            .map(|wiring| Arc::clone(&wiring.streams));
-        Self {
-            host,
-            logging,
-            shared: Weak::clone(&parts.shared),
-            superseded,
-            streams,
-        }
-    }
 }
 
 type Reads = BoxStream<'static, Result<Vec<u8>, HttpError>>;
@@ -206,8 +183,6 @@ pub(in super::super) fn host_stream(
     match log {
         Some(logging) => {
             let seams = Arc::clone(&logging.seams);
-            seams.arm_failure_hook();
-            seams.defer();
             let relay = logging.relay();
             let pending = PendingLog {
                 seams,

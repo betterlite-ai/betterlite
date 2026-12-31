@@ -35,22 +35,13 @@ use betterlite_models::decisions::Json;
 use tokio::sync::OnceCell;
 
 use super::super::port::stream::StreamServices;
-use super::{GatewayStreamSeams, logging_object, logging_state};
+use super::{GatewayStreamSeams, StreamLog, logging_object, logging_state};
 use crate::pass_through_lifecycle::handler::logging::call_log_snapshot;
 
 // The slots own the hook, so retaining the seams here would keep every stream alive.
 struct DetachedHook {
     state: Arc<Mutex<LoggingState>>,
     failure_status: Arc<OnceCell<u16>>,
-}
-
-impl GatewayStreamSeams {
-    pub(in super::super) fn arm_failure_hook(&self) {
-        self.slots.arm_failure_hook(Arc::new(DetachedHook {
-            state: Arc::clone(&self.state),
-            failure_status: Arc::clone(&self.failure_status),
-        }));
-    }
 }
 
 #[async_trait]
@@ -76,9 +67,9 @@ impl PostCallFailureHook for DetachedHook {
 }
 
 pub(in super::super) struct StreamFailureLog {
-    pub(super) seams: Arc<GatewayStreamSeams>,
-    pub(super) services: Arc<StreamServices>,
-    pub(super) superseded: Arc<AtomicBool>,
+    seams: Arc<GatewayStreamSeams>,
+    services: Arc<StreamServices>,
+    superseded: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -110,6 +101,18 @@ impl StreamFailureLogging for StreamFailureLog {
 }
 
 impl StreamFailureLog {
+    pub(super) fn new(log: &StreamLog) -> Self {
+        log.seams.slots.arm_failure_hook(Arc::new(DetachedHook {
+            state: Arc::clone(&log.seams.state),
+            failure_status: Arc::clone(&log.seams.failure_status),
+        }));
+        Self {
+            seams: Arc::clone(&log.seams),
+            services: Arc::clone(&log.services),
+            superseded: Arc::clone(&log.superseded),
+        }
+    }
+
     fn lifecycle(&self, failure: &StreamFailure) -> StreamLifecycle {
         let runtime = &self.seams.runtime;
         let handles = &runtime.streaming;

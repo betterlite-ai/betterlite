@@ -15,7 +15,6 @@ use betterlite_core::api::messages_stream_logging::slots::StreamSlots;
 use betterlite_core::api::messages_stream_logging::{MessagesStreamLogging, StreamDeps};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
-use betterlite_logging::logging_state::events::update_completion_start_time;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::passthrough_logging_state::response::PassThroughResponse;
 use betterlite_logging::passthrough_stream_logging::build::StreamLoggingInput;
@@ -247,11 +246,8 @@ impl StreamLog {
     }
 
     pub(super) fn relay(self) -> HttpRelay<GatewayStreamSeams, StreamFailureLog> {
-        let failure = StreamFailureLog {
-            seams: Arc::clone(&self.seams),
-            services: Arc::clone(&self.services),
-            superseded: Arc::clone(&self.superseded),
-        };
+        self.seams.defer();
+        let failure = StreamFailureLog::new(&self);
         let count = self
             .seams
             .state
@@ -274,16 +270,6 @@ impl StreamLog {
             boundaries: self.boundaries,
             superseded: self.superseded,
             slots: Arc::clone(&self.seams.slots),
-        }
-    }
-}
-
-impl GatewayStreamSeams {
-    pub(super) fn first_chunk(&self) {
-        // A fallback shares the request state but replaces this stream and its still-empty log slot.
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.completion_start_time.is_none() {
-            update_completion_start_time(&mut state, self.runtime.clock.now());
         }
     }
 }

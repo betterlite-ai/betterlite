@@ -39,6 +39,7 @@ use betterlite_router_ports::call_ports::{
 use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::router_generic::ports::{MessagesCallAnswer, MessagesLog};
 use betterlite_tokenizer::count::error::CountError;
+use bridge::logging::Attempt;
 use thiserror::Error;
 
 mod bridge;
@@ -115,7 +116,7 @@ impl MessagesDispatch for GatewayMessagesDispatch {
         data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let mut attempt = self.parts.attempt(logging.as_ref());
+        let mut attempt = Attempt::start(&self.parts, logging.as_ref());
         let result = async {
             let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
                 .map_err(|error| render::plain(error.to_string()))?;
@@ -175,13 +176,12 @@ async fn dispatch_native(
         provider: bound.and_then(|request| request.custom_llm_provider.as_deref()),
         redactor: gateway.redactor(),
     };
-    let native = port::NativeRequest::new(
-        &gateway.parts,
+    let native = gateway.parts.native_request(
         Arc::clone(&gateway.host),
         log.map(|binding| Arc::clone(&binding.logging.state)),
         log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
     );
-    let attempt = gateway.parts.attempt(native.logging.as_ref());
+    let attempt = Attempt::start(&gateway.parts, native.logging.as_ref());
     let result = match native
         .dispatch(&gateway.parts, &policies::GatewayMcp, &input)
         .await
@@ -208,7 +208,7 @@ async fn chat_with(
 ) -> Result<MessagesCallAnswer, MessagesFailure> {
     let GatewayRouterMessages { parts, host } = gateway;
     let state = log.map(|binding| &binding.logging.state);
-    let attempt = parts.attempt(state);
+    let attempt = Attempt::start(parts, state);
     let reply = bridge::chat_entry(parts, host, &call, state, attempt.as_ref()).await;
     bridge::logging::finish(attempt, reply)
         .await

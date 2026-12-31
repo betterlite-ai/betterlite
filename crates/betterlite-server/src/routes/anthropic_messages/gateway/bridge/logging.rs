@@ -131,38 +131,12 @@ pub(in super::super) fn message_exception(error: &MessagesCallError) -> Exceptio
     call_exception(&error.to_string(), Some(error.status()), &[])
 }
 
-impl GatewayParts {
-    pub(in super::super) fn bridge_logging(&self) -> Option<&BridgeLogging> {
-        self.polyfill
-            .as_ref()
-            .ok()
-            .and_then(|polyfill| polyfill.logging.as_ref())
-    }
-}
-
 pub(in super::super) struct Attempt<'call> {
     pub(in super::super) log: &'call BridgeLogging,
     state: Arc<Mutex<LoggingState>>,
     started: DateTime<FixedOffset>,
     inner: OnceCell<(DateTime<FixedOffset>, String)>,
     pub(in super::super) failed_at: Option<DateTime<FixedOffset>>,
-}
-
-impl GatewayParts {
-    pub(in super::super) fn attempt(
-        &self,
-        state: Option<&Arc<Mutex<LoggingState>>>,
-    ) -> Option<Attempt<'_>> {
-        let log = self.bridge_logging()?;
-        let shared = Arc::clone(state?);
-        Some(Attempt {
-            log,
-            state: shared,
-            started: (log.clock)(),
-            inner: OnceCell::new(),
-            failed_at: None,
-        })
-    }
 }
 
 pub(in super::super) async fn finish<T>(
@@ -181,7 +155,21 @@ where
     Err(error)
 }
 
-impl Attempt<'_> {
+impl<'call> Attempt<'call> {
+    pub(in super::super) fn start(
+        parts: &'call GatewayParts,
+        state: Option<&Arc<Mutex<LoggingState>>>,
+    ) -> Option<Self> {
+        let log = parts.bridge_logging()?;
+        Some(Self {
+            log,
+            state: Arc::clone(state?),
+            started: (log.clock)(),
+            inner: OnceCell::new(),
+            failed_at: None,
+        })
+    }
+
     pub(in super::super) async fn report(&self, error: &MessagesCallError) {
         let end_time = self.failed_at.unwrap_or_else(|| (self.log.clock)());
         let mut exception = message_exception(error);

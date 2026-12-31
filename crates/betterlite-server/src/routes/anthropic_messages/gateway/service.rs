@@ -77,7 +77,7 @@ pub(super) async fn dispatch_with(
     let call = GatewayCall {
         parts,
         attempt: hooks.attempt,
-        native: NativeRequest::new(parts, Arc::clone(host), logging, Arc::default()),
+        native: parts.native_request(Arc::clone(host), logging, Arc::default()),
     };
     let dispatch_result = dispatch_outcome(&call, mcp, &context, &continuation.dispatch).await?;
     let resumed = continuation
