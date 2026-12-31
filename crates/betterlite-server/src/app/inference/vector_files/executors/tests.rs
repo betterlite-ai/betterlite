@@ -698,3 +698,39 @@ async fn store_destination_is_bound_to_the_requested_store() {
     assert_eq!(generic_failure(failure).status(), 400);
     assert!(matches!(store.finish(), Err(FixtureError::NoRequest)));
 }
+
+#[tokio::test]
+async fn first_configured_store_wins_without_a_live_registry() {
+    let first = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let later = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let extra = format!(
+        "vector_store_registry:
+  - vector_store_name: first
+    litellm_params: {{vector_store_id: vs_a, custom_llm_provider: openai, api_base: 'http://{}', api_key: sk-first}}
+  - vector_store_name: later
+    litellm_params: {{vector_store_id: vs_a, custom_llm_provider: openai, api_base: 'http://{}', api_key: sk-later}}",
+        first.address, later.address
+    );
+    let state = server(later.address, later.address, &extra);
+    *state.shared.vector_stores.stores.write().unwrap() = None;
+    let mut args = store_overlay(&state, false);
+    let sdk = VectorFileCalls::new(&state);
+    Box::pin(sdk.call(FileRoute::List, &args, None))
+        .await
+        .unwrap();
+    let sent = first.finish().unwrap();
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-first")
+    );
+    args.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{}", later.address)),
+    );
+    let error = Box::pin(sdk.call(FileRoute::List, &args, None))
+        .await
+        .unwrap_err();
+    assert_eq!(generic_failure(error).status(), 400);
+    assert!(matches!(later.finish(), Err(FixtureError::NoRequest)));
+}

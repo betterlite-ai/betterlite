@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::settings::JsonValue;
@@ -17,7 +16,7 @@ use crate::state::ServerState;
 
 pub(crate) struct Destinations {
     pub(super) stores: Arc<VectorStores>,
-    configured: BTreeMap<String, String>,
+    configured: Vec<(String, Option<String>)>,
     router: Arc<RouterHandle>,
 }
 
@@ -34,8 +33,8 @@ impl From<&ServerState> for Destinations {
             .filter_map(|entry| {
                 let params = entry.litellm_params.as_ref()?;
                 let id = text(params, "vector_store_id")?;
-                let base = text(params, "api_base")?;
-                Some((id.to_owned(), base.to_owned()))
+                let base = text(params, "api_base").map(str::to_owned);
+                Some((id.to_owned(), base))
             })
             .collect();
         Self {
@@ -75,7 +74,12 @@ impl Destinations {
             .read()
             .unwrap_or_else(PoisonError::into_inner);
         let Some(store) = live.as_ref().and_then(|registry| registry.store_by_id(id)) else {
-            return self.configured.get(id).is_some_and(|url| url == base);
+            return self
+                .configured
+                .iter()
+                .find(|(store_id, _)| store_id == id)
+                .and_then(|(_, url)| url.as_deref())
+                == Some(base);
         };
         store
             .litellm_params
