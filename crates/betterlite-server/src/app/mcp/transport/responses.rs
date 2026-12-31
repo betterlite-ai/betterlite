@@ -18,15 +18,18 @@ use betterlite_core::api::responses_mcp_events::{
     event::StreamEvent,
     list_tools::{DiscoveredTool, ServerEntry, ToolAttribute, create_mcp_list_tools_events},
 };
-use betterlite_core::api::responses_mcp_selection::tools::{
-    LITELLM_PROXY_PREFIX, McpToolConfig, proxy_path_mcp_name,
+use betterlite_core::api::responses_mcp_selection::{
+    ports::McpServerRegistry as _,
+    served::registry_serves,
+    tools::{LITELLM_PROXY_PREFIX, McpToolConfig, proxy_path_mcp_name},
 };
 use betterlite_core::api::responses_mcp_tool_selection::should_auto_execute_tools;
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tools::schemas::{McpTool, mcp_tool_to_responses_api};
 use betterlite_openai::api::responses_event_records::event_types::{Extra, OutputItemDoneEvent};
 use betterlite_openai::api::responses_shapes::wire::{WireDecodeLimits, decode_responses_shapes};
-use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -70,40 +73,51 @@ pub(crate) async fn discover(
     let Some(principal) = caller else {
         return Ok(None);
     };
-    let name = percent_decode_str(path)
+    let Some(ports) = mounted_backend(&McpState::shared(state).backend) else {
+        return Ok(None);
+    };
+    let mut gateway = McpLlmTools::from_state(state);
+    gateway.snapshot(&ports.mcp).await;
+    let policy = &ports.mcp.core.registry.prefixes;
+    let Some(name) = registered_name(path, &gateway.registered_servers(), policy)? else {
+        return Ok(None);
+    };
+    let listing = AppListing {
+        ports: &ports,
+        caller: principal,
+        gateway: &gateway,
+        names: [name],
+    };
+    let tools = list(listing, config, call).await?;
+    plan(call, transcode(tool)?, &tools, generate()).map(Some)
+}
+
+fn registered_name(
+    path: &str,
+    servers: &[MCPServer],
+    policy: &PrefixPolicy,
+) -> Result<Option<String>, CreateError> {
+    let decoded = percent_decode_str(path)
         .decode_utf8()
         .map_err(|_error| CreateError::Field {
             field: "tools.server_url",
             expected: "a UTF-8 server name",
-        })?
-        .into_owned();
-    let Some(ports) = mounted_backend(&McpState::shared(state).backend) else {
-        return Ok(None);
-    };
-    // A registered app must reach the IP-scoped listing even on denial, never fall back to unscoped discovery.
-    if !ports.server_by_name(&name, None).await {
-        return Ok(None);
+        })?;
+    if registry_serves(&decoded, servers, policy) {
+        return Ok(Some(decoded.into_owned()));
     }
-    let tools = list(&ports, principal, name, config, call).await?;
-    plan(call, transcode(tool)?, &tools, generate()).map(Some)
+    // The gateway also recognizes literal path segments. Keep those listings IP-scoped too.
+    Ok((decoded != path && registry_serves(path, servers, policy)).then(|| path.to_owned()))
 }
 
 async fn list(
-    ports: &Ports,
-    caller: &Caller,
-    name: String,
+    listing: AppListing<'_>,
     config: McpToolConfig,
     call: &ResponsesCreateCall,
 ) -> Result<Vec<McpTool>, CreateError> {
-    let mut gateway = McpLlmTools::from_state(&ports.state);
-    gateway.snapshot(&ports.mcp).await;
+    let gateway = listing.gateway;
+    let [name] = &listing.names;
     let url = format!("{LITELLM_PROXY_PREFIX}{name}");
-    let listing = AppListing {
-        ports,
-        caller,
-        gateway: &gateway,
-        names: [name],
-    };
     let service = ResponsesMcpDiscovery::new(
         listing,
         gateway.clone(),

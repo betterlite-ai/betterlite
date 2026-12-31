@@ -474,7 +474,9 @@ async fn discovery_uses_explicit_caller() {
 
 #[rstest]
 #[case::registered("test_srv", "203.0.113.1:8080", None)]
+#[case::capitalized("TEST_SRV", "203.0.113.1:8080", None)]
 #[case::restricted_network("test_srv", "10.0.0.1:8080", Some("192.0.2.0/24"))]
+#[case::literal_group("reader%5Fgroup", "203.0.113.1:8080", None)]
 #[tokio::test]
 async fn responses_denied_listing(
     #[case] name: &str,
@@ -618,7 +620,9 @@ async fn responses_app(
         public_hub_strict: false,
         internal_ip_ranges: network.map(|range| vec![range.to_owned()]),
     };
-    *live = ServerRegistry::new(settings, vec![reader(upstream)], Vec::new());
+    let mut server = reader(upstream);
+    server.fields.access_groups = Some(vec!["reader%5Fgroup".to_owned()]);
+    *live = ServerRegistry::new(settings, vec![server], Vec::new());
     drop(live);
     (app, state)
 }
