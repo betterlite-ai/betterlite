@@ -49,7 +49,7 @@ mod failed;
 mod provider_route;
 mod read_through;
 mod stepped;
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod vertex;
 mod wildcard;
 

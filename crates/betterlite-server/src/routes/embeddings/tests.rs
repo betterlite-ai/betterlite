@@ -986,6 +986,7 @@ mod expansion;
 mod regional;
 mod responses;
 mod routing;
+pub(crate) mod router_logging_calls;
 mod subscription;
 mod success_log;
 mod wildcards;

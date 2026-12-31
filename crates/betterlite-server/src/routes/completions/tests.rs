@@ -40,6 +40,7 @@ mod hosted;
 mod model_cost;
 mod reasoned;
 mod regional;
+mod router_logging_calls;
 mod self_hosted;
 mod success_log;
 mod xai_failure_logging;

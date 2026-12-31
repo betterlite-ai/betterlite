@@ -51,11 +51,12 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::embedder::{RouterEmbedder, router_embedder};
+use super::embedder::RouterEmbedder;
 use super::error::RouterCallsError;
 use super::ports::deployments_config;
 use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
+use super::text_executors::tests::check_rows;
 use super::{CallExecutors, RouterCalls, assemble, completion_parts, proxy_seam, router_calls};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::failure_hook::hook::FailureHookInput;
@@ -353,7 +354,6 @@ async fn router_calls_builds_from_the_startup_router() {
     assert!(Arc::ptr_eq(&calls.completion.counters, &shared.counters));
     assert!(Arc::ptr_eq(&calls.completion.settings, &shared.settings));
 }
-
 #[tokio::test]
 async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
     let state = installed(EMBED_CONFIG);
@@ -660,15 +660,13 @@ async fn plain_router_error_has_no_http_status() {
 }
 
 #[tokio::test]
-async fn router_error_is_an_embedding_failure() {
-    let state = installed(EMBED_CONFIG);
-    let embedder = router_embedder(&state).unwrap();
-    let texts = [String::from("first")];
-    let Err(EmbedError::Other(text)) = embedder.embedder("embed", caller()).embed(&texts).await
-    else {
-        panic!("the router embedded without an aembedding executor");
-    };
-    assert!(text.contains("aembedding"), "{text}");
+async fn text_executors_names_and_rows() {
+    let upstream = answering_upstream(EMBEDDINGS);
+    let config = EMBED_CONFIG.replace("127.0.0.1:1", &upstream.address.to_string());
+    let state = installed(&config);
+    check_rows(&state).await;
+    let sent = upstream.finish().unwrap();
+    assert!(sent.head.contains("Bearer deployment-key"));
 }
 
 #[rstest]
