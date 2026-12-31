@@ -3,6 +3,7 @@ use crate::operation::{
     RequestKind,
 };
 use crate::prepared::body::chat_request_fields;
+use crate::prepared::body::headers::sources::{mark_sensitive, supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -10,6 +11,7 @@ use crate::transform_retry::{TransformOnUnprocessable, send_with_retry};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use betterlite_openai::request::passthrough_headers;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
 use error::AzureProviderError;
@@ -82,29 +84,28 @@ impl Adapter for Azure {
     }
 }
 impl TransformOnUnprocessable for Azure {}
-// The model_list entry's own options; the router spreads them under the call's arguments, so a key the call sent wins.
-#[derive(Clone, Default)]
-pub struct DeploymentOptions {
-    pub api_version: Option<String>,
-    pub azure_ad_token: Option<SecretString>,
-    pub extra_headers: Option<Headers>,
-}
-// the live prepare of an embedding whose deployment options travel beside the request, so no Debug type holds the token
+// the live prepare of an embedding whose azure_ad_token travels beside the request, so no Debug type holds it
 pub async fn prepare_with_deployment(
     azure: &Azure,
     request: &OperationRequest,
     deployment: &Deployment,
-    options: DeploymentOptions,
+    token: Option<SecretString>,
 ) -> Result<PreparedRequest, OperationError> {
+    if let OperationRequest::Embedding(embedding) = request {
+        // the chat route's count and byte caps hold for the two maps Azure merges
+        passthrough_headers(&embedding.request.passthrough).map_err(supplied_error)?;
+    }
     let mut call = call_request(request, deployment)?;
     if let call::Request::Embedding(embedding) = &mut call {
         let given = &mut embedding.credentials;
-        given.api_version = given.api_version.take().or(options.api_version);
-        given.azure_ad_token = given.azure_ad_token.take().or(options.azure_ad_token);
-        given.extra_headers = given.extra_headers.take().or(options.extra_headers);
+        given.azure_ad_token = given.azure_ad_token.take().or(token);
     }
     let composition = azure.call_composition(&call).await?;
-    prepared(&composition, call)
+    let mut sent = prepared(&composition, call)?;
+    if let PreparedRequest::Embedding(chat) = &mut sent {
+        mark_sensitive(&mut chat.http.headers);
+    }
+    Ok(sent)
 }
 fn prepared(
     composition: &call::Composition,

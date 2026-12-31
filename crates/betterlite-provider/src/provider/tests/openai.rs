@@ -334,10 +334,20 @@ fn regional_deployment(configured: Option<&str>) -> Deployment {
     entry
 }
 
-fn gateway_embedding(entry: &Deployment, body: &str) -> (HeaderMap, IndexMap<String, JsonValue>) {
+// carried is a row's format text the typed field cannot hold, which merged_request leaves in the passthrough
+fn gateway_embedding(
+    entry: &Deployment,
+    body: &str,
+    carried: Option<&str>,
+) -> (HeaderMap, IndexMap<String, JsonValue>) {
+    let mut request: EmbeddingRequest = serde_json::from_str(body).expect("an embedding request");
+    if let Some(text) = carried {
+        let format = String::from("encoding_format");
+        request.passthrough.insert(format, serde_json::json!(text));
+    }
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: String::from("text-embedding-3-small"),
-        request: serde_json::from_str(body).expect("an embedding request"),
+        request,
     }));
     let prepared = OpenAi
         .prepare(&operation, entry, &catalog())
@@ -353,19 +363,35 @@ fn gateway_embedding(entry: &Deployment, body: &str) -> (HeaderMap, IndexMap<Str
 #[rstest]
 #[case::explicit_format(
     r#"{"input":"a","encoding_format":"base64"}"#,
+    None,
     Some("float"),
     Some("base64")
 )]
-#[case::configured_default(r#"{"input":"a"}"#, Some("base64"), Some("base64"))]
-#[case::configured_text_unchanged(r#"{"input":"a"}"#, Some("Float"), Some("Float"))]
-#[case::none_sentinel(r#"{"input":"a"}"#, Some(" None "), None)]
-#[case::unset_default(r#"{"input":"a"}"#, None, None)]
+#[case::configured_default(r#"{"input":"a"}"#, None, Some("base64"), Some("base64"))]
+#[case::configured_text_unchanged(r#"{"input":"a"}"#, None, Some("Float"), Some("Float"))]
+#[case::none_sentinel(r#"{"input":"a"}"#, None, Some(" None "), None)]
+#[case::unset_default(r#"{"input":"a"}"#, None, None, None)]
+#[case::row_none_shadows_the_default(r#"{"input":"a"}"#, Some(" None "), Some("base64"), None)]
+#[case::row_text_is_sent_as_given(
+    r#"{"input":"a"}"#,
+    Some("binary"),
+    Some("base64"),
+    Some("binary")
+)]
+#[case::empty_row_text_takes_the_default(
+    r#"{"input":"a"}"#,
+    Some(""),
+    Some("base64"),
+    Some("base64")
+)]
 fn the_gateway_embedding_resolves_the_encoding_format(
     #[case] body: &str,
+    #[case] carried: Option<&str>,
     #[case] configured: Option<&str>,
     #[case] expected: Option<&str>,
 ) {
-    let (_headers, sent) = gateway_embedding(&regional_deployment(configured), body);
+    let entry = regional_deployment(configured);
+    let (_headers, sent) = gateway_embedding(&entry, body, carried);
     let format = sent.get("encoding_format").map(|value| {
         let JsonValue::Text(text) = value else {
             panic!("the format is text");
@@ -377,7 +403,7 @@ fn the_gateway_embedding_resolves_the_encoding_format(
 
 #[test]
 fn a_gateway_embedding_without_a_regional_runtime_sends_only_the_requested_format() {
-    let (_headers, sent) = gateway_embedding(&deployment(), r#"{"input":"a"}"#);
+    let (_headers, sent) = gateway_embedding(&deployment(), r#"{"input":"a"}"#, None);
     assert!(!sent.contains_key("encoding_format"));
 }
 
@@ -386,6 +412,7 @@ fn the_gateway_embedding_sends_both_header_maps_as_headers_with_the_extra_map_wi
     let (headers, sent) = gateway_embedding(
         &deployment(),
         r#"{"input":"a","headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","x-extra":"2"},"default_headers":{"x-default":"3"}}"#,
+        None,
     );
     assert_eq!(header(&headers, "x-shared"), Some("extra"));
     assert_eq!(header(&headers, "x-base"), Some("1"));

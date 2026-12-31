@@ -9,13 +9,17 @@ pub(super) mod support;
 use std::sync::Arc;
 
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::embedding::EmbeddingRequest;
+use betterlite_prompts::arguments::json::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
+use serde_json::Number;
 
 use super::call::AdapterComposition;
-use super::{Azure, DeploymentOptions, prepare_with_deployment};
-use crate::operation::{EmbeddingOperation, OperationRequest};
+use super::{Azure, prepare_with_deployment};
+use crate::operation::embedding::{RowOptions, checked_request, merged_request};
+use crate::operation::{EmbeddingOperation, OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedRequest};
 
@@ -72,28 +76,46 @@ fn token_only_deployment() -> Deployment {
     Deployment::from_params(params).expect("the deployment")
 }
 
-fn row_options() -> DeploymentOptions {
-    DeploymentOptions {
+fn row_options() -> RowOptions {
+    RowOptions {
+        headers: Some(support::headers(&[("x-row", "base")])),
+        extra_headers: Some(support::headers(&[
+            ("x-deployment", "1"),
+            ("x-api-key", "row-secret"),
+        ])),
         api_version: Some(String::from("2024-02-01")),
         azure_ad_token: Some(SecretString::from("deployment-token")),
-        extra_headers: Some(support::headers(&[("x-deployment", "1")])),
+        ..RowOptions::default()
     }
 }
 
-async fn deployed_embedding(body: &str, options: DeploymentOptions) -> PreparedChat {
+// the server's order: the row under the call, the parameter check, then the live prepare with the token beside the request
+async fn deployed(
+    body: &str,
+    row: RowOptions,
+) -> (Result<PreparedRequest, OperationError>, String) {
     let adapter = Azure {
         composition: AdapterComposition(Arc::new(support::composition(&[]))),
     };
+    let deployment = token_only_deployment();
+    let given: EmbeddingRequest = serde_json::from_str(body).expect("an embedding request");
+    let (merged, token) = merged_request(&given, row).expect("the row merges");
+    let checked = checked_request(&merged, "azure", &deployment).expect("the params pass");
     let request = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: String::from("embed-up"),
-        request: serde_json::from_str(body).expect("an embedding request"),
+        request: checked,
     }));
-    let deployment = token_only_deployment();
-    let prepared = prepare_with_deployment(&adapter, &request, &deployment, options).await;
+    let printed = format!("{request:?}");
+    let prepared = prepare_with_deployment(&adapter, &request, &deployment, token).await;
+    (prepared, printed)
+}
+
+async fn deployed_embedding(body: &str, row: RowOptions) -> (PreparedChat, String) {
+    let (prepared, printed) = deployed(body, row).await;
     let Ok(PreparedRequest::Embedding(embedding)) = prepared else {
         panic!("the embedding prepares");
     };
-    *embedding
+    (*embedding, printed)
 }
 
 fn sent_header<'chat>(chat: &'chat PreparedChat, name: &str) -> Option<&'chat str> {
@@ -104,12 +126,9 @@ fn sent_header<'chat>(chat: &'chat PreparedChat, name: &str) -> Option<&'chat st
 }
 
 #[tokio::test]
-async fn a_token_only_deployment_sends_its_token_version_and_extra_headers() {
-    let chat = deployed_embedding(
-        r#"{"input":"a","default_headers":{"x-default":"1"}}"#,
-        row_options(),
-    )
-    .await;
+async fn a_token_only_deployment_sends_its_token_version_and_both_header_maps() {
+    let body = r#"{"input":"a","default_headers":{"x-default":"1"}}"#;
+    let (chat, printed) = deployed_embedding(body, row_options()).await;
     assert_eq!(
         chat.http.url.as_str(),
         "https://azure.test/openai/deployments/embed-up/embeddings?api-version=2024-02-01"
@@ -119,36 +138,79 @@ async fn a_token_only_deployment_sends_its_token_version_and_extra_headers() {
         Some("Bearer deployment-token")
     );
     assert_eq!(sent_header(&chat, "api-key"), None);
+    assert_eq!(sent_header(&chat, "x-row"), Some("base"));
     assert_eq!(sent_header(&chat, "x-deployment"), Some("1"));
+    assert_eq!(sent_header(&chat, "x-api-key"), Some("row-secret"));
     assert_eq!(sent_header(&chat, "x-default"), None);
-    let body = support::parse(&chat.http.body);
-    assert_eq!(support::at(&body, "default_headers"), None);
-    assert_eq!(support::at(&body, "extra_headers"), None);
-    assert!(!format!("{chat:?}").contains("deployment-token"));
+    let sent = support::parse(&chat.http.body);
+    assert_eq!(support::at(&sent, "default_headers"), None);
+    assert_eq!(support::at(&sent, "extra_headers"), None);
+    assert_eq!(support::at(&sent, "headers"), None);
+    assert_eq!(support::at(&sent, "azure_ad_token"), None);
+    let debug = format!("{chat:?}");
+    assert!(!debug.contains("deployment-token"), "{debug}");
+    assert!(!debug.contains("row-secret"), "{debug}");
+    assert!(!printed.contains("deployment-token"), "{printed}");
 }
 
 // the router spreads the deployment's litellm_params first, so each argument the call sent replaces the deployment's
 #[tokio::test]
 async fn the_calls_own_version_token_and_extra_headers_replace_the_deployments() {
     let body = r#"{"input":"a","api_version":"2025-01-01","azure_ad_token":"call-token","extra_headers":{"x-call":"2"}}"#;
-    let chat = deployed_embedding(body, row_options()).await;
+    let (chat, printed) = deployed_embedding(body, row_options()).await;
     assert_eq!(chat.http.url.query(), Some("api-version=2025-01-01"));
     assert_eq!(
         sent_header(&chat, "authorization"),
         Some("Bearer call-token")
     );
     assert_eq!(sent_header(&chat, "x-call"), Some("2"));
+    assert_eq!(sent_header(&chat, "x-row"), Some("base"));
     assert_eq!(sent_header(&chat, "x-deployment"), None);
     assert!(!format!("{chat:?}").contains("call-token"));
+    assert!(!printed.contains("call-token"), "{printed}");
+    let sent = support::parse(&chat.http.body);
+    assert_eq!(support::at(&sent, "azure_ad_token"), None);
 }
 
 #[tokio::test]
 async fn a_deployment_without_options_keeps_the_default_version_and_no_token() {
-    let chat = deployed_embedding(r#"{"input":"a"}"#, DeploymentOptions::default()).await;
+    let (chat, _) = deployed_embedding(r#"{"input":"a"}"#, RowOptions::default()).await;
     assert_eq!(
         chat.http.url.query(),
         Some("api-version=2025-02-01-preview")
     );
     assert_eq!(sent_header(&chat, "authorization"), None);
     assert_eq!(sent_header(&chat, "x-deployment"), None);
+}
+
+// get_optional_params_embeddings takes model out of extra_body, and the SDK merges the rest into the JSON
+#[tokio::test]
+async fn an_extra_body_reaches_the_body_without_its_model() {
+    let body = r#"{"input":"a","extra_body":{"model":"other","custom":{"nested":1}}}"#;
+    let (chat, _) = deployed_embedding(body, RowOptions::default()).await;
+    let sent = support::parse(&chat.http.body);
+    let custom = support::at(&sent, "custom").expect("the custom field");
+    assert_eq!(
+        support::at(custom, "nested"),
+        Some(&Json::Number(Number::from(1_u8)))
+    );
+    assert_ne!(support::text_at(&sent, "model"), Some("other"));
+    assert_eq!(support::at(&sent, "extra_body"), None);
+}
+
+#[rstest]
+#[case::count(1025, 1)]
+#[case::bytes(1, 0xF001)]
+#[tokio::test]
+async fn header_maps_over_the_chat_caps_are_refused(#[case] count: usize, #[case] width: usize) {
+    let value = "v".repeat(width);
+    let entries: Vec<String> = (0..count)
+        .map(|index| format!(r#""x-{index}":"{value}""#))
+        .collect();
+    let body = format!(
+        r#"{{"input":"a","extra_headers":{{{}}}}}"#,
+        entries.join(",")
+    );
+    let (prepared, _) = deployed(&body, RowOptions::default()).await;
+    assert!(matches!(prepared, Err(OperationError::Parameters { .. })));
 }

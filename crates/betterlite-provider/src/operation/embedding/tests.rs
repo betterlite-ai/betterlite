@@ -5,10 +5,13 @@ use std::time::Duration;
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
+use betterlite_openai::openai_base_config::Headers;
 use rstest::rstest;
+use secrecy::{ExposeSecret, SecretString};
+use serde_json::json;
 use url::Url;
 
-use super::checked_request;
+use super::{RowOptions, checked_request, merged_request};
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
 
@@ -132,14 +135,141 @@ fn a_dropped_encoding_format_survives_only_on_openai(
 }
 
 #[test]
-fn provider_kwargs_and_litellm_keys_stay_while_null_kwargs_leave() {
+fn provider_kwargs_and_the_header_maps_stay_while_null_and_litellm_kwargs_leave() {
     let given = request(
-        r#"{"input":"a","custom":1,"empty":null,"headers":{"x-a":"1"},"mock_response":[0.5]}"#,
+        r#"{"input":"a","custom":1,"empty":null,"headers":{"x-a":"1"},"extra_headers":{"x-b":"2"},"mock_response":[0.5]}"#,
     );
     let sent = checked_request(&given, "openai", &deployment(NEWER)).unwrap();
-    assert!(sent.passthrough.contains_key("custom"));
+    assert_eq!(sent.passthrough.get("custom"), Some(&json!(1)));
     assert!(sent.passthrough.contains_key("headers"));
-    assert!(sent.passthrough.contains_key("mock_response"));
+    assert!(sent.passthrough.contains_key("extra_headers"));
+    assert!(!sent.passthrough.contains_key("mock_response"));
     assert!(!sent.passthrough.contains_key("empty"));
+    assert!(!sent.passthrough.contains_key("extra_body"));
     assert_eq!(sent.input, given.input);
+}
+
+// main.py hands neither its default_params nor a cache ttl to the provider; only Azure reads api_version itself
+#[rstest]
+#[case::openai("openai", false)]
+#[case::azure("azure", true)]
+fn gateway_options_stay_out_of_the_openai_body(#[case] provider: &str, #[case] kept: bool) {
+    let given = request(r#"{"input":"a","api_version":"2024-02-01","ttl":60}"#);
+    let sent = checked_request(&given, provider, &deployment(NEWER)).unwrap();
+    assert_eq!(sent.passthrough.contains_key("api_version"), kept);
+    assert!(!sent.passthrough.contains_key("ttl"));
+}
+
+// utils.py skips another provider's routing kwargs, and the SDK merges extra_body without the model it removed
+#[rstest]
+#[case::openai("openai")]
+#[case::azure("azure")]
+fn extra_body_flattens_without_its_model_or_foreign_provider_kwargs(#[case] provider: &str) {
+    let given = request(
+        r#"{"input":"a","vertex_project":"p","aws_region_name":"r","custom":true,"extra_body":{"model":"other","nested":{"deep":1}}}"#,
+    );
+    let sent = checked_request(&given, provider, &deployment(NEWER)).unwrap();
+    assert!(!sent.passthrough.contains_key("vertex_project"));
+    assert!(!sent.passthrough.contains_key("aws_region_name"));
+    assert!(!sent.passthrough.contains_key("model"));
+    assert!(!sent.passthrough.contains_key("extra_body"));
+    assert_eq!(sent.passthrough.get("custom"), Some(&json!(true)));
+    assert!(sent.passthrough.contains_key("nested"));
+    assert_eq!(sent.model, None);
+}
+
+fn row() -> RowOptions {
+    RowOptions {
+        dimensions: Some(8),
+        encoding_format: Some(String::from("base64")),
+        headers: Some(Headers::from([(String::from("x-row"), String::from("1"))])),
+        extra_headers: Some(Headers::from([(
+            String::from("x-extra"),
+            String::from("1"),
+        )])),
+        api_version: Some(String::from("2024-02-01")),
+        azure_ad_token: Some(SecretString::from("row-token")),
+    }
+}
+
+#[test]
+fn the_row_fills_what_the_call_left_out() {
+    let (merged, token) =
+        merged_request(&request(r#"{"input":"a","headers":null}"#), row()).unwrap();
+    assert_eq!(merged.dimensions, Some(8));
+    assert_eq!(merged.encoding_format, Some(EncodingFormat::Base64));
+    assert!(merged.passthrough.contains_key("headers"));
+    assert!(merged.passthrough.contains_key("extra_headers"));
+    assert_eq!(
+        merged.passthrough.get("api_version"),
+        Some(&json!("2024-02-01"))
+    );
+    assert_eq!(
+        token.as_ref().map(ExposeSecret::expose_secret),
+        Some("row-token")
+    );
+}
+
+#[test]
+fn the_calls_own_values_win_and_its_token_leaves_the_request() {
+    let body = r#"{"input":"a","dimensions":4,"encoding_format":"float","extra_headers":{"x-call":"2"},"api_version":"2025-01-01","azure_ad_token":"call-token"}"#;
+    let (merged, token) = merged_request(&request(body), row()).unwrap();
+    assert_eq!(merged.dimensions, Some(4));
+    assert_eq!(merged.encoding_format, Some(EncodingFormat::Float));
+    let extra = merged.passthrough.get("extra_headers").unwrap();
+    assert_eq!(extra.get("x-call"), Some(&json!("2")));
+    assert_eq!(extra.get("x-extra"), None);
+    assert_eq!(
+        merged.passthrough.get("api_version"),
+        Some(&json!("2025-01-01"))
+    );
+    assert!(!merged.passthrough.contains_key("azure_ad_token"));
+    assert!(!format!("{merged:?}").contains("call-token"));
+    assert_eq!(
+        token.as_ref().map(ExposeSecret::expose_secret),
+        Some("call-token")
+    );
+}
+
+// a row format the request type cannot hold, such as none, travels as text to main.py's OpenAI format resolution
+#[rstest]
+#[case::none_on_openai("none", "openai", true)]
+#[case::other_on_openai("binary", "openai", true)]
+#[case::none_on_azure("none", "azure", false)]
+fn a_row_format_outside_float_and_base64_travels_as_text(
+    #[case] format: &str,
+    #[case] provider: &str,
+    #[case] kept: bool,
+) {
+    let mut options = RowOptions::default();
+    options.encoding_format = Some(format.to_owned());
+    let (merged, token) = merged_request(&request(r#"{"input":"a"}"#), options).unwrap();
+    assert_eq!(merged.encoding_format, None);
+    assert_eq!(
+        merged.passthrough.get("encoding_format"),
+        Some(&json!(format))
+    );
+    assert!(token.is_none());
+    let sent = checked_request(&merged, provider, &deployment(NEWER)).unwrap();
+    assert_eq!(sent.passthrough.contains_key("encoding_format"), kept);
+}
+
+#[rstest]
+#[case::the_call_names_a_format(r#"{"input":"a","encoding_format":"float"}"#, "none")]
+#[case::the_row_names_a_typed_one(r#"{"input":"a"}"#, "base64")]
+fn no_format_text_is_carried_beside_a_typed_format(#[case] body: &str, #[case] format: &str) {
+    let mut options = RowOptions::default();
+    options.encoding_format = Some(format.to_owned());
+    let (merged, _) = merged_request(&request(body), options).unwrap();
+    assert!(merged.encoding_format.is_some());
+    assert!(!merged.passthrough.contains_key("encoding_format"));
+}
+
+#[test]
+fn a_token_that_is_not_text_is_refused() {
+    merged_request(
+        &request(r#"{"input":"a","azure_ad_token":1}"#),
+        RowOptions::default(),
+    )
+    .unwrap_err();
 }

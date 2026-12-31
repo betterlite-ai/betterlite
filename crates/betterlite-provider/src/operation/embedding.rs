@@ -9,8 +9,10 @@ use betterlite_context::non_default_params::mapper::DropPolicy;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
+use betterlite_openai::openai_base_config::Headers;
 use indexmap::IndexMap;
-use serde::Serialize;
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
 use serde_json::Error as JsonError;
 
 use super::OperationError;
@@ -23,11 +25,75 @@ mod tests;
 const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api_key deployment_id \
     organization base_url default_headers timeout max_retries encoding_format aembedding \
     extra_headers drop_params additional_drop_params allowed_openai_params";
-const CONTROLS: [&str; 3] = [
-    "drop_params",
-    "additional_drop_params",
-    "allowed_openai_params",
+// the call options each transport reads itself; any other kwarg reaches the body only through what the mapping returned
+const OPENAI_TRANSPORT: [&str; 3] = ["headers", "extra_headers", "encoding_format"];
+const AZURE_TRANSPORT: [&str; 7] = [
+    "api_base",
+    "api_key",
+    "api_version",
+    "timeout",
+    "max_retries",
+    "headers",
+    "extra_headers",
 ];
+// the request's own fields, which neither a returned kwarg nor a flattened extra_body replaces
+const TYPED: [&str; 5] = ["model", "input", "dimensions", "user", "encoding_format"];
+
+// The model_list entry's embedding options; router.py spreads them under the call's kwargs, so a key the call sent wins.
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct RowOptions {
+    #[serde(skip_serializing)]
+    pub dimensions: Option<u32>,
+    #[serde(skip_serializing)]
+    pub encoding_format: Option<String>,
+    pub headers: Option<Headers>,
+    pub extra_headers: Option<Headers>,
+    pub api_version: Option<String>,
+    #[serde(skip)]
+    pub azure_ad_token: Option<SecretString>,
+}
+
+// The call's azure_ad_token leaves the request here, so no Debug print of the operation carries it.
+pub fn merged_request(
+    request: &EmbeddingRequest,
+    row: RowOptions,
+) -> Result<(EmbeddingRequest, Option<SecretString>), OperationError> {
+    let spread = serde_json::to_value(&row).map_err(|source| OperationError::Encode { source })?;
+    let mut merged = request.clone();
+    let token = merged.passthrough.shift_remove("azure_ad_token");
+    let given: Option<String> = token.map(convert).transpose()?.flatten();
+    merged.dimensions = merged.dimensions.or(row.dimensions);
+    let typed = match row.encoding_format.as_deref() {
+        Some("float") => Some(EncodingFormat::Float),
+        Some("base64") => Some(EncodingFormat::Base64),
+        Some(_) | None => None,
+    };
+    // a row format the typed field cannot hold, such as none, still reaches main.py's format resolution as text
+    if merged.encoding_format.is_none()
+        && typed.is_none()
+        && let Some(text) = &row.encoding_format
+    {
+        let wire =
+            serde_json::to_value(text).map_err(|source| OperationError::Encode { source })?;
+        merged
+            .passthrough
+            .insert(String::from("encoding_format"), wire);
+    }
+    merged.encoding_format = merged.encoding_format.or(typed);
+    for (name, value) in spread.as_object().into_iter().flatten() {
+        // a null in the call takes the row's value, as an absent one does
+        let unset = merged
+            .passthrough
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+            .is_null();
+        if unset && !value.is_null() {
+            merged.passthrough.insert(name.clone(), value.clone());
+        }
+    }
+    Ok((merged, given.map(SecretString::from).or(row.azure_ad_token)))
+}
 
 // get_optional_params_embeddings' named arguments, which locals() adds over the kwargs
 #[derive(Serialize)]
@@ -53,13 +119,12 @@ pub fn checked_request(
     let kwargs: Params = convert(&fields)?;
     let excluded: Vec<&str> = EXCLUDED.split_whitespace().collect();
     let special = filter_out_litellm_params(&kwargs, &excluded);
-    let mut passed = special.clone();
-    passed.extend(convert::<_, Params>(NamedArguments {
+    let passed: Params = convert(NamedArguments {
         model: &deployment.model,
         user: request.user.as_deref(),
         dimensions: request.dimensions,
         encoding_format: request.encoding_format,
-    })?);
+    })?;
     let returned = embedding_optional_params(&ParamsRequest {
         model: &deployment.model,
         custom_llm_provider: provider,
@@ -76,34 +141,28 @@ pub fn checked_request(
         supported: None,
     })
     .map_err(|error| params_error(error, &deployment.model))?;
-    Ok(sent_request(request, provider, &special, &returned))
+    sent_request(request, provider, returned)
 }
 
-// The call keeps what the mapping returned; a provider kwarg it kept may sit inside extra_body, which the SDK flattens.
+// The body takes the values the mapping returned, then its extra_body over them, as the SDK merges extra_body into the JSON.
 fn sent_request(
     request: &EmbeddingRequest,
     provider: &str,
-    special: &Params,
-    returned: &Params,
-) -> EmbeddingRequest {
-    let extra = match returned.get("extra_body") {
-        Some(JsonValue::Object(fields)) => Some(fields),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Text(_)
-            | JsonValue::Array(_),
-        )
-        | None => None,
+    mut returned: Params,
+) -> Result<EmbeddingRequest, OperationError> {
+    let transport: &[&str] = if provider == "azure" {
+        &AZURE_TRANSPORT
+    } else {
+        &OPENAI_TRANSPORT
     };
     let mut sent = request.clone();
-    sent.passthrough.retain(|name, _value| {
-        !CONTROLS.contains(&name.as_str())
-            && (!special.contains_key(name)
-                || returned.contains_key(name)
-                || extra.is_some_and(|fields| fields.contains_key(name)))
-    });
+    sent.passthrough
+        .retain(|name, _value| transport.contains(&name.as_str()));
+    let extra: Params = returned
+        .remove("extra_body")
+        .map(convert)
+        .transpose()?
+        .unwrap_or_default();
     sent.dimensions = request
         .dimensions
         .filter(|_| returned.contains_key("dimensions"));
@@ -117,7 +176,14 @@ fn sent_request(
             .encoding_format
             .filter(|_| returned.contains_key("encoding_format"));
     }
-    sent
+    for (name, value) in returned.into_iter().chain(extra) {
+        if !TYPED.contains(&name.as_str()) {
+            let wire =
+                serde_json::to_value(value).map_err(|source| OperationError::Encode { source })?;
+            sent.passthrough.insert(name, wire);
+        }
+    }
+    Ok(sent)
 }
 
 // UnsupportedParamsError is a 400 naming the parameter; the other failures keep their cause.

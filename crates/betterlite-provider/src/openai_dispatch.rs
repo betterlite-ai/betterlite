@@ -281,7 +281,12 @@ fn embedding_request(
     let body = EmbeddingBody {
         model: &embedding.model,
         request: &embedding.request,
-        explicit_format: None,
+        // a row's format text the typed field cannot hold, which merged_request carried here
+        explicit_format: embedding
+            .request
+            .passthrough
+            .get("encoding_format")
+            .and_then(|value| value.as_str()),
         configured_format: configured,
         headers: headers.as_ref(),
         client_model: embedding.request.model.clone(),
