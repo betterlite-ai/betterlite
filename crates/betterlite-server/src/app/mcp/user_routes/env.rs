@@ -1,6 +1,7 @@
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::result;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -34,11 +35,11 @@ impl Rows {
     }
 }
 
-type EnvResult<T> = Result<T, UserEnvVarsError>;
+type Result<T, E = UserEnvVarsError> = result::Result<T, E>;
 
 #[async_trait]
 impl UserEnvVarsStore for Rows {
-    async fn get_user_env_vars(&self, user_id: &str, server_id: &str) -> EnvResult<UserEnvVars> {
+    async fn get_user_env_vars(&self, user_id: &str, server_id: &str) -> Result<UserEnvVars> {
         let store = self.env_store()?;
         store.get_user_env_vars(user_id, server_id).await
     }
@@ -47,7 +48,7 @@ impl UserEnvVarsStore for Rows {
         &self,
         user_id: &str,
         server_ids: &[String],
-    ) -> EnvResult<BTreeMap<String, UserEnvVars>> {
+    ) -> Result<BTreeMap<String, UserEnvVars>> {
         let store = self.env_store()?;
         store.get_user_env_vars_bulk(user_id, server_ids).await
     }
@@ -58,14 +59,14 @@ impl UserEnvVarsStore for Rows {
         server_id: &str,
         updates: &UserEnvVars,
         allowed_names: &BTreeSet<String>,
-    ) -> EnvResult<UserEnvVars> {
+    ) -> Result<UserEnvVars> {
         let store = self.env_store()?;
         store
             .merge_user_env_vars(user_id, server_id, updates, allowed_names)
             .await
     }
 
-    async fn delete_user_env_vars(&self, user_id: &str, server_id: &str) -> EnvResult<()> {
+    async fn delete_user_env_vars(&self, user_id: &str, server_id: &str) -> Result<()> {
         let store = self.env_store()?;
         store.delete_user_env_vars(user_id, server_id).await
     }
