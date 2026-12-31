@@ -51,6 +51,7 @@ pub(super) mod studio;
 pub(super) mod transport;
 mod vertex;
 use self::transport::Clients;
+use self::vertex::search_credentials;
 
 use super::registry::Stores;
 use crate::pre_call::route_type::RouteType;
@@ -203,7 +204,7 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     let mut registry = Some(&stores.registry);
     let vertex = if matches!(tag, Tag::Vertex | Tag::VertexSearchAPI) {
         if route == RouteType::VectorStoreSearch {
-            data.search_credentials(stores)?;
+            search_credentials(&mut data, stores)?;
             registry = None;
         }
         let backend = if tag == Tag::Vertex { Backend::Rag } else { Backend::Discovery };

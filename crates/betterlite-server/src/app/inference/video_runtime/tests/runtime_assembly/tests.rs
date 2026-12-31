@@ -72,7 +72,10 @@ async fn shared_router(#[case] kind: VideoCallKind, #[case] body: &str) {
     let shared = router_calls(&state).unwrap();
     assert!(Arc::ptr_eq(&runtime.generic, &shared.generic));
     assert!(runtime.view.model_names_has("cinema"));
-    assert_eq!(runtime.resolve("fixed").unwrap().as_deref(), Some("cinema"));
+    assert_eq!(
+        runtime.resolve_model_name("fixed").unwrap().as_deref(),
+        Some("cinema")
+    );
     let hooks = Arc::new(RecordingProxyHooks::default());
     install_hooks_service(
         &state.shared.proxy_logging,
