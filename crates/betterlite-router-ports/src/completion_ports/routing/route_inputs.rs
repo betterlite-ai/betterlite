@@ -71,7 +71,7 @@ pub(super) async fn prepared_route<'route>(
     active: Active,
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
-    let facts = adapter.route_facts(&snapshot, selection).await;
+    let facts = route_facts(adapter, &snapshot, selection).await;
     let (prompt_messages, prompt_kwargs) = if shape.synchronous {
         (None, None)
     } else {
@@ -262,17 +262,15 @@ fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
         })
 }
 
-impl RoutingAdapter {
-    async fn route_facts(
-        &self,
-        snapshot: &DeploymentCatalog,
-        selection: &Selection<'_>,
-    ) -> RequestFacts {
-        let mut facts = routing_helpers::facts_for(selection, selection.3);
-        if self.config.enable_pre_call_checks && !facts.compaction_pending {
-            facts.input_token_count =
-                routing_helpers::pre_call_tokens(&self.config, snapshot, selection, &facts).await;
-        }
-        facts
+async fn route_facts(
+    adapter: &RoutingAdapter,
+    snapshot: &DeploymentCatalog,
+    selection: &Selection<'_>,
+) -> RequestFacts {
+    let mut facts = routing_helpers::facts_for(selection, selection.3);
+    if adapter.config.enable_pre_call_checks && !facts.compaction_pending {
+        facts.input_token_count =
+            routing_helpers::pre_call_tokens(&adapter.config, snapshot, selection, &facts).await;
     }
+    facts
 }
