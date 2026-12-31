@@ -1,4 +1,5 @@
 use betterlite_error::envelope::WireField;
+use betterlite_error::error::metadata::ErrorMetadata;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 
@@ -76,23 +77,27 @@ pub fn generic_failure(error: GenericError) -> MessagesCallError {
     answer
 }
 
-// Audio routes use getattr(..., "None") only for attributes that the exception lacks.
 pub(crate) fn audio_failure(error: GenericError) -> MessagesCallError {
     let metadata = error.class().metadata();
     let mut answer = generic_failure(error);
     if let MessagesCallError::Call(call) = &mut answer {
-        if metadata.error_type == WireField::MISSING {
-            call.error_type = Some("None".to_owned());
-        }
-        let cooled = call
-            .error_type
-            .as_deref()
-            .is_some_and(|kind| ROUTER_RATE_LIMIT_TYPES.contains(&kind));
-        if cooled || metadata.param == WireField::MISSING {
-            call.param = Some("None".to_owned());
-        }
+        audio_fields(call, &metadata);
     }
     answer
+}
+
+// Audio routes use getattr(..., "None") only for attributes that the exception lacks.
+fn audio_fields(call: &mut CallFailure, metadata: &ErrorMetadata) {
+    let cooled = call
+        .error_type
+        .as_deref()
+        .is_some_and(|kind| ROUTER_RATE_LIMIT_TYPES.contains(&kind));
+    if cooled || metadata.param == WireField::MISSING {
+        call.param = Some("None".to_owned());
+    }
+    if metadata.error_type == WireField::MISSING {
+        call.error_type = Some("None".to_owned());
+    }
 }
 
 // An event the stream could not produce ends it with its text, as LiteLLM's iterator raises it.
