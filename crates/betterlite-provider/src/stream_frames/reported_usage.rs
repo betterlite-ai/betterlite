@@ -60,13 +60,16 @@ impl Default for Accumulator {
 
 impl Accumulator {
     #[must_use]
-    pub fn new<M: Serialize>(
+    pub fn new<M>(
         include_usage: bool,
         messages: &M,
         header: Option<Decimal>,
         limit: usize,
         provider: Option<Provider>,
-    ) -> Self {
+    ) -> Self
+    where
+        M: Serialize,
+    {
         let decoded = serde_json::to_value(messages).and_then(serde_json::from_value);
         Self {
             wrapper: provider.map(|source| match source {
