@@ -81,12 +81,15 @@ where
         }
     }
 
-    async fn process<E: Send + Sync>(
+    async fn process<E>(
         &mut self,
         source: SseChunk,
         queue: &ClientQueue<E>,
         registry: &StreamRegistry,
-    ) -> Step {
+    ) -> Step
+    where
+        E: Send + Sync,
+    {
         self.logging.record_first_chunk();
         let chunk = match (&mut self.http, source) {
             (Some(http), SseChunk::Bytes(bytes)) => {
