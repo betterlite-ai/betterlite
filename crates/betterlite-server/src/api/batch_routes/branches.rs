@@ -1,8 +1,12 @@
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_create_route::text_of;
+use betterlite_core::api::batch_provider_cancel::BatchProviderCancelInput;
+use betterlite_core::api::batch_provider_cancel::service::BatchProviderCancel;
 use betterlite_core::api::batch_read_routes::BatchReadIds;
 use betterlite_core::api::batch_read_routes::input::batch_id_from_file_id;
 use betterlite_core::api::batch_route_support::runner::DATABASE_REQUIRED_MESSAGE;
+use betterlite_core::api::batch_routes::cancel_input;
 use betterlite_core::api::batch_routes::{
     BatchCancelPlan, BatchCancelProviders, MODEL_OPERATION_CONTEXT, plan, routed_cancel_data,
 };
@@ -16,11 +20,13 @@ use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_calls::{BatchCall, RouterBatchCalls};
 use betterlite_sdk::router_call_contract::GenericOutcome;
+use chrono::Utc;
+use std::sync::Arc;
 
 use super::Call;
 use crate::api::batch_create_route::answer::split_answer;
 use crate::api::batch_create_route::failure::{detail_error, raised};
-use crate::api::batch_create_route::provider::generic_status;
+use crate::api::batch_create_route::provider::{batch_transport, generic_status};
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::api::vector_file_resolution::{header_text, last_query_value};
 
@@ -155,18 +161,32 @@ async fn by_provider(
     let route = call.route;
     data.shift_remove(PROVIDER);
     data.shift_remove("batch_id");
+    let mut request = route
+        .access
+        .provider_args(call.front.principal, provider, data.clone())?;
     route
         .access
-        .apply_team(data, call.front.principal, provider)?;
-    route.access.unservable(data, requested, &call.not_found)?;
+        .unservable(request.key.as_ref(), requested, &call.not_found)?;
     // CancelBatchRequest(batch_id=batch_id, **data): the cancel gets the id back, the hooks' data keeps it out
-    let mut request = data.clone();
     let batch_id = Json::Text(call.front.batch_id.to_owned());
-    request.insert(String::from("batch_id"), batch_id);
-    let cancelled = Box::pin(route.provider.cancel(&request, provider)).await;
-    let batch = cancelled.map_err(|error| raised(&error, error.status()))?;
+    request.fields.insert(String::from("batch_id"), batch_id);
+    let mut input =
+        cancel_input(&request.fields, provider).map_err(|error| raised(&error, None))?;
+    if let BatchProviderCancelInput::Cancel(target) = &mut input {
+        target.params.api_key = request.key;
+    }
+    let limits = ApiLimits::default();
+    let service = BatchProviderCancel {
+        clock: Arc::new(|| Utc::now().timestamp()),
+        dispatch: batch_transport(&route.server, limits),
+        limits,
+        settings: route.server.config.sections.batch_provider_cancel.clone(),
+        secrets: route.server.shared.live_secrets.clone(),
+    };
+    let cancelled = Box::pin(service.run(&input)).await;
+    let answer = cancelled.map_err(|error| raised(&error, error.status()))?;
     Ok(BatchCancelled {
-        batch,
+        batch: answer.batch,
         hidden: JsonMap::new(),
     })
 }

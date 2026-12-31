@@ -17,6 +17,7 @@ use google_cloud_auth::credentials::{AccessTokenCredentials, Builder};
 use google_cloud_auth::errors::CredentialsError;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
+use tokio::task::{JoinError, JoinSet};
 
 use crate::gcs_client::gcs_storage_auth::STORAGE_ENDPOINT;
 use crate::gcs_client::gcs_storage_auth::caching_key_behaviors::{
@@ -31,6 +32,10 @@ const CLOUD_PLATFORM_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platfo
 
 #[derive(Debug, Error)]
 pub enum AuthError {
+    #[error("the credential loader stopped before returning a result")]
+    Stopped,
+    #[error("the credential loader failed")]
+    Worker(#[source] JoinError),
     #[error("the vertex credentials file could not be read")]
     Read(#[source] io::Error),
     #[error("the vertex credentials could not be read by the Google auth SDK")]
@@ -58,26 +63,35 @@ pub struct GoogleCloudAuth {
 }
 
 impl GoogleCloudAuth {
-    fn credentials_for(
+    async fn credentials_for(
         &self,
-        key: &CredentialKey,
-        supplied: Option<&SecretString>,
+        key: CredentialKey,
+        supplied: Option<SecretString>,
     ) -> Result<AccessTokenCredentials, AuthError> {
         let cached = self
             .credentials
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
+            .get(&key)
             .cloned();
         if let Some(credentials) = cached {
             return Ok(credentials);
         }
-        let built = build_credentials(supplied)?;
-        self.credentials
+        // The Google SDK also probes and reads files when resolving application defaults.
+        let mut loader = JoinSet::new();
+        loader.spawn_blocking(move || build_credentials(supplied.as_ref()));
+        let built = loader
+            .join_next()
+            .await
+            .ok_or(AuthError::Stopped)?
+            .map_err(AuthError::Worker)??;
+        Ok(self
+            .credentials
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), built.clone());
-        Ok(built)
+            .entry(key)
+            .or_insert(built)
+            .clone())
     }
 }
 
@@ -135,7 +149,7 @@ impl VertexAuth for GoogleCloudAuth {
         request: EnsureAccessToken,
     ) -> Result<AccessToken, AuthError> {
         let key = CredentialKey(vertex_instance_key(request.credentials.as_ref()));
-        let credentials = self.credentials_for(&key, request.credentials.as_ref())?;
+        let credentials = self.credentials_for(key, request.credentials).await?;
         let token = credentials.access_token().await.map_err(AuthError::Token)?;
         Ok(AccessToken {
             token: SecretString::from(token.token),
