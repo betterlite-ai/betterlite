@@ -47,18 +47,16 @@ pub struct PreparedCall {
 }
 // Provider parameters and raw kwargs can both contain credentials at any depth.
 impl fmt::Debug for PreparedOptionalParams {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("PreparedOptionalParams")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedOptionalParams")
             .field("params", &self.params.keys().collect::<Vec<_>>())
             .field("dropped_fields", &self.dropped_fields)
             .finish()
     }
 }
 impl fmt::Debug for PreparedCall {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("PreparedCall")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedCall")
             .field("kwargs", &self.kwargs.keys().collect::<Vec<_>>())
             .field("options", &self.options)
             .finish_non_exhaustive()
