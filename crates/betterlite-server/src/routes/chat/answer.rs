@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::app::inference::chat_stream::guardrail_headers;
 use crate::app::inference::success_logging::chat_reply;
 
+use super::blocked::Asked;
 use super::failed_call::hook_failed;
 use super::failure::internal_failure;
 use super::headers::success_headers;
@@ -57,7 +58,8 @@ pub(super) async fn completion_response(
     match outcome {
         Ok(answered) => (response_headers, Json(answered)).into_response(),
         Err(error) => {
-            let failed = hook_failed(error, &stepped, &prepared.request, call, Some(deployment));
+            let asked = Asked::from(&prepared.request);
+            let failed = hook_failed(error, &stepped, asked, call, Some(deployment));
             Box::pin(failed).await
         }
     }

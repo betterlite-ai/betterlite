@@ -5,7 +5,6 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_logging::logging_failure::FailureReport;
-use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::files::stream::flatten_headers;
@@ -20,7 +19,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallError;
 use crate::state::ServerState;
 
-use super::blocked::hook_answer;
+use super::blocked::{Asked, hook_answer};
 use super::call_hooks::CallFailure;
 use super::call_hooks::failure::{exception_response, failure_call_id};
 use super::failure::{DispatchRaised, dispatch_failure, raised};
@@ -38,20 +37,14 @@ pub(super) async fn call_failed(
 ) -> Response {
     let Some(step) = prepared.stepped.as_ref() else {
         return match failure {
-            CallFailure::Hook(error) => hook_answer(error, &prepared.request, call),
+            CallFailure::Hook(error) => hook_answer(error, Asked::from(&prepared.request), call),
             CallFailure::Call(error) => dispatch_failure(error, call, Some(deployment)),
         };
     };
     match failure {
         CallFailure::Hook(error) => {
-            Box::pin(hook_failed(
-                error,
-                step,
-                &prepared.request,
-                call,
-                Some(deployment),
-            ))
-            .await
+            let asked = Asked::from(&prepared.request);
+            Box::pin(hook_failed(error, step, asked, call, Some(deployment))).await
         }
         CallFailure::Call(error) => Box::pin(logged_failure(error, step, call, deployment)).await,
     }
@@ -88,7 +81,7 @@ async fn logged_failure(
 pub(super) async fn hook_failed(
     error: ProxyHookError,
     step: &Stepped,
-    request: &ChatRequest,
+    request: Asked<'_>,
     call: &CallContext<'_>,
     deployment: Option<&ChatDeployment>,
 ) -> Response {
