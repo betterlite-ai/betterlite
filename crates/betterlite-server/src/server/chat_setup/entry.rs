@@ -131,11 +131,14 @@ impl EntrySections {
 }
 
 // get_llm_provider runs once per deployment, with the custom_llm_provider its entry declares
-pub(super) fn resolve_entry<C: DeploymentContext>(
+pub(super) fn resolve_entry<C>(
     inputs: &EntryInputs<'_, C>,
     deployment: &ModelDeployment,
     sections: EntrySections,
-) -> Result<ChatDeployment, ChatSetupError> {
+) -> Result<ChatDeployment, ChatSetupError>
+where
+    C: DeploymentContext,
+{
     let custom_llm_provider = sections.custom_llm_provider.as_deref();
     let mut chat = ChatDeployment::resolve_with(
         deployment,
@@ -229,12 +232,15 @@ impl RowInputs {
         lookup(&self.context(&snapshot, &names, &self.environment))
     }
 
-    pub(crate) fn context<'call, E: ?Sized>(
+    pub(crate) fn context<'call, E>(
         &'call self,
         snapshot: &'call Arc<CatalogSnapshot>,
         names: &'call BTreeSet<String>,
         environment: &'call E,
-    ) -> ResolutionContext<'call, E> {
+    ) -> ResolutionContext<'call, E>
+    where
+        E: ?Sized,
+    {
         ResolutionContext {
             catalog: &snapshot.catalog,
             known_model_names: names,
@@ -257,12 +263,15 @@ impl RowInputs {
         })
     }
 
-    pub(crate) fn resolve_sections<C: DeploymentContext>(
+    pub(crate) fn resolve_sections<C>(
         &self,
         deployment: &ModelDeployment,
         sections: EntrySections,
         resolution: &C,
-    ) -> Result<ChatDeployment, RowError> {
+    ) -> Result<ChatDeployment, RowError>
+    where
+        C: DeploymentContext,
+    {
         let inputs = EntryInputs {
             defaults: &self.defaults,
             resolution,

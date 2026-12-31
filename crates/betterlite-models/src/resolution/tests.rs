@@ -132,12 +132,15 @@ fn lookup_provider_names(
     assert_eq!(reader.asked.into_inner().unwrap(), expected);
 }
 
-fn context<'context, E: ?Sized>(
+fn context<'context, E>(
     catalog: &'context ModelCatalog,
     known: &'context BTreeSet<String>,
     custom: &'context BTreeSet<String>,
     environment: &'context E,
-) -> ResolutionContext<'context, E> {
+) -> ResolutionContext<'context, E>
+where
+    E: ?Sized,
+{
     ResolutionContext {
         catalog,
         known_model_names: known,

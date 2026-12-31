@@ -14,11 +14,14 @@ pub(super) struct EndpointMatch {
 }
 
 // Ports get_llm_provider lines 260-409: the first matching registered endpoint decides the provider.
-pub(super) fn resolve<E: EnvironmentLookup + ?Sized>(
+pub(super) fn resolve<E>(
     api_base: &str,
     request: &ResolutionRequest<'_>,
     context: &ResolutionContext<'_, E>,
-) -> Result<Option<EndpointMatch>, ResolutionError> {
+) -> Result<Option<EndpointMatch>, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     let Some(endpoint) = ENDPOINTS
         .iter()
         .copied()
@@ -48,12 +51,15 @@ pub(super) fn resolve<E: EnvironmentLookup + ?Sized>(
     })
 }
 
-fn known_branch<E: EnvironmentLookup + ?Sized>(
+fn known_branch<E>(
     endpoint: &str,
     api_base: &str,
     request: &ResolutionRequest<'_>,
     environment: &E,
-) -> Option<(EndpointProvider, Option<SecretString>)> {
+) -> Option<(EndpointProvider, Option<SecretString>)>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     if let Some((_, provider, names)) = ENV_BRANCHES.iter().find(|(name, ..)| *name == endpoint) {
         let api_key = environment.endpoint_key(request.api_key, names);
         return Some((*provider, api_key));

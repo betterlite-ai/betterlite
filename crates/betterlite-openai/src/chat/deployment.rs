@@ -134,12 +134,15 @@ impl ChatDeployment {
     }
 
     #[rustfmt::skip]
-    pub fn resolve_with<C: DeploymentContext>(
+    pub fn resolve_with<C>(
         deployment: &ModelDeployment,
         defaults: &OpenAiDefaults,
         custom_llm_provider: Option<&str>,
         context: &C,
-    ) -> Result<Self, DeploymentError> {
+    ) -> Result<Self, DeploymentError>
+    where
+        C: DeploymentContext,
+    {
         let params = &deployment.litellm_params;
         let model_name = &deployment.model_name;
         let litellm_model = params.model.clone().unwrap_or_default();

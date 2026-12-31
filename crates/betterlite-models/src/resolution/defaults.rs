@@ -16,12 +16,15 @@ use super::{
 };
 
 // LiteLLM's _get_openai_compatible_provider_info: the two default tables split one if/elif chain.
-pub(super) fn resolve<E: EnvironmentLookup + ?Sized>(
+pub(super) fn resolve<E>(
     identity: ProviderIdentity,
     model: String,
     request: &ResolutionRequest<'_>,
     context: &ResolutionContext<'_, E>,
-) -> Result<ResolvedModel, ResolutionError> {
+) -> Result<ResolvedModel, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     let provider = match &identity {
         ProviderIdentity::Known(provider) => *provider,
         ProviderIdentity::Anyscale | ProviderIdentity::Custom(_) => {

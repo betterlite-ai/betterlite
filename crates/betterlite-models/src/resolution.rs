@@ -156,10 +156,13 @@ impl CatalogTables {
 }
 
 // Ports get_llm_provider lines 158-551: B209 classifies the declaration and this composes the defaults.
-pub fn resolve<E: EnvironmentLookup + ?Sized>(
+pub fn resolve<E>(
     request: &ResolutionRequest<'_>,
     context: &ResolutionContext<'_, E>,
-) -> Result<ResolvedModel, ResolutionError> {
+) -> Result<ResolvedModel, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     let classification = classify_prefix(&PrefixClassificationInput {
         model: request.model,
         // An empty declaration names no provider, matching LiteLLM's falsy check on custom_llm_provider.
@@ -210,12 +213,15 @@ fn unchanged(
     }
 }
 
-fn unresolved<E: EnvironmentLookup + ?Sized>(
+fn unresolved<E>(
     model: String,
     custom_llm_provider: Option<String>,
     request: &ResolutionRequest<'_>,
     context: &ResolutionContext<'_, E>,
-) -> Result<ResolvedModel, ResolutionError> {
+) -> Result<ResolvedModel, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     if let Some((prefix, rest)) = model.split_once('/')
         && context.custom_providers.contains(prefix)
     {
