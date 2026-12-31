@@ -1,6 +1,6 @@
 pub(crate) mod tests;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
@@ -108,20 +108,16 @@ impl OwnCallLogging {
         Ok(Self::handle(state))
     }
 
-    // wrapper_async writes the call id into the kwargs, so the SDK dispatch logs under the state's id instead of making its own
+    // wrapper_async writes a uuid4 into kwargs that carry no id, so the SDK dispatch logs under the state's id instead of making its own
     pub(crate) fn start_dispatch(
         &self,
         arguments: &mut RequestMap,
     ) -> Result<LoggingHandle, OwnCallLoggingError> {
-        let handle = self.start(arguments)?;
-        let call_id = handle
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .litellm_call_id
-            .clone();
-        arguments.insert(CALL_ID.to_owned(), Json::Text(call_id));
-        Ok(handle)
+        if !matches!(arguments.get(CALL_ID), Some(Json::Text(_))) {
+            let fresh = Uuid::new_v4().to_string();
+            arguments.insert(CALL_ID.to_owned(), Json::Text(fresh));
+        }
+        self.start(arguments)
     }
 
     // only base_process_llm_request arms deferral, and no post-call hook runs for these calls to release one
