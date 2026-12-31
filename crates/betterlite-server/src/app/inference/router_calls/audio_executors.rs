@@ -8,18 +8,22 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
+use betterlite_core::api::speech_chat_bridge::response::completion_cost;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::provider::Provider;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::generic_attempts::ExecutorCallbacks;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater as _};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
+use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use self::handoff::UploadHandoff;
@@ -106,6 +110,7 @@ impl GenericCallExecutor for AudioExecutor {
             vertex_mint: &self.mint,
             cache: &self.cache,
             headers: OnceLock::new(),
+            completion: OnceLock::new(),
         };
         let start = self.clock.now();
         let reply = self.invoke(&provider, deployment, &mut request).await?;
@@ -181,7 +186,11 @@ impl AudioExecutor {
                     deployment.api_key.clone_from(&input.api_key);
                 }
                 let speech = provider.speech(&deployment, input);
-                let served = Box::pin(speech).await.map_err(failed)?;
+                let mut served = Box::pin(speech).await.map_err(failed)?;
+                served.response_cost = self
+                    .completion_cost(provider, request)
+                    .await
+                    .or(served.response_cost);
                 let headers = provider.headers.get().cloned();
                 Ok(Answer::Speech(served, headers, media))
             }
@@ -201,6 +210,32 @@ impl AudioExecutor {
             }
             other => Err(GenericError::UnknownCallType(other.to_owned())),
         }
+    }
+}
+
+impl AudioExecutor {
+    // LiteLLM bills a Gemini speech call as the chat completion the bridge ran
+    async fn completion_cost(
+        &self,
+        provider: &ProviderCall<'_, ServerState>,
+        request: &GenericRequest,
+    ) -> Option<Decimal> {
+        let chat = provider.completion.get()?;
+        let now = self.clock.now();
+        let update = MetadataUpdate {
+            logging: None,
+            call_type: "acompletion",
+            model: text_field(&request.args, "model"),
+            request: &request.args,
+            times: CallTimes {
+                start: now,
+                end: now,
+            },
+            answer: Some(chat),
+        };
+        let mut hidden = JsonObject::new();
+        self.metadata.update(Some(&mut hidden), update).await;
+        completion_cost(&hidden)
     }
 }
 

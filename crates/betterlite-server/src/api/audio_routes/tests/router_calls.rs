@@ -69,7 +69,7 @@ model_list:
     (state, routes)
 }
 
-fn price(response: &Response) -> Decimal {
+pub(super) fn price(response: &Response) -> Decimal {
     let value = response.headers()[COST].to_str().unwrap();
     value
         .parse()
@@ -605,6 +605,9 @@ model_list:
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(response.headers()["llm_provider-x-request-id"], "limited");
     assert_eq!(response.headers()["x-ratelimit-remaining-requests"], "0");
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["type"], "throttling_error");
+    assert!(body["error"]["param"].is_null());
     let runtime = state.token_limits.as_ref().unwrap();
     let delay = runtime
         .cooldowns
@@ -616,6 +619,35 @@ model_list:
         assert!(sent[0].body.contains("name=\"diarize\"\r\n\r\ntrue"));
         assert!(!sent[0].body.contains("_betterlite_"));
     }
+}
+
+#[rstest]
+#[case::bad_request("400 Bad Request", 400, None)]
+#[case::server_error("500 Internal Server Error", 500, Some("internal_server_error"))]
+#[tokio::test]
+async fn router_native_failure_fields(
+    #[case] status: &str,
+    #[case] code: u16,
+    #[case] kind: Option<&str>,
+) {
+    let upstream = serve_each(vec![reply(status, &[], r#"{"message":"broken"}"#)]).unwrap();
+    let source = format!(
+        "general_settings: {{master_key: sk-test}}
+router_settings: {{num_retries: 0}}
+model_list:
+  - model_name: tts
+    litellm_params: {{model: mistral/voxtral-mini-tts-2603, api_key: key, api_base: 'http://{}'}}",
+        upstream.address
+    );
+    let state = state_for(&config_with(&source, &[]));
+    assert!(install_router(&state, false));
+    let routes = router(state, Router::new(), Router::new());
+    let request = authenticated_request(SPEECH, AUTH);
+    let response = routes.oneshot(request).await.unwrap();
+    assert_eq!(response.status().as_u16(), code);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["type"].as_str(), kind);
+    assert!(body["error"]["param"].is_null());
 }
 
 fn one_second_wav() -> Vec<u8> {

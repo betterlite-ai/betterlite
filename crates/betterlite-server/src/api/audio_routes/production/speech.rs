@@ -86,6 +86,7 @@ pub(super) async fn speech<Context>(
         server: state,
         deployment,
         headers: &provider.headers,
+        completion: &provider.completion,
     };
     let audio = invoke(&completions, target, request, &context, &wire).await?;
     Ok(served(audio, deployment, eden))

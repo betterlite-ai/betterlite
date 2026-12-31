@@ -10,9 +10,11 @@ use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFuture, VertexEntry,
 };
 use rstest::rstest;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
+use super::router_calls::price;
 use super::support::{authenticated_request, body_bytes, config_with};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
@@ -245,7 +247,7 @@ impl VertexChatDispatch for Gemini {
             assert_eq!(messages[0]["role"], "user");
             assert_eq!(messages[0]["content"], "hello");
             Ok(VertexChatAnswer::Complete {
-                body: br#"{"id":"chat","object":"chat.completion","created":1,"model":"gemini-2.5-flash-preview-tts","choices":[{"index":0,"message":{"role":"assistant","audio":{"data":"AAEC"}}}]}"#.to_vec(),
+                body: br#"{"id":"chat","object":"chat.completion","created":1,"model":"gemini-2.5-flash-preview-tts","choices":[{"index":0,"message":{"role":"assistant","audio":{"data":"AAEC"}}}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}}"#.to_vec(),
                 headers: http::HeaderMap::new(),
             })
         })
@@ -267,6 +269,8 @@ async fn router_vertex_gemini_bridge() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["x-litellm-model-id"], "secondary");
     assert_eq!(response.headers()["content-type"], "audio/wav");
+    // 4 prompt tokens at 5e-07 and 3 completion tokens at 1e-05
+    assert_eq!(price(&response), Decimal::new(32, 6));
     let wav = body_bytes(response).await;
     assert!(wav.starts_with(b"RIFF"));
     assert_eq!(&wav[44..], &[0_u8, 1, 2]);

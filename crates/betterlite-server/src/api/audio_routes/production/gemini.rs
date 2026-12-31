@@ -30,6 +30,7 @@ pub(super) struct GeminiCompletions<'call> {
     pub(super) server: &'call ServerState,
     pub(super) deployment: &'call ChatDeployment,
     pub(super) headers: &'call OnceLock<ResponseHeaders>,
+    pub(super) completion: &'call OnceLock<Json>,
 }
 
 fn internal(message: &str) -> SpeechCallError {
@@ -139,6 +140,9 @@ impl SpeechCompletions for GeminiCompletions<'_> {
         let body = self.dispatch(&vertex).await?;
         let response: ChatResponse =
             serde_json::from_slice(&body).map_err(|error| internal(&error.to_string()))?;
+        let completion: Json =
+            serde_json::from_slice(&body).map_err(|error| internal(&error.to_string()))?;
+        self.completion.get_or_init(|| completion);
         Ok(SpeechCompletionOutput::Response(Box::new(
             SpeechCompletionAnswer {
                 response,

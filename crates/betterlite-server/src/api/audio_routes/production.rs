@@ -68,6 +68,8 @@ pub(crate) struct ProviderCall<'call, Context> {
     pub(crate) vertex_mint: &'call CredentialCache,
     pub(crate) cache: &'call CacheStepSlot,
     pub(crate) headers: OnceLock<ResponseHeaders>,
+    // the chat completion a Gemini speech call ran, priced in place of the speech input
+    pub(crate) completion: OnceLock<Json>,
     pub(crate) index: Option<usize>,
     pub(crate) shared_base: bool,
 }

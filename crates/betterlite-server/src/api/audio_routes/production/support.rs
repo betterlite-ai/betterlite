@@ -193,6 +193,7 @@ impl<Context: AudioContext> ProductionCalls<Context> {
             vertex_mint: &self.vertex_mint,
             cache: &self.cache,
             headers: OnceLock::new(),
+            completion: OnceLock::new(),
         };
         Ok((provider, row))
     }

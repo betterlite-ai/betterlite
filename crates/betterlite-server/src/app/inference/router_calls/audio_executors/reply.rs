@@ -200,6 +200,9 @@ fn classify(exception: ProxyException, headers: Option<&ResponseHeaders>) -> Err
     facts.status_code_is_synthesized =
         status == 500 && headers.is_none() && matches!(exception.error_type.as_str(), "" | "None");
     let mapped = status_error_class(&facts, &exception.message, "audio", None, None);
+    // generic_failure fills a missing type and param with the text None, which no provider body carried
+    let kind = Some(exception.error_type).filter(|name| !matches!(name.as_str(), "" | "None"));
+    let param = exception.param.filter(|name| name != "None");
     let Some(mut class) = mapped.filter(|kind| !matches!(kind, ErrorClass::Api(_))) else {
         return ErrorClass::Api(Box::new(ApiDetails {
             status,
@@ -209,25 +212,25 @@ fn classify(exception: ProxyException, headers: Option<&ResponseHeaders>) -> Err
                 provider: None,
                 max_retries: None,
                 num_retries: None,
-                body_type: Some(exception.error_type),
-                body_param: exception.param,
+                body_type: kind,
+                body_param: param,
                 body_code: exception.openai_code,
             },
         }));
     };
     set_class_message(&mut class, exception.message);
     if let ErrorClass::BadRequest(details) = &mut class {
-        details.body_type = Some(exception.error_type);
-        details.body_param = exception.param;
+        details.body_type = kind;
+        details.body_param = param;
         details.body_code = exception.openai_code;
         return class;
     }
     if let ErrorClass::InternalServer(context) = &mut class {
-        context.body_param = exception.param;
+        context.body_param = param;
         return class;
     }
     if let ErrorClass::RateLimit(limit) = &mut class {
-        limit.context.body_param = exception.param;
+        limit.context.body_param = param;
     }
     class
 }
