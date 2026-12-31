@@ -87,11 +87,6 @@ fn concurrent_uploads_with_the_same_call_id_stay_separate() {
     drop(second);
     assert_eq!(*uploads.get(&first.key).unwrap(), "first");
     drop(first);
-    assert!(
-        uploads
-            .get("shared")
-            .unwrap_err()
-            .to_string()
-            .contains("upload")
-    );
+    let missing = uploads.get("shared").unwrap_err();
+    assert!(missing.to_string().contains("upload"), "{missing}");
 }

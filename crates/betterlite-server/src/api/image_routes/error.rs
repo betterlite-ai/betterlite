@@ -11,6 +11,7 @@ use betterlite_error::proxy_exception::{
 };
 use betterlite_openai::image_edits::error::ImageEditError;
 use betterlite_openai::image_generation::reply::ImageReplyError;
+use std::collections::BTreeMap;
 
 use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
@@ -115,12 +116,16 @@ pub(super) fn destination_failure(error: &RequestDestinationError) -> ImageRoute
 
 pub(super) fn generation_failure(error: &MessagesCallError) -> ImageRouteFailure {
     let status = error.status();
-    // ProxyException can change the HTTP status from the message after the error type is chosen.
     let exception = ProxyException::new(ProxyExceptionInit {
         message: error.to_string(),
+        error_type: String::new(),
+        param: None,
         code: ExceptionCode::Status(i64::from(status)),
-        ..ProxyExceptionInit::default()
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
     });
+    // ProxyException can change the HTTP status from the message after the error type is chosen.
     let mut failure = provider_failure(status, exception.message);
     failure.status = exception.code.parse().unwrap_or(500);
     if let MessagesCallError::Call(raised) = error {
