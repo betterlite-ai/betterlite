@@ -20,6 +20,7 @@ use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_types::RouterCallType;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 
 use super::TIMED_OUT;
@@ -37,9 +38,9 @@ use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 use tokio::sync::OnceCell;
 
-pub(crate) const SEARCH: &str = "avector_store_search";
-pub(crate) const CREATE: &str = "avector_store_create";
-pub(crate) const UPDATE: &str = "avector_store_update";
+pub(crate) const SEARCH: RouterCallType = RouterCallType::AvectorStoreSearch;
+pub(crate) const CREATE: RouterCallType = RouterCallType::AvectorStoreCreate;
+pub(crate) const UPDATE: RouterCallType = RouterCallType::AvectorStoreUpdate;
 
 type NamedExecutor = (String, Arc<dyn GenericCallExecutor>);
 
@@ -93,7 +94,7 @@ pub(crate) fn vector_store_executors(
             metadata: Arc::clone(&metadata),
             clock: Arc::clone(&clock),
         });
-        (String::from(name), executor)
+        (String::from(name.as_str()), executor)
     }))
 }
 

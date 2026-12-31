@@ -13,8 +13,8 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
-use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::{Answer, Engine, Executor};
+use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
 
 use super::blocked_model;
 use crate::api::vector_search_routes::router_port::{CREATE, SEARCH, UPDATE, VectorStoreRouter};
@@ -113,7 +113,7 @@ pub(crate) fn vector_store_router(state: &Arc<ServerState>) -> Arc<dyn VectorSto
             batch: built.batch,
             // Both plans read the same catalog. Neither calls the generic messages dispatcher.
             routing: Some(router_routing(
-                SEARCH,
+                SEARCH.as_str(),
                 Arc::clone(&state.shared.router),
                 built.generic,
             )),
@@ -148,59 +148,51 @@ impl VectorStoreRouter for RouterVectorStores {
         data: Object,
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
-        self.router.get()?;
-        let (calls, mut args) = match self.prepare(CREATE, &data, input) {
-            Ok(prepared) => prepared,
-            Err(error) => return Some(Err(error)),
-        };
-        // Bind the group separately so it cannot overwrite the deployment model in the SDK kwargs.
-        let model = match args.shift_remove(MODEL) {
-            None | Some(Json::Null) => None,
-            Some(Json::Text(name)) => Some(name),
-            Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-                return Some(Err(GenericError::from(FailureCause::Argument {
-                    key: String::from(MODEL),
-                    expected: "a string",
-                })));
-            }
-        };
-        let result = Box::pin(calls.batch.avector_store_create(model.as_deref(), args)).await;
-        Some(result.and_then(json_answer))
+        self.call(CREATE, &data, input).await
     }
 }
 
 impl RouterVectorStores {
     async fn call(
         &self,
-        route: &str,
+        route: RouterCallType,
         data: &Object,
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        let (calls, args) = match self.prepare(route, data, input) {
-            Ok(prepared) => prepared,
-            Err(error) => return Some(Err(error)),
-        };
-        // The table installs the embedding executor only for search.
-        let result = Box::pin(calls.call_types.call(route, args)).await;
-        Some(result.and_then(json_answer))
+        Some(self.execute(route, data, input).await.and_then(json_answer))
     }
 
-    fn prepare(
+    async fn execute(
         &self,
-        route: &str,
+        route: RouterCallType,
         data: &Object,
         input: &MessagesRouteInput,
-    ) -> Result<(&VectorCalls, RequestMap), GenericError> {
+    ) -> Answer {
         let calls = self
             .calls
             .as_ref()
             .map_err(|error| plain_error(&error.to_string()))?;
         let mut args: RequestMap = converted(data)?;
         if let Some(routing) = calls.routing.as_deref() {
-            Self::apply_plan(route, routing, input, &mut args)?;
+            Self::apply_plan(route.as_str(), routing, input, &mut args)?;
         }
-        Ok((calls, args))
+        if route != CREATE {
+            // The table installs the embedding executor only for search.
+            return Box::pin(calls.call_types.call(route.as_str(), args)).await;
+        }
+        // Create binds the group separately so it cannot overwrite the deployment model.
+        let model = match args.shift_remove(MODEL) {
+            None | Some(Json::Null) => None,
+            Some(Json::Text(name)) => Some(name),
+            Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+                return Err(GenericError::from(FailureCause::Argument {
+                    key: String::from(MODEL),
+                    expected: "a string",
+                }));
+            }
+        };
+        Box::pin(calls.batch.avector_store_create(model.as_deref(), args)).await
     }
 
     fn apply_plan(
