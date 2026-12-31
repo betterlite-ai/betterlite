@@ -6,7 +6,7 @@ use betterlite_core::api::realtime_http_calls::call::{
     CallCommon, ClientSecretCall, TranscriptionSessionCall,
 };
 use betterlite_core::api::realtime_http_calls::error::RealtimeHttpCallsError;
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_error::error::ErrorClass;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
@@ -24,20 +24,24 @@ use betterlite_provider::api::realtime_http_transport::error::RealtimeHttpError;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::app::inference::google_sdk_call::converted;
 
 use super::dispatch::{DispatchFailure, ServerDispatch};
 use super::errors::Raised;
 use super::hooks::JsonObject;
 use super::state::RouteState;
 
+#[derive(Deserialize)]
 pub(crate) struct Chosen {
+    #[serde(rename = "model")]
     pub(crate) litellm_model: String,
     pub(crate) api_base: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) api_version: Option<String>,
+    #[serde(rename = "timeout")]
     pub(crate) timeout_seconds: Option<f64>,
 }
 
@@ -137,48 +141,13 @@ async fn send_operation(
     .map_err(call_raised)
 }
 
-pub(crate) fn choose(state: &RouteState, model: &str, route_type: &str) -> Result<Chosen, Raised> {
-    let deployment = pick_deployment(&state.server.executor, model).map_err(|_error| {
-        let missing = ProxyModelNotFoundError::new(
-            route_endpoint(route_type).unwrap_or(route_type),
-            model,
-            true,
-        );
-        Raised::Other {
-            message: missing.detail.error,
-            status: Some(400_u16),
-        }
-    })?;
-    let entry = state.server.config.model_list.iter().find(|found| {
-        found.model_name == deployment.model_group
-            && found.litellm_params.model.as_deref().unwrap_or_default() == deployment.litellm_model
-    });
-    Ok(Chosen {
-        litellm_model: deployment.litellm_model.clone(),
-        api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
-        api_key: deployment.api_key.clone(),
-        api_version: entry.and_then(|found| found.litellm_params.api_version.clone()),
-        timeout_seconds: entry.and_then(|found| found.litellm_params.timeout),
-    })
-}
+impl TryFrom<&JsonObject> for Chosen {
+    type Error = ErrorClass;
 
-// The router's session rewrite: only a session that already names a model takes the deployment's
-pub(crate) fn forwarded_session(data: &JsonObject, chosen: &Chosen) -> Option<Json> {
-    match data.get("session") {
-        Some(Json::Object(fields)) => {
-            let mut forwarded = fields.clone();
-            if forwarded.contains_key("model") {
-                forwarded.insert(
-                    String::from("model"),
-                    Json::Text(chosen.litellm_model.clone()),
-                );
-            }
-            Some(Json::Object(forwarded))
-        }
-        Some(
-            value @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)),
-        ) => Some(value.clone()),
-        None => None,
+    fn try_from(data: &JsonObject) -> Result<Self, Self::Error> {
+        let mut chosen: Self = converted(data)?;
+        chosen.api_base = chosen.api_base.filter(|base| !base.is_empty());
+        Ok(chosen)
     }
 }
 

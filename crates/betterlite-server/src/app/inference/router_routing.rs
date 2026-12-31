@@ -1,4 +1,5 @@
 pub mod failure;
+pub(crate) mod realtime;
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
@@ -38,7 +40,12 @@ const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
-    generic: Arc<RouterGeneric>,
+    backend: Backend,
+}
+
+enum Backend {
+    Generic(Arc<RouterGeneric>),
+    Realtime(Arc<RouterCallTypes>),
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -51,7 +58,7 @@ pub fn router_routing(
     Arc::new(RouterRouting {
         route_type,
         views: RouterViews { handle: router },
-        generic,
+        backend: Backend::Generic(generic),
     })
 }
 
@@ -146,11 +153,15 @@ impl MessagesRouting for RouterRouting {
             }),
             caller: None,
         };
-        let outcome = self
-            .generic
-            .dispatch_generic_call_type(self.route_type, request, &scope)
-            .await
-            .map_err(generic_failure)?;
+        let outcome = match &self.backend {
+            Backend::Realtime(table) => Box::pin(table.call(self.route_type, request)).await,
+            Backend::Generic(generic) => {
+                generic
+                    .dispatch_generic_call_type(self.route_type, request, &scope)
+                    .await
+            }
+        }
+        .map_err(generic_failure)?;
         routed(outcome)
     }
 
