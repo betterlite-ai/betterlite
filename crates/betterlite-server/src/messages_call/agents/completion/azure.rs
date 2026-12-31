@@ -1,4 +1,4 @@
-use super::{Arc, Authorized, CallableTokenProvider, EntraTokens, Handle, SecretString};
+use super::{Arc, Authorized, BTreeMap, CallableTokenProvider, EntraTokens, Handle, SecretString};
 use crate::redis_cloud_auth::{azure_http::AzureHttp, azure_runtime::ProductionClock};
 use crate::shared_ports::secrets::azure::ProductionAzureTokens;
 use betterlite_azure::azure_client_secret::SecretResolver;
@@ -19,11 +19,12 @@ impl SecretResolver for Authorized {
     }
 }
 impl Authorized {
-    fn grant(&self, audience: &str, fields: &[(&str, &str)]) -> Token<'_> {
+    fn credential(&self, kind: Kind) -> BTreeMap<String, String> {
         let mut environment = self.environment.clone();
-        for (key, value) in fields {
-            environment.insert((*key).to_owned(), (*value).to_owned());
-        }
+        environment.insert("AZURE_CREDENTIAL".to_owned(), kind.as_str().to_owned());
+        environment
+    }
+    fn grant(&self, audience: &str, environment: BTreeMap<String, String>) -> Token<'_> {
         let tokens = ProductionAzureTokens { environment };
         let scope = audience.to_owned();
         (self.provider)(EntraTokens { tokens, scope })
@@ -31,31 +32,30 @@ impl Authorized {
 }
 impl CredentialSources for Authorized {
     fn client_secret(&self, record: &ClientSecretRecord) -> Source<'_> {
-        let kind = Kind::ClientSecretCredential.as_str();
-        let fields: [(&str, &str); 4] = [
-            ("AZURE_CREDENTIAL", kind),
-            ("AZURE_CLIENT_ID", &record.client_id),
-            ("AZURE_TENANT_ID", &record.tenant_id),
-            ("AZURE_CLIENT_SECRET", record.client_secret.expose_secret()),
-        ];
-        Ok(self.grant(&record.scope, &fields))
+        let mut env = self.credential(Kind::ClientSecretCredential);
+        env.insert("AZURE_CLIENT_ID".to_owned(), record.client_id.clone());
+        env.insert("AZURE_TENANT_ID".to_owned(), record.tenant_id.clone());
+        let secret = record.client_secret.expose_secret().to_owned();
+        env.insert("AZURE_CLIENT_SECRET".to_owned(), secret);
+        Ok(self.grant(&record.scope, env))
     }
     fn username_password(&self, record: &UsernamePasswordRecord) -> Source<'_> {
-        let kind = Kind::UsernamePasswordCredential.as_str();
-        let fields: [(&str, &str); 4] = [
-            ("AZURE_CREDENTIAL", kind),
-            ("AZURE_CLIENT_ID", &record.client_id),
-            ("AZURE_USERNAME", &record.username),
-            ("AZURE_PASSWORD", record.password.expose_secret()),
-        ];
-        Ok(self.grant(&record.scope, &fields))
+        // Only the environment link reads password fields. A host tenant would select its secret or certificate first.
+        let mut env = self.credential(Kind::DefaultAzureCredential);
+        env.remove("AZURE_TENANT_ID");
+        let filter = "environmentcredential".to_owned();
+        env.insert("AZURE_TOKEN_CREDENTIALS".to_owned(), filter);
+        env.insert("AZURE_CLIENT_ID".to_owned(), record.client_id.clone());
+        env.insert("AZURE_USERNAME".to_owned(), record.username.clone());
+        let password = record.password.expose_secret().to_owned();
+        env.insert("AZURE_PASSWORD".to_owned(), password);
+        Ok(self.grant(&record.scope, env))
     }
     fn sdk_refresh(&self, scope: &str) -> Source<'_> {
-        Ok(self.grant(scope, &[]))
+        Ok(self.grant(scope, self.environment.clone()))
     }
     fn default_credential<'a>(&'a self, scope: &'a str) -> Option<Token<'a>> {
-        let kind = Kind::DefaultAzureCredential.as_str();
-        Some(self.grant(scope, &[("AZURE_CREDENTIAL", kind)]))
+        Some(self.grant(scope, self.credential(Kind::DefaultAzureCredential)))
     }
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
         let http = AzureHttp {

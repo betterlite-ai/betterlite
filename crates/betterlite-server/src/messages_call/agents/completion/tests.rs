@@ -1,13 +1,13 @@
 #![cfg(test)]
 
 use super::{
-    Authorized, Options, RegisteredA2aAgent, RegistryInput, resolve_agent_config,
-    validate_environment,
+    Authorized, EntraResolver as _, Options, RegisteredA2aAgent, RegistryInput,
+    resolve_agent_config, validate_environment,
 };
 use crate::routes::tests::{empty_config, state_for};
 use betterlite_azure::credentials::source::{CallableTokenProvider, ProviderFailure, TokenReply};
 use betterlite_foundry::credentials::AZURE_AI_AGENTS_SCOPE;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -52,4 +52,34 @@ async fn agent_client_secret_grant() {
     let wire = validate_environment(&headers, config.api_key.as_ref());
     assert_eq!(wire["Authorization"], "Bearer issued");
     assert_eq!(wire["X-Agent"], "hello");
+}
+
+#[tokio::test]
+async fn agent_password_grant() {
+    let params = r#"{"client_id":"agent","azure_username":"user","azure_password":"pass","azure_scope":"custom/.default"}"#;
+    let resolver = Authorized {
+        agent: RegisteredA2aAgent {
+            agent_card_params: Options::new(),
+            litellm_params: serde_json::from_str(params).unwrap(),
+        },
+        server: state_for(&empty_config()),
+        environment: BTreeMap::from([
+            ("AZURE_TENANT_ID".to_owned(), "host-tenant".to_owned()),
+            ("AZURE_CLIENT_SECRET".to_owned(), "host-secret".to_owned()),
+            ("AZURE_TOKEN_CREDENTIALS".to_owned(), "prod".to_owned()),
+        ]),
+        provider: |tokens| {
+            assert_eq!(tokens.scope, "custom/.default");
+            let env = tokens.tokens.environment;
+            assert_eq!(env["AZURE_CREDENTIAL"], "DefaultAzureCredential");
+            assert_eq!(env["AZURE_TOKEN_CREDENTIALS"], "environmentcredential");
+            assert!(!env.contains_key("AZURE_TENANT_ID"));
+            assert_eq!(env["AZURE_CLIENT_ID"], "agent");
+            assert_eq!(env["AZURE_USERNAME"], "user");
+            assert_eq!(env["AZURE_PASSWORD"], "pass");
+            Arc::new(Controlled)
+        },
+    };
+    let token = resolver.token(&resolver.agent.litellm_params).unwrap();
+    assert_eq!(token.expose_secret(), "issued");
 }
