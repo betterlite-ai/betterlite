@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
-use tokio::runtime::Builder;
 
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::embedding::EmbeddingInput;
@@ -11,7 +10,7 @@ use crate::gateway_provider_dispatch::chat::OPENROUTER_DEFAULT_API_BASE;
 use crate::gateway_provider_dispatch::context::DispatchSettings;
 use crate::gateway_provider_dispatch::embedding::dispatch;
 
-use super::support::{Fixture, object, secret, secret_text};
+use super::support::{Fixture, object, runtime, secret, secret_text};
 
 pub(super) fn call() -> EmbeddingCall {
     EmbeddingCall {
@@ -32,8 +31,7 @@ pub(super) fn resolve(
     call: &EmbeddingCall,
     fixture: &Fixture,
 ) -> EmbeddingCall {
-    let runtime = Builder::new_current_thread().build().unwrap();
-    runtime
+    runtime()
         .block_on(dispatch(
             provider,
             call,
@@ -58,9 +56,8 @@ fn resolved_key(
 #[case::cohere(ProviderId::Cohere)]
 fn dispatch_leaves_other_embedding_providers_alone(#[case] provider: ProviderId) {
     let fixture = Fixture::new();
-    let runtime = Builder::new_current_thread().build().unwrap();
     assert!(
-        runtime
+        runtime()
             .block_on(dispatch(
                 provider,
                 &call(),
@@ -152,7 +149,7 @@ fn openrouter_embedding_defaults_the_base_and_adds_the_referer_headers() {
 
 #[test]
 fn openrouter_embedding_headers_read_the_environment_and_the_request_wins() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     fixture.set("OR_SITE_URL", "https://or.example");
     fixture.set("OR_APP_NAME", "or-app");
     let mut request = call();
@@ -175,7 +172,7 @@ fn openrouter_embedding_headers_read_the_environment_and_the_request_wins() {
 
 #[test]
 fn vercel_embedding_resolves_the_base_and_reads_the_oidc_token_last() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     fixture.set("VERCEL_AI_GATEWAY_API_BASE", "http://env");
     fixture.set("VERCEL_AI_GATEWAY_API_KEY", "sk-vercel");
     fixture.set("VERCEL_OIDC_TOKEN", "oidc");
