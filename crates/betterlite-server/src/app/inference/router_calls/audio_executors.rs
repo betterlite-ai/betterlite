@@ -2,12 +2,14 @@ pub(super) mod clients;
 pub(crate) mod handoff;
 mod reply;
 
+use std::slice;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Backend};
 use betterlite_provider::provider::Provider;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::generic_attempts::ExecutorCallbacks;
@@ -23,7 +25,7 @@ use uuid::Uuid;
 use self::handoff::UploadHandoff;
 use self::reply::{Answer, failure};
 use super::error::RouterCallsError;
-use super::{CallExecutors, RouterSeam, deployment_target};
+use super::{CallExecutors, RouterSeam};
 use crate::api::audio_routes::calls::{TranscriptionCallInput, text_field};
 use crate::api::audio_routes::production::ProviderCall;
 use crate::api::audio_routes::speech::speech_input;
@@ -34,7 +36,7 @@ use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::RouterPortError;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
 use crate::proxy_router::handle::RouterHandle;
-use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
+use crate::server::chat_setup::vertex_embedding::{apply_pins, vertex_credential_cache};
 use crate::state::ServerState;
 
 pub(crate) const MEDIA_KEY: &str = "_litellm_audio_key";
@@ -43,10 +45,10 @@ pub(crate) const TRANSCRIPTION: &str = "atranscription";
 
 pub(crate) struct AudioExecutor {
     state: Weak<ServerState>,
-    pub(super) picker: Arc<ChatTarget>,
+    picker: Arc<ChatTarget>,
     limit: usize,
     cache: CacheStepSlot,
-    mint: CredentialCache,
+    pub(super) mint: CredentialCache,
     metadata: AttemptMetadata,
     clock: Arc<dyn WrapperClock>,
     pub(crate) handoff: UploadHandoff,
@@ -55,6 +57,7 @@ pub(crate) struct AudioExecutor {
 pub(super) fn audio_executors(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
+    picker: Arc<ChatTarget>,
 ) -> Result<(Arc<AudioExecutor>, CallExecutors), RouterCallsError> {
     let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
     let clock: Arc<dyn WrapperClock> = Arc::new(Runtime {
@@ -62,7 +65,7 @@ pub(super) fn audio_executors(
     });
     let audio = Arc::new(AudioExecutor {
         state: Arc::downgrade(state),
-        picker: deployment_target(state, seam),
+        picker,
         limit: seam.calls.executor.client.limits.body_bytes,
         cache: Arc::default(),
         mint: vertex_credential_cache(state),
@@ -121,7 +124,7 @@ impl AudioExecutor {
     ) -> Result<(ChatDeployment, bool), GenericError> {
         let args = &mut request.args;
         let pick = |params: &RequestMap| self.picker.pick(params).map_err(|error| error.class);
-        let deployment = pick(args)?;
+        let mut deployment = pick(args)?;
         // The router removes caller URLs before merging the selected row's parameters.
         let shared = text_field(args, "api_base").is_some_and(|base| !base.is_empty())
             && !deployment.api_base.is_empty();
@@ -134,15 +137,23 @@ impl AudioExecutor {
                 args.shift_remove("api_key");
                 args.shift_remove("extra_headers");
             }
-            // Native adapters dispatch on the qualified deployment model, outside SpeechDispatch.
-            let native = switch
-                .filter(|name| matches!(*name, "mistral" | "vertex_ai" | "openai"))
-                .map(|name| Json::Text(format!("{name}/{}", deployment.litellm_model)));
+            let native = matches!(
+                switch,
+                Some("mistral" | "vertex_ai" | "vertex_ai_beta" | "openai")
+            );
             args.extend(fields);
-            if let Some(model) = native {
-                args.insert("model".to_owned(), model);
+            if native {
                 args.insert("_betterlite_startup_index".to_owned(), Json::Null);
-                return Ok((pick(args)?, shared));
+                deployment = pick(args)?;
+            }
+        }
+        // ChatTarget already qualifies custom providers once, even on a bare deployment model.
+        if let Backend::Unsupported { model } = &deployment.provider {
+            deployment.litellm_model.clone_from(model);
+            if matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta") {
+                let mut pins = VertexPins::default();
+                pins.deployments.push(PinParams(args.clone()));
+                apply_pins(slice::from_mut(&mut deployment), &pins);
             }
         }
         Ok((deployment, shared))

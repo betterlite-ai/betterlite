@@ -17,6 +17,7 @@ use betterlite_vertex::token_cache::state::TokenState;
 use super::{EMBED_CONFIG, installed, json_request, proxy_seam};
 use crate::app::inference::router_calls::audio_executors::handoff::UploadHandoff;
 use crate::app::inference::router_calls::audio_executors::{AudioExecutor, audio_executors};
+use crate::app::inference::router_calls::cache_executor;
 
 #[tokio::test]
 async fn audio_executors_use_startup_id() {
@@ -35,7 +36,9 @@ async fn audio_executors_use_startup_id() {
     litellm_params: {{model: openai/tts-1, api_key: second-key, api_base: 'http://{}/v1'}}",
         upstream.address
     ));
-    let (_audio, entries) = audio_executors(&state, &proxy_seam(&state).unwrap()).unwrap();
+    let seam = proxy_seam(&state).unwrap();
+    let (_, picker) = cache_executor(&state, &seam);
+    let (_audio, entries) = audio_executors(&state, &seam, picker).unwrap();
     let [(speech, executor), (transcription, _)] = entries.as_slice() else {
         panic!("expected both audio executors");
     };
@@ -63,7 +66,9 @@ async fn audio_executors_use_startup_id() {
 #[tokio::test]
 async fn audio_executors_missing_upload() {
     let state = installed(EMBED_CONFIG);
-    let (audio, _entries) = audio_executors(&state, &proxy_seam(&state).unwrap()).unwrap();
+    let seam = proxy_seam(&state).unwrap();
+    let (_, picker) = cache_executor(&state, &seam);
+    let (audio, _entries) = audio_executors(&state, &seam, picker).unwrap();
     let result = audio
         .call(GenericRequest {
             call_type: "atranscription".to_owned(),

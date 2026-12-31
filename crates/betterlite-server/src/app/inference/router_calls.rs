@@ -25,7 +25,6 @@ use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
-use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
@@ -148,12 +147,19 @@ fn assemble(
     unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     unwrapped.extend(decisions_executors(&decisions));
-    let (audio, media) = audio_executors(state, seam)?;
+    let (embedding, picker) = cache_executor(state, seam);
+    let (audio, media) = audio_executors(state, seam, picker)?;
     unwrapped.extend(media);
     let listed = attempt_executors(unwrapped, executors, &attempt_logging(state, seam)?);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
-    let (generic, agents) = generic_and_agents(state, &ports, listed.clone(), &assembled.summary)?;
-    let embedding = cache_executor(state, seam, &audio.picker);
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic.clone(), listed.clone())
+            .map_err(RouterCallsError::Executors)?,
+    );
+    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
+    assembled.summary.bind_generic(&generic);
+    let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
+        .map_err(RouterCallsError::Agents)?;
     let semantic = single_calls(
         &ports,
         vec![(String::from("aembedding"), Arc::clone(&embedding))],
@@ -175,57 +181,36 @@ fn assemble(
     })
 }
 
-fn generic_and_agents(
-    state: &Arc<ServerState>,
-    ports: &CallPorts,
-    executors: CallExecutors,
-    summary: &RouterSummary,
-) -> Result<(Arc<RouterGeneric>, GoogleAgents), RouterCallsError> {
-    let generic = Arc::new(
-        RouterGeneric::new(ports.generic.clone(), executors)
-            .map_err(RouterCallsError::Executors)?,
-    );
-    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    summary.bind_generic(&generic);
-    let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
-        .map_err(RouterCallsError::Agents)?;
-    Ok((generic, agents))
-}
-
-fn deployment_target(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<ChatTarget> {
-    let rows = Arc::new(RowInputs::new(
-        seam.config,
-        state.shared.environment.clone(),
-        Arc::clone(&seam.calls.executor.model_cost),
-        Arc::clone(state.embedding_runtimes().azure),
-    ));
-    Arc::new(ChatTarget {
-        client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
-        rows,
-        leg: Leg::Async,
-    })
-}
-
 fn cache_executor(
     state: &ServerState,
     seam: &RouterSeam<'_>,
-    picker: &Arc<ChatTarget>,
-) -> Arc<dyn GenericCallExecutor> {
+) -> (Arc<dyn GenericCallExecutor>, Arc<ChatTarget>) {
     let executor = &seam.calls.executor;
     let runtimes = state.embedding_runtimes();
-    let direct = DirectEmbedding::new(state, Arc::clone(&picker.rows));
-    let deployments = Arc::clone(picker);
+    let rows = Arc::new(RowInputs::new(
+        seam.config,
+        state.shared.environment.clone(),
+        Arc::clone(&executor.model_cost),
+        Arc::clone(runtimes.azure),
+    ));
+    let direct = DirectEmbedding::new(state, Arc::clone(&rows));
+    let deployments = Arc::new(ChatTarget {
+        client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
+        rows,
+        leg: Leg::Async,
+    });
     let calls = embedding_calls(
         Arc::clone(executor),
         state.shared.cache_reinit.deps.vertex.clone(),
         runtimes,
     );
-    Arc::new(CacheEmbedding {
+    let cache = Arc::new(CacheEmbedding {
         gateway: calls,
-        deployments,
+        deployments: Arc::<ChatTarget>::clone(&deployments),
         direct,
         redactor: Arc::clone(&state.redactor),
-    })
+    });
+    (cache, deployments)
 }
 
 fn single_calls(

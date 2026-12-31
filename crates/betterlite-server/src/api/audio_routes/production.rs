@@ -91,11 +91,12 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             let server = state.ok_or_else(|| unsupported(deployment))?;
             return speech::speech(server, call, deployment, index, &route).await;
         }
-        if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
+        let qualified = deployment.litellm_model.as_str();
+        if let Some(("vertex_ai" | "vertex_ai_beta", model)) = qualified.split_once('/') {
             let server = state.ok_or_else(|| unsupported(deployment))?;
             return vertex::speech(server, deployment, model, call, self.vertex_mint).await;
         }
-        let voxtral = deployment.litellm_model.strip_prefix("mistral/");
+        let voxtral = qualified.strip_prefix("mistral/");
         if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
             let request = SpeechRequest {
                 model,
