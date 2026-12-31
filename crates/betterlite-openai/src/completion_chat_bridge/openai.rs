@@ -45,7 +45,7 @@ pub async fn prepare<Supports>(
     supports: Supports,
 ) -> Result<(), ParameterError>
 where
-    Supports: Fn(Option<&str>) -> Option<Vec<String>>,
+    Supports: Fn(Option<&str>) -> Option<Vec<String>> + Send + Sync,
 {
     let hint = request.passthrough.shift_remove("base_model");
     let base = hint.as_ref().and_then(Value::as_str);
@@ -136,7 +136,7 @@ async fn parameter_lists<Supports>(
     supports: &Supports,
 ) -> (Vec<String>, Vec<String>)
 where
-    Supports: Fn(Option<&str>) -> Option<Vec<String>>,
+    Supports: Fn(Option<&str>) -> Option<Vec<String>> + Sync,
 {
     let reasoned = reasoning_params(config, config.model).await;
     let hinted = match base {
