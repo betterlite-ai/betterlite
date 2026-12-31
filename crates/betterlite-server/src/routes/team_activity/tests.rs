@@ -380,19 +380,24 @@ async fn token_and_session_recovery_follow_live_reader_health() {
         r#"INSERT INTO "LiteLLM_UserTable" (user_id, user_email) VALUES ('member', 'SIDE@example.org');
            INSERT INTO "LiteLLM_VerificationToken" (token, key_alias, metadata)
            VALUES ('token', 'SIDE-alias', '{"tags":["active"]}');
+           INSERT INTO "LiteLLM_DeletedVerificationToken" (id, token, user_id, key_alias)
+           VALUES ('old', 'deleted', '', 'SIDE-old');
            INSERT INTO "LiteLLM_DailyUserSpend" (id, user_id, date, api_key, model, updated_at)
            VALUES ('active', 'wrong', '2026-07-01', 'token', '', NOW()),
+                  ('old', 'SIDE-owner', '2026-07-01', 'deleted', '', NOW()),
                   ('cli', 'wrong', '2026-07-01', 'cli-session-member', '', NOW())"#,
     )
     .await;
     let repository = activity_repository(&pair.stores);
     let digest = hash_token("token");
     let session = "cli-session-member";
-    let keys = BTreeSet::from(["token".to_owned(), session.to_owned(), digest.clone()]);
+    let keys = BTreeSet::from(["token", session, digest.as_str(), "deleted"].map(str::to_owned));
     let replica = repository.key_metadata(&keys, None).await.unwrap();
     assert_eq!(replica["token"].tags, ["active"]);
     assert!(replica["token"].key_exists);
     assert!(replica["token"].user_id.is_none());
+    assert_eq!(replica["deleted"].key_alias.as_deref(), Some("replica-old"));
+    assert_eq!(replica["deleted"].user_id.as_deref(), Some("writer-owner"));
     assert_eq!(replica[&digest].key_alias.as_deref(), Some("replica-alias"));
     assert_eq!(replica[session].user_id.as_deref(), Some("member"));
     assert_eq!(

@@ -56,8 +56,7 @@ impl DailyActivityProxyReads for Recovery {
                 },
             );
         }
-        self.identities(&mut evidence, api_keys, window).await;
-        self.owners(&mut evidence, api_keys).await;
+        self.recover_missing(&mut evidence, api_keys, window).await;
         match attach_user_details(self.stores.read_target(), evidence.clone()).await {
             Ok(attached) => evidence = attached,
             Err(error) => tracing::warn!(%error, "could not attach daily key user details"),
@@ -84,7 +83,7 @@ impl DailyActivityProxyReads for Recovery {
 }
 
 impl Recovery {
-    async fn identities(
+    async fn recover_missing(
         &self,
         evidence: &mut Evidence,
         keys: &BTreeSet<String>,
@@ -100,42 +99,38 @@ impl Recovery {
             Ok(found) => evidence.extend(found),
             Err(error) => tracing::warn!(%error, "could not recover daily key digests"),
         }
-        // The page builds this window from UTC dates. Both timeout-bounded probes run in writer transactions.
+        // The two history queries set transaction-local timeouts, so both need the writer.
+        let writer = self.stores.writer.as_ref();
         if let Some((start, end)) = window {
             let span = HistoryWindow {
                 start: DateTime::<Utc>::from(start).naive_utc(),
                 end: DateTime::<Utc>::from(end).naive_utc(),
             };
             let missing = unresolved_digests(evidence, keys);
-            match self
-                .history
-                .recover_key_metadata(&self.stores.writer, &missing, &span)
-                .await
-            {
+            let logs = self.history.recover_key_metadata(writer, &missing, &span);
+            match logs.await {
                 Ok(found) => evidence.extend(found),
                 Err(error) => tracing::warn!(%error, "spend log recovery failed"),
             }
         }
-    }
-
-    async fn owners(&self, evidence: &mut Evidence, keys: &BTreeSet<String>) {
-        let missing = keys
-            .iter()
-            .filter(|key| {
-                evidence.get(*key).is_none_or(|row| {
-                    !row.key_exists.unwrap_or(false)
-                        && row.user_id.as_deref().is_none_or(str::is_empty)
-                })
-            })
-            .cloned()
-            .collect();
-        match recover_daily_spend_owners(&self.stores.writer, &missing).await {
-            Ok(owners) => {
-                for (key, user) in owners {
-                    evidence.entry(key).or_default().user_id = Some(user);
-                }
-            }
-            Err(error) => tracing::warn!(%error, "could not recover daily key owners"),
+        let ownerless = keys_needing_owners(keys, evidence);
+        let owners = recover_daily_spend_owners(writer, &ownerless)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "could not recover daily key owners"))
+            .unwrap_or_default();
+        for (key, user) in owners {
+            evidence.entry(key).or_default().user_id = Some(user);
         }
     }
+}
+
+fn keys_needing_owners(keys: &BTreeSet<String>, evidence: &Evidence) -> BTreeSet<String> {
+    keys.iter()
+        .filter(|key| {
+            evidence.get(*key).is_none_or(|row| {
+                !row.key_exists.unwrap_or(false) && row.user_id.as_deref().is_none_or(str::is_empty)
+            })
+        })
+        .cloned()
+        .collect()
 }
