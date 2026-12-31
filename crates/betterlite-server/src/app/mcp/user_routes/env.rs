@@ -34,26 +34,22 @@ impl Rows {
     }
 }
 
+type EnvResult<T> = Result<T, UserEnvVarsError>;
+
 #[async_trait]
 impl UserEnvVarsStore for Rows {
-    async fn get_user_env_vars(
-        &self,
-        user_id: &str,
-        server_id: &str,
-    ) -> Result<UserEnvVars, UserEnvVarsError> {
-        self.env_store()?
-            .get_user_env_vars(user_id, server_id)
-            .await
+    async fn get_user_env_vars(&self, user_id: &str, server_id: &str) -> EnvResult<UserEnvVars> {
+        let store = self.env_store()?;
+        store.get_user_env_vars(user_id, server_id).await
     }
 
     async fn get_user_env_vars_bulk(
         &self,
         user_id: &str,
         server_ids: &[String],
-    ) -> Result<BTreeMap<String, UserEnvVars>, UserEnvVarsError> {
-        self.env_store()?
-            .get_user_env_vars_bulk(user_id, server_ids)
-            .await
+    ) -> EnvResult<BTreeMap<String, UserEnvVars>> {
+        let store = self.env_store()?;
+        store.get_user_env_vars_bulk(user_id, server_ids).await
     }
 
     async fn merge_user_env_vars(
@@ -62,20 +58,16 @@ impl UserEnvVarsStore for Rows {
         server_id: &str,
         updates: &UserEnvVars,
         allowed_names: &BTreeSet<String>,
-    ) -> Result<UserEnvVars, UserEnvVarsError> {
-        self.env_store()?
+    ) -> EnvResult<UserEnvVars> {
+        let store = self.env_store()?;
+        store
             .merge_user_env_vars(user_id, server_id, updates, allowed_names)
             .await
     }
 
-    async fn delete_user_env_vars(
-        &self,
-        user_id: &str,
-        server_id: &str,
-    ) -> Result<(), UserEnvVarsError> {
-        self.env_store()?
-            .delete_user_env_vars(user_id, server_id)
-            .await
+    async fn delete_user_env_vars(&self, user_id: &str, server_id: &str) -> EnvResult<()> {
+        let store = self.env_store()?;
+        store.delete_user_env_vars(user_id, server_id).await
     }
 }
 
