@@ -1,0 +1,45 @@
+# make_public appends the agent's id to the configured public groups, answers the new list, and the next agent
+# list marks the agent public.
+# 66f62d18... is sha256("research") and 0c95c7ec... is sha256("billing"), the config agents' ids.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1126-L1226
+name: agent-admin-make-public-single-success
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    public_agent_groups: [0c95c7ece1ce1a9750275ef1c6d7ad6b278f70d66592207783ffe7d58474cc01]
+  agents:
+    - agent_name: research
+      agent_card_params:
+        protocolVersion: "1.0"
+        name: research
+        description: Finds papers
+        url: http://127.0.0.1:9/research
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+    - agent_name: billing
+      agent_card_params:
+        protocolVersion: "1.0"
+        name: billing
+        description: Answers invoice questions
+        url: http://127.0.0.1:9/billing
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+env: {ORACLE_CASE_GROUP: agent-admin-make-public-single-success}
+database: {seed: {}}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/agents/66f62d1807d3821a3865f2573b69c74be033f1341240ac861fefc6d430bff5e0/make_public
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/agents, headers: *admin, body: null}
+    compare: *plain

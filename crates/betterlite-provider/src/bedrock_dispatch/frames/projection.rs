@@ -140,40 +140,29 @@ const CACHE_CREATION: &str = "cache_creation_input_tokens";
 const CACHE_READ: &str = "cache_read_input_tokens";
 // LiteLLM's streamed usage keeps the counts and cache counters an earlier event reported, so the summary starts from them.
 fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
-    let earlier = shaper
-        .chunks
-        .first()
-        .and_then(|summary| summary.usage.as_ref());
-    let previous = earlier.map(|usage| UsageCounts {
+    let earlier = shaper.chunks.first().and_then(|item| item.usage.as_ref());
+    let usage_counts = |usage: &Usage| UsageCounts {
         prompt: Some(usage.prompt_tokens),
         completion: Some(usage.completion_tokens),
         cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
         cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
-    });
-    let incoming = chunk.usage.as_ref().map(|usage| UsageCounts {
-        prompt: Some(usage.prompt_tokens),
-        completion: Some(usage.completion_tokens),
-        cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
-        cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
-    });
-    let counts = absorb_usage_counts(previous.unwrap_or_default(), incoming.unwrap_or_default());
+    };
+    let previous = earlier.map(usage_counts).unwrap_or_default();
+    let incoming = chunk.usage.as_ref().map(usage_counts).unwrap_or_default();
+    let counts = absorb_usage_counts(previous, incoming);
     record_usage_only_chunk(shaper, chunk);
     let mut total = calculate_total_usage(&shaper.chunks);
     total.prompt_tokens = counts.prompt.unwrap_or(total.prompt_tokens);
     total.completion_tokens = counts.completion.unwrap_or(total.completion_tokens);
     total.total_tokens = total.prompt_tokens.saturating_add(total.completion_tokens);
-    if let Some(count) = counts.cache_creation {
-        total.extra.insert(
-            String::from(CACHE_CREATION),
-            JsonValue::Number(Number::from(count)),
-        );
-    }
-    if let Some(count) = counts.cache_read {
-        total.extra.insert(
-            String::from(CACHE_READ),
-            JsonValue::Number(Number::from(count)),
-        );
-    }
+    let mut set_cache = |key: &str, count: Option<i64>| {
+        if let Some(value) = count {
+            let number = JsonValue::Number(Number::from(value));
+            total.extra.insert(key.to_owned(), number);
+        }
+    };
+    set_cache(CACHE_CREATION, counts.cache_creation);
+    set_cache(CACHE_READ, counts.cache_read);
     shaper.chunks.truncate(1);
     if let Some(summary) = shaper.chunks.first_mut() {
         summary.usage = Some(total);
@@ -279,6 +268,12 @@ pub(crate) fn parse_body(
     include_usage: bool,
 ) -> Result<Option<Projected>, ChunkError> {
     let mut extensions = Vec::new();
+    let supplied = body.shift_remove("provider_specific_fields");
+    let provider_fields = if let Some(Json::Object(fields)) = supplied {
+        Some(fields)
+    } else {
+        None
+    };
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for delta in choices.iter_mut().filter_map(delta_fields) {
             extensions.push(extensions_of(delta));
@@ -288,7 +283,11 @@ pub(crate) fn parse_body(
     let Some(chunk) = Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)? else {
         return Ok(None);
     };
-    Ok(Some(Projected { chunk, extensions }))
+    Ok(Some(Projected {
+        chunk,
+        extensions,
+        provider_fields,
+    }))
 }
 pub(crate) fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
     if let Json::Object(fields) = choice
