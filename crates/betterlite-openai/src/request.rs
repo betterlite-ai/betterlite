@@ -8,7 +8,7 @@ use serde::ser::{SerializeMap as _, Serializer};
 use serde_json::Value;
 
 use crate::chat::{ChatRequest, RequestError};
-use crate::embedding::EmbeddingRequest;
+use crate::embedding::{EmbeddingRequest, EncodingFormat};
 use crate::openai_base_config::Headers;
 
 mod tests;
@@ -32,8 +32,15 @@ struct HeaderFields {
 
 // main.py types encoding_format as text, so a value other than float or base64 waits in the passthrough
 #[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ClientFormat {
+    Typed(EncodingFormat),
+    Text(String),
+}
+
+#[derive(serde::Deserialize)]
 struct EmbeddingFields {
-    encoding_format: Option<Value>,
+    encoding_format: Option<ClientFormat>,
     #[serde(flatten)]
     request: EmbeddingRequest,
 }
@@ -42,13 +49,12 @@ pub fn embedding_request(bytes: &[u8]) -> Result<EmbeddingRequest, serde_json::E
     let fields: EmbeddingFields = serde_json::from_slice(bytes)?;
     let mut request = fields.request;
     match fields.encoding_format {
-        Some(Value::String(text)) if !matches!(text.as_str(), "float" | "base64") => {
+        Some(ClientFormat::Text(text)) => {
             let name = String::from("encoding_format");
             request.passthrough.insert(name, Value::String(text));
         }
-        typed @ (None | Some(_)) => {
-            request.encoding_format = serde_json::from_value(typed.unwrap_or_default())?;
-        }
+        Some(ClientFormat::Typed(format)) => request.encoding_format = Some(format),
+        None => {}
     }
     Ok(request)
 }
