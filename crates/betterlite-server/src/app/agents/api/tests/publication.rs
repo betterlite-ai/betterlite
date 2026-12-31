@@ -624,15 +624,7 @@ async fn get_sees_a_bulk_replacement_before_the_database_save() {
     fixture.close_async().await.unwrap();
 }
 
-#[rstest]
-#[case::config_owned(false)]
-#[case::lock_timeout(true)]
-#[tokio::test]
-async fn a_refused_append_refreshes_yaml_after_a_refused_bulk_save(#[case] blocked: bool) {
-    let (fixture, pool) = database().await;
-    let mut shadowed = STALE;
-    shadowed.yaml = OTHER_OWNED_LIST;
-    let state = reloading_state(pool.clone(), shadowed).await;
+async fn rejected_bulk(state: Arc<ServerState>) -> Router {
     let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
     state.shared.agents.registry.register_agent(agent);
     let app = router(state, Router::new(), Router::new());
@@ -641,6 +633,27 @@ async fn a_refused_append_refreshes_yaml_after_a_refused_bulk_save(#[case] block
     assert_eq!(bulk, StatusCode::BAD_REQUEST);
     let (_, replaced) = call(&app, Method::GET, "/v1/agents", None).await;
     assert_eq!(replaced[0]["litellm_params"]["is_public"], true);
+    app
+}
+
+#[rstest]
+#[case::config_owned(false, STALE.stored)]
+#[case::lock_timeout(true, STALE.stored)]
+#[case::null_lock_timeout(true, r#"{"litellm_settings":{"public_agent_groups":null}}"#)]
+#[tokio::test]
+async fn a_refused_append_refreshes_yaml_after_a_refused_bulk_save(
+    #[case] blocked: bool,
+    #[case] stored: &str,
+) {
+    let (fixture, pool) = database().await;
+    let shadowed = Reload {
+        yaml: OTHER_OWNED_LIST,
+        stored,
+        ..EMPTY
+    };
+    let state = reloading_state(pool.clone(), shadowed).await;
+    let original = stored_settings(&pool).await;
+    let app = rejected_bulk(state).await;
     let mut client = pool.get().await.unwrap();
     let blocker = client.transaction().await.unwrap();
     if blocked {
@@ -662,7 +675,7 @@ async fn a_refused_append_refreshes_yaml_after_a_refused_bulk_save(#[case] block
     drop(client);
     let (_, refreshed) = call(&app, Method::GET, "/v1/agents", None).await;
     assert_eq!(refreshed[0]["litellm_params"]["is_public"], false);
-    assert_eq!(persisted(&pool).await, names(&["old"]));
+    assert_eq!(stored_settings(&pool).await, original);
     drop(app);
     pool.close();
     fixture.close_async().await.unwrap();

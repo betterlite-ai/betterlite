@@ -15,13 +15,16 @@ use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
 };
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_ops::config_fields::error::ConfigFieldError;
-use betterlite_server_ops::config_fields::ports::object_entries;
+use betterlite_server_ops::config_fields::ports::{
+    ConfigFieldDatabase, ConfigFieldRowError, object_entries,
+};
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use thiserror::Error;
 use tokio::sync::{AcquireError, TryAcquireError};
 use tokio::task::JoinError;
 use tokio::time::error::Elapsed;
+use tokio::time::timeout;
 
 use super::config_file::{LOCK_WAIT, LockedConfig, write_config};
 use crate::state::shared::Shared;
@@ -35,6 +38,8 @@ pub enum GroupWriteError {
     Save(#[from] ConfigStateError),
     #[error("litellm_settings is not a mapping: {0}")]
     Settings(#[from] ConfigFieldError),
+    #[error(transparent)]
+    Row(#[from] ConfigFieldRowError),
     #[error("the config file could not be read: {0}")]
     Read(#[from] IncludeError),
     #[error("the configuration could not be reloaded: {0}")]
@@ -108,18 +113,21 @@ async fn submit(
         groups,
         running,
     };
-    let tracker = &writer.shared.http.tracker;
     // The request owns all cancellable waits. Persistence keeps its slot until the task finishes.
-    let task = if store.state.database.is_some() && staged.store_model_in_db_enabled() {
-        let view = publication.refreshed_groups(&loaded.values, &staged.litellm_settings)?;
+    let task = if let Some(backing) = &store.state.database
+        && staged.store_model_in_db_enabled()
+    {
+        let view = publication
+            .refreshed_groups(&loaded.values, &staged.litellm_settings, backing)
+            .await?;
         let saver = writer.clone();
-        tracker.spawn(async move {
+        writer.shared.http.tracker.spawn(async move {
             let _slot = slot;
             saver.save_database(publication, staged, view, turn).await
         })
     } else {
         let file = LockedConfig::open(staged.config_file_path, LOCK_WAIT).await?;
-        tracker.spawn(async move {
+        writer.shared.http.tracker.spawn(async move {
             let _permits = (slot, turn);
             file.edit(move |path| {
                 publication.save_file(path, resolve_includes(read_config(path)?, path)?)
@@ -131,19 +139,27 @@ async fn submit(
 }
 
 impl Publication {
-    fn refreshed_groups(
+    async fn refreshed_groups(
         &self,
         loaded: &ConfigMap,
         store: &SettingsStore,
+        backing: &ConfigFieldDatabase,
     ) -> Result<Option<Vec<String>>, GroupWriteError> {
         let settings = object_entries(loaded.get(SECTION.name()))?;
         let groups = listed_groups(settings.get(PUBLIC_AGENT_GROUPS))?;
-        // get_config refreshes only keys present in the row, even when YAML wins.
-        Ok(groups.filter(|_| {
-            self.append.is_some()
-                && (matches!(store.resolution(PUBLIC_AGENT_GROUPS), Resolution::Db(_))
-                    || stored_row(store).contains_key(PUBLIC_AGENT_GROUPS))
-        }))
+        if self.append.is_none() || groups.is_none() {
+            return Ok(None);
+        }
+        let present = match store.resolution(PUBLIC_AGENT_GROUPS) {
+            Resolution::Db(_) => true,
+            Resolution::Config(_) | Resolution::Unset => {
+                // Resolution hides stored nulls, but a present key still refreshes the effective list.
+                let read = backing.rows.config_param(SECTION.name());
+                let row = timeout(database::POOL_WAIT, read).await??;
+                row.is_some_and(|values| values.get(PUBLIC_AGENT_GROUPS).is_some())
+            }
+        };
+        Ok(groups.filter(|_| present))
     }
 
     fn merge(&mut self, current: Option<Vec<String>>) -> Result<(), GroupWriteError> {
@@ -227,6 +243,7 @@ impl From<GroupWriteError> for PortFailure {
         let source: Box<dyn StdError + Send + Sync> = match error {
             GroupWriteError::Save(saved) => Box::new(saved),
             other @ (GroupWriteError::Settings(_)
+            | GroupWriteError::Row(_)
             | GroupWriteError::Read(_)
             | GroupWriteError::Reload(_)
             | GroupWriteError::TooLarge { .. }
