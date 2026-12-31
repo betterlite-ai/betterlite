@@ -1,18 +1,17 @@
-use std::collections::VecDeque;
-use std::time::Duration;
-use std::{io, sync::Arc};
+use std::{collections::VecDeque, io, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::http::HeaderMap;
+use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::operation::chat::{
     ChatCompletionAnswer, ChatFailure, ChatResult, ChatStreamAnswer, TextCallMode,
 };
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::{ChatRequest, deployment::ChatDeployment};
 use betterlite_openai::completion_chat_bridge::answer;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
@@ -25,11 +24,15 @@ use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
+use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_provider::vertex_dispatch::VertexAiResult;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as TextChunk;
+use betterlite_tokenizer::count::Counter;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
+use super::render::{RelayModel, close, next_batch};
+use crate::app::inference::chat_stream::hidden_params;
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
@@ -40,9 +43,10 @@ use crate::stream_chunks::{ChunkKind, StreamChunk};
 pub(super) struct RelaySource {
     pub(super) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     pub(super) parser: SseParser,
-    pub(super) model: String,
-    pub(super) include_usage: bool,
+    pub(super) model: RelayModel,
     pub(super) origin: Origin,
+    pub(super) usage: Accumulator,
+    pub(super) counter: Arc<Counter>,
     pub(super) executor: Arc<ChatExecutor>,
 }
 
@@ -51,23 +55,21 @@ impl FrameSource<io::Error> for RelaySource {
     type Item = Bytes;
 
     async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, io::Error> {
-        let events = match self.upstream.next().await {
-            Some(Ok(chunk)) => self.parser.push(&chunk).map_err(io::Error::other)?,
-            Some(Err(error)) => return Err(io::Error::other(error)),
-            None => {
-                pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
-                return Ok(true);
-            }
-        };
+        let upstream = &mut self.upstream;
+        let events = next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await?;
         for event in events {
             if event == b"[DONE]" {
+                let tracker = &self.executor.client.tracker;
+                let (frames, wrapper) = close(&mut self.usage, &self.counter, tracker).await?;
+                for frame in frames {
+                    pending.push_back(self.model.frame(frame, wrapper.clone())?);
+                }
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
                 return Ok(true);
             }
             let redactor = &self.executor.redactor;
-            let sanitized = match Event::decode(&event, &self.model, &self.origin, Some(redactor))
-                .map_err(io::Error::other)?
-            {
+            let model = &self.model.requested;
+            let sanitized = match Event::decode(&event, model, &self.origin, Some(redactor))? {
                 Event::Failed(error) => {
                     let text = String::from_utf8(error).map_err(io::Error::other)?;
                     pending.push_back(Bytes::from(format!("data: {text}\n\n")));
@@ -75,11 +77,8 @@ impl FrameSource<io::Error> for RelaySource {
                 }
                 Event::Chunk(bytes) => bytes,
             };
-            if let Some(chunk) =
-                client_frame(&sanitized, &self.model, self.include_usage, &self.origin)?
-            {
-                let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
-                pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+            if let (Some(chunk), _) = client_frame(&sanitized, "", &mut self.usage, &self.origin)? {
+                pending.push_back(self.model.frame(chunk, None)?);
             }
         }
         Ok(false)
@@ -119,32 +118,30 @@ fn text_frame(
         tracing::warn!(message = %error, "the text chunk could not be written");
         HttpError::Timeout
     })?;
-    let Some(value) = framed else {
-        return Ok(None);
-    };
-    let text = serde_json::to_string(&value).map_err(|error| {
-        tracing::warn!(message = %error, "the text chunk could not be written");
-        HttpError::Timeout
-    })?;
-    Ok(Some(Bytes::from(format!("data: {text}\n\n"))))
+    Ok(framed.map(|value| Bytes::from(format!("data: {value}\n\n"))))
 }
 
 pub(super) fn relay_bytes(
-    upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    answer: ChatStreamAnswer,
     request: &ChatRequest,
-    origin: Origin,
+    deployment: &ChatDeployment,
     executor: Arc<ChatExecutor>,
+    counter: Arc<Counter>,
 ) -> impl futures_util::Stream<Item = Result<Bytes, io::Error>> + use<> {
+    let options = request.stream_options.as_ref();
+    let include = options.is_some_and(|chosen| chosen.include_usage == Some(true));
+    let hidden = hidden_params(deployment, &answer.upstream_headers);
+    let header = hidden_response_cost(Some(&hidden)).ok().flatten();
+    let limit = executor.client.limits.body_bytes;
+    let provider = Some(deployment.provider.clone());
     let source = RelaySource {
-        upstream,
-        origin,
+        upstream: answer.body,
+        origin: Origin::from(deployment),
+        counter,
         executor,
         parser: SseParser::default(),
-        model: request.model.clone().unwrap_or_default(),
-        include_usage: request
-            .stream_options
-            .as_ref()
-            .is_some_and(|chosen| chosen.include_usage == Some(true)),
+        model: RelayModel::new(request, &deployment.model_group, &hidden),
+        usage: Accumulator::new(include, &request.messages, header, limit, provider),
     };
     stream::unfold(Pump::new(source), next_frame)
 }
