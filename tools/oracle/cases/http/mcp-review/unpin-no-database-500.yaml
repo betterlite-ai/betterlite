@@ -1,0 +1,11 @@
+name: mcp-review-unpin-no-database-500
+config: |
+  general_settings: {master_key: sk-mcp-master}
+env: {}
+upstream: []
+request:
+  method: DELETE
+  path: "/v1/mcp/server/docs-id/pin"
+  headers: {authorization: Bearer sk-mcp-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
