@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::non_default_params::Params;
@@ -11,10 +11,12 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_prompts::arguments::json::Json;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::super::configs::ResponsesConfigs;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::responses_create::deps::{
     ConfigRequest, CreateCapabilities as _, CreateConfigFactory as _,
 };
@@ -27,21 +29,19 @@ use crate::api::subscription_dispatch::SubscriptionRuntime;
 use rstest::rstest;
 use secrecy::SecretString;
 
-struct FakeEnvironment(BTreeMap<String, String>);
-
-fn provider_configs<'env>(
-    environment: &'env FakeEnvironment,
+pub(super) fn provider_configs<'env>(
+    secrets: &'env LiveSecrets,
     subscription: &'env SubscriptionRuntime,
 ) -> ResponsesConfigs<'env> {
     ResponsesConfigs {
-        environment,
+        secrets,
         subscription,
         copilot_native: false,
         normalize: Ok,
     }
 }
 
-fn runtime() -> SubscriptionRuntime {
+pub(super) fn runtime() -> SubscriptionRuntime {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -53,22 +53,7 @@ fn runtime() -> SubscriptionRuntime {
     SubscriptionRuntime::new(&config, &client, Arc::default())
 }
 
-impl EnvironmentLookup for FakeEnvironment {
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.0.get(name).cloned()
-    }
-}
-
-fn environment(pairs: &[(&str, &str)]) -> FakeEnvironment {
-    FakeEnvironment(
-        pairs
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect(),
-    )
-}
-
-fn request(provider: &str) -> ConfigRequest<'_> {
+pub(super) fn request(provider: &str) -> ConfigRequest<'_> {
     ConfigRequest {
         model: "test-model",
         provider,
@@ -79,7 +64,7 @@ fn request(provider: &str) -> ConfigRequest<'_> {
 
 #[test]
 fn the_factory_answers_the_openai_and_subscription_bindings_only() {
-    let env = environment(&[]);
+    let env = environment_only(&[]);
     let subscription = runtime();
     let configs = provider_configs(&env, &subscription);
     assert!(configs.create_config(&request("openai")).is_some());
@@ -91,7 +76,7 @@ fn the_factory_answers_the_openai_and_subscription_bindings_only() {
 
 #[test]
 fn the_lookup_marks_encrypted_agent_messages_per_provider() {
-    let env = environment(&[]);
+    let env = environment_only(&[]);
     let subscription = runtime();
     let configs = provider_configs(&env, &subscription);
     let openai = configs
@@ -120,7 +105,7 @@ fn the_lookup_marks_encrypted_agent_messages_per_provider() {
 
 #[test]
 fn the_supported_params_are_the_responses_request_fields() {
-    let env = environment(&[]);
+    let env = environment_only(&[]);
     let subscription = runtime();
     let configs = provider_configs(&env, &subscription);
     let provider = configs.create_config(&request("openai")).unwrap();
@@ -134,7 +119,7 @@ fn the_supported_params_are_the_responses_request_fields() {
 
 #[test]
 fn the_token_minimum_clamps_small_requests() {
-    let env = environment(&[]);
+    let env = environment_only(&[]);
     let subscription = runtime();
     let configs = provider_configs(&env, &subscription);
     let provider = configs.create_config(&request("openai")).unwrap();
@@ -161,7 +146,7 @@ fn the_token_minimum_clamps_small_requests() {
 
 #[test]
 fn the_capabilities_describe_the_native_binding() {
-    let env = environment(&[]);
+    let env = environment_only(&[]);
     let subscription = runtime();
     let configs = provider_configs(&env, &subscription);
     let provider = configs.create_config(&request("hosted_vllm")).unwrap();
@@ -172,10 +157,10 @@ fn the_capabilities_describe_the_native_binding() {
 
 #[test]
 fn normalization_calls_the_supplied_provider_port() {
-    let env = environment(&[]);
+    let env = environment_only(&[]);
     let subscription = runtime();
     let configs = ResponsesConfigs {
-        environment: &env,
+        secrets: &env,
         subscription: &subscription,
         copilot_native: false,
         normalize: |data| {
@@ -208,7 +193,7 @@ async fn openai_environment_key_and_explicit_precedence(
         .into_iter()
         .map(|value| ("OPENAI_API_KEY", value))
         .collect();
-    let env = environment(&pairs);
+    let env = environment_only(&pairs);
     let subscription = runtime();
     let factory = provider_configs(&env, &subscription);
     let provider = factory.create_config(&request("openai")).unwrap();
@@ -237,7 +222,7 @@ async fn openai_base_environment_and_explicit_precedence(
     #[case] pairs: &[(&str, &str)],
     #[case] expected: &str,
 ) {
-    let env = environment(pairs);
+    let env = environment_only(pairs);
     let subscription = runtime();
     let factory = provider_configs(&env, &subscription);
     let provider = factory.create_config(&request("openai")).unwrap();
@@ -252,7 +237,7 @@ async fn openai_base_environment_and_explicit_precedence(
 
 #[test]
 fn signing_and_provider_errors_preserve_transport_fields() {
-    let env = environment(&[]);
+    let env = environment_only(&[]);
     let subscription = runtime();
     let factory = provider_configs(&env, &subscription);
     let provider = factory.create_config(&request("openai")).unwrap();
@@ -288,7 +273,7 @@ fn signing_and_provider_errors_preserve_transport_fields() {
 fn provider_binding_prepares_input_ids(#[case] name: &str, #[case] retains_id: bool) {
     use crate::api::responses_create_http::config::CreateTransformRequest;
     use betterlite_openai::response_input::ResponsesInput;
-    let env = environment(&[]);
+    let env = environment_only(&[]);
     let subscription = runtime();
     let factory = provider_configs(&env, &subscription);
     let provider = factory.create_config(&request(name)).unwrap();
