@@ -14,13 +14,19 @@ use betterlite_models::decisions::Json;
 use betterlite_router::classifier_context::native::NativePayload;
 use betterlite_router::classifier_verdict::call::RequestKwargs;
 use betterlite_router::classifier_verdict::response_format::tier_classification_format;
+use betterlite_router::jev_classifier::transport::{
+    JevCall, JevDispatch, JevReply, JevTransport as _, JevTransportError,
+};
+use betterlite_router::jev_classifier::wire::{ChoiceType, JevChoiceQuestion};
 use betterlite_router::llm_classifier::call::{
     ClassifierCall, ClassifierCallError, ClassifierCompletion as _,
 };
+use betterlite_router_ports::classifier_ports::jev::RouterJevTransport;
 use betterlite_router_ports::classifier_ports::{ClassifierRouter as _, RouterClassifier};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use indexmap::IndexMap;
 
 use super::SlotClassifierRouter;
 use crate::app::inference::evals::tests::capture;
@@ -196,4 +202,95 @@ async fn classifier_dropped_state_answers_failed() {
     };
     assert!(message.contains("server state"), "{message}");
     assert!(matches!(sent, Err(FixtureError::NoRequest)));
+}
+
+const SYSTEMONE: &str = r#"{"model":"jev-latest","answers":{"tier":{"type":"choice","choice":"SIMPLE","confidence":0.9,"probabilities":{"SIMPLE":0.9}}},"usage":{"input_tokens":3,"output_tokens":1}}"#;
+const SYSTEMONE_LINE: &str = "POST /v1/systemone HTTP/1.1";
+
+// the router would retry twice and then fall back to jev-backup, so only the request keeps the call to one attempt
+fn jev_installed(primary: SocketAddr, backup: SocketAddr) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:\n  - model_name: jev-deployment\n    model_info:\n      id: jev-one\n    litellm_params:\n      model: typesafe/jev-latest\n      api_base: http://{primary}\n      api_key: typesafe-key\n  - model_name: jev-backup\n    model_info:\n      id: jev-two\n    litellm_params:\n      model: typesafe/jev-latest\n      api_base: http://{backup}\n      api_key: backup-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 2\n  fallbacks: [{{jev-deployment: [jev-backup]}}]\n"
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    state
+}
+
+fn jev_dispatch() -> JevDispatch {
+    let question = JevChoiceQuestion {
+        kind: ChoiceType::Choice,
+        instructions: String::from("Pick a tier"),
+        criteria: IndexMap::from([(String::from("SIMPLE"), String::from("small tasks"))]),
+    };
+    JevDispatch {
+        model: String::from("jev-deployment"),
+        state: String::from("hello"),
+        questions: IndexMap::from([(String::from("tier"), question)]),
+        // a retry would wait on the one-answer upstream for this long and answer Timeout, not Failed
+        timeout: Duration::from_secs(10),
+        metadata: RequestKwargs::new(),
+        proxy_server_request: Json::Null,
+        turn_off_message_logging: None,
+        session: RequestKwargs::new(),
+    }
+}
+
+async fn adecisions(state: &Arc<ServerState>) -> Result<JevReply, JevTransportError> {
+    let transport = RouterJevTransport {
+        router: Arc::new(SlotClassifierRouter {
+            state: Arc::downgrade(state),
+        }),
+    };
+    transport.call(JevCall::Decisions(&jev_dispatch())).await
+}
+
+#[tokio::test]
+async fn adecisions_reach_the_typesafe_deployment_once() {
+    let primary = upstream("200 OK", SYSTEMONE);
+    let backup = upstream("200 OK", SYSTEMONE);
+    let state = jev_installed(primary.address, backup.address);
+    let answer = adecisions(&state).await;
+    let sent = capture_primary(primary, backup).await.unwrap();
+    let Ok(JevReply::Decisions(response)) = answer else {
+        panic!("the decisions call answered {answer:?}");
+    };
+    assert_eq!(response.answers.keys().collect::<Vec<_>>(), ["tier"]);
+    assert_eq!(
+        response.hidden_params.get("custom_llm_provider"),
+        Some(&Json::Text(String::from("typesafe")))
+    );
+    assert_eq!(sent.line, SYSTEMONE_LINE);
+    let head = sent.head.to_lowercase();
+    assert!(
+        head.contains("authorization: bearer typesafe-key"),
+        "{head}"
+    );
+    assert!(sent.body.contains(r#""state":"hello""#), "{}", sent.body);
+}
+
+#[tokio::test]
+async fn adecisions_upstream_failure_is_called_once_and_never_falls_back() {
+    let primary = upstream("500 Internal Server Error", FAILURE);
+    let backup = upstream("200 OK", SYSTEMONE);
+    let state = jev_installed(primary.address, backup.address);
+    let answer = adecisions(&state).await;
+    let sent = capture_primary(primary, backup).await.unwrap();
+    assert!(
+        matches!(answer, Err(JevTransportError::Failed { .. })),
+        "{answer:?}"
+    );
+    assert_eq!(sent.line, SYSTEMONE_LINE);
+}
+
+#[tokio::test]
+async fn adecisions_dropped_state_answers_failed() {
+    let router = RouterJevTransport {
+        router: Arc::new(SlotClassifierRouter { state: Weak::new() }),
+    };
+    let answer = router.call(JevCall::Decisions(&jev_dispatch())).await;
+    let Err(JevTransportError::Failed { message }) = answer else {
+        panic!("a decisions call over a dropped state answered {answer:?}");
+    };
+    assert!(message.contains("server state"), "{message}");
 }
