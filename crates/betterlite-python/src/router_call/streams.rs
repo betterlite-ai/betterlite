@@ -133,11 +133,6 @@ impl TextSource {
         stream_error(&error, failure)
     }
 }
-// A routed text stream reaches Python as a chat stream whose reads decode failure frames.
-pub(in crate::router_call) fn text_answer(py: Python<'_>, text: TextSource) -> PyResult<Py<PyAny>> {
-    let stream = NativeRouterChatStream::from(ChatSource::Text(Box::new(text)));
-    Ok(Py::new(py, stream)?.into_any())
-}
 // The stream shapes Python reads: B6020's wrapped async stream or sync fallback wrapper, and a routed text stream.
 pub(crate) enum ChatSource {
     Async(Box<dyn RouterStream>),

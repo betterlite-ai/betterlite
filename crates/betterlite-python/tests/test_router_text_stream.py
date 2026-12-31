@@ -392,16 +392,16 @@ class OpeningErrorHandler(text.TextHandler):
         match self.owner:
             case OpeningErrorServer(code=code):
                 sent = {"error": {"message": "provider rejected request", "code": code}}
+                body = json.dumps(sent).encode()
+                self.send_response(int(rejected.rsplit("-", 1)[1]))
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Retry-After", "7")
+                self.send_header("X-Vendor", "vendor")
+                self.end_headers()
+                self.wfile.write(body)
             case text.TextServer():
                 raise AssertionError("expected an opening error server")
-        body = json.dumps(sent).encode()
-        self.send_response(int(rejected.rsplit("-", 1)[1]))
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Retry-After", "7")
-        self.send_header("X-Vendor", "vendor")
-        self.end_headers()
-        self.wfile.write(body)
 
 
 class ErrorHeaders(BaseModel):

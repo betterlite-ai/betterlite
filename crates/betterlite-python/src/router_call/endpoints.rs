@@ -7,9 +7,10 @@ use self::provider::text_stream::{caller_error, chat_handoff, prepare_chat};
 use self::provider::{relay::Relay, text_options, text_reply};
 use self::request::{Call, Request, Routed};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
+use super::error::native;
 use super::native::video_usage::COMPLETE_TEXT_STREAM;
 use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
-use super::{error::native, streams::TextSource, streams::text_answer};
+use super::streams::{ChatSource, NativeRouterChatStream, TextSource};
 use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
@@ -179,8 +180,9 @@ impl Endpoints {
                 if source.hidden_params().get(COMPLETE_TEXT_STREAM) == Some(&Json::Bool(true)))
                 && let AsyncAnswer::Stream(source) = answer
             {
-                let live = TextSource(source, self.redactor.clone());
-                return Python::attach(|py| text_answer(py, live));
+                let text = ChatSource::Text(Box::new(TextSource(source, self.redactor.clone())));
+                let live = NativeRouterChatStream::from(text);
+                return Python::attach(|py| Ok(Py::new(py, live)?.into_any()));
             } else {
                 let body = JsonStream::collect_text(answer).await.map_err(failed)?;
                 return Python::attach(|py| async_answer(py, AsyncAnswer::Response(body)));
@@ -207,11 +209,9 @@ impl Endpoints {
         complete: bool,
     ) -> PyResult<Py<PyAny>> {
         prepare_chat(&mut args, model, messages);
-        let answer = self
-            .completion
-            .acompletion(args, None, None)
-            .await
-            .map_err(|error| native(NativeErrorPayload::from_router_error(&error)))?;
+        let routed = self.completion.acompletion(args, None, None).await;
+        let answer =
+            routed.map_err(|error| native(NativeErrorPayload::from_router_error(&error)))?;
         let finished = text_reply::finish_chat(answer, complete).await?;
         Python::attach(|py| async_answer(py, finished))
     }
