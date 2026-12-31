@@ -88,40 +88,44 @@ pub fn check_collections(json: &[u8], layout: Layout) -> Scanned<()> {
         bytes: json.iter(),
         used: ((0, 0), (0, 0), (0, 0)),
     };
-    let mut frames = vec![Frame(Place::Skip, false, Some(root))];
-    while let Some(&byte) = scan.bytes.next()
-        && let Some(frame) = frames.last_mut()
-    {
-        let opened = match (byte, frame.2) {
-            (b' ' | b'\t' | b'\n' | b'\r' | b':', _) => None,
-            (b',', _) => {
-                frame.2 = (!frame.1).then_some(frame.0);
-                None
-            }
-            (b'}' | b']', _) => {
-                frames.pop();
-                None
-            }
-            (_, Some(place)) => {
-                frame.2 = None;
-                scan.value(byte, place)?
-            }
-            (b'"', None) => {
-                let header = (frame.0 == Place::Headers).then_some(Collection::Scopes);
-                let key = scan.string(header, KEY_ROOM)?;
-                frame.2 = Some(frame.0.field(&key));
-                None
-            }
-            (_, None) => None,
-        };
-        if let Some(inner) = opened {
-            frames.push(inner);
-        }
-    }
-    Ok(())
+    scan.walk(root)
 }
 
 impl Scan<'_> {
+    fn walk(&mut self, root: Place) -> Scanned<()> {
+        let mut frames = vec![Frame(Place::Skip, false, Some(root))];
+        while let Some(&byte) = self.bytes.next()
+            && let Some(frame) = frames.last_mut()
+        {
+            let opened = match (byte, frame.2) {
+                (b' ' | b'\t' | b'\n' | b'\r' | b':', _) => None,
+                (b',', _) => {
+                    frame.2 = (!frame.1).then_some(frame.0);
+                    None
+                }
+                (b'}' | b']', _) => {
+                    frames.pop();
+                    None
+                }
+                (_, Some(place)) => {
+                    frame.2 = None;
+                    self.value(byte, place)?
+                }
+                (b'"', None) => {
+                    let header = (frame.0 == Place::Headers).then_some(Collection::Scopes);
+                    let key = self.string(header, KEY_ROOM)?;
+                    frame.2 = Some(frame.0.field(&key));
+                    None
+                }
+                (_, None) => None,
+            };
+            if let Some(inner) = opened {
+                frames.push(inner);
+            }
+        }
+        Ok(())
+    }
+
     const fn charge(&mut self, of: Collection, add: (usize, usize)) -> Scanned<()> {
         let (used, field) = match of {
             Collection::Drops => (&mut self.used.0, "additional_drop_params"),
@@ -162,7 +166,6 @@ impl Scan<'_> {
         }
     }
 
-    // a string is read and charged when counted, a container walked by depth, a scalar left to the loop
     fn other(&mut self, byte: u8, counted: Option<Collection>) -> Scanned<Option<Frame>> {
         match byte {
             b'"' => self.string(counted, 0).map(|_text| None),
@@ -171,7 +174,6 @@ impl Scan<'_> {
         }
     }
 
-    // reads past the closing quote, charging each decoded byte, and keeps at most room bytes for a key
     fn string(&mut self, counted: Option<Collection>, room: usize) -> Scanned<Vec<u8>> {
         let mut kept = Vec::new();
         while let Some(&byte) = self.bytes.next() {
