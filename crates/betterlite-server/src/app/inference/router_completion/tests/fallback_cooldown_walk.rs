@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::FromRequestParts as _;
 use axum::http::Request;
@@ -14,7 +15,15 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_completion::RouterCompletion;
 use chrono::{DateTime, TimeDelta, Utc};
+use rcgen::generate_simple_self_signed;
 use rstest::rstest;
+use rustls::ServerConfig;
+use rustls::crypto::aws_lc_rs;
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio::io::{AsyncBufReadExt as _, BufReader};
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+use tokio_rustls::TlsAcceptor;
 
 use super::cooldown_selection::cooldown_state;
 use super::{
@@ -32,6 +41,11 @@ const BACKUP: &str = r#"{"model":"backup","messages":[{"role":"user","content":"
 const HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 
 fn config(address: SocketAddr) -> String {
+    let backup = format!("api_base: 'http://{address}/v1'");
+    config_with_backup(address, &backup, "backup")
+}
+
+fn config_with_backup(address: SocketAddr, backup: &str, target: &str) -> String {
     format!(
         "model_list:
   - model_name: primary
@@ -39,11 +53,11 @@ fn config(address: SocketAddr) -> String {
     litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: primary-key}}
   - model_name: backup
     model_info: {{id: dep-backup}}
-    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{address}/v1', api_key: backup-key}}
+    litellm_params: {{model: openai/gpt-4o-mini, {backup}, api_key: backup-key}}
 router_settings:
   num_retries: 0
   cooldown_time: 30.0
-  fallbacks: [{{primary: [backup]}}]
+  fallbacks: [{{primary: [{target}]}}]
 "
     )
 }
@@ -86,16 +100,34 @@ async fn fallback_cooldown_counts_the_failed_backup_once_and_blocks_the_next_pic
     assert_eq!(facts.cooldown_time.to_bits(), 30.0_f64.to_bits());
 }
 
+fn assert_override(handle: &LoggingHandle, group: &str) {
+    let logged = handle.state.lock().unwrap();
+    let info = object_fields(&logged.litellm_params["model_info"]);
+    assert_eq!(info["original_model_id"], json(r#""dep-backup""#));
+    assert_ne!(info["id"], info["original_model_id"]);
+    let metadata = object_fields(&logged.litellm_params["metadata"]);
+    assert_eq!(metadata["model_group"], Json::Text(group.to_owned()));
+    assert_eq!(metadata["deployment_model_name"], json(r#""backup""#));
+    assert_eq!(metadata["model_info"], logged.litellm_params["model_info"]);
+}
+
+#[rstest]
+#[case::configured("backup")]
+#[case::aliased("standby")]
 #[tokio::test]
-async fn fallback_cooldown_rejected_override_leaves_the_configured_backup_available() {
+async fn fallback_cooldown_rejected_override_leaves_the_configured_backup_available(
+    #[case] group: &str,
+) {
     let upstream = serve_each(vec![
         reply("500 Internal Server Error", &HEADERS, SERVER_ERROR),
         reply("401 Unauthorized", &HEADERS, BAD_KEY),
         reply("200 OK", &HEADERS, ANSWER_JSON),
     ])
     .unwrap();
-    let source = config(upstream.address)
-        .replace("[backup]", "[{model: backup, api_key: invalid-override}]");
+    let target = format!("{{model: {group}, api_key: invalid-override}}");
+    let backup = format!("api_base: 'http://{}/v1'", upstream.address);
+    let groups = config_with_backup(upstream.address, &backup, &target);
+    let source = format!("{groups}  model_group_alias: {{standby: backup}}\n");
     let state = cooldown_state(&source);
     let completion = router_completion(&state).unwrap().completion;
     let handle = logging(0.0_f64);
@@ -105,12 +137,7 @@ async fn fallback_cooldown_rejected_override_leaves_the_configured_backup_availa
         .err()
         .unwrap();
     assert_eq!(error.class.metadata().status_code, 500);
-    {
-        let logged = handle.state.lock().unwrap();
-        let info = object_fields(&logged.litellm_params["model_info"]);
-        assert_eq!(info["original_model_id"], json(r#""dep-backup""#));
-        assert_ne!(info["id"], info["original_model_id"]);
-    }
+    assert_override(&handle, group);
     let runtime = state.token_limits.as_ref().unwrap();
     assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 0);
     completion
@@ -120,6 +147,56 @@ async fn fallback_cooldown_rejected_override_leaves_the_configured_backup_availa
     let sent = upstream.finish().unwrap();
     assert!(sent[1].head.contains("Bearer invalid-override"));
     assert!(sent[2].head.contains("Bearer backup-key"));
+}
+
+async fn backup_accepts_request(listener: TcpListener) -> bool {
+    let identity = generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    let key = PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+    let tls = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![identity.cert.der().clone()], PrivateKeyDer::Pkcs8(key))
+        .unwrap();
+    let (socket, _peer) = listener.accept().await.unwrap();
+    let Ok(stream) = TlsAcceptor::from(Arc::new(tls)).accept(socket).await else {
+        return false;
+    };
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).await.unwrap();
+    assert!(line.starts_with("POST /v1/chat/completions "));
+    true
+}
+
+#[rstest]
+#[case::requires_verification(true)]
+#[case::allows_self_signed(false)]
+#[tokio::test]
+async fn fallback_cooldown_override_uses_the_backup_tls_policy(#[case] verify: bool) {
+    let primary = serve_each(vec![reply(
+        "500 Internal Server Error",
+        &HEADERS,
+        SERVER_ERROR,
+    )])
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let backup = format!("api_base: 'https://{address}/v1', ssl_verify: {verify}");
+    let target = "{model: backup, api_key: invalid-override}";
+    let groups = config_with_backup(primary.address, &backup, target);
+    let source = format!("{groups}litellm_settings: {{ssl_verify: {}}}\n", !verify);
+    let state = cooldown_state(&source);
+    let completion = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0_f64);
+    let call = completion.acompletion(json_request(PRIMARY), Some(&handle), None);
+    let (accepted, answer) = tokio::join!(
+        timeout(Duration::from_secs(10), backup_accepts_request(listener)),
+        call
+    );
+    assert_eq!(accepted.unwrap(), !verify);
+    assert_eq!(answer.err().unwrap().class.metadata().status_code, 500);
+    assert_eq!(primary.finish().unwrap().len(), 1);
+    assert_override(&handle, "backup");
 }
 
 // Advance just the fallback trigger's clock. The real HTTP calls keep a generous deadline.

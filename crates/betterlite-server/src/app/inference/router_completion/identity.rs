@@ -149,7 +149,9 @@ pub(super) async fn attempt_calls(
     }
     let index = position(request);
     let root = &shared.executor.client;
-    let configured = index.and_then(|_| root.deployments.get(id));
+    // A caller key changes the logged ID, but the selected startup row still owns the TLS policy.
+    let startup = index.and_then(|row| shared.executor.deployments.get(row));
+    let configured = startup.and_then(|row| root.deployments.get(&row.model_id));
     let verification = index.and_then(|row| *target.rows.verification.get(row)?);
     let changed = if let Some(Json::Bool(value)) = request.get("ssl_verify") {
         (Some(*value) != verification).then_some(*value)
@@ -158,7 +160,8 @@ pub(super) async fn attempt_calls(
     };
     let (legacy, key) = provider_settings(shared, deployment, request, index);
     let variant = index.and_then(|row| configured?.deployments.get(&row.to_string()));
-    let unique = index.is_some() && variant.is_none() && !root.network_mock;
+    let same_id = startup.is_some_and(|row| &row.model_id == id);
+    let unique = same_id && variant.is_none() && !root.network_mock;
     let overrides = changed.is_some() || legacy.is_some() || key.is_some();
     if unique && !overrides && !request.contains_key("mock_timeout") {
         return Ok(Arc::clone(shared));
