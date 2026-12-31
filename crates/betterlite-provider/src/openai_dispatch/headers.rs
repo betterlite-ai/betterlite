@@ -1,3 +1,4 @@
+use betterlite_context::non_default_params::Params;
 use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue};
@@ -151,5 +152,73 @@ impl Transport {
             insert_headers(&mut hosted.chat.http.headers, Some(&self.headers))?;
         }
         Ok(prepared)
+    }
+}
+
+const TYPED: [&str; 5] = ["model", "input", "dimensions", "user", "encoding_format"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wire {
+    OpenAi,
+    Azure,
+    Vertex,
+    Standard,
+}
+
+impl Wire {
+    const fn passthrough(self) -> &'static [&'static str] {
+        match self {
+            Self::OpenAi => &["headers", "extra_headers", "encoding_format"],
+            Self::Azure => &[
+                "api_base",
+                "api_key",
+                "api_version",
+                "timeout",
+                "max_retries",
+            ],
+            Self::Vertex => &["vertex_credentials", "vertex_ai_credentials"],
+            Self::Standard => &[],
+        }
+    }
+
+    pub(crate) fn sent_request(
+        self,
+        request: &EmbeddingRequest,
+        returned: Params,
+        deployment: &Deployment,
+    ) -> Result<EmbeddingRequest, OperationError> {
+        let openai = self == Self::OpenAi;
+        let mut sent = request.clone();
+        let retained = self.passthrough();
+        sent.passthrough
+            .retain(|name, _value| retained.contains(&name.as_str()));
+        sent.dimensions = sent
+            .dimensions
+            .filter(|_| returned.contains_key("dimensions"));
+        sent.user = sent.user.filter(|_| returned.contains_key("user"));
+        if !openai && !returned.contains_key("encoding_format") {
+            sent.encoding_format = None;
+        }
+        for (name, value) in returned {
+            if !TYPED.contains(&name.as_str()) {
+                sent.passthrough.insert(name, convert(value)?);
+            }
+        }
+        if openai
+            && sent.encoding_format.is_none()
+            && sent
+                .passthrough
+                .get("encoding_format")
+                .and_then(|value| value.as_str())
+                .is_none_or(str::is_empty)
+            && let Some(text) = deployment
+                .regional
+                .as_ref()
+                .and_then(|runtime| runtime.hosted.embedding_format.as_deref())
+        {
+            sent.passthrough
+                .insert(String::from("encoding_format"), convert(text)?);
+        }
+        Ok(sent)
     }
 }

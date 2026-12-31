@@ -122,7 +122,9 @@ fn the_deployment_additional_drop_params_apply_without_a_call_list() {
 
 #[rstest]
 #[case::openai_reads_the_named_format("openai", Some(EncodingFormat::Base64))]
+#[case::nvidia_reads_the_named_format("nvidia_nim", Some(EncodingFormat::Base64))]
 #[case::azure_drops_it("azure", None)]
+#[case::cohere_chat_drops_it("cohere_chat", None)]
 fn a_dropped_encoding_format_survives_only_on_openai(
     #[case] provider: &str,
     #[case] expected: Option<EncodingFormat>,
@@ -415,11 +417,13 @@ fn the_row_allowlist_yields_to_an_explicit_empty_call_list() {
 #[rstest]
 #[case::vertex("vertex_ai")]
 #[case::cohere("cohere")]
+#[case::cohere_chat("cohere_chat")]
 #[case::jina("jina_ai")]
 #[case::voyage("voyage")]
 #[case::infinity("infinity")]
 #[case::perplexity("perplexity")]
 fn provider_specific_support_rejects_user_or_drops_only_user(#[case] provider: &str) {
+    assert!(Supported::for_provider(provider, NEWER).is_some());
     let given = request(r#"{"input":"a","dimensions":8,"user":"u"}"#);
     let mut entry = deployment(NEWER);
     let Err(OperationError::Parameters {
@@ -467,6 +471,7 @@ fn explicit_format_text_precedes_even_a_typed_row_default(#[case] text: &str) {
 }
 
 #[rstest]
+#[case::cohere_chat("cohere_chat", "embed-v4.0", Some(8), Some(EncodingFormat::Base64))]
 #[case::voyage_context("voyage", "voyage-context-3", Some(8), Some(EncodingFormat::Base64))]
 #[case::voyage_multimodal("voyage", "voyage-multimodal-3", Some(8), None)]
 #[case::nomic("fireworks_ai", "nomic-ai/embed", Some(8), None)]
@@ -525,6 +530,7 @@ fn each_plain_provider_checks_its_options_with_an_empty_list(#[case] provider: &
 fn a_provider_outside_the_check_has_no_support_list() {
     assert!(Supported::for_provider("bedrock", NEWER).is_none());
     assert!(Supported::for_provider("openai_like", NEWER).is_none());
+    assert!(Supported::for_provider("custom_endpoint", NEWER).is_none());
 }
 
 #[test]

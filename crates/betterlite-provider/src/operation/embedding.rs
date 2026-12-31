@@ -9,25 +9,35 @@ use betterlite_context::non_default_params::filters::filter_out_litellm_params;
 use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::params::ParameterError;
+use betterlite_openai::cohere_embedding::SUPPORTED_OPENAI_PARAMS as COHERE;
+use betterlite_openai::dashscope_embedding::SUPPORTED_OPENAI_PARAMS as DASHSCOPE;
+use betterlite_openai::edenai_embedding::SUPPORTED_PARAMS as EDENAI;
 use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
+use betterlite_openai::fireworks_ai_embedding::supported_openai_params as fireworks_params;
+use betterlite_openai::gigachat_embedding::SUPPORTED_OPENAI_PARAMS as GIGACHAT;
+use betterlite_openai::infinity_embedding::SUPPORTED_OPENAI_PARAMS as INFINITY;
+use betterlite_openai::jina_embedding::SUPPORTED_OPENAI_PARAMS as JINA;
+use betterlite_openai::nvidia_nim_embedding::SUPPORTED_OPENAI_PARAMS as NVIDIA_NIM;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::openrouter_embedding::SUPPORTED_OPENAI_PARAMS as OPENROUTER;
+use betterlite_openai::ovhcloud_embedding::request::SUPPORTED_OPENAI_PARAMS as OVHCLOUD;
+use betterlite_openai::perplexity_embedding::SUPPORTED_OPENAI_PARAMS as PERPLEXITY;
+use betterlite_openai::sambanova_embedding::SUPPORTED_OPENAI_PARAMS as SAMBANOVA;
+use betterlite_openai::volcengine_embedding::params::SUPPORTED_OPENAI_PARAMS as VOLCENGINE;
 use betterlite_openai::voyage_embedding::VoyageEmbeddingVariant;
-use betterlite_openai::{
-    cohere_embedding, dashscope_embedding, edenai_embedding, fireworks_ai_embedding,
-    gigachat_embedding, infinity_embedding, jina_embedding, nvidia_nim_embedding,
-    openrouter_embedding, ovhcloud_embedding, perplexity_embedding, sambanova_embedding,
-    volcengine_embedding,
-};
-use betterlite_vertex::vertex_text_embeddings::request as vertex;
+use betterlite_vertex::vertex_text_embeddings::request::SUPPORTED_OPENAI_PARAMS as VERTEX;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Error as JsonError;
 
+use self::Validation::{Config, Native};
 use super::OperationError;
-use crate::openai_dispatch::headers::Transport;
+use crate::openai_dispatch::headers::Wire::{Azure, OpenAi, Standard, Vertex};
+use crate::openai_dispatch::headers::{Transport, Wire};
 use crate::prepared::body::{convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
 
@@ -37,10 +47,6 @@ mod tests;
 const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api_key deployment_id \
     organization base_url default_headers timeout max_retries encoding_format aembedding \
     headers extra_headers drop_params additional_drop_params allowed_openai_params";
-const PLAIN: &str = "openai azure litellm_proxy together_ai nebius wandb cometapi";
-const OPENAI_BRANCH: [&str; 4] = ["openai", "together_ai", "nvidia_nim", "litellm_proxy"];
-const OPENAI_TRANSPORT: [&str; 3] = ["headers", "extra_headers", "encoding_format"];
-const TYPED: [&str; 5] = ["model", "input", "dimensions", "user", "encoding_format"];
 
 // The model_list entry's embedding options; router.py spreads them under the call's kwargs, so a key the call sent wins.
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -118,38 +124,80 @@ fn fill_typed(merged: &mut EmbeddingRequest, row: &RowOptions) -> Result<(), Ope
     Ok(())
 }
 
+enum Validation {
+    Native,
+    Config,
+}
+
 // Keep the supported names in OpenAI form until the provider adapter maps them to its wire format.
-pub struct Supported(&'static [&'static str]);
+pub struct Supported(&'static [&'static str], Validation, Wire);
+
+// These adapters validate separately or do not serve embeddings.
+macro_rules! outside_gateway {
+    () => {
+        outside_gateway! {
+            Chatgpt, OpenaiLike, Xai, Zai, CustomOpenai, TextCompletionOpenai, Clarifai, Anthropic,
+            AnthropicText, Bytez, Replicate, Reducto, AwsTextract, Runwayml, AwsPolly, Transcribe,
+            Huggingface, Datarobot, VertexAiBeta, Gemini, Ai21, Baseten, BlackForestLabs, AzureText,
+            AzureAi, Sagemaker, SagemakerChat, SagemakerNova, Bedrock, Vllm, NlpCloud, Petals,
+            Oobabooga, Ollama, OllamaChat, Deepinfra, Typesafe, StrandsDecider, Mistral, Milvus,
+            Groq, A2a, NvidiaRiva, Soniox, Cerebras, Nadir, Ai21Chat, Codestral,
+            TextCompletionCodestral, Modelscope, Moonshot, Publicai, V0, Morph, LambdaAi, Inception,
+            TextCompletionInception, Deepseek, Maritalk, Cloudflare, Xinference, Friendliai,
+            FeatherlessAi, Watsonx, WatsonxText, Triton, Predibase, Databricks, Empower, Github,
+            Ragflow, Compactifai, DockerModelRunner, Custom, HostedVllm, Tencent, Llamafile,
+            LmStudio, Galadriel, Deepgram, Elevenlabs, Novita, AiohttpOpenai, Langfuse, Humanloop,
+            Topaz, SapGenerativeAiHub, Assemblyai, AzureSpeech, CharityEngine, GithubCopilot,
+            Snowflake, GradientAi, Llama, Nscale, PgVector, S3Vectors, Valkey, Mongodb, Helicone,
+            Hyperbolic, Recraft, FalAi, Stability, Heroku, Aiml, Oci, AutoRouter, VercelAiGateway,
+            Dotprompt, Manus, Scaleway, Lemonade, AmazonNova, A2aAgent, Langgraph, Langflow,
+            Minimax, Synthetic, Apertis, Nanogpt, Poe, Chutes, Abliteration, Llamagate, Gmi, Sarvam,
+            Aihubmix, Crusoe, Empiriolabs, Veniceai, Neosantara, Parasail, XiaomiMimo, Tensormesh,
+            Libertai, Pinstripes, Cognition, Cortecs, ScxAi, Prism, Darkbloom, Meta, Sail,
+            LitellmAgent, Cursor, BedrockMantle, Gdc,
+        }
+    };
+    ($($name:ident),+ $(,)?) => { $(ProviderId::$name)|+ };
+}
 
 impl Supported {
     #[must_use]
-    pub fn for_provider(provider: &str, model: &str) -> Option<Self> {
-        Some(Self(match provider {
-            slug if PLAIN.split(' ').any(|plain| plain == slug) => &[],
-            "ovhcloud" => &ovhcloud_embedding::request::SUPPORTED_OPENAI_PARAMS,
-            "cohere" => &cohere_embedding::SUPPORTED_OPENAI_PARAMS,
-            "infinity" => &infinity_embedding::SUPPORTED_OPENAI_PARAMS,
-            "jina_ai" => &jina_embedding::SUPPORTED_OPENAI_PARAMS,
-            "vertex_ai" => &vertex::SUPPORTED_OPENAI_PARAMS,
-            "nvidia_nim" => &nvidia_nim_embedding::SUPPORTED_OPENAI_PARAMS,
-            "perplexity" => &perplexity_embedding::SUPPORTED_OPENAI_PARAMS,
-            "volcengine" => &volcengine_embedding::params::SUPPORTED_OPENAI_PARAMS,
-            "gigachat" => &gigachat_embedding::SUPPORTED_OPENAI_PARAMS,
-            "dashscope" | "qwencloud" | "qwen_ai_platform" => {
-                &dashscope_embedding::SUPPORTED_OPENAI_PARAMS
+    pub fn for_provider(slug: &str, model: &str) -> Option<Self> {
+        Some(match slug.parse::<ProviderId>().ok()? {
+            ProviderId::Openai | ProviderId::TogetherAi | ProviderId::LitellmProxy => {
+                Self(&[], Native, OpenAi)
             }
-            "fireworks_ai" => fireworks_ai_embedding::supported_openai_params(model),
-            "sambanova" => &sambanova_embedding::SUPPORTED_OPENAI_PARAMS,
-            "openrouter" => &openrouter_embedding::SUPPORTED_OPENAI_PARAMS,
-            "edenai" => &edenai_embedding::SUPPORTED_PARAMS,
-            "voyage" => match VoyageEmbeddingVariant::for_model(model) {
-                VoyageEmbeddingVariant::Multimodal => &["dimensions"],
-                VoyageEmbeddingVariant::Text | VoyageEmbeddingVariant::Contextual => {
-                    &["dimensions", "encoding_format"]
-                }
-            },
-            _ => return None,
-        }))
+            ProviderId::Azure => Self(&[], Native, Azure),
+            ProviderId::Nebius | ProviderId::Wandb | ProviderId::Cometapi => {
+                Self(&[], Native, Standard)
+            }
+            ProviderId::VertexAi => Self(&VERTEX, Native, Vertex),
+            ProviderId::Infinity => Self(&INFINITY, Native, Standard),
+            ProviderId::Voyage => {
+                let names: &[&str] = match VoyageEmbeddingVariant::for_model(model) {
+                    VoyageEmbeddingVariant::Multimodal => &["dimensions"],
+                    VoyageEmbeddingVariant::Text | VoyageEmbeddingVariant::Contextual => {
+                        &["dimensions", "encoding_format"]
+                    }
+                };
+                Self(names, Native, Standard)
+            }
+            ProviderId::NvidiaNim => Self(&NVIDIA_NIM, Config, OpenAi),
+            ProviderId::Ovhcloud => Self(&OVHCLOUD, Config, Standard),
+            ProviderId::Cohere | ProviderId::CohereChat => Self(&COHERE, Config, Standard),
+            ProviderId::JinaAi => Self(&JINA, Config, Standard),
+            ProviderId::Perplexity => Self(&PERPLEXITY, Config, Standard),
+            ProviderId::Volcengine => Self(&VOLCENGINE, Config, Standard),
+            ProviderId::Gigachat => Self(&GIGACHAT, Config, Standard),
+            ProviderId::Dashscope | ProviderId::Qwencloud | ProviderId::QwenAiPlatform => {
+                Self(&DASHSCOPE, Config, Standard)
+            }
+            ProviderId::FireworksAi => Self(fireworks_params(model), Config, Standard),
+            ProviderId::Sambanova => Self(&SAMBANOVA, Config, Standard),
+            ProviderId::Openrouter => Self(&OPENROUTER, Config, Standard),
+            ProviderId::Edenai => Self(&EDENAI, Config, Standard),
+            outside_gateway!() => return None,
+        })
     }
 }
 
@@ -201,12 +249,16 @@ pub fn checked_request(
     let fields = convert(&request.passthrough)?;
     let (policy, call_drop) = parameter_policy(&fields, deployment)?;
     let (passed, special) = arguments(request, fields)?;
-    let support = Supported::for_provider(provider, &deployment.model).unwrap_or(Supported(&[]));
-    let native = PLAIN.split(' ').any(|plain| plain == provider)
-        || matches!(provider, "vertex_ai" | "voyage" | "infinity");
-    let names = native.then(|| support.supported_openai_params(&deployment.model));
+    let model = deployment.model.as_str();
+    let fallback = Supported(&[], Config, Standard);
+    let support = Supported::for_provider(provider, model).unwrap_or(fallback);
+    let Supported(_, validation, wire) = &support;
+    let (names, provider_config): (_, Option<&dyn OptionalParamsMapper>) = match validation {
+        Native => (Some(support.supported_openai_params(model)), None),
+        Config => (None, Some(&support)),
+    };
     let returned = embedding_optional_params(&ParamsRequest {
-        model: &deployment.model,
+        model,
         custom_llm_provider: provider,
         passed_params: &passed,
         special_params: &special,
@@ -216,56 +268,12 @@ pub fn checked_request(
             drop_params: Some(call_drop),
             litellm_drop_params: deployment.global_drop_params,
         },
-        provider_config: if native { None } else { Some(&support) },
+        provider_config,
         mapper: Some(&support),
         supported: names.as_deref(),
     })
     .map_err(params_error)?;
-    let configured = deployment
-        .regional
-        .as_ref()
-        .and_then(|runtime| runtime.hosted.embedding_format.as_deref());
-    sent_request(request, provider, returned, configured)
-}
-
-fn sent_request(
-    request: &EmbeddingRequest,
-    provider: &str,
-    returned: Params,
-    configured: Option<&str>,
-) -> Result<EmbeddingRequest, OperationError> {
-    let openai = OPENAI_BRANCH.contains(&provider);
-    let mut sent = request.clone();
-    sent.passthrough.retain(|name, _value| match name.as_str() {
-        "api_base" | "api_key" | "api_version" | "timeout" | "max_retries" => provider == "azure",
-        "vertex_credentials" | "vertex_ai_credentials" => provider == "vertex_ai",
-        key => openai && OPENAI_TRANSPORT.contains(&key),
-    });
-    sent.dimensions = sent
-        .dimensions
-        .filter(|_| returned.contains_key("dimensions"));
-    sent.user = sent.user.filter(|_| returned.contains_key("user"));
-    if !openai && !returned.contains_key("encoding_format") {
-        sent.encoding_format = None;
-    }
-    for (name, value) in returned {
-        if !TYPED.contains(&name.as_str()) {
-            sent.passthrough.insert(name, convert(value)?);
-        }
-    }
-    if openai
-        && sent.encoding_format.is_none()
-        && sent
-            .passthrough
-            .get("encoding_format")
-            .and_then(|value| value.as_str())
-            .is_none_or(str::is_empty)
-        && let Some(text) = configured
-    {
-        sent.passthrough
-            .insert(String::from("encoding_format"), convert(text)?);
-    }
-    Ok(sent)
+    wire.sent_request(request, returned, deployment)
 }
 
 // UnsupportedParamsError is a 400 naming the parameter; the other failures keep their cause.
