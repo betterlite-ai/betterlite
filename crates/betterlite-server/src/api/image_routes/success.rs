@@ -66,11 +66,18 @@ pub(super) async fn execute(
     operation: Operation,
     answer: &Answer<'_>,
 ) -> Response {
-    let result = dispatch(state, operation, answer).await.map(|mut body| {
-        let cost = generation_cost(&mut body);
-        (body, cost)
+    let result = dispatch(state, operation, answer).await.map(|mut reply| {
+        // Only the price from generation metadata may reach the client, and hooks receive the public body.
+        let price = if let Json::Object(body) = &mut reply
+            && let Some(Json::Object(mut hidden)) = body.shift_remove("_hidden_params")
+            && let Some(Json::Object(mut headers)) = hidden.shift_remove("additional_headers")
+        {
+            headers.shift_remove(RESPONSE_COST_HEADER)
+        } else {
+            None
+        };
+        (reply, price.and_then(reported_cost))
     });
-    // image_generation gives get_custom_headers only the cost, never the provider's additional headers.
     let headers = AdditionalHeaders::new();
     respond(state, answer, result, &headers, CallType::AimageGeneration).await
 }
@@ -215,19 +222,6 @@ async fn deployment_cost(
     bill.body = Some(reply);
     let price = calculate(server, slot, bill).await?;
     reported_cost(decimal_json(price.amount))
-}
-
-// Generation still carries its metadata in the body. Remove it before the hooks and public reply.
-fn generation_cost(reply: &mut Json) -> Option<JsonValue> {
-    if let Json::Object(body) = reply
-        && let Some(Json::Object(mut hidden)) = body.shift_remove("_hidden_params")
-        && let Some(Json::Object(mut headers)) = hidden.shift_remove("additional_headers")
-    {
-        return headers
-            .shift_remove(RESPONSE_COST_HEADER)
-            .and_then(reported_cost);
-    }
-    None
 }
 
 pub(super) fn reported_cost(value: Json) -> Option<JsonValue> {
