@@ -26,7 +26,7 @@ use rstest::rstest;
 
 use super::super::deps::{common_deps, openai_deps};
 use super::super::factory::FactoryRoutes;
-use super::super::native::{Fallthroughs, native_methods, other_methods};
+use super::super::native::{Fallthroughs, GEMINI, PREFIXES, Side, provider_paths};
 use super::super::sockets::{ServedKey, SocketRoutes, openai_fallthrough, socket_router};
 use super::{RecordingRoutes, built, error_message, master_state, send};
 use crate::app::pass_through::routes::deps::PassThroughState;
@@ -283,8 +283,15 @@ fn native_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> R
         openai: Arc::new(openai),
         nvidia: Arc::new(Router::new()),
     };
-    native_methods(&Arc::new(echo_router()), &fallthroughs)
-        .merge(other_methods(&Arc::new(relays.clone()), &fallthroughs))
+    let native = Arc::new(echo_router());
+    let relay_set = Arc::new(relays.clone());
+    let prefixes = PREFIXES.into_iter().chain(GEMINI);
+    provider_paths(Side::Native(&native), prefixes, &fallthroughs)
+        .merge(provider_paths(
+            Side::Relay(&relay_set),
+            PREFIXES,
+            &fallthroughs,
+        ))
         .merge(relays)
         .merge(socket_router(sockets))
 }

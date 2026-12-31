@@ -44,51 +44,60 @@ struct Fallthrough {
     upgrades: bool,
 }
 
-// FastAPI's files and batches routers come before the provider pass-throughs, while axum's static provider prefixes shadow their /{provider} paths, so each path takes the methods the native routes serve here
-pub fn native_methods(native: &Arc<Router>, fallthroughs: &Fallthroughs) -> Router {
+// the key auth stack a router of the native files and batches paths sits in: the application's, with the native routes, or a public one, with the provider relays
+#[derive(Clone, Copy)]
+pub enum Side<'routes> {
+    Native(&'routes Arc<Router>),
+    Relay(&'routes Arc<Router>),
+}
+
+struct NativePath {
+    path: String,
+    item: bool,
+    served: MethodFilter,
+    unserved: MethodFilter,
+}
+
+// FastAPI's files and batches routers come before the provider pass-throughs, while axum's static provider prefixes shadow their /{provider} paths, so the native side takes the methods the native routes serve; for the rest FastAPI falls through to the pass-through that owns the prefix, and since the provider relays read their endpoint as the one path parameter, only a fall-through route takes the paths with a parameter of their own
+pub fn provider_paths<Prefixes>(
+    side: Side<'_>,
+    prefixes: Prefixes,
+    fallthroughs: &Fallthroughs,
+) -> Router
+where
+    Prefixes: IntoIterator<Item = &'static str>,
+{
     let mut router = Router::new();
-    for prefix in PREFIXES.into_iter().chain(GEMINI) {
-        let dispatch = fallthrough(fallthroughs, prefix).map(|relay| {
-            Arc::new(Fallthrough {
-                native: Arc::clone(native),
-                relay: Arc::clone(relay),
-                upgrades: prefix == "openai",
-            })
-        });
-        for (path, methods, _others) in native_paths(prefix) {
-            let handler: MethodRouter = match &dispatch {
-                Some(routes) => on(methods, native_first).with_state(Arc::clone(routes)),
-                None => on(methods, forward).with_state(Arc::clone(native)),
+    for prefix in prefixes {
+        let relay = fallthrough(fallthroughs, prefix);
+        for NativePath {
+            path,
+            item,
+            served,
+            unserved,
+        } in native_paths(prefix)
+        {
+            let handler: MethodRouter = match side {
+                Side::Native(native) => match relay {
+                    Some(owner) => on(served, native_first).with_state(Arc::new(Fallthrough {
+                        native: Arc::clone(native),
+                        relay: Arc::clone(owner),
+                        upgrades: prefix == "openai",
+                    })),
+                    None => on(served, forward).with_state(Arc::clone(native)),
+                },
+                Side::Relay(relays) => {
+                    let target = if item { relay } else { Some(relays) };
+                    let Some(owner) = target else {
+                        continue;
+                    };
+                    on(unserved, forward).with_state(Arc::clone(owner))
+                }
             };
             router = router.route(&path, handler);
         }
     }
     router
-}
-
-// the native routes lack these methods, so FastAPI falls through to the provider pass-through that owns the prefix; the provider relays read their endpoint as the one path parameter, so only a fall-through route takes the paths with a parameter of their own
-pub fn other_methods(relays: &Arc<Router>, fallthroughs: &Fallthroughs) -> Router {
-    let mut router = Router::new();
-    for prefix in PREFIXES {
-        let [files, file, batches, batch] = native_paths(prefix);
-        for (path, _native, others) in [files, batches] {
-            router = router.route(&path, on(others, forward).with_state(Arc::clone(relays)));
-        }
-        if let Some(relay) = fallthrough(fallthroughs, prefix) {
-            for (path, _native, others) in [file, batch] {
-                router = router.route(&path, on(others, forward).with_state(Arc::clone(relay)));
-            }
-        }
-    }
-    router
-}
-
-pub fn gemini_others(relay: Arc<Router>) -> Router {
-    let [files, _file, batches, _batch] = native_paths("gemini");
-    Router::new()
-        .route(&files.0, on(files.2, forward))
-        .route(&batches.0, on(batches.2, forward))
-        .with_state(relay)
 }
 
 fn fallthrough<'routes>(
@@ -103,28 +112,32 @@ fn fallthrough<'routes>(
 }
 
 // the native create, upload and list handlers read the provider as the one path parameter, so the forwarded request matches the native router again
-fn native_paths(prefix: &str) -> [(String, MethodFilter, MethodFilter); 4] {
+fn native_paths(prefix: &str) -> [NativePath; 4] {
     [
-        (
-            format!("/{prefix}/v1/files"),
-            READ_OR_WRITE,
-            NOT_READ_OR_WRITE,
-        ),
-        (
-            format!("/{prefix}/v1/files/{{*{prefix}_file}}"),
-            READ_OR_DELETE,
-            NOT_READ_OR_DELETE,
-        ),
-        (
-            format!("/{prefix}/v1/batches"),
-            READ_OR_WRITE,
-            NOT_READ_OR_WRITE,
-        ),
-        (
-            format!("/{prefix}/v1/batches/{{*{prefix}_batch}}"),
-            READ_OR_WRITE,
-            NOT_READ_OR_WRITE,
-        ),
+        NativePath {
+            path: format!("/{prefix}/v1/files"),
+            item: false,
+            served: READ_OR_WRITE,
+            unserved: NOT_READ_OR_WRITE,
+        },
+        NativePath {
+            path: format!("/{prefix}/v1/files/{{*{prefix}_file}}"),
+            item: true,
+            served: READ_OR_DELETE,
+            unserved: NOT_READ_OR_DELETE,
+        },
+        NativePath {
+            path: format!("/{prefix}/v1/batches"),
+            item: false,
+            served: READ_OR_WRITE,
+            unserved: NOT_READ_OR_WRITE,
+        },
+        NativePath {
+            path: format!("/{prefix}/v1/batches/{{*{prefix}_batch}}"),
+            item: true,
+            served: READ_OR_WRITE,
+            unserved: NOT_READ_OR_WRITE,
+        },
     ]
 }
 

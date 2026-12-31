@@ -19,7 +19,7 @@ use betterlite_server_passthrough::passthrough_openai_routes::router::openai_rou
 
 use self::deps::{common_deps, nvidia_deps, openai_deps, socket_routes};
 use self::guards::{bounded_intake, end_intake, public_identity, refuse_head};
-use self::native::{Fallthroughs, gemini_others, native_methods, other_methods};
+use self::native::{Fallthroughs, GEMINI, PREFIXES, Side, provider_paths};
 use self::nvidia::nvidia_fallthrough;
 use self::sockets::{openai_fallthrough, socket_router};
 use super::deps::PassThroughState;
@@ -32,7 +32,9 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
         openai: Arc::new(openai_fallthrough(Arc::new(socket_routes(ps, common)))),
         nvidia: Arc::new(nvidia_fallthrough(Arc::new(nvidia_deps(ps)))),
     };
-    let native = native_methods(&Arc::new(router.clone()), &fallthroughs)
+    let application = Arc::new(router.clone());
+    let prefixes = PREFIXES.into_iter().chain(GEMINI);
+    let native = provider_paths(Side::Native(&application), prefixes, &fallthroughs)
         .route_layer(from_fn_with_state(
             Arc::clone(&ps.routes.server),
             public_identity,
@@ -53,7 +55,8 @@ pub fn mount_public(router: Router, ps: &PassThroughState) -> Router {
     let relays = common_routes_router(Arc::clone(&common))
         .merge(openai_router(openai_deps(ps, &common)))
         .merge(nvidia_nim_router(nvidia));
-    let keyed = other_methods(&Arc::new(relays.clone()), &fallthroughs)
+    let relay_set = Arc::new(relays.clone());
+    let keyed = provider_paths(Side::Relay(&relay_set), PREFIXES, &fallthroughs)
         .merge(relays)
         .merge(socket_router(sockets))
         .route_layer(from_fn(end_intake))
@@ -65,9 +68,13 @@ pub fn mount_public(router: Router, ps: &PassThroughState) -> Router {
     let bounded = with_key_auth(keyed, &ps.routes.server).route_layer(from_fn(bounded_intake));
     // gemini_proxy_route has no user_api_key_auth dependency and checks the key or x-goog-api-key value itself; merged last, its plain fallback stays the router's
     let relay = gemini_router(common);
+    let gemini_relay = Arc::new(relay.clone());
     let gemini = relay
-        .clone()
-        .merge(gemini_others(Arc::new(relay)))
+        .merge(provider_paths(
+            Side::Relay(&gemini_relay),
+            GEMINI,
+            &fallthroughs,
+        ))
         .route_layer(from_fn(bounded_intake))
         .route_layer(from_fn(refuse_head));
     router.merge(bounded).merge(gemini)
