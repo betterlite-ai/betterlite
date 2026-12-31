@@ -164,7 +164,8 @@ impl CallbackState {
         litellm_settings: Option<&JsonValue>,
     ) -> Result<(), DeploymentSyncError> {
         let configured = configured_callbacks(litellm_settings)?;
-        self.sync_registry(configured, &Env::new(), false);
+        let env = Env::new();
+        self.sync_registry(configured, &env, pointfive_key(litellm_settings, &env));
         Ok(())
     }
 

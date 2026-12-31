@@ -9,7 +9,9 @@ use rstest::rstest;
 use super::super::support::{
     NameList, TestExports, TestResolver, base_exports, environment_from, handle_without_database,
 };
-use super::{bound_state, failure_slots, first_sync_in, limited_state, register_logger};
+use super::{
+    admitted_at, bound_state, failure_slots, first_sync_in, limited_state, register_logger,
+};
 use crate::deployment_sync::callbacks::CallbackState;
 
 #[derive(Clone, Copy)]
@@ -102,5 +104,35 @@ fn vantage_capacity(
     assert_eq!(
         failure_slots(&exports, &mut state, name, variables),
         expected
+    );
+}
+
+#[rstest]
+#[case::missing(r#"{"success_callback":["pointfive","vantage"]}"#, true)]
+#[case::configured(
+    r#"{"success_callback":["pointfive","vantage"],"pointfive_params":{"api_key":"fixture"}}"#,
+    false
+)]
+fn pointfive_needs_a_key(#[case] names: &str, #[case] room: bool) {
+    let resolved = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    assert_eq!(admitted_at(5, names, CallbackRegistry::new(100)), [room; 2]);
+    assert_eq!(admitted_at(5, names, resolved), [room; 2]);
+}
+
+#[test]
+fn focus_uses_deployment_offset() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let registry = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    let mut state = limited_state(5, &exports, registry);
+    // Cache Vantage before the invalid offset would also prevent its construction.
+    let first = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
+    state
+        .sync_with_environment(Some(&first), &exports.environment)
+        .unwrap();
+    assert!(!exports.vantage_loggers.snapshot().is_empty());
+    let invalid = [("FOCUS_CRON_OFFSET", "soon")];
+    assert_eq!(
+        failure_slots(&exports, &mut state, "focus", &invalid),
+        [true; 2]
     );
 }

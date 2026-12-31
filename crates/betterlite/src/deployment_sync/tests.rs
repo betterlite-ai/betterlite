@@ -468,6 +468,29 @@ impl LoggerResolver for BuildAll {
     }
 }
 
+#[test]
+fn pointfive_requires_configured_key_without_environment() {
+    let registry = CallbackRegistry::new(100).with_resolver(Arc::new(BuildAll));
+    let lists: Arc<dyn CallbackLists> =
+        Arc::new(RegistryCallbackLists::new(Arc::new(RwLock::new(registry))));
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    let missing = json_value(r#"{"failure_callback":["pointfive"]}"#);
+    state.sync(Some(&missing)).unwrap();
+    assert!(lists.entries().is_empty());
+    let configured = json_value(
+        r#"{"failure_callback":["pointfive"],"pointfive_params":{"api_key":"fixture"}}"#,
+    );
+    state.sync(Some(&configured)).unwrap();
+    let logger = logger_entry("pointfive");
+    assert_eq!(
+        lists.entries(),
+        [
+            (CallbackList::FailureCallback, logger.clone()),
+            (CallbackList::AsyncFailureCallback, logger),
+        ]
+    );
+}
+
 // proxy_server.py:7537-7543 keeps a name outside LiteLLM's compatible set as a string in its own list, even once the resolver could build it
 #[test]
 fn incompatible_name_stays_plain() {

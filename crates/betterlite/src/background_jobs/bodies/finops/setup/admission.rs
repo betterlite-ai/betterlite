@@ -115,7 +115,7 @@ impl<'env> Pending<'env> {
         let cached =
             !fresh && (self.initialized.contains(name) || startup.initialized.contains(name));
         let starts = cached || self.initializes(name);
-        if !starts && (fresh || needs_cache(name) || name == CallbackName::Mavvrik.as_str()) {
+        if !starts && (fresh || needs_cache(name) || needs_live_settings(name)) {
             return;
         }
         lists.add_custom_logger(name, event);
@@ -239,4 +239,12 @@ fn holds(
     } else {
         at == list
     }
+}
+
+// The catalog can supply an exporter without checking its credentials or schedule against this deployment.
+fn needs_live_settings(name: &str) -> bool {
+    matches!(
+        CallbackName::from_name(name),
+        Some(CallbackName::Focus | CallbackName::Mavvrik | CallbackName::Pointfive)
+    )
 }
