@@ -36,7 +36,10 @@ pub(super) fn admits(route: &str, method: &str) -> bool {
             (
                 "POST",
                 "/mcp-rest/test/connection" | "/mcp-rest/test/tools/list" | TOOLS_CALL_PATH
-            ) | ("GET", TOOLS_LIST_PATH)
+            ) | (
+                "GET",
+                TOOLS_LIST_PATH | "/v1/mcp/user-credentials" | "/v1/mcp/user-env-vars/status"
+            )
         )
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
         || check_route_access(route, &TOOLSET_ROUTES)

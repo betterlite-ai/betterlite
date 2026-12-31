@@ -11,6 +11,7 @@ use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
@@ -126,4 +127,22 @@ async fn both_routers_answer_behind_key_auth(
     assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
     let answer = send(&app, method, path, body, StatusCode::INTERNAL_SERVER_ERROR).await;
     assert_eq!(&*answer, NO_DATABASE);
+}
+
+// the route gate answers 404 for a path no area admits, so the handler's database check proves it let the list through
+#[rstest]
+#[case::credential_list("/v1/mcp/user-credentials")]
+#[case::env_status_list("/v1/mcp/user-env-vars/status")]
+#[tokio::test]
+async fn an_internal_user_reaches_both_list_handlers(#[case] path: &str) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let caller = caller_through_key_stage(r#"{"user_id":"reader","user_role":"internal_user"}"#);
+    let request = Request::get(path)
+        .extension(caller)
+        .body(Body::empty())
+        .unwrap();
+    let answer = app.oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(answer.into_body(), RESPONSE_LIMIT).await.unwrap();
+    assert_eq!(&*bytes, NO_DATABASE);
 }
