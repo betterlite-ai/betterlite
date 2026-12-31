@@ -67,7 +67,6 @@ impl<Source: CatalogInput> ModelCapabilityLookup for CatalogLookup<Source> {
 
 // Everything the vertex_ai chat composition reaches, built once at startup beside the credential state.
 pub struct VertexChatRuntime<Fetch> {
-    pub catalog: Arc<ModelCatalog>,
     pub capabilities: CatalogLookup<CatalogStore>,
     pub llm: VertexLlm,
     pub clients: Clients,

@@ -34,9 +34,8 @@ use super::error::{envelope, warn_rejection};
 use super::execution::{read_failure, rejected};
 use super::frames;
 use super::options::mapped_options;
-use super::runtime::VertexChatRuntime;
+use super::runtime::{CatalogLookup, VertexChatRuntime};
 
-// B1327's GeminiCall, given the composition's catalog, credentials, cache and counters
 pub(crate) async fn dispatch<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
     request: &VertexChatRequest,
@@ -52,7 +51,11 @@ where
     let non_default: Object =
         serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
     let (model, capability_provider) = studio_capability(&request.model, request.entry);
-    let optional_params = mapped_options(&non_default, model, settings, runtime.catalog.as_ref())?;
+    let snapshot = runtime.capabilities.catalog.load();
+    let lookup = CatalogLookup {
+        catalog: Arc::clone(&snapshot.catalog),
+    };
+    let optional_params = mapped_options(&non_default, model, settings, &lookup.catalog)?;
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     litellm_params.insert(String::from("model"), Json::Text(model.to_owned()));
@@ -75,15 +78,15 @@ where
         now: Timestamp::now(),
         call_mode: call_mode(&non_default),
     };
-    run_call(runtime, client, request, &call).await
+    run_call(runtime, client, request, &call, &lookup).await
 }
 
-// the deployment's own client answers the call, as LiteLLM hands its handler the client the deployment built
 async fn run_call<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
     client: &ProxiedClient,
     request: &VertexChatRequest,
     call: &GeminiCall<'_>,
+    lookup: &CatalogLookup,
 ) -> Result<VertexChatAnswer, VertexChatFailure>
 where
     Fetch: RemoteMediaFetcher + Sync,
@@ -98,10 +101,10 @@ where
         pooled: Arc::clone(&runtime.clients.pooled),
     };
     let deps = CallDeps {
-        catalog: &runtime.catalog,
+        catalog: &lookup.catalog,
         llm: &runtime.llm,
         clients: &clients,
-        capabilities: &runtime.capabilities,
+        capabilities: lookup,
         cache: client,
         fetcher: &runtime.fetcher,
         gcs: client,
@@ -124,7 +127,6 @@ where
     }
 }
 
-// a deployment's own client answers with the deployment's deadline, not the handler's hundred-minute read timeout
 pub(super) struct DeploymentTransport {
     client: ProxiedClient,
     timeout: Duration,
@@ -195,7 +197,6 @@ fn call_mode(optional_params: &Object) -> CallMode {
     CallMode::Tools
 }
 
-// a cache request keeps LiteLLM's VertexAIError status, and a body failure answers the caller's own 400
 pub(super) fn failure(error: GeminiCallError) -> VertexChatFailure {
     match error {
         GeminiCallError::Request(request) => request_failure(request),
@@ -211,7 +212,6 @@ fn request_failure(cause: RequestError) -> VertexChatFailure {
     }
 }
 
-// a frame's typed failure becomes the seam failure the relay logs, and a provider refusal keeps its status
 pub(super) fn stream_failure(error: GeminiStreamError) -> VertexChatFailure {
     match error {
         GeminiStreamError::Http(http) => http_failure(http),

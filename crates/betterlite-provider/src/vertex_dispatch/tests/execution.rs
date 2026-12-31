@@ -306,11 +306,10 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     let credentials =
         CredentialCache::new(Arc::new(SystemClock), Arc::new(CountingExecutor::new()));
     let partner = ProductionHandlers::new(credentials).unwrap();
-    let snapshot = CatalogSnapshot::from(Arc::clone(&catalog));
+    let snapshot = Arc::new(CatalogSnapshot::from(catalog));
     VertexChatRuntime {
-        catalog: Arc::clone(&catalog),
         capabilities: CatalogLookup {
-            catalog: Arc::new(CatalogStore::from(Arc::new(snapshot))),
+            catalog: Arc::new(CatalogStore::from(Arc::clone(&snapshot))),
         },
         llm,
         clients: Clients {
@@ -322,7 +321,7 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
         counter: Arc::new(counter),
         hooks: silent_hooks().expect("the silent hooks build"),
         partner,
-        legacy: LegacyState::new(&catalog).expect("the cl100k engine builds"),
+        legacy: LegacyState::new(&snapshot).expect("the cl100k engine builds"),
         secrets: unread_secrets(),
     }
 }
