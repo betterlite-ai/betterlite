@@ -33,8 +33,7 @@ steps:
           scopes: [storage.read, storage.write]
         is_byok: true
         allow_all_keys: true
-    captures:
-      - {name: created, source: {body: {pointer: /server_id}}}
+    captures: [{name: created, source: {body: {pointer: /server_id}}}]
     compare: &written
       headers: [content-type]
       headers_present: []
@@ -51,8 +50,7 @@ steps:
         access_token: storage-access-token
         expires_in: 3600
         scopes: [storage.read, storage.write]
-    captures:
-      - {name: expires, source: {body: {pointer: /expires_at}}}
+    captures: [{name: expires, source: {body: {pointer: /expires_at}}}]
     compare:
       headers: [content-type]
       headers_present: []
@@ -66,21 +64,15 @@ steps:
       path: /v1/mcp/server/storage-oauth/user-credential
       headers: {authorization: Bearer sk-storage-key-user, content-type: application/json}
       body: {credential: storage-user-key}
-    captures:
-      - {name: stored_key, source: {body: {pointer: /server_id}}}
-    compare: &full
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore: []
+    captures: [{name: stored_key, source: {body: {pointer: /server_id}}}]
+    compare: &full {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
 
   - request:
       method: GET
       path: /v1/mcp/server/storage-oauth/oauth-user-credential/status
       headers: &user {authorization: Bearer sk-storage-oauth-user}
       body: null
-    captures:
-      - {name: connected, source: {body: {pointer: /connected_at}}}
+    captures: [{name: connected, source: {body: {pointer: /connected_at}}}]
     compare: &connected
       headers: [content-type]
       headers_present: []
@@ -99,15 +91,10 @@ steps:
         transport: http
         url: http://127.0.0.1:9/mcp
         description: Storage access
-    captures:
-      - {name: described, source: {body: {pointer: /description}}}
+    captures: [{name: described, source: {body: {pointer: /description}}}]
     compare: *written
 
-  - request:
-      method: GET
-      path: /v1/mcp/server/storage-oauth/oauth-user-credential/status
-      headers: *user
-      body: null
+  - request: {method: GET, path: "/v1/mcp/server/storage-oauth/oauth-user-credential/status", headers: *user, body: null}
     compare: *connected
 
   # Storing the same client again changes its ciphertext but leaves the token valid.
@@ -120,24 +107,14 @@ steps:
         transport: http
         url: http://127.0.0.1:9/mcp
         credentials: *client
-    captures:
-      - {name: saved_scope, source: {body: {pointer: /credentials/scopes/0}}}
+    captures: [{name: saved_scope, source: {body: {pointer: /credentials/scopes/0}}}]
     compare: *written
 
-  - request:
-      method: GET
-      path: /v1/mcp/server/storage-oauth/oauth-user-credential/status
-      headers: *user
-      body: null
+  - request: {method: GET, path: "/v1/mcp/server/storage-oauth/oauth-user-credential/status", headers: *user, body: null}
     compare: *connected
 
-  - request:
-      method: GET
-      path: /v1/mcp/user-credentials
-      headers: *user
-      body: null
-    captures:
-      - {name: listed_token, source: {body: {pointer: /0/server_id}}}
+  - request: {method: GET, path: "/v1/mcp/user-credentials", headers: *user, body: null}
+    captures: [{name: listed_token, source: {body: {pointer: /0/server_id}}}]
     compare:
       headers: [content-type]
       headers_present: []
@@ -154,22 +131,13 @@ steps:
         server_id: storage-oauth
         transport: http
         url: http://127.0.0.1:9/mcp-moved
-    captures:
-      - {name: moved, source: {body: {pointer: /url}}}
+    captures: [{name: moved, source: {body: {pointer: /url}}}]
     compare: *written
 
-  - request:
-      method: GET
-      path: /v1/mcp/server/storage-oauth/oauth-user-credential/status
-      headers: *user
-      body: null
+  - request: {method: GET, path: "/v1/mcp/server/storage-oauth/oauth-user-credential/status", headers: *user, body: null}
     compare: *full
 
-  - request:
-      method: GET
-      path: /v1/mcp/user-credentials
-      headers: *user
-      body: null
+  - request: {method: GET, path: "/v1/mcp/user-credentials", headers: *user, body: null}
     compare: *full
 
   - request:
@@ -177,8 +145,7 @@ steps:
       path: /v1/mcp/server/storage-oauth/user-credentials
       headers: {authorization: Bearer sk-mcp-purge}
       body: null
-    captures:
-      - {name: remaining_user, source: {body: {pointer: /0/user_id}}}
+    captures: [{name: remaining_user, source: {body: {pointer: /0/user_id}}}]
     compare:
       headers: [content-type]
       headers_present: []
