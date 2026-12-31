@@ -28,8 +28,6 @@ const JSON_OBJECT: &str = r#""response_format":{"type":"json_object"}"#;
 const AUDIO: &str = r#""audio":{"voice":"alloy","format":"wav"},"modalities":["audio"]"#;
 const TOOLS: &str =
     r#""tools":[{"type":"function","function":{"name":"lookup"}}],"tool_choice":"auto""#;
-const SCHEDULE: &str =
-    r#""off_peak_pricing":{"hours_utc":"00:00-00:00","input_cost_per_token":0.001}"#;
 const TEXT_TIERS: &str = r#","tiered_pricing":[{"range":[3,10],"input_cost_per_token":0.01,"output_cost_per_token":0.02},{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0.005}]"#;
 
 async fn text_cost(
@@ -490,8 +488,6 @@ const DROP_TIER: &str = r#","additional_drop_params":["service_tier"]"#;
 const CUSTOM_MINI: &str = r#","base_model":"custom_openai/gpt-4o-mini""#;
 const QUALIFIED_RATES: &str = r#","input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
 const EAST: &str = r#""id":"openai/east""#;
-const EAST_RATES: &str =
-    r#""id":"openai/east","input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
 const AZURE: &str = r#""id":"azure/gpt-4o-mini""#;
 const AZURE_RATES: &str =
     r#""id":"azure/gpt-4o-mini","input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
@@ -505,19 +501,22 @@ const TIER_INPUT: &str = r#","tiered_pricing":[{"range":[0,3],"input_cost_per_to
 const RELAY_TOKENS: &str = r#""prompt_tokens":3,"completion_tokens":9,"total_tokens":12"#;
 
 #[rstest]
-#[case::explicit((QUALIFIED_RATES, EAST), "", "gpt-4o", "", "2.1")]
-#[case::discount((QUALIFIED_RATES, EAST), "", "gpt-4o", DISCOUNT, "1.89")]
-#[case::margin((QUALIFIED_RATES, EAST), "", "gpt-4o", ADJUSTED, "1.94")]
-#[case::info_rates(("", EAST_RATES), "", "gpt-4o", "", "2.1")]
-#[case::azure_params((QUALIFIED_RATES, AZURE), "", "gpt-4o", "", "2.1")]
-#[case::azure_info(("", AZURE_RATES), "", "gpt-4o", "", "0.0000975")]
-#[case::azure_input((TEXT_INPUT_RATE, AZURE_OUTPUT), "", "gpt-4o", "", "0.0000975")]
-#[case::registered_base((r#","base_model":"west""#, EAST), WEST, "gpt-4o", "", "2.1")]
-#[case::base_schedule((r#","base_model":"west""#, EAST), WEST_PEAK, "gpt-4o", "", "1.803")]
-#[case::reported_id(("", EAST), WEST, "west", "", "2.1")]
+#[case::explicit((QUALIFIED_RATES, EAST, ""), "", "gpt-4o", "", "2.1")]
+#[case::discount((QUALIFIED_RATES, EAST, ""), "", "gpt-4o", DISCOUNT, "1.89")]
+#[case::margin((QUALIFIED_RATES, EAST, ""), "", "gpt-4o", ADJUSTED, "1.94")]
+#[case::info_rates(("", r#""id":"openai/east","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, ""), "", "gpt-4o", "", "2.1")]
+#[case::azure_params((QUALIFIED_RATES, AZURE, ""), "", "gpt-4o", "", "2.1")]
+#[case::azure_info(("", AZURE_RATES, ""), "", "gpt-4o", "", "0.0000975")]
+#[case::azure_input((TEXT_INPUT_RATE, AZURE_OUTPUT, ""), "", "gpt-4o", "", "0.0000975")]
+#[case::registered_base((r#","base_model":"west""#, EAST, ""), WEST, "gpt-4o", "", "2.1")]
+#[case::base_schedule((r#","base_model":"west""#, EAST, ""), WEST_PEAK, "gpt-4o", "", "1.803")]
+#[case::reported_id(("", EAST, ""), WEST, "west", "", "2.1")]
+#[case::openai_mini((QUALIFIED_RATES, r#""id":"openai/gpt-4o-mini""#, ""), "", "gpt-4o", "", "0.0000975")]
+#[case::azure_info_key(("", AZURE_RATES, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "2.1")]
+#[case::azure_params_key((QUALIFIED_RATES, AZURE, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "2.1")]
 #[tokio::test]
 async fn endpoint_text_stream_qualified(
-    #[case] deployment: (&str, &str),
+    #[case] deployment: (&str, &str, &str),
     #[case] extra: &str,
     #[case] reported: &str,
     #[case] costs: &str,
@@ -534,9 +533,9 @@ async fn endpoint_text_stream_qualified(
 fn endpoint_text_stream_registered_schedules(#[case] id: &str, #[case] inherited: bool) {
     let settings = format!(
         r#"{{"model_list":[
-        {{"model_name":"a","litellm_params":{{"model":"{TEXT_MODEL}","api_key":"sk-test"}},"model_info":{{"id":"east",{SCHEDULE}}}}},
-        {{"model_name":"b","litellm_params":{{"model":"{CHAT_MODEL}","api_key":"sk-test","cost_per_second":0.2}},"model_info":{{"id":"south",{SCHEDULE}}}}},
-        {{"model_name":"c","litellm_params":{{"model":"{CHAT_MODEL}","api_key":"sk-test"}},"model_info":{{"id":"north",{SCHEDULE}}}}}]}}"#
+        {{"model_name":"a","litellm_params":{{"model":"{TEXT_MODEL}","api_key":"sk-test"}},"model_info":{{"id":"east"{OFF_PEAK}}}}},
+        {{"model_name":"b","litellm_params":{{"model":"{CHAT_MODEL}","api_key":"sk-test","cost_per_second":0.2}},"model_info":{{"id":"south"{OFF_PEAK}}}}},
+        {{"model_name":"c","litellm_params":{{"model":"{CHAT_MODEL}","api_key":"sk-test"}},"model_info":{{"id":"north"{OFF_PEAK}}}}}]}}"#
     );
     let (assembled, _caches) = assemble_endpoints(&settings);
     let registry = assembled.router.registry.lock().unwrap();
@@ -556,11 +555,11 @@ async fn endpoint_text_stream_tier_zero(
     #[case] prompt: i64,
     #[case] expected: Option<&str>,
 ) {
-    qualified_stream((rates, EAST), "", (prompt, "gpt-4o"), "", expected).await;
+    qualified_stream((rates, EAST, ""), "", (prompt, "gpt-4o"), "", expected).await;
 }
 
 async fn qualified_stream(
-    (rates, info): (&str, &str),
+    (rates, info, caller): (&str, &str, &str),
     extra: &str,
     (prompt, reported): (i64, &str),
     costs: &str,
@@ -577,7 +576,7 @@ async fn qualified_stream(
         r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test"{rates}}},"model_info":{{{info}}}}}{extra}]{costs}}}"#,
         server.address
     );
-    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}}}"#);
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}{caller}}}"#);
     let (_, answer) = run_async_text(assemble_endpoints(&settings), &args).await;
     let chunks = text_chunks(&answer.unwrap());
     let report = chunks.last().unwrap();

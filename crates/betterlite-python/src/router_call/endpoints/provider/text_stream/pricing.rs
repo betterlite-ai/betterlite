@@ -15,11 +15,14 @@ use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_logging::datadog_llm_obs::values::{as_text, mapping_field};
 use betterlite_logging::fields::timestamps::Moment;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_models::request_pricing::fields::same_value;
+use betterlite_models::model_registration::builtin::is_generalized_model_info;
+use betterlite_models::request_pricing::{entry::build_custom_pricing_entry, fields::same_value};
 use betterlite_models::source::CatalogSnapshot;
+use betterlite_router_ports::proxy_router::model_info::tables::live_registration_info;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_streaming::streamed_response_assembly::response::ChatResponse;
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::value::to_raw_value;
@@ -54,7 +57,7 @@ impl Route {
         registered: &Registered,
         clock: fn() -> DateTime<Utc>,
     ) -> Result<Option<Self>, GenericError> {
-        let Some((mut prices, options)) = text_options::stream_billing(args)? else {
+        let Some((billed, options)) = text_options::stream_billing(args)? else {
             return Ok(None);
         };
         let requested = args.get("model").and_then(as_text).unwrap_or_default();
@@ -63,13 +66,7 @@ impl Route {
         let (provider, model) = (selected.to_owned(), bare.to_owned());
         let info = mapping_field(args, "model_info").and_then(|row| row.get("id"));
         let deployment = info.and_then(as_text).map(str::to_owned);
-        let rate = |key: &str| args.get(key).is_some_and(|value| *value != Json::Null);
-        // LiteLLM registers the call's provider over the deployment's entry only for these rates.
-        if (rate("input_cost_per_token") && rate("output_cost_per_token"))
-            || PER_SECOND.split_whitespace().any(rate)
-        {
-            prices.insert("litellm_provider".to_owned(), Json::Text(provider.clone()));
-        }
+        let prices = registration(args, &provider, billed);
         let router = Weak::clone(&registered.0.lock().unwrap_or_else(PoisonError::into_inner));
         Ok(Some(Self {
             custom: uses_custom_pricing(args).map_err(EndpointError::Invalid)?,
@@ -91,20 +88,19 @@ impl Route {
 
     fn catalog(&self, engine: &Engine) -> Result<Arc<CatalogSnapshot>, GenericError> {
         let mut catalog = engine.settings.lookup.model_cost.load();
-        let latest = self
-            .router
-            .upgrade()
-            .map(|router| router.cost_map_snapshot());
+        let router = self.router.upgrade();
+        let latest = router.as_ref().map(|live| live.cost_map_snapshot());
         if let Some(map) = latest.as_ref().or(self.opened.as_ref()) {
             Arc::make_mut(&mut catalog).cost_map = Arc::clone(map);
         }
-        let (true, Some(name)) = (self.custom, &self.deployment) else {
+        let (true, Some(id)) = (self.custom, &self.deployment) else {
             return Ok(catalog);
         };
+        let name = router.map_or_else(|| id.clone(), |live| registered_key(&live, id));
         let mut prices = self.prices.clone();
         if let Some(opened) = &self.opened {
-            let initial = entry(opened, name)?;
-            let mut current = entry(&catalog.cost_map, name)?;
+            let initial = entry(opened, &name)?;
+            let mut current = entry(&catalog.cost_map, &name)?;
             // A later registration supersedes only the request fields it changed.
             prices.retain(|key, value| {
                 let previous = initial.get(key);
@@ -118,7 +114,7 @@ impl Route {
             prices = current;
         }
         let mut entries = catalog.cost_map.entries.clone();
-        entries.insert(name.clone(), to_raw_value(&prices).map_err(internal)?);
+        entries.insert(name, to_raw_value(&prices).map_err(internal)?);
         let vertex = catalog.cost_map.vertex.clone();
         Arc::make_mut(&mut catalog).cost_map = Arc::new(ModelCostMap { entries, vertex });
         Ok(catalog)
@@ -188,6 +184,42 @@ impl Route {
         let args = parts.completion_args(&request);
         charge_at(engine, catalog, &args, now).await
     }
+}
+
+// The request's entry for the deployment: a caller's own credentials make a fresh one, priced from its model_info and pricing params alone.
+fn registration(args: &RequestMap, provider: &str, mut prices: RequestMap) -> RequestMap {
+    let info = mapping_field(args, "model_info");
+    if let Some(own) = info.filter(|row| row.contains_key("original_model_id")) {
+        prices.clone_from(own);
+        prices.extend(build_custom_pricing_entry(provider, args, None));
+    }
+    let rate = |key: &str| args.get(key).is_some_and(|value| *value != Json::Null);
+    // LiteLLM registers the call's provider over the deployment's entry only for these rates.
+    if (rate("input_cost_per_token") && rate("output_cost_per_token"))
+        || PER_SECOND.split_whitespace().any(rate)
+    {
+        prices.insert(
+            "litellm_provider".to_owned(),
+            Json::Text(provider.to_owned()),
+        );
+    }
+    prices
+}
+
+// Registration files a deployment id that names a catalog model under that model's key.
+fn registered_key(live: &ProxyRouter, id: &str) -> String {
+    let cost = live.lookup.model_cost.load();
+    let mut guard = live.registry.lock().unwrap_or_else(PoisonError::into_inner);
+    let registry = &mut *guard;
+    let found = live_registration_info(live, id, &registry.model_cost, &mut registry.keys);
+    let info = found.now_or_never().flatten();
+    let rules = &cost.catalog.generalizations;
+    let builtin = info.filter(|row| !is_generalized_model_info(&registry.model_cost, row, rules));
+    drop(guard);
+    let Some(Json::Text(key)) = builtin.and_then(|mut row| row.shift_remove("key")) else {
+        return id.to_owned();
+    };
+    key
 }
 
 fn entry(map: &ModelCostMap, name: &str) -> Result<RequestMap, GenericError> {
