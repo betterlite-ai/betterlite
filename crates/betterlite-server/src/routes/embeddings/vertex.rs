@@ -10,8 +10,8 @@ use betterlite_config::sections::{Section as _, azure_credentials, bedrock_setti
 use betterlite_config::sections::{bedrock_settings::AwsSettings, mock_response::MockResponse};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_provider::provider::Provider;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
+use betterlite_provider::{prepared::deployment::Deployment, provider::Provider};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use tokio::sync::OnceCell;
 
@@ -33,8 +33,8 @@ use super::{EmbeddingState, embedding_port_failure, wildcard};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 use crate::server::chat_setup::provider_call::Runtimes;
-use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
-use crate::server::chat_setup::provider_call::embedding::{Source, checked_mock, row_options};
+use crate::server::chat_setup::provider_call::embedding::{Source, embedding_operation};
+use crate::server::chat_setup::provider_call::embedding::{provider_embedding_with, row_options};
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
@@ -77,7 +77,9 @@ async fn legacy(
     let answered = if matches!(source, Source::Startup)
         && embedding_mocks_resolve(executor, row, call.request)?
     {
-        checked_mock(row, call.request, RowOptions::default()).map_err(embedding_port_failure)?;
+        let inputs = Deployment::from_chat(row);
+        embedding_operation(row, &inputs, call.request, RowOptions::default())
+            .map_err(embedding_port_failure)?;
         let (azure, regional) = (runtimes.azure, runtimes.regional);
         provider_embed(executor, row, call.request, azure, regional).await
     } else if let Some(installed) = vertex
@@ -196,7 +198,10 @@ impl EmbeddingCall for Selected {
         let Self(state, server, settings) = self;
         let chat = &server.executor;
         if let Some(mock) = &settings.mock {
-            checked_mock(&call.deployment, call.request, settings.row.clone())
+            // main.py checks the optional params before it answers with a mock
+            let inputs = Deployment::from_chat(&call.deployment);
+            let row = settings.row.clone();
+            embedding_operation(&call.deployment, &inputs, call.request, row)
                 .map_err(embedding_port_failure)?;
             let name = call.deployment.litellm_model.as_str();
             let model = name.split_once('/').map_or(name, |(_, model)| model);

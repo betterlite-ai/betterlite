@@ -167,10 +167,10 @@ pub(crate) async fn provider_embedding_with(
     Ok((*response, upstream_headers, upstream_time))
 }
 
-type Checked = (OperationRequest, Option<SecretString>);
+pub(crate) type Checked = (OperationRequest, Option<SecretString>);
 
 // The openai and azure arms take the row's options under the call, then get_optional_params_embeddings; the other adapters map their own options once.
-fn embedding_operation(
+pub(crate) fn embedding_operation(
     deployment: &ChatDeployment,
     inputs: &Deployment,
     request: &EmbeddingRequest,
@@ -190,16 +190,6 @@ fn embedding_operation(
         request: sent,
     }));
     Ok((operation, token))
-}
-
-// main.py checks the optional params before it answers with a mock
-pub(crate) fn checked_mock(
-    deployment: &ChatDeployment,
-    request: &EmbeddingRequest,
-    row: RowOptions,
-) -> Result<(), CallError<EmbeddingError>> {
-    let inputs = Deployment::from_chat(deployment);
-    embedding_operation(deployment, &inputs, request, row).map(drop)
 }
 
 // The row's embedding options as the loaded config resolved them, with its api_version and azure_ad_token.

@@ -78,6 +78,8 @@ fn token_only_deployment() -> Deployment {
 
 fn row_options() -> RowOptions {
     RowOptions {
+        dimensions: None,
+        encoding_format: None,
         headers: Some(support::headers(&[("x-row", "base")])),
         extra_headers: Some(support::headers(&[
             ("x-deployment", "1"),
@@ -85,7 +87,6 @@ fn row_options() -> RowOptions {
         ])),
         api_version: Some(String::from("2024-02-01")),
         azure_ad_token: Some(SecretString::from("deployment-token")),
-        ..RowOptions::default()
     }
 }
 
