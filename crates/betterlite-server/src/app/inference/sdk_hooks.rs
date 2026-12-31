@@ -1,6 +1,5 @@
 pub(crate) mod chat;
 mod continuation;
-mod fake;
 pub mod messages;
 pub mod responses;
 pub mod routed;

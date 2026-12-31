@@ -4,10 +4,12 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_error::parse::extract_facts;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
+use betterlite_openai::files::error::StatusError;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_provider::provider::Provider;
 
@@ -70,7 +72,18 @@ async fn logged_failure(
     } else {
         Vec::new()
     };
-    let plain = raised_failure(raised, call, deployment);
+    let mut plain = raised_failure(raised, call, deployment);
+    if let Some(sdk) = &step.sdk {
+        let redactor = &call.errors.redactor;
+        if let Some(message) = extract_facts(&upstream, plain.status).message {
+            plain.message = redactor.redact_internal_details(&message);
+        }
+        let status = StatusError::from_response(plain.status.unwrap_or(500), &upstream);
+        plain.openai_code = status
+            .code
+            .map(|code| redactor.redact_internal_details(&code));
+        sdk.failure(&plain.message).await;
+    }
     let report = FailureReport {
         exception: Arc::new(call_exception(&plain.message, plain.status, &upstream)),
         traceback: String::new(),

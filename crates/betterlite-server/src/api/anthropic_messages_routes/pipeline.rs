@@ -82,7 +82,11 @@ impl MessagesPipeline {
                     .map(str::to_owned)
             });
         let request_value = JsonValue::Object(data.clone());
-        let (routing, steps) = self.call_steps(&key);
+        let (routing, mut steps) = self.call_steps();
+        steps.agents = Some(AgentRoute {
+            services: Arc::clone(&self.agents),
+            caller: Arc::new(key.auth.clone()),
+        });
         let keepalive = self.settings.keepalive.as_ref();
         let interval = routing
             .as_deref()
@@ -175,10 +179,7 @@ impl MessagesPipeline {
     }
 
     // route_request reads llm_router on every call, so a router installed after startup reaches the next request
-    fn call_steps(
-        &self,
-        key: &MessagesKey,
-    ) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
+    fn call_steps(&self) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
         let installed = self
             .router_slot
             .as_ref()
@@ -195,12 +196,7 @@ impl MessagesPipeline {
             mock: self.calls.mock,
             user_model: self.calls.user_model.clone(),
         };
-        let mut steps = MessagesCallSteps::new(ROUTE_TYPE, parts);
-        steps.agents = Some(AgentRoute {
-            services: Arc::clone(&self.agents),
-            caller: Arc::new(key.auth.clone()),
-        });
-        (routing, steps)
+        (routing, MessagesCallSteps::new(ROUTE_TYPE, parts))
     }
 }
 

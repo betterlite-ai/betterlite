@@ -30,9 +30,8 @@ use crate::state::sdk_callbacks::{Slot, list::SdkCallbackEntry};
 const PATH: &str = "/v1/chat/completions";
 const ASK: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tools":[{"type":"function","function":{"name":"original","parameters":{"type":"object"}}}],"max_tokens":12}"#;
 const FIRST: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"first"},"finish_reason":"stop"}]}"#;
-pub(super) const NEXT: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"second"},"finish_reason":"stop"}]}"#;
-const ERROR: &str =
-    r#"{"error":{"message":"bad tool","type":"invalid_request_error","param":null,"code":null}}"#;
+pub(super) const NEXT: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"second","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org/cite"}}]},"finish_reason":"stop"}]}"#;
+const ERROR: &str = r#"{"error":{"message":"bad tool","type":"invalid_request_error","param":"messages","code":null}}"#;
 
 struct Fixture {
     app: Router,
@@ -109,6 +108,10 @@ async fn chat_deployment_hooks(
     let hook = install(&test.state, script);
     let answer = test.post(path, ASK, status).await;
     assert!(answer.contains(expected), "{answer}");
+    assert!(!failed || answer.contains("messages"), "{answer}");
+    if status == Status::OK {
+        assert!(answer.contains(r#""model":"routed""#), "{answer}");
+    }
     assert!(!answer.contains("failure hook broke"));
     assert_eq!(hook.failures.load(Ordering::SeqCst), usize::from(failed));
     let calls = test.sent.lock().unwrap();
@@ -123,9 +126,12 @@ async fn chat_deployment_hooks(
 async fn messages_http_search() {
     let test = fixture(Status::OK).await;
     install_entry(&test.state, false);
-    let ask = r#"{"model":"messages","max_tokens":12,"tools":[{"name":"search","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"start"}]}"#;
+    let ask = r#"{"model":"messages","stream":true,"max_tokens":12,"tools":[{"name":"search","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"start"}]}"#;
     let reply = test.post("/v1/messages", ask, Status::OK).await;
-    assert!(reply.contains("hooked"), "{reply}");
+    assert!(
+        reply.contains("message_start") && reply.contains("hooked"),
+        "{reply}"
+    );
     assert!(test.sent.lock().unwrap().is_empty());
 }
 
@@ -170,9 +176,11 @@ impl DeploymentHook for Probe {
         call_type: Option<CallType>,
     ) -> Result<Option<RequestMap>, HookError> {
         assert!(matches!(call_type, Some(CallType::Acompletion)));
-        assert_eq!(request.get("model"), Some(&json(r#""openai/gpt-4o-mini""#)));
         let depth = "_agentic_loop_depth";
         let current = request.get(depth).cloned();
+        if current.is_none() {
+            assert_eq!(request.get("model"), Some(&json(r#""openai/gpt-4o-mini""#)));
+        }
         self.depths.lock().unwrap().push(current);
         let mut modified = request.clone();
         modified.insert("temperature".to_owned(), Json::Null);
@@ -202,6 +210,10 @@ impl DeploymentHook for Probe {
             assert!(serde_json::to_string(response).unwrap().contains("second"));
         }
         self.successes.fetch_add(1, Ordering::SeqCst);
+        if matches!(self.mode, Mode::Stream) {
+            assert!(serde_json::to_string(response).unwrap().contains("first"));
+            return Ok(Some(json(NEXT)));
+        }
         Ok(None)
     }
 }
@@ -217,9 +229,7 @@ impl AgenticCallback for Probe {
         AgenticOverrides {
             should_run: active,
             build_plan: active,
-            run_loop: false,
-            post_response: false,
-            cleanup: false,
+            ..AgenticOverrides::default()
         }
     }
 
@@ -251,6 +261,9 @@ impl AgenticCallback for Probe {
             key.as_str(),
             "model" | "messages" | "stream" | "acompletion" | "deployment_id" | "temperature"
         )));
+        if matches!(self.mode, Mode::Follow) {
+            return Ok(serde_json::from_str(r#"{"run_agentic_loop":true,"request_patch":{"model":"openai/gpt-4o","messages":[{"role":"user","content":"patched"}]}}"#).unwrap());
+        }
         Ok(serde_json::from_str(r#"{"run_agentic_loop":true,"request_patch":{"messages":[{"role":"user","content":"patched"}]}}"#).unwrap())
     }
 }
@@ -263,14 +276,11 @@ pub(super) fn probe(state: &ServerState, mode: Mode) -> Arc<Probe> {
         remove: matches!(mode, Mode::Follow).then(|| state.sdk_callbacks.clone()),
         mode,
     });
+    let deployment: Arc<dyn DeploymentHook> = Arc::<Probe>::clone(&callback);
     let entry = SdkCallbackEntry {
         name: "probe".to_owned(),
         agentic: Some(Arc::<Probe>::clone(&callback)),
-        deployment: if matches!(mode, Mode::Messages) {
-            None
-        } else {
-            Some(Arc::<Probe>::clone(&callback))
-        },
+        deployment: (!matches!(mode, Mode::Messages)).then_some(deployment),
         pre_request: None,
         search: None,
     };
@@ -292,6 +302,7 @@ async fn chat_patches_the_followup() {
     let sent = test.sent.lock().unwrap();
     assert_eq!(sent.len(), 2);
     assert!(sent[1].contains("patched"));
+    assert!(sent[1].contains(r#""model":"gpt-4o""#), "{}", sent[1]);
     assert!(!sent[1].contains(r#""content":"start""#));
 }
 
@@ -317,7 +328,9 @@ async fn stream_restores_chat_events() {
     let hook = probe(&test.state, Mode::Stream);
     let ask = ASK.replace(r#""model""#, r#""stream":true,"model""#);
     let body = test.post(PATH, &ask, Status::OK).await;
-    assert!(body.contains("first"), "{body}");
+    assert!(body.contains("second"), "{body}");
+    assert!(body.contains("https://example.org/cite"), "{body}");
+    assert_eq!(hook.successes.load(Ordering::SeqCst), 1);
     assert!(body.trim_end().ends_with("data: [DONE]"), "{body}");
     assert_eq!(hook.gates.load(Ordering::SeqCst), 0);
     let calls = test.sent.lock().unwrap();

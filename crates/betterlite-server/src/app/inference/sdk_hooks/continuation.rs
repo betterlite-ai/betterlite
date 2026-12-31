@@ -8,6 +8,7 @@ use betterlite_core::api::messages_fake_stream::MessagesFakeStream;
 use betterlite_core::api::messages_native_execute::{
     error::MessagesExecuteError, seams::SearchRequest,
 };
+use betterlite_core::api::messages_options::requested_optional_params;
 use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_agentic_execution::{
@@ -16,7 +17,6 @@ use betterlite_core::api::responses_agentic_execution::{
     executor::{
         AnthropicContinuation, CompletionCall, ContinuationExecutor, ResponsesContinuation,
     },
-    fake_stream::maybe_wrap_in_fake_stream,
 };
 use betterlite_core::api::responses_hook_policy::safety::ApiSurface;
 use betterlite_models::decisions::{HiddenParams, Json};
@@ -28,7 +28,7 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use serde_json::Number;
 use serde_json::value::{RawValue, to_raw_value};
 
-use super::{SdkHooks, chat::optional_params, messages::status_class, routed};
+use super::{SdkHooks, messages::status_class, routed};
 
 struct Follow<'a> {
     hooks: &'a SdkHooks,
@@ -63,6 +63,7 @@ pub(super) async fn invoke(
     let Some(Json::List(items)) = input.get("messages").cloned() else {
         return executor.call(request).await;
     };
+    let original_stream = matches!(input.get("stream"), Some(Json::Bool(true)));
     for hook in &hooks.pre_request {
         let changed = hook.pre_request(&model, &items, input).await;
         if let Some(mut map) = changed.map_err(entry_error)? {
@@ -90,7 +91,7 @@ pub(super) async fn invoke(
         executor,
         request: &request,
     };
-    follow.dispatch(&search).await
+    follow.dispatch(&search, original_stream).await
 }
 
 impl Follow<'_> {
@@ -109,9 +110,13 @@ impl Follow<'_> {
         routed::settled(self.hooks, self.executor, next).await
     }
 
-    async fn dispatch(&self, search: &SearchRequest<'_>) -> Result<GenericOutcome, GenericError> {
+    async fn dispatch(
+        &self,
+        search: &SearchRequest<'_>,
+        original_stream: bool,
+    ) -> Result<GenericOutcome, GenericError> {
         let args = &self.request.args;
-        let mut log = LoggingView {
+        let log = LoggingView {
             call_id: text(args, "litellm_call_id"),
             agentic_loop_params: None,
             websearch_converted_stream: matches!(
@@ -122,12 +127,12 @@ impl Follow<'_> {
         for hook in &self.hooks.search {
             let answer = hook.try_short_circuit_search(search).await;
             if let Some(body) = answer.map_err(entry_error)? {
-                let raw = to_raw_value(&body).map_err(|error| plain_error(&error.to_string()))?;
-                let stream = matches!(args.get("stream"), Some(Json::Bool(true)));
-                if stream {
-                    log.websearch_converted_stream = true;
+                if original_stream || log.websearch_converted_stream {
+                    let stream = MessagesFakeStream::new(&body)
+                        .map_err(|error| entry_error(MessagesExecuteError::from(error)))?;
+                    return Ok(events(stream));
                 }
-                return finish(None, raw, log);
+                return Ok(GenericOutcome::Json(body));
             }
         }
         let sent = self.send(args.clone(), false).await?;
@@ -151,12 +156,14 @@ impl Follow<'_> {
         for field in ["model", "messages", "stream", "max_tokens"] {
             kwargs.shift_remove(field);
         }
-        let params = transcode(args).map_err(|error| plain_error(&error.to_string()))?;
+        let options = requested_optional_params(args, None)
+            .map_err(|error| plain_error(&error.to_string()))?;
+        let params = transcode(&options).map_err(|error| plain_error(&error.to_string()))?;
         let call = CompletionCall {
             response: &response,
             model: search.model,
             messages: &messages,
-            optional_params: &optional_params(&params),
+            optional_params: &params,
             logging: Some(log),
             stream: matches!(args.get("stream"), Some(Json::Bool(true))),
             custom_llm_provider: search.provider.unwrap_or_default(),
@@ -166,28 +173,23 @@ impl Follow<'_> {
         let result = call_agentic_completion_hooks(&call, &self.hooks.agentic, self)
             .await
             .map_err(|error| plain_error(&error.to_string()))?;
-        finish(result, response, log)
+        match result {
+            Some(AgenticResult::Stream(stream)) => Ok(events(stream)),
+            Some(AgenticResult::Response(raw)) => {
+                let value = serde_json::from_str(raw.get())
+                    .map_err(|error| plain_error(&error.to_string()))?;
+                Ok(GenericOutcome::Json(value))
+            }
+            None => Ok(GenericOutcome::Json(body)),
+        }
     }
 }
-fn finish(
-    result: Option<AgenticResult>,
-    response: Box<RawValue>,
-    log: LoggingView<'_>,
-) -> Result<GenericOutcome, GenericError> {
-    let answer = match result {
-        Some(value) => value,
-        None => maybe_wrap_in_fake_stream(response, Some(log), ApiSurface::AnthropicMessages)
-            .map_err(|error| plain_error(&error.to_string()))?,
-    };
-    match answer {
-        AgenticResult::Response(raw) => Ok(GenericOutcome::Json(
-            serde_json::from_str(raw.get()).map_err(|error| plain_error(&error.to_string()))?,
-        )),
-        AgenticResult::Stream(stream) => Ok(GenericOutcome::Stream(Box::new(ReplayStream {
-            replay: Events(stream),
-            hidden: HiddenParams::new(),
-        }))),
-    }
+
+fn events(stream: MessagesFakeStream) -> GenericOutcome {
+    GenericOutcome::Stream(Box::new(ReplayStream {
+        replay: Events(stream),
+        hidden: HiddenParams::new(),
+    }))
 }
 
 #[async_trait]

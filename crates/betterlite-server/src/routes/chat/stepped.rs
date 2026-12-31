@@ -17,11 +17,13 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use crate::api::request_intake::{IntakeCaller, apply_edge_overrides, replay};
 use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::sdk_hooks::selected::select;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::state::ServerState;
 
+use super::cached::{Cached, cached_chat};
 use super::call_hooks::error::HookSetupError;
 use super::call_hooks::failure::{exception, exception_response};
 use super::call_hooks::{Hooked, RouteHooks};
@@ -29,8 +31,7 @@ use super::failed_call::pre_call_failed;
 use super::failure::{internal_failure, not_found_failure};
 use super::intake::{intake_failure, routed_deployment};
 use super::provider_fields::{REFUSED_KEYS, provider_body};
-use super::sdk;
-use super::{CallContext, ChatRouteState, PreparedChat, Stepped, parsed_request};
+use super::{CallContext, ChatRouteState, PreparedChat, Stepped, execute_chat, parsed_request};
 
 pub(super) struct StepRequest {
     pub(super) server: Arc<ServerState>,
@@ -125,6 +126,7 @@ fn stepped_prepared(
         has_content: first_message_has_content(&encoded),
         stream: None,
         stepped: Some(Stepped {
+            sdk: None,
             hooked,
             exit,
             failure,
@@ -181,13 +183,19 @@ async fn routed_chat(
     let model = stepped
         .and_then(|step| step.hooked.data.get("model"))
         .and_then(JsonValue::as_str);
-    let (deployment, slot) = match routed_deployment(state, model, caller).await {
+    let (mut deployment, slot) = match routed_deployment(state, model, caller).await {
         Ok((picked, slot)) => (apply_edge_overrides(picked, view), slot),
         Err(error) => return not_found_failure(call, &error),
     };
     // the client decorator reads the cache before the routed call and answers a hit without it
-    let routed = prepared.routed(slot, call.started);
-    Box::pin(sdk::attempt(state, routed, &deployment, call)).await
+    let mut routed = prepared.routed(slot, call.started);
+    if let Err(error) = select(&mut routed, &mut deployment).await {
+        return internal_failure(&error.to_string(), call, Some(&deployment));
+    }
+    match Box::pin(cached_chat(state, routed, &deployment, call)).await {
+        Cached::Answered(response) => response,
+        Cached::Call(pending) => Box::pin(execute_chat(state, *pending, &deployment, call)).await,
+    }
 }
 
 // the route's hooks and its failure exit, both ready before a stepped request's pre-call step runs

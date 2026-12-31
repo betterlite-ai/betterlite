@@ -149,9 +149,10 @@ impl PreRequestHook for EntryHook {
         &self,
         _model: &str,
         _messages: &[Json],
-        _kwargs: &mut IndexMap<String, Json>,
+        kwargs: &mut IndexMap<String, Json>,
     ) -> Result<Option<IndexMap<String, Json>>, MessagesExecuteError> {
         if !self.refuse {
+            kwargs.insert("stream".to_owned(), Json::Bool(false));
             return Ok(None);
         }
         Err(MessagesExecuteError::Raised(Box::new(RaisedException {

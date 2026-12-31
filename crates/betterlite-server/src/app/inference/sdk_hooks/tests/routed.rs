@@ -11,7 +11,7 @@ use betterlite_sdk::router_generic::ports::{MessagesEntry, MessagesEntryCall};
 use rstest::rstest;
 
 use super::chat::{Mode, probe};
-use super::{MESSAGE, Script, install, install_entry, json};
+use super::{HOOKED, MESSAGE, Script, install, install_entry, json};
 use crate::app::inference::router_calls::router_calls;
 use crate::cache_settings_update::manager::CacheParams;
 use crate::messages_call::cached::routed::CachedMessagesEntry;
@@ -31,12 +31,14 @@ struct Deployment {
 #[async_trait]
 impl GenericCallExecutor for Deployment {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let second = request.args.contains_key("_agentic_loop_depth");
+        let body = if second { HOOKED } else { MESSAGE };
         self.sent.lock().unwrap().push(request.args);
         if self.fails {
             let refused = plain_error("the upstream refused the message");
             return Err(GenericError::from(refused));
         }
-        Ok(GenericOutcome::Json(json(MESSAGE)))
+        Ok(GenericOutcome::Json(json(body)))
     }
 }
 
@@ -231,7 +233,7 @@ async fn messages_routed_gate() {
     let gate = probe(&state, Mode::Messages);
     let called = deployment(false);
     let answer = walked(&state, &called, ARGS, false).await;
-    assert!(answered_text(answer).contains("hello"));
+    assert!(answered_text(answer).contains("hooked"));
     assert_eq!(gate.gates.load(Ordering::SeqCst), 2);
     let sent = called.sent.lock().unwrap();
     assert_eq!(sent.len(), 2);
@@ -247,6 +249,7 @@ async fn messages_routed_gate() {
 async fn stream_routed_messages() {
     let state = state_for(&empty_config());
     let called = deployment(false);
+    let gate = probe(&state, Mode::Messages);
     let args = ARGS.replacen(
         '{',
         r#"{"_websearch_interception_converted_stream":true,"#,
@@ -256,7 +259,11 @@ async fn stream_routed_messages() {
         panic!("expected a stream")
     };
     assert!(events.hidden_params().is_empty());
-    let first = events.next_chunk().await.unwrap().unwrap();
-    assert!(String::from_utf8(first).unwrap().contains("message_start"));
+    let mut body = String::new();
+    while let Some(event) = events.next_chunk().await.unwrap() {
+        body.push_str(&String::from_utf8(event).unwrap());
+    }
+    assert!(body.contains("message_start") && body.contains("hooked"));
+    assert_eq!(gate.gates.load(Ordering::SeqCst), 2);
     events.close().await;
 }

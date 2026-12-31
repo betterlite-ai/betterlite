@@ -106,13 +106,16 @@ async fn chat_attempt(
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::Acompletion,
         target: CallTarget::Routed(deployment),
-        data: &stepped.hooked.data,
+        data: stepped
+            .sdk
+            .as_ref()
+            .map_or(&stepped.hooked.data, |sdk| &sdk.cache_data),
         logging: Some(Arc::clone(&stepped.hooked.logging)),
     })
 }
 
 // the replayed chunks as the provider's SSE frames, so the stream generator handles a hit like any provider stream
-pub(super) fn replayed_frames(
+pub(crate) fn replayed_frames(
     chunks: &[JsonObject],
 ) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
     let mut frames = Vec::with_capacity(chunks.len().saturating_add(1));

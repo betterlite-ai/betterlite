@@ -35,6 +35,7 @@ use crate::app::inference::chat_stream::StreamCaller;
 use crate::app::inference::failure_logging::{FailureExit, FailureSlot};
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
+use crate::app::inference::sdk_hooks::selected::Selected;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::server::failure;
@@ -211,6 +212,7 @@ pub(crate) struct PreparedChat {
 
 // what the pre-call step returned, kept for the hooks and the stream for the rest of the request
 pub(crate) struct Stepped {
+    pub(crate) sdk: Option<Box<Selected>>,
     pub(crate) hooked: Hooked,
     pub(crate) exit: SuccessExit,
     pub(crate) failure: Arc<FailureExit>,
@@ -258,7 +260,20 @@ async fn finish(
     call: &CallContext<'_>,
     result: Result<CallResult, CallFailure<DispatchError>>,
 ) -> Response {
-    match result {
+    let settled = if let Some(step) = &prepared.stepped
+        && let Some(sdk) = &step.sdk
+        && let Ok(CallResult::Chat(ChatResult::Completion(answer))) = result
+    {
+        match sdk.complete(answer, step).await {
+            Ok(value) => Ok(CallResult::Chat(value)),
+            Err(error) => {
+                return failure::internal_failure(&error.to_string(), call, Some(deployment));
+            }
+        }
+    } else {
+        result
+    };
+    match settled {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
             store_answer(&prepared, &answer);
             Box::pin(completion_response(answer, deployment, call, prepared)).await
@@ -277,10 +292,9 @@ async fn finish(
 }
 
 mod answer;
-mod cached;
+pub(crate) mod cached;
 mod failed_call;
 mod failure;
 mod intake;
-mod sdk;
 mod stepped;
 mod tests;

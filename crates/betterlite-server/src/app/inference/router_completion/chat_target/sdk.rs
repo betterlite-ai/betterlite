@@ -187,7 +187,7 @@ pub(super) fn apply_timeout(
 impl LoggedTarget {
     pub(super) async fn hooked(
         &self,
-        deployment: &ChatDeployment,
+        deployment: ChatDeployment,
         request: &RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
@@ -195,10 +195,10 @@ impl LoggedTarget {
         let hooks = SdkHooks::snapshot(&self.callbacks, &self.failure.proxy_logging)
             .map_err(|error| plain_error(&error.to_string()))?;
         let gateway = GatewayContinuation {
-            target: &self.picker,
-            hooks: &hooks,
+            target: self.picker.clone(),
+            hooks,
             deployment,
-            logging,
+            logging: logging.cloned(),
         };
         let modified = gateway.pre_call(request).await?;
         gateway.send(modified, attempt).await

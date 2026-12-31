@@ -42,6 +42,7 @@ pub(crate) enum Leg {
 }
 
 // Router._acompletion's litellm.acompletion: the deployment the router picked, called through the gateway's one ChatCalls
+#[derive(Clone)]
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
@@ -77,7 +78,7 @@ impl LoggedTarget {
         let outcome = match self.picker.pick(&request) {
             Err(error) => Err(error),
             Ok(row) => match self.picker.leg {
-                Leg::Async => self.hooked(&row, &request, logging, attempt).await,
+                Leg::Async => self.hooked(row, &request, logging, attempt).await,
                 Leg::Blocking => self.picker.dispatch(request, logging, attempt, row).await,
             },
         };
