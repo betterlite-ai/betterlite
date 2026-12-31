@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -15,15 +16,16 @@ use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp_user_credentials::store::get_user_credential;
 use betterlite_mcp::byok_consent::store::AuthCodeStore;
 use betterlite_mcp::byok_token_exchange::ports::{
-    AuthCodeLookup as _, AuthCodeRecord, ByokCredentialSink as _,
+    AuthCodeLookup as _, AuthCodeRecord, ByokCredentialSink, SinkError,
 };
 use betterlite_redis_fixture::server::RedisFixture;
+use futures_util::FutureExt as _;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use redis::cmd;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
-use tokio::sync::Barrier;
+use tokio::sync::{Barrier, Notify};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
@@ -31,6 +33,7 @@ use url::Url;
 
 use super::{Codes, Credentials};
 use crate::app::mcp::mount_public;
+use crate::app::mcp::oauth_routes::facts::Discovery;
 use crate::app::mcp::oauth_routes::tests::configured;
 use crate::app::mcp::state::McpState;
 use crate::proxy_logging::v3_limiter::tests::support::{raw_connection, redis_cache};
@@ -173,6 +176,54 @@ fn purge_expires_consent_codes() {
     assert_eq!(store.count(), 0);
 }
 
+#[derive(Clone, Default)]
+struct DelayedWrite {
+    started: Arc<AtomicBool>,
+    release: Arc<Notify>,
+}
+
+impl ByokCredentialSink for DelayedWrite {
+    async fn store_credential(
+        &self,
+        _user_id: &str,
+        _server_id: &str,
+        _credential: &SecretString,
+    ) -> Result<(), SinkError> {
+        if !self.started.swap(true, Ordering::SeqCst) {
+            self.release.notified().await;
+        }
+        Ok(())
+    }
+
+    async fn invalidate_cache(&self, _user_id: &str, _server_id: &str) -> Result<(), SinkError> {
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_write_allows_other_code() {
+    let server = state_for(&configured());
+    let mcp = McpState::shared(&server);
+    let facts = Discovery {
+        server,
+        settings: Arc::clone(&mcp.core.settings),
+    };
+    let sink = DelayedWrite::default();
+    let routes = super::router(&facts, "", Some(sink.clone()));
+    let first = consent_code(&routes).await;
+    let second = consent_code(&routes).await;
+    let mut delayed = std::pin::pin!(redeem(&routes, &first));
+    assert!(delayed.as_mut().now_or_never().is_none());
+    assert!(sink.started.load(Ordering::SeqCst));
+    let limit = Duration::from_secs(1);
+    let replay = timeout(limit, redeem(&routes, &first)).await.unwrap();
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+    let grant = timeout(limit, redeem(&routes, &second)).await.unwrap();
+    assert_eq!(grant.status(), StatusCode::OK);
+    sink.release.notify_one();
+    assert_eq!(delayed.await.status(), StatusCode::OK);
+}
+
 fn with_cache(db: &AgentDatabase) -> Arc<ServerState> {
     let stores = RoutedStores::writer_only(Arc::new(db.store()));
     let state = state_over(&configured(), Some(stores));
@@ -276,20 +327,73 @@ async fn pause_publications(fixture: &RedisFixture) {
         .unwrap();
 }
 
+async fn redis_sink(fixture: &RedisFixture) -> (Arc<ServerState>, Credentials) {
+    let cache = redis_cache(fixture).await;
+    let stores = RoutedStores::writer_only(Arc::new(dead_store()));
+    let state = state_over(&configured(), Some(stores));
+    state.shared.cache.attach_redis_cache(Some(cache), None);
+    let mcp = McpState::shared(&state);
+    let sink = Credentials::from_state(&mcp, &state).unwrap();
+    pause_publications(fixture).await;
+    (state, sink)
+}
+
+#[tokio::test]
+async fn first_write_after_http_drain() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let (state, sink) = redis_sink(&fixture).await;
+    state
+        .shared
+        .http
+        .drain(Duration::from_secs(3))
+        .await
+        .unwrap();
+    sink.cache.cache_byok_credential("amy", "docs", None);
+    let late = sink.invalidate_cache("amy", "docs");
+    late.now_or_never().unwrap().unwrap();
+    assert!(
+        sink.cache
+            .get_cached_byok_credential("amy", "docs")
+            .is_none()
+    );
+    assert!(state.shared.http.tracker.is_empty());
+    assert_eq!(Arc::strong_count(sink.peers.endpoint.as_ref().unwrap()), 1);
+}
+
+#[tokio::test]
+async fn cancelled_late_publication() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let (state, sink) = redis_sink(&fixture).await;
+    let endpoint = sink.peers.endpoint.as_ref().unwrap();
+    state.shared.shutdown.start_shutdown();
+    let mut late = Box::pin(sink.invalidate_cache("amy", "docs"));
+    assert!(late.as_mut().now_or_never().is_none());
+    timeout(Duration::from_secs(2), async {
+        while !sink.producers.is_closed() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(Arc::strong_count(endpoint), 2);
+    drop(late);
+    state
+        .shared
+        .http
+        .drain(Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert_eq!(Arc::strong_count(endpoint), 1);
+}
+
 #[rstest]
 #[case::server(true)]
 #[case::http(false)]
 #[tokio::test]
 async fn drains_pending_publication(#[case] server_shutdown: bool) {
     let fixture = RedisFixture::start().await.unwrap();
-    let cache = redis_cache(&fixture).await;
-    let stores = RoutedStores::writer_only(Arc::new(dead_store()));
-    let state = state_over(&configured(), Some(stores));
-    state.shared.cache.attach_redis_cache(Some(cache), None);
-    let mcp = McpState::shared(&state);
-    let sink = Credentials::from_state(&mcp, &state).unwrap();
+    let (state, sink) = redis_sink(&fixture).await;
     let endpoint = sink.peers.endpoint.as_ref().unwrap();
-    pause_publications(&fixture).await;
     sink.invalidate_cache("amy", "docs").await.unwrap();
     assert_eq!(Arc::strong_count(endpoint), 2);
     assert_eq!(Arc::strong_count(&sink.peers), 2);
@@ -306,8 +410,15 @@ async fn drains_pending_publication(#[case] server_shutdown: bool) {
     .await
     .unwrap();
     assert_eq!(Arc::strong_count(endpoint), 1);
-    // A write that finishes after the drain must not leave new work behind.
-    sink.invalidate_cache("amy", "docs").await.unwrap();
+    // After the drain the local eviction must finish without yielding to another publisher.
+    sink.cache.cache_byok_credential("amy", "late", None);
+    let late = sink.invalidate_cache("amy", "late");
+    late.now_or_never().unwrap().unwrap();
+    assert!(
+        sink.cache
+            .get_cached_byok_credential("amy", "late")
+            .is_none()
+    );
     assert_eq!(Arc::strong_count(endpoint), 1);
     state
         .shared

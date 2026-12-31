@@ -12,7 +12,6 @@ use axum::routing::{get, post};
 use betterlite_mcp::byok_token_exchange::ports::{AuthCodeLookup, ByokCredentialSink};
 use betterlite_mcp::oauth_resource::challenge::BYOK_RESOURCE_METADATA_PATH;
 use secrecy::SecretString;
-use tower::limit::GlobalConcurrencyLimitLayer;
 
 use self::metadata::DocumentKind;
 
@@ -56,11 +55,7 @@ where
             get(metadata::discovery_document::<C, S, B>)
                 .layer(Extension(DocumentKind::ProtectedResource)),
         )
-        .route(
-            TOKEN_PATH,
-            // The lookup port splits validation and removal. Only one exchange may enter across router clones.
-            post(token::token_endpoint::<C, S, B>).layer(GlobalConcurrencyLimitLayer::new(1)),
-        );
+        .route(TOKEN_PATH, post(token::token_endpoint::<C, S, B>));
     // axum panics on a duplicate path, and LiteLLM's earlier suffix route wins over the catch-all.
     let prefixes: BTreeSet<&str> = state
         .root_prefixes
