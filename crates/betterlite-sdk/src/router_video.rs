@@ -29,7 +29,7 @@ const CLIENT: &str = "client";
 pub trait GenericDispatch: Send + Sync {
     async fn dispatch(
         &self,
-        call_type: &str,
+        kind: VideoCallKind,
         request: RequestMap,
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError>;
@@ -39,19 +39,19 @@ pub trait GenericDispatch: Send + Sync {
 impl GenericDispatch for RouterGeneric {
     async fn dispatch(
         &self,
-        call_type: &str,
+        kind: VideoCallKind,
         request: RequestMap,
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
-        self.dispatch_generic_call_type(call_type, request, scope)
+        self.dispatch_generic_call_type(kind.name(), request, scope)
             .await
     }
 }
 
 // B9944's VideoRouterCalls over the router's generic call, as factory_function's async_wrapper sends the nine video call types.
 pub struct RouterVideo {
-    generic: Arc<dyn GenericDispatch>,
-    scope: AttemptScope,
+    pub generic: Arc<dyn GenericDispatch>,
+    pub scope: AttemptScope,
 }
 
 macro_rules! video_router_calls {
@@ -103,13 +103,19 @@ impl RouterVideo {
         let request = generic_request(model, args)?;
         let outcome = self
             .generic
-            .dispatch(kind.name(), request, &self.scope)
+            .dispatch(kind, request, &self.scope)
             .await
             .map_err(|error| {
                 let message = error.to_string();
-                VideoRouterError::Mapped {
-                    class: router_from_generic(error).class,
-                    message,
+                let failure = router_from_generic(error);
+                let class = failure.class;
+                match failure.response_headers {
+                    Some(headers) => VideoRouterError::MappedWithHeaders {
+                        class,
+                        message,
+                        headers: headers.into_iter().collect(),
+                    },
+                    None => VideoRouterError::Mapped { class, message },
                 }
             })?;
         match outcome {

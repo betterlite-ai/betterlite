@@ -194,7 +194,7 @@ async fn swap_hydrates_config_servers() {
         .get("srv-cfg")
         .cloned()
         .unwrap();
-    assert_eq!(held.fields.instructions.as_deref(), Some("hydrated"));
+    assert_eq!(held.fields.client_id.as_deref(), Some("hydrated"));
     assert_eq!(fixture.hydrator.calls(), strings(&["srv-cfg"]));
     assert!(
         captured
@@ -224,7 +224,7 @@ async fn swap_skips_hydration_when_dcr_returns_false() {
         .get("srv-cfg")
         .cloned()
         .unwrap();
-    assert_eq!(held.fields.instructions, None);
+    assert_eq!(held.fields.client_id, None);
     assert_eq!(fixture.hydrator.calls(), strings(&["srv-cfg"]));
     assert!(!captured.text().contains("hydrated persisted DCR client"));
 }
@@ -233,7 +233,9 @@ async fn swap_skips_hydration_when_dcr_returns_false() {
 async fn swap_skips_write_back_when_config_server_disappears() {
     let mut fixture = test_fixture();
     let registry = Arc::clone(&fixture.registry);
-    fixture.hydrator = FakeHydrator::returning(true).evicting(&registry);
+    fixture.hydrator = FakeHydrator::returning(true).editing(&registry, |held, id| {
+        held.config_servers.shift_remove(id);
+    });
     fixture
         .put_config_server(server(
             r#"{"server_id":"srv-cfg","name":"cfg","transport":"http"}"#,
@@ -257,6 +259,96 @@ async fn swap_skips_write_back_when_config_server_disappears() {
     assert!(!captured.text().contains("hydrated persisted DCR client"));
 }
 
+#[rstest]
+#[case::kept(false, Some("hydrated"))]
+#[case::renewed(true, None)]
+#[tokio::test]
+async fn swap_hydration_follows_generation(#[case] renew: bool, #[case] client_id: Option<&str>) {
+    let mut fixture = test_fixture();
+    let installed = server(r#"{"server_id":"srv-cfg","name":"cfg","transport":"http"}"#);
+    let started = Arc::new(ConfigOrigin::from_fields(&installed.fields, None));
+    let generations = Arc::clone(&fixture.tools.generations);
+    generations
+        .lock()
+        .unwrap()
+        .insert(String::from("srv-cfg"), Arc::clone(&started));
+    let hydrator = FakeHydrator::returning(true);
+    fixture.hydrator = if renew {
+        hydrator.renewing(&generations)
+    } else {
+        hydrator
+    };
+    fixture.put_config_server(installed).await;
+    fixture.rows.set(Vec::new());
+    let builder = fixture.builder();
+    fixture.mutator(&builder).reload().await.unwrap();
+    let held = fixture.registry.read().await.config_servers["srv-cfg"].clone();
+    assert_eq!(held.fields.client_id.as_deref(), client_id);
+    let current = fixture.tools.config_generation("srv-cfg").unwrap();
+    assert_eq!(Arc::ptr_eq(&current, &started), !renew);
+}
+
+#[rstest]
+#[case::unrelated(
+    |held: &mut ServerRegistry, id: &str| held.config_servers[id].fields.instructions = Some("kept".to_owned()),
+    Some("hydrated"),
+    |fields: &ServerFields| fields.instructions.as_deref() == Some("kept")
+)]
+#[case::explicit(
+    |held: &mut ServerRegistry, id: &str| held.config_servers[id].fields.client_id = Some("explicit".to_owned()),
+    Some("explicit"),
+    |fields: &ServerFields| fields.url.is_none()
+)]
+#[case::blank(
+    |held: &mut ServerRegistry, id: &str| held.config_servers[id].fields.client_id = Some(String::new()),
+    Some("hydrated"),
+    |fields: &ServerFields| fields.url.is_none()
+)]
+#[tokio::test]
+async fn swap_hydration_merges_live_entry(
+    #[case] edit: fn(&mut ServerRegistry, &str),
+    #[case] client_id: Option<&str>,
+    #[case] survived: fn(&ServerFields) -> bool,
+) {
+    let mut fixture = test_fixture();
+    let registry = Arc::clone(&fixture.registry);
+    fixture.hydrator = FakeHydrator::returning(true).editing(&registry, edit);
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"srv-cfg","name":"cfg","transport":"http"}"#,
+        ))
+        .await;
+    fixture.rows.set(Vec::new());
+    let builder = fixture.builder();
+    fixture.mutator(&builder).reload().await.unwrap();
+    let held = registry.read().await.config_servers["srv-cfg"].clone();
+    assert_eq!(held.fields.client_id.as_deref(), client_id);
+    assert!(survived(&held.fields));
+}
+
+#[tokio::test]
+async fn live_hydration_keeps_caller_clone() {
+    let fixture = test_fixture();
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"srv-cfg","name":"cfg","transport":"http"}"#,
+        ))
+        .await;
+    let hydrator = FakeHydrator::returning(true);
+    let live = LiveHydration {
+        inner: &hydrator,
+        generations: &fixture.tools,
+        registry: Arc::clone(&fixture.registry),
+    };
+    let mut copy = fixture.registry.read().await.config_servers["srv-cfg"].clone();
+    assert!(!live.hydrate(&mut copy).await);
+    assert_eq!(copy.fields.client_id, None);
+    let held = fixture.registry.read().await;
+    let entry = &held.config_servers["srv-cfg"];
+    assert_eq!(entry.fields.client_id.as_deref(), Some("hydrated"));
+}
+
+use super::ports::LiveHydration;
 use axum::Router;
 use axum::routing::get;
 use tokio::net::TcpListener;
