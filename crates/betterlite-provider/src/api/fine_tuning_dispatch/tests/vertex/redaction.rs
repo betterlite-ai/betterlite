@@ -13,6 +13,10 @@ use crate::api::fine_tuning_dispatch::provider_error::{masked_content, provider_
 #[case::encoded("%2Fcallback%3FaccessToken%3Dprivate-value")]
 #[case::userinfo("https%3A%2F%2Fuser%3Aprivate-value%40login.example%2F")]
 #[case::plain_userinfo("https://user:private-value@login.example/")]
+#[case::nested_userinfo("/callback?continue=https://user:private-value@login.example/")]
+#[case::encoded_nested_userinfo(
+    "%2Fcallback%3Fid%3D1%26continue%3Dhttps%253A%252F%252Fuser%253Aprivate-value%2540login.example%252F"
+)]
 #[case::encoded_name("%2Fcallback%3Faccess%2554oken%3Dprivate-value")]
 #[case::later_parameter("%2Fcallback%3Fcode%3D1%26sig%3Dprivate-value")]
 #[case::lowercase("%2fcallback%3fidToken%3dprivate-value")]
@@ -79,6 +83,9 @@ fn vertex_sdk_401_preserves_the_authentication_challenge(#[case] challenge: &str
 #[rstest]
 #[case::nested_safe("/errors?next=%2Fcallback%3Fscope%3Dfine_tuning&retry=1")]
 #[case::encoded_email("/errors?next=https%3A%2F%2Flogin.example%2Fname%40example.test&retry=1")]
+#[case::nested_email(
+    "/errors?next=%2Fcallback%3Fcontinue%3Dhttps%3A%2F%2Flogin.example%2Fname%40example.test&retry=1"
+)]
 #[case::at_limit("/errors?next=%2525252Fcallback%2525253Fscope%2525253Dfine_tuning&retry=1")]
 #[case::metadata("/errors?promptTokenCount=17&retry=1")]
 #[case::auth_endpoint("authorization_uri=https://login.example/tenant")]
@@ -91,6 +98,7 @@ fn vertex_preserves_non_secret_assignments(#[case] text: &str) {
 #[rstest]
 #[case::upper("API_KEY")]
 #[case::suffix("api_key_value")]
+#[case::hyphenated_suffix("api-key-value")]
 #[case::camel("serviceAccountToken")]
 #[case::signature("X-Goog-Signature")]
 fn vertex_still_masks_genuine_credentials_in_prose(#[case] name: &str) {
@@ -108,6 +116,8 @@ fn vertex_masks_an_encoded_url_without_an_outer_assignment() {
 #[rstest]
 #[case::marked(b"\xef\xbb\xbf{\"api_key\":\"private-value\",\"detail\":\"\xff\"}")]
 #[case::padded(b" \xef\xbb\xbf\xef\xbb\xbf{\"api_key\":\"private-value\",\"detail\":\"\xff\"}")]
+#[case::truncated(b"\xef\xbb\xbf \n\xef\xbb\xbf{\"api_key\":\"private-value\",\"detail\":\"\xff")]
+#[case::spaced_marks(b"\xef\xbb\xbf \n\xef\xbb\xbf{\"api_key\":\"private-value\"}")]
 fn vertex_masks_invalid_bom_json(#[case] body: &[u8]) {
     assert_eq!(masked_content(body), b"REDACTED");
 }

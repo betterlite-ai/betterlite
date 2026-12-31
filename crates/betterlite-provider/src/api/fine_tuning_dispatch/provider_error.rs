@@ -118,7 +118,7 @@ fn encoded_credentials(value: &str, classifier: &SensitiveDataMasker) -> bool {
         let Cow::Owned(decoded) = percent_decode_str(&current).decode_utf8_lossy() else {
             return false;
         };
-        if mask_location(&decoded) != decoded || credential_prefix(&decoded, classifier).is_some() {
+        if has_userinfo(&decoded) || credential_prefix(&decoded, classifier).is_some() {
             return true;
         }
         current = Cow::Owned(decoded);
@@ -138,6 +138,18 @@ fn mask_location(text: &str) -> Cow<'_, str> {
     }
 }
 
+// A callback can have its own return URL. Inspect each authority without rescanning the remaining query.
+fn has_userinfo(value: &str) -> bool {
+    if !value.contains('@') {
+        return false;
+    }
+    mask_location(value) != value
+        || value
+            .split(['?', '&', '#'])
+            .filter_map(|field| field.split_once('='))
+            .any(|(_, target)| mask_location(target) != target)
+}
+
 fn mask_keys(text: &str, classifier: &SensitiveDataMasker) -> String {
     let base = mask_location(text);
     if !base.contains(['=', '%']) {
@@ -153,7 +165,7 @@ fn mask_keys(text: &str, classifier: &SensitiveDataMasker) -> String {
             output.push_str("*****");
             continue;
         }
-        if mask_location(value) != value || encoded_credentials(value, classifier) {
+        if has_userinfo(value) || encoded_credentials(value, classifier) {
             output.push_str(&mask_sensitive_info(&format!("{name}=*****")));
         } else if let Some(prefix) = credential_prefix(field, classifier) {
             output.push_str(&mask_sensitive_info(&format!("{prefix}*****")));
@@ -221,10 +233,7 @@ fn masked_text(text: &str) -> Vec<u8> {
     if serde_json::from_str::<&RawValue>(text).is_ok() {
         return masked_json(text, &classifier).unwrap_or_else(|| REDACTED.as_bytes().to_vec());
     }
-    let start = text
-        .trim_start()
-        .trim_start_matches('\u{feff}')
-        .trim_start();
+    let start = text.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
     // A truncated object may still contain credentials that a plain-text query masker cannot see.
     if start.starts_with(['{', '[']) && start.contains('"') && start.contains(':') {
         return REDACTED.as_bytes().to_vec();
