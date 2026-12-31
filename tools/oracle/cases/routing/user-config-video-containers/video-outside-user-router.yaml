@@ -4,7 +4,7 @@ config: |
   general_settings: {master_key: sk-test, allow_client_side_credentials: true}
   model_list:
     - model_name: proxy-video
-      litellm_params: {model: openai/sora-2, api_base: "{{upstream}}/config/v1", api_key: sk-config}
+      litellm_params: {model: openai/sora-2, api_base: "{{upstream}}/v1", api_key: sk-config}
 env: {}
 steps:
   - name: user-router-without-the-model

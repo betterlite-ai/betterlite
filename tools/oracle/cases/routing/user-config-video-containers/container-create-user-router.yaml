@@ -4,7 +4,7 @@ config: |
   general_settings: {master_key: sk-test, allow_client_side_credentials: true}
   model_list:
     - model_name: proxy-model
-      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/config/v1", api_key: sk-config}
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: sk-config}
   environment_variables:
     OPENAI_API_BASE: "{{upstream}}/env/v1"
 env: {}
