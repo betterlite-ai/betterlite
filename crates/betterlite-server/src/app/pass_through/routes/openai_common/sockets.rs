@@ -87,7 +87,7 @@ pub(super) fn decoded_endpoint(request: &Request, prefixes: &[&str]) -> String {
     percent_decode_str(tail).decode_utf8_lossy().into_owned()
 }
 
-// a method the native routes refuse on an /openai files or batches path, which carries a parameter of its own
+// an upgrade or a method the native routes refuse on an /openai files or batches path, which carries a parameter of its own
 pub fn openai_fallthrough(deps: Arc<SocketRoutes>) -> Router {
     Router::new()
         .route("/openai/{*endpoint}", any(openai_endpoint))
