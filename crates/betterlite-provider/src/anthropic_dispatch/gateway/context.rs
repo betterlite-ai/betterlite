@@ -3,6 +3,7 @@ use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_context::anthropic_catalog_lookup::{CatalogRecord, RawCatalog};
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -11,8 +12,8 @@ use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_models::source::CatalogSnapshot;
 use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use serde::de::IgnoredAny;
 use std::sync::Arc;
 
@@ -110,7 +111,9 @@ impl From<Arc<CatalogSnapshot>> for CapabilityCatalogs {
 
 impl Default for CapabilityCatalogs {
     fn default() -> Self {
-        Self::from(CatalogSnapshot::packaged())
+        let mut bundled = BundledCatalog::default();
+        let snapshot = CatalogSnapshot::bundled(&mut bundled, CatalogProvenance::default());
+        Self::from(Arc::new(snapshot))
     }
 }
 

@@ -57,14 +57,6 @@ pub struct CatalogSnapshot {
 }
 
 impl CatalogSnapshot {
-    #[must_use]
-    pub fn packaged() -> Arc<Self> {
-        Arc::new(Self::bundled(
-            &mut BundledCatalog::default(),
-            CatalogProvenance::default(),
-        ))
-    }
-
     // BundledCatalog::get turns an asset error into an empty catalog without a revision, so the raw map stays empty too
     pub fn bundled<F>(bundled: &mut BundledCatalog<F>, provenance: CatalogProvenance) -> Self
     where
@@ -123,7 +115,9 @@ impl CatalogStore {
     // a store no reload reaches, over the bundled asset: the SDK sessions and the server's tests seed it
     #[must_use]
     pub fn bundled() -> Self {
-        Self::from(CatalogSnapshot::packaged())
+        let snapshot =
+            CatalogSnapshot::bundled(&mut BundledCatalog::default(), CatalogProvenance::default());
+        Self::from(Arc::new(snapshot))
     }
 
     #[must_use]
