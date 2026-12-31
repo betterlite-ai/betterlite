@@ -25,7 +25,6 @@ use betterlite_provider::api::image_edit_http::service::{
 };
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::studio_dispatch::media;
-use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, error::GenericError,
@@ -247,21 +246,11 @@ impl EditAttempts {
             return None;
         };
         let deployments = &self.port.calls.executor.deployments;
-        let server = self.incoming.parts.extensions.get::<Arc<ServerState>>()?;
-        let ids = generated_ids(&server.config);
-        // The router hashes all loaded parameters for unnamed rows, while chat has a narrower id.
+        // A deployment using request credentials may carry its configured id as original_model_id.
         ["id", "original_model_id"]
             .into_iter()
             .filter_map(|name| text(info, name))
-            .find_map(|id| {
-                deployments
-                    .iter()
-                    .find(|row| row.model_id == id)
-                    .or_else(|| {
-                        let index = ids.iter().position(|value| value.as_deref() == Some(id))?;
-                        deployments.get(index)
-                    })
-            })
+            .find_map(|id| deployments.iter().find(|row| row.model_id == id))
     }
 }
 

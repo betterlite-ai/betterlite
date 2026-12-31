@@ -52,7 +52,7 @@ macro_rules! image_rates {
         }
 
         impl RawInfo<Json> {
-            fn invalid_price(&self) -> Option<&'static str> {
+            const fn invalid_price(&self) -> Option<&'static str> {
                 $(if matches!(self.$field, Some(Json::List(_) | Json::Object(_))) {
                     return Some($wire);
                 })+

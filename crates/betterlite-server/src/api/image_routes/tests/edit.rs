@@ -309,7 +309,7 @@ async fn openrouter_deployment_options(
     let serving = serve(http_reply("200 OK", &headers, reply), Duration::ZERO).unwrap();
     let base = format!("http://{}/gateway", serving.address);
     let config = load(&format!(
-        "model_list:\n  - model_name: openrouter-image\n    litellm_params:\n      model: openrouter/google/gemini-2.5-flash-image\n      api_base: \"{base}?route=/chat/completions\"\n      api_key: sk-upstream\n      n: 2\n      drop_params: true\n      additional_drop_params: [quality]\ngeneral_settings:\n  master_key: sk-test\nrouter_settings:\n  num_retries: 0\n"
+        "model_list:\n  - model_name: openrouter-image\n    litellm_params:\n      model: openrouter/google/gemini-2.5-flash-image\n      api_base: \"{base}?route=/chat/completions\"\n      api_key: sk-upstream\n      \"n\": 2\n      drop_params: true\n      additional_drop_params: [quality]\ngeneral_settings:\n  master_key: sk-test\nrouter_settings:\n  num_retries: 0\n"
     ));
     let fixture = Fixture::new(&config, executor(&config));
     let request = defaults_request(edit, count);
