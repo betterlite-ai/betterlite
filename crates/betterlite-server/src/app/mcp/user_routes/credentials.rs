@@ -130,6 +130,12 @@ pub(super) fn routes(
 ) -> Router {
     let registry = &state.shared.mcp_registry;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let coordination = state.shared.redis.usage.as_ref();
+    let endpoint = coordination.map(|cache| {
+        Arc::new(RedisAuthPubSub {
+            cache: Arc::clone(cache),
+        })
+    });
     credential_routes(UserCredentialRoutesState {
         database: state.shared.db.clone(),
         store: Arc::new(Store {
@@ -140,7 +146,7 @@ pub(super) fn routes(
             cache: Arc::clone(&registry.byok_credentials),
             peers: PubSubTransport {
                 tasks: PublishTasks::default(),
-                endpoint: None,
+                endpoint,
             },
         }),
         // the per-user token store the tool calls read, so a revoked token is not served from it afterwards

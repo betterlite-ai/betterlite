@@ -60,7 +60,7 @@ async fn status(mounted: &Mounted, method: &str, body: &str) -> Status {
 #[tokio::test]
 async fn env_writes_drop_the_gateway_cache_entry() {
     let server = docs();
-    let mounted = Mounted::over(server.clone()).await;
+    let mounted = Mounted::over(server.clone(), None).await;
     let first = status(&mounted, "POST", r#"{"values":{"USER_TOKEN":"first"}}"#).await;
     assert_eq!(first.missing_count, 0);
     assert_eq!(first.required.len(), 1);

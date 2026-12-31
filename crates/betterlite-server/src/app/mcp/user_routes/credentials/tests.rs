@@ -1,10 +1,15 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::StatusCode;
+use betterlite_auth::auth_pubsub::endpoint::{
+    AuthPubSub as _, AuthPubSubSubscription as _, RedisAuthPubSub,
+};
 use betterlite_mcp::outbound_credentials::collaborators::OAuthTokenStore as _;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_server_management::management_effects::wrapper::SystemClock;
 use betterlite_server_mcp::mcp_user_credential_routes::ports::{
     ServerBatchRead as _, UserCredentialStore as _,
@@ -15,6 +20,7 @@ use serde::Deserialize;
 use super::Store;
 use crate::app::mcp::user_routes::Rows;
 use crate::app::mcp::user_routes::tests::{ADMIN_USER, Mounted, install, send};
+use crate::budget_services::tests::support::redis_cache;
 
 const OAUTH_PATH: &str = "/v1/mcp/server/docs/oauth-user-credential";
 const VAULT: &str = r#"{"server_id":"vault","server_name":"vault","transport":"http","url":"https://mcp.example.test/vault/mcp","is_byok":true}"#;
@@ -43,7 +49,7 @@ fn rows(mounted: &Mounted) -> Rows {
 // the revoke must reach UserTokenCaches.invalidate_oauth_store on McpState's caches, or the cached grant outlives its row
 #[tokio::test]
 async fn an_oauth_revoke_drops_the_token_tool_calls_read() {
-    let mounted = Mounted::over(docs()).await;
+    let mounted = Mounted::over(docs(), None).await;
     let body = r#"{"access_token":"stored-token","expires_in":3600}"#;
     let answer = send(&mounted.app, "POST", OAUTH_PATH, body, StatusCode::OK).await;
     let stored: OAuthStatus = serde_json::from_slice(&answer).unwrap();
@@ -69,10 +75,16 @@ async fn an_oauth_revoke_drops_the_token_tool_calls_read() {
     mounted.close().await;
 }
 
-// LiteLLM's _invalidate_byok_cred_cache drops only the target user's entry from this worker's BYOK cache
+// LiteLLM's _invalidate_byok_cred_cache drops only the target user's entry here and sends its key to every peer over the coordination redis
 #[tokio::test]
 async fn a_byok_delete_drops_only_the_targets_cached_credential() {
-    let mounted = Mounted::over(docs()).await;
+    let fixture = RedisFixture::start().await.unwrap();
+    let usage = redis_cache(&fixture).await;
+    let peers = RedisAuthPubSub {
+        cache: Arc::clone(&usage),
+    };
+    let mut subscription = peers.subscribe().await.unwrap();
+    let mounted = Mounted::over(docs(), Some(usage)).await;
     let cache = &mounted.mcp.core.registry.byok_credentials;
     cache.cache_byok_credential(ADMIN_USER, "docs", Some(SecretString::from("cached")));
     cache.cache_byok_credential("other-user", "docs", Some(SecretString::from("kept")));
@@ -89,13 +101,20 @@ async fn a_byok_delete_drops_only_the_targets_cached_credential() {
             .get_cached_byok_credential("other-user", "docs")
             .is_some()
     );
+    let published = subscription
+        .next_message(Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    let eviction = br#"{"cache_key":"mcp_byok_credential:default_user_id:docs"}"#;
+    assert_eq!(published.data, Some(eviction.to_vec()));
     mounted.close().await;
 }
 
 // a server with only a database row reaches the store through the db lookup, and the admin list shows the key without its secret
 #[tokio::test]
 async fn a_stored_byok_server_takes_the_key_its_admin_list_hides() {
-    let mounted = Mounted::over(docs()).await;
+    let mounted = Mounted::over(docs(), None).await;
     send(
         &mounted.app,
         "POST",

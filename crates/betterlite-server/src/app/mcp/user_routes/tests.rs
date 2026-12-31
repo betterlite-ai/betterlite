@@ -11,6 +11,7 @@ use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -18,8 +19,9 @@ use tower::ServiceExt as _;
 
 use crate::app::mcp::state::McpState;
 use crate::auth::route_match::admit;
-use crate::routes::tests::{router, state_for, state_over};
+use crate::routes::tests::{executor_and_shared, router, state_for};
 use crate::shared_ports::tests::support::AgentDatabase;
+use crate::state::ServerState;
 
 const MASTER_KEY: &str = "sk-user-routes-master";
 // the key's user id when the master key authenticates, LiteLLM's litellm_proxy_admin_name
@@ -73,13 +75,19 @@ pub(super) struct Mounted {
 }
 
 impl Mounted {
-    // the app over a fixture database, with one registry server the master key may manage
-    pub(super) async fn over(server: MCPServer) -> Self {
+    // the app over a fixture database, with one registry server the master key may manage and the coordination redis, if any
+    pub(super) async fn over(server: MCPServer, usage: Option<Arc<RedisCache>>) -> Self {
         let database = AgentDatabase::start().await;
         let mut loaded = config();
         loaded.general_settings.cipher.signing_key = Some(SecretString::from("user-routes-key"));
         let stores = RoutedStores::writer_only(Arc::new(database.store()));
-        let state = state_over(&loaded, Some(stores));
+        let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), Some(stores));
+        shared.redis.usage = usage;
+        let state = Arc::new(ServerState::new(
+            &loaded,
+            Arc::new(executor),
+            Arc::new(shared),
+        ));
         let mcp = McpState::shared(&state);
         install(&mcp, vec![server]).await;
         Self {
@@ -148,4 +156,30 @@ async fn an_internal_user_reaches_both_list_handlers(#[case] path: &str) {
     assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let bytes = to_bytes(answer.into_body(), RESPONSE_LIMIT).await.unwrap();
     assert_eq!(&*bytes, NO_DATABASE);
+}
+
+// FastAPI registers both lists for GET alone, so HEAD and POST answer 405 with Allow: GET before any handler runs
+#[rstest]
+#[case::credential_head("HEAD", "/v1/mcp/user-credentials")]
+#[case::credential_post("POST", "/v1/mcp/user-credentials")]
+#[case::env_status_head("HEAD", "/v1/mcp/user-env-vars/status")]
+#[case::env_status_post("POST", "/v1/mcp/user-env-vars/status")]
+#[tokio::test]
+async fn a_list_path_refuses_other_methods_as_fastapi_does(
+    #[case] method: &str,
+    #[case] path: &str,
+) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let caller = caller_through_key_stage(r#"{"user_id":"reader","user_role":"internal_user"}"#);
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .extension(caller)
+        .body(Body::empty())
+        .unwrap();
+    let answer = app.oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(answer.headers()[header::ALLOW], "GET");
+    let bytes = to_bytes(answer.into_body(), RESPONSE_LIMIT).await.unwrap();
+    assert_eq!(&*bytes, br#"{"detail":"Method Not Allowed"}"#);
 }
