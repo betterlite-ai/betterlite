@@ -258,11 +258,16 @@ impl Replay {
 pub(crate) fn replayed(
     vantage: &VantageRegistration,
     entries: &[(CallbackList, CallbackEntry)],
+    slots: &BTreeSet<(CallbackList, String)>,
 ) -> Replay {
     let environment = &vantage.environment;
     let key = pointfive_key(None, environment);
     let pending = Pending::kept(environment, key, &BTreeMap::new());
     let registered = |name: &str| {
+        // A later database registration cannot turn a failed YAML constructor into a startup logger.
+        if slots.iter().any(|(_, held)| held == name) {
+            return false;
+        }
         entries.iter().any(
             |(_, entry)| matches!(entry, CallbackEntry::Logger(found) if found.class_name == name),
         )

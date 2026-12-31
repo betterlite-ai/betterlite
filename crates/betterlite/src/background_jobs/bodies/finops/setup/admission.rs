@@ -31,7 +31,7 @@ pub(crate) struct Pending<'env> {
     pub(crate) admitted: BTreeSet<CallbackEvent>,
 }
 
-// What one database registration decided: its pending lists, the events whose Vantage logger it owns, and the startup strings its logger removed
+// Each registration owns its slots and the names it displaced until the setting is removed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Marks {
     pub(crate) reserved: BTreeSet<CallbackList>,
@@ -40,7 +40,7 @@ pub(crate) struct Marks {
 }
 
 impl<'env> Pending<'env> {
-    // Each kept registration carries its pending lists, its Vantage events and the strings it removed into the next sync
+    // Kept registrations already occupy their slots before new names compete for the remaining room.
     pub(crate) fn kept(
         environment: &'env Env,
         pointfive_key: bool,
@@ -71,30 +71,14 @@ impl<'env> Pending<'env> {
             .is_some_and(|callback| constructible(callback, self.environment, self.pointfive_key))
     }
 
-    // _add_custom_logger_callback_to_specific_event adds the logger to each list of the event that still has room and a started logger, and a kept logger keeps its lists
-    pub(crate) fn hold(
-        &mut self,
-        name: &str,
-        event: CallbackEvent,
-        room: Option<[bool; 2]>,
-        marks: &mut Marks,
-    ) {
-        let Some(fits) = room else {
-            return;
-        };
-        for (list, open) in event.lists().into_iter().zip(fits) {
-            let slot = (list, name.to_owned());
-            if open {
-                self.slots.insert(slot);
-                marks.reserved.insert(list);
-            } else {
-                self.slots.remove(&slot);
-                marks.reserved.remove(&list);
-            }
-        }
+    // A logger present on either list keeps that exact placement on the next sync.
+    fn reserved(&self, name: &str, event: CallbackEvent) -> bool {
+        self.slots
+            .iter()
+            .any(|(list, held)| held == name && event.lists().contains(list))
     }
 
-    // A database name LiteLLM builds for the event: skipped while the event lists its class, otherwise it holds the room left and drops the startup strings
+    // The catalog can build a logger before the two event lists decide whether to admit it.
     pub(crate) fn attempt(
         &mut self,
         vantage: Option<&VantageRegistration>,
@@ -102,14 +86,15 @@ impl<'env> Pending<'env> {
         (name, event): (&str, CallbackEvent),
         marks: &mut Marks,
     ) {
+        let before = lists.entries();
         let startup = vantage
-            .map(|own| replayed(own, &lists.entries()))
+            .map(|own| replayed(own, &before, &self.slots))
             .unwrap_or_default();
-        let class = |entry: &CallbackEntry| matches!(entry, CallbackEntry::Logger(found) if found.class_name == name);
         let in_event = |items: &[(CallbackList, CallbackEntry)]| {
-            items
-                .iter()
-                .any(|(list, item)| event.lists().contains(list) && class(item))
+            items.iter().any(|(list, item)| {
+                event.lists().contains(list)
+                    && matches!(item, CallbackEntry::Logger(found) if found.class_name == name)
+            })
         };
         let fresh = name == CallbackName::DatadogLlmObservability.as_str();
         let cached =
@@ -120,40 +105,53 @@ impl<'env> Pending<'env> {
         }
         lists.add_custom_logger(name, event);
         let entries = lists.entries();
-        let built = in_event(&entries);
-        if !built && !starts {
+        if !starts && !in_event(&entries) {
             return;
         }
         if !fresh {
             self.initialized.insert(name.to_owned());
         }
-        let exists = in_event(&startup.lists);
-        let room = self.room(vantage, &entries, (name, event), built || exists);
-        self.hold(name, event, room, marks);
+        let Some(own) = vantage else {
+            return;
+        };
+        if in_event(&startup.lists) || in_event(&before) || self.reserved(name, event) {
+            return;
+        }
+        let held = occupancy(own, &before, event, self, &startup.lists);
+        let room = held.map(|count| count < own.settings.max_callbacks);
+        self.reserve(name, event, room, marks);
+        displace(own, lists, entries, (name, event), room.contains(&true));
+    }
+
+    fn reserve(&mut self, name: &str, event: CallbackEvent, room: [bool; 2], marks: &mut Marks) {
+        for (list, open) in event.lists().into_iter().zip(room) {
+            if open {
+                self.slots.insert((list, name.to_owned()));
+                marks.reserved.insert(list);
+            }
+        }
         let removed = (event, name.to_owned());
-        if !exists && self.removed.insert(removed.clone()) {
+        if self.removed.insert(removed.clone()) {
             marks.removed.insert(removed);
         }
     }
+}
 
-    fn room(
-        &self,
-        vantage: Option<&VantageRegistration>,
-        entries: &[(CallbackList, CallbackEntry)],
-        (name, event): (&str, CallbackEvent),
-        listed: bool,
-    ) -> Option<[bool; 2]> {
-        let waiting = event
-            .lists()
-            .iter()
-            .any(|&list| self.slots.contains(&(list, name.to_owned())));
-        match vantage {
-            Some(_) if !listed && waiting => None,
-            Some(own) if !listed => {
-                let held = occupancy(own, entries, event, self, name);
-                Some(held.map(|count| count < own.settings.max_callbacks))
-            }
-            Some(_) | None => Some([false; 2]),
+// The registry has one list per event. Undo a new entry if neither destination list accepted it.
+fn displace(
+    own: &VantageRegistration,
+    lists: &dyn CallbackLists,
+    entries: Vec<(CallbackList, CallbackEntry)>,
+    (name, event): (&str, CallbackEvent),
+    admitted: bool,
+) {
+    for (list, entry) in entries {
+        let remove = match &entry {
+            CallbackEntry::Logger(_) => !admitted,
+            CallbackEntry::Name(_) => !own.webhooks.contains_key(name),
+        };
+        if remove && event.lists().contains(&list) && entry.class() == name {
+            lists.remove_entry(list, &entry);
         }
     }
 }
@@ -166,15 +164,14 @@ pub(super) fn needs_cache(name: &str) -> bool {
     )
 }
 
-// Each list of the event holds what startup left in it, the registry entries startup did not list, and the slots of loggers still waiting to build
+// The registry merges each pair of lists, so a database logger's own reservations decide which lists count it.
 pub(crate) fn occupancy(
     vantage: &VantageRegistration,
     entries: &[(CallbackList, CallbackEntry)],
     event: CallbackEvent,
     pending: &Pending<'_>,
-    name: &str,
+    startup: &[(CallbackList, CallbackEntry)],
 ) -> [usize; 2] {
-    let startup = replayed(vantage, entries).lists;
     event.lists().map(|list| {
         let listed: Vec<&CallbackEntry> = startup
             .iter()
@@ -185,12 +182,11 @@ pub(crate) fn occupancy(
             })
             .map(|(_, item)| item)
             .collect();
-        let waiting: Vec<&str> = pending
+        let reserved = pending
             .slots
             .iter()
-            .filter(|(slot, held)| *slot == list && held != name)
-            .map(|(_, held)| held.as_str())
-            .collect();
+            .filter(|(slot, _)| *slot == list)
+            .count();
         let registered = entries.iter().filter(|(at, entry)| {
             let class = entry.class();
             let counted = match vantage.webhooks.get(class) {
@@ -199,10 +195,10 @@ pub(crate) fn occupancy(
                 ),
                 None => listed.iter().any(|found| found.class() == class),
             };
-            holds(vantage, *at, entry, list, event) && !counted && !waiting.contains(&class)
+            holds(vantage, *at, entry, list, event) && !counted && !pending.reserved(class, event)
         });
         let count = registered.count().saturating_add(listed.len());
-        count.saturating_add(waiting.len())
+        count.saturating_add(reserved)
     })
 }
 

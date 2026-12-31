@@ -238,11 +238,13 @@ fn pending_reservations_follow_registrations() {
     assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
 }
 
-// A pending logger reserves only the lists that had room for it, so a later Vantage logger can take the other one
-#[test]
-fn pending_slots_follow_list_room() {
+// A logger keeps only the lists that had room for it, even when the registry exposes both.
+#[rstest]
+#[case::pending(CallbackRegistry::new(100))]
+#[case::resolved(CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver)))]
+fn pending_slots_follow_list_room(#[case] registry: CallbackRegistry) {
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
-    let mut state = limited_state(5, &exports, CallbackRegistry::new(100));
+    let mut state = limited_state(5, &exports, registry);
     let env = &exports.environment;
     let crowded = serde_json::from_str(r#"{"success_callback":["athina","focus"]}"#).unwrap();
     state.sync_with_environment(Some(&crowded), env).unwrap();

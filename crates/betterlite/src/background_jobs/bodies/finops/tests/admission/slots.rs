@@ -4,15 +4,21 @@ use betterlite_config::sections::Section as _;
 use betterlite_config::sections::callback_settings::{Raw, Settings};
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList as RegistryList;
+use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use rstest::rstest;
 
+use super::super::super::setup::bind;
+use super::super::loggers::events;
 use super::super::support::{
     NameList, TestExports, TestResolver, base_exports, environment_from, handle_without_database,
 };
 use super::{
     admitted_at, bound_state, failure_slots, first_sync_in, limited_state, register_logger,
 };
-use crate::deployment_sync::callbacks::CallbackState;
+use crate::deployment_sync::callback_lists::RegistryCallbackLists;
+use crate::deployment_sync::callbacks::{
+    CallbackEntry, CallbackList, CallbackLists, CallbackState,
+};
 
 #[derive(Clone, Copy)]
 enum Prior {
@@ -135,4 +141,91 @@ fn focus_uses_deployment_offset() {
         failure_slots(&exports, &mut state, "focus", &invalid),
         [true; 2]
     );
+}
+
+#[test]
+fn rejected_focus_retries_in_database_order() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let registry = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    let mut state = limited_state(5, &exports, registry);
+    let full =
+        serde_json::from_str(r#"{"success_callback":["athina","dynamodb","focus"]}"#).unwrap();
+    let env = &exports.environment;
+    state.sync_with_environment(Some(&full), env).unwrap();
+    let retry = serde_json::from_str(r#"{"success_callback":["vantage","focus"]}"#).unwrap();
+    state.sync_with_environment(Some(&retry), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+}
+
+#[test]
+fn existing_focus_keeps_its_slots() {
+    let mut registry = CallbackRegistry::new(100);
+    register_logger(&mut registry, "focus", RegistryList::Success);
+    let names = r#"{"success_callback":["focus","vantage"]}"#;
+    assert_eq!(admitted_at(5, names, registry), [false; 2]);
+}
+
+#[test]
+fn distinct_loggers_reserve_each_event() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut state = limited_state(6, &exports, CallbackRegistry::new(100));
+    let names = serde_json::from_str(r#"{"callbacks":["focus","mavvrik","vantage"]}"#).unwrap();
+    state
+        .sync_with_environment(Some(&names), &exports.environment)
+        .unwrap();
+    assert!(exports.vantage_loggers.snapshot().is_empty());
+}
+
+#[test]
+fn database_focus_does_not_rebuild_yaml() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let registry = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    let mut settings = Settings::default();
+    settings.max_callbacks = 5;
+    settings.callbacks.push("focus".to_owned());
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    let mut state = bound_state(&exports, registry, &settings, &invalid);
+    let names =
+        serde_json::from_str(r#"{"success_callback":["focus"],"callbacks":["vantage"]}"#).unwrap();
+    state
+        .sync_with_environment(Some(&names), &exports.environment)
+        .unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+}
+
+#[test]
+fn pending_focus_displaces_only_its_name() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let source = events(&exports, CallbackRegistry::new(100));
+    let lists: Arc<dyn CallbackLists> =
+        Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
+    let failure = CallbackList::FailureCallback;
+    lists.add_name(failure, "focus");
+    lists.add_name(CallbackList::SuccessCallback, "focus");
+    lists.add_name(failure, "athina");
+    let original = lists.entries();
+    let mut settings = Settings::default();
+    settings.max_callbacks = 1;
+    settings.failure_callback.push("focus".to_owned());
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    state.vantage = Some(bind(source, &settings, &invalid));
+    let names = serde_json::from_str(r#"{"failure_callback":["focus"]}"#).unwrap();
+    let env = &exports.environment;
+    state.sync_with_environment(Some(&names), env).unwrap();
+    let removed = (failure, CallbackEntry::Name("focus".to_owned()));
+    assert!(!lists.entries().contains(&removed));
+    state.sync_with_environment(Some(&names), env).unwrap();
+    let kept = lists.entries();
+    assert_eq!(kept.len(), 2);
+    assert!(!kept.contains(&removed));
+    state.sync_with_environment(None, env).unwrap();
+    let restored = lists.entries();
+    assert!(original.iter().all(|entry| restored.contains(entry)));
 }

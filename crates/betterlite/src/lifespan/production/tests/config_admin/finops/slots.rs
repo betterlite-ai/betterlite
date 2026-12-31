@@ -13,13 +13,13 @@ use betterlite_server::server::shared_state::shared_from_process;
 use betterlite_server::spend::callbacks::logger::CALLBACK_NAME as COST_LOGGER;
 use betterlite_server::state::ServerState;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
-use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
 use super::super::Gateway;
 use crate::background_jobs::bodies::finops::setup::admission::{Pending, occupancy};
+use crate::background_jobs::bodies::finops::setup::startup::replayed;
 use crate::background_jobs::bodies::finops::setup::{VantageEvents, bind};
 use crate::deployment_sync::callback_lists::RegistryCallbackLists;
 use crate::deployment_sync::callbacks::{CallbackEvent, CallbackList, CallbackLists as _};
@@ -48,7 +48,8 @@ pub(super) fn held(
     let registration = bind(events, settings, &environment);
     let pending = Pending::kept(&environment, false, &BTreeMap::new());
     let entries = RegistryCallbackLists::new(Arc::clone(registry)).entries();
-    occupancy(&registration, &entries, event, &pending, VANTAGE_CALLBACK)
+    let startup = replayed(&registration, &entries, &pending.slots);
+    occupancy(&registration, &entries, event, &pending, &startup.lists)
 }
 
 // Fillers holding a synchronous and an asynchronous slot raise each event list to `taken` as the sync counts it.
