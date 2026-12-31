@@ -2,14 +2,19 @@ use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind,
 };
-use crate::prepared::body::chat_request_fields;
+use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::transform_retry::{TransformOnUnprocessable, send_with_retry};
+use betterlite_azure::azure_chat_base_policy::SUPPORTED_OPENAI_PARAMS;
+use betterlite_context::chat_config_selection::azure::is_o_series_model;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::embedding::EmbeddingRequest;
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use betterlite_openai::openai_base_config::{
+    CatalogCapabilities, Headers, ModelFamily, azure_model_family,
+};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
 use error::AzureProviderError;
@@ -111,14 +116,44 @@ fn call_request(
         RequestKind::Other => Err(reply::unsupported()),
     }
 }
+// Azure's reasoning deployments accept additional OpenAI options even with an empty caller allowlist.
+fn supported(model: &str) -> Vec<&'static str> {
+    let mut names = SUPPORTED_OPENAI_PARAMS.to_vec();
+    let gpt = azure_model_family(model) == ModelFamily::GptReasoning;
+    if gpt {
+        names.push("verbosity");
+    }
+    if gpt || is_o_series_model(model) {
+        names.extend([
+            "reasoning_effort",
+            "service_tier",
+            "safety_identifier",
+            "prompt_cache_retention",
+        ]);
+    }
+    names
+}
+
 fn chat_call(
     chat: &ChatOperation,
     deployment: &Deployment,
     stream: Option<bool>,
 ) -> Result<call::ChatCall, OperationError> {
-    let fields = chat_request_fields(&chat.request)?;
+    let mut fields = body::chat_request_fields(&chat.request)?;
     let messages: Vec<Message> = resolve::convert(&fields.messages)?;
     let mut optional: Object = resolve::convert(&fields.params)?;
+    // Text logprobs carries a depth on the wire, but the shared chat validator reads a flag.
+    if let Some(depth @ JsonValue::Number(_)) = fields.params.get_mut("logprobs") {
+        *depth = JsonValue::Bool(true);
+    }
+    let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
+    let names = supported(&chat.model);
+    let mapping = body::listed_parameters(&fields.params, &names, &chat.model, deployment)?;
+    optional.retain(|name, _| !mapping.dropped_fields.contains(name));
+    if let Some(Json::Object(extra)) = optional.get_mut("extra_body") {
+        extra.retain(|name, _| mapping.provider_fields.contains_key(name));
+    }
+    body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
     let credentials = credentials(&mut optional, deployment)?;
     Ok(call::ChatCall {
         model: chat.model.clone(),

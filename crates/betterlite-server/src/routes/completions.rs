@@ -156,7 +156,7 @@ impl TextCompletionCall for CompletionCalls {
 
     async fn chat(
         &self,
-        call: TextCompletionCallInput<'_>,
+        mut call: TextCompletionCallInput<'_>,
         mode: ChatCallMode,
     ) -> Result<ChatCallAnswer, TextCompletionFailure> {
         // prefix_provider keeps the declared provider on the resolved model, so its prefix selects the FIM leaf
@@ -165,6 +165,9 @@ impl TextCompletionCall for CompletionCalls {
             Provider::OpenAi { .. } => None,
         };
         let Some(model) = codestral else {
+            // The chat merge must not reintroduce the two keywords the text bridge excludes.
+            call.deployment.request_params.metadata = None;
+            call.deployment.request_params.prompt_cache_retention = None;
             let bridged = chat_bridge(self, &call, mode).await?;
             return Ok(recorded_chat(bridged, self.exits.as_ref()));
         };
