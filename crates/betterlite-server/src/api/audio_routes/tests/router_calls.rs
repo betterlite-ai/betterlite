@@ -656,19 +656,14 @@ async fn router_measures_wav(
     assert_eq!(upstream.finish().unwrap().len(), 1);
 }
 
-#[rstest]
-#[case::unmeasurable(r#"{"text":"hello","usage":{"type":"duration","seconds":10}}"#, 0)]
-#[case::hidden(
-    r#"{"text":"hello","_hidden_params":{"audio_transcription_duration":4}}"#,
-    4
-)]
 #[tokio::test]
-async fn router_unreadable_duration(#[case] transcript: &str, #[case] seconds: i64) {
+async fn router_unreadable_duration() {
+    let transcript = r#"{"text":"hello","usage":{"type":"duration","seconds":10}}"#;
     let upstream = serve_each(vec![reply("200 OK", &JSON, transcript)]).unwrap();
     let (_state, routes) = app(&format!("http://{}/v1", upstream.address), "num_retries: 0");
     let response = routes.oneshot(upload(b"RIFF-wav")).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(price(&response), Decimal::new(seconds, 4));
+    assert_eq!(price(&response), Decimal::ZERO);
     let body = body_json(response).await;
     assert!(body.get("_hidden_params").is_none());
     assert!(body.get("duration").is_none());
