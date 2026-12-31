@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use betterlite_core::api::realtime_contracts::config::BaseRealtimeHttpConfig;
@@ -5,11 +6,15 @@ use betterlite_core::api::realtime_contracts::error::HeaderMap;
 use betterlite_core::api::vector_store_http_write::error::{FailureFacts, ResponseFacts};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::multipart::encode;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
-use http::header::{HeaderName, HeaderValue};
+use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use http::{HeaderMap as HttpHeaders, Method};
+use indexmap::IndexMap;
+use mime_guess::Mime;
+use mime_guess::mime::BOUNDARY;
 use serde_json::Number;
 use url::Url;
 
@@ -20,9 +25,31 @@ use super::error::{
 
 pub(crate) struct WireRequest<'wire> {
     pub(crate) url: &'wire str,
-    pub(crate) headers: &'wire HeaderMap,
+    pub(crate) headers: &'wire IndexMap<String, Json>,
     pub(crate) body: RequestBody,
     pub(crate) timeout: Option<Duration>,
+}
+
+// Exact spellings replace defaults in place before HTTP folds names case-insensitively.
+pub(super) fn merge_headers(
+    defaults: HeaderMap,
+    extra: Option<&BTreeMap<String, String>>,
+    order: &[&str],
+) -> IndexMap<String, Json> {
+    let mut headers: IndexMap<_, _> = defaults.into_iter().collect();
+    let mut remaining = extra.cloned().unwrap_or_default();
+    for name in order {
+        if let Some((key, value)) = remaining.remove_entry(*name) {
+            headers.insert(key, Json::Text(value));
+        }
+    }
+    // SDK callers without a deployment supply only the sorted map.
+    headers.extend(
+        remaining
+            .into_iter()
+            .map(|(key, value)| (key, Json::Text(value))),
+    );
+    headers
 }
 
 // One POST, no retry: a transport failure or a status of 400 or more becomes the provider's error when a config is present
@@ -58,17 +85,45 @@ fn build(
         url: request.url.to_owned(),
         source,
     })?;
+    let headers = wire_headers(request.headers)?;
+    let body = request_body(request.body, &headers)?;
     Ok(OutboundRequest {
         method: Method::POST,
         url,
         query: Vec::new(),
-        headers: wire_headers(request.headers)?,
-        body: request.body,
+        headers,
+        body,
         deadline,
     })
 }
 
-fn wire_headers(headers: &HeaderMap) -> Result<HttpHeaders, RealtimeHttpError> {
+// The shared multipart builder overwrites explicit Content-Type values, while HTTPX only sets a default.
+fn request_body(
+    body: RequestBody,
+    headers: &HttpHeaders,
+) -> Result<RequestBody, RealtimeHttpError> {
+    let Some(media) = headers.get(CONTENT_TYPE) else {
+        return Ok(body);
+    };
+    let RequestBody::Multipart { boundary, parts } = body else {
+        return Ok(body);
+    };
+    let parsed = media
+        .to_str()
+        .ok()
+        .and_then(|value| value.parse::<Mime>().ok())
+        .filter(|value| value.essence_str() == "multipart/form-data");
+    let separator = parsed
+        .as_ref()
+        .and_then(|value| value.get_param(BOUNDARY))
+        .map_or(boundary.as_str(), |name| name.as_str());
+    Ok(RequestBody::Bytes {
+        content_type: media.clone(),
+        data: encode(separator, &parts)?,
+    })
+}
+
+fn wire_headers(headers: &IndexMap<String, Json>) -> Result<HttpHeaders, RealtimeHttpError> {
     let mut wire = HttpHeaders::new();
     for (name, value) in headers {
         let Json::Text(text) = value else {
@@ -85,7 +140,7 @@ fn wire_headers(headers: &HeaderMap) -> Result<HttpHeaders, RealtimeHttpError> {
                 name: name.clone(),
                 source,
             })?;
-        wire.insert(header_name, header_value);
+        wire.append(header_name, header_value);
     }
     Ok(wire)
 }

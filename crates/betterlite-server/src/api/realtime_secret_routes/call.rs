@@ -25,7 +25,8 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use uuid::Uuid;
 
 use crate::api::realtime_routes::RealtimeFailure;
@@ -46,9 +47,19 @@ pub(crate) struct Chosen {
     pub(crate) api_version: Option<String>,
     #[serde(skip)]
     pub(crate) num_retries: Option<u32>,
+    #[serde(default, deserialize_with = "extra_headers")]
     pub(crate) extra_headers: Option<BTreeMap<String, String>>,
     #[serde(rename = "timeout")]
     pub(crate) timeout_seconds: Option<f64>,
+}
+
+// Header values may contain credentials, including when a malformed deployment supplies a scalar.
+fn extra_headers<'de, D>(deserializer: D) -> Result<Option<BTreeMap<String, String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::deserialize(deserializer)
+        .map_err(|_error| D::Error::custom("extra_headers must be a map of string values"))
 }
 
 pub(crate) enum Operation<'call> {
@@ -71,6 +82,7 @@ pub(crate) async fn send(
     let mut logging = logging_state(&state.server, &chosen.litellm_model, call_type, data)?;
     let dispatch = ServerDispatch {
         state: &state.server,
+        header_order: header_order(data),
     };
     let custom_providers: BTreeSet<String> = BTreeSet::new();
     let snapshot = state.server.shared.model_cost.load();
@@ -106,6 +118,14 @@ pub(crate) async fn send(
         kwargs: data,
     };
     send_operation(&calls, common, operation, &mut logging).await
+}
+
+// Chosen validates the SDK's header map, but only the original arguments retain insertion order.
+pub(crate) fn header_order(data: &JsonObject) -> Vec<&str> {
+    let Some(Json::Object(headers)) = data.get("extra_headers") else {
+        return Vec::new();
+    };
+    headers.keys().map(String::as_str).collect()
 }
 
 async fn send_operation(
