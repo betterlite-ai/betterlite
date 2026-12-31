@@ -517,6 +517,7 @@ fn exception_name(exception: &FailureException<'_>) -> &'static str {
         FailureException::ModifyResponse(_) => "modify",
         FailureException::Proxy(_) => "proxy",
         FailureException::Http { .. } => "http",
+        FailureException::Stream { .. } => "stream",
         FailureException::Other { .. } => "other",
     }
 }

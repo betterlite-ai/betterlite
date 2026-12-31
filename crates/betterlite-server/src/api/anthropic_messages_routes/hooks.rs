@@ -22,6 +22,12 @@ pub enum FailureException<'failure> {
         status: u16,
         detail: &'failure JsonValue,
     },
+    #[error("{class}: {message}")]
+    Stream {
+        class: &'failure str,
+        status: Option<u16>,
+        message: &'failure str,
+    },
     #[error("{message}")]
     Other { message: &'failure str },
 }

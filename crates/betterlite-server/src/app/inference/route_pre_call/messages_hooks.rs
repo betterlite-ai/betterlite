@@ -177,6 +177,16 @@ fn raised(exception: &FailureException<'_>) -> Result<ProxyHookError, HookError>
                 .as_str()
                 .map_or_else(|| detail.to_string(), str::to_owned),
         }),
+        FailureException::Stream { status, .. } => {
+            let message = exception.to_string();
+            Ok(match status {
+                Some(code) => ProxyHookError::Provider {
+                    status: code,
+                    message,
+                },
+                None => ProxyHookError::Other(message),
+            })
+        }
         FailureException::Other { message } => Ok(ProxyHookError::Other(message.to_owned())),
     }
 }

@@ -5,11 +5,22 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_http::error::HttpError;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::DetachedFailureHook;
+use betterlite_logging::registry::Registration;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use indexmap::IndexMap;
+use rstest::rstest;
+use tokio::sync::Notify;
 use tokio::sync::oneshot;
 
 use super::{
@@ -19,13 +30,17 @@ use super::{
 use crate::api::anthropic_messages_routes::hooks::MessagesHooks as _;
 use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
 use crate::proxy_logging::failure_ports::tests::record_failures;
+use crate::state::ServerState;
 
 #[derive(Default)]
 struct Hook(Mutex<Vec<(String, String)>>);
 
 #[async_trait]
 impl DetachedFailureHook for Hook {
-    async fn fire(&self, state: Arc<Mutex<LoggingState>>, message: &str) {
+    async fn fire(&self, state: Arc<Mutex<LoggingState>>, failure: &ExceptionFacts) {
+        assert_eq!(failure.class_name, "ReadTimeout");
+        assert_eq!(failure.status_code, None);
+        let message = failure.message.as_deref().unwrap();
         let held = state.lock().unwrap();
         assert!(
             held.model_call_details
@@ -70,7 +85,12 @@ async fn stream_logging_a_read_failure_after_detach_uses_both_chunks_and_fires_o
         *hook.0.lock().unwrap(),
         vec![(CALL_ID.to_owned(), HttpError::Timeout.to_string())]
     );
-    assert!(state.lock().unwrap().parked.on_detached_failure.is_none());
+    let held = state.lock().unwrap();
+    assert!(held.parked.on_detached_failure.is_none());
+    let details = serde_json::to_value(&held.model_call_details).unwrap();
+    let information = &details["standard_logging_object"]["error_information"];
+    assert_eq!(information["error_class"], "ReadTimeout");
+    assert_eq!(information["error_code"], "");
 }
 
 #[tokio::test]
@@ -134,4 +154,85 @@ async fn stream_logging_a_replaced_stream_leaves_the_new_attempts_hook_armed() {
     assert!(seen.call_ids().is_empty());
     assert_eq!(recorder.count(), 0);
     assert!(state.lock().unwrap().parked.on_detached_failure.is_some());
+}
+
+#[derive(Default)]
+struct PendingLogger {
+    entered: Notify,
+    release: Notify,
+    asynchronous: AtomicUsize,
+    synchronous: AtomicUsize,
+}
+
+#[async_trait]
+impl CallbackLogger for PendingLogger {
+    fn callback_name(&self) -> &'static str {
+        "pending_failure"
+    }
+
+    fn log_failure_event(&self, _event: &LoggerEvent) -> Result<(), LoggerError> {
+        self.synchronous.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn async_log_failure_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.asynchronous.fetch_add(1, Ordering::SeqCst);
+        self.entered.notify_one();
+        self.release.notified().await;
+        Ok(())
+    }
+}
+
+fn register_pending(server: &ServerState, legacy: bool) -> Arc<PendingLogger> {
+    let logger = Arc::new(PendingLogger::default());
+    let sink = CallbackSink::Logger(Arc::<PendingLogger>::clone(&logger));
+    {
+        let mut registry = server.shared.callbacks.write().unwrap();
+        let mut add = |name: &str, callback| {
+            let identity = CallbackIdentity {
+                class_name: name.to_owned(),
+                attributes: IndexMap::new(),
+            };
+            assert_eq!(
+                registry.register(identity, callback, CallbackList::Failure),
+                Registration::Registered
+            );
+        };
+        add("PendingLogger", sink);
+        if legacy {
+            add("Legacy", CallbackSink::Tracing);
+        }
+    }
+    logger
+}
+
+#[rstest]
+#[case::async_only(false)]
+#[case::legacy_callback(true)]
+#[tokio::test]
+async fn stream_logging_disconnect_during_a_pending_failure_callback(#[case] legacy: bool) {
+    let server = fixture().server;
+    let (runtime, recorder) = logged(&server);
+    let native = native_request(&server, MODEL);
+    let logger = register_pending(&server, legacy);
+    let hook = Arc::new(Hook::default());
+    let state = native.logging.as_ref().unwrap();
+    state.lock().unwrap().parked.on_detached_failure = Some(Arc::<Hook>::clone(&hook));
+    let reads = stream::iter([Ok(HEAD.as_bytes().to_vec()), Err(HttpError::Timeout)]);
+    let mut body = host_stream(reads.boxed(), StreamLog::start(&native));
+    assert!(body.next_chunk().await.unwrap().is_some());
+    logger.entered.notified().await;
+    drop(body);
+    // The callback needs this same single-threaded reactor to complete.
+    tokio::task::yield_now().await;
+    logger.release.notify_one();
+    drain_tasks(&server).await;
+    runtime.stop_workers().await;
+    assert_eq!(logger.asynchronous.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        logger.synchronous.load(Ordering::SeqCst),
+        usize::from(legacy)
+    );
+    assert_eq!(hook.0.lock().unwrap().len(), 1);
+    assert_eq!(recorder.count(), 0);
 }

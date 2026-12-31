@@ -1,5 +1,5 @@
 use std::mem;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::super::GatewayParts;
 use super::super::chat::{GatewayChatCompletion, GatewayChatError};
@@ -15,6 +15,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_redact::secret::Redactor;
 use betterlite_router_ports::call_ports::messages_call::CONTEXT_CLASS;
 use chrono::{DateTime, FixedOffset};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::super::host::{self, GatewayHost};
@@ -145,7 +146,7 @@ pub(in super::super) struct Attempt<'call> {
     pub(in super::super) log: &'call BridgeLogging,
     state: Arc<Mutex<LoggingState>>,
     started: DateTime<FixedOffset>,
-    inner: OnceLock<(DateTime<FixedOffset>, String)>,
+    inner: OnceCell<(DateTime<FixedOffset>, String)>,
     pub(in super::super) failed_at: Option<DateTime<FixedOffset>>,
 }
 
@@ -160,7 +161,7 @@ impl GatewayParts {
             log,
             state: shared,
             started: (log.clock)(),
-            inner: OnceLock::new(),
+            inner: OnceCell::new(),
             failed_at: None,
         })
     }
@@ -201,9 +202,9 @@ pub(super) struct TimedChat<'call> {
 impl TimedChat<'_> {
     fn begin(&self) {
         if let Some(attempt) = self.attempt {
-            attempt
+            let _started = attempt
                 .inner
-                .get_or_init(|| ((attempt.log.clock)(), self.provider.to_owned()));
+                .set(((attempt.log.clock)(), self.provider.to_owned()));
         }
     }
 }

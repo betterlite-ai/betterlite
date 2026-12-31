@@ -184,7 +184,8 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
     let held = state.lock().unwrap();
     let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
     let information = &details["standard_logging_object"]["error_information"];
-    assert_eq!(information["error_class"], "InternalServerError");
+    assert_eq!(information["error_class"], "RemoteProtocolError");
+    assert_eq!(information["error_code"], "");
 }
 
 #[tokio::test]

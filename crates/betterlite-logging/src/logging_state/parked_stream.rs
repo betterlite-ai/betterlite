@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 
 use super::LoggingState;
+use crate::logging_metadata::exception::ExceptionFacts;
 use crate::passthrough_stream_lifecycle::ports::{StreamLoggingJob, StreamWork};
 
 mod tests;
@@ -29,7 +30,7 @@ pub trait StreamCompletion: Send + Sync {
 // The stream supplies the state when firing so the hook cannot keep its own logging object alive.
 #[async_trait]
 pub trait DetachedFailureHook: Send + Sync {
-    async fn fire(&self, state: Arc<Mutex<LoggingState>>, message: &str);
+    async fn fire(&self, state: Arc<Mutex<LoggingState>>, failure: &ExceptionFacts);
 }
 
 // A parked Job's future is Send but not Sync, so it waits in the request's own slot and never here

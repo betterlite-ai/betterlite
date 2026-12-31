@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::DetachedFailureHook;
 use betterlite_logging::logging_success::types::SuccessResult;
@@ -280,11 +281,15 @@ struct DetachedHook {
 
 #[async_trait]
 impl DetachedFailureHook for DetachedHook {
-    async fn fire(&self, state: Arc<Mutex<LoggingState>>, message: &str) {
+    async fn fire(&self, state: Arc<Mutex<LoggingState>>, failure: &ExceptionFacts) {
         let call = FailedCall {
             key: &self.key,
             data: &self.data,
-            exception: FailureException::Other { message },
+            exception: FailureException::Stream {
+                class: &failure.class_name,
+                status: failure.status_code,
+                message: failure.message.as_deref().unwrap_or_default(),
+            },
             logging: Some(state),
         };
         match self.hooks.post_call_failure_hook(call).await {

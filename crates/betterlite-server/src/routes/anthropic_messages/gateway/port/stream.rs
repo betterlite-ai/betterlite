@@ -19,6 +19,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
+use tokio::sync::OnceCell;
 
 use super::super::GatewayParts;
 use super::super::host::GatewayHost;
@@ -57,6 +58,7 @@ type Reads = BoxStream<'static, Result<Vec<u8>, HttpError>>;
 
 struct Upstream {
     inner: Reads,
+    status: Arc<OnceCell<u16>>,
     first: Option<Arc<GatewayStreamSeams>>,
 }
 
@@ -72,16 +74,43 @@ impl MessagesProviderStream for Upstream {
             .next()
             .await
             .transpose()
-            .map_err(|error| ReportedFailure {
-                kind: "InternalServerError".to_owned(),
-                message: error.to_string(),
-            })?;
+            .map_err(|error| read_failure(&error, &self.status))?;
         if bytes.is_some()
             && let Some(seams) = self.first.take()
         {
             seams.first_chunk();
         }
         Ok(bytes)
+    }
+}
+
+// Body reads have no HTTP status just because the response head did. Preserve only a
+// status on the exception itself. The pump forwards the class and message separately.
+fn read_failure(error: &HttpError, status: &OnceCell<u16>) -> ReportedFailure {
+    let class = match error {
+        HttpError::Timeout => "ReadTimeout",
+        HttpError::Request(source) => {
+            if let Some(code) = source.status() {
+                let _set = status.set(code.as_u16());
+            }
+            if source.is_timeout() {
+                "ReadTimeout"
+            } else if source.is_body() || source.is_decode() {
+                "RemoteProtocolError"
+            } else {
+                "ReadError"
+            }
+        }
+        HttpError::Client(_)
+        | HttpError::TooLarge { .. }
+        | HttpError::InvalidProxyUrl { .. }
+        | HttpError::UnsupportedProxyScheme { .. }
+        | HttpError::DotSegment { .. }
+        | HttpError::Required { .. } => "ReadError",
+    };
+    ReportedFailure {
+        kind: class.to_owned(),
+        message: error.to_string(),
     }
 }
 
@@ -93,6 +122,9 @@ pub(in super::super) fn host_stream(
 ) -> Box<dyn MessagesExecuteStream> {
     let source = Upstream {
         inner,
+        status: log.as_ref().map_or_else(Arc::default, |logging| {
+            Arc::clone(&logging.seams.failure.status)
+        }),
         first: log.as_ref().map(|logging| Arc::clone(&logging.seams)),
     };
     match log {
@@ -110,7 +142,7 @@ where
         self.0
             .next_chunk()
             .await
-            .map_err(|error| raised(&error.kind, error.message, Some(500_u16)))
+            .map_err(|error| raised("InternalServerError", error.message, Some(500_u16)))
     }
 }
 

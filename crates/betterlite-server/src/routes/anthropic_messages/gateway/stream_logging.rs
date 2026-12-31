@@ -44,6 +44,7 @@ mod tests;
 
 // One native stream's seams: the request's own state reaches the log only when the logging work runs.
 pub(super) struct GatewayStreamSeams {
+    pub(super) failure: failure::Pending,
     runtime: Arc<PassThroughRuntime>,
     state: Arc<Mutex<LoggingState>>,
     redactor: Arc<Redactor>,
@@ -192,6 +193,7 @@ fn stream_port(
     };
     let assembled = Arc::new(AtomicBool::new(false));
     let seams = Arc::new(GatewayStreamSeams {
+        failure: failure::Pending::default(),
         runtime: Arc::clone(runtime),
         state,
         redactor,
