@@ -19,7 +19,7 @@ use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::management_guards::caller::caller_has_admin_view;
 
 use self::error::RootRouteError;
-use self::wire::{BanditWire, LiveWire, RoutersBody, SnapshotWire};
+use self::wire::{RoutersBody, SnapshotWire};
 
 pub const HOME_PATH: &str = "/";
 pub const ADAPTIVE_ROUTER_STATE_PATH: &str = "/adaptive_router/state";
@@ -102,12 +102,10 @@ async fn adaptive_router_state(
     if snapshots.is_empty() {
         return Err(RootRouteError::NoAdaptiveRouter);
     }
-    let mut routers = Vec::new();
-    for (snapshot, live) in snapshots.into_iter().flatten() {
-        routers.push(SnapshotWire {
-            bandit: BanditWire::from(snapshot),
-            live: LiveWire::from(live),
-        });
-    }
+    let routers = snapshots
+        .into_iter()
+        .flatten()
+        .map(SnapshotWire::from)
+        .collect();
     Ok(Json(RoutersBody { routers }))
 }

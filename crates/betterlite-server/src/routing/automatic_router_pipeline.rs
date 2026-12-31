@@ -4,7 +4,6 @@ mod complexity;
 mod compression;
 pub mod error;
 mod messages;
-pub(crate) mod transforms;
 
 mod tests;
 

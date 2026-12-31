@@ -11,17 +11,10 @@ pub(super) struct RoutersBody {
     pub(super) routers: Vec<SnapshotWire>,
 }
 
-// get_state_snapshot's one flat object: the bandit fields, then the post-call counters and the queue
 #[derive(Debug, Serialize)]
 pub(super) struct SnapshotWire {
     #[serde(flatten)]
-    pub(super) bandit: BanditWire,
-    #[serde(flatten)]
-    pub(super) live: LiveWire,
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct BanditWire {
+    live: LiveWire,
     router_name: String,
     available_models: Vec<String>,
     weights: WeightsWire,
@@ -42,7 +35,7 @@ struct WeightsWire {
 struct CostWire(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal);
 
 #[derive(Debug, Serialize)]
-pub(super) struct LiveWire {
+struct LiveWire {
     feedback_contexts_live: usize,
     feedback_attributed_total: u64,
     feedback_without_context_total: u64,
@@ -69,8 +62,8 @@ struct CellWire {
     quality_mean: f64,
 }
 
-impl From<StateSnapshot> for BanditWire {
-    fn from(snapshot: StateSnapshot) -> Self {
+impl From<(StateSnapshot, RouterLive)> for SnapshotWire {
+    fn from((snapshot, live): (StateSnapshot, RouterLive)) -> Self {
         let StateSnapshot {
             router_name,
             available_models,
@@ -79,6 +72,7 @@ impl From<StateSnapshot> for BanditWire {
             cells,
         } = snapshot;
         Self {
+            live: LiveWire::from(live),
             router_name,
             available_models,
             weights: WeightsWire {
@@ -109,17 +103,13 @@ impl From<SnapshotCell> for CellWire {
 
 impl From<RouterLive> for LiveWire {
     fn from(live: RouterLive) -> Self {
-        let RouterLive {
-            feedback,
-            feedback_contexts_live,
-            queue,
-        } = live;
+        let queue = live.queue;
         Self {
-            feedback_contexts_live,
-            feedback_attributed_total: feedback.attributed,
-            feedback_without_context_total: feedback.without_context,
-            cross_model_feedback_total: feedback.cross_model,
-            response_signal_updates_total: feedback.response_updates,
+            feedback_contexts_live: live.feedback_contexts_live,
+            feedback_attributed_total: live.feedback.attributed,
+            feedback_without_context_total: live.feedback.without_context,
+            cross_model_feedback_total: live.feedback.cross_model,
+            response_signal_updates_total: live.feedback.response_updates,
             queue: QueueWire {
                 state_pending: queue.state_pending,
                 session_pending: queue.session_pending,

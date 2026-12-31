@@ -4,7 +4,7 @@ mod tests;
 
 use arc_swap::ArcSwapOption;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use crate::state::sdk_callbacks::Slot as SdkCallbacks;
 use crate::virtual_key_auth::ports::Clock as BillingClock;
@@ -23,7 +23,9 @@ use betterlite_auth::{
     auth_request_models::catalog::{CatalogError, DeploymentRecord, ModelCatalog},
     entity_model_access::resolved::ResolvedDeps,
 };
-use betterlite_core::cost::prompt_cache_scenarios::prompt_cache_prediction::LoggerTransforms;
+use betterlite_core::cost::prompt_cache_scenarios::prompt_cache_prediction::{
+    CallbackKind, LoggerTransforms, RequestHook,
+};
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::{decisions::Json, resolution::ResolutionContext, source::CatalogSnapshot};
@@ -39,8 +41,7 @@ use betterlite_server_ops::prompt_cache_routes::{
 
 use self::pricing::{Prices, Rows};
 use crate::api::file_content_route::catalog::ConfigCatalog;
-use crate::proxy_logging::state::ProxyLogging;
-use crate::routing::automatic_router_pipeline::transforms::request_transforms;
+use crate::proxy_logging::state::{ProxyLogging, listed_callbacks};
 use crate::routing::routing_value_store::wall_clock;
 use crate::state::{
     ServerState,
@@ -176,7 +177,9 @@ impl PredictionHost for Host {
     }
 
     fn transforms(&self) -> Vec<LoggerTransforms<'_>> {
-        request_transforms(&self.resources.logging, &self.resources.sdk)
+        self.resources
+            .logging
+            .request_transforms(&self.resources.sdk)
     }
 
     fn resolution(&self) -> ResolutionContext<'_> {
@@ -243,5 +246,39 @@ impl ModelCatalog for Catalog {
     }
     fn model_list(&self) -> Result<Vec<DeploymentRecord>, CatalogError> {
         Ok(self.0.models.iter().map(record).collect())
+    }
+}
+
+impl ProxyLogging {
+    pub(crate) fn request_transforms(&self, sdk: &SdkCallbacks) -> Vec<LoggerTransforms<'static>> {
+        let builtin = self
+            .proxy_hook_mapping
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let limiter = self.limiter.get().map(|set| &set.callbacks.proxy_hook);
+        let custom = |hooks: &'static [RequestHook]| LoggerTransforms {
+            kind: CallbackKind::Custom,
+            overridden_hooks: hooks,
+        };
+        let mut transforms = Vec::new();
+        if listed_callbacks(self).iter().any(|callback| {
+            callback.overrides().request.pre_call
+                && !builtin
+                    .values()
+                    .chain(limiter)
+                    .any(|hook| Arc::ptr_eq(callback, hook))
+        }) {
+            transforms.push(custom(&[RequestHook::Call]));
+        }
+        drop(builtin);
+        if let Ok(callbacks) = sdk.snapshot() {
+            if !callbacks.pre_request_hooks().is_empty() {
+                transforms.push(custom(&[RequestHook::Request]));
+            }
+            if !callbacks.deployment_hooks().is_empty() {
+                transforms.push(custom(&[RequestHook::DeploymentCall]));
+            }
+        }
+        transforms
     }
 }

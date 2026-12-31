@@ -43,7 +43,6 @@ use crate::proxy_logging::adapters::prompt_cache::UsageObservationCache;
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::proxy_router::router::ProxyRouter;
 use crate::routing::automatic_router_pipeline::error::CacheHostError;
-use crate::routing::automatic_router_pipeline::transforms::request_transforms;
 use crate::routing::cache_alternatives::config::CacheRoutingConfig;
 use crate::routing::cache_alternatives::host::{CacheRoutingHost, CapacityLimiter};
 use crate::state::ServerState;
@@ -88,7 +87,7 @@ impl CacheRoutingSources {
         };
         let rule = production_rule(state, caller, &state.auth_key_lookup.tasks, Some(&catalog))
             .map_err(CacheHostError::Access)?;
-        let transforms = request_transforms(logging, &state.sdk_callbacks);
+        let transforms = logging.request_transforms(&state.sdk_callbacks);
         Ok(Self {
             shared_router: shared
                 .router
