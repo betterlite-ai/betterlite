@@ -54,7 +54,9 @@ impl CredentialSource for RouteCatalog<'_> {
         };
         let found = credential_deployment(&router.catalog_snapshot(), model_id, team_id);
         let selected = found.map_err(|error| failed(&error))?;
-        selected.map_or(Ok(None), |row| self.selected_fields(&row, team_id))
+        selected
+            .map_or(Ok(None), |row| self.selected_fields(&row, team_id))
+            .map_err(|error| *error)
     }
 }
 
@@ -64,12 +66,12 @@ impl RouteCatalog<'_> {
         &self,
         selected: &SelectedDeployment,
         team: Option<&str>,
-    ) -> Result<Option<JsonObject>, ProxyException> {
+    ) -> Result<Option<JsonObject>, Box<ProxyException>> {
         let row = &selected.deployment;
         if is_deployment_blocked(row) || !deployment_usable_by_team(row, team) {
             return Ok(None);
         }
-        let fields = live_fields(&self.server.shared, selected).map_err(|error| *error)?;
+        let fields = live_fields(&self.server.shared, selected)?;
         let provider = text(&fields, "custom_llm_provider");
         if provider == Some("vertex_ai") {
             return Ok(Some(fields));
@@ -83,14 +85,15 @@ impl RouteCatalog<'_> {
     pub(super) fn target_fields(&self, row: &Spec, team: Option<&str>) -> Option<JsonObject> {
         let selected = held_deployment(row).ok()?;
         let mut fields = self.selected_fields(&selected, team).ok()??;
-        if text(&fields, "custom_llm_provider") == Some("vertex_ai") {
-            let inline = CredentialParams::project(&row.litellm_params).ok()?;
-            for (key, mut value) in inline.fields {
-                if let Json::Object(account) = &value {
-                    value = Json::Text(dumps_object(account));
-                }
-                fields.insert(key, value);
+        let Some("vertex_ai") = text(&fields, "custom_llm_provider") else {
+            return Some(fields);
+        };
+        let inline = CredentialParams::project(&row.litellm_params).ok()?;
+        for (key, mut value) in inline.fields {
+            if let Json::Object(account) = &value {
+                value = Json::Text(dumps_object(account));
             }
+            fields.insert(key, value);
         }
         Some(fields)
     }

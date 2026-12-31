@@ -1,0 +1,23 @@
+name: bedrock-comprehend-no-region
+# With all three region variables empty a supported operation answers 400 before the body is read.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  AWS_REGION_NAME: ""
+  AWS_REGION: ""
+  AWS_DEFAULT_REGION: ""
+request:
+  method: POST
+  path: /comprehendmedical/DetectEntitiesV2
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    Text: no region
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

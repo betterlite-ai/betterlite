@@ -9,8 +9,8 @@ use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
-use crate::app::pass_through::routes::saas_vgw;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
+use crate::app::pass_through::routes::{aws_speech, saas_vgw};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -90,11 +90,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
     }
-    if let Some(response) = search_method_error(&route, request.method())
-        .or_else(|| credential_routes::method_error(&route, request.method()))
-        .or_else(|| vgw::method_error(&route, &request))
-        .or_else(|| saas_vgw::method_error(&route, &request))
-    {
+    if let Some(response) = method_error(&route, &request) {
         return response;
     }
     admit_route(request, next, &route).await
@@ -106,10 +102,8 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
-    let server = request.extensions().get::<Arc<ServerState>>();
-    let table = server.map(|state| &state.shared.config_sync.pass_through.routes);
-    if let Some(found) = table.and_then(|routes| pass_through::configured_route(routes, &request)) {
-        return Box::pin(admit_configured(found, request, next, route)).await;
+    if let Some(admission) = pass_through_admission(&request) {
+        return Box::pin(admit_pass_through(admission, request, next, route)).await;
     }
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
@@ -134,25 +128,50 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
     dispatch_admitted(request, next, route, &method, deadline).await
 }
 
-async fn admit_configured(
-    found: RouteMatch,
+fn method_error(route: &str, request: &Request) -> Option<Response> {
+    search_method_error(route, request.method())
+        .or_else(|| credential_routes::method_error(route, request.method()))
+        .or_else(|| vgw::method_error(route, request))
+        .or_else(|| saas_vgw::method_error(route, request))
+}
+
+enum Intake {
+    Accepted,
+    WrongMethod(String),
+}
+
+fn pass_through_admission(request: &Request) -> Option<Intake> {
+    if let Some(path) = request.extensions().get::<MatchedPath>() {
+        let allowed = aws_speech::methods(path)?;
+        return Some(if allowed.contains(&request.method().as_str()) {
+            Intake::Accepted
+        } else {
+            Intake::WrongMethod(allowed.join(", "))
+        });
+    }
+    let server = request.extensions().get::<Arc<ServerState>>()?;
+    let table = &server.shared.config_sync.pass_through.routes;
+    match pass_through::configured_route(table, request)? {
+        RouteMatch::WrongMethod { allow } => Some(Intake::WrongMethod(allow.join(", "))),
+        RouteMatch::Missing
+        | RouteMatch::Unregistered { .. }
+        | RouteMatch::UnregisteredMethod { .. }
+        | RouteMatch::Found { .. } => Some(Intake::Accepted),
+    }
+}
+
+async fn admit_pass_through(
+    admission: Intake,
     request: Request,
     next: Next,
     route: &str,
 ) -> Response {
-    match found {
-        RouteMatch::WrongMethod { allow } => {
-            let refusal = detail_response(405, "Method Not Allowed");
-            ([(ALLOW, allow.join(", "))], refusal).into_response()
-        }
-        RouteMatch::Missing
-        | RouteMatch::Unregistered { .. }
-        | RouteMatch::UnregisteredMethod { .. }
-        | RouteMatch::Found { .. } => {
-            let method = request.method().as_str().to_owned();
-            dispatch_intake(request, next, route, &method).await
-        }
+    if let Intake::WrongMethod(allow) = admission {
+        let refusal = detail_response(405, "Method Not Allowed");
+        return ([(ALLOW, allow)], refusal).into_response();
     }
+    let method = request.method().as_str().to_owned();
+    dispatch_intake(request, next, route, &method).await
 }
 
 async fn dispatch_intake(mut request: Request, next: Next, route: &str, method: &str) -> Response {
@@ -214,10 +233,8 @@ fn mark_admitted(mut request: Request) -> Request {
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
 async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str) -> Response {
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
-    if matches!(
-        Operation::resolve(path, method),
-        Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))
-    ) {
+    let operation = Operation::resolve(path, method);
+    if let Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_)) = operation {
         *request.body_mut() = Body::empty();
     }
     let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
