@@ -17,7 +17,7 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::{
     ChatCall, ChatCallInput, ChatCompletionAnswer as Buffered, ChatFailure, ChatStreamAnswer,
 };
-use betterlite_http::{error::HttpError, proxy::transport_error::TransportError};
+use betterlite_http::{error::StreamReadError, proxy::transport_error::TransportError};
 use betterlite_models::{controls::control_options::ControlOptions, decisions::Json};
 use betterlite_openai::chat::{ChatRequest, deployment::ChatDeployment, execution::ChatError};
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -33,7 +33,7 @@ use futures_util::{StreamExt as _, TryStreamExt as _};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use std::time::{Duration, Instant};
-use std::{fmt::Display, sync::Arc};
+use std::{fmt::Display, io, sync::Arc};
 type Runner = PortRunner<McpLlmTools<Json>>;
 #[derive(Clone)]
 pub(crate) struct ChatMcpCall {
@@ -252,13 +252,14 @@ impl ChatCall for ChatMcpCall {
             let plan = &transport.plan;
             let reply = match transport.runner.run_loop(plan, first, &transport, &transport.context).await {
                 Ok(answer) => answer,
-                Err(error) => { yield Err(stream_error(&error)); return; }
+                Err(CompletionCallError::McpLoop(source)) => { yield Err(StreamReadError::from(*source)); return; }
+                Err(error) => { yield Err(StreamReadError::Local(io::Error::other(error))); return; }
             };
             if let Reply::Stream(mut chunks) = reply {
                 while let Some(item) = chunks.next().await {
                     match item.and_then(|chunk| encode_chunk(plan, chunk)) {
                         Ok(bytes) => yield Ok(bytes),
-                        Err(error) => { yield Err(stream_error(&error)); return; }
+                        Err(error) => { yield Err(StreamReadError::from(error)); return; }
                     }
                 }
             }
@@ -287,10 +288,6 @@ fn encode_chunk(plan: &Plan<Json>, mut chunk: StreamChunk) -> Result<Vec<u8>, Ch
     });
     let json = serde_json::to_string(&fields)?;
     Ok(format!("data: {json}\n\n").into_bytes())
-}
-fn stream_error(error: &dyn Display) -> HttpError {
-    tracing::warn!(%error, "MCP stream stopped");
-    HttpError::Timeout
 }
 
 mod tests;
