@@ -50,6 +50,7 @@ description: >-
   server/chat_setup/vertex_embedding/tests.rs.
 scope:
   paths:
+    - "crates/betterlite-python/src/messages/session.rs"
     - "crates/betterlite-server/src/routes/anthropic_messages/gateway/parts.rs"
     - "crates/betterlite-provider/src/anthropic_dispatch/gateway/call.rs"
     - "crates/betterlite-provider/src/anthropic_dispatch/gateway/handler.rs"
