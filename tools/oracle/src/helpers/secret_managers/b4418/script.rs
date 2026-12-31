@@ -9,6 +9,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
+use tokio::runtime::{Handle, Runtime};
 use tokio::time::Instant;
 
 #[derive(Clone, Deserialize)]
@@ -35,10 +36,12 @@ pub(super) struct Script {
     replies: Mutex<BTreeMap<String, Vec<Reply>>>,
     requests: Requests,
     origin: Instant,
+    asynchronous: Handle,
 }
 
 impl Script {
-    pub(super) fn new(routes: &[Route], requests: Requests) -> Self {
+    pub(super) fn new(routes: &[Route], requests: Requests, runtime: &Runtime) -> Self {
+        let _entered = runtime.enter();
         let replies = routes
             .iter()
             .map(|entry| {
@@ -50,10 +53,15 @@ impl Script {
             replies: Mutex::new(replies),
             requests,
             origin: Instant::now(),
+            asynchronous: runtime.handle().clone(),
         }
     }
 
-    fn answer(&self, request: &ConjurRequest<'_>) -> Result<ConjurResponse, Refused> {
+    fn answer(
+        &self,
+        request: &ConjurRequest<'_>,
+        blocking: bool,
+    ) -> Result<ConjurResponse, Refused> {
         let verb = match request.method {
             HttpMethod::Get => "GET",
             HttpMethod::Post => "POST",
@@ -73,7 +81,7 @@ impl Script {
                 "body": request.body.map(|body| body.expose_secret().to_owned()),
                 "verify_tls": request.verify_tls,
                 "client_certificate": certificate,
-                "blocking": (!request.url.ends_with("/authenticate")).then_some(false),
+                "blocking": (!request.url.ends_with("/authenticate")).then_some(blocking),
                 "at_ms": elapsed,
             }));
         match self.next_reply(&route) {
@@ -112,6 +120,9 @@ impl ConjurTransport for Script {
         &'borrowed self,
         request: ConjurRequest<'borrowed>,
     ) -> impl Future<Output = Result<ConjurResponse, Refused>> + Send {
-        ready(self.answer(&request))
+        // A sync read drives its own runtime. Measure both paths on the case's paused clock.
+        let blocking = Handle::current().id() != self.asynchronous.id();
+        let _entered = self.asynchronous.enter();
+        ready(self.answer(&request, blocking))
     }
 }

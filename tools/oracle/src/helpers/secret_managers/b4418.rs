@@ -21,7 +21,7 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use logs::Logs;
 use script::{Requests, Route, Script};
 use std::mem;
-use tokio::runtime::Builder;
+use tokio::runtime::{Builder, Runtime};
 use tokio::time::{Instant, advance};
 use tracing::subscriber;
 
@@ -79,60 +79,59 @@ impl Helper for Op {
                     message: error.to_string(),
                 })
             })?;
-        Ok(runtime.block_on(execute(input)))
+        Ok(execute(&runtime, input))
     }
 }
 
-async fn execute(input: &Input) -> Value {
+fn execute(runtime: &Runtime, input: &Input) -> Value {
     let requests = Requests::default();
     let logs = Logs::default();
     let subscriber = tracing_subscriber::registry().with(logs.clone());
     let _guard = subscriber::set_default(subscriber);
-    let script = Script::new(&input.routes, Arc::clone(&requests));
-    let Ok(manager) = CyberArkSecretManager::new(&input.env, script, Arc::new(Instant::now)) else {
+    let handle = runtime.handle().clone();
+    let clock = Arc::new(move || {
+        let _entered = handle.enter();
+        Instant::now()
+    });
+    let script = Script::new(&input.routes, Arc::clone(&requests), runtime);
+    let Ok(manager) = CyberArkSecretManager::new(&input.env, script, clock) else {
         return json!({"init": {"ok": false, "logs": logs.take()}, "steps": []});
     };
     let init = json!({"ok": true, "logs": logs.take()});
     let mut steps = Vec::new();
     for step in &input.steps {
-        let result = run_step(&manager, step).await;
+        let result = run_step(runtime, &manager, step);
         let entries = logs.take();
-        let mut sent = mem::take(&mut *requests.lock().unwrap_or_else(PoisonError::into_inner));
-        // Like b4414, report the synchronous operation that LiteLLM uses for this step.
-        if matches!(step, Step::SyncRead { .. }) {
-            for request in &mut sent {
-                if let Some(flag) = request.get_mut("blocking").filter(|flag| flag.is_boolean()) {
-                    *flag = Value::Bool(true);
-                }
-            }
-        }
+        let sent = mem::take(&mut *requests.lock().unwrap_or_else(PoisonError::into_inner));
         steps.push(json!({"result": result, "logs": entries, "requests": sent}));
     }
     json!({"init": init, "steps": steps})
 }
 
-async fn run_step(manager: &CyberArkSecretManager<Script>, step: &Step) -> Value {
+fn run_step(runtime: &Runtime, manager: &CyberArkSecretManager<Script>, step: &Step) -> Value {
     match step {
-        Step::Read { name } | Step::SyncRead { name } => {
-            let Ok(value) = manager
-                .async_read_secret(name, SecretOptions::default())
-                .await;
+        Step::Read { name } => {
+            let Ok(value) =
+                runtime.block_on(manager.async_read_secret(name, SecretOptions::default()));
             json!({"value": value.map(|secret| secret.expose_secret().to_owned())})
         }
-        Step::Write { name, value } => write(manager, name, value).await,
+        Step::SyncRead { name } => {
+            let Ok(value) = manager.sync_read_secret(name, SecretOptions::default());
+            json!({"value": value.map(|secret| secret.expose_secret().to_owned())})
+        }
+        Step::Write { name, value } => runtime.block_on(write(manager, name, value)),
         Step::Delete { name } => {
-            let Ok(deleted) = manager
-                .async_delete_secret(name, DeleteOptions::default())
-                .await;
+            let Ok(deleted) =
+                runtime.block_on(manager.async_delete_secret(name, DeleteOptions::default()));
             operation(&deleted)
         }
         Step::Rotate {
             current,
             new,
             value,
-        } => rotate(manager, current, new, value).await,
+        } => runtime.block_on(rotate(manager, current, new, value)),
         Step::Advance { ms } => {
-            advance(Duration::from_millis(*ms)).await;
+            runtime.block_on(advance(Duration::from_millis(*ms)));
             Value::Null
         }
     }

@@ -21,7 +21,7 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use outcome::{infallible, operation_outcome, read_outcome};
 use script::{Requests, Route, Script};
 use std::mem;
-use tokio::runtime::Builder;
+use tokio::runtime::{Builder, Runtime};
 use tokio::time::Instant;
 
 pub(crate) struct Op;
@@ -123,32 +123,43 @@ impl Helper for Op {
                     code: None,
                 })
             })?;
-        runtime.block_on(execute(input))
+        execute(&runtime, input)
     }
 }
 
-async fn execute(input: &Input) -> HelperResult {
+fn execute(runtime: &Runtime, input: &Input) -> HelperResult {
     let requests = Requests::default();
     let script = Script::new(&input.routes, Arc::clone(&requests));
-    let clock = Arc::new(Instant::now);
+    let handle = runtime.handle().clone();
+    let clock = Arc::new(move || {
+        let _entered = handle.enter();
+        Instant::now()
+    });
     let manager = match HashicorpSecretManager::new(&input.env, script, clock) {
         Ok(manager) => manager,
         Err(_error) => return Ok(json!({"init": {"ok": false}, "steps": []})),
     };
     let mut steps = Vec::new();
     for step in &input.steps {
-        let result = run_step(&manager, step).await?;
+        let result = run_step(runtime, &manager, step)?;
         let sent = mem::take(&mut *requests.lock().unwrap_or_else(PoisonError::into_inner));
         steps.push(json!({"result": result, "requests": sent}));
     }
     Ok(json!({"init": {"ok": true}, "steps": steps}))
 }
 
-async fn run_step(manager: &HashicorpSecretManager<Script>, step: &Step) -> HelperResult {
+fn run_step(
+    runtime: &Runtime,
+    manager: &HashicorpSecretManager<Script>,
+    step: &Step,
+) -> HelperResult {
     let options = step.options()?;
     match step {
-        Step::Read { name, .. } | Step::SyncRead { name, .. } => Ok(read_outcome(infallible(
-            manager.async_read_secret(name, options).await,
+        Step::Read { name, .. } => Ok(read_outcome(infallible(
+            runtime.block_on(manager.async_read_secret(name, options)),
+        ))),
+        Step::SyncRead { name, .. } => Ok(read_outcome(infallible(
+            manager.sync_read_secret(name, options),
         ))),
         Step::Write {
             name,
@@ -160,9 +171,9 @@ async fn run_step(manager: &HashicorpSecretManager<Script>, step: &Step) -> Help
                 name,
                 description: description.as_deref(),
             };
-            mutation_step(manager, value, mutation, options).await
+            runtime.block_on(mutation_step(manager, value, mutation, options))
         }
-        Step::Delete { name, .. } => delete_step(manager, name, options).await,
+        Step::Delete { name, .. } => runtime.block_on(delete_step(manager, name, options)),
         Step::Rotate {
             current,
             new,
@@ -170,7 +181,7 @@ async fn run_step(manager: &HashicorpSecretManager<Script>, step: &Step) -> Help
             ..
         } => {
             let mutation = Mutation::Rotate { current, new };
-            mutation_step(manager, value, mutation, options).await
+            runtime.block_on(mutation_step(manager, value, mutation, options))
         }
     }
 }
