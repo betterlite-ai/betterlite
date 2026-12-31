@@ -58,7 +58,7 @@ use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
 use crate::app::inference::route_ports::rerank_executor;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, attempt_logging};
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
@@ -143,7 +143,7 @@ fn assemble(
     unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     unwrapped.extend(decisions_executors(&decisions));
-    let listed = attempt_executors(unwrapped, executors, &assembled.attempts);
+    let listed = attempt_executors(unwrapped, executors, &attempt_logging(state, seam)?);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
         RouterGeneric::new(ports.generic.clone(), listed.clone())

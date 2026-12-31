@@ -59,7 +59,6 @@ use rstest::rstest;
 use serde_json::Number;
 
 use super::{ChatTarget, Leg, LoggedTarget};
-use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -101,9 +100,7 @@ fn target(state: &ServerState) -> LoggedTarget {
     let seam = proxy_seam(state).unwrap();
     let exit = attempt_exit(state, &seam).unwrap();
     LoggedTarget {
-        attempts: Arc::new(AttemptLogging {
-            exit: Arc::new(exit),
-        }),
+        failure: Arc::new(exit),
         picker: ChatTarget {
             client: Arc::new(Client::over_calls(state, seam.calls)),
             rows: Arc::new(RowInputs::new(
@@ -265,14 +262,12 @@ impl DeploymentFailureListener for Exceptions {
 
 fn observed(state: &Arc<ServerState>, exceptions: &Arc<Exceptions>) -> RouterCompletion {
     let mut chat = target(state);
-    let attempts = Arc::get_mut(&mut chat.attempts).unwrap();
-    let exit = Arc::get_mut(&mut attempts.exit).unwrap();
+    let exit = Arc::get_mut(&mut chat.failure).unwrap();
     let runtime = Arc::get_mut(&mut exit.runtime).unwrap();
     runtime.listeners.push(Arc::<Exceptions>::clone(exceptions));
-    let shared = Arc::clone(&chat.attempts);
     let leg: Arc<dyn CallTarget> = Arc::new(chat);
     let seam = proxy_seam(state).unwrap();
-    assemble_with_targets(state, &seam, Arc::clone(&leg), leg, shared)
+    assemble_with_targets(state, &seam, Arc::clone(&leg), leg)
         .unwrap()
         .assembled
         .completion
@@ -645,9 +640,9 @@ async fn the_metadata_step_counts_with_the_slot_chat_calls_counter() {
 }
 
 #[derive(Default)]
-struct Delivery {
+pub(crate) struct Delivery {
     sync: Mutex<Vec<String>>,
-    asynchronous: Mutex<Vec<Arc<StandardLoggingPayload>>>,
+    pub(crate) asynchronous: Mutex<Vec<Arc<StandardLoggingPayload>>>,
 }
 
 #[async_trait]
@@ -673,7 +668,7 @@ impl CallbackLogger for Delivery {
     }
 }
 
-fn delivery(state: &ServerState) -> Arc<Delivery> {
+pub(crate) fn delivery(state: &ServerState) -> Arc<Delivery> {
     let capture = Arc::new(Delivery::default());
     let sink: Arc<dyn CallbackLogger> = Arc::<Delivery>::clone(&capture);
     let registration = state.shared.callbacks.write().unwrap().register(
@@ -710,8 +705,7 @@ async fn async_failure_delivers_only_prepared_async_event() {
     );
     let temp = request.get("temperature").cloned().unwrap();
     let mut chat = target(&state);
-    let attempts = Arc::get_mut(&mut chat.attempts).unwrap();
-    let exit = Arc::get_mut(&mut attempts.exit).unwrap();
+    let exit = Arc::get_mut(&mut chat.failure).unwrap();
     let runtime = Arc::get_mut(&mut exit.runtime).unwrap();
     runtime.listeners.push(Arc::new(PreparedFailure));
     chat.call(request, Some(&handle)).await.unwrap_err();

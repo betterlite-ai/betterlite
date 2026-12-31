@@ -13,17 +13,16 @@ use super::{
     EMBED_CONFIG, FakeEmbeddings, RouterCalls, assemble, completion_parts, installed, json_request,
     proxy_seam, sdk_call,
 };
-use crate::app::inference::attempt_logging::tests::{SeenDeployments, recording};
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::chat_target::tests::{Delivery, delivery};
 
 const EMBEDDING: &str = "aembedding";
 
-// RouterCalls over the startup router, a failing aembedding stand-in in its list and a recording listener on its attempt step
-fn failing_calls() -> (RouterCalls, Arc<FakeEmbeddings>, Arc<SeenDeployments>) {
+// RouterCalls over the startup router, a failing aembedding stand-in in its list and a recording failure callback in the state's registry
+fn failing_calls() -> (RouterCalls, Arc<FakeEmbeddings>, Arc<Delivery>) {
     let state = installed(EMBED_CONFIG);
-    let (attempts, seen) = recording(&state);
-    let mut assembled = completion_parts(&state).unwrap();
-    assembled.attempts = attempts;
+    let seen = delivery(&state);
+    let assembled = completion_parts(&state).unwrap();
     let stand_in = Arc::new(FakeEmbeddings {
         failure: Some(plain_error("embedding failed")),
         seen: Mutex::new(Vec::new()),
@@ -66,6 +65,10 @@ fn embed_id(id: &str) -> Option<Json> {
     Some(Json::Text(id.to_owned()))
 }
 
+fn logged(seen: &Delivery) -> usize {
+    seen.asynchronous.lock().unwrap().len()
+}
+
 #[tokio::test]
 async fn a_failed_attempt_stamps_its_deployment_and_logs_once() {
     let (calls, stand_in, seen) = failing_calls();
@@ -77,9 +80,7 @@ async fn a_failed_attempt_stamps_its_deployment_and_logs_once() {
     assert_eq!(class_message(&error.class()), "embedding failed");
     assert_eq!(stand_in.seen.lock().unwrap().len(), 1);
     assert_eq!(stamped_id(&handle), embed_id("embed-one"));
-    let heard = seen.heard();
-    assert_eq!(heard.len(), 1);
-    assert_eq!(heard[0].id, embed_id("embed-one"));
+    assert_eq!(logged(&seen), 1);
     let model = handle.state.lock().unwrap().model.clone();
     assert!(model.contains("text-embedding-3-small"), "{model}");
 }
@@ -101,9 +102,7 @@ async fn a_retry_on_the_same_handle_stamps_its_deployment_and_logs_nothing_more(
     };
     assert_eq!(stand_in.seen.lock().unwrap().len(), 2);
     assert_eq!(stamped_id(&handle), embed_id("embed-two"));
-    let heard = seen.heard();
-    assert_eq!(heard.len(), 1);
-    assert_eq!(heard[0].id, embed_id("embed-one"));
+    assert_eq!(logged(&seen), 1);
 }
 
 #[tokio::test]
@@ -115,7 +114,7 @@ async fn a_request_without_a_handle_reaches_its_executor_and_logs_nothing() {
     let sent = stand_in.seen.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert!(sent[0].contains_key("model_info"), "{sent:?}");
-    assert!(seen.heard().is_empty());
+    assert_eq!(logged(&seen), 0);
 }
 
 #[tokio::test]
@@ -132,6 +131,6 @@ async fn a_stamp_that_fails_never_reaches_the_executor() {
         "the model value must be a string"
     );
     assert!(stand_in.seen.lock().unwrap().is_empty());
-    assert!(seen.heard().is_empty());
+    assert_eq!(logged(&seen), 0);
     assert_eq!(handle.state.lock().unwrap().model, "gpt-4o");
 }

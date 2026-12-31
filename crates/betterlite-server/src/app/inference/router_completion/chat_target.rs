@@ -19,14 +19,17 @@ use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
 use super::identity::{STARTUP_INDEX, r#override, position};
+use super::{RouterPortError, RouterSeam, attempt_exit};
 use crate::app::inference::attempt_logging::AttemptLogging;
 // the fine-tuning executors still stamp their attempt through this path
 pub(in crate::app::inference) use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
 use crate::app::inference::completion_target::{Client, CompletionError};
+use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
+use crate::state::ServerState;
 
 // acompletion's async attempt or completion's blocking one; both legs share the target's lookup and state step
 #[derive(Clone, Copy)]
@@ -45,7 +48,7 @@ pub(crate) struct ChatTarget {
 // Embeddings reuse the deployment picker without opening a chat failure exit.
 pub(super) struct LoggedTarget {
     pub(super) picker: ChatTarget,
-    pub(super) attempts: Arc<AttemptLogging>,
+    pub(super) failure: Arc<FailureExit>,
 }
 
 impl LoggedTarget {
@@ -58,23 +61,36 @@ impl LoggedTarget {
         if model_info_id(&request).is_none() {
             return self.picker.direct(request, logging, attempt).await;
         }
+        let attempts = AttemptLogging {
+            exit: Arc::clone(&self.failure),
+        };
         let stamped = match logging {
             Some(handle) => {
                 let leg = Json::Bool(matches!(self.picker.leg, Leg::Async));
                 request.insert("acompletion".to_owned(), leg);
-                Some((handle, self.attempts.stamp(handle, &request)?))
+                Some((handle, attempts.stamp(handle, &request)?))
             }
             None => None,
         };
         let outcome = self.picker.dispatch(request, logging, attempt).await;
         if let (Some((handle, started)), Err(error)) = (stamped, &outcome) {
             let headers = error.response_headers.as_deref();
-            self.attempts
+            attempts
                 .failed(handle, &error.class, headers, started)
                 .await;
         }
         outcome
     }
+}
+
+// the attempt step RouterCalls wraps its generic executors in, over a failure exit built as this router's chat attempts build theirs
+pub(in crate::app::inference) fn attempt_logging(
+    state: &ServerState,
+    seam: &RouterSeam<'_>,
+) -> Result<Arc<AttemptLogging>, RouterPortError> {
+    Ok(Arc::new(AttemptLogging {
+        exit: Arc::new(attempt_exit(state, seam)?),
+    }))
 }
 
 #[async_trait]
