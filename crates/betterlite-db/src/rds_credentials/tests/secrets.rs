@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
 };
@@ -15,9 +16,11 @@ use super::super::secrets::{EnvironmentSecrets, RdsSecrets as _};
 struct NoOidcHttp;
 
 impl OidcHttp for NoOidcHttp {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "no HTTP in this test".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "no HTTP in this test".to_owned(),
+            })
         })
     }
 }
@@ -25,8 +28,11 @@ impl OidcHttp for NoOidcHttp {
 struct NoAzureTokens;
 
 impl AzureOidcTokens for NoAzureTokens {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -42,8 +48,8 @@ impl OidcClock for FixedClock {
     }
 }
 
-#[test]
-fn environment_secrets_reads_b8500_values() {
+#[tokio::test]
+async fn environment_secrets_reads_b8500_values() {
     let lookup = SecretLookup {
         manager: Arc::default(),
         oidc_http: Arc::new(NoOidcHttp),
@@ -58,9 +64,15 @@ fn environment_secrets_reads_b8500_values() {
         lookup: &lookup,
         environment: &environment,
     };
-    let region = secrets.get_secret("REGION").expect("the lookup succeeds");
+    let region = secrets
+        .get_secret("REGION")
+        .await
+        .expect("the lookup succeeds");
     assert!(matches!(region, Some(SecretValue::Text(text)) if text.expose_secret() == "eu-west-1"));
-    let flag = secrets.get_secret("FLAG").expect("the lookup succeeds");
+    let flag = secrets
+        .get_secret("FLAG")
+        .await
+        .expect("the lookup succeeds");
     assert!(matches!(flag, Some(SecretValue::Bool(true))));
-    assert!(matches!(secrets.get_secret("MISSING"), Ok(None)));
+    assert!(matches!(secrets.get_secret("MISSING").await, Ok(None)));
 }
