@@ -42,12 +42,6 @@ pub(crate) struct UpstreamItems {
     pub(crate) end: StreamEnd,
 }
 
-enum Read {
-    Visible(StreamItem),
-    Finished(Vec<Item>),
-    Failed(StreamFailure),
-}
-
 enum Decoded {
     Chunk(JsonObject),
     Skipped,
@@ -90,23 +84,25 @@ where
         billing,
     };
     async_stream::stream! {
-        loop {
-            match reader.read().await {
-                Read::Visible(item) => yield Ok(item),
-                Read::Finished(items) => {
-                    for item in items {
-                        yield item;
+        let failure = loop {
+            match reader.next_decoded().await {
+                Decoded::Chunk(body) => yield Ok(reader.logged_chunk(body, None)),
+                Decoded::Skipped => {}
+                Decoded::Done => match reader.closed().await {
+                    Ok(items) => {
+                        for item in items {
+                            yield item;
+                        }
+                        finish_stream(&reader.source.end).await;
+                        return;
                     }
-                    finish_stream(&reader.source.end).await;
-                    return;
-                }
-                Read::Failed(failure) => {
-                    Box::pin(reader.fail(&failure)).await;
-                    yield Err(failure);
-                    return;
-                }
+                    Err(failure) => break failure,
+                },
+                Decoded::Failed(failure) => break failure,
             }
-        }
+        };
+        Box::pin(reader.fail(&failure)).await;
+        yield Err(failure);
     }
     .boxed()
 }
@@ -160,33 +156,25 @@ impl Reader {
         }
     }
 
-    async fn read(&mut self) -> Read {
-        loop {
-            match self.next_decoded().await {
-                Decoded::Chunk(body) => return Read::Visible(self.logged_chunk(body, None)),
-                Decoded::Skipped => {}
-                Decoded::Done => {
-                    let source = &self.source;
-                    let (mut frames, wrapper) =
-                        match close(&mut self.usage, &source.counter, &source.end.tracker).await {
-                            Ok(frames) => frames,
-                            Err(error) => return Read::Failed(relay_failure(&error)),
-                        };
-                    let report = match &self.billing.pricing {
-                        Some(_) => finish_billing(&self.billing).await.unzip().0,
-                        None => frames.pop(),
-                    };
-                    let mut items: Vec<_> = frames
-                        .into_iter()
-                        .map(|frame| Ok(self.logged_chunk(frame, wrapper.clone())))
-                        .collect();
-                    let item = report.map(|body| self.logged_chunk(body, wrapper));
-                    items.extend(item.filter(|_| self.source.include_usage).map(Ok));
-                    return Read::Finished(items);
-                }
-                Decoded::Failed(failure) => return Read::Failed(failure),
-            }
-        }
+    // the closing usage frames after [DONE], with the provider's report or the billed one last
+    async fn closed(&mut self) -> Result<Vec<Item>, StreamFailure> {
+        let source = &self.source;
+        let (mut frames, wrapper) =
+            match close(&mut self.usage, &source.counter, &source.end.tracker).await {
+                Ok(frames) => frames,
+                Err(error) => return Err(relay_failure(&error)),
+            };
+        let report = match &self.billing.pricing {
+            Some(_) => finish_billing(&self.billing).await.unzip().0,
+            None => frames.pop(),
+        };
+        let mut items: Vec<_> = frames
+            .into_iter()
+            .map(|frame| Ok(self.logged_chunk(frame, wrapper.clone())))
+            .collect();
+        let item = report.map(|body| self.logged_chunk(body, wrapper));
+        items.extend(item.filter(|_| self.source.include_usage).map(Ok));
+        Ok(items)
     }
 
     fn decode(&mut self, event: &[u8]) -> Decoded {
