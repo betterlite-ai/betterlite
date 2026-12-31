@@ -14,6 +14,7 @@ use betterlite_server_management::management_effects::wrapper::SystemClock;
 use betterlite_server_mcp::mcp_user_credential_routes::ports::{
     ServerBatchRead as _, UserCredentialStore as _,
 };
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
@@ -71,6 +72,25 @@ async fn an_oauth_revoke_drops_the_token_tool_calls_read() {
     let revoked = send(&mounted.app, "DELETE", OAUTH_PATH, "", StatusCode::OK).await;
     let cleared: OAuthStatus = serde_json::from_slice(&revoked).unwrap();
     assert!(!cleared.has_credential);
+    assert!(tokens.fetch(ADMIN_USER, "docs").await.unwrap().is_none());
+    mounted.close().await;
+}
+
+#[rstest]
+#[case::delete("DELETE", "")]
+#[case::replace("POST", r#"{"credential":"replacement-key"}"#)]
+#[tokio::test]
+async fn a_byok_change_evicts_the_previous_oauth_grant(#[case] method: &str, #[case] body: &str) {
+    let mut server = docs();
+    server.fields.is_byok = true;
+    let mounted = Mounted::over(server, None).await;
+    let grant = r#"{"access_token":"original-token","expires_in":3600}"#;
+    send(&mounted.app, "POST", OAUTH_PATH, grant, StatusCode::OK).await;
+    let tokens = &mounted.mcp.tokens.caches.oauth;
+    let cached = tokens.fetch(ADMIN_USER, "docs").await.unwrap().unwrap();
+    assert_eq!(cached.access_token.expose_secret(), "original-token");
+    let path = "/v1/mcp/server/docs/user-credential";
+    send(&mounted.app, method, path, body, StatusCode::OK).await;
     assert!(tokens.fetch(ADMIN_USER, "docs").await.unwrap().is_none());
     mounted.close().await;
 }

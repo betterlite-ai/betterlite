@@ -1,3 +1,6 @@
 task: B8700
-deviations: []
+deviations:
+  - what: A successful BYOK store or delete also evicts the OAuth token for the same user and server.
+    why: The two credential types share one row. A cached grant would otherwise remain usable after the generic credential endpoint replaced or deleted it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2446-L2484
 kept_bugs: []

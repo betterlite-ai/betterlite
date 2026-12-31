@@ -18,6 +18,7 @@ use betterlite_db::mcp_user_credentials::types::{
 use betterlite_db::mcp_user_credentials::{
     list_server_user_credentials, list_user_oauth_credentials, store_user_oauth_credential,
 };
+use betterlite_db::oauth_token_resolution::invalidate_user_token_cache;
 use betterlite_mcp::byok_token_exchange::ports::SinkError;
 use betterlite_mcp::credential_contracts::byok_cache::ByokCredentialCache;
 use betterlite_server_guardrails::failure_hook::ports::Clock;
@@ -112,12 +113,15 @@ impl ServerBatchRead for Rows {
 struct ByokDrop {
     cache: Arc<ByokCredentialCache>,
     peers: PubSubTransport<RedisAuthPubSub>,
+    tokens: Arc<Caches>,
 }
 
 #[async_trait]
 impl ByokCredentialInvalidation for ByokDrop {
     async fn invalidate(&self, user_id: &str, server_id: &str) -> Result<(), SinkError> {
         invalidate_byok(&self.cache, &self.peers, user_id, server_id).await;
+        // A BYOK write or delete can replace or remove an OAuth grant at the same database key.
+        invalidate_user_token_cache(self.tokens.as_ref(), user_id, server_id).await;
         Ok(())
     }
 }
@@ -148,6 +152,7 @@ pub(super) fn routes(
                 tasks: PublishTasks::default(),
                 endpoint,
             },
+            tokens: Arc::clone(&mcp.tokens.caches),
         }),
         // the per-user token store the tool calls read, so a revoked token is not served from it afterwards
         tokens: Arc::<Caches>::clone(&mcp.tokens.caches),
