@@ -11,8 +11,8 @@ use betterlite_core::api::image_input_options::options::ImageEditOptionalRequest
 use betterlite_core::api::image_input_options::selection::{
     ImageEditProviderConfig, OptionalParamsPolicy, optional_params_image_edit,
 };
+use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
-use betterlite_models::call_helpers::headers::set_provider_response_headers;
 use betterlite_openai::api::image_contracts::records::{
     ImageFiles, ImageHeaders, ImageParams, ImageResponse,
 };
@@ -27,21 +27,23 @@ use betterlite_provider::api::image_contracts::edit::{
     BaseImageEditConfig, ImageEditEnvironment, ImageEditReply, ImageEditRequest,
 };
 use betterlite_provider::api::image_contracts::error::ImageContractError;
+use betterlite_provider::api::image_edit_http::error::{
+    ImageEditHttpError as HttpError, RequestError,
+};
+use betterlite_provider::api::image_edit_http::service::ImageEditCall;
 use betterlite_provider::gateway_provider_dispatch::images::{
     ImageConfig, ImageTag, openrouter_config,
 };
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::operations::seam::openrouter_secrets;
 use super::super::{ImageCalls, error};
-use super::handler::{OwnedEdit, handled};
+use super::handler::{OwnedEdit, duration};
 
-// OpenRouterImageEditConfig through B2451's handler: one JSON chat request carrying every upload, its reply's cost kept for the route
 pub(super) struct OpenRouterEdits<'call> {
     pub(super) calls: &'call ImageCalls,
-    pub(super) outcome: Mutex<Option<Result<ImageHiddenParams, EditFailure>>>,
+    pub(super) outcome: Mutex<Result<ImageHiddenParams, EditFailure>>,
 }
 
 impl ImageEditProvider for OpenRouterEdits<'_> {
@@ -59,7 +61,7 @@ impl ImageEditProvider for OpenRouterEdits<'_> {
         model: &str,
         policy: &OptionalParamsPolicy,
     ) -> Result<ImageParams, ImageEditError> {
-        optional_params_image_edit(&OpenRouterOptions(self), model, options, policy)
+        optional_params_image_edit(self, model, options, policy)
     }
 
     // the handler carries one image, so the chat body takes every upload before the send
@@ -77,46 +79,102 @@ impl ImageEditProvider for OpenRouterEdits<'_> {
             request.optional_params,
         )
         .map_err(|source| self.failed(EditFailure::Config(source)))?;
-        Ok(ImageEditStep::Pending(Box::pin(async move {
-            let (auth, url) = self
-                .environment(&edit)
-                .await
-                .map_err(|source| self.failed(source))?;
-            let config = OpenRouterEdit {
-                body,
-                auth,
-                url,
-                provider: self,
-            };
-            handled(self.calls, &config, &edit).await
-        })))
+        Ok(ImageEditStep::Pending(Box::pin(self.submit(edit, body))))
     }
 }
 
 impl OpenRouterEdits<'_> {
-    // The SDK needs a statusless exception for classification. Only the route renders the stored cause.
+    async fn submit(
+        &self,
+        edit: OwnedEdit,
+        body: ImageParams,
+    ) -> Result<ImageResponse, ImageEditError> {
+        let (auth, url) = self
+            .environment(&edit)
+            .await
+            .map_err(|source| self.failed(source))?;
+        let config = OpenRouterEdit {
+            body,
+            auth,
+            url,
+            clock: self.calls.executor.clock,
+            hidden: Mutex::new(ImageHiddenParams::default()),
+        };
+        let seconds = edit.timeout.ok_or_else(|| {
+            ImageEditError::Invalid(String::from("the image edit handler needs a timeout"))
+        })?;
+        let call = ImageEditCall {
+            model: &edit.model,
+            prompt: edit.prompt.as_deref(),
+            image: None,
+            optional_params: &edit.optional_params,
+            litellm_params: &edit.litellm_params,
+            extra_headers: edit.extra_headers.as_ref(),
+            timeout: duration(seconds)?,
+        };
+        let mut state = edit.logging(self.calls)?;
+        let answer = self
+            .calls
+            .edit_http(&config, &call, &mut state)
+            .await
+            .map_err(|source| self.handler_failure(source))?;
+        let mut hidden = config
+            .hidden
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        // The transform's usage cost takes precedence over the raw provider price.
+        let mut headers = answer.provider_headers.additional_headers;
+        headers.extend(hidden.additional_headers);
+        hidden.additional_headers = headers;
+        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Ok(hidden);
+        Ok(answer.response)
+    }
+
+    pub(super) fn handler_failure(&self, failure: HttpError<EditFailure>) -> ImageEditError {
+        let cause = match failure {
+            HttpError::Config(source) => source,
+            HttpError::Request(source) => EditFailure::Request(source),
+            HttpError::Client(source) => EditFailure::Client(source),
+            HttpError::Logging(source) => return ImageEditError::Logging(source),
+            HttpError::Provider(error) => {
+                return ImageEditError::Provider(ProviderFailure {
+                    status_code: error.status_code,
+                    message: error.message,
+                    status_code_is_synthesized: error.status_code_is_synthesized,
+                });
+            }
+        };
+        self.failed(cause)
+    }
+
+    // The SDK classifies the status while the route keeps the typed cause for the public error.
     pub(super) fn failed(&self, source: EditFailure) -> ImageEditError {
-        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(Err(source));
-        ImageEditError::Raised(String::from("OpenRouter image edit failed"))
+        let error = if let EditFailure::Reply(reply) = &source {
+            ImageEditError::Provider(ProviderFailure {
+                status_code: u16::try_from(reply.status_code).unwrap_or(500),
+                message: reply.message.clone(),
+                status_code_is_synthesized: false,
+            })
+        } else {
+            ImageEditError::Raised(String::from("OpenRouter image edit failed"))
+        };
+        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Err(source);
+        error
     }
 
     pub(super) fn metadata(
         self,
         exception: Option<&ImageEditException>,
     ) -> Result<ImageHiddenParams, ImageRouteFailure> {
-        let metadata = self
-            .outcome
+        self.outcome
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
-            .transpose()
             .map_err(|source| {
                 let status = exception.map_or(500, |mapped| mapped.class.metadata().status_code);
                 error::provider_failure(status, source.to_string())
-            })?;
-        Ok(metadata.unwrap_or_default())
+            })
     }
 
-    // validate_environment raises without the call's key, litellm.api_key or OPENROUTER_API_KEY, before get_complete_url reads OPENROUTER_API_BASE
     async fn environment(&self, edit: &OwnedEdit) -> Result<(ImageHeaders, String), EditFailure> {
         let setup = &self.calls.generation;
         let base = edit.api_base.as_deref();
@@ -132,10 +190,7 @@ impl OpenRouterEdits<'_> {
     }
 }
 
-// OpenRouterImageEditConfig.map_openai_params over the config the OpenRouter arm builds for the model
-struct OpenRouterOptions<'call>(&'call OpenRouterEdits<'call>);
-
-impl ImageEditProviderConfig for OpenRouterOptions<'_> {
+impl ImageEditProviderConfig for OpenRouterEdits<'_> {
     type Error = ImageEditError;
     type Mapped = ImageParams;
 
@@ -158,22 +213,20 @@ impl ImageEditProviderConfig for OpenRouterOptions<'_> {
         let given: ImageParams = serde_json::to_value(options).and_then(serde_json::from_value)?;
         config
             .map_params(&given)
-            .map_err(|source| self.0.failed(EditFailure::Config(source)))
+            .map_err(|source| self.failed(EditFailure::Config(source)))
     }
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum OpenRouterEditError {
-    #[error(transparent)]
-    Contract(#[from] ImageContractError),
-    #[error(transparent)]
-    Reply(#[from] OpenRouterError),
-    #[error(transparent)]
-    Edit(#[from] ImageEditError),
-}
-
-#[derive(Debug, thiserror::Error)]
 pub(super) enum EditFailure {
+    #[error("{0}")]
+    Contract(#[from] ImageContractError),
+    #[error("{0}")]
+    Reply(#[from] OpenRouterError),
+    #[error("the image edit request could not be built")]
+    Request(#[from] RequestError),
+    #[error("the image edit transport failed")]
+    Client(#[from] ClientError),
     #[error("the clock's {0} seconds do not fit a timestamp")]
     Clock(u64, #[source] TryFromIntError),
     #[error("the OpenRouter credentials could not be resolved")]
@@ -182,39 +235,22 @@ pub(super) enum EditFailure {
     Config(#[from] ImageConfigError),
 }
 
-// OpenRouterException keeps the status the transform set, a 500 for a reply it could not convert
-impl From<OpenRouterEditError> for ImageEditError {
-    fn from(failure: OpenRouterEditError) -> Self {
-        match failure {
-            OpenRouterEditError::Edit(edit) => edit,
-            OpenRouterEditError::Reply(error) => Self::Provider(ProviderFailure {
-                status_code: u16::try_from(error.status_code).unwrap_or(500),
-                message: error.message,
-                status_code_is_synthesized: false,
-            }),
-            OpenRouterEditError::Contract(_) => Self::UnsupportedConfig {
-                provider: String::from("openrouter"),
-            },
-        }
-    }
-}
-
-// the body, Authorization and URL OpenRouterImageEditConfig built before the handler ran
-pub(super) struct OpenRouterEdit<'call> {
+pub(super) struct OpenRouterEdit {
     pub(super) body: ImageParams,
     pub(super) auth: ImageHeaders,
     pub(super) url: String,
-    pub(super) provider: &'call OpenRouterEdits<'call>,
+    pub(super) clock: fn() -> u64,
+    pub(super) hidden: Mutex<ImageHiddenParams>,
 }
 
-impl BaseImageEditConfig for OpenRouterEdit<'_> {
-    type Error = OpenRouterEditError;
+impl BaseImageEditConfig for OpenRouterEdit {
+    type Error = EditFailure;
 
     fn get_supported_openai_params(&self, _model: &str) -> Vec<String> {
         Vec::from(SUPPORTED_PARAMS.map(str::to_owned))
     }
 
-    // B999 ran OpenRouterOptions before the send, and the handler never maps again
+    // B999 mapped the options before the send, and the handler never maps again
     fn map_openai_params(
         &self,
         image_edit_optional_params: &ImageParams,
@@ -227,28 +263,19 @@ impl BaseImageEditConfig for OpenRouterEdit<'_> {
     fn transform_image_edit_request(
         &self,
         _request: ImageEditRequest<'_>,
-    ) -> Result<(ImageParams, ImageFiles), OpenRouterEditError> {
+    ) -> Result<(ImageParams, ImageFiles), EditFailure> {
         Ok((self.body.clone(), ImageFiles::new()))
     }
 
     fn transform_image_edit_response(
         &self,
         reply: ImageEditReply<'_>,
-    ) -> Result<ImageResponse, OpenRouterEditError> {
-        let seconds = (self.provider.calls.executor.clock)();
-        let created = i64::try_from(seconds)
-            .map_err(|source| self.provider.failed(EditFailure::Clock(seconds, source)))?;
-        let (response, mut hidden) = transform_response(reply.raw_response, created, reply.model)?;
-        // async_image_edit_handler lays the reply's headers under the transform's, so the reported cost wins a collision
-        let upstream: IndexMap<String, String> =
-            reply.raw_response.headers.clone().into_iter().collect();
-        hidden.additional_headers =
-            set_provider_response_headers(&hidden.additional_headers, &upstream).additional_headers;
-        *self
-            .provider
-            .outcome
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Ok(hidden));
+    ) -> Result<ImageResponse, EditFailure> {
+        let seconds = (self.clock)();
+        let created =
+            i64::try_from(seconds).map_err(|source| EditFailure::Clock(seconds, source))?;
+        let (response, hidden) = transform_response(reply.raw_response, created, reply.model)?;
+        *self.hidden.lock().unwrap_or_else(PoisonError::into_inner) = hidden;
         Ok(response)
     }
 
@@ -263,7 +290,7 @@ impl BaseImageEditConfig for OpenRouterEdit<'_> {
         _model: &str,
         _api_base: Option<&str>,
         _litellm_params: &ImageParams,
-    ) -> Result<String, OpenRouterEditError> {
+    ) -> Result<String, EditFailure> {
         Ok(self.url.clone())
     }
 

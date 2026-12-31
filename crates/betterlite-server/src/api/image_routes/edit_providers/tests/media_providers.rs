@@ -5,21 +5,25 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_core::api::image_edit_call::send::ImageEditProvider as _;
+use betterlite_core::api::vector_store_http_write::error::ClientError;
+use betterlite_http::proxy::pool::PoolError;
 use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::image_edits::file::ImageEditFile;
+use betterlite_openai::openrouter_chat::error::OpenRouterError;
 use betterlite_openai::openrouter_image::shared::{ImageConfigError, ImageHiddenParams};
 use betterlite_provider::api::image_contracts::edit::BaseImageEditConfig as _;
 use betterlite_provider::api::image_contracts::error::ImageContractError;
-use betterlite_provider::api::image_edit_http::error::ImageEditHttpError;
+use betterlite_provider::api::image_edit_http::error::{ImageEditHttpError, RequestError};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 
 use super::super::edit;
 use super::super::openrouter::{EditFailure, OpenRouterEdit, OpenRouterEdits};
 use super::{
-    ImageCalls, ImageEditFiles, ImageEditResult, ImageHeaders, ImageParams, Json, OPENAI_ANSWER,
-    OPENAI_REPLY, answering, body, edited, field, loaded, one_image, parsed, pick_deployment,
-    reads, recorded,
+    ImageCalls, ImageEditError, ImageEditFiles, ImageEditResult, ImageHeaders, ImageParams, Json,
+    OPENAI_ANSWER, OPENAI_REPLY, answering, body, edited, field, loaded, one_image, parsed,
+    pick_deployment, reads, recorded,
 };
 
 const OPENROUTER_MODEL: &str = "openrouter/google/gemini-2.5-flash-image";
@@ -30,7 +34,7 @@ async fn openrouter_edit_configs_answer_their_params() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
-        outcome: Mutex::new(None),
+        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
     };
     let model = "google/gemini-2.5-flash-image";
     assert_eq!(
@@ -42,7 +46,8 @@ async fn openrouter_edit_configs_answer_their_params() {
         body: ImageParams::new(),
         auth: ImageHeaders::new(),
         url: String::new(),
-        provider: &provider,
+        clock: route.executor.clock,
+        hidden: Mutex::new(ImageHiddenParams::default()),
     };
     assert_eq!(
         config.get_supported_openai_params(model),
@@ -59,14 +64,17 @@ async fn edit_keeps_contract_source() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
-        outcome: Mutex::new(None),
+        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
     };
     let cause = ImageContractError::ApiBaseRequired;
     let error = ImageEditHttpError::Config(EditFailure::from(cause));
-    let _mapped = provider.handler_failure(error);
+    assert!(matches!(
+        provider.handler_failure(error),
+        ImageEditError::Raised(_)
+    ));
     {
         let outcome = provider.outcome.lock().unwrap();
-        let failure = outcome.as_ref().unwrap().as_ref().unwrap_err();
+        let failure = outcome.as_ref().unwrap_err();
         let source = failure.source().unwrap();
         assert_eq!(source.downcast_ref::<ImageContractError>(), Some(&cause));
     }
@@ -76,11 +84,64 @@ async fn edit_keeps_contract_source() {
 }
 
 #[tokio::test]
+async fn edit_keeps_reply_status() {
+    let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
+    let provider = OpenRouterEdits {
+        calls: &route,
+        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
+    };
+    let reply = OpenRouterError {
+        message: String::from("invalid reply"),
+        status_code: 422,
+        headers: ImageHeaders::new(),
+    };
+    let error = ImageEditHttpError::Config(EditFailure::Reply(reply.clone()));
+    let ImageEditError::Provider(mapped) = provider.handler_failure(error) else {
+        panic!("the provider supplied a status");
+    };
+    assert_eq!(mapped.status_code, 422);
+    assert_eq!(mapped.message, reply.message);
+    assert!(!mapped.status_code_is_synthesized);
+    assert!(matches!(
+        provider.outcome.lock().unwrap().as_ref(),
+        Err(EditFailure::Reply(original)) if original == &reply
+    ));
+}
+
+#[tokio::test]
+async fn edit_handler_error_sources() {
+    let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
+    let provider = OpenRouterEdits {
+        calls: &route,
+        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
+    };
+    let log = ImageEditHttpError::Logging(PrePostError::RawRequestCaptured);
+    assert!(matches!(
+        provider.handler_failure(log),
+        ImageEditError::Logging(PrePostError::RawRequestCaptured)
+    ));
+    let request = ImageEditHttpError::Request(RequestError::FieldType {
+        field: String::from("model"),
+    });
+    let _mapped_request = provider.handler_failure(request);
+    assert!(matches!(
+        provider.outcome.lock().unwrap().as_ref(),
+        Err(EditFailure::Request(RequestError::FieldType { field })) if field == "model"
+    ));
+    let client = ImageEditHttpError::Client(ClientError::Pool(PoolError::Closed));
+    let _mapped_client = provider.handler_failure(client);
+    assert!(matches!(
+        provider.outcome.lock().unwrap().as_ref(),
+        Err(EditFailure::Client(ClientError::Pool(PoolError::Closed)))
+    ));
+}
+
+#[tokio::test]
 async fn openrouter_keeps_typed_causes() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
-        outcome: Mutex::new(None),
+        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
     };
     let source = SecretLookupError::EnvironmentVariableMissing {
         name: String::from("OPENROUTER_API_KEY"),
@@ -88,7 +149,7 @@ async fn openrouter_keeps_typed_causes() {
     let _mapped = provider.failed(EditFailure::Secret(source));
     assert!(matches!(
         provider.outcome.lock().unwrap().as_ref(),
-        Some(Err(EditFailure::Secret(SecretLookupError::EnvironmentVariableMissing { name }))) if name == "OPENROUTER_API_KEY"
+        Err(EditFailure::Secret(SecretLookupError::EnvironmentVariableMissing { name })) if name == "OPENROUTER_API_KEY"
     ));
 
     let failure = provider.metadata(None).unwrap_err();
@@ -100,12 +161,12 @@ async fn openrouter_keeps_typed_causes() {
 
     let missing = OpenRouterEdits {
         calls: &route,
-        outcome: Mutex::new(None),
+        outcome: Mutex::new(Ok(ImageHiddenParams::default())),
     };
     let _error = missing.failed(EditFailure::Config(ImageConfigError::MissingApiKey));
     assert!(matches!(
         missing.outcome.lock().unwrap().as_ref(),
-        Some(Err(EditFailure::Config(ImageConfigError::MissingApiKey)))
+        Err(EditFailure::Config(ImageConfigError::MissingApiKey))
     ));
 }
 

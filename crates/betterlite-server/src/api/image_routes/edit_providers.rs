@@ -69,7 +69,7 @@ struct RouteEditProviders<'call> {
 }
 
 impl<'call> RouteEditProviders<'call> {
-    const fn new(
+    fn new(
         calls: &'call ImageCalls,
         deployment: &'call ChatDeployment,
         azure: Option<&'call AzureCredentials>,
@@ -99,7 +99,7 @@ impl<'call> RouteEditProviders<'call> {
             bfl: BflEdits { calls },
             openrouter: OpenRouterEdits {
                 calls,
-                outcome: Mutex::new(None),
+                outcome: Mutex::new(Ok(ImageHiddenParams::default())),
             },
         }
     }
