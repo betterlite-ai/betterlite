@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import Sized
-from typing import Final, Literal, TypedDict, overload
+from typing import Final, Literal, NotRequired, Protocol, TypedDict, overload
 
 from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 from litellm.router import Router
@@ -28,6 +28,8 @@ class Turn(Routed):
 
 class Input(TypedDict):
     model_list: list[dict[str, JsonValue]]
+    caller_hash: NotRequired[str]
+    pin_key: NotRequired[str]
     turns: list[Turn]
     mode: Literal["sequential", "attempts", "concurrent", "cancel_first"]
     surface: Literal["chat", "messages", "responses"]
@@ -53,7 +55,17 @@ class Recorded(TypedDict):
     session: dict[str, JsonValue]
 
 
+class Pin(TypedDict):
+    model: str
+    tier: str | None
+
+
+class Cache(Protocol):
+    async def async_get_cache(self, key: str) -> Pin | None: ...
+
+
 class Trace(TypedDict):
+    pin: Pin | None
     outcomes: list[Outcome]
     provider_requests: list[Recorded]
 
@@ -61,6 +73,7 @@ class Trace(TypedDict):
 class RecordingRouter(Router):
     sent: list[Recorded]
     cancel_first: bool
+    barrier: asyncio.Barrier | None
 
     @overload
     async def acompletion(
@@ -100,6 +113,8 @@ class RecordingRouter(Router):
                 session={key: kwargs[key] for key in session_keys if key in kwargs},
             )
         )
+        if self.barrier is not None and len(self.sent) <= 2:
+            _ = await asyncio.wait_for(self.barrier.wait(), timeout=5)
         await asyncio.sleep(0)
         if self.cancel_first and len(self.sent) == 1:
             raise asyncio.CancelledError
@@ -135,23 +150,31 @@ async def attempt(
     return outcome
 
 
-async def drive(hook: PreRoutingStrategy, case: Input) -> list[Outcome]:
+async def drive(router: RecordingRouter, cache: Cache, case: Input) -> Trace:
     outcomes: list[Outcome] = []
-    for index, turn in enumerate(case["turns"]):
-        if case["mode"] == "concurrent" and index == 1:
-            calls = [attempt(hook, row, row["request_kwargs"]) for row in case["turns"][1:]]
-            outcomes.extend(await asyncio.gather(*calls))
-            break
+    turns = case["turns"]
+    pin: Pin | None = None
+    if case["mode"] == "concurrent":
+        calls = [attempt(router, row, row["request_kwargs"]) for row in turns[:2]]
+        outcomes.extend(await asyncio.gather(*calls))
+        key = case.get("pin_key")
+        if key is None:
+            raise ValueError("concurrent turns need a pin key")
+        pin = await cache.async_get_cache(key=key)
+        if pin is None or len(router.sent) != 2:
+            raise ValueError("the overlapping calls must establish a shared pin")
+        turns = turns[2:]
+    for turn in turns:
         kwargs = turn["request_kwargs"]
         if case["mode"] == "attempts" and outcomes:
             kwargs = outcomes[-1]["request_kwargs"]
-        outcomes.append(await attempt(hook, turn, kwargs))
-    return outcomes
+        outcomes.append(await attempt(router, turn, kwargs))
+    return Trace(outcomes=outcomes, provider_requests=router.sent, pin=pin)
 
 
 def run(input_value: Input) -> Trace:
     router = RecordingRouter(model_list=input_value["model_list"])
     router.sent = []
     router.cancel_first = input_value["mode"] == "cancel_first"
-    outcomes = asyncio.run(drive(router, input_value))
-    return Trace(outcomes=outcomes, provider_requests=router.sent)
+    router.barrier = asyncio.Barrier(2) if input_value["mode"] == "concurrent" else None
+    return asyncio.run(drive(router, router.cache, input_value))

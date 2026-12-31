@@ -1,12 +1,10 @@
-mod provider;
+mod fixtures;
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::PoisonError;
 
 use crate::routing_probe_ipc::OPERATION_DEADLINE;
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::message_content::Message;
@@ -17,24 +15,15 @@ use betterlite_router::complexity_pipeline::fixtures::scenario::Scenario;
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_decision_headers::{apply_quality_headers, complexity_headers};
-use betterlite_router_ports::proxy_router::parts::RouterParts;
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server::routing::automatic_router_pipeline::ServerHook;
-use betterlite_server::routing::strategy_registration::start_with_classifier;
-use betterlite_server::server::chat_setup::chat_executor;
-use betterlite_server::server::inputs::StartupOutputs;
-use betterlite_server::server::shared_state::shared_from_startup;
-use betterlite_server::state::ServerState;
 use futures_util::future::join_all;
 use rand::{Rng, SeedableRng as _, rngs::StdRng};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use tokio::runtime::Builder;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
 
-use self::provider::{Provider, Recorded};
+use self::fixtures::{Recorded, fixture};
 use super::ProbeOutput;
 use super::error::OperationError;
 use super::random::InjectedRandom;
@@ -51,6 +40,8 @@ pub struct Input {
 pub(crate) struct Script {
     model_list: Vec<Json>,
     turns: Vec<Turn>,
+    caller_hash: Option<String>,
+    pin_key: Option<String>,
     mode: Mode,
     surface: Surface,
 }
@@ -76,6 +67,7 @@ enum Mode {
 #[derive(Debug, Serialize)]
 pub(crate) struct Trace {
     outcomes: Vec<Output>,
+    pin: Option<Json>,
     provider_requests: Vec<Recorded>,
 }
 
@@ -101,6 +93,8 @@ pub(crate) fn run(
     let script = Script {
         model_list: input.model_list.clone(),
         turns: vec![(*input.turn).clone()],
+        caller_hash: None,
+        pin_key: None,
         mode: Mode::Sequential,
         surface: Surface::Chat,
     };
@@ -121,55 +115,25 @@ pub(crate) fn execute(
     runtime.block_on(drive(input, random))
 }
 
-async fn setup(
-    models: &[Json],
-    provider: Arc<Provider>,
-) -> Result<Arc<ServerState>, OperationError> {
-    let loader = ConfigLoader {
-        lookup: BTreeMap::new(),
-    };
-    let document = json!({"model_list":models}).to_string();
-    let config = loader.load(&document).map_err(invalid)?;
-    let executor =
-        chat_executor(&config, &loader.lookup, StdRng::seed_from_u64(1)).map_err(invalid)?;
-    let startup = StartupOutputs::in_memory(&executor.model_cost).map_err(invalid)?;
-    let shared = shared_from_startup(&config, &executor, startup, &TaskTracker::new(), false)
-        .await
-        .map_err(invalid)?;
-    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    parts.entries = transcode(models).map_err(invalid)?;
-    let router = ProxyRouter::build(parts).map_err(invalid)?;
-    if !shared.router.install(router) {
-        return Err(invalid("the in-memory router is already installed"));
-    }
-    let state = Arc::new(ServerState::new(&config, Arc::new(executor), shared));
-    start_with_classifier(&state, provider, None)
-        .await
-        .map_err(invalid)?;
-    Ok(state)
-}
-
 async fn drive(input: &Script, random: &mut (dyn Rng + Send)) -> Result<Trace, OperationError> {
-    let provider = Arc::new(Provider {
-        sent: Mutex::new(Vec::new()),
-        cancel: (input.mode == Mode::CancelFirst).then(CancellationToken::new),
-    });
-    let state = setup(&input.model_list, Arc::clone(&provider)).await?;
+    let environment = fixture(input).await?;
+    let state = &environment.state;
+    let provider = &environment.provider;
     let Some(router) = state.shared.router.get() else {
         return Err(invalid("router not installed"));
     };
     let eligibility = Scenario::default();
     let service = ServerHook {
-        state: &state,
+        state,
         router: &router,
-        caller: None,
+        caller: environment.caller.as_ref(),
         eligibility: &eligibility,
         surface: input.surface,
         compaction: None,
         model_hop_armed: false,
         deadline: Instant::now() + OPERATION_DEADLINE,
     };
-    let outcomes = turns(&service, input, provider.cancel.as_ref(), random).await?;
+    let (outcomes, pin) = turns(&service, input, provider.cancel.as_ref(), random).await?;
     let provider_requests = provider
         .sent
         .lock()
@@ -177,6 +141,7 @@ async fn drive(input: &Script, random: &mut (dyn Rng + Send)) -> Result<Trace, O
         .clone();
     Ok(Trace {
         outcomes,
+        pin,
         provider_requests,
     })
 }
@@ -186,32 +151,32 @@ async fn turns(
     input: &Script,
     cancel: Option<&CancellationToken>,
     random: &mut (dyn Rng + Send),
-) -> Result<Vec<Output>, OperationError> {
+) -> Result<(Vec<Output>, Option<Json>), OperationError> {
     let mut outcomes: Vec<Output> = Vec::new();
-    for (index, turn) in input.turns.iter().enumerate() {
-        if input.mode == Mode::Concurrent && index == 1 {
-            let calls = input.turns.iter().skip(1).map(|row| async move {
-                attempt(
-                    service,
-                    row,
-                    row.request_kwargs.clone(),
-                    None,
-                    &mut StdRng::seed_from_u64(1),
-                )
-                .await
-            });
-            for answer in join_all(calls).await {
-                outcomes.push(answer?);
-            }
-            break;
+    let mut pin = None;
+    let mut turns = input.turns.iter();
+    if input.mode == Mode::Concurrent {
+        let calls = turns.by_ref().take(2).map(|row| async move {
+            let mut draw = StdRng::seed_from_u64(1);
+            attempt(service, row, row.request_kwargs.clone(), None, &mut draw).await
+        });
+        for answer in join_all(calls).await {
+            outcomes.push(answer?);
         }
+        let key = input
+            .pin_key
+            .as_ref()
+            .ok_or_else(|| invalid("missing pin key"))?;
+        pin = service.state.shared.cache.async_get_cache(key, false).await;
+    }
+    for (index, turn) in turns.enumerate() {
         let kwargs = match outcomes.last() {
             Some(previous) if input.mode == Mode::Attempts => previous.0.request_kwargs.clone(),
             Some(_) | None => turn.request_kwargs.clone(),
         };
         outcomes.push(attempt(service, turn, kwargs, cancel.filter(|_| index == 0), random).await?);
     }
-    Ok(outcomes)
+    Ok((outcomes, pin))
 }
 
 async fn attempt(

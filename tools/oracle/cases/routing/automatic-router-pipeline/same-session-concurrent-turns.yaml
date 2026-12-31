@@ -1,4 +1,4 @@
-# Warm the tier pin, then replay it concurrently. Only the warm-up reaches the judge.
+# The first two calls meet inside the judge. Inspect their shared pin before replaying it.
 kind: helper
 name: automatic-router-pipeline-same-session-concurrent-turns
 call:
@@ -24,9 +24,11 @@ call:
         model_info: {id: judge}
         litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
     mode: concurrent
+    caller_hash: shared-key
+    pin_key: complexity_router_session_affinity:v1:smart:shared-key:same
     turns:
-      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "Choose a model."}], "input": null}
-      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "Follow up."}], "input": null}
-      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "A different question."}], "input": null}
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same", "user_api_key_hash": "shared-key"}}, "messages": [{"role": "user", "content": "Choose a model."}], "input": null}
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same", "user_api_key_hash": "shared-key"}}, "messages": [{"role": "user", "content": "Choose a second model."}], "input": null}
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same", "user_api_key_hash": "shared-key"}}, "messages": [{"role": "user", "content": "Replay the choice."}], "input": null}
 env: {}
 compare: {ignore: []}
