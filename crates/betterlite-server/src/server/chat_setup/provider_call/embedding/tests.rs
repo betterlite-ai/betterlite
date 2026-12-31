@@ -754,22 +754,29 @@ fn cohere_row(address: SocketAddr, extra: &str) -> String {
 }
 
 #[rstest]
-#[case::row(r#"{"model":"emb","input":"hi"}"#, "int8")]
-#[case::call(r#"{"model":"emb","input":"hi","encoding_format":"uint8"}"#, "uint8")]
+#[case::row(r#"{"model":"emb","input":"hi"}"#, "int8", "search_query", "END")]
+#[case::call(
+    r#"{"model":"emb","input":"hi","encoding_format":"uint8","input_type":"classification","truncate":"START"}"#,
+    "uint8", "classification", "START"
+)]
 #[case::drop(
-    r#"{"model":"emb","input":"hi","additional_drop_params":["encoding_format"]}"#,
-    ""
+    r#"{"model":"emb","input":"hi","input_type":"clustering","additional_drop_params":["encoding_format"]}"#,
+    "",
+    "clustering",
+    "END"
 )]
 #[tokio::test]
 async fn cohere_receives_merged_headers_and_maps_the_retained_format(
     #[case] body: &str,
     #[case] format: &str,
+    #[case] input_type: &str,
+    #[case] truncate: &str,
     #[values(false, true)] routed: bool,
 ) {
     let upstream = serve(reply("200 OK", &[], COHERE_ANSWER), Duration::ZERO).unwrap();
     let list = cohere_row(
         upstream.address,
-        ", encoding_format: int8, headers: {x-row: base, x-shared: base}, extra_headers: {x-shared: extra}",
+        ", input_type: search_query, truncate: END, encoding_format: int8, headers: {x-row: base, x-shared: base}, extra_headers: {x-shared: extra}",
     );
     assert_eq!(posted(&list, routed, body).await.status(), StatusCode::OK);
     let sent = upstream.finish().unwrap();
@@ -778,6 +785,14 @@ async fn cohere_receives_merged_headers_and_maps_the_retained_format(
     assert!(head.contains("x-shared: extra"), "{head}");
     assert!(head.contains("authorization: bearer own"), "{head}");
     let data = sent.body;
+    assert!(
+        data.contains(&format!(r#""input_type":"{input_type}""#)),
+        "{data}"
+    );
+    assert!(
+        data.contains(&format!(r#""truncate":"{truncate}""#)),
+        "{data}"
+    );
     assert!(!data.contains("headers"), "{data}");
     assert!(!data.contains("encoding_format"), "{data}");
     if format.is_empty() {

@@ -40,7 +40,7 @@ use crate::self_hosted_dispatch::gateway::params::embedding::embedding_options;
 mod tests;
 
 // main.py's default_params and the three drop controls, which embedding() never hands the provider as kwargs
-const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api_key deployment_id \
+pub(crate) const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api_key deployment_id azure_ad_token \
     organization base_url default_headers timeout max_retries encoding_format aembedding \
     headers extra_headers drop_params additional_drop_params allowed_openai_params";
 

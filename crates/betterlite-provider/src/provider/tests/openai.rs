@@ -639,6 +639,35 @@ fn check_embedding_log(debug: &str, outbound: OutboundRequest, forwarded: bool) 
     assert!(!messages.contains("caller-token"));
 }
 
+#[test]
+fn cohere_native_options_override_mapped_names_without_sending_client_controls() {
+    let adapter = EmbeddingRerank::from_slug("cohere").unwrap();
+    let mut entry = regional_deployment(None);
+    entry.model = String::from("embed-v4.0");
+    let request = EmbeddingRequest::parse(
+        br#"{"input":"hi","dimensions":768,"output_dimension":512,"encoding_format":"int8",
+             "embedding_types":["uint8"],"input_type":"search_query","truncate":"START",
+             "client_secret":"private","azure_ad_token":"token","default_headers":{"x-trace":"1"}}"#,
+    )
+    .unwrap();
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: entry.model.clone(),
+        request,
+    }));
+    let prepared = adapter.prepare(&operation, &entry, &catalog()).unwrap();
+    let PreparedRequest::EmbeddingRerank(call) = prepared else {
+        panic!("expected Cohere embedding");
+    };
+    let http = OutboundRequest::from(&call).into_http().unwrap();
+    let sent: JsonValue = serde_json::from_slice(http.body()).unwrap();
+    let expected: JsonValue = serde_json::from_str(
+        r#"{"model":"embed-v4.0","texts":["hi"],"output_dimension":512,
+            "embedding_types":["uint8"],"input_type":"search_query","truncate":"START"}"#,
+    )
+    .unwrap();
+    assert_eq!(sent, expected);
+}
+
 fn answer(status: u16, body: &str) -> Upstream {
     Upstream::Buffered(UpstreamResponse {
         status,
