@@ -31,8 +31,6 @@ use tokio::time::Instant;
 #[cfg(target_os = "linux")]
 use tokio::time::{sleep, timeout};
 
-#[cfg(target_os = "linux")]
-use super::RouterCompletion;
 use super::{ANSWER, answering, assert_bearer, attempt, installed, target, upsert};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
@@ -506,12 +504,7 @@ async fn tls_override_wait_is_bounded_by_the_selected_deadline() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn user_router_overrides_share_the_blocking_initialization_permit() {
-    let upstream = answering();
-    let workspace = tempfile::tempdir().unwrap();
-    let ca = workspace.path().join("blocked-ca.pem");
-    assert!(Command::new("mkfifo").arg(&ca).status().unwrap().success());
+fn tls_sources(ca: &Path) -> (UserRouterSource, UserRouterSource) {
     let mut variables = BTreeMap::from([("SSL_VERIFY".to_owned(), "false".to_owned())]);
     let config = "model_list: [{model_name: chat, litellm_params: {model: openai/gpt-4o}}]";
     let clean = UserRouterSource {
@@ -521,39 +514,49 @@ async fn user_router_overrides_share_the_blocking_initialization_permit() {
     let blocked = UserRouterSource {
         state: state_from(config, &variables),
     };
+    (blocked, clean)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn user_router_overrides_share_the_blocking_initialization_permit() {
+    let upstream = answering();
+    let workspace = tempfile::tempdir().unwrap();
+    let ca = workspace.path().join("blocked-ca.pem");
+    assert!(Command::new("mkfifo").arg(&ca).status().unwrap().success());
+    let (blocked, clean) = tls_sources(&ca);
     let configuration: Json = serde_json::from_str(&format!(
         r#"{{"model_list":[{{"model_name":"chat","litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key","ssl_verify":false,"timeout":0.1}}}}],"num_retries":0,"disable_cooldowns":true}}"#,
         upstream.address
     )).unwrap();
     let first = blocked.build(configuration.clone()).await.unwrap();
     let second = clean.build(configuration).await.unwrap();
-    assert_tls_contention(&ca, &first.calls.completion, &second.calls.completion).await;
-    assert_bearer(upstream, "user-key");
-}
-
-#[cfg(target_os = "linux")]
-async fn assert_tls_contention(ca: &Path, blocked: &RouterCompletion, clean: &RouterCompletion) {
     let mut request = chat_request();
     request.insert("ssl_verify".to_owned(), Json::Bool(true));
     let mut longer = request.clone();
     longer.insert("timeout".to_owned(), Json::Number(Number::from(2_u32)));
     // Opening the writer acknowledges the real TLS job's File::open. Holding it prevents EOF.
     let (writer, first_result) = join(
-        ca_writer(ca),
-        blocked.acompletion(longer.clone(), None, None),
+        ca_writer(&ca),
+        first
+            .calls
+            .completion
+            .acompletion(longer.clone(), None, None),
     )
     .await;
     assert_eq!(
         first_result.err().unwrap().class.metadata().status_code,
         408
     );
-    let second_result = clean.acompletion(request, None, None).await;
+    let available = &second.calls.completion;
+    let second_result = available.acompletion(request, None, None).await;
     assert_eq!(
         second_result.err().unwrap().class.metadata().status_code,
         408
     );
     drop(writer);
-    clean.acompletion(longer, None, None).await.unwrap();
+    available.acompletion(longer, None, None).await.unwrap();
+    assert_bearer(upstream, "user-key");
 }
 
 #[cfg(target_os = "linux")]

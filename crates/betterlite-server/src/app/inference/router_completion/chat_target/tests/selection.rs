@@ -297,7 +297,7 @@ async fn wildcard_expansion_keeps_the_startup_client() {
     assert!(Arc::ptr_eq(&calls, &chat.picker.client.calls));
 }
 
-fn install_filtered_router(state: &ServerState) {
+fn install_filtered_rows(state: &ServerState) {
     let construction = RouterConstruction {
         environment: Some("production".to_owned()),
         ptu_cost_attribution: false,
@@ -331,7 +331,7 @@ async fn filtered_mock_cannot_supply_the_active_rows_settings() {
         upstream.address
     );
     let state = state_from(&source, &BTreeMap::new());
-    install_filtered_router(&state);
+    install_filtered_rows(&state);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let [active] = catalog.models.as_slice() else {
         panic!("only the active row may remain")
@@ -508,8 +508,8 @@ async fn selected_mock_reports_configured_token_counts() {
     let state = state_from(source, &environment);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let answer = router.acompletion(chat_request(), None, None).await;
-    let AsyncAnswer::Response(body) = answer.unwrap() else {
+    let request = chat_request();
+    let AsyncAnswer::Response(body) = router.acompletion(request, None, None).await.unwrap() else {
         panic!("expected a buffered mock");
     };
     let Json::Object(fields) = *body else {
@@ -672,6 +672,29 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity(
     assert_eq!(settings.region_name.as_deref(), Some(region));
 }
 
+async fn assert_bedrock_stream(router: &RouterCompletion) {
+    let mut request = chat_request();
+    request.insert("stream".to_owned(), Json::Bool(true));
+    let AsyncAnswer::Stream(mut stream) = router.acompletion(request, None, None).await.unwrap()
+    else {
+        panic!("expected a streamed Bedrock answer")
+    };
+    assert_eq!(
+        stream.hidden_params()["model_id"],
+        Json::Text("shared".to_owned())
+    );
+    let mut chunks = Vec::new();
+    while let Some(chunk) = stream.next_chunk().await.unwrap() {
+        chunks.push(chunk);
+    }
+    stream.close().await;
+    assert!(
+        serde_json::to_string(&chunks)
+            .unwrap()
+            .contains("bedrock-stream")
+    );
+}
+
 #[tokio::test]
 async fn streaming_bedrock_uses_the_first_row_and_reports_the_public_id() {
     let events =
@@ -692,36 +715,13 @@ router_settings: {{num_retries: 0}}",
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let mut request = chat_request();
-    request.insert("stream".to_owned(), Json::Bool(true));
-    let answer = router.acompletion(request, None, None).await.unwrap();
-    assert_bedrock_stream(answer).await;
+    assert_bedrock_stream(&router).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
     let headers = sent.head.to_ascii_lowercase();
     assert!(headers.contains("credential=file-access/"));
     assert!(headers.contains("/us-east-1/bedrock/aws4_request"));
     assert!(headers.contains("x-amz-security-token: file-token"));
-}
-
-async fn assert_bedrock_stream(answer: AsyncAnswer) {
-    let AsyncAnswer::Stream(mut stream) = answer else {
-        panic!("expected a streamed Bedrock answer")
-    };
-    assert_eq!(
-        stream.hidden_params()["model_id"],
-        Json::Text("shared".to_owned())
-    );
-    let mut chunks = Vec::new();
-    while let Some(chunk) = stream.next_chunk().await.unwrap() {
-        chunks.push(chunk);
-    }
-    stream.close().await;
-    assert!(
-        serde_json::to_string(&chunks)
-            .unwrap()
-            .contains("bedrock-stream")
-    );
 }
 
 #[tokio::test]
