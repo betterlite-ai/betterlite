@@ -229,7 +229,6 @@ fn tracker(
     }
 }
 
-// A configured URL without a startup store can no longer be recovered by opening a second pool.
 pub(crate) fn cli_writer_store(state: &Arc<ServerState>) -> Option<Arc<PostgresStore>> {
     if state.shared.db.is_none() && state.config.sections.database_urls.config_url.is_some() {
         tracing::warn!("the configured database has no startup writer");

@@ -185,7 +185,6 @@ where
     }
 }
 
-// get_secret's AWS branch reads with the handler's defaults: no optional params and no timeout
 impl<Resolver, Transport> AwsSecretsManagerClient for AwsSecretsManager<Resolver, Transport>
 where
     Resolver: CredentialResolver + Sync,

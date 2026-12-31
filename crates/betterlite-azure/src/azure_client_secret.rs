@@ -116,7 +116,6 @@ pub trait SecretResolver: Sync {
     fn get_secret_str(&self, reference: &str) -> impl Future<Output = Option<SecretString>> + Send;
 }
 
-// The SDK reads only prepared values while holding its synchronous provider cache.
 #[derive(Default)]
 pub struct SecretSnapshot(BTreeMap<String, SecretString>);
 

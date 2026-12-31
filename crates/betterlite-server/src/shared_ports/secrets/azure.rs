@@ -214,7 +214,6 @@ impl AzureOidcTokens for ProductionAzureTokens {
         };
         let owned_scope = scope.to_owned();
         Box::pin(async move {
-            // the grants block on their transports, so the provider runs on the blocking pool over this runtime's handle
             let handle = Handle::current();
             let mut tasks = JoinSet::new();
             tasks.spawn_blocking(move || tokens.fetch(handle, &owned_scope));

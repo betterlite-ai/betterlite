@@ -23,7 +23,6 @@ pub(super) struct Workers {
     pub(super) slots: Arc<Semaphore>,
 }
 
-// Bind the deadline to each poll so both secret ports can reject late results.
 pub(super) struct CredentialBudget {
     deadline: Instant,
     stop: CancellationToken,
