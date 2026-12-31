@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,9 +15,11 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
 use crate::app::inference::router_calls::realtime_executors::tests::{
-    add_live, assert_provider_cooldown, configured, limited_attempts, retry_upstream,
+    add_live, assert_header_order, assert_provider_cooldown, configured, header_deployment,
+    limited_attempts, retry_upstream, signed_config,
 };
 use crate::cache_settings_read::route::stored_cipher;
+use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
 
 async fn offer(state: &Arc<ServerState>, model: &str, body: Body) -> Response {
@@ -101,6 +104,40 @@ async fn router_unknown_webrtc_model(#[case] offer_bytes: &'static [u8]) {
     let body = str::from_utf8(&bytes).unwrap();
     assert!(body.contains("invalid_request_error"), "{body}");
     assert!(body.contains("unknown"), "{body}");
+}
+
+#[tokio::test]
+async fn router_webrtc_preserves_case_variant_headers() {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/sdp")], "answer"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = configured("127.0.0.1:1".parse().unwrap());
+    header_deployment(&state, upstream.address);
+    let response = offer(&state, "fresh", Body::from("v=0\r\n")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_header_order(&upstream.finish().unwrap());
+}
+
+#[tokio::test]
+async fn router_direct_webrtc_rejects_an_unresolvable_legacy_token_model() {
+    let config = signed_config("model_list: []\n");
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    shared.cli.user_model = Some(String::from("openai/gpt-realtime"));
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    assert!(state.shared.router.get().is_none());
+    let response = offer(&state, "unknown-direct-model", Body::from("v=0\r\n")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body = str::from_utf8(&bytes).unwrap();
+    assert!(body.contains("invalid_request_error"), "{body}");
+    assert!(body.contains("unknown-direct-model"), "{body}");
+    assert!(body.contains("LLM Provider"), "{body}");
 }
 
 #[tokio::test]

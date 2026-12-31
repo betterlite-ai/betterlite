@@ -15,8 +15,10 @@ use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use rstest::rstest;
 use secrecy::SecretString;
 use tempfile::NamedTempFile;
+use tokio::time::timeout;
 use tracing::subscriber::with_default;
 
 use super::super::tests::{answering_upstream, failing_upstream, fallback_config, installed};
@@ -47,7 +49,7 @@ router_settings:
     signed_config(&source)
 }
 
-fn signed_config(source: &str) -> Config {
+pub(crate) fn signed_config(source: &str) -> Config {
     let mut config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -71,6 +73,35 @@ pub(crate) fn add_live(state: &ServerState, address: SocketAddr, model: &str) {
     add_deployment(state, serde_json::from_str(&params).unwrap());
 }
 
+pub(crate) fn header_deployment(state: &ServerState, address: SocketAddr) {
+    let params = format!(
+        r#"{{
+            "model":"openai/gpt-realtime",
+            "api_key":"deployment-key",
+            "api_base":"http://{address}",
+            "extra_headers":{{
+                "x-tenant":"first",
+                "X-Tenant":"second",
+                "authorization":"additional",
+                "Authorization":"Bearer override"
+            }}
+        }}"#
+    );
+    add_deployment(state, serde_json::from_str(&params).unwrap());
+}
+
+pub(crate) fn assert_header_order(request: &Request) {
+    let headers = request.head.to_ascii_lowercase();
+    let values = |name: &str| {
+        headers
+            .lines()
+            .filter_map(|line| line.strip_prefix(name))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("x-tenant: "), ["first", "second"]);
+    assert_eq!(values("authorization: "), ["bearer override", "additional"]);
+}
+
 pub(crate) fn add_deployment(state: &ServerState, params: JsonObject) {
     upsert(
         &state.shared.router,
@@ -87,12 +118,61 @@ pub(crate) fn retry_upstream(media: &str, body: &str) -> Serving<Vec<Request>> {
     serve_each(vec![
         reply(
             "500 Internal Server Error",
-            &[("content-type", "application/json")],
+            &[("content-type", "application/json"), ("Retry-After", "37")],
             r#"{"error":{"message":"retry"}}"#,
         ),
         reply("200 OK", &[("content-type", media)], body),
     ])
     .unwrap()
+}
+
+#[rstest]
+#[case::secret("acreate_realtime_client_secret", r#""session":{}"#, "num_retries: 1")]
+#[case::transcription(
+    "acreate_realtime_transcription_session",
+    r#""transcription_session":{}"#,
+    "litellm_credential_name: retry"
+)]
+#[case::webrtc(
+    "arealtime_calls",
+    r#""sdp_body":"dj0wDQo=","openai_ephemeral_key":"ephemeral""#,
+    "num_retries: 1"
+)]
+#[tokio::test]
+async fn merged_attempt_retries_override_zero_without_waiting_for_provider_cooldown(
+    #[case] route: &'static str,
+    #[case] payload: &str,
+    #[case] setting: &str,
+) {
+    let upstream = retry_upstream("application/json", "{}");
+    let source = format!(
+        "model_list:
+  - model_name: voice
+    litellm_params:
+      model: openai/gpt-realtime
+      api_key: configured-key
+      api_base: http://{}
+      {setting}
+router_settings:
+  retry_after: 0
+  num_retries: 0
+",
+        upstream.address
+    );
+    let server = installed(&source);
+    let item = serde_json::from_str(
+        r#"{"credential_name":"retry","credential_info":{},"credential_values":{"num_retries":1}}"#,
+    )
+    .unwrap();
+    server.shared.credentials.upsert_credentials(vec![item]);
+    let fields = serde_json::from_str(&format!(r#"{{"model":"voice",{payload}}}"#)).unwrap();
+    let call = realtime::send(&server, route, &fields, None);
+    let answer = timeout(Duration::from_secs(10), call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
 #[tokio::test]

@@ -39,7 +39,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
 use crate::app::inference::router_calls::realtime_executors::tests::{
-    add_live, assert_provider_cooldown, configured, limited_attempts, retry_upstream,
+    add_live, assert_header_order, assert_provider_cooldown, configured, header_deployment,
+    limited_attempts, retry_upstream,
 };
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
@@ -347,6 +348,23 @@ async fn request_session(server: &Arc<ServerState>, path: &str, model: &str) -> 
 }
 
 const SECRET_REPLY: &str = r#"{"value":"temporary","expires_at":1234}"#;
+
+#[rstest]
+#[case::secret(CLIENT_SECRETS_PATH, SECRET_REPLY)]
+#[case::transcription(TRANSCRIPTION_SESSIONS_PATH, r#"{"id":"transcribed"}"#)]
+#[tokio::test]
+async fn router_session_preserves_case_variant_headers(#[case] path: &str, #[case] body: &str) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let server = configured("127.0.0.1:1".parse().unwrap());
+    header_deployment(&server, upstream.address);
+    let (status, _) = request_session(&server, path, "fresh").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_header_order(&upstream.finish().unwrap());
+}
 
 #[rstest]
 #[case::secret(CLIENT_SECRETS_PATH)]
