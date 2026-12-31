@@ -106,10 +106,11 @@ async fn runtime_stop_on_background_close_drains_messages_before_streams() {
 // LiteLLM's float(os.getenv("MAX_TIME_TO_CLEAR_QUEUE", 5.0)) raises at import, so the proxy never serves on a bad value
 #[rstest]
 #[case::unset(None, true)]
+#[case::empty(Some(""), true)]
 #[case::seconds(Some("2.5"), true)]
 #[case::not_a_number(Some("soon"), false)]
 #[tokio::test]
-async fn startup_builds_the_runtime_or_names_the_bad_clear_queue(
+async fn runtime_stop_startup_validates_the_drain_timeout(
     #[case] value: Option<&str>,
     #[case] starts: bool,
 ) {
