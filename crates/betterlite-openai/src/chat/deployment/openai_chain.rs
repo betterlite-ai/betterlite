@@ -1,26 +1,25 @@
 use betterlite_config::types::LiteLlmParams;
 use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
-use betterlite_models::resolution::{ResolutionContext, ResolutionError, ResolutionRequest};
+use betterlite_models::provider_defaults_a::error::ProviderDefaultsError;
+use betterlite_models::resolution::{
+    ResolutionContext, ResolutionError, ResolutionRequest, resolve,
+};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::provider::{Resolved, resolved_provider};
-use super::{OPENAI_API_BASE, OpenAiDefaults};
+use super::{OPENAI_API_BASE, OpenAiDefaults, Provider};
 
-mod snapshot;
+pub struct Selection(pub(super) Resolved);
 
-const ORGANIZATION: &str = "OPENAI_ORGANIZATION";
-
-// Metadata and decision clients need the original map. A managed call supplies only this provider's reads.
 pub trait DeploymentContext {
     fn environment(&self) -> &dyn EnvironmentLookup;
 
-    fn with_provider<T, F>(
+    fn provider(
         &self,
-        request: &ResolutionRequest<'_>,
-        select: F,
-    ) -> Result<T, ResolutionError>
-    where
-        F: FnOnce(&ResolutionContext<'_>) -> Result<T, ResolutionError>;
+        model: &str,
+        declared: Option<&str>,
+        params: &LiteLlmParams,
+    ) -> Result<Selection, ResolutionError>;
 }
 
 impl DeploymentContext for ResolutionContext<'_> {
@@ -28,36 +27,65 @@ impl DeploymentContext for ResolutionContext<'_> {
         self.environment
     }
 
-    fn with_provider<T, F>(
+    fn provider(
         &self,
-        _request: &ResolutionRequest<'_>,
-        select: F,
-    ) -> Result<T, ResolutionError>
-    where
-        F: FnOnce(&ResolutionContext<'_>) -> Result<T, ResolutionError>,
-    {
-        select(self)
+        model: &str,
+        declared: Option<&str>,
+        params: &LiteLlmParams,
+    ) -> Result<Selection, ResolutionError> {
+        resolved_provider(model, declared, params, self).map(Selection)
     }
 }
 
-pub(super) fn provider<C>(
-    model: &str,
-    custom_llm_provider: Option<&str>,
-    params: &LiteLlmParams,
-    context: &C,
-) -> Result<Resolved, ResolutionError>
-where
-    C: DeploymentContext,
-{
-    let request = ResolutionRequest {
-        model,
-        custom_llm_provider,
-        api_base: params.api_base.as_deref(),
-        api_key: params.api_key.as_ref(),
-    };
-    context.with_provider(&request, |inputs| {
-        resolved_provider(model, custom_llm_provider, params, inputs)
-    })
+impl DeploymentContext for ResolutionContext<'_, dyn EnvironmentLookup + '_> {
+    fn environment(&self) -> &dyn EnvironmentLookup {
+        self.environment
+    }
+
+    fn provider(
+        &self,
+        model: &str,
+        declared: Option<&str>,
+        params: &LiteLlmParams,
+    ) -> Result<Selection, ResolutionError> {
+        let request = ResolutionRequest {
+            model,
+            custom_llm_provider: declared,
+            api_base: params.api_base.as_deref(),
+            api_key: params.api_key.as_ref(),
+        };
+        let mut selected = Resolved {
+            provider: Provider::Unsupported {
+                model: model.to_owned(),
+            },
+            openai_chain: false,
+            api_key: params.api_key.clone(),
+            api_base: params.api_base.clone(),
+        };
+        let resolved = match resolve(&request, self) {
+            Ok(found) => found,
+            Err(ResolutionError::DefaultsA {
+                source: ProviderDefaultsError::MissingMantleEndpoint,
+            }) => return Ok(Selection(selected)),
+            Err(error) => return Err(error),
+        };
+        let slug = resolved.provider.slug();
+        selected.openai_chain =
+            matches!(slug, "openai" | "text-completion-openai" | "litellm_proxy");
+        selected.api_key = resolved.api_key.or(selected.api_key);
+        selected.api_base = resolved.api_base.or(selected.api_base);
+        // The adapter reads the slug from the stored model, even when only the endpoint identified it.
+        if slug == "openai" {
+            selected.provider = Provider::OpenAi {
+                model: resolved.model,
+            };
+        } else if declared != Some(slug) && !model.starts_with(&format!("{slug}/")) {
+            selected.provider = Provider::Unsupported {
+                model: format!("{slug}/{}", resolved.model),
+            };
+        }
+        Ok(Selection(selected))
+    }
 }
 
 pub(super) fn apply(
@@ -75,7 +103,7 @@ pub(super) fn apply(
     );
     let organization = defaults.organization.clone().or_else(|| {
         environment
-            .lookup(ORGANIZATION)
+            .lookup("OPENAI_ORGANIZATION")
             .filter(|value| !value.is_empty())
     });
     resolved.api_key = defaults.key(resolved.api_key.take(), environment);
@@ -116,8 +144,7 @@ impl OpenAiDefaults {
             return Some(key.clone());
         }
         environment
-            .lookup("OPENAI_API_KEY")
-            .filter(|value| !value.is_empty())
-            .map(SecretString::from)
+            .secret("OPENAI_API_KEY")
+            .filter(|value| !value.expose_secret().is_empty())
     }
 }

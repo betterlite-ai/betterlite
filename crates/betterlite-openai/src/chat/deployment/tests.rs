@@ -264,28 +264,6 @@ impl EnvironmentLookup for Variables {
 }
 
 #[test]
-fn openai_chain_row_key_still_reads_both_bases_and_the_organization() {
-    let mut vars = Variables::default();
-    vars.values
-        .insert("OPENAI_BASE_URL".to_owned(), String::new());
-    vars.values
-        .insert("OPENAI_API_BASE".to_owned(), "https://second/v1".to_owned());
-    let resolved = resolved_with(
-        "{model_name: g, litellm_params: {model: openai/m, api_key: own}}",
-        &OpenAiDefaults::default(),
-        None,
-        &vars,
-    );
-    assert_eq!(resolved.api_base, "https://second/v1");
-    assert_eq!(resolved.api_key.unwrap().expose_secret(), "own");
-    assert!(resolved.organization.is_none());
-    assert_eq!(
-        vars.asked.into_inner().unwrap(),
-        ["OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_ORGANIZATION"]
-    );
-}
-
-#[test]
 fn openai_chain_settings_stop_all_three_reads() {
     let vars = Variables::default();
     let mut settings = defaults();
@@ -302,111 +280,53 @@ fn openai_chain_settings_stop_all_three_reads() {
     assert!(vars.asked.into_inner().unwrap().is_empty());
 }
 
-#[test]
-fn openai_chain_reads_organization_with_explicit_key_and_base() {
-    let mut vars = Variables::default();
-    vars.values
-        .insert("OPENAI_ORGANIZATION".to_owned(), "team".to_owned());
-    let resolved = resolved_with(
-        "{model_name: g, litellm_params: {model: openai/m, api_key: own, api_base: 'https://own/v1'}}",
-        &OpenAiDefaults::default(),
-        None,
-        &vars,
-    );
-    assert_eq!(resolved.organization.as_deref(), Some("team"));
-    assert_eq!(resolved.api_base, "https://own/v1");
-    assert_eq!(vars.asked.into_inner().unwrap(), ["OPENAI_ORGANIZATION"]);
-}
-
-#[test]
-fn openai_chain_first_base_stops_before_api_base() {
-    let mut vars = Variables::default();
-    vars.values
-        .insert("OPENAI_BASE_URL".to_owned(), "https://first/v1".to_owned());
-    vars.values
-        .insert("OPENAI_API_KEY".to_owned(), "managed".to_owned());
-    let resolved = resolved_with(
-        "{model_name: g, litellm_params: {model: openai/m}}",
-        &OpenAiDefaults::default(),
-        None,
-        &vars,
-    );
-    assert_eq!(resolved.api_base, "https://first/v1");
-    assert_eq!(resolved.api_key.unwrap().expose_secret(), "managed");
-    assert_eq!(
-        vars.asked.into_inner().unwrap(),
-        ["OPENAI_BASE_URL", "OPENAI_ORGANIZATION", "OPENAI_API_KEY"]
-    );
-}
-
-#[test]
-fn openai_chain_provider_values_precede_fallbacks() {
-    let mut vars = Variables::default();
-    vars.values.insert(
-        "LITELLM_PROXY_API_BASE".to_owned(),
-        "https://proxy/v1".to_owned(),
-    );
-    vars.values
-        .insert("LITELLM_PROXY_API_KEY".to_owned(), "proxy".to_owned());
-    let resolved = resolved_with(
-        "{model_name: g, litellm_params: {model: litellm_proxy/m}}",
-        &OpenAiDefaults::default(),
-        None,
-        &vars,
-    );
-    assert_eq!(resolved.api_base, "https://proxy/v1");
-    assert_eq!(resolved.api_key.unwrap().expose_secret(), "proxy");
-    assert_eq!(
-        vars.asked.into_inner().unwrap(),
-        [
-            "LITELLM_PROXY_API_BASE",
-            "LITELLM_PROXY_API_KEY",
-            "OPENAI_ORGANIZATION"
-        ]
-    );
-}
-
-#[test]
-fn openai_chain_empty_answers_leave_the_key_and_organization_unset() {
+#[rstest]
+#[case::row_key("openai/m, api_key: own",
+    &[("OPENAI_BASE_URL", ""), ("OPENAI_API_BASE", "https://second/v1")],
+    ("https://second/v1", Some("own"), None),
+    &["OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_ORGANIZATION"])]
+#[case::organization("openai/m, api_key: own, api_base: 'https://own/v1'",
+    &[("OPENAI_ORGANIZATION", "team")], ("https://own/v1", Some("own"), Some("team")),
+    &["OPENAI_ORGANIZATION"])]
+#[case::first_base("openai/m",
+    &[("OPENAI_BASE_URL", "https://first/v1"), ("OPENAI_API_KEY", "managed")],
+    ("https://first/v1", Some("managed"), None),
+    &["OPENAI_BASE_URL", "OPENAI_ORGANIZATION", "OPENAI_API_KEY"])]
+#[case::provider_defaults("litellm_proxy/m",
+    &[("LITELLM_PROXY_API_BASE", "https://proxy/v1"), ("LITELLM_PROXY_API_KEY", "proxy")],
+    ("https://proxy/v1", Some("proxy"), None),
+    &["LITELLM_PROXY_API_BASE", "LITELLM_PROXY_API_KEY", "OPENAI_ORGANIZATION"])]
+#[case::empty("openai/m",
+    &[("OPENAI_API_KEY", ""), ("OPENAI_ORGANIZATION", ""), ("OPENAI_API_BASE", "")],
+    ("https://api.openai.com/v1", None, None),
+    &["OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_ORGANIZATION", "OPENAI_API_KEY"])]
+#[case::explicit_endpoint("user-model, api_base: 'https://api.groq.com/openai/v1', api_key: own",
+    &[], ("https://api.groq.com/openai/v1", Some("own"), None), &[])]
+fn openai_chain_lookup_order(
+    #[case] params: &str,
+    #[case] values: &[(&str, &str)],
+    #[case] expected: (&str, Option<&str>, Option<&str>),
+    #[case] names: &[&str],
+) {
     let vars = Variables {
         asked: Mutex::default(),
-        values: BTreeMap::from([
-            ("OPENAI_API_KEY".to_owned(), String::new()),
-            ("OPENAI_ORGANIZATION".to_owned(), String::new()),
-            ("OPENAI_API_BASE".to_owned(), String::new()),
-        ]),
+        values: values
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
     };
-    let resolved = resolved_with(
-        "{model_name: g, litellm_params: {model: openai/m}}",
-        &OpenAiDefaults::default(),
-        None,
-        &vars,
-    );
-    assert_eq!(resolved.api_base, "https://api.openai.com/v1");
-    assert!(resolved.api_key.is_none());
-    assert!(resolved.organization.is_none());
+    let entry = format!("{{model_name: g, litellm_params: {{model: {params}}}}}");
+    let resolved = resolved_with(&entry, &OpenAiDefaults::default(), None, &vars);
+    let key = resolved.api_key.as_ref().map(ExposeSecret::expose_secret);
     assert_eq!(
-        vars.asked.into_inner().unwrap(),
-        [
-            "OPENAI_BASE_URL",
-            "OPENAI_API_BASE",
-            "OPENAI_ORGANIZATION",
-            "OPENAI_API_KEY"
-        ]
+        (
+            resolved.api_base.as_str(),
+            key,
+            resolved.organization.as_deref()
+        ),
+        expected
     );
-}
-
-#[test]
-fn openai_chain_explicit_credentials_skip_endpoint_keys() {
-    let vars = Variables::default();
-    let resolved = resolved_with(
-        "{model_name: g, litellm_params: {model: user-model, api_base: 'https://api.groq.com/openai/v1', api_key: own}}",
-        &OpenAiDefaults::default(),
-        None,
-        &vars,
-    );
-    assert_eq!(resolved.api_key.unwrap().expose_secret(), "own");
-    assert!(vars.asked.into_inner().unwrap().is_empty());
+    assert_eq!(vars.asked.into_inner().unwrap(), names);
 }
 
 fn resolved_with(

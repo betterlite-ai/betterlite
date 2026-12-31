@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::time::{Duration, TryFromFloatSecsError};
 
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
@@ -67,7 +68,7 @@ pub struct OpenAiDefaults {
     pub global_drop_params: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[rustfmt::skip]
 pub struct ChatDeployment {
     pub model_group: String,
@@ -98,6 +99,17 @@ pub struct ChatDeployment {
     pub request_params: DeploymentRequestParams,
     // litellm_params.use_xai_oauth, kept only on an xAI or Mistral deployment so no other provider body carries it
     pub use_xai_oauth: bool,
+}
+
+// Managed bases can carry URL credentials in either the authority or the query.
+impl Debug for ChatDeployment {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+        formatter
+            .debug_struct("ChatDeployment")
+            .field("model_group", &self.model_group)
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ChatDeployment {
@@ -134,7 +146,7 @@ impl ChatDeployment {
         let params = &deployment.litellm_params;
         let model_name = &deployment.model_name;
         let litellm_model = params.model.clone().unwrap_or_default();
-        let mut resolved = openai_chain::provider(&litellm_model, custom_llm_provider, params, context)?;
+        let mut resolved = context.provider(&litellm_model, custom_llm_provider, params)?.0;
         let organization = openai_chain::apply(&mut resolved, defaults, context.environment());
         let written = resolved.api_base.as_deref().filter(|base| !base.is_empty());
         let (seconds, wait) = timeout(params.timeout, defaults, model_name)?;
