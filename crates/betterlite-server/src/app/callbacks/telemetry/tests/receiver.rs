@@ -1,123 +1,19 @@
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-
-use async_trait::async_trait;
+use super::super::fixtures::{CountingReceiver, QUERY_ANSWER};
+use crate::routes::tests::{executor_and_shared, router};
+use crate::state::ServerState;
+use crate::tracing_routes::access::AccessError;
+use crate::tracing_routes::receiver::TraceRuntime;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_logging::otlp_response::encode_otlp_response;
-use betterlite_logging::trace_types::{SpanDetail, SpanErrorPage, Trace, TracePage, TraceScope};
-use betterlite_tracing::storage::trace_store::SpanErrorTarget;
 use rstest::rstest;
-use secrecy::SecretString;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tower::ServiceExt as _;
-
-use crate::routes::tests::{executor_and_shared, router};
-use crate::state::ServerState;
-use crate::tracing_routes::access::{AccessError, Tenant};
-use crate::tracing_routes::query::{QueryRunError, QueryScope, TraceQueryStore};
-use crate::tracing_routes::receiver::{IngestError, TraceReadError, TraceRuntime};
-
 const MASTER_CONFIG: &str = "general_settings:\n  master_key: sk-master\n";
-const QUERY_ANSWER: &str = r#"{"rows":[]}"#;
-
-#[derive(Default)]
-struct RecordedQueries {
-    sql: Mutex<Vec<String>>,
-}
-
-#[async_trait]
-impl TraceQueryStore for RecordedQueries {
-    async fn query_sql(
-        &self,
-        sql: &str,
-        _scope: &QueryScope,
-        _secret: &SecretString,
-    ) -> Result<String, QueryRunError> {
-        let mut seen = self.sql.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.push(sql.to_owned());
-        Ok(QUERY_ANSWER.to_owned())
-    }
-
-    async fn query_help(
-        &self,
-        _scope: &QueryScope,
-        _secret: &SecretString,
-    ) -> Result<String, QueryRunError> {
-        Ok(QUERY_ANSWER.to_owned())
-    }
-}
-
-// a working receiver the lifespan would start, so the test sees what the routes hand it
-#[derive(Default)]
-struct CountingReceiver {
-    ingests: AtomicUsize,
-    traces: Mutex<Vec<String>>,
-    queries: Arc<RecordedQueries>,
-}
-
-#[async_trait]
-impl TraceRuntime for CountingReceiver {
-    async fn ingest(
-        &self,
-        _body: Body,
-        _content_type: Option<&str>,
-        _content_encoding: Option<&str>,
-        _tenant: &Tenant,
-    ) -> Result<usize, IngestError> {
-        self.ingests.fetch_add(1, Ordering::SeqCst);
-        Ok(0)
-    }
-
-    async fn list_traces(
-        &self,
-        _scope: &TraceScope,
-        _window: (i64, i64),
-        _cursor: Option<&str>,
-    ) -> Result<TracePage, TraceReadError> {
-        Ok(TracePage {
-            data: Vec::new(),
-            next_cursor: None,
-        })
-    }
-
-    async fn get_trace(
-        &self,
-        trace_id: &str,
-        _scope: &TraceScope,
-        _trace_ref: &str,
-    ) -> Result<Option<Trace>, TraceReadError> {
-        let mut seen = self.traces.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.push(trace_id.to_owned());
-        Ok(None)
-    }
-
-    async fn get_span(
-        &self,
-        _: &str,
-        _: &str,
-        _: &TraceScope,
-        _: &str,
-    ) -> Result<Option<SpanDetail>, TraceReadError> {
-        Ok(None)
-    }
-
-    async fn get_span_error(
-        &self,
-        _target: SpanErrorTarget<'_>,
-        _scope: &TraceScope,
-        _cursor: Option<&str>,
-    ) -> Result<Option<SpanErrorPage>, TraceReadError> {
-        Ok(None)
-    }
-
-    fn query_store(&self) -> Arc<dyn TraceQueryStore> {
-        Arc::<RecordedQueries>::clone(&self.queries)
-    }
-}
-
 struct Reply {
     status: StatusCode,
     content_type: Option<HeaderValue>,
@@ -235,14 +131,16 @@ async fn an_injected_receiver_serves_ingest_reads_and_queries() {
 }
 
 #[rstest]
-#[case::list(Method::GET)]
-#[case::ingest(Method::POST)]
+#[case::list(Method::GET, "/traces")]
+#[case::openai(Method::GET, "/openai/v1/traces")]
+#[case::vendor(Method::POST, "/anthropic/v1/traces")]
+#[case::ingest(Method::POST, "/traces")]
 #[tokio::test]
-async fn the_unversioned_trace_path_is_not_found(#[case] method: Method) {
+async fn trace_aliases_are_absent(#[case] method: Method, #[case] path: &str) {
     let reply = send(
         application(MASTER_CONFIG, None),
         method,
-        "/traces",
+        path,
         "application/json",
         "{}",
     )

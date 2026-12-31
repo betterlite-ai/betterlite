@@ -236,7 +236,7 @@ impl Booting<'_, '_> {
             model_info,
             scheduler: self.registration.scheduler.clone(),
             heartbeat: self.registration.heartbeat.clone(),
-            tracing: self.runner.tracing().await?,
+            tracing: self.runner.tracing(shared).await?,
             jwt_handler,
             deployment_sync: Arc::clone(&model_sync.deployment_sync),
             config_workers: Arc::clone(&loaded.config_workers),

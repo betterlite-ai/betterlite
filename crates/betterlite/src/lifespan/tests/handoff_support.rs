@@ -14,6 +14,7 @@ use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::shared_state::shared_from_startup;
 use betterlite_server::state::ServerState;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tempfile::TempDir;
@@ -96,6 +97,7 @@ pub(crate) enum Extra {
     Tracked,
     LegacyLimiter,
     LateFailure,
+    Tracing,
 }
 
 pub(crate) struct HandoffSetup<'setup> {
@@ -148,6 +150,9 @@ fn stage_extras(harness: &mut Harness, extras: &[Extra]) {
         harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
         harness.startup.buffer_redis = Answer::Yes;
     }
+    if extras.contains(&Extra::Tracing) {
+        harness.startup.tracing = Answer::Yes;
+    }
     if extras.contains(&Extra::Usage) {
         harness.startup.usage_redis = Answer::Yes;
     }
@@ -194,6 +199,11 @@ impl Handoff {
 
     pub(crate) fn started(&self) -> &Started {
         &self.startup.as_ref().unwrap().started
+    }
+
+    pub(crate) fn assert_trace_handoff(&self, receiver: &Arc<dyn TraceRuntime>) {
+        let recorded = &self.prepared.recording.receiver;
+        assert!(Arc::ptr_eq(recorded, receiver));
     }
 
     pub(crate) fn entries(&self) -> Vec<String> {

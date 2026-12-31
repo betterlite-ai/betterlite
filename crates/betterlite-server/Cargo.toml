@@ -72,6 +72,7 @@ betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-server-spend = { path = "../betterlite-server-spend" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+betterlite-tracing = { path = "../betterlite-tracing" }
 betterlite-transcribe = { path = "../betterlite-transcribe" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 betterlite-websearch = { path = "../betterlite-websearch" }
@@ -147,7 +148,6 @@ betterlite-server-ops = { path = "../betterlite-server-ops", features = ["testin
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
-betterlite-tracing = { path = "../betterlite-tracing" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 getrandom = "0.4.3"
 h2 = "0.4.20"

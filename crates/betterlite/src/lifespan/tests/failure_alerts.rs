@@ -6,6 +6,7 @@ use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_config::sections::settings::SettingsStore;
 use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::health::HealthFailure;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -15,6 +16,7 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use rust_decimal::Decimal;
+use std::sync::RwLock;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::yield_now;
 use tokio_util::sync::CancellationToken;
@@ -30,7 +32,7 @@ use crate::lifespan::config_load::audit::AuditInputs;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, StartupSteps, StepFuture,
-    StepResult, StepUnit, TracingSession, UsageRedisInputs,
+    StepResult, StepUnit, TraceStart, UsageRedisInputs,
 };
 use crate::lifespan::run_proxy;
 use crate::startup_checks::database_steps::OpenDatabase;
@@ -216,8 +218,12 @@ impl StartupSteps for ReportingStartup {
         self.inner.roi_scheduled_sync(scheduler, roi)
     }
 
-    fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
-        self.inner.start_tracing()
+    fn start_tracing<'run>(
+        &'run self,
+        config: &'run Config,
+        callbacks: &'run Arc<RwLock<CallbackRegistry>>,
+    ) -> StepFuture<'run, Option<TraceStart>> {
+        self.inner.start_tracing(config, callbacks)
     }
 }
 

@@ -1,3 +1,6 @@
+#[cfg(any(test, feature = "testing"))]
+pub mod fixtures;
+pub mod receiver;
 mod tests;
 
 use std::collections::BTreeMap;

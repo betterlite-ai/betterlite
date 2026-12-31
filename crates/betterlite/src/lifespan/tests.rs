@@ -60,7 +60,7 @@ const BASE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
 const TTL_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  user_api_key_cache_ttl: 30\n";
 const TTL_FILE_CONFIG: &str =
     "general_settings:\n  master_key: sk-file\n  user_api_key_cache_ttl: 42\n";
-const TRACING_CONFIG: &str =
+pub(super) const TRACING_CONFIG: &str =
     "general_settings:\n  master_key: sk-test\n  tracing:\n    store: clickhouse\n";
 const WORKER_OBJECT: &str = r#"{"model": "gpt-cli", "alias": "cli", "api_version": "2024-01-01", "max_budget": 12.5, "telemetry": true}"#;
 
