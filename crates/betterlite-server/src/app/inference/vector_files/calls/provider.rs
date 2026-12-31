@@ -91,44 +91,50 @@ pub(super) struct Provider<'call> {
     pub(super) failure: OnceCell<BaseLlmException>,
 }
 
+impl Provider<'_> {
+    fn prepare<Output, Build>(&self, state: &Mutex<LoggingState>, build: Build) -> Output
+    where
+        Build: FnOnce(&mut LogContext<'_, '_>) -> Output,
+    {
+        SharedLog {
+            state,
+            redactor: &self.calls.redactor,
+        }
+        .with_log(build)
+    }
+}
+
 impl FileService for Provider<'_> {
     async fn file(&self, call: &FileCall<'_>) -> Result<Json, FileTransportError> {
-        let config = self.calls.configs.files_config();
         let deps = FileDeps {
-            config: &config,
+            config: &self.calls.configs.files_config(),
             source: self.source,
             supplied: None,
         };
-        let transport = call.transport();
-        let mut log = SharedLog {
-            state: call.logging,
-            redactor: &self.calls.redactor,
+        let request = self.prepare(call.logging, |log| {
+            files::prepare(&deps, call.mode, &call.transport(), log)
+        });
+        let result = match request {
+            Ok(prepared) => files::send(prepared).await,
+            Err(error) => Err(error),
         };
-        let prepared =
-            log.with_log(|context| files::prepare(&deps, call.mode, &transport, context))?;
-        files::send(prepared).await.inspect_err(|error| {
-            if let FileTransportError::Provider(original) = error {
-                drop(self.failure.set(original.clone()));
-            }
-        })
+        if let Err(FileTransportError::Provider(original)) = &result {
+            drop(self.failure.set(original.clone()));
+        }
+        result
     }
 }
 
 impl WriteService for Provider<'_> {
     async fn write(&self, call: &WriteCall<'_>) -> Result<Json, FileWriteError> {
-        let config = self.calls.configs.write_config();
         let deps = WriteDeps {
-            config: &config,
+            config: &self.calls.configs.write_config(),
             source: self.source,
             supplied: None,
         };
-        let transport = call.transport();
-        let mut log = SharedLog {
-            state: call.logging,
-            redactor: &self.calls.redactor,
-        };
-        let prepared =
-            log.with_log(|context| writes::prepare(&deps, call.mode, &transport, context))?;
+        let prepared = self.prepare(call.logging, |log| {
+            writes::prepare(&deps, call.mode, &call.transport(), log)
+        })?;
         writes::send(prepared).await
     }
 }

@@ -76,6 +76,10 @@ async fn unknown_fields_reach_sdk_kwargs(#[case] route: FileRoute) {
 #[case::attributes(FileRoute::Update, "attributes", Json::Null)]
 #[case::timeout(FileRoute::Delete, "timeout", Json::Text("soon".to_owned()))]
 #[case::credential(FileRoute::List, "litellm_credential_name", Json::Bool(true))]
+#[case::provider(FileRoute::Update, "custom_llm_provider", Json::Bool(false))]
+#[case::update_file(FileRoute::Update, "file_id", Json::Null)]
+#[case::query(FileRoute::List, "extra_query", Json::Bool(true))]
+#[case::body(FileRoute::Update, "extra_body", Json::List(Vec::new()))]
 #[tokio::test]
 async fn invalid_argument_names_the_field(
     #[case] route: FileRoute,
@@ -84,7 +88,8 @@ async fn invalid_argument_names_the_field(
 ) {
     let state = state_from(CONFIG, &BTreeMap::new());
     let mut args: RequestMap =
-        serde_json::from_str(r#"{"vector_store_id":"vs_a","file_id":"f"}"#).unwrap();
+        serde_json::from_str(r#"{"vector_store_id":"vs_a","file_id":"f","attributes":{}}"#)
+            .unwrap();
     args.insert(field.to_owned(), value);
     let error = Box::pin(VectorFileCalls::new(&state).call(route, &args, None))
         .await
