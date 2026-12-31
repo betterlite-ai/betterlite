@@ -18,7 +18,7 @@ use betterlite_server_passthrough::passthrough_deepgram_ws::{
 use betterlite_server_passthrough::passthrough_openai_routes::helpers::is_websocket_upgrade;
 use betterlite_server_passthrough::passthrough_openai_routes::router::OpenAiRouterDeps;
 use betterlite_server_passthrough::passthrough_openai_routes::socket::{
-    RouteSocket, SocketAuth, SocketRoute, SocketServePort as _,
+    RouteSocket, SocketAuth, SocketRoute, SocketServePort,
 };
 use betterlite_server_passthrough::passthrough_openai_routes::websocket::{
     OpenAiWebSocketDeps, openai_websocket_route,
@@ -180,17 +180,25 @@ async fn openai_endpoint(
     }
 }
 
-async fn serve_upgrade(deps: Arc<SocketRoutes>, request: Request, endpoint: String) -> Response {
+async fn serve_keyed(
+    sockets: &dyn SocketServePort,
+    request: Request,
+    route: SocketRoute,
+) -> Response {
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return unauthenticated();
     };
+    sockets
+        .serve(request, SocketAuth::Key(Box::new(key)), route)
+        .await
+}
+
+async fn serve_upgrade(deps: Arc<SocketRoutes>, request: Request, endpoint: String) -> Response {
     let sockets = Arc::clone(&deps.openai.sockets);
     let route: SocketRoute = Box::new(move |socket, served| {
         Box::pin(async move { openai_socket(&deps.openai, &endpoint, socket, served).await })
     });
-    sockets
-        .serve(request, SocketAuth::Key(Box::new(key)), route)
-        .await
+    serve_keyed(sockets.as_ref(), request, route).await
 }
 
 async fn openai_socket(
@@ -210,9 +218,6 @@ async fn openai_socket(
 
 // the key auth stage already checked the key against the model the listen query asks for
 async fn deepgram_listen(State(deps): State<Arc<SocketRoutes>>, request: Request) -> Response {
-    let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
-        return unauthenticated();
-    };
     let sockets = Arc::clone(&deps.openai.sockets);
     let route: SocketRoute = Box::new(move |socket, served| {
         Box::pin(async move {
@@ -226,9 +231,7 @@ async fn deepgram_listen(State(deps): State<Arc<SocketRoutes>>, request: Request
             deepgram_listen_route(socket, &listen).await
         })
     });
-    sockets
-        .serve(request, SocketAuth::Key(Box::new(key)), route)
-        .await
+    serve_keyed(sockets.as_ref(), request, route).await
 }
 
 // deepgram_listen_user_api_key_auth's answer, which the socket port hands over as the served key
