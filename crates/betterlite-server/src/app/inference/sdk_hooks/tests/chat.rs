@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,6 +18,7 @@ use betterlite_core::api::skills::wiring::request::SKILLS_STATE_KEY;
 use betterlite_core::routes::CallType;
 use betterlite_http_fixture::{reply::reply as fixture_reply, server::serve};
 use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Object;
@@ -188,6 +189,7 @@ async fn empty_chat_preserves_the_tool() {
 
 pub(super) struct Probe {
     pub(super) gates: AtomicUsize,
+    logging: OnceLock<Arc<Mutex<LoggingState>>>,
     depths: Mutex<Vec<Option<Json>>>,
     successes: AtomicUsize,
     remove: Option<Slot>,
@@ -259,6 +261,9 @@ impl DeploymentHook for Probe {
                 .unwrap()
                 .replace("probe", None)
                 .unwrap();
+        }
+        if let Some(state) = self.logging.get() {
+            assert_eq!(state.lock().unwrap().stream, Some(true));
         }
         self.successes.fetch_add(1, Ordering::SeqCst);
         if matches!(self.mode, Mode::Stream) {
@@ -332,6 +337,7 @@ impl AgenticCallback for Probe {
 pub(super) fn probe(state: &ServerState, mode: Mode) -> Arc<Probe> {
     let callback = Arc::new(Probe {
         gates: AtomicUsize::new(0),
+        logging: OnceLock::new(),
         depths: Mutex::default(),
         successes: AtomicUsize::new(0),
         remove: matches!(mode, Mode::Follow | Mode::Messages | Mode::Skills)
@@ -640,13 +646,16 @@ async fn chat_trusted_skill_state() {
 #[tokio::test]
 async fn stream_logging_follows_hooks() {
     let test = fixture(Status::OK).await;
-    probe(&test.state, Mode::Stream);
+    let callback = probe(&test.state, Mode::Stream);
     let mut attempt = prepared(&test.state);
     attempt.request.stream = true;
     let mut row = test.state.executor.deployments[0].clone();
     select(&mut attempt, &mut row).await.unwrap();
     let step = attempt.stepped.as_ref().unwrap();
     let sdk = step.sdk.as_ref().unwrap();
+    callback
+        .logging
+        .get_or_init(|| Arc::clone(&step.hooked.logging));
     assert_eq!(step.hooked.logging.lock().unwrap().stream, Some(false));
     let answer = sdk
         .gateway

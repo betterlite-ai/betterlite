@@ -6,6 +6,7 @@ use betterlite_core::api::response_chat_dispatch::{
     error::BridgeStreamError, input::StreamStamps, port::TypedChunkStream as _, stream::MockStream,
 };
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::api::skills::wiring::request::SKILLS_STATE_KEY as SKILLS;
 use betterlite_core::operation::chat::{ChatCompletionAnswer, ChatResult, ChatStreamAnswer};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -51,8 +52,6 @@ pub(crate) struct Selected {
     pub(crate) request: RequestMap,
     pub(crate) cache_data: Object,
 }
-
-const SKILLS: &str = "_litellm_skills_state";
 
 pub(crate) async fn select(
     prepared: &mut PreparedChat,

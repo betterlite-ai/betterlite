@@ -108,8 +108,8 @@ impl GatewayContinuation {
                 Ok(CallOutcome::Response(answer))
             }
             Ok(mut other @ (CallOutcome::ChatStream(_) | CallOutcome::ResponsesStream(_))) => {
-                run_success_hook_on_stream(hooks, &mut other, request, CALL).await?;
                 self.sync_stream(true);
+                run_success_hook_on_stream(hooks, &mut other, request, CALL).await?;
                 Ok(other)
             }
         }
