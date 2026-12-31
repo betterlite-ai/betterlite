@@ -36,6 +36,7 @@ use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_e
 use betterlite_redact::secret::Redactor;
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
+use bytes::Bytes;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
 
@@ -122,9 +123,8 @@ fn events(
     log: RequestLog,
 ) -> BoxStream<'static, Result<StreamItem, StreamFailure>> {
     let CreateLive { setup, mut source } = live;
-    let source_key = context
-        .as_ref()
-        .and_then(|caller| caller.principal.source_key.0.as_ref());
+    let auth = context.as_ref();
+    let source_key = auth.and_then(|caller| caller.principal.source_key.0.as_ref());
     let tool_calls = request_tool_calls(&server, source_key);
     let cost = StreamCost::new(&server, &setup, counter, tool_calls);
     async_stream::stream! {
@@ -141,6 +141,10 @@ fn events(
                 Err(error) => { broken = match error { SourceFailure::Transport(transport) if terminal && transport.is_transport() => None, SourceFailure::Transport(transport) => Some(transport.message), SourceFailure::Decode(text) => Some(text) }; break; }
             };
             if bytes == b"[DONE]" { break; }
+            if log.attempts.state.lock().await.whole {
+                yield Ok(StreamItem::Bytes(Bytes::from(bytes)));
+                return;
+            }
             let (mut fields, event_terminal) = match provider_event(&bytes, &setup.custom_llm_provider) {
                 Ok(decoded) => decoded,
                 Err(error) => { broken = Some(error.to_string()); break; }
@@ -169,6 +173,9 @@ async fn logged_failure(
     message: String,
     redactor: &Redactor,
 ) -> StreamFailure {
+    if let Some(failure) = log.attempts.state.lock().await.failure.take() {
+        return failure;
+    }
     log_failure(log, state, &message, redactor).await;
     StreamFailure {
         message,

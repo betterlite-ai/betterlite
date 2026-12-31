@@ -1,11 +1,11 @@
-use super::{Attempts, CALL_TYPE, processing::text};
+use super::{Attempts, processing::text};
 use crate::app::inference::router_routing::{failure::stream_failure, take_hidden_params};
-use crate::sse_data_generator::types::ItemStream;
-use crate::stream_chunks::StreamItem;
+use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
+use crate::{sse_data_generator::types::ItemStream, stream_chunks::StreamItem};
 use async_trait::async_trait;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_router::responses_stream_fallback::continuation::continuation_input;
-use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
+use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter as Fallbacks;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream, error::GenericError};
@@ -13,17 +13,30 @@ use betterlite_sdk::router_call_types::ports::Answer;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use bytes::Bytes;
-use futures_util::{StreamExt as _, stream};
+use futures_util::stream::{self, BoxStream, StreamExt as _};
 use opentelemetry::Context;
 use std::{mem::take, sync::Arc};
 
-pub(crate) struct Walks(pub(crate) Arc<GenericFallbacksAdapter>);
+pub(crate) struct Walks(pub(crate) Arc<Fallbacks>);
 
-pub(super) type Walk = (
-    Arc<GenericFallbacksAdapter>,
-    Box<FallbackRun>,
-    Arc<dyn GenericAttempt>,
-);
+pub(super) type Walk = (Arc<Fallbacks>, Box<FallbackRun>, Arc<dyn GenericAttempt>);
+
+// The generic retry walk drops its stream marker. Let it annotate a copy of the live headers instead.
+struct Hop(Arc<dyn GenericAttempt>, Arc<Attempts>);
+
+#[async_trait]
+impl GenericAttempt for Hop {
+    async fn call(&self, request: RequestMap) -> Answer {
+        let reply = self.0.call(request).await?;
+        let GenericOutcome::Stream(reader) = reply else {
+            return Ok(reply);
+        };
+        let params = Json::Object(reader.hidden_params());
+        self.1.state.lock().await.reader = Some(reader);
+        let marker = RequestMap::from([("_hidden_params".to_owned(), params)]);
+        Ok(GenericOutcome::Json(Json::Object(marker)))
+    }
+}
 
 #[async_trait]
 impl GenericFallbacks for Walks {
@@ -35,8 +48,17 @@ impl GenericFallbacks for Walks {
             && matches!(run.request.get("stream"), Some(Json::Bool(true)))
             && let Some(steps) = Context::current().get::<Arc<Attempts>>()
         {
-            steps.state.lock().await.walk =
-                Some((Arc::clone(&self.0), run.clone(), Arc::clone(&attempt)));
+            let hop = Arc::new(Hop(Arc::clone(&attempt), Arc::clone(steps)));
+            steps.state.lock().await.walk = Some((Arc::clone(&self.0), run.clone(), attempt));
+            let mut answer = self.0.run(run, hop).await?;
+            let mut state = steps.state.lock().await;
+            if let GenericOutcome::Json(Json::Object(fields)) = &mut answer
+                && let Some(reader) = state.reader.take()
+            {
+                state.annotated = Some(take_hidden_params(fields));
+                return Ok(GenericOutcome::Stream(reader));
+            }
+            return Ok(answer);
         }
         self.0.run(run, attempt).await
     }
@@ -61,9 +83,11 @@ async fn resume() -> Option<Answer> {
     Some(engine.walk(run, attempt, Some(class)).await)
 }
 
-pub(crate) async fn open(mut reader: Box<dyn GenericStream>) -> (ItemStream, HiddenParams) {
+type Frame = Result<(Vec<u8>, HiddenParams), GenericError>;
+
+fn frames(mut reader: Box<dyn GenericStream>) -> BoxStream<'static, Frame> {
     // A held lifecycle event can be the first indication of a failure. Check before exposing it or the headers.
-    let mut items = async_stream::try_stream! {
+    async_stream::try_stream! {
         let mut unopened = true;
         loop {
             let item = reader.next_chunk().await;
@@ -87,18 +111,26 @@ pub(crate) async fn open(mut reader: Box<dyn GenericStream>) -> (ItemStream, Hid
             unopened = false;
             yield (bytes, params);
         }
-    }.boxed();
+    }.boxed()
+}
+
+pub(crate) async fn open(reader: Box<dyn GenericStream>) -> (ItemStream, HiddenParams) {
+    let initial = reader.hidden_params();
+    let mut items = frames(reader);
     let mut first = items.next().await;
-    let hidden = match &mut first {
-        Some(Ok((_, params))) => take(params),
-        _ => HiddenParams::new(),
+    let hidden = if let Some(steps) = Context::current().get::<Arc<Attempts>>()
+        && let Some(params) = steps.state.lock().await.annotated.take()
+    {
+        params
+    } else if let Some(Ok((_, params))) = &mut first {
+        take(params)
+    } else {
+        initial
     };
-    let source = stream::iter(first)
-        .chain(items)
-        .map(|result: Result<_, GenericError>| {
-            result
-                .map(|(bytes, _)| StreamItem::Bytes(Bytes::from(bytes)))
-                .map_err(|error| stream_failure(error.to_string()))
-        });
+    let source = stream::iter(first).chain(items).map(|result| {
+        result
+            .map(|(bytes, _)| StreamItem::Bytes(Bytes::from(bytes)))
+            .map_err(|error| stream_failure(error.to_string()))
+    });
     (source.boxed(), hidden)
 }

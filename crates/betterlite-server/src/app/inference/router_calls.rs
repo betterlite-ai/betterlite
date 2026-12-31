@@ -22,9 +22,8 @@ use crate::api::responses_routes::attempt::policy::Walks;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
-use betterlite_router_ports::call_ports::fallbacks::{
-    BlockingFallbacksAdapter, GenericFallbacksAdapter,
-};
+use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
+use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::router_call_types::RouterCallTypes;

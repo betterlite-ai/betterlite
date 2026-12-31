@@ -1,4 +1,3 @@
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
@@ -64,9 +63,6 @@ pub(super) async fn log_failure(
     message: &str,
     redactor: &Redactor,
 ) {
-    if log.logged.load(Ordering::Relaxed) {
-        return;
-    }
     let target = StreamFailureLog(ProxyFailureLogging {
         state: Arc::clone(&log.state),
         runtime: Arc::clone(&log.failure.runtime),

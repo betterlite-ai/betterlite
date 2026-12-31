@@ -5,12 +5,19 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
+use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::api::responses_create::call::ResponsesCreateCall;
+use betterlite_core::api::responses_create_http::service::CreateLive;
 use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_logging::logging_failure::FailureClock as _;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::hooks::pre_call_deployment_hook;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use betterlite_sdk::router_completion::types::AttemptScope;
 use opentelemetry::{Context, context::FutureExt as _};
@@ -20,7 +27,8 @@ use super::answer::{CalledRequest, RequestLog};
 use super::attempt::{Attempts, Shape, events::routed_source};
 use super::blocked::hook_answer;
 use super::failed::{CreateExit, FailedCreate};
-use super::handler::{CreateState, Planned};
+use super::handler::{CreateState, Planned, placed, projected};
+use super::provider::Provider;
 use crate::api::responses_read_routes::error::internal;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::router_calls;
@@ -33,10 +41,7 @@ use crate::pre_call::step_port::PreCallOutput;
 use crate::routes::chat::call_hooks::{CallFailure, Hooked};
 use crate::state::ServerState;
 
-struct Direct {
-    executor: Arc<dyn GenericCallExecutor>,
-    scope: AttemptScope,
-}
+struct Direct(Arc<dyn GenericCallExecutor>, AttemptScope);
 
 #[async_trait]
 impl MessagesDispatch for Direct {
@@ -50,10 +55,10 @@ impl MessagesDispatch for Direct {
         let request = GenericRequest {
             call_type: CALL_TYPE.to_owned(),
             args: converted(data).map_err(|class| class_failure(&class))?,
-            logging: self.scope.logging.clone(),
-            caller: self.scope.caller.clone(),
+            logging: self.1.logging.clone(),
+            caller: self.1.caller.clone(),
         };
-        let outcome = self.executor.call(request).await.map_err(generic_failure)?;
+        let outcome = self.0.call(request).await.map_err(generic_failure)?;
         routed(outcome, false).await
     }
 }
@@ -72,9 +77,8 @@ fn steps(
         }),
     };
     let shared = &server.shared;
-    let executor = calls
-        .call_types
-        .executors
+    let executors = &calls.call_types.executors;
+    let executor = executors
         .executor(CALL_TYPE)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let read_through = server.model_read_through.read_through.clone();
@@ -84,10 +88,7 @@ fn steps(
     let routing = (shared.router_views.current().is_some() || read_through.is_some() && !direct)
         .then(|| responses_routing(Arc::clone(&shared.router), &calls));
     let parts = MessagesCallParts {
-        dispatch: Arc::new(Direct {
-            executor,
-            scope: scope.clone(),
-        }),
+        dispatch: Arc::new(Direct(executor, scope.clone())),
         routing,
         read_through,
         mock: server.config.sections.mock_testing_params,
@@ -111,12 +112,11 @@ pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &Crea
         logging: Arc::clone(&hooked.logging),
         failure: Arc::clone(&failure.exit),
         state: AsyncMutex::default(),
-        logged: Arc::default(),
-        call_id: id.clone(),
+        call_id: id,
     });
     let streaming = hooked.data.get("stream").and_then(JsonValue::as_bool) == Some(true);
     exit.defer_for_guardrails(&hooked.logging, streaming).await;
-    let outcome = invoke(&mut hooked, &id, &failure, &attempts, streaming).await?;
+    let outcome = invoke(&mut hooked, &failure, &attempts, streaming).await?;
     let Some(kept) = attempts.state.lock().await.kept.take() else {
         return Err(Box::new(internal("missing Responses attempt")));
     };
@@ -124,7 +124,7 @@ pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &Crea
         state: Arc::clone(&hooked.logging),
         exit,
         failure: failure.exit,
-        logged: Arc::clone(&attempts.logged),
+        attempts,
         bridged: kept.bridged,
         cache: kept.cache.write,
     };
@@ -134,21 +134,21 @@ pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &Crea
         headers: HeaderMap::new(),
         cache_key: kept.cache.key,
     };
-    served(outcome, kept.shape, called, attempts)
+    served(outcome, kept.shape, called)
 }
 
 async fn invoke(
-    hooked: &mut Hooked,
-    id: &str,
+    ended: &mut Hooked,
     failure: &CreateExit,
     attempts: &Arc<Attempts>,
     streaming: bool,
 ) -> Result<MessagesOutcome, Box<Response>> {
-    let (route, scope) = steps(&failure.server, hooked)?;
-    let admin = auth_is_proxy_admin(&hooked.hooks.key);
+    let id = &attempts.call_id;
+    let (route, scope) = steps(&failure.server, ended)?;
+    let admin = auth_is_proxy_admin(&ended.hooks.key);
     let context = Context::current_with_value(Arc::clone(attempts)).with_value(scope);
-    let data = hooked.data.clone();
-    let logging = &hooked.logging;
+    let data = ended.data.clone();
+    let logging = &ended.logging;
     let stamped = async {
         let called = route.call(data.clone(), admin, Some(logging)).await;
         let outcome = match called {
@@ -158,17 +158,17 @@ async fn invoke(
         Ok((outcome, failure.exit.runtime.clock.now()))
     }
     .with_context(context);
-    match hooked.hooks.during(&mut hooked.data, id, stamped).await {
+    match ended.hooks.during(&mut ended.data, id, stamped).await {
         Ok((answer, when)) => {
-            hooked.answered_at = when;
+            ended.answered_at = when;
             Ok(answer)
         }
         Err(CallFailure::Hook(error)) => Err(Box::new(hook_answer(error, streaming))),
         Err(CallFailure::Call(error)) => {
             let failed = FailedCreate {
-                logging: Some(&hooked.logging),
-                key: &hooked.hooks.key,
-                data: &hooked.data,
+                logging: Some(&ended.logging),
+                key: &ended.hooks.key,
+                data: &ended.data,
                 call_id: id,
             };
             Err(Box::new(Box::pin(failure.call_failed(error, failed)).await))
@@ -176,38 +176,42 @@ async fn invoke(
     }
 }
 
-fn served(
-    outcome: MessagesOutcome,
-    shape: Shape,
-    called: CalledRequest,
-    attempts: Arc<Attempts>,
-) -> Served {
+pub(super) async fn deployment_hooked(
+    provider: &Provider,
+    args: &RequestMap,
+) -> Result<(ResponsesCreateCall, RequestMap, Object), GenericError> {
+    let unreadable = |error: ResponseRewriteError| plain_error(&error.to_string());
+    let mut request = args.clone();
+    let deployment = &provider.deployment;
+    request.insert(
+        "model".to_owned(),
+        Json::Text(deployment.litellm_model.clone()),
+    );
+    request.insert(
+        "api_base".to_owned(),
+        Json::Text(deployment.api_base.clone()),
+    );
+    let hooked = pre_call_deployment_hook(&provider.sdk.deployment, &request, CALL_TYPE)
+        .await
+        .map_err(|error| plain_error(&error.to_string()))?;
+    let fields = transcode(&hooked).map_err(unreadable)?;
+    let call = projected(&fields)?;
+    let hooked_data = transcode(&hooked).map_err(unreadable)?;
+    Ok((placed(call, deployment), hooked, hooked_data))
+}
+
+fn served(outcome: MessagesOutcome, shape: Shape, called: CalledRequest) -> Served {
     match (shape, outcome) {
         (Shape::Body(body), MessagesOutcome::Message { hidden, .. }) => Ok((body, called, hidden)),
-        (selected, MessagesOutcome::Stream { source, hidden }) => {
-            let setup = if let Shape::Stream(live) = selected {
-                Arc::unwrap_or_clone(live)
-            } else {
-                let name = hidden
-                    .get("litellm_model_name")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or_default();
-                let (provider, model) = name.split_once('/').unwrap_or(("openai", name));
-                StreamSetup {
-                    model: model.to_owned(),
-                    custom_llm_provider: provider.to_owned(),
-                    litellm_metadata: None,
-                    request_data: None,
-                    call_type: Some(CALL_TYPE.to_owned()),
-                }
-            };
+        (Shape::Stream(setup), MessagesOutcome::Stream { source, hidden }) => {
             let live = CreateLive {
-                setup,
-                source: routed_source(source.items, attempts),
+                setup: Arc::unwrap_or_clone(setup),
+                source: routed_source(source.items, Arc::clone(&called.log.attempts)),
             };
             Ok((ResponsesResult::Live(Box::new(live)), called, hidden))
         }
-        (Shape::Stream(_), MessagesOutcome::Message { .. }) => {
+        (Shape::Stream(_), MessagesOutcome::Message { .. })
+        | (Shape::Body(_), MessagesOutcome::Stream { .. }) => {
             Err(Box::new(internal("unexpected Responses answer shape")))
         }
     }

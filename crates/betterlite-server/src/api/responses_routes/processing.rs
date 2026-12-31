@@ -173,12 +173,7 @@ pub(super) async fn answered(
     called: &mut CalledRequest,
 ) -> ProducedResponse {
     let hidden = &headers.hidden_params;
-    let field = |key: &str| {
-        hidden
-            .get(key)
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned)
-    };
+    let field = |key: &str| hidden.get(key)?.as_str().map(str::to_owned);
     headers.model_id = field("model_id");
     headers.api_base = field("api_base");
     headers.timeout = hidden.get("timeout").and_then(JsonValue::as_f64);

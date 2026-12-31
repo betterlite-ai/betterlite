@@ -1,3 +1,4 @@
+use super::attempt::Attempts;
 use super::blocked::hook_answer;
 use super::chat::BridgedReply;
 use super::stream::cache::StreamWrite;
@@ -29,7 +30,6 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_tokenizer::count::Counter;
 use chrono::{DateTime, FixedOffset};
 use serde_json::value::RawValue;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub(super) struct AnswerRequest<'request> {
@@ -42,7 +42,7 @@ pub(super) struct AnswerRequest<'request> {
 // the request's logging state after the call, B10346's and B10353's exits that log on it, what a bridged call answered, and the cache write a stream miss ends with
 #[derive(Clone)]
 pub(super) struct RequestLog {
-    pub(super) logged: Arc<AtomicBool>,
+    pub(super) attempts: Arc<Attempts>,
     pub(super) state: Arc<Mutex<LoggingState>>,
     pub(super) exit: SuccessExit,
     pub(super) failure: Arc<FailureExit>,

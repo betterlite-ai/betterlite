@@ -97,25 +97,14 @@ impl Dispatched {
 }
 
 // LogContext needs an exclusive reference during I/O. Return the state to the router even if the attempt is cancelled.
-struct AttemptLog<'call> {
-    state: &'call mut LoggingState,
-    shared: Option<&'call Mutex<LoggingState>>,
-}
-
-impl AttemptLog<'_> {
-    fn exchange(&mut self) {
-        if let Some(shared) = self.shared {
-            swap(
-                self.state,
-                &mut shared.lock().unwrap_or_else(PoisonError::into_inner),
-            );
-        }
-    }
-}
+struct AttemptLog<'call>(LoggingState, Option<&'call Mutex<LoggingState>>);
 
 impl Drop for AttemptLog<'_> {
     fn drop(&mut self) {
-        self.exchange();
+        if let Some(shared) = self.1 {
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            swap(&mut self.0, &mut state);
+        }
     }
 }
 
@@ -131,11 +120,11 @@ impl ResponsesCall for Pipeline {
             .map_err(|error| failure(error.to_string()))?
             .take()
             .ok_or_else(|| failure(String::from("Responses call already consumed")))?;
-        let mut held = AttemptLog {
-            state: &mut logging,
-            shared: self.shared.as_deref(),
-        };
-        held.exchange();
+        if let Some(shared) = &self.shared {
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            swap(&mut logging, &mut state);
+        }
+        let mut held = AttemptLog(logging, self.shared.as_deref());
         let env = PrePostEnv {
             debug: DebugSettings::default(),
             globals: GlobalFlags::default(),
@@ -148,10 +137,10 @@ impl ResponsesCall for Pipeline {
             input_callbacks: &[],
             sentry: None,
             logger_fn: None,
-            now: held.state.start_time,
+            now: held.0.start_time,
         };
         let mut log = LogContext {
-            state: held.state,
+            state: &mut held.0,
             env: &env,
         };
         let answered = Box::pin(self.provider.invoke(call, &mut log)).await;

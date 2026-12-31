@@ -2,7 +2,6 @@ use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
-use betterlite_router::fallback_observations::headers::ATTEMPTED_FALLBACKS_HEADER;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater as _};
 use betterlite_sdk::call_wrapper::ports::CallTimes;
@@ -103,16 +102,7 @@ impl GenericCallExecutor for Create {
                 GenericOutcome::Json(Json::Object(body))
             }
             Answer::Body(body) => GenericOutcome::Json(body),
-            Answer::Events(mut stream) => {
-                // The fallback walk annotates a marker in place of its live stream.
-                if let Some(count @ Json::Number(_)) = args.get("fallback_depth")
-                    && let Some(Json::Object(headers)) = hidden.get_mut("additional_headers")
-                {
-                    headers.insert(ATTEMPTED_FALLBACKS_HEADER.to_owned(), count.clone());
-                }
-                stream.hidden = hidden;
-                GenericOutcome::Stream(stream)
-            }
+            Answer::Events(stream) => stream.outcome(hidden, args.get("fallback_depth")),
         })
     }
 }
