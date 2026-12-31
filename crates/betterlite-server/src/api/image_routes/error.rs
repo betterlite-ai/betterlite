@@ -1,4 +1,3 @@
-use crate::api::llm_api_exception::response::failure_response;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -12,8 +11,8 @@ use betterlite_error::proxy_exception::{
 };
 use betterlite_openai::image_edits::error::ImageEditError;
 use betterlite_openai::image_generation::reply::ImageReplyError;
-use std::collections::BTreeMap;
 
+use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
@@ -114,17 +113,21 @@ pub(super) fn destination_failure(error: &RequestDestinationError) -> ImageRoute
     )
 }
 
-pub(super) fn generation_failure(failure: ImageRouteFailure, id: &str, include: bool) -> Response {
+pub(super) fn generation_failure(error: &MessagesCallError) -> ImageRouteFailure {
+    let status = error.status();
+    // ProxyException can change the HTTP status from the message after the error type is chosen.
     let exception = ProxyException::new(ProxyExceptionInit {
-        message: failure.message,
-        error_type: failure.error_type.unwrap_or_default(),
-        code: ExceptionCode::Status(i64::from(failure.status)),
-        param: failure.param,
-        headers: BTreeMap::from([("x-litellm-call-id".to_owned(), id.to_owned())]),
-        openai_code: failure.code,
-        provider_specific_fields: BTreeMap::new(),
+        message: error.to_string(),
+        code: ExceptionCode::Status(i64::from(status)),
+        ..ProxyExceptionInit::default()
     });
-    failure_response(&exception, include)
+    let mut failure = provider_failure(status, exception.message);
+    failure.status = exception.code.parse().unwrap_or(500);
+    if let MessagesCallError::Call(raised) = error {
+        failure.error_type = raised.error_type.clone().or(failure.error_type);
+        failure.param.clone_from(&raised.param);
+    }
+    failure
 }
 
 pub(super) fn unknown_model(model: &str) -> ImageRouteFailure {

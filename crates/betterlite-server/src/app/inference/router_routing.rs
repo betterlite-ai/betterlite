@@ -41,10 +41,13 @@ const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
 struct RouterRouting {
-    route_type: &'static str,
     views: RouterViews,
-    generic: Arc<RouterGeneric>,
-    single: Option<Arc<RouterSingleCalls>>,
+    call: RouteCall,
+}
+
+enum RouteCall {
+    Generic(&'static str, Arc<RouterGeneric>),
+    ImageGeneration(Arc<RouterSingleCalls>),
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -55,24 +58,26 @@ pub fn router_routing(
     generic: Arc<RouterGeneric>,
 ) -> Arc<dyn MessagesRouting> {
     Arc::new(RouterRouting {
-        route_type,
         views: RouterViews { handle: router },
-        generic,
-        single: None,
+        call: RouteCall::Generic(route_type, generic),
     })
 }
 
 pub(crate) fn image_routing(
     route_type: &'static str,
-    router: Arc<RouterHandle>,
+    router: &Arc<RouterHandle>,
     calls: &RouterCalls,
-) -> Arc<dyn MessagesRouting> {
-    Arc::new(RouterRouting {
-        route_type,
-        views: RouterViews { handle: router },
-        generic: Arc::clone(&calls.generic),
-        single: Some(Arc::clone(&calls.single)),
-    })
+) -> Option<Arc<dyn MessagesRouting>> {
+    router.get()?;
+    let handle = Arc::clone(router);
+    if route_type != GENERATE {
+        let generic = Arc::clone(&calls.generic);
+        return Some(router_routing(route_type, handle, generic));
+    }
+    Some(Arc::new(RouterRouting {
+        views: RouterViews { handle },
+        call: RouteCall::ImageGeneration(Arc::clone(&calls.single)),
+    }))
 }
 
 async fn generation(
@@ -191,11 +196,11 @@ impl MessagesRouting for RouterRouting {
             }),
             caller: None,
         };
-        let outcome = match (self.route_type, self.single.as_deref()) {
-            (GENERATE, Some(single)) => generation(single, request, &scope).await,
-            _other => {
-                self.generic
-                    .dispatch_generic_call_type(self.route_type, request, &scope)
+        let outcome = match &self.call {
+            RouteCall::ImageGeneration(single) => generation(single, request, &scope).await,
+            RouteCall::Generic(route_type, generic) => {
+                generic
+                    .dispatch_generic_call_type(route_type, request, &scope)
                     .await
             }
         }

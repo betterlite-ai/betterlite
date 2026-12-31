@@ -104,13 +104,8 @@ fn steps(
     calls: &RouterCalls,
     route_type: &'static str,
 ) -> MessagesCallSteps {
-    let routing = server
-        .shared
-        .router
-        .get()
-        .map(|_router| image_routing(route_type, Arc::clone(&server.shared.router), calls));
     let parts = MessagesCallParts {
-        routing,
+        routing: image_routing(route_type, &server.shared.router, calls),
         dispatch: Arc::new(Direct {
             route_type,
             images: Arc::clone(&calls.images),
@@ -148,13 +143,8 @@ pub(super) async fn execute(
         (None, None, GENERATE)
     };
     let pipeline = steps(state, server, &calls, route_type);
-    let outcome = pipeline
-        .call(
-            data.clone(),
-            auth_is_proxy_admin(&incoming.auth),
-            logging.as_ref(),
-        )
-        .await;
+    let admin = auth_is_proxy_admin(&incoming.auth);
+    let outcome = pipeline.call(data.clone(), admin, logging.as_ref()).await;
     drop(guard);
     let answer = Answer {
         incoming,
@@ -205,11 +195,7 @@ async fn failed(
         let result = handle_llm_api_exception(caught, call, &server.shared.proxy_logging).await;
         return result.response(state.include_call_id);
     }
-    let mut image = error::provider_failure(failure.error.status(), failure.error.to_string());
-    if let MessagesCallError::Call(raised) = &failure.error {
-        image.error_type = raised.error_type.clone().or(image.error_type);
-        image.param.clone_from(&raised.param);
-    }
+    let image = error::generation_failure(&failure.error);
     let error = ProxyHookError::from(&LlmApiFailure::from(failure));
     let hook = HookStep {
         data: &answer.data,
@@ -218,8 +204,7 @@ async fn failed(
         route: Some(incoming.parts.uri.path()),
     };
     let _replacement = hook_step(&server.shared.proxy_logging, hook, None).await;
-    state.hooks.failure(&answer.data, &image).await;
-    error::generation_failure(image, call_id, state.include_call_id)
+    failure_response(state, &answer.data, &image, call_id).await
 }
 
 async fn complete(
@@ -235,10 +220,8 @@ async fn complete(
         Ok(content) => content,
         Err(error) => return detail_response(500, &class_failure(&error).to_string()),
     };
-    let final_body = match hooks
-        .post_success(&answer.data, reply, answer.logging.as_ref())
-        .await
-    {
+    let success = hooks.post_success(&answer.data, reply, answer.logging.as_ref());
+    let final_body = match success.await {
         Ok(processed) => processed,
         Err(failure) => {
             return failure_response(state, &answer.data, &failure, &incoming.call_id).await;
