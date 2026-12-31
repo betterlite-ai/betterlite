@@ -453,6 +453,11 @@ fn cached_server(yaml: &str) -> Arc<ServerState> {
             .install_from_config(&loaded, true, construction)
             .unwrap()
     );
+    open_local_cache(&server);
+    server
+}
+
+fn open_local_cache(server: &ServerState) {
     let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
     let opened = server
         .shared
@@ -460,7 +465,39 @@ fn cached_server(yaml: &str) -> Arc<ServerState> {
         .init_cache_usage(&params)
         .unwrap();
     assert!(opened.is_none());
-    server
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_logging_no_store_releases_the_cache_before_stream_end() {
+    let provider = serve_each(vec![stream_reply(&format!("{HEAD}{TAIL}"))]).unwrap();
+    let row = deployment("messages-test", MODEL, &provider);
+    let server = cached_server(&format!("model_list:\n{row}"));
+    let (runtime, recorder) = logged(&server);
+    let cache = server.shared.response_cache.get().unwrap();
+    let previous = Arc::downgrade(&cache);
+    drop(cache);
+    let mut data = messages_body(Some(true));
+    let control = serde_json::from_str(r#"{"no-store":true}"#).unwrap();
+    data.insert("cache".to_owned(), control);
+    let request = GenericRequest {
+        call_type: ANTHROPIC_MESSAGES.to_owned(),
+        args: converted(data).unwrap(),
+        logging: Some(attempt_log().logging),
+        caller: None,
+    };
+    let router = router_calls(&server).unwrap().generic;
+    let GenericOutcome::Stream(body) = router.generic_call(request).await.unwrap() else {
+        panic!("expected the live provider stream");
+    };
+    // A writer would keep the old cache alive until it could persist the completed stream.
+    open_local_cache(&server);
+    assert!(previous.upgrade().is_none());
+    assert!(read_routed_stream(body).await.contains("hello world"));
+    assert!(last_request(provider).await.body.contains(MODEL));
+    runtime.stop_workers().await;
+    let (event, _) = recorder.only_call();
+    assert_eq!(event.payload.cache_hit, Some(false));
+    assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -520,6 +557,13 @@ async fn stream_logging_cache_hit_waits_for_eof_and_bills_only_once() {
     assert!(read_routed_stream(warm).await.contains("hello world"));
     server.shared.cache_writes.wait_idle().await;
     assert!(last_request(provider).await.body.contains(MODEL));
+    let unlogged = routed_stream(&server, "messages-test", None).await;
+    assert!(read_routed_stream(unlogged).await.contains("message_stop"));
+    let mut abandoned = routed_stream(&server, "messages-test", Some(attempt_log().logging)).await;
+    assert!(abandoned.next_chunk().await.unwrap().is_some());
+    abandoned.close().await;
+    drop(abandoned);
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
     let handle = attempt_log().logging;
     let state = Arc::clone(&handle.state);
     let mut replay = routed_stream(&server, "messages-test", Some(handle)).await;
