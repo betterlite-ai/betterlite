@@ -20,18 +20,19 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_provider::api::realtime_http_transport::error::RealtimeHttpError;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::api::realtime_routes::RealtimeFailure;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::realtime_executors::execution_failure;
 use crate::state::ServerState;
 
 use super::dispatch::{DispatchFailure, ServerDispatch};
-use super::errors::Raised;
 use super::hooks::JsonObject;
 use super::state::RouteState;
 
@@ -63,7 +64,7 @@ pub(crate) async fn send(
     chosen: &Chosen,
     call_type: &str,
     operation: Operation<'_>,
-) -> Result<UpstreamResponse, Raised> {
+) -> Result<UpstreamResponse, GenericError> {
     let mut logging = logging_state(&state.server, &chosen.litellm_model, call_type, data)?;
     let dispatch = ServerDispatch {
         state: &state.server,
@@ -109,7 +110,7 @@ async fn send_operation(
     common: CallCommon<'_>,
     operation: Operation<'_>,
     logging: &mut LoggingState,
-) -> Result<UpstreamResponse, Raised> {
+) -> Result<UpstreamResponse, GenericError> {
     match operation {
         Operation::ClientSecret {
             session,
@@ -140,7 +141,7 @@ async fn send_operation(
                 .await
         }
     }
-    .map_err(call_raised)
+    .map_err(call_failure)
 }
 
 impl TryFrom<&JsonObject> for Chosen {
@@ -158,7 +159,7 @@ pub(crate) fn logging_state(
     model: &str,
     call_type: &str,
     data: &JsonObject,
-) -> Result<LoggingState, Raised> {
+) -> Result<LoggingState, RealtimeFailure> {
     let init = logging_init(model, call_type, data);
     let mut correlation = CorrelationContext::default();
     let setup = CorrelationSetup {
@@ -169,7 +170,7 @@ pub(crate) fn logging_state(
     LoggingState::new(init, setup, &state.executor.redactor, next_trace_id, || {
         Duration::ZERO
     })
-    .map_err(|error| Raised::internal(&error))
+    .map_err(|error| RealtimeFailure::internal(error.to_string()))
 }
 
 fn logging_init(model: &str, call_type: &str, data: &JsonObject) -> LoggingInit {
@@ -194,58 +195,20 @@ fn logging_init(model: &str, call_type: &str, data: &JsonObject) -> LoggingInit 
     }
 }
 
-fn call_raised(error: RealtimeHttpCallsError<DispatchFailure>) -> Raised {
+fn call_failure(error: RealtimeHttpCallsError<DispatchFailure>) -> GenericError {
     match error {
-        RealtimeHttpCallsError::Resolution(source) => Raised::Other {
-            message: source.to_string(),
-            status: Some(400_u16),
-        },
-        RealtimeHttpCallsError::Record(source) => Raised::internal(&source),
-        RealtimeHttpCallsError::Logging(source) => Raised::internal(&source),
-        RealtimeHttpCallsError::Secret(source) => Raised::internal(&source),
-        RealtimeHttpCallsError::Timeout { seconds } => Raised::Other {
-            message: format!("the timeout of {seconds} seconds is not a duration"),
-            status: None,
-        },
-        RealtimeHttpCallsError::Dispatch(source) => dispatch_raised(source),
-    }
-}
-
-fn dispatch_raised(failure: DispatchFailure) -> Raised {
-    match failure {
-        DispatchFailure::Calls => Raised::Other {
-            message: String::from("the realtime calls endpoint is not served by this route"),
-            status: Some(400_u16),
-        },
-        DispatchFailure::Http(error) => http_raised(error),
-    }
-}
-
-// str(e) and error_status_code's status for every way the provider exchange can fail
-fn http_raised(error: RealtimeHttpError) -> Raised {
-    match error {
-        RealtimeHttpError::Provider(provider) => {
-            Raised::from((provider.message, provider.status_code))
+        RealtimeHttpCallsError::Dispatch(DispatchFailure::Http(source)) => {
+            execution_failure(RealtimeHttpCallsError::Dispatch(source))
         }
-        RealtimeHttpError::Status(status) => Raised::from((status.message, status.status_code)),
-        RealtimeHttpError::Timeout(timeout) => Raised::from((timeout.message, 408_u16)),
-        RealtimeHttpError::Transport(transport) => Raised::from(transport.to_string()),
-        RealtimeHttpError::Client(source) => Raised::internal(&source),
-        RealtimeHttpError::Logging(source) => Raised::internal(&source),
-        RealtimeHttpError::Sdp(source) => Raised::internal(&source),
-        RealtimeHttpError::Config(source) => Raised::internal(&source),
-        RealtimeHttpError::RequestUrl { url, source } => {
-            Raised::from(format!("the request URL {url} is not a URL: {source}"))
+        RealtimeHttpCallsError::Resolution(_)
+        | RealtimeHttpCallsError::Dispatch(DispatchFailure::Calls) => {
+            GenericError::from(RealtimeFailure::http(400, error.to_string()))
         }
-        RealtimeHttpError::HeaderName { name, source } => Raised::from(format!(
-            "the {name} header name is not a header name: {source}"
-        )),
-        RealtimeHttpError::HeaderValue { name, source } => Raised::from(format!(
-            "the {name} header value is not a header value: {source}"
-        )),
-        RealtimeHttpError::HeaderNotText { name } => {
-            Raised::from(format!("the {name} header value is not text"))
+        RealtimeHttpCallsError::Record(_)
+        | RealtimeHttpCallsError::Logging(_)
+        | RealtimeHttpCallsError::Secret(_)
+        | RealtimeHttpCallsError::Timeout { .. } => {
+            GenericError::from(RealtimeFailure::internal(error.to_string()))
         }
-        RealtimeHttpError::Encode(source) => Raised::internal(&source),
     }
 }

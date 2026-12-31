@@ -40,16 +40,17 @@ use betterlite_provider::api::realtime_http_transport::calls::calls_post;
 use betterlite_provider::api::realtime_http_transport::client::RealtimeClientSource;
 use betterlite_provider::api::realtime_http_transport::error::RealtimeHttpError;
 use betterlite_provider::api::realtime_http_transport::session::session_post;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use bytes::Bytes;
 use chrono::Utc;
 use indexmap::IndexMap;
 use uuid::Uuid;
 
-use crate::api::realtime_routes::dispatch_error::calls_failure;
 use crate::api::realtime_routes::{
-    RealtimeCallsDispatch, RealtimeCallsExchange, RealtimeFailure, RoutedCalls, UpstreamAnswer,
+    RealtimeCallsExchange, RealtimeFailure, RoutedCalls, UpstreamAnswer,
 };
+use crate::app::inference::router_calls::realtime_executors::{WebRtcTransport, execution_failure};
 use crate::state::ServerState;
 
 use self::endpoint::{EndpointCall, endpoint_request};
@@ -210,14 +211,12 @@ impl RealtimeHttpDispatch for Transport {
     }
 }
 
-// The handler-level port: the SDK call over the router's chosen deployment.
 #[async_trait]
-impl RealtimeCallsDispatch for Transport {
-    #[cfg_attr(test, mutants::skip)]
-    async fn exchange(
+impl WebRtcTransport for Transport {
+    async fn send_offer(
         &self,
         exchange: RealtimeCallsExchange<'_>,
-    ) -> Result<UpstreamAnswer, RealtimeFailure> {
+    ) -> Result<UpstreamAnswer, GenericError> {
         let ephemeral_key = exchange.data.text_field("openai_ephemeral_key")?;
         let call = RealtimeCallsCall {
             common: call_common(exchange.routed, &exchange.data.fields),
@@ -235,10 +234,11 @@ impl RealtimeCallsDispatch for Transport {
             secrets: &self.secrets,
             resolution: self.resolution(&model_cost),
         };
-        match calls.arealtime_calls(call, &mut logging).await {
-            Ok(response) => Ok(answer(response)),
-            Err(error) => Err(calls_failure(&error)),
-        }
+        calls
+            .arealtime_calls(call, &mut logging)
+            .await
+            .map(answer)
+            .map_err(execution_failure)
     }
 }
 

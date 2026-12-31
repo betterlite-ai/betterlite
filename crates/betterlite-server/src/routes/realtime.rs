@@ -3,9 +3,8 @@ use std::sync::Arc;
 use axum::Router;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 
-use crate::api::realtime_routes::{
-    PassThroughHooks, RealtimeCallsDispatch, RealtimeCallsServices, router,
-};
+use crate::api::realtime_routes::{PassThroughHooks, RealtimeCallsServices, router};
+use crate::app::inference::router_calls::realtime_executors::WebRtcTransport;
 use crate::auth::body_buffering::max_body_bytes;
 use crate::state::ServerState;
 
@@ -43,7 +42,7 @@ impl ServerState {
             .unwrap_or(RequestTimeout::DEFAULT_SECONDS)
     }
 
-    pub(crate) fn realtime_transport(self: &Arc<Self>) -> (Arc<dyn RealtimeCallsDispatch>, f64) {
+    pub(crate) fn realtime_transport(self: &Arc<Self>) -> (Arc<dyn WebRtcTransport>, f64) {
         let timeout = self.realtime_timeout();
         let transport = Transport::build(self, timeout);
         (Arc::new(transport), timeout)

@@ -121,7 +121,7 @@ pub(crate) async fn send(
         route_type,
         &RequestMap::new(),
     )
-    .map_err(|error| Box::new(RealtimeFailure::internal(error.to_string()).proxy_exception()))?;
+    .map_err(|error| Box::new(error.proxy_exception()))?;
     let logging = Arc::new(Mutex::new(initial));
     let reader = state.model_read_through.read_through.as_deref();
     // A read-through can install the first router, so rebuild the steps on the retry.

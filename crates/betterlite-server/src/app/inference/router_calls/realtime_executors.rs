@@ -1,14 +1,16 @@
 pub(crate) mod tests;
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use betterlite_error::error::details::{ApiDetails, RateLimitDetails};
+use betterlite_core::api::realtime_http_calls::error::RealtimeHttpCallsError;
+use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
-use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::decisions::Json;
+use betterlite_provider::api::realtime_http_transport::error::{
+    ProviderError, RealtimeHttpError, StatusFailure,
+};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
@@ -17,9 +19,9 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use super::{CallExecutors, load_credentials};
+use crate::api::realtime_routes::dispatch_error::calls_failure;
 use crate::api::realtime_routes::{
-    RealtimeCallsData, RealtimeCallsDispatch, RealtimeCallsExchange, RealtimeFailure, RoutedCalls,
-    UpstreamAnswer,
+    RealtimeCallsData, RealtimeCallsExchange, RealtimeFailure, RoutedCalls, UpstreamAnswer,
 };
 use crate::api::realtime_secret_routes::call::{Chosen, Operation, send};
 use crate::api::realtime_secret_routes::errors::Route;
@@ -38,9 +40,18 @@ pub(crate) struct Reply {
     pub(crate) body: String,
 }
 
+// The handler port returns a public failure, while the router also needs the provider headers.
+#[async_trait]
+pub(crate) trait WebRtcTransport: Send + Sync {
+    async fn send_offer(
+        &self,
+        exchange: RealtimeCallsExchange<'_>,
+    ) -> Result<UpstreamAnswer, GenericError>;
+}
+
 enum Endpoint {
     WebRtc {
-        transport: Arc<dyn RealtimeCallsDispatch>,
+        transport: Arc<dyn WebRtcTransport>,
         timeout: f64,
     },
     Session(Route),
@@ -104,7 +115,7 @@ impl GenericCallExecutor for RealtimeExecutor {
 }
 
 async fn webrtc(
-    transport: &dyn RealtimeCallsDispatch,
+    transport: &dyn WebRtcTransport,
     timeout: f64,
     mut fields: RequestMap,
     chosen: Chosen,
@@ -131,12 +142,11 @@ async fn webrtc(
         sdp_body: Bytes::from(offer),
     };
     transport
-        .exchange(RealtimeCallsExchange {
+        .send_offer(RealtimeCallsExchange {
             data: &data,
             routed: &routed,
         })
         .await
-        .map_err(provider_failure)
 }
 
 async fn create_session(
@@ -154,17 +164,7 @@ async fn create_session(
             transcription_session: data.get("transcription_session"),
         },
     };
-    let upstream = Box::pin(send(state, data, chosen, route.call_type(), operation))
-        .await
-        .map_err(|raised| {
-            let info = raised.failure_info();
-            provider_failure(RealtimeFailure {
-                message: info.message,
-                status: info.status,
-                error_type: None,
-                param: None,
-            })
-        })?;
+    let upstream = Box::pin(send(state, data, chosen, route.call_type(), operation)).await?;
     Ok(UpstreamAnswer {
         status: upstream.status,
         content_type: None,
@@ -172,28 +172,41 @@ async fn create_session(
     })
 }
 
-// Keep the provider status on the exception so the router can decide whether to retry.
-fn provider_failure(failure: RealtimeFailure) -> GenericError {
-    let context = ErrorContext {
-        message: failure.message,
-        model: None,
-        provider: None,
-        max_retries: None,
-        num_retries: None,
-        body_type: failure.error_type,
-        body_param: failure.param,
-        body_code: None,
-    };
-    if failure.status == Some(429) {
-        return GenericError::from(ErrorClass::RateLimit(Box::new(RateLimitDetails {
+// A realtime BaseLLMException carries its status even for 429, without a RateLimitError retry policy.
+impl From<RealtimeFailure> for GenericError {
+    fn from(failure: RealtimeFailure) -> Self {
+        let context = ErrorContext {
+            message: failure.message,
+            model: None,
+            provider: None,
+            max_retries: None,
+            num_retries: None,
+            body_type: failure.error_type,
+            body_param: failure.param,
+            body_code: None,
+        };
+        Self::from(ErrorClass::Api(Box::new(ApiDetails {
+            status: failure.status.unwrap_or(500),
             context,
-            category: RateLimitCategory::VendorRateLimit,
-            dimension: None,
-            headers: BTreeMap::new(),
-        })));
+        })))
     }
-    GenericError::from(ErrorClass::Api(Box::new(ApiDetails {
-        status: failure.status.unwrap_or(500),
-        context,
-    })))
+}
+
+pub(crate) fn execution_failure(error: RealtimeHttpCallsError<RealtimeHttpError>) -> GenericError {
+    let failure = GenericError::from(calls_failure(&error));
+    let RealtimeHttpCallsError::Dispatch(
+        RealtimeHttpError::Provider(ProviderError { headers, .. })
+        | RealtimeHttpError::Status(StatusFailure { headers, .. }),
+    ) = error
+    else {
+        return failure;
+    };
+    let provider = headers.into_iter().filter_map(|(name, value)| {
+        let Json::Text(text) = value else {
+            tracing::warn!(header = name, "the realtime provider header is not text");
+            return None;
+        };
+        Some((name, text))
+    });
+    failure.with_response_headers(provider.collect())
 }
