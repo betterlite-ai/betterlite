@@ -70,6 +70,7 @@ betterlite-server-mcp = { path = "../betterlite-server-mcp" }
 betterlite-server-ops = { path = "../betterlite-server-ops" }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-server-spend = { path = "../betterlite-server-spend" }
+betterlite-sigv4 = { path = "../betterlite-sigv4" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-transcribe = { path = "../betterlite-transcribe" }

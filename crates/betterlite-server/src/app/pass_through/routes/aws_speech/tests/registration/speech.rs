@@ -1,0 +1,579 @@
+use std::collections::BTreeMap;
+use std::io;
+use std::mem;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
+use axum::middleware::from_fn;
+use axum::response::Response;
+use axum::routing::post;
+use betterlite_bedrock::aws_settings::sources::Credentials;
+use betterlite_bedrock::credentials::error::CredentialError;
+use betterlite_bedrock::embedding_call::Clock;
+use betterlite_bedrock::signing::executor::AwsSigningExecutor;
+use betterlite_bedrock::signing::json_post::{JsonPost, sign_aws_json_post};
+use betterlite_core::api::request_body::{JsonObject, RequestBodyError};
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_server_passthrough::passthrough_openai_routes::ports::{RouteCall, RouteParams};
+use betterlite_server_passthrough::passthrough_speech_routes::TRANSCRIBE_ROUTE;
+use betterlite_server_passthrough::passthrough_speech_routes::ports::{
+    SpeechBodies as _, SpeechBodyError, SpeechForward, SpeechRelay as _,
+};
+use betterlite_transcribe::live::signing::AwsSigner as _;
+use futures_util::stream::{once, pending};
+use rstest::rstest;
+use secrecy::SecretString;
+use tokio::time::{Instant, sleep, timeout};
+use tower::ServiceExt as _;
+
+use super::{MASTER, MASTER_KEY, Reply, booted, call, detail, live, loaded, state_for};
+use crate::app::pass_through::mount;
+use crate::app::pass_through::routes::aws_speech::speech::{
+    RequestBodies, RouteRelay, RuntimeRates, SpeechSigner, intake_done,
+};
+use crate::app::pass_through::routes::deps::runtime::shared_runtime;
+use crate::auth::route_match;
+use crate::auth_context::testing::master_caller;
+use crate::bedrock_comprehend_routes::ports::AwsCredentials;
+use crate::pass_through_logging::transcribe_logging::TranscribeRates as _;
+use crate::passthrough_route_factory::state::PassThroughState as RequestState;
+use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
+use crate::passthrough_route_helpers::routes::PassThroughRoutes;
+
+const AZURE_ALLOW: &str = "GET, POST, PUT, DELETE, PATCH";
+const AZURE_PATH: &str = "/azure_speech/speech/recognition";
+const AZURE_ROOT: &str = "/azure_speech/";
+const TRANSCRIBE_PATH: &str = "/transcribe/ListTranscriptionJobs";
+const TRANSCRIBE_SDK: &str = "/transcribe";
+const UNSUPPORTED_PATH: &str = "Unsupported Azure Speech path: /speech/recognition. Supported prefixes are /speech/ and /speechtotext/; set AZURE_SPEECH_REGION or AZURE_SPEECH_API_BASE in the proxy environment.";
+const UNSUPPORTED_ROOT: &str = "Unsupported Azure Speech path: /. Supported prefixes are /speech/ and /speechtotext/; set AZURE_SPEECH_REGION or AZURE_SPEECH_API_BASE in the proxy environment.";
+const MISSING_KEY: &str =
+    "Azure Speech credentials not found. Set AZURE_SPEECH_API_KEY in the proxy environment.";
+const UNKNOWN_OPERATION: &str =
+    "Unsupported Amazon Transcribe operation: DetectNothing. Supported operations: ";
+const SDK_TARGET: &str = "Expected an X-Amz-Target header of the form Transcribe.<Operation>";
+const STREAM_MEMBER: &str = "'stream' is not an Amazon Transcribe request member";
+const NOT_OBJECT: &str = "Request body must be a JSON object";
+const REGION: &str = "us-east-1";
+const TARGET_URL: &str = "https://transcribe.us-east-1.amazonaws.com/";
+const MEDIA_URL: &str = "https://oracle-media.s3.us-east-1.amazonaws.com/call.wav";
+
+#[rstest]
+#[case::get("GET", AZURE_PATH, UNSUPPORTED_PATH)]
+#[case::post("POST", AZURE_PATH, UNSUPPORTED_PATH)]
+#[case::put("PUT", AZURE_PATH, UNSUPPORTED_PATH)]
+#[case::delete("DELETE", AZURE_PATH, UNSUPPORTED_PATH)]
+#[case::patch("PATCH", AZURE_PATH, UNSUPPORTED_PATH)]
+#[case::root_get("GET", AZURE_ROOT, UNSUPPORTED_ROOT)]
+#[case::root_post("POST", AZURE_ROOT, UNSUPPORTED_ROOT)]
+#[case::root_put("PUT", AZURE_ROOT, UNSUPPORTED_ROOT)]
+#[case::root_delete("DELETE", AZURE_ROOT, UNSUPPORTED_ROOT)]
+#[case::root_patch("PATCH", AZURE_ROOT, UNSUPPORTED_ROOT)]
+#[tokio::test]
+async fn azure_speech_serves_its_five_methods(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] answer: &str,
+) {
+    let reply = call(
+        booted(&state_for(&loaded(MASTER))),
+        method,
+        path,
+        None,
+        "{}",
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(detail(&reply), answer);
+}
+
+#[rstest]
+#[case::operation("/transcribe/DetectNothing", None)]
+#[case::sdk(TRANSCRIBE_SDK, Some("Transcribe.DetectNothing"))]
+#[tokio::test]
+async fn transcribe_routes_reach_the_operation_check(
+    #[case] path: &str,
+    #[case] target: Option<&str>,
+) {
+    let reply = call(
+        booted(&state_for(&loaded(MASTER))),
+        "POST",
+        path,
+        target,
+        "{}",
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(detail(&reply).starts_with(UNKNOWN_OPERATION));
+}
+
+#[tokio::test]
+async fn the_sdk_route_needs_its_target_header() {
+    let app = booted(&state_for(&loaded(MASTER)));
+    let reply = call(app, "POST", TRANSCRIBE_SDK, None, "{}").await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(detail(&reply), SDK_TARGET);
+}
+
+#[rstest]
+#[case::azure_head("HEAD", AZURE_PATH, AZURE_ALLOW)]
+#[case::azure_trace("TRACE", AZURE_PATH, AZURE_ALLOW)]
+#[case::root_head("HEAD", AZURE_ROOT, AZURE_ALLOW)]
+#[case::root_options("OPTIONS", AZURE_ROOT, AZURE_ALLOW)]
+#[case::operation_get("GET", TRANSCRIBE_PATH, "POST")]
+#[case::operation_put("PUT", TRANSCRIBE_PATH, "POST")]
+#[case::sdk_delete("DELETE", TRANSCRIBE_SDK, "POST")]
+#[case::sdk_patch("PATCH", TRANSCRIBE_SDK, "POST")]
+#[tokio::test]
+async fn speech_routes_refuse_other_methods(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] allow: &str,
+) {
+    let reply = call(
+        booted(&state_for(&loaded(MASTER))),
+        method,
+        path,
+        None,
+        "{}",
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.allow.as_deref(), Some(allow));
+}
+
+// FastAPI matches the method before user_api_key_auth runs
+#[rstest]
+#[case::azure("HEAD", AZURE_PATH, AZURE_ALLOW)]
+#[case::sdk("GET", TRANSCRIBE_SDK, "POST")]
+#[tokio::test]
+async fn speech_method_checks_precede_key_auth(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] allow: &str,
+) {
+    let app = booted(&state_for(&loaded(MASTER)));
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers().get(header::ALLOW).unwrap(), allow);
+}
+
+#[rstest]
+#[case::azure(AZURE_PATH)]
+#[case::operation(TRANSCRIBE_PATH)]
+#[case::sdk(TRANSCRIBE_SDK)]
+#[tokio::test]
+async fn speech_routes_require_the_configured_key(#[case] path: &str) {
+    let app = booted(&state_for(&loaded(MASTER)));
+    let request = Request::post(path).body(Body::from("{}")).unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+// the HEAD refusal is the mount's own, so it holds without the proxy's admission layer
+#[rstest]
+#[case::azure("HEAD", AZURE_PATH, AZURE_ALLOW)]
+#[case::root("HEAD", AZURE_ROOT, AZURE_ALLOW)]
+#[case::operation("PUT", TRANSCRIBE_PATH, "POST")]
+#[tokio::test]
+async fn the_bare_mount_refuses_speech_methods(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] allow: &str,
+) {
+    let app = mount(Router::new(), &state_for(&loaded(MASTER)));
+    let reply = call(app, method, path, None, "{}").await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.allow.as_deref(), Some(allow));
+}
+
+#[tokio::test]
+async fn transcribe_reads_the_region_from_the_live_secrets() {
+    let state = state_for(&loaded(MASTER));
+    live(&state, &[("AWS_DEFAULT_REGION", REGION)]).await;
+    let body = r#"{"stream": false}"#;
+    let reply = call(booted(&state), "POST", TRANSCRIBE_PATH, None, body).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(detail(&reply), STREAM_MEMBER);
+}
+
+#[tokio::test]
+async fn azure_reads_its_settings_and_key_from_the_live_secrets() {
+    let state = state_for(&loaded(MASTER));
+    live(&state, &[("AZURE_SPEECH_REGION", "eastus")]).await;
+    let path = "/azure_speech/speechtotext/transcriptions:transcribe";
+    let reply = call(booted(&state), "POST", path, None, "{}").await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(detail(&reply), MISSING_KEY);
+}
+
+#[rstest]
+#[case::array(b"[1]", NOT_OBJECT)]
+#[case::stream_null(br#"{"stream":null}"#, STREAM_MEMBER)]
+#[tokio::test]
+async fn transcribe_checks_json_whatever_the_content_type(
+    #[case] bytes: &'static [u8],
+    #[case] expected: &str,
+) {
+    let state = state_for(&loaded(MASTER));
+    live(&state, &[("AWS_REGION_NAME", REGION)]).await;
+    let request = Request::post(TRANSCRIBE_PATH)
+        .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+        .header(header::CONTENT_TYPE, "application/x-protobuf")
+        .body(Body::from(bytes))
+        .unwrap();
+    let response = booted(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    let reply = Reply {
+        status: StatusCode::BAD_REQUEST,
+        allow: None,
+        body: body.to_vec(),
+    };
+    assert_eq!(detail(&reply), expected);
+}
+
+#[rstest]
+#[case::azure(AZURE_PATH)]
+#[case::operation(TRANSCRIBE_PATH)]
+#[tokio::test(start_paused = true)]
+async fn stalled_speech_uploads_expire_at_the_pass_through_deadline(#[case] path: &str) {
+    let app = booted(&state_for(&loaded(MASTER)));
+    let request = Request::post(path)
+        .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from_stream(pending::<Result<Bytes, io::Error>>()))
+        .unwrap();
+    let started = Instant::now();
+    let answered = timeout(Duration::from_secs(91), app.oneshot(request)).await;
+    let response = answered.unwrap().unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(90));
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+}
+
+// a route that runs past the intake deadline still answers once the intake mark is cleared
+#[tokio::test(start_paused = true)]
+async fn the_speech_intake_ends_where_the_route_starts() {
+    let slow = post(|| async {
+        sleep(Duration::from_secs(100)).await;
+        StatusCode::ACCEPTED
+    });
+    let app = Router::new()
+        .route(TRANSCRIBE_ROUTE, slow)
+        .route_layer(from_fn(intake_done))
+        .layer(from_fn(route_match::stage));
+    let request = Request::post(TRANSCRIBE_PATH)
+        .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+        .body(Body::from("{}"))
+        .unwrap();
+    let answered = timeout(Duration::from_secs(101), app.oneshot(request)).await;
+    assert_eq!(answered.unwrap().unwrap().status(), StatusCode::ACCEPTED);
+}
+
+#[derive(Default)]
+struct Recorded {
+    endpoint: String,
+    target: String,
+    headers: HeaderMap,
+    provider: Option<String>,
+    streaming: Option<bool>,
+    has_custom_body: Option<bool>,
+    raw_body: Option<Bytes>,
+}
+
+struct FakeRoutes {
+    failing: bool,
+    seen: Mutex<Recorded>,
+}
+
+#[async_trait]
+impl PassThroughRoutes for FakeRoutes {
+    async fn call_route(
+        &self,
+        params: PassThroughRouteParams,
+        call: EndpointCall<'_>,
+    ) -> Result<Response, Box<ProxyException>> {
+        let state = call.request.extensions().get::<RequestState>();
+        *self.seen.lock().unwrap() = Recorded {
+            endpoint: params.endpoint,
+            target: params.target,
+            headers: params.custom_headers,
+            provider: params.custom_llm_provider,
+            streaming: params.is_streaming_request,
+            has_custom_body: state.and_then(|held| {
+                held.custom_body
+                    .as_ref()
+                    .map(|body| body.contains_key("TranscriptionJobName"))
+            }),
+            raw_body: state.and_then(|held| held.raw_body.clone()),
+        };
+        if self.failing {
+            return Err(Box::new(rate_limited()));
+        }
+        let mut answered = Response::new(Body::empty());
+        *answered.status_mut() = StatusCode::ACCEPTED;
+        Ok(answered)
+    }
+}
+
+fn rate_limited() -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message: "slow down".to_owned(),
+        error_type: "rate_limit_error".to_owned(),
+        param: None,
+        code: ExceptionCode::Text("429".to_owned()),
+        headers: BTreeMap::from([("retry-after".to_owned(), "7".to_owned())]),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
+
+async fn relayed(failing: bool) -> (Response, Recorded) {
+    let routes = Arc::new(FakeRoutes {
+        failing,
+        seen: Mutex::new(Recorded::default()),
+    });
+    let relay = RouteRelay {
+        routes: Arc::<FakeRoutes>::clone(&routes),
+    };
+    let mut custom_headers = HeaderMap::new();
+    custom_headers.insert("x-amz-target", HeaderValue::from_static("Transcribe.X"));
+    let forward = SpeechForward {
+        params: RouteParams {
+            endpoint: "GetTranscriptionJob".to_owned(),
+            target: TARGET_URL.to_owned(),
+            custom_headers,
+            is_streaming_request: false,
+            custom_llm_provider: Some("transcribe".to_owned()),
+        },
+        custom_body: Some(
+            serde_json::from_str::<JsonObject>(r#"{"TranscriptionJobName":"oracle-job"}"#).unwrap(),
+        ),
+        raw_body: Bytes::from_static(b"signed bytes"),
+    };
+    let key = master_caller().principal.source_key.0.unwrap();
+    let mut request = Request::new(Body::empty());
+    let call = RouteCall {
+        request: &mut request,
+        response: Response::new(Body::empty()),
+        key: &key,
+    };
+    let response = relay.relay(forward, call).await;
+    let recorded = mem::take(&mut *routes.seen.lock().unwrap());
+    (response, recorded)
+}
+
+#[tokio::test]
+async fn the_relay_sets_both_state_values_and_passes_no_streaming_flag() {
+    let (response, recorded) = relayed(false).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(recorded.endpoint, "GetTranscriptionJob");
+    assert_eq!(recorded.target, TARGET_URL);
+    assert_eq!(
+        recorded.headers.get("x-amz-target").unwrap(),
+        "Transcribe.X"
+    );
+    assert_eq!(recorded.headers.len(), 1);
+    assert_eq!(recorded.provider.as_deref(), Some("transcribe"));
+    assert_eq!(recorded.streaming, None);
+    assert_eq!(recorded.has_custom_body, Some(true));
+    assert_eq!(
+        recorded.raw_body.as_deref(),
+        Some(b"signed bytes".as_slice())
+    );
+}
+
+#[tokio::test]
+async fn a_relay_exception_answers_its_own_status_and_headers() {
+    let (response, _recorded) = relayed(true).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers().get("retry-after").unwrap(), "7");
+}
+
+#[tokio::test]
+async fn the_raw_body_read_puts_the_upload_back() {
+    let mut request = Request::new(Body::from("audio bytes"));
+    let bytes = RequestBodies.raw_body(&mut request).await.unwrap();
+    assert_eq!(bytes.as_ref(), b"audio bytes");
+    let again = to_bytes(mem::take(request.body_mut()), 64).await.unwrap();
+    assert_eq!(again.as_ref(), b"audio bytes");
+}
+
+#[tokio::test]
+async fn a_failed_upload_is_unreadable() {
+    let failed = once(async { Err::<Bytes, io::Error>(io::Error::other("upload failed")) });
+    let mut request = Request::new(Body::from_stream(failed));
+    let error = RequestBodies.raw_body(&mut request).await.unwrap_err();
+    assert!(matches!(error, SpeechBodyError::Unreadable(_)));
+}
+
+#[tokio::test]
+async fn an_oversized_upload_is_a_json_limit_error() {
+    let mut request = Request::new(Body::from(vec![b' '; 16 * 1024 * 1024 + 1]));
+    let error = RequestBodies.raw_body(&mut request).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechBodyError::Json(RequestBodyError::Limit(_))
+    ));
+}
+
+#[rstest]
+#[case::object(br#"{"MaxResults": 5}"#, 1)]
+#[case::empty(b"", 0)]
+#[tokio::test]
+async fn the_json_read_parses_an_object(#[case] bytes: &'static [u8], #[case] members: usize) {
+    let mut request = Request::new(Body::from(bytes));
+    let body = RequestBodies.json_body(&mut request).await.unwrap();
+    assert_eq!(body.len(), members);
+}
+
+#[rstest]
+#[case::array(b"[1]", true)]
+#[case::scalar(b"false", true)]
+#[case::invalid(b"{", false)]
+#[case::unreadable(b"\xff", false)]
+#[tokio::test]
+async fn the_json_read_refuses_what_is_not_an_object(
+    #[case] bytes: &'static [u8],
+    #[case] not_object: bool,
+) {
+    let mut request = Request::new(Body::from(bytes));
+    let error = RequestBodies.json_body(&mut request).await.unwrap_err();
+    if not_object {
+        assert!(matches!(
+            error,
+            SpeechBodyError::Json(RequestBodyError::NotAnObject)
+        ));
+    } else {
+        assert!(matches!(
+            error,
+            SpeechBodyError::Json(RequestBodyError::InvalidJson)
+        ));
+    }
+}
+
+fn credentials() -> Credentials {
+    Credentials {
+        access_key_id: SecretString::from("AKIDEXAMPLE"),
+        secret_access_key: SecretString::from("secret"),
+        session_token: None,
+    }
+}
+
+fn frozen() -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(1_700_000_000))
+        .unwrap()
+}
+
+struct FixedCredentials {
+    regions: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait]
+impl AwsCredentials for FixedCredentials {
+    async fn credentials(&self, region: Option<&str>) -> Result<Credentials, CredentialError> {
+        self.regions.lock().unwrap().push(region.map(str::to_owned));
+        Ok(credentials())
+    }
+}
+
+struct FrozenClock;
+
+impl Clock for FrozenClock {
+    fn now(&self) -> SystemTime {
+        frozen()
+    }
+}
+
+fn signer() -> (SpeechSigner, Arc<FixedCredentials>) {
+    let fixed = Arc::new(FixedCredentials {
+        regions: Mutex::new(Vec::new()),
+    });
+    let signer = SpeechSigner {
+        credentials: Arc::<FixedCredentials>::clone(&fixed),
+        signing: Arc::new(AwsSigningExecutor::default()),
+        clock: Arc::new(FrozenClock),
+    };
+    (signer, fixed)
+}
+
+#[tokio::test]
+async fn the_signer_signs_a_transcribe_post_for_the_region() {
+    let (signer, fixed) = signer();
+    let headers = [
+        (
+            "Content-Type".to_owned(),
+            "application/x-amz-json-1.1".to_owned(),
+        ),
+        (
+            "X-Amz-Target".to_owned(),
+            "Transcribe.GetTranscriptionJob".to_owned(),
+        ),
+    ];
+    let body = r#"{"TranscriptionJobName":"oracle-job"}"#;
+    let signed = signer
+        .sign_json_post(REGION, TARGET_URL, body, &headers)
+        .await
+        .unwrap();
+    let expected = sign_aws_json_post(JsonPost {
+        service_name: "transcribe",
+        region: Some(REGION),
+        url: TARGET_URL,
+        body,
+        headers: &headers,
+        credentials: &credentials(),
+        now: frozen(),
+    })
+    .unwrap();
+    assert_eq!(
+        *fixed.regions.lock().unwrap(),
+        vec![Some(REGION.to_owned())]
+    );
+    assert_eq!(signed.url, expected.url);
+    assert_eq!(signed.headers, expected.headers);
+    assert_eq!(signed.body, body.as_bytes());
+}
+
+#[tokio::test]
+async fn the_signer_signs_an_s3_get_for_the_region() {
+    let (signer, fixed) = signer();
+    let signed = signer.sign_s3_get(REGION, MEDIA_URL).await.unwrap();
+    assert_eq!(
+        *fixed.regions.lock().unwrap(),
+        vec![Some(REGION.to_owned())]
+    );
+    assert_eq!(signed.method, "GET");
+    assert_eq!(signed.url, MEDIA_URL);
+    assert!(signed.body.is_empty());
+    let authorization = signed
+        .headers
+        .iter()
+        .find(|(name, _value)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_name, value)| value.clone())
+        .unwrap();
+    assert!(authorization.contains("/20231114/us-east-1/s3/aws4_request"));
+}
+
+#[tokio::test]
+async fn runtime_rates_read_the_runtime_transcribe_rate() {
+    let state = state_for(&loaded(MASTER));
+    let rates = RuntimeRates {
+        server: Arc::clone(&state),
+    };
+    let expected = shared_runtime(&state)
+        .unwrap()
+        .speech_rates
+        .cost_per_second();
+    assert!(expected.is_some());
+    assert_eq!(rates.cost_per_second(), expected);
+}
