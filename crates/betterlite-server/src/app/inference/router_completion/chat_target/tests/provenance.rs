@@ -218,12 +218,11 @@ async fn override_on_wildcard(group: &str, backend: &str, requested: &str) -> St
 // azure_ai resolves with the selected row's api_base, so only an OpenAI model leaves for the Azure OpenAI handler
 #[tokio::test]
 async fn azure_ai_override_base() {
-    let keyed = ", api_key: trusted";
-    let none = BTreeMap::new();
-    let azure = azure_ai_override_sent("openai/*", "gpt-4o", keyed, &none).await;
+    let keyed = ", api_base: 'BASE', api_key: trusted";
+    let azure = azure_ai_override_sent("openai/*", "gpt-4o", keyed, &[]).await;
     let deployment = "POST /openai/deployments/gpt-4o/chat/completions";
     assert!(azure.line.starts_with(deployment), "{}", azure.line);
-    let kept = azure_ai_override_sent("openai/*", "openai/m", keyed, &none).await;
+    let kept = azure_ai_override_sent("openai/*", "openai/m", keyed, &[]).await;
     assert!(
         kept.line.starts_with("POST /") && !kept.line.contains("/openai/deployments/"),
         "{}",
@@ -231,41 +230,52 @@ async fn azure_ai_override_base() {
     );
     assert!(kept.body.contains(r#""model":"openai/m""#), "{}", kept.body);
     // an azure_ai row stays azure_ai without a base, so only the row's base reaches the Azure OpenAI handler
-    let own = azure_ai_override_sent("azure_ai/*", "azure_ai/gpt-4o", keyed, &none).await;
+    let own = azure_ai_override_sent("azure_ai/*", "azure_ai/gpt-4o", keyed, &[]).await;
     assert!(own.line.starts_with(deployment), "{}", own.line);
 }
 
-// The rebuilt row resolves azure_ai again, so AZURE_AI_API_KEY still signs the Azure OpenAI call when the row has no key.
+// The rebuilt row resolves azure_ai again, so AZURE_AI_API_KEY and AZURE_AI_API_BASE fill what the row leaves out, and a row key still wins.
 #[tokio::test]
-async fn azure_ai_override_keeps_the_environment_key() {
-    let key = "azure-ai-env-key";
-    let environment = BTreeMap::from([("AZURE_AI_API_KEY".to_owned(), key.to_owned())]);
-    let sent = azure_ai_override_sent("openai/*", "gpt-4o", "", &environment).await;
+async fn azure_ai_override_keeps_the_environment_credentials() {
+    let deployment = "POST /openai/deployments/gpt-4o/chat/completions";
+    let key = ("AZURE_AI_API_KEY", "azure-ai-env-key");
+    let keyless = azure_ai_override_sent("openai/*", "gpt-4o", ", api_base: 'BASE'", &[key]).await;
+    assert!(keyless.line.starts_with(deployment), "{}", keyless.line);
+    let env_signed = keyless.head.to_ascii_lowercase();
     assert!(
-        sent.line.starts_with("POST /openai/deployments/gpt-4o/"),
-        "{}",
-        sent.line
+        env_signed.contains("api-key: azure-ai-env-key"),
+        "{env_signed}"
     );
-    let head = sent.head.to_ascii_lowercase();
-    assert!(head.contains(&format!("api-key: {key}")), "{head}");
+    let environment = [("AZURE_AI_API_BASE", "BASE"), key];
+    let baseless =
+        azure_ai_override_sent("openai/*", "gpt-4o", ", api_key: trusted", &environment).await;
+    assert!(baseless.line.starts_with(deployment), "{}", baseless.line);
+    let row_signed = baseless.head.to_ascii_lowercase();
+    assert!(row_signed.contains("api-key: trusted"), "{row_signed}");
 }
 
+// BASE in the row's params and in the environment stands for the row's mock origin.
 async fn azure_ai_override_sent(
     backend: &str,
     requested: &str,
-    key: &str,
-    environment: &BTreeMap<String, String>,
+    params: &str,
+    environment: &[(&str, &str)],
 ) -> Request {
     let row = answering();
     let caller = answering();
+    let base = format!("http://{}", row.address);
+    let row_params = params.replace("BASE", &base);
     let source = format!(
         "litellm_settings: {{api_version: '2024-06-01'}}
 model_list:
   - model_name: '{backend}'
-    litellm_params: {{model: '{backend}', ssl_verify: false, api_base: 'http://{}'{key}}}",
-        row.address
+    litellm_params: {{model: '{backend}', ssl_verify: false{row_params}}}"
     );
-    let state = state_from(&source, environment);
+    let variables: BTreeMap<String, String> = environment
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.replace("BASE", &base)))
+        .collect();
+    let state = state_from(&source, &variables);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let mut request = named_request(requested);
@@ -313,6 +323,30 @@ model_list:
         .await
         .unwrap();
     upstream.finish().unwrap().line
+}
+
+// Without a caller override only an azure_ai or ai21 pattern resolves its expanded model again.
+#[tokio::test]
+async fn startup_pattern_resolves_again_only_for_azure_ai_and_ai21() {
+    let kept = pattern_pick("cohere", "cohere/command-r-08-2024");
+    let cohere = "cohere/command-r-08-2024".to_owned();
+    assert_eq!(kept, Provider::Unsupported { model: cohere });
+    let renamed = pattern_pick("ai21", "ai21/jamba-1.5-mini");
+    let chat = "ai21_chat/jamba-1.5-mini".to_owned();
+    assert_eq!(renamed, Provider::Unsupported { model: chat });
+}
+
+fn pattern_pick(provider: &str, requested: &str) -> Provider {
+    let source = format!(
+        "model_list:
+  - model_name: '{provider}/*'
+    model_info: {{id: pattern}}
+    litellm_params: {{model: '{provider}/*', api_key: trusted}}"
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    let mut request = attempt(r#","model_info":{"id":"pattern"}"#);
+    request.insert("model".to_owned(), Json::Text(requested.to_owned()));
+    target(&state).picker.pick(&request).unwrap().provider
 }
 
 #[tokio::test]
