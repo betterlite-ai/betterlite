@@ -1,4 +1,5 @@
 mod assistants;
+mod attempt_executor;
 mod batch_calls;
 pub mod batch_cancel;
 pub mod batch_create;
@@ -36,14 +37,14 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_container::container_executors;
-use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
+use betterlite_sdk::router_container::{container_executors, sdk::ContainerSdk};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
+use self::attempt_executor::attempt_executors;
 use self::batch_calls::batch_calls;
 use self::containers::container_sdk;
 use self::decisions::executors::decisions_executors;
@@ -61,17 +62,15 @@ use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
 use crate::app::inference::route_ports::rerank_executor;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, attempt_logging};
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
 use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
-use crate::shared_ports::cache::embedding::CacheEmbedding;
-use crate::shared_ports::cache::embedding::direct::DirectEmbedding;
-use crate::state::ServerState;
-use crate::state::request_setup::snapshot;
+use crate::shared_ports::cache::embedding::{CacheEmbedding, direct::DirectEmbedding};
+use crate::state::{ServerState, request_setup::snapshot};
 
 // The call types a generic or single call can name, in lookup order.
 pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
@@ -156,45 +155,50 @@ fn assemble(
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let completion = assembled.completion;
-    let ports = call_ports(state, seam, &completion)?;
+    let ports = call_ports(state, seam, &assembled.completion)?;
     let containers = container_sdk(state);
-    let mut listed = container_executors(&containers);
-    listed.extend(video_executors(video_client(state)?.entries()));
+    let mut unwrapped = container_executors(&containers);
+    unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    listed.extend(decisions_executors(&decisions));
-    let (realtime, realtime_failure) = realtime_executors(state)?;
-    listed.extend(realtime);
-    listed.extend(executors);
+    unwrapped.extend(decisions_executors(&decisions));
+    unwrapped.extend(realtime_executors(state));
+    let attempts = attempt_logging(state, seam)?;
+    let listed = attempt_executors(unwrapped, executors, &attempts);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
-    let generic = Arc::new(
-        RouterGeneric::new(ports.generic.clone(), listed.clone())
-            .map_err(RouterCallsError::Executors)?,
-    );
-    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    assembled.summary.bind_generic(&generic);
+    let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let embedding = cache_executor(state, seam);
-    let semantic = single_calls(
-        &ports,
-        vec![(String::from("aembedding"), Arc::clone(&embedding))],
-    )?;
+    let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
+    let semantic = single_calls(&ports, cache)?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {
         batch: Arc::new(batch),
-        completion: Arc::new(completion),
+        completion: Arc::new(assembled.completion),
         containers,
         agents: Arc::new(agents),
         decisions,
         genai,
         generic,
         call_types: table,
-        realtime_failure,
+        realtime_failure: Arc::clone(&attempts.exit),
         single,
         semantic,
         embedding,
     })
+}
+
+fn bind_generic(
+    assembled: &AssembledCompletion,
+    ports: &CallPorts,
+    listed: CallExecutors,
+) -> Result<Arc<RouterGeneric>, RouterCallsError> {
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic.clone(), listed).map_err(RouterCallsError::Executors)?,
+    );
+    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
+    assembled.summary.bind_generic(&generic);
+    Ok(generic)
 }
 
 fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {

@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+// the attempt step's tests sit beside its file, under the name the task's check filters on
+#[path = "attempt_executor/tests.rs"]
+mod attempt_executor_logging_in_the_list;
 mod batch;
 mod call_types_vector;
 mod compaction;
@@ -16,7 +19,6 @@ use super::assistants::{dispatch_error, stream_outcome};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
@@ -58,6 +60,7 @@ use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
 use super::{CallExecutors, RouterCalls, assemble, completion_parts, proxy_seam, router_calls};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
@@ -103,22 +106,13 @@ fn state_from(source: &str) -> Arc<ServerState> {
         variables,
     )
     .unwrap();
-    Arc::new(ServerState::new(
-        &config,
-        Arc::new(executor),
-        Arc::new(memory),
-    ))
+    let server = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
+    Arc::new(server)
 }
 
 pub(super) fn installed(source: &str) -> Arc<ServerState> {
     let state = state_from(source);
-    assert!(
-        state
-            .shared
-            .router
-            .install_from_config(&state.config, false, RouterConstruction::default())
-            .unwrap()
-    );
+    assert!(install_router(&state, false));
     state
 }
 

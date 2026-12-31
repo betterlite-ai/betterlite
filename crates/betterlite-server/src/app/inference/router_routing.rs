@@ -14,15 +14,13 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
-use opentelemetry::Context;
-use opentelemetry::context::FutureExt as _;
 
 use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
@@ -157,9 +155,13 @@ impl MessagesRouting for RouterRouting {
         };
         let outcome = match &self.backend {
             Backend::Realtime(table) => {
-                // The call table binds a fresh GenericRequest, so carry the scope across that boundary.
-                let context = Context::current_with_value(scope);
-                Box::pin(table.call(self.route_type, request).with_context(context)).await
+                let call = GenericRequest {
+                    call_type: self.route_type.to_owned(),
+                    args: request,
+                    logging: scope.logging,
+                    caller: scope.caller,
+                };
+                Box::pin(table.call_with(call)).await
             }
             Backend::Generic(generic) => {
                 generic

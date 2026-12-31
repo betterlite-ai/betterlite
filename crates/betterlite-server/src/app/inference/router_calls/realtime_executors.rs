@@ -8,18 +8,14 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_error::error::details::{ApiDetails, RateLimitDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::rate_limit::RateLimitCategory;
-use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::{class_status, plain_error};
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use betterlite_sdk::router_completion::types::AttemptScope;
 use bytes::Bytes;
-use opentelemetry::Context;
 use serde::{Deserialize, Serialize};
 
-use super::error::RouterCallsError;
 use super::{CallExecutors, load_credentials};
 use crate::api::realtime_routes::{
     RealtimeCallsData, RealtimeCallsDispatch, RealtimeCallsExchange, RealtimeFailure, RoutedCalls,
@@ -29,10 +25,7 @@ use crate::api::realtime_secret_routes::call::{Chosen, Operation, send};
 use crate::api::realtime_secret_routes::errors::Route;
 use crate::api::realtime_secret_routes::hooks::PassThroughHooks;
 use crate::api::realtime_secret_routes::state::RouteState;
-use crate::app::inference::failure_logging::{FailureExit, call_exception};
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_completion::chat_target::record_attempt;
-use crate::server::ServerError;
 use crate::state::ServerState;
 
 pub(crate) const CALLS: &str = "arealtime_calls";
@@ -56,16 +49,9 @@ enum Endpoint {
 struct RealtimeExecutor {
     endpoint: Endpoint,
     server: Weak<ServerState>,
-    failure: Arc<FailureExit>,
 }
 
-pub(super) fn realtime_executors(
-    state: &Arc<ServerState>,
-) -> Result<(CallExecutors, Arc<FailureExit>), RouterCallsError> {
-    let failure = Arc::new(
-        FailureExit::for_server(state)
-            .map_err(|error| RouterCallsError::Logging(Box::new(ServerError::from(error))))?,
-    );
+pub(super) fn realtime_executors(state: &Arc<ServerState>) -> CallExecutors {
     let (transport, timeout) = state.realtime_transport();
     let endpoints = [
         (CALLS, Endpoint::WebRtc { transport, timeout }),
@@ -83,43 +69,16 @@ pub(super) fn realtime_executors(
         let executor: Arc<dyn GenericCallExecutor> = Arc::new(RealtimeExecutor {
             endpoint,
             server: Arc::downgrade(state),
-            failure: Arc::clone(&failure),
         });
         entries.push((name.to_owned(), executor));
     }
-    Ok((entries, failure))
+    entries
 }
 
 #[async_trait]
 impl GenericCallExecutor for RealtimeExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let logging = request
-            .logging
-            .or_else(|| Context::current().get::<AttemptScope>()?.logging.clone());
-        let Some(handle) = logging else {
-            return self.execute(request.args).await;
-        };
-        let clock = &self.failure.runtime.clock;
-        let start = clock.now();
-        record_attempt(&handle, &request.args).map_err(|error| GenericError::from(error.class))?;
-        let result = self.execute(request.args).await;
-        if let Err(error) = &result {
-            let status = class_status(&error.class());
-            let report = FailureReport {
-                exception: Arc::new(call_exception(&error.to_string(), status, &[])),
-                traceback: String::new(),
-                start_time: Some(start),
-                end_time: Some(clock.now()),
-            };
-            // The next pick must observe any cooldown recorded by this attempt.
-            Box::pin(self.failure.log_call(&handle.state, report)).await;
-        }
-        result
-    }
-}
-
-impl RealtimeExecutor {
-    async fn execute(&self, mut args: RequestMap) -> Result<GenericOutcome, GenericError> {
+        let mut args = request.args;
         let active = self
             .server
             .upgrade()
