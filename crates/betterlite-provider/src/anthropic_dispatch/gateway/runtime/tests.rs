@@ -6,14 +6,18 @@ use std::sync::Arc;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_context::anthropic_catalog_lookup::exact_capability;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use rstest::rstest;
 use secrecy::ExposeSecret;
 
-use super::{AnthropicBases, environment, legacy_defaults, option_defaults, request_flags};
+use super::{
+    AnthropicBases, environment, legacy_defaults, option_defaults, raw_catalog, request_flags,
+};
 use crate::anthropic_dispatch::native::tests::support::wire::Answer;
 use crate::anthropic_dispatch::tests::gateway::support::{
     Harness, chat, environment_secrets, live_runtime, upstream,
@@ -181,5 +185,28 @@ async fn anthropic_runtime_follows_a_swapped_cost_map() {
         String::from_utf8(response.body)
             .unwrap()
             .contains("temperature")
+    );
+}
+
+#[test]
+fn the_raw_catalog_is_reused_until_the_snapshot_changes() {
+    let derived = CatalogDerived::default();
+    let raw =
+        ModelCostMap::parse(br#"{"old":{"supports_sampling_params":false},"malformed":null}"#)
+            .unwrap();
+    let store = CatalogStore::from(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(raw),
+        catalog: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    }));
+    let first = raw_catalog(&derived, &store.load());
+    assert!(Arc::ptr_eq(&first, &raw_catalog(&derived, &store.load())));
+    assert!(exact_capability(&first, "malformed", "supports_sampling_params").is_err());
+    store.store(Arc::default());
+    let current = raw_catalog(&derived, &store.load());
+    assert!(current.is_empty());
+    assert_eq!(
+        exact_capability(&first, "old", "supports_sampling_params").unwrap(),
+        Some(false)
     );
 }

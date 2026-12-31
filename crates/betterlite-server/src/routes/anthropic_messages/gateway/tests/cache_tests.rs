@@ -8,8 +8,10 @@ use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook as _, CacheControlRequest,
 };
 use betterlite_models::decisions::Json;
-use betterlite_models::source::CatalogStore;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use indexmap::IndexMap;
+use rstest::rstest;
 use serde_json::json;
 
 use super::super::GatewayRouterMessages;
@@ -136,6 +138,49 @@ async fn db_override_enable_anthropic_prompt_caching_messages_dispatch() {
     let request = upstream.finish().unwrap();
     assert!(request.body.contains(r#""cache_control""#));
     assert!(request.body.contains(r#""ttl":"1h""#));
+}
+
+#[rstest]
+#[case::supported("openai", true, "prompt_cache_breakpoint")]
+#[case::disabled("openai", false, "cache_control")]
+#[case::other_provider("anthropic", true, "cache_control")]
+fn the_map_selects_the_breakpoint_dialect_for_a_bare_model(
+    #[case] provider: &str,
+    #[case] flag: bool,
+    #[case] expected: &str,
+) {
+    let source = format!(
+        r#"{{"custom":{{"litellm_provider":"{provider}","supports_prompt_cache_breakpoint":{flag}}}}}"#
+    );
+    let store = CatalogStore::from(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+        catalog: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    }));
+    let cache = GatewayCache::new(
+        &load(""),
+        &BTreeMap::new(),
+        Arc::default(),
+        Arc::new(store),
+        Arc::default(),
+    );
+    let messages: Vec<Json> = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
+    let mut kwargs = serde_json::from_str(
+        r#"{"cache_control_injection_points":[{"location":"message","role":"user","index":null,"control":null}]}"#,
+    ).unwrap();
+    let outcome = cache
+        .maybe_inject_cache_control(CacheControlRequest {
+            messages: &messages,
+            system: None,
+            kwargs: &mut kwargs,
+            model: "custom",
+            custom_llm_provider: None,
+            tools: None,
+            api_base: None,
+        })
+        .unwrap();
+    let marked = serde_json::to_string(&outcome.messages).unwrap();
+    assert!(marked.contains(expected));
 }
 
 pub(super) fn cache_control_marks(cache: &GatewayCache) -> String {
