@@ -7,22 +7,25 @@ mod provider;
 mod tests;
 mod write;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_core::api::vector_file_provider::{
+    CredentialLookup, CredentialLookupError, OperationKwargs,
+};
 use betterlite_core::api::vector_file_read::service::configs::FileConfigs;
 use betterlite_core::api::vector_file_read::service::{ReadCall, ReadSession, SdkDeps};
-use betterlite_core::api::vector_store_registry::store::{
-    VectorStoreCredentials, VectorStoreRegistry,
-};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_redact::secret::Redactor;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::fields::field;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use secrecy::SecretString;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
@@ -33,8 +36,8 @@ use self::destination::Destinations;
 use self::provider::{Clients, SharedLog, Source};
 use self::write::Change;
 use crate::credentials::registry::CredentialRegistry;
-use crate::key_persistence::json::decision_from;
 use crate::state::ServerState;
+use crate::state::request_setup::snapshot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, IntoStaticStr, VariantArray)]
 pub enum FileRoute {
@@ -100,12 +103,14 @@ impl VectorFileCalls {
         let call_id = text(args, "litellm_call_id")
             .map_or_else(|| (self.next_id)().to_string(), str::to_owned);
         let model = text(args, "model").unwrap_or_default();
+        let mut public = args.clone();
+        public.shift_remove("api_key");
         let log = logging_state(
             &self.redactor,
             <&str>::from(route_type),
             model,
             &call_id,
-            args,
+            &public,
         )
         .map_err(|error| plain_error(&error.to_string()))?;
         Ok(Mutex::new(log))
@@ -117,13 +122,8 @@ impl VectorFileCalls {
         args: &RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<Json, GenericError> {
-        self.invoke(
-            route_type,
-            args,
-            logging,
-            self.destinations.resolve(args)?.as_ref(),
-        )
-        .await
+        let hint = self.destinations.resolve(args)?;
+        self.invoke(route_type, args, logging, hint.as_ref()).await
     }
 
     pub(super) async fn invoke(
@@ -133,8 +133,8 @@ impl VectorFileCalls {
         logging: Option<&LoggingHandle>,
         hint: Option<&ModelHint>,
     ) -> Result<Json, GenericError> {
-        let input = arguments::parse(route_type, args, &self.credentials, hint)?;
-        let registry = self.registry();
+        let mut input = arguments::parse(route_type, args, &self.credentials, hint)?;
+        let registry = self.registry(&mut input)?;
         let local;
         let state = if let Some(handle) = logging {
             handle.state.as_ref()
@@ -148,10 +148,11 @@ impl VectorFileCalls {
             failure: &failure,
         };
         let call = Invocation {
-            calls: self,
+            configs: self.configs.with_key(input.api_key.take()),
+            timeout: self.timeout,
             args: &input,
             source: &source,
-            registry: &registry,
+            registry,
             log: SharedLog {
                 state,
                 redactor: &self.redactor,
@@ -164,56 +165,52 @@ impl VectorFileCalls {
         result
     }
 
-    fn registry(&self) -> VectorStoreRegistry {
-        let mut registry = self
-            .destinations
+    fn registry(&self, args: &mut Arguments) -> Result<RequestMap, GenericError> {
+        let stores = &self.destinations.stores.stores;
+        let live = stores.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(registry) = live.as_ref() else {
+            return Ok(RequestMap::new());
+        };
+        let name = registry
             .stores
-            .store_snapshot()
-            .unwrap_or_default();
-        registry.credentials = Arc::new(StoreCredentials {
-            live: Arc::clone(&self.credentials),
-            fallback: registry.credentials,
-        });
-        registry
-    }
-}
-
-struct StoreCredentials {
-    live: Arc<CredentialRegistry>,
-    fallback: Arc<dyn VectorStoreCredentials>,
-}
-
-impl VectorStoreCredentials for StoreCredentials {
-    fn credential_values(&self, name: &str) -> RequestMap {
-        selected_credential(&self.live, name)
-            .unwrap_or_else(|| self.fallback.credential_values(name))
+            .iter()
+            .filter(|store| store.vector_store_id.as_ref() == Some(&args.vector_store_id))
+            .filter_map(|store| store.litellm_credential_name.as_deref())
+            .find(|name| !name.is_empty());
+        let Some(name) = name else {
+            return Ok(RequestMap::new());
+        };
+        let mut fields = selected_credential(&self.credentials, name)
+            .unwrap_or_else(|| registry.credentials.credential_values(name));
+        if fields.contains_key("api_key") {
+            args.api_key = field::<String>(&fields, "api_key")
+                .map_err(|error| arguments::bad_request(error.to_string()))?
+                .map(SecretString::from);
+            fields.shift_remove("api_key");
+        }
+        Ok(fields)
     }
 }
 
 fn selected_credential(registry: &CredentialRegistry, name: &str) -> Option<RequestMap> {
-    let item = registry.find_credential(name)?;
-    let fields = item
-        .credential_values
-        .0
-        .into_iter()
-        .map(|(key, value)| (key, decision_from(&value.expose_json())));
-    Some(fields.collect())
-}
-
-pub(super) fn text<'args>(args: &'args RequestMap, key: &str) -> Option<&'args str> {
-    if let Some(Json::Text(value)) = args.get(key) {
-        Some(value)
-    } else {
-        None
-    }
+    registry
+        .find_credential(name)
+        .map(|item| snapshot(&[item]).values(name))
 }
 
 struct Invocation<'call> {
-    calls: &'call VectorFileCalls,
+    configs: FileConfigs,
+    timeout: f64,
     args: &'call Arguments,
     source: &'call Source<'call>,
-    registry: &'call VectorStoreRegistry,
+    registry: RequestMap,
     log: SharedLog<'call>,
+}
+
+impl CredentialLookup for Invocation<'_> {
+    fn lookup_credentials(&self, _id: &str) -> Result<OperationKwargs, CredentialLookupError> {
+        Ok(OperationKwargs(self.registry.clone()))
+    }
 }
 
 impl Invocation<'_> {
@@ -227,9 +224,9 @@ impl Invocation<'_> {
             FileRoute::Retrieve | FileRoute::Content => bind(fields)?,
         };
         let deps = SdkDeps {
-            configs: &self.calls.configs,
-            registry: Some(self.registry),
-            request_timeout_seconds: self.calls.timeout,
+            configs: &self.configs,
+            registry: Some(self),
+            request_timeout_seconds: self.timeout,
             source: self.source,
             supplied: None,
         };

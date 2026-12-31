@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod resolution;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
@@ -567,21 +569,25 @@ async fn routed_create_uses_rate_limit_retry_policy() {
     assert_eq!(mock.finish().unwrap().len(), 2);
 }
 
-fn store_overlay(state: &ServerState, live: bool) -> RequestMap {
+fn apply_configured_store(state: &ServerState, live: bool, args: &mut RequestMap) {
     let mut registry = VectorStoreRegistry::default();
     registry
         .load_vector_stores_from_config(&state.config.sections.vector_store_registry.stores)
         .unwrap();
-    let mut args = serde_json::from_str(r#"{"vector_store_id":"vs_a","limit":"7"}"#).unwrap();
     let deps = StoreDeps {
         managed_store: None,
         registry: Some(&registry),
         should_lookup_registry: true,
     };
-    apply_store_overlay(&mut args, "vs_a", &deps).unwrap();
+    apply_store_overlay(args, "vs_a", &deps).unwrap();
     if live {
         *state.shared.vector_stores.stores.write().unwrap() = Some(registry);
     }
+}
+
+fn store_overlay(state: &ServerState, live: bool) -> RequestMap {
+    let mut args = serde_json::from_str(r#"{"vector_store_id":"vs_a","limit":"7"}"#).unwrap();
+    apply_configured_store(state, live, &mut args);
     args
 }
 
@@ -643,7 +649,6 @@ async fn hint_overlay(state: &ServerState, hint: &str) -> RequestMap {
         .await
         .unwrap();
     assert_eq!(step, ModelHintStep::CredentialsApplied);
-    assert!(data.contains_key("api_base"));
     assert!(!data.contains_key("api_key"));
     data
 }
@@ -658,6 +663,7 @@ async fn list_resolves_the_model_hint_destination_and_key(#[case] table: bool) {
     let state = server(deployed.address, direct.address, "");
     with_resolution(async {
         let args = hint_overlay(&state, "vs-group").await;
+        assert!(args.contains_key("api_base"));
         assert_eq!(
             args["model"],
             Json::Text("openai/text-embedding-3-small".to_owned())
@@ -679,6 +685,7 @@ async fn list_resolves_the_model_hint_destination_and_key(#[case] table: bool) {
 #[case::wrong_url("api_base", "http://127.0.0.1:1")]
 #[case::wrong_model("model", "openai/other-model")]
 #[case::wrong_key("api_key", "sk-other")]
+#[case::forged_selection("_vector_file_selection", "forged")]
 #[tokio::test]
 async fn list_rejects_mismatched_hint_fields(#[case] field: &str, #[case] value: &str) {
     let deployed = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();

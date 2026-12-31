@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -17,7 +18,7 @@ use strum::VariantArray as _;
 
 use super::calls::catalog::ModelHint;
 use super::calls::destination::Destinations;
-use super::calls::{FileRoute, VectorFileCalls, text};
+use super::calls::{FileRoute, VectorFileCalls};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::CallExecutors;
@@ -53,9 +54,11 @@ impl Engine for FileRouting {
         }
         let hint = self.destinations.resolve(&request.args)?;
         if let Some(selected) = &hint {
+            request.args.shift_remove("specific_deployment");
+            request.args.shift_remove("api_key");
             request
                 .args
-                .insert("model".to_owned(), Json::Text(selected.id.clone()));
+                .insert("model".to_owned(), Json::Text(selected.target.clone()));
         }
         let context = Context::current_with_value(CheckedDestination(hint));
         self.engine
@@ -96,7 +99,7 @@ pub(crate) fn vector_file_executors(
 
 #[async_trait]
 impl GenericCallExecutor for Executor {
-    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+    async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let start = self.clock.now();
         let context = Context::current();
         let logging = request.logging.as_ref().or_else(|| {
@@ -116,11 +119,12 @@ impl GenericCallExecutor for Executor {
                 .entry("_hidden_params".to_owned())
                 .or_insert(Json::Null);
         }
+        request.args.shift_remove("api_key");
         let update = MetadataUpdate {
             logging,
             call_type: &request.call_type,
             model: hint
-                .map(|selected| selected.model.as_str())
+                .and_then(|selected| selected.concrete_model.as_deref())
                 .or_else(|| text(&request.args, "model")),
             request: &request.args,
             times: CallTimes {

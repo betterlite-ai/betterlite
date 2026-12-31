@@ -18,7 +18,7 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use chrono::Utc;
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
@@ -278,6 +278,22 @@ async fn broken_alternate_ca_only_affects_verified_requests() {
     );
 }
 
+fn install_managed_store(state: &ServerState) {
+    let entry = CredentialEntry {
+        credential_name: "live".to_owned(),
+        credential_values: serde_json::from_str(r#"{"api_key":"sk-live"}"#).unwrap(),
+    };
+    let store =
+        serde_json::from_str(r#"{"vector_store_id":"vs_a","litellm_credential_name":"live"}"#)
+            .unwrap();
+    let registry = VectorStoreRegistry {
+        stores: vec![store],
+        clock: Arc::new(Utc::now),
+        credentials: Arc::new(CredentialSnapshot::new(vec![entry])),
+    };
+    *state.shared.vector_stores.stores.write().unwrap() = Some(registry);
+}
+
 #[rstest]
 #[case::list(FileRoute::List)]
 #[case::retrieve(FileRoute::Retrieve)]
@@ -297,30 +313,63 @@ async fn shared_registry_values_take_precedence(#[case] route: FileRoute) {
     .unwrap();
     let state = direct_server(mock.address);
     let calls = VectorFileCalls::new(&state);
-    let entry = CredentialEntry {
-        credential_name: "live".to_owned(),
-        credential_values: serde_json::from_str(r#"{"api_key":"sk-live"}"#).unwrap(),
-    };
-    let store =
-        serde_json::from_str(r#"{"vector_store_id":"vs_a","litellm_credential_name":"live"}"#)
-            .unwrap();
-    let registry = VectorStoreRegistry {
-        stores: vec![store],
-        clock: Arc::new(Utc::now),
-        credentials: Arc::new(CredentialSnapshot::new(vec![entry])),
-    };
-    *state.shared.vector_stores.stores.write().unwrap() = Some(registry);
+    install_managed_store(&state);
     let args = serde_json::from_str(
         r#"{"vector_store_id":"vs_a","file_id":"f","attributes":{},"api_key":"sk-original"}"#,
     )
     .unwrap();
-    Box::pin(calls.call(route, &args, None)).await.unwrap();
+    let handle = logging(0.0_f64);
+    Box::pin(calls.call(route, &args, Some(&handle)))
+        .await
+        .unwrap();
+    assert!(
+        !handle
+            .state
+            .lock()
+            .unwrap()
+            .litellm_params
+            .contains_key("api_key")
+    );
     let sent = mock.finish().unwrap();
     assert!(
         sent.head
             .to_ascii_lowercase()
             .contains("authorization: bearer sk-live")
     );
+}
+
+#[rstest]
+#[case::explicit("sk-explicit", "sk-explicit")]
+#[case::empty("", "sk-global")]
+#[tokio::test]
+async fn provider_key_precedes_globals_without_entering_kwargs(
+    #[case] key: &str,
+    #[case] expected: &str,
+) {
+    let mock = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"data":[]}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = direct_server(mock.address);
+    let sdk = VectorFileCalls::new(&state);
+    let handle = logging(1.0_f64);
+    let args = RequestMap::from([
+        ("vector_store_id".to_owned(), Json::Text("vs_a".to_owned())),
+        ("api_key".to_owned(), Json::Text(key.to_owned())),
+    ]);
+    Box::pin(sdk.call(FileRoute::List, &args, Some(&handle)))
+        .await
+        .unwrap();
+    let sent = mock.finish().unwrap();
+    let auth = format!("authorization: bearer {expected}");
+    assert!(sent.head.to_ascii_lowercase().contains(&auth));
+    let log = handle.state.lock().unwrap();
+    assert!(!log.litellm_params.contains_key("api_key"));
 }
 
 #[rstest]
@@ -331,8 +380,8 @@ fn selected_fields_override_other_attempt_defaults(
     #[case] key: Option<&str>,
 ) {
     let hint = ModelHint {
-        id: "chosen".to_owned(),
-        model: "openai/concrete".to_owned(),
+        target: "chosen".to_owned(),
+        concrete_model: Some("openai/concrete".to_owned()),
         base: base.map(str::to_owned),
         key: key.map(|value| SecretString::from(value.to_owned())),
     };
@@ -354,11 +403,9 @@ fn selected_fields_override_other_attempt_defaults(
             .map(|value| value.as_str().unwrap()),
         base
     );
+    assert!(parsed.fields.get("api_key").is_none());
     assert_eq!(
-        parsed
-            .fields
-            .get("api_key")
-            .map(|value| value.as_str().unwrap()),
+        parsed.api_key.as_ref().map(ExposeSecret::expose_secret),
         key
     );
 }

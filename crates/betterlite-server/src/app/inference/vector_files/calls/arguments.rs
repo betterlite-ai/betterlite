@@ -8,13 +8,14 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_file_contracts::records::Attributes;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::fields::field;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use secrecy::ExposeSecret as _;
+use secrecy::SecretString;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_path_to_error::Segment;
 
-use super::catalog::ModelHint;
+use super::catalog::{ModelHint, SELECTION};
 use super::{FileRoute, selected_credential};
 use crate::credentials::registry::CredentialRegistry;
 
@@ -38,54 +39,42 @@ pub(super) fn parse(
             Json::Number(serde_json::Number::from(number)),
         );
     }
-    if let Some(resolved) = hint {
-        resolved.bind(&mut fields);
+    if let Some(selected) = hint {
+        fields.shift_remove(SELECTION);
+        fields.shift_remove("api_key");
+        if let Some(model) = &selected.concrete_model {
+            fields.insert("model".to_owned(), Json::Text(model.clone()));
+        }
+        fields.shift_remove("api_base");
+        if let Some(base) = &selected.base {
+            fields.insert("api_base".to_owned(), Json::Text(base.clone()));
+        }
     }
     let data = serde_json::to_value(fields).map_err(|error| plain_error(&error.to_string()))?;
-    bind(&data)
+    let mut input: Arguments = bind(&data)?;
+    if let Some(selected) = hint {
+        input.api_key.clone_from(&selected.key);
+    }
+    Ok(input)
 }
 
 fn fill_missing(
     fields: &mut RequestMap,
     credentials: &CredentialRegistry,
 ) -> Result<(), GenericError> {
-    if let Some(value) = fields
-        .get("litellm_credential_name")
-        .filter(|item| **item != Json::Null)
-    {
-        let Json::Text(name) = value else {
-            return Err(bad_request(
-                "litellm_credential_name must be a string".to_owned(),
-            ));
-        };
-        if let Some(values) = selected_credential(credentials, name) {
-            for (key, field) in values {
-                fields.entry(key).or_insert(field);
-            }
-        } else if !name.is_empty() {
-            tracing::warn!(credential = %name, "unknown vector store credential");
+    let Some(name) = field::<String>(fields, "litellm_credential_name")
+        .map_err(|error| bad_request(error.to_string()))?
+    else {
+        return Ok(());
+    };
+    if let Some(values) = selected_credential(credentials, &name) {
+        for (key, value) in values {
+            fields.entry(key).or_insert(value);
         }
+    } else if !name.is_empty() {
+        tracing::warn!(credential = %name, "unknown vector store credential");
     }
     Ok(())
-}
-
-impl ModelHint {
-    fn bind(&self, fields: &mut RequestMap) {
-        fields.insert("model".to_owned(), Json::Text(self.model.clone()));
-        if let Some(base) = &self.base {
-            fields.insert("api_base".to_owned(), Json::Text(base.clone()));
-        } else {
-            fields.shift_remove("api_base");
-        }
-        if let Some(key) = &self.key {
-            fields.insert(
-                "api_key".to_owned(),
-                Json::Text(key.expose_secret().to_owned()),
-            );
-        } else {
-            fields.shift_remove("api_key");
-        }
-    }
 }
 
 pub(super) fn bad_request(message: String) -> GenericError {
@@ -115,6 +104,7 @@ where
 // Decode common and operation-specific keywords separately to preserve the failing field's path.
 #[derive(Deserialize)]
 pub(super) struct Arguments {
+    pub(super) api_key: Option<SecretString>,
     pub(super) vector_store_id: String,
     pub(super) extra_headers: Option<BTreeMap<String, String>>,
     pub(super) timeout: Option<f64>,

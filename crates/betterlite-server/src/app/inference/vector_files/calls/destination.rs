@@ -1,20 +1,27 @@
 use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_models::decisions::Json;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use opentelemetry::Context;
+use secrecy::SecretString;
 
 use super::arguments::bad_request;
-use super::catalog::{ModelHint, Resolution};
-use super::text;
+use super::catalog::{ModelHint, Resolution, SELECTION};
 use crate::state::ServerState;
+
+#[derive(Clone, Default)]
+struct StoreOverlay {
+    model: Option<String>,
+    base: Option<String>,
+    key: Option<SecretString>,
+}
 
 pub(crate) struct Destinations {
     pub(super) stores: Arc<VectorStores>,
-    configured: Vec<(String, Option<String>)>,
+    configured: Vec<(String, StoreOverlay)>,
 }
 
 impl From<&ServerState> for Destinations {
@@ -25,8 +32,12 @@ impl From<&ServerState> for Destinations {
             .filter_map(|entry| {
                 let params = entry.litellm_params.as_ref()?;
                 let id = text(params, "vector_store_id")?;
-                let base = text(params, "api_base").map(str::to_owned);
-                Some((id.to_owned(), base))
+                let overlay = StoreOverlay {
+                    model: text(params, "model").map(str::to_owned),
+                    base: text(params, "api_base").map(str::to_owned),
+                    key: text(params, "api_key").map(SecretString::from),
+                };
+                Some((id.to_owned(), overlay))
             })
             .collect();
         Self {
@@ -43,38 +54,41 @@ impl Destinations {
         }
         let context = Context::current();
         let resolution = context.get::<Resolution>();
-        if let Some(scope) = resolution
-            && let Some(hint) = scope
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-            && text(args, "model").is_some()
-        {
-            if text(args, "model") != Some(hint.model.as_str())
-                || text(args, "api_base") != hint.base.as_deref()
-                || args.contains_key("api_key")
-            {
-                return Err(bad_request(
-                    "invalid resolved vector file credentials".to_owned(),
-                ));
+        let store = resolution
+            .and_then(|_| text(args, "vector_store_id"))
+            .and_then(|id| self.overlay(id))
+            .unwrap_or_default();
+        let invalid = || bad_request("invalid resolved vector file credentials".to_owned());
+        if let Some(token) = text(args, SELECTION) {
+            let mut hint = resolution
+                .and_then(|scope| scope.take_applied(token))
+                .ok_or_else(invalid)?;
+            let model = text(args, "model");
+            if model != hint.concrete_model.as_deref() {
+                hint.target = store
+                    .model
+                    .filter(|name| Some(name.as_str()) == model)
+                    .ok_or_else(invalid)?;
+                hint.concrete_model = None;
             }
+            hint.base = store.base.or(hint.base);
+            if text(args, "api_base") != hint.base.as_deref()
+                || (store.key.is_none() && args.contains_key("api_key"))
+            {
+                return Err(invalid());
+            }
+            hint.key = store.key.or(hint.key);
             return Ok(Some(hint));
         }
-        let Some(value) = args.get("api_base") else {
-            return Ok(None);
-        };
-        if resolution.is_some()
-            && let Json::Text(base) = value
-            && let Some(id) = text(args, "vector_store_id")
-            && self.matches_store(id, base)
+        if args.contains_key("api_base")
+            && (store.base.is_none() || store.base.as_deref() != text(args, "api_base"))
         {
-            return Ok(None);
+            return Err(bad_request("the request cannot set api_base".to_owned()));
         }
-        Err(bad_request("the request cannot set api_base".to_owned()))
+        Ok(None)
     }
 
-    fn matches_store(&self, id: &str, base: &str) -> bool {
+    fn overlay(&self, id: &str) -> Option<StoreOverlay> {
         let live = self
             .stores
             .stores
@@ -85,14 +99,14 @@ impl Destinations {
                 .configured
                 .iter()
                 .find(|(store_id, _)| store_id == id)
-                .and_then(|(_, url)| url.as_deref())
-                == Some(base);
+                .map(|(_, fields)| fields.clone());
         };
-        store
-            .litellm_params
-            .as_ref()
-            .and_then(|params| params.get("api_base"))
-            .and_then(JsonValue::as_str)
-            == Some(base)
+        let params = store.litellm_params.as_ref()?;
+        let get = |key: &str| params.get(key).and_then(JsonValue::as_str);
+        Some(StoreOverlay {
+            model: get("model").map(str::to_owned),
+            base: get("api_base").map(str::to_owned),
+            key: get("api_key").map(SecretString::from),
+        })
     }
 }

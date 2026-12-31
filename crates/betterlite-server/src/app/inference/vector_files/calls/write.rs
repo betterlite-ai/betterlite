@@ -23,8 +23,8 @@ impl Change {
             deps: VectorFileWriteDeps {
                 logging: call.log.state,
                 redactor: call.log.redactor,
-                registry: Some(call.registry),
-                request_timeout_seconds: call.calls.timeout,
+                registry: Some(call),
+                request_timeout_seconds: call.timeout,
             },
         };
         let (Self::Update(Update {
@@ -57,7 +57,7 @@ impl Change {
 impl WriteService for Invocation<'_> {
     async fn write(&self, call: &WriteCall<'_>) -> Result<Json, FileWriteError> {
         let deps = WriteDeps {
-            config: &self.calls.configs.write_config(),
+            config: &self.configs.write_config(),
             source: self.source,
             supplied: None,
         };

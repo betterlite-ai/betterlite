@@ -3,34 +3,50 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::model_credentials::CredentialSource;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::decisions::Json;
 use betterlite_router::deployment_credentials::resolve::selected_credentials;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use indexmap::IndexMap;
 use opentelemetry::{Context, context::FutureExt as _};
 use secrecy::SecretString;
+use uuid::Uuid;
 
-use super::text;
 use crate::api::file_content_route::catalog::{ConfigCatalog, failed};
 use crate::api::proxy_endpoint_support::CREDENTIAL_FIELDS;
 use crate::credentials::registry::CredentialRegistry;
 use crate::state::ServerState;
 use crate::state::request_setup::snapshot;
 
+pub(super) const SELECTION: &str = "_vector_file_selection";
+
 pub struct FileCatalog {
+    next_id: fn() -> Uuid,
     content: ConfigCatalog,
     credentials: Arc<CredentialRegistry>,
 }
 
 pub(crate) struct ModelHint {
-    pub(crate) id: String,
-    pub(crate) model: String,
+    pub(crate) target: String,
+    pub(crate) concrete_model: Option<String>,
     pub(super) base: Option<String>,
     pub(super) key: Option<SecretString>,
 }
 
 #[derive(Default)]
-pub(super) struct Resolution(pub(super) Mutex<Option<ModelHint>>);
+pub(super) struct Resolution(Mutex<Option<(String, ModelHint)>>);
+
+impl Resolution {
+    pub(super) fn take_applied(&self, token: &str) -> Option<ModelHint> {
+        let (candidate, hint) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        (candidate == token).then_some(hint)
+    }
+}
 
 // Scope the entire file route, from its authorized catalog lookup through dispatch.
 pub async fn with_resolution<Work>(work: Work) -> Work::Output
@@ -46,6 +62,7 @@ impl FileCatalog {
     pub fn from_state(state: &ServerState) -> Option<Self> {
         let router = state.shared.router.get()?;
         Some(Self {
+            next_id: state.executor.next_id,
             content: ConfigCatalog { router },
             credentials: Arc::clone(&state.shared.credentials),
         })
@@ -73,10 +90,8 @@ impl CredentialSource for FileCatalog {
             .map_err(|error| failed(&error))?;
         let key = credentials.secret("api_key");
         let mut fields = credentials.fields;
-        for field in CREDENTIAL_FIELDS {
-            fields.shift_remove(field);
-        }
-        // The team fallback may inspect other providers before applying the one OpenAI result.
+        fields.retain(|name, _| !CREDENTIAL_FIELDS.contains(&name.as_str()));
+        // Team fallback can inspect two candidates and apply neither. Only an applied projection carries its token.
         if text(&fields, "custom_llm_provider") == Some("openai") {
             let context = Context::current();
             let scope = context
@@ -86,12 +101,14 @@ impl CredentialSource for FileCatalog {
                 .id()
                 .ok_or_else(|| failed(&"missing vector file deployment id"))?;
             let hint = ModelHint {
-                id: id.to_owned(),
-                model: selected.model,
+                target: id.to_owned(),
+                concrete_model: Some(selected.model),
                 base: text(&fields, "api_base").map(str::to_owned),
                 key,
             };
-            *scope.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(hint);
+            let token = (self.next_id)().to_string();
+            fields.insert(SELECTION.to_owned(), Json::Text(token.clone()));
+            *scope.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((token, hint));
         }
         Ok(Some(fields))
     }

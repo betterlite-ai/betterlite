@@ -26,7 +26,7 @@ struct Service<'call> {
 impl Collection {
     pub(super) async fn run(&self, call: &Invocation<'_>) -> Result<Json, GenericError> {
         let config = StatusCheckedFilesConfig {
-            inner: call.calls.configs.files_config(),
+            inner: call.configs.files_config(),
         };
         let service = Service {
             http: FileDeps {
@@ -41,9 +41,9 @@ impl Collection {
             service: &service,
             deps: VectorFileCreateDeps {
                 logging: call.log.state,
-                registry: Some(call.registry),
+                registry: Some(call),
                 redactor: call.log.redactor,
-                request_timeout_seconds: call.calls.timeout,
+                request_timeout_seconds: call.timeout,
             },
         };
         self.invoke(&sdk, call.args)
