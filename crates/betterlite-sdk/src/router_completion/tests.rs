@@ -11,6 +11,7 @@ mod batch_helpers;
 pub(crate) mod caller_selection;
 mod completion_sync;
 mod defaults_handling;
+mod fallback_logging_single;
 mod hidden_params;
 pub(crate) mod logging_handle;
 mod metadata;
