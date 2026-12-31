@@ -128,7 +128,7 @@ impl<'de> DeserializeSeed<'de> for Scan<'_> {
         if matches!(place, Place::Name | Place::Text) {
             // the borrowed raw text keeps serde_json from decoding an escaped string into its buffer
             let raw = <&RawValue>::deserialize(deserializer)?;
-            return tally.charge(0, decoded_len(raw.get()));
+            return tally.charge(0, raw.get().strip_prefix('"').map_or(0, decoded_len));
         }
         deserializer.deserialize_any(Scan(place, tally))
     }

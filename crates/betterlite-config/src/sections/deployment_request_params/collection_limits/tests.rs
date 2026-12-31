@@ -110,6 +110,10 @@ const SCOPES: &str = "provider_specific_header";
     format!(r#"{{"{SCOPES}":{{"custom_llm_provider":"p","extra_headers":{{"n":"{}"}}}}}}"#, "\\u00e9".repeat(32_768)),
     Some(SCOPES)
 )]
+#[case::null_provider_is_no_text(
+    format!(r#"{{"{SCOPES}":{{"custom_llm_provider":null,"extra_headers":{{"n":{}}}}}}}"#, text(65_535)),
+    None
+)]
 #[case::unknown_key(listed("stop", "\"x\"", 300), None)]
 #[case::null_list(format!(r#"{{"{DROPS}":null}}"#), None)]
 #[case::not_an_object("[1,2]".to_owned(), None)]
