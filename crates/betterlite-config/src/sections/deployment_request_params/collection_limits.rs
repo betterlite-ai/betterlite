@@ -72,13 +72,10 @@ struct Frame(Place, bool, Option<Place>);
 
 type Scanned<T> = Result<T, CollectionError>;
 
-// each collection's entries and bytes over the whole request, repeated keys included
-#[derive(Default)]
+// the drops, allowed and scopes entries and bytes over the whole request, repeated keys included
 struct Scan<'json> {
     bytes: Iter<'json, u8>,
-    drops: (usize, usize),
-    allowed: (usize, usize),
-    scopes: (usize, usize),
+    used: ((usize, usize), (usize, usize), (usize, usize)),
 }
 
 // Each string is charged while it is read, so a decoder that fails later has only read charged bytes.
@@ -89,7 +86,7 @@ pub fn check_collections(json: &[u8], layout: Layout) -> Scanned<()> {
     };
     let mut scan = Scan {
         bytes: json.iter(),
-        ..Scan::default()
+        used: ((0, 0), (0, 0), (0, 0)),
     };
     let mut frames = vec![Frame(Place::Skip, false, Some(root))];
     while let Some(&byte) = scan.bytes.next()
@@ -127,9 +124,9 @@ pub fn check_collections(json: &[u8], layout: Layout) -> Scanned<()> {
 impl Scan<'_> {
     const fn charge(&mut self, of: Collection, add: (usize, usize)) -> Scanned<()> {
         let (used, field) = match of {
-            Collection::Drops => (&mut self.drops, "additional_drop_params"),
-            Collection::Allowed => (&mut self.allowed, "allowed_openai_params"),
-            Collection::Scopes => (&mut self.scopes, "provider_specific_header"),
+            Collection::Drops => (&mut self.used.0, "additional_drop_params"),
+            Collection::Allowed => (&mut self.used.1, "allowed_openai_params"),
+            Collection::Scopes => (&mut self.used.2, "provider_specific_header"),
         };
         *used = (used.0.saturating_add(add.0), used.1.saturating_add(add.1));
         if used.0 <= MAX_ENTRIES && used.1 <= MAX_BYTES {

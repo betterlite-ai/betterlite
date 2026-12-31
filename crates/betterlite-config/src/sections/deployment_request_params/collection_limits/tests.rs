@@ -219,10 +219,10 @@ fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
 fn decoded_lengths(#[case] raw: &str, #[case] length: usize) {
     let mut scan = Scan {
         bytes: raw.as_bytes().iter(),
-        ..Scan::default()
+        used: ((0, 0), (0, 0), (0, 0)),
     };
     let kept = scan.string(Some(Collection::Drops), 0).unwrap();
-    assert_eq!(scan.drops, (0, length));
+    assert_eq!(scan.used.0, (0, length));
     assert!(kept.is_empty(), "a value kept {kept:?}");
 }
 
@@ -232,7 +232,7 @@ fn keys_keep_a_bounded_prefix() {
     let raw = format!("{}\"", "k".repeat(40));
     let mut scan = Scan {
         bytes: raw.as_bytes().iter(),
-        ..Scan::default()
+        used: ((0, 0), (0, 0), (0, 0)),
     };
     let kept = scan.string(None, KEY_ROOM).unwrap();
     assert_eq!(kept, b"k".repeat(KEY_ROOM));
