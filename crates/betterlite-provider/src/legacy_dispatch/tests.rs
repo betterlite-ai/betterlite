@@ -906,6 +906,7 @@ fn proxy_and_custom_send_the_extra_headers() {
 async fn text_headers() {
     use crate::prepared::tests::text_headers as fixture;
 
+    use super::custom::handler::HandlerArguments;
     let request = fixture::chat("client-alias");
     fixture::supplied(&request)
         .scope(async {
@@ -915,6 +916,13 @@ async fn text_headers() {
             let custom_target = deployment("custom-model", "http://10.0.0.1:8080/generate", None);
             let custom_call = custom::prepare(&request, &custom_target).unwrap();
             fixture::wire(&custom_call.headers, &custom_call.body);
+            let OperationRequest::Chat(chat) = &request else {
+                panic!("expected chat")
+            };
+            let handler = HandlerArguments::chat(&chat.request, &custom_target).unwrap();
+            assert_eq!(handler.headers["x-trace"], "visible");
+            assert_eq!(handler.headers["CoOkIe"], "credential-sentinel");
+            fixture::clean(&serde_json::to_vec(&handler.optional_params).unwrap());
         })
         .await;
 }
