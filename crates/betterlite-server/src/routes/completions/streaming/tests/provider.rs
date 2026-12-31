@@ -10,15 +10,19 @@ use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamResult
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::{FailureMapping, ProviderFailure, StreamReadError};
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::stream::SseParser;
 use futures_util::stream::{self, StreamExt as _};
 use http::HeaderMap;
 use rstest::rstest;
 
 use super::{
-    CHAT_REQUEST, TEXT_REQUEST, chat_setup, provider_answer, provider_reply, rendered, text_field,
+    CHAT_REQUEST, TEXT_REQUEST, chat_setup, deployment, provider_answer, provider_reply, rendered,
+    text_field,
 };
-use crate::routes::completions::streaming::chunks::{ChatChunks, ChunkUsage, frames_answer};
+use crate::routes::completions::streaming::chunks::{
+    ChatChunks, ChunkUsage, Origin, frames_answer,
+};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 
 const FIRST: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"good\"},\"finish_reason\":null}]}\n\n";
@@ -204,6 +208,25 @@ async fn completion_failure_uses_the_resolved_slug(#[case] custom: &str, #[case]
     let content_type = headers["content-type"].to_str().unwrap().to_owned();
     let answered = (code, content_type, String::from_utf8(bytes).unwrap());
     assert_terminal(answered, &terminal(fields));
+}
+
+// a deployment no chat adapter serves keeps its own slug, and an unprefixed one reads as route_for's text-completion-openai
+#[rstest]
+#[case::adapter("openai/gpt-4o", "openai")]
+#[case::prefixed_text(
+    "text-completion-codestral/codestral-latest",
+    "text-completion-codestral"
+)]
+#[case::unprefixed_text("gpt-3.5-turbo-instruct", "text-completion-openai")]
+fn origin_names_the_mapper_slug(#[case] model: &str, #[case] slug: &str) {
+    let mut listed = deployment();
+    listed.provider = Provider::Unsupported {
+        model: model.to_owned(),
+    };
+    let Origin::Provider(origin) = Origin::from(&listed) else {
+        panic!("{model} is not a Bedrock deployment");
+    };
+    assert_eq!(origin.slug, slug);
 }
 
 // before the first text chunk a typed provider failure still aborts as the stream's first error, under the route's 500
