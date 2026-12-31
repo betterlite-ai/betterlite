@@ -433,7 +433,8 @@ impl VideoConfigLookup for Lookup {
             | VideoConfigTag::VertexAi
             | VideoConfigTag::RunwayMl
             | VideoConfigTag::FalAi
-            | VideoConfigTag::HostedVllm(_) => None,
+            | VideoConfigTag::HostedVllm(_)
+            | VideoConfigTag::EdenAi => None,
         }
     }
 }

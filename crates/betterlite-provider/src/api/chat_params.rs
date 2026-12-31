@@ -77,16 +77,6 @@ impl ChatParams<'_, '_> {
             inferred = inferred_provider(model, self.resolution)?;
             inferred.slug()
         };
-        self.dispatch(named, model, base_model, catalog)
-    }
-
-    fn dispatch(
-        &self,
-        named: &str,
-        model: &str,
-        base_model: Option<&str>,
-        catalog: &CatalogCapabilities,
-    ) -> Option<Vec<String>> {
         let sources = Sources {
             resolution: self.resolution,
             cost_map: self.cost_map,
@@ -96,18 +86,14 @@ impl ChatParams<'_, '_> {
             },
             providers: Catalog::new(),
         };
-        let selection = match known(named) {
-            Some(id) => self.selected(id, model, base_model, catalog)?,
-            None => Selection::Fallback,
-        };
+        let selection = self.selected(named, model, base_model, catalog)?;
         let (config_family, config_provider, joined_base) = match selection {
             Selection::Config(selected, tag) => (family(tag), <&str>::from(selected), base_model),
             // the per-provider branches answer without the base model join
-            Selection::Fallback => (
-                branch(named, model, self.resolution.custom_providers)?,
-                named,
-                None,
-            ),
+            Selection::Fallback => {
+                let fallback = branch(named, model, self.resolution.custom_providers)?;
+                (fallback, named, None)
+            }
         };
         let lookup = Lookup {
             family: config_family,
@@ -121,22 +107,16 @@ impl ChatParams<'_, '_> {
     // ProviderConfigManager.get_provider_chat_config as B2230 ported it, with the facts its rows read.
     fn selected(
         &self,
-        provider: ProviderId,
+        named: &str,
         model: &str,
         base_model: Option<&str>,
         catalog: &CatalogCapabilities,
     ) -> Option<Selection> {
-        let bedrock_base = get_bedrock_base_model(model);
-        // only the Bedrock row reads these facts, and its route needs the cost map rows
-        let bedrock = if provider == ProviderId::Bedrock {
-            bedrock::facts(self.cost_map, model, &bedrock_base)?
-        } else {
-            BedrockFacts {
-                route: BedrockRoute::Invoke,
-                invoke_provider: None,
-                base_model: &bedrock_base,
-            }
+        let Some(provider) = known(named) else {
+            return Some(Selection::Fallback);
         };
+        let bedrock_base = get_bedrock_base_model(model);
+        let bedrock = self.bedrock_facts(provider, model, &bedrock_base)?;
         let mistral: Vec<String> = self.cost_map.vertex.mistral.iter().cloned().collect();
         let ai21: Vec<String> = self.cost_map.vertex.ai21.iter().cloned().collect();
         let request = ChatConfigRequest {
@@ -158,6 +138,24 @@ impl ChatParams<'_, '_> {
         Some(selected.map_or(Selection::Fallback, |config| {
             Selection::Config(provider, config.tag)
         }))
+    }
+
+    // Only the Bedrock row reads these facts, and its route needs the cost map rows.
+    fn bedrock_facts<'model>(
+        &self,
+        provider: ProviderId,
+        model: &str,
+        base_model: &'model str,
+    ) -> Option<BedrockFacts<'model>> {
+        if provider == ProviderId::Bedrock {
+            bedrock::facts(self.cost_map, model, base_model)
+        } else {
+            Some(BedrockFacts {
+                route: BedrockRoute::Invoke,
+                invoke_provider: None,
+                base_model,
+            })
+        }
     }
 }
 

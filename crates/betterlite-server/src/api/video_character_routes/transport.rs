@@ -73,7 +73,9 @@ impl<'call> Provider<'call> {
                 let prepared = azure::prepare(server, index, params, &args.extra).await?;
                 Backend::Azure(Box::new(prepared), version)
             }
-            Ok(Some(Tag::Gemini | Tag::VertexAi | Tag::RunwayMl | Tag::FalAi) | None) => {
+            Ok(
+                Some(Tag::Gemini | Tag::VertexAi | Tag::RunwayMl | Tag::FalAi | Tag::EdenAi) | None,
+            ) => {
                 let source = VideoSelectionError::Unavailable {
                     provider: name.to_owned(),
                 };

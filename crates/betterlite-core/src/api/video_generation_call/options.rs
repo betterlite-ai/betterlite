@@ -1,5 +1,6 @@
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_models::decisions::Json;
+use betterlite_openai::edenai_common::PROVIDER as EDENAI;
 use serde::de::DeserializeOwned;
 use serde_json::Number;
 
@@ -33,8 +34,21 @@ pub fn requested_optional_params(
     call: &mut VideoGenerationRequest,
 ) -> Result<RequestedOptions, VideoGenerationCallError> {
     let mut params = requested_params(call);
+    let provider = match call.custom_llm_provider.as_deref() {
+        None | Some("") => call
+            .model
+            .as_deref()
+            .and_then(|model| model.split_once('/'))
+            .map(|(prefix, _)| prefix),
+        explicit => explicit,
+    };
     let reference = match params.shift_remove(INPUT_REFERENCE) {
         None => call.input_reference.clone(),
+        // Eden sends a reference object in the JSON body, outside the file upload contract.
+        Some(value @ Json::Object(_)) if provider == Some(EDENAI) => {
+            params.insert(INPUT_REFERENCE.to_owned(), value);
+            None
+        }
         Some(value) => Some(supplied_media(value)?),
     };
     // ast-grep-ignore: no-long-names

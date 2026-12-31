@@ -14,6 +14,9 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
 use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::deployment_credentials::selection::SelectedDeployment;
+use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
+use betterlite_router::model_catalog_lookup::fields::text;
 use serde::Deserialize as _;
 
 use crate::api::request_intake::IntakeCaller;
@@ -31,9 +34,13 @@ use crate::state::ServerState;
 
 use super::cached::{Logged, Served, embedding_attempt};
 use super::failed::{pre_call_failed, step_failure};
+use super::vertex::Settings;
+use super::wildcard::{self, Source, WildcardError};
 use super::{
     EmbeddingState, StepParts, execute, internal_message, parse_request, read_through, render,
 };
+
+type Resolved = Result<(ChatDeployment, Settings), WildcardError>;
 
 pub(super) struct StepRequest<'req> {
     pub(super) server: Arc<ServerState>,
@@ -217,4 +224,41 @@ pub(super) async fn answered(
             exception_response(&raised, Some(call.id), call.include_call_id)
         }
     }
+}
+
+// get_llm_provider qualifies the expansion for the adapter while LiteLLM still names it as expanded, so each registration resolves alone
+pub(super) fn expanded(server: &ServerState, row: &Spec, source: &Source) -> Resolved {
+    let Source::Pattern(pairs) = source else {
+        return wildcard::resolved(server, row, source);
+    };
+    for pair in pairs {
+        let declared = text(&pair.deployment.litellm_params, "custom_llm_provider");
+        let provider = declared.filter(|name| !name.is_empty());
+        // LiteLLM answers 400 for a bare provider name, so that registration never resolves
+        if provider.is_some_and(|name| pair.model == name) {
+            continue;
+        }
+        let model = match provider {
+            Some(name)
+                if pair
+                    .model
+                    .split_once('/')
+                    .is_none_or(|(head, _)| head != name) =>
+            {
+                format!("{name}/{}", pair.model)
+            }
+            Some(_) | None => pair.model.clone(),
+        };
+        let deployment = pair.deployment.clone();
+        let alone = Source::Pattern(vec![SelectedDeployment { deployment, model }]);
+        match wildcard::resolved(server, row, &alone) {
+            Err(WildcardError::Unregistered) => {}
+            Ok((mut resolved, settings)) => {
+                pair.model.clone_into(&mut resolved.litellm_model);
+                return Ok((resolved, settings));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(WildcardError::Unregistered)
 }

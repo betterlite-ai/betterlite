@@ -1,3 +1,7 @@
+use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::edenai_chat::{self, CatalogReply};
+use betterlite_openai::edenai_common::{EdenAiEnv, EdenAiError};
+use betterlite_openai::openai_base_config::Headers;
 use std::error::Error;
 
 use betterlite_openai::vercel_ai_gateway::models::{models_url, parse_models};
@@ -14,6 +18,7 @@ pub struct ModelsRequest {
 pub struct ModelsResponse {
     pub status: u16,
     pub body: Vec<u8>,
+    pub headers: Headers,
 }
 
 // the HTTP client the listing runs on, injected so a test can record the request
@@ -30,6 +35,8 @@ where
 {
     #[error(transparent)]
     Reply(#[from] VercelModelsError),
+    #[error(transparent)]
+    Eden(#[from] EdenAiError),
     #[error("the models request failed: {source}")]
     Request {
         #[source]
@@ -37,21 +44,34 @@ where
     },
 }
 
-// VercelAIGatewayConfig.get_models: a GET to the passed base, else VERCEL_AI_GATEWAY_API_BASE, else the public default, with no Authorization header
+#[derive(Clone, Copy)]
+pub enum ModelsCatalog {
+    Vercel,
+    EdenAi,
+}
+
 pub fn get_models<T>(
     transport: &T,
+    catalog: ModelsCatalog,
     api_base: Option<&str>,
     settings: DispatchSettings<'_>,
 ) -> Result<Vec<String>, ModelsError<T::Error>>
 where
     T: ModelsTransport,
 {
-    let environment = settings.vercel_environment();
-    let request = ModelsRequest {
-        url: models_url(api_base, &environment),
+    let url = match catalog {
+        ModelsCatalog::Vercel => models_url(api_base, &settings.vercel_environment()),
+        ModelsCatalog::EdenAi => edenai_chat::models_url(api_base, &EdenAiEnv::from(settings)),
     };
-    let response = transport
-        .get(&request)
+    let reply = transport
+        .get(&ModelsRequest { url })
         .map_err(|source| ModelsError::Request { source })?;
-    Ok(parse_models(response.status, &response.body)?)
+    match catalog {
+        ModelsCatalog::Vercel => Ok(parse_models(reply.status, &reply.body)?),
+        ModelsCatalog::EdenAi => Ok(edenai_chat::get_models(&CatalogReply {
+            status: reply.status,
+            headers: &reply.headers,
+            text: &decode_replacing_invalid(&reply.body),
+        })?),
+    }
 }

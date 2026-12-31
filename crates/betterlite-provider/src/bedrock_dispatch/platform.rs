@@ -195,14 +195,23 @@ pub(crate) async fn live_platform_environment(
     } else {
         (None, None)
     };
-    let (anthropic_aws_api_key, base_url, api_base) = connection(secrets, call, runtime).await?;
-    Ok(PlatformEnvironment {
+    let mut environment = PlatformEnvironment {
         anthropic_aws_workspace_id,
         anthropic_workspace_id,
-        anthropic_aws_base_url: base_url.map(|base| base.expose_secret().to_owned()),
-        anthropic_aws_api_base: api_base.map(|base| base.expose_secret().to_owned()),
-        anthropic_aws_api_key,
-    })
+        anthropic_aws_base_url: None,
+        anthropic_aws_api_base: None,
+        anthropic_aws_api_key: None,
+    };
+    // validate_environment raises the missing workspace before its key read, and get_complete_url never runs
+    let resolved = resolve_workspace_id(&call.optional, deployment, global, &environment);
+    if matches!(resolved, Ok(None)) {
+        return Ok(environment);
+    }
+    let (api_key, base_url, api_base) = connection(secrets, call, runtime).await?;
+    environment.anthropic_aws_api_key = api_key;
+    environment.anthropic_aws_base_url = base_url.map(|base| base.expose_secret().to_owned());
+    environment.anthropic_aws_api_base = api_base.map(|base| base.expose_secret().to_owned());
+    Ok(environment)
 }
 
 // `get_secret_str(first) or get_secret_str(second)`: the second name is read only past an unset or empty first answer

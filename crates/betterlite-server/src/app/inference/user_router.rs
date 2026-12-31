@@ -34,6 +34,7 @@ use tokio::task::JoinSet;
 
 use self::admission::{load_config, router_parts};
 use self::error::UserRouterError;
+use crate::app::callbacks::prometheus_hook::router_events::fallback_observers;
 use crate::app::inference::router_calls::{RouterCalls, call_source, calls_over};
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam, assemble_completion};
 use crate::health_access_and_connections::credential_scope::reject_os_environ_references;
@@ -231,6 +232,7 @@ fn search_fallbacks(
             state: Arc::downgrade(state),
         })),
         services,
+        observers: fallback_observers(state),
     };
     Ok(FallbacksAdapter {
         source: Arc::<RouterHandle>::clone(&seam.router),
