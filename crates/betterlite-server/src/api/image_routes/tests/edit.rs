@@ -3,7 +3,7 @@ use axum::http::header::AUTHORIZATION;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply as http_reply;
-use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_openai::api::image_contracts::records::ImageParams;
 use rstest::rstest;
 
@@ -216,6 +216,12 @@ async fn edit_discards_forged_headers() {
 const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"images":[{"image_url":{"url":"data:image/png;base64,QUJD"}}]}}],"usage":{"prompt_tokens":20,"total_tokens":1310,"completion_tokens_details":{"image_tokens":1290},"prompt_tokens_details":{"image_tokens":8},"cost":0.0774}}"#;
 
 const HEADER_PRICED: &str = r#"{"choices":[{"message":{"images":[{"image_url":{"url":"data:image/png;base64,QUJD"}}]}}],"usage":{"prompt_tokens":20,"total_tokens":1310,"completion_tokens_details":{"image_tokens":1290}}}"#;
+
+fn openrouter_provider() -> Serving {
+    let headers = [("content-type", "application/json")];
+    let reply = http_reply("200 OK", &headers, OPENROUTER_REPLY);
+    serve(reply, Duration::ZERO).unwrap()
+}
 
 fn openrouter_edit(base: &str) -> (Fixture, Request<Body>) {
     let config = load(&format!(
@@ -443,9 +449,7 @@ async fn image_config_defaults(
     #[case] aspect: &str,
     #[case] resolution: &str,
 ) {
-    let headers = [("content-type", "application/json")];
-    let reply = http_reply("200 OK", &headers, OPENROUTER_REPLY);
-    let serving = serve(reply, Duration::ZERO).unwrap();
+    let serving = openrouter_provider();
     let base = format!("http://{}/api/v1", serving.address);
     let router = image_proxy(&base, (", size: 1792x1024, quality: medium", "")).await;
     let answered = answer(router.oneshot(image_request(edit, options)).await.unwrap()).await;
@@ -483,12 +487,7 @@ async fn unsupported_image_default(#[case] edit: bool, #[case] defaults: &str) {
 #[tokio::test]
 async fn generation_drops_defaults(#[case] key: &str, #[case] value: &str) {
     let defaults = format!(", drop_params: true, {key}: {value}");
-    let reply = http_reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        OPENROUTER_REPLY,
-    );
-    let serving = serve(reply, Duration::ZERO).unwrap();
+    let serving = openrouter_provider();
     let router = image_proxy(&format!("http://{}", serving.address), (&defaults, "")).await;
     let response = router.oneshot(image_request(false, &[])).await.unwrap();
     let answered = answer(response).await;
@@ -500,30 +499,33 @@ async fn generation_drops_defaults(#[case] key: &str, #[case] value: &str) {
 }
 
 #[rstest]
-#[case::configured("", "", Some(41), Some("0.25"))]
-#[case::caller_wins("", r#","seed":17,"temperature":0.5"#, Some(17), Some("0.5"))]
-#[case::drop_seed(", additional_drop_params: [seed]", "", None, Some("0.25"))]
-#[case::drop_temperature(
-    ", additional_drop_params: [temperature]",
-    r#","temperature":0.5"#,
-    Some(41),
-    None
+#[case::configured("", "", [Some("41"), Some("0.25"), Some("0.8"), Some("0.1"), Some("0.15")])]
+#[case::caller_wins(
+    "",
+    r#","seed":17,"temperature":0.5,"top_p":0.6,"presence_penalty":0,"frequency_penalty":-0.2"#,
+    [Some("17"), Some("0.5"), Some("0.6"), Some("0"), Some("-0.2")]
+)]
+#[case::drop_defaults(
+    ", additional_drop_params: [seed, top_p, presence_penalty]",
+    "",
+    [None, Some("0.25"), None, None, Some("0.15")]
+)]
+#[case::drop_overrides(
+    ", additional_drop_params: [temperature, frequency_penalty]",
+    r#","temperature":0.5,"frequency_penalty":0.3"#,
+    [Some("41"), None, Some("0.8"), Some("0.1"), None]
 )]
 #[tokio::test]
 async fn generation_sampling_defaults(
     #[case] policy: &str,
     #[case] caller: &str,
-    #[case] seed: Option<i64>,
-    #[case] temperature: Option<&str>,
+    #[case] expected: [Option<&str>; 5],
 ) {
-    let reply = http_reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        OPENROUTER_REPLY,
-    );
-    let serving = serve(reply, Duration::ZERO).unwrap();
+    let serving = openrouter_provider();
     let base = format!("http://{}/api/v1", serving.address);
-    let params = format!(", seed: 41, temperature: 0.25{policy}");
+    let params = format!(
+        ", seed: 41, temperature: 0.25, top_p: 0.8, presence_penalty: 0.1, frequency_penalty: 0.15{policy}"
+    );
     let router = image_proxy(&base, (&params, "")).await;
     let payload = format!(r#"{{"model":"openrouter-image","prompt":"paint"{caller}}}"#);
     let request = authenticated(generation_request("/v1/images/generations", &payload));
@@ -531,9 +533,15 @@ async fn generation_sampling_defaults(
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     let sent = serving.finish().unwrap();
     let body = serde_json::from_str::<JsonMap>(&sent.body).unwrap();
-    assert_eq!(body.get("seed"), seed.map(JsonValue::from).as_ref());
-    let sent_temperature = body.get("temperature").map(JsonValue::to_string);
-    assert_eq!(sent_temperature.as_deref(), temperature);
+    let names = [
+        "seed",
+        "temperature",
+        "top_p",
+        "presence_penalty",
+        "frequency_penalty",
+    ];
+    let actual = names.map(|name| body.get(name).map(JsonValue::to_string));
+    assert_eq!(actual.each_ref().map(Option::as_deref), expected);
 }
 
 #[rstest]
@@ -543,9 +551,7 @@ async fn generation_sampling_defaults(
 #[case::edit(true, "")]
 #[tokio::test]
 async fn edit_deployment_headers(#[case] edit: bool, #[case] credential: &str) {
-    let json = [("content-type", "application/json")];
-    let reply = http_reply("200 OK", &json, OPENROUTER_REPLY);
-    let serving = serve(reply, Duration::ZERO).unwrap();
+    let serving = openrouter_provider();
     let base = format!("http://{}/api/v1", serving.address);
     let headers = format!(
         ", headers: {{X-Source: Primary, X-Title: Original}}, extra_headers: {{X-Title: Override, X-View: Custom{credential}}}"
@@ -583,7 +589,7 @@ async fn fallback_proxy(base: &str, alternate: &str, info: &str, target: &str) -
     let yaml = format!(
         r#"model_list:
   - model_name: openrouter-image
-    litellm_params: {{model: openrouter/google/primary, api_base: "{base}/primary", api_key: first, "n": 3, output_cost_per_image: 0.61}}
+    litellm_params: {{model: openrouter/google/primary, api_base: "{base}/primary", api_key: first, "n": 3, additional_drop_params: [mask], output_cost_per_image: 0.61}}
   - model_name: alternate
     litellm_params: {{model: {alternate}, api_base: "{base}/alternate", api_key: second, output_cost_per_image: 0.19}}
     model_info: {{id: alternate-id{info}}}
@@ -788,6 +794,40 @@ async fn edit_gemini_fallback(
             price
         );
     }
+}
+
+#[rstest]
+#[case::reject("drop_params: false", false)]
+#[case::unrelated("additional_drop_params: [quality]", false)]
+#[case::drop("drop_params: true", true)]
+#[case::drop_named("additional_drop_params: [mask]", true)]
+#[tokio::test]
+async fn gemini_fallback_mask(#[case] policy: &str, #[case] dropped: bool) {
+    let serving = serve_each(gemini_replies("", None)).unwrap();
+    let base = format!("http://{}", serving.address);
+    let deployment = format!("{GEMINI_MODEL}, {policy}");
+    let app = fallback_proxy(&base, &deployment, "", "alternate").await;
+    let parts = [
+        ("model", None, "openrouter-image"),
+        ("prompt", None, "paint"),
+        ("image", Some("a.png"), "abc"),
+        ("mask", Some("m.png"), "ghi"),
+    ];
+    let request = authenticated(edit_request("/v1/images/edits", &parts));
+    let answered = answer(app.oneshot(request).await.unwrap()).await;
+    let result = serving.finish();
+    if !dropped {
+        assert_envelope(&answered, (503, "internal_server_error"));
+        assert!(matches!(result, Err(FixtureError::NoRequest)));
+        return;
+    }
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    let calls = result.unwrap();
+    let body = serde_json::from_str::<JsonMap>(&calls[1].body).unwrap();
+    let sent = body["contents"][0]["parts"].as_array().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["inlineData"]["data"], "YWJj");
+    assert!(!body.contains_key("mask"));
 }
 
 #[rstest]

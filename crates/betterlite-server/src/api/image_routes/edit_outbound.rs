@@ -131,7 +131,7 @@ where
         let calls = self.calls.borrow();
         let studio = deployment.litellm_model.strip_prefix(MODEL_PREFIX);
         let (result, metadata) = if let Some(model) = studio {
-            let (params, headers) = calls.studio_options(options)?;
+            let (params, headers) = calls.studio_options(options, files.mask.is_some())?;
             let input = media::StudioImageEditInput {
                 model,
                 prompt,

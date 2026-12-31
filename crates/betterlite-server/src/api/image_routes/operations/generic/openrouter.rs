@@ -225,13 +225,13 @@ impl Incoming {
         }
         apply_image_fields(deployment, options, edit);
         let policy = &deployment.drop_policy;
-        if let Some(drop) = policy.drop_params {
-            fill_default(options, "drop_params", || Json::Bool(drop));
-        }
+        fill_default(options, "drop_params", || {
+            policy.drop_params.map(Json::Bool)
+        });
         let names = &policy.additional_drop_params;
         if !names.is_empty() {
             fill_default(options, "additional_drop_params", || {
-                Json::List(names.iter().cloned().map(Json::Text).collect())
+                Some(Json::List(names.iter().cloned().map(Json::Text).collect()))
             });
         }
         let Some((server, slot)) = self.deployment_slot(deployment) else {
@@ -243,10 +243,8 @@ impl Incoming {
             return;
         };
         for name in ["response_format", "extra_headers", "headers"] {
-            if (edit || name != "headers")
-                && let Some(value) = loaded.shift_remove(name)
-            {
-                fill_default(options, name, || value);
+            if edit || name != "headers" {
+                fill_default(options, name, || loaded.shift_remove(name));
             }
         }
     }
@@ -254,47 +252,43 @@ impl Incoming {
 
 fn apply_image_fields(deployment: &ChatDeployment, options: &mut ImageParams, edit: bool) {
     let params = &deployment.request_params;
-    if let Some(count) = params.choice_count {
-        fill_default(options, "n", || Json::Number(Number::from(count)));
+    fill_default(options, "n", || {
+        params.choice_count.map(Number::from).map(Json::Number)
+    });
+    fill_default(options, "user", || params.user.clone().map(Json::Text));
+    fill_default(options, "size", || params.size.clone().map(Json::Text));
+    fill_default(options, "quality", || {
+        params.quality.clone().map(Json::Text)
+    });
+    fill_default(options, "imageConfig", || params.image_config.clone());
+    if edit {
+        return;
     }
+    fill_default(options, "seed", || {
+        params.seed.map(Number::from).map(Json::Number)
+    });
     for (name, value) in [
-        ("user", &params.user),
-        ("size", &params.size),
-        ("quality", &params.quality),
+        ("temperature", &params.temperature),
+        ("top_p", &params.top_p),
+        ("presence_penalty", &params.presence_penalty),
+        ("frequency_penalty", &params.frequency_penalty),
     ] {
-        if let Some(text) = value {
-            fill_default(options, name, || Json::Text(text.clone()));
-        }
+        fill_default(options, name, || value.clone().map(Json::Number));
     }
-    if let Some(config) = &params.image_config {
-        fill_default(options, "imageConfig", || config.clone());
-    }
-    if !edit {
-        if let Some(seed) = params.seed {
-            fill_default(options, "seed", || Json::Number(Number::from(seed)));
-        }
-        if let Some(value) = &params.temperature {
-            fill_default(options, "temperature", || Json::Number(value.clone()));
-        }
-        if let Some(style) = &params.style {
-            fill_default(options, "style", || Json::Text(style.clone()));
-        }
-        for (name, value) in [
-            ("tools", &params.tools),
-            ("web_search_options", &params.web_search_options),
-        ] {
-            if let Some(json) = value {
-                fill_default(options, name, || json.clone());
-            }
-        }
-    }
+    fill_default(options, "style", || params.style.clone().map(Json::Text));
+    fill_default(options, "tools", || params.tools.clone());
+    fill_default(options, "web_search_options", || {
+        params.web_search_options.clone()
+    });
 }
 
 fn fill_default<Make>(options: &mut ImageParams, name: &str, default: Make)
 where
-    Make: FnOnce() -> Json,
+    Make: FnOnce() -> Option<Json>,
 {
-    if matches!(options.get(name), None | Some(Json::Null)) {
-        options.insert(name.to_owned(), default());
+    if matches!(options.get(name), None | Some(Json::Null))
+        && let Some(value) = default()
+    {
+        options.insert(name.to_owned(), value);
     }
 }

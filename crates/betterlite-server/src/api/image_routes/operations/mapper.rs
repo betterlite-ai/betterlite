@@ -250,24 +250,12 @@ where
 }
 
 // AmazonStability3Config maps no OpenAI parameter and answers the optional params as given
-fn bedrock_params(
-    non_default_params: &Params,
-    optional_params: &Params,
-    model: &str,
-) -> Result<Params, MapperError> {
+fn bedrock_params(given: &Params, optional: &Params, model: &str) -> Result<Params, MapperError> {
     match select_family(Some(model)) {
-        Family::Titan => merged(
-            non_default_params,
-            optional_params,
-            titan::map_openai_params,
-        ),
-        Family::Nova => merged(non_default_params, optional_params, nova::map_openai_params),
-        Family::Stability1 => merged(
-            non_default_params,
-            optional_params,
-            stability1::map_openai_params,
-        ),
-        Family::Stability3 => Ok(optional_params.clone()),
+        Family::Titan => merged(given, optional, titan::map_openai_params),
+        Family::Nova => merged(given, optional, nova::map_openai_params),
+        Family::Stability1 => merged(given, optional, stability1::map_openai_params),
+        Family::Stability3 => Ok(optional.clone()),
     }
 }
 
@@ -275,13 +263,22 @@ impl ImageCalls {
     pub(in crate::api::image_routes) fn studio_options(
         &self,
         options: &ImageParams,
+        has_mask: bool,
     ) -> Result<(ImageParams, HeaderMap), ImageRouteFailure> {
         let controls = GenericParams::read(options)
             .map_err(|source| error::provider_failure(400, source.to_string()))?;
         let drop = self.generation.drop_params || controls.drop_params == Some(true);
+        let ignored = &controls.additional_drop_params;
+        let dropped = |name: &str| ignored.iter().any(|key| key == name);
+        let unsupported = |name: &str| {
+            error::provider_failure(400, format!("Gemini edits do not support {name}"))
+        };
+        if has_mask && !drop && !dropped("mask") {
+            return Err(unsupported("mask"));
+        }
         let mut params = ImageParams::new();
         for (name, value) in options {
-            if matches!(value, Json::Null) || controls.additional_drop_params.contains(name) {
+            if matches!(value, Json::Null) || dropped(name) {
                 continue;
             }
             if SUPPORTED_OPENAI_PARAMS.contains(&name.as_str()) {
@@ -289,8 +286,7 @@ impl ImageCalls {
                 continue;
             }
             if !drop && EDIT_OPTIONS.contains(&name.as_str()) {
-                let message = format!("Gemini edits do not support {name}");
-                return Err(error::provider_failure(400, message));
+                return Err(unsupported(name));
             }
         }
         let headers = header_map(&controls.merged_headers())
