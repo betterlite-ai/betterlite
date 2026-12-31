@@ -1,0 +1,17 @@
+name: mcp-byok-oauth-token-unknown-code
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/oauth/token
+  headers: {host: proxy.example.test, content-type: application/x-www-form-urlencoded}
+  body: "&grant_type=authorization_code&code=unknown&code_verifier=abc&"
+upstream: []
+compare:
+  headers: [content-type, cache-control, pragma]
+  headers_present: [cache-control, pragma]
+  upstream_headers: []
+  ignore: []
