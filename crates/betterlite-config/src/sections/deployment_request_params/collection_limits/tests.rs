@@ -7,7 +7,7 @@ use rstest::rstest;
 use serde::de::Expected;
 
 use crate::sections::deployment_request_params::collection_limits::{
-    CollectionError, Layout, Place, Scan, Tally, check_collections,
+    CollectionError, Layout, Place, Scan, Tally, check_collections, decoded_len,
 };
 
 // a body whose field holds count copies of item, each already JSON text
@@ -40,6 +40,11 @@ fn together(drops: usize, allowed: usize, scopes: usize) -> String {
 
 fn envelope(arguments: &str) -> String {
     format!(r#"{{"arguments":{arguments},"settings":{{}}}}"#)
+}
+
+// past serde_json's recursion limit of 128, so only a skipped value gets through it
+fn deep() -> String {
+    format!("{}{}", "[".repeat(1_000), "]".repeat(1_000))
 }
 
 const DROPS: &str = "additional_drop_params";
@@ -95,6 +100,16 @@ const SCOPES: &str = "provider_specific_header";
 #[case::drops_over_beside_the_others(together(257, 256, 256), Some(DROPS))]
 #[case::allowed_over_beside_the_others(together(256, 257, 256), Some(ALLOWED))]
 #[case::scopes_over_beside_the_others(together(256, 256, 257), Some(SCOPES))]
+#[case::repeated_key(
+    format!(r#"{{"{ALLOWED}":[{}],"{ALLOWED}":["x"]}}"#, vec![text(1); 256].join(",")),
+    Some(ALLOWED)
+)]
+#[case::deep_ignored_field(format!(r#"{{"metadata":{},"{DROPS}":[{}]}}"#, deep(), vec![text(1); 257].join(",")), Some(DROPS))]
+#[case::entry_before_its_item(format!(r#"{{"{DROPS}":[{},"unterminated"#, vec![text(1); 256].join(",")), Some(DROPS))]
+#[case::escaped_header(
+    format!(r#"{{"{SCOPES}":{{"custom_llm_provider":"p","extra_headers":{{"n":"{}"}}}}}}"#, "\\u00e9".repeat(32_768)),
+    Some(SCOPES)
+)]
 #[case::unknown_key(listed("stop", "\"x\"", 300), None)]
 #[case::null_list(format!(r#"{{"{DROPS}":null}}"#), None)]
 #[case::not_an_object("[1,2]".to_owned(), None)]
@@ -117,6 +132,15 @@ fn body_collections(#[case] body: String, #[case] rejected: Option<&str>) {
 #[case::drops_argument_over(envelope(&together(257, 256, 256)), Some(DROPS))]
 #[case::allowed_argument_over(envelope(&together(256, 257, 256)), Some(ALLOWED))]
 #[case::scopes_argument_over(envelope(&together(256, 256, 257)), Some(SCOPES))]
+#[case::deep_settings_before_arguments(
+    format!(r#"{{"settings":{},"arguments":{}}}"#, deep(), listed(DROPS, "\"x\"", 257)),
+    Some(DROPS)
+)]
+#[case::repeated_arguments(
+    format!(r#"{{"arguments":{},"arguments":{}}}"#, listed(DROPS, "\"x\"", 200), listed(DROPS, "\"x\"", 57)),
+    Some(DROPS)
+)]
+#[case::escaped_argument(envelope(&listed(ALLOWED, &format!("\"{}\"", "\\u00e9".repeat(32_769)), 1)), Some(ALLOWED))]
 fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
     let outcome = check_collections(call.as_bytes(), Layout::Envelope);
     let field = outcome
@@ -128,9 +152,27 @@ fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
 #[test]
 fn scan_expects_any_value() {
     let mut tally = Tally::default();
-    let scan = Scan(Place::Other, &mut tally);
+    let scan = Scan(Place::Body, &mut tally);
     let expected: &dyn Expected = &scan;
     assert_eq!(expected.to_string(), "any JSON value");
+}
+
+// each escape counts the UTF-8 bytes it decodes to, and a value that is no string counts its raw bytes
+#[rstest]
+#[case::plain(r#""ab""#, 2)]
+#[case::raw_two_byte("\"\u{e9}\"", 2)]
+#[case::short_escape(r#""\n\"""#, 2)]
+#[case::ascii_unicode(r#""\u0041\u007f""#, 2)]
+#[case::two_byte_unicode(r#""\u0080\u07FF""#, 4)]
+#[case::three_byte_unicode(r#""\u0800\ud7ff""#, 6)]
+#[case::surrogate_pair(r#""\ud83d\ude00x""#, 5)]
+#[case::first_and_last_surrogates(r#""\ud800\udfff""#, 4)]
+#[case::past_the_surrogates(r#""\ue000""#, 3)]
+#[case::lone_low_surrogate(r#""\udc00""#, 2)]
+#[case::not_a_string("[1]", 3)]
+#[case::long_text(&text(70_000), 70_000)]
+fn decoded_lengths(#[case] raw: &str, #[case] length: usize) {
+    assert_eq!(decoded_len(raw), length);
 }
 
 #[test]
