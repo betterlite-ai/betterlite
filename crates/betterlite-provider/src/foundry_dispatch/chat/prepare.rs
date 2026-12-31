@@ -18,8 +18,7 @@ use super::super::credentials::{Globals, headers_or_global, resolve_key};
 use super::super::route::{self, Route};
 use super::{Call, EXTRA_HEADERS_FIELD};
 use crate::operation::OperationError;
-use crate::prepared::body::chat_request_fields;
-use crate::prepared::body::headers::{insert_sources, text_sources};
+use crate::prepared::body::{chat_request_fields, headers::insert_sources, headers::text_sources};
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::transform_retry::TransformRetry;
 
@@ -251,9 +250,7 @@ fn header_map(
     text: Option<&TextHeaders>,
 ) -> Result<HeaderMap, PrepareError> {
     let mut map = HeaderMap::new();
-    if let Some(protected) = text {
-        insert_sources(&mut map, text_sources(protected))?;
-    }
+    insert_sources(&mut map, text.map(text_sources).unwrap_or_default())?;
     for (name, value) in headers.iter().chain(extra.into_iter().flatten()) {
         let header_name =
             HeaderName::try_from(name.as_str()).map_err(|source| PrepareError::HeaderName {

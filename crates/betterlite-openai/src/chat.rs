@@ -4,8 +4,7 @@ pub mod execution;
 pub mod provider_error;
 pub mod response;
 
-use crate::chat::execution::ChatError;
-use crate::chat::response::ChatResponse;
+use crate::chat::{execution::ChatError, response::ChatResponse};
 use crate::embedding::EmbeddingResponse;
 use crate::text_completion_execution::http::headers::TextHeaders;
 use crate::text_completion_policy::reply::mapped_finish_reason;
@@ -16,12 +15,10 @@ use betterlite_config::sections::mock_response::{MockResponse, MockToolCall, Usa
 use betterlite_http::proxy::UpstreamResponse;
 use http::HeaderMap;
 use indexmap::IndexMap;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Number, Value};
 use serde_with::skip_serializing_none;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::{collections::BTreeMap, collections::BTreeSet, sync::Arc};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -88,7 +85,6 @@ pub struct ChatRequest {
     // The proxy assembles usage itself and needs every usage update before the stream ends.
     #[serde(skip)]
     pub retain_stream_usage: bool,
-    // The text route's resolved headers for this attempt; credentials never enter the chat JSON.
     #[serde(skip)]
     pub text_headers: Option<Arc<TextHeaders>>,
     pub temperature: Option<Number>,
