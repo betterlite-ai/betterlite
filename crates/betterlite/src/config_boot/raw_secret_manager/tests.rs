@@ -716,18 +716,19 @@ async fn initialize_selects_after_another_holder_cleared_it() {
     assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
 }
 
-#[test]
-fn bootstrap_resolves_embedded_environment_prefixes_once() {
+#[tokio::test]
+async fn bootstrap_resolves_embedded_environment_prefixes_once() {
     let environment = env(&[("KMS", "aws_kms"), ("os.environ/KMS", "hashicorp_vault")]);
     let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let resolved = state
         .resolve_system("os.environ/os.os.environ/environ/KMS", &environment, None)
+        .await
         .unwrap();
     assert_eq!(resolved.as_deref(), Some("hashicorp_vault"));
 }
 
-#[test]
-fn environment_system_resolution_ignores_a_newer_manager() {
+#[tokio::test]
+async fn environment_system_resolution_ignores_a_newer_manager() {
     let environment = env(&[("KMS", "hashicorp_vault")]);
     let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -744,10 +745,12 @@ fn environment_system_resolution_ignores_a_newer_manager() {
         .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
     let resolved = state
         .resolve_system("os.environ/KMS", &environment, None)
+        .await
         .expect("the environment system resolves");
     assert_eq!(resolved.as_deref(), Some("hashicorp_vault"));
     let oidc = state
         .resolve_system("os.environ/oidc/env/KMS", &environment, None)
+        .await
         .expect("the OIDC system resolves");
     assert_eq!(oidc.as_deref(), Some("hashicorp_vault"));
     assert!(
@@ -758,8 +761,8 @@ fn environment_system_resolution_ignores_a_newer_manager() {
     );
 }
 
-#[test]
-fn environment_system_resolution_uses_the_initial_snapshot() {
+#[tokio::test]
+async fn environment_system_resolution_uses_the_initial_snapshot() {
     let environment = env(&[("KMS", "from-environment")]);
     let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -771,6 +774,7 @@ fn environment_system_resolution_uses_the_initial_snapshot() {
     manager.hosted_keys = None;
     let resolved = state
         .resolve_system("os.environ/KMS", &environment, Some(&manager))
+        .await
         .expect("the snapshot system resolves");
     assert_eq!(resolved.as_deref(), Some("from-snapshot"));
     let recorded = reads.lock().unwrap_or_else(PoisonError::into_inner).clone();

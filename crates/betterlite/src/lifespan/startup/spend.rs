@@ -122,7 +122,7 @@ async fn flush_parts(
     let (runner, selecting) = (inputs.runner, inputs.selecting);
     let first = selecting.first;
     let canceller = statement_canceller(
-        &runner.inputs.config,
+        &runner.inputs.config.sections.database_urls,
         &runner.inputs.environment,
         &selecting.shared.secrets,
     )
