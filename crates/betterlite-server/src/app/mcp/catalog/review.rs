@@ -103,13 +103,7 @@ impl CatalogFetcher for Catalog {
         request: &Parts,
         auth: &UserAPIKeyAuth,
     ) -> Result<BTreeMap<String, PinnedMCPTool>, CatalogFetchError> {
-        let ports = self
-            .tools
-            .as_ref()
-            .ok_or_else(|| CatalogFetchError::Failed {
-                source: ListFailure::Failed("MCP discovery unavailable".to_owned()),
-            })?;
-        let state = pinning::pin_state(ports, server, auth).await;
+        let state = pinning::pin_state(self, server, auth, &request.headers).await?;
         pinning::fetch(&state, server, request, auth)
             .await
             .map_err(fetch_failure)

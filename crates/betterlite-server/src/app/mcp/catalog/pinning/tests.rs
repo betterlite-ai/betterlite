@@ -12,8 +12,10 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
-use betterlite_db::mcp_stored_contracts::JsonValue;
-use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_db::mcp_stored_contracts::{JsonValue, MCPAuth};
+use betterlite_mcp::credentials::AuthValue;
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_mcp::mcp::catalog_guard::guard::{
     GuardrailCallContext, GuardrailFailure, GuardrailHook,
 };
@@ -31,12 +33,14 @@ use rmcp::{
     },
 };
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::{net::TcpListener, task::JoinSet};
 
-use super::{fetch, pin_state};
-use crate::api::mcp_rest_tools::ToolListState;
-use crate::app::mcp::catalog::services;
+use super::{credentials, fetch, pin_state};
+use crate::api::mcp_rest_tools::{ScanSettings, ToolListState};
+use crate::app::mcp::catalog::{Catalog, services};
 use crate::app::mcp::state::McpState;
+use crate::app::tests::master_key_config;
 use crate::routes::tests::state_for;
 
 struct Docs;
@@ -106,32 +110,78 @@ impl GuardrailHook for Scan {
     }
 }
 
-fn pin_request(specific: Option<&str>, rotated: bool) -> Request {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Configured,
+    Specific,
+    Repeated,
+    Collision,
+    MixedCase,
+    Rotated,
+    Stored,
+}
+
+fn pin_request(scenario: Scenario) -> Request {
     let mut request = HttpRequest::post("/v1/mcp/server/docs/pin")
         .header("authorization", "Bearer admission")
         .header("x-proxy-key", "admission")
         .header("x-mcp-auth", "unused")
-        .header("x-docs-auth", "shared")
         .header("x-docs-token", "forwarded")
         .header("x-trace", "visible");
-    if let Some(value) = specific {
-        request = request.header("x-mcp-docs-authorization", value);
+    if scenario != Scenario::Stored {
+        request = request.header("x-docs-auth", "shared");
     }
-    if rotated {
-        request = request.header("x-live-token", "new-credential");
+    let prepared = match scenario {
+        Scenario::Configured | Scenario::Stored => request,
+        Scenario::Repeated => request.header("X-Docs-Auth", "second"),
+        Scenario::Specific => request.header("x-mcp-docs-authorization", "Bearer override"),
+        Scenario::Collision | Scenario::MixedCase => request
+            .header("x-mcp-docs-authorization", "Bearer override")
+            .header("x-mcp-docs-x-docs-token", "specific"),
+        Scenario::Rotated => request.header("x-live-token", "new-credential"),
+    };
+    prepared.body(Body::empty()).unwrap()
+}
+
+async fn register_docs(
+    catalog: &Catalog,
+    mut row: McpServerTable,
+    scenario: Scenario,
+) -> MCPServer {
+    if scenario == Scenario::Collision {
+        row.extra_headers = vec!["x-docs-token".to_owned()];
     }
-    request.body(Body::empty()).unwrap()
+    if matches!(scenario, Scenario::Stored | Scenario::Repeated) {
+        row.is_byok.0 = true;
+        catalog
+            .mcp
+            .core
+            .registry
+            .byok_credentials
+            .cache_byok_credential("reviewer", "docs", Some(SecretString::from("cached")));
+    }
+    catalog.add_server(&row).await.unwrap();
+    let server = catalog.server_by_id("docs").await.unwrap();
+    if scenario == Scenario::Rotated {
+        row.extra_headers = vec!["X-Live-Token".to_owned()];
+        catalog.update(&row).await.unwrap();
+    }
+    server
 }
 
 #[rstest]
-#[case::configured(None, "Bearer shared", false)]
-#[case::specific(Some("Bearer override"), "Bearer override", false)]
-#[case::rotated(None, "Bearer shared", true)]
+#[case::configured(Scenario::Configured, "Bearer shared", "forwarded")]
+#[case::specific(Scenario::Specific, "Bearer override", "forwarded")]
+#[case::repeated(Scenario::Repeated, "Bearer shared", "forwarded")]
+#[case::collision(Scenario::Collision, "Bearer override", "specific")]
+#[case::mixed_case(Scenario::MixedCase, "Bearer override", "specific")]
+#[case::rotated(Scenario::Rotated, "Bearer shared", "forwarded")]
+#[case::stored(Scenario::Stored, "Bearer cached", "forwarded")]
 #[tokio::test]
 async fn pin_forwards_credentials_only_to_upstream(
-    #[case] specific: Option<&str>,
-    #[case] expected: &str,
-    #[case] rotated: bool,
+    #[case] scenario: Scenario,
+    #[case] authorization: &str,
+    #[case] token: &str,
 ) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -142,15 +192,14 @@ async fn pin_forwards_credentials_only_to_upstream(
     let catalog = services(&state, &McpState::shared(&state));
     let seen = Upstream::default();
     let mut tasks = JoinSet::new();
-    let mut row = docs_server(Arc::clone(&seen), &mut tasks).await;
-    catalog.add_server(&row).await.unwrap();
-    let server = catalog.server_by_id("docs").await.unwrap();
-    if rotated {
-        row.extra_headers = vec!["X-Live-Token".to_owned()];
-        catalog.update(&row).await.unwrap();
-    }
-    let auth = master_caller().principal.source_key.0.unwrap();
-    let active = pin_state(catalog.tools.as_ref().unwrap(), &server, &auth).await;
+    let row = docs_server(Arc::clone(&seen), &mut tasks).await;
+    let server = register_docs(&catalog, row, scenario).await;
+    let caller = caller_through_key_stage(r#"{"user_id":"reviewer"}"#);
+    let auth = caller.principal.source_key.0.unwrap();
+    let (parts, _body) = pin_request(scenario).into_parts();
+    let active = pin_state(&catalog, &server, &auth, &parts.headers)
+        .await
+        .unwrap();
     let listing = ToolListState {
         ports: active.ports,
         hook: Arc::new(Scan::default()),
@@ -160,18 +209,19 @@ async fn pin_forwards_credentials_only_to_upstream(
         catalog_prefix: active.catalog_prefix,
         scan: active.scan,
     };
-    let (parts, _body) = pin_request(specific, rotated).into_parts();
     let result = fetch(&listing, &server, &parts, &auth).await.unwrap();
     tasks.shutdown().await;
     assert!(result.contains_key("lookup"));
-    check_headers(&seen, &listing.hook, expected);
+    check_headers(&seen, &listing.hook, authorization, token);
 }
 
-fn check_headers(seen: &Upstream, hook: &Scan, expected: &str) {
+fn check_headers(seen: &Upstream, hook: &Scan, authorization: &str, token: &str) {
     let requests = seen.lock().unwrap();
     let headers = requests.last().unwrap();
-    assert_eq!(headers["authorization"], expected);
-    assert_eq!(headers["x-docs-token"], "forwarded");
+    assert_eq!(headers["authorization"], authorization);
+    assert_eq!(headers["x-docs-token"], token);
+    assert_eq!(headers.get_all("x-docs-token").iter().count(), 1);
+    assert!(!headers.contains_key("x-mcp-docs-x-docs-token"));
     assert!(!headers.contains_key("x-live-token"));
     assert!(!headers.contains_key("x-proxy-key"));
     assert!(!headers.contains_key("x-mcp-auth"));
@@ -182,4 +232,75 @@ fn check_headers(seen: &Upstream, hook: &Scan, expected: &str) {
         metadata,
         BTreeMap::from([("x-trace".to_owned(), "visible".to_owned())])
     );
+}
+
+#[test]
+fn pin_metadata_preserves_identity_and_network_inputs() {
+    let scan = ScanSettings {
+        identity_header_names: vec!["X-User".to_owned()],
+        custom_key_header_name: Some("X-Proxy-Key".to_owned()),
+        client_side_auth_header_name: "X-Docs-Auth".to_owned(),
+        upstream_credential_names: Vec::from(
+            ["X-Docs-Token", "X-User", "X-Forwarded-For"].map(str::to_owned),
+        ),
+    };
+    for field in [
+        "x-docs-token",
+        "x-docs-auth",
+        "x-proxy-key",
+        "x-mcp-docs-key",
+    ] {
+        assert!(!credentials::metadata(field, &scan), "{field}");
+    }
+    for field in ["x-trace", "x-user", "x-forwarded-for"] {
+        assert!(credentials::metadata(field, &scan), "{field}");
+    }
+}
+
+#[test]
+fn forwarded_names_exclude_reserved_and_selected_credentials() {
+    let server = serde_json::from_str(
+        r#"{"server_id":"docs","name":"docs","transport":"http",
+            "extra_headers":["Cookie","X-MCP-Key","X-Docs-Token","X-Trace"]}"#,
+    )
+    .unwrap();
+    let auth = AuthValue::Headers(BTreeMap::from([(
+        "x-docs-token".to_owned(),
+        SecretString::from("specific"),
+    )]));
+    let names = credentials::forwarded_names(&server, &ScanSettings::default(), Some(&auth));
+    assert_eq!(names, ["X-Trace"]);
+}
+
+#[rstest]
+#[case::oauth(MCPAuth::Oauth2, None)]
+#[case::byok(MCPAuth::BearerToken, Some("cached"))]
+#[tokio::test]
+async fn pin_uses_cached_byok_only_outside_oauth(
+    #[case] auth_type: MCPAuth,
+    #[case] expected: Option<&str>,
+) {
+    let state = state_for(&master_key_config());
+    let catalog = services(&state, &McpState::shared(&state));
+    let mut server: MCPServer = serde_json::from_str(
+        r#"{"server_id":"docs","name":"docs","transport":"http","is_byok":true}"#,
+    )
+    .unwrap();
+    server.fields.auth_type = Some(auth_type);
+    state
+        .shared
+        .mcp_registry
+        .byok_credentials
+        .cache_byok_credential("reviewer", "docs", Some(SecretString::from("cached")));
+    let caller = caller_through_key_stage(r#"{"user_id":"reviewer"}"#);
+    let key = caller.principal.source_key.0.unwrap();
+    let selected = credentials::resolve(&catalog, &server, &key, &HeaderMap::new(), "x-mcp-auth")
+        .await
+        .unwrap();
+    let token = match selected.as_ref() {
+        Some(AuthValue::Text(value)) => Some(value.expose_secret()),
+        Some(AuthValue::Headers(_)) => panic!("unexpected server headers"),
+        None => None,
+    };
+    assert_eq!(token, expected);
 }

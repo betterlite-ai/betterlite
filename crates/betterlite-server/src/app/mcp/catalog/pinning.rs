@@ -1,3 +1,4 @@
+mod credentials;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -5,21 +6,29 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, OriginalUri};
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth as Auth;
 use betterlite_db::mcp_stored_contracts::PinnedMCPTool;
 use betterlite_db::mcp_user_credentials::types::OAuthCredentialPayload as Payload;
+use betterlite_mcp::credentials::AuthValue;
+use betterlite_mcp::registry_reload::ports::ToolListError as ListFailure;
+use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::rest_access::acting::{ActingPorts, ToolsetRef};
 use betterlite_mcp::rest_access::allowed::AccessContexts;
 use betterlite_mcp::rest_access::error::RestAccessError;
-use betterlite_mcp::rest_access::headers::ServerAuthHeader;
 use betterlite_mcp::rest_access::user_tokens::UserTokenReads;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_server_base::credential_headers::CREDENTIAL_HEADER_NAMES;
 use betterlite_server_mcp::mcp::catalog_guard::{guard::GuardrailHook, types::MCPTool};
+use betterlite_server_mcp::mcp::submission_review::CatalogFetchError;
+use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
+use betterlite_server_mcp::mcp::tool_listing::error::{Failure, map_failure};
+use betterlite_server_mcp::mcp::upstream_auth::Headers;
+use betterlite_server_mcp::mcp::upstream_client::Caller;
 use secrecy::SecretString;
 
+use super::Catalog;
 use crate::api::mcp_rest_tools::ToolListState;
 use crate::api::mcp_rest_tools::catalog::fetch_pinnable_tool_catalog;
 use crate::api::mcp_rest_tools::error::{ToolFetchError, ToolFilterError, ToolListError};
@@ -33,29 +42,37 @@ use crate::request_host::RequestHost;
 
 pub(super) struct Pinning {
     inner: Arc<Ports>,
-    client_header: String,
-    proxy_header: Option<String>,
+    auth: Option<AuthValue>,
+    raw: Vec<(String, SecretString)>,
+    forwarded_names: Vec<String>,
 }
 
 pub(super) async fn pin_state<'call>(
-    ports: &Arc<Ports>,
+    catalog: &Catalog,
     server: &MCPServer,
     auth: &'call Auth,
-) -> ToolListState<Pinning, impl GuardrailHook + Send + Sync + 'call> {
+    headers: &HeaderMap,
+) -> Result<ToolListState<Pinning, impl GuardrailHook + Send + Sync + 'call>, CatalogFetchError> {
+    let ports = catalog
+        .tools
+        .as_ref()
+        .ok_or_else(|| CatalogFetchError::Failed {
+            source: ListFailure::Failed("MCP discovery unavailable".to_owned()),
+        })?;
     let mut scan = ports.scan().await;
     // A reload between lookup and scanning can change which credentials the selected server forwards.
     scan.upstream_credential_names
         .extend(server.fields.extra_headers.iter().flatten().cloned());
     let base = list_state(Arc::clone(ports), Some(auth));
+    let shared = &scan.client_side_auth_header_name;
+    let credential = credentials::resolve(catalog, server, auth, headers, shared).await?;
     let pinning = Pinning {
         inner: base.ports,
-        client_header: scan.client_side_auth_header_name.to_ascii_lowercase(),
-        proxy_header: scan
-            .custom_key_header_name
-            .as_ref()
-            .map(|name| name.to_ascii_lowercase()),
+        forwarded_names: credentials::forwarded_names(server, &scan, credential.as_ref()),
+        raw: credentials::raw(headers),
+        auth: credential,
     };
-    ToolListState {
+    Ok(ToolListState {
         ports: Arc::new(pinning),
         hook: base.hook,
         registry: base.registry,
@@ -63,7 +80,7 @@ pub(super) async fn pin_state<'call>(
         server_prefix: base.server_prefix,
         catalog_prefix: base.catalog_prefix,
         scan,
-    }
+    })
 }
 
 pub(super) async fn fetch<H: GuardrailHook + Send + Sync>(
@@ -80,6 +97,7 @@ pub(super) async fn fetch<H: GuardrailHook + Send + Sync>(
     let pairs: Vec<_> = request
         .headers
         .iter()
+        .filter(|(name, _)| credentials::metadata(name.as_str(), &state.scan))
         .map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes()))
         .collect();
     let input = ToolListRequest {
@@ -128,38 +146,52 @@ impl UserTokenReads for Pinning {
     forward!(async valid_token(user_id: &str, server: &MCPServer, credential: Option<Payload>) -> Result<Option<Payload>, RestAccessError>);
 }
 
+impl Pinning {
+    fn forwarded(&self) -> Headers {
+        self.forwarded_names
+            .iter()
+            .filter_map(|name| {
+                let (_, secret) = self
+                    .raw
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(name))?;
+                Some((name.clone(), secret.clone()))
+            })
+            .collect()
+    }
+}
+
 impl ToolListPorts for Pinning {
     async fn list_server_tools(
         &self,
-        mut request: ServerToolsRequest<'_>,
+        request: ServerToolsRequest<'_>,
     ) -> Result<Vec<MCPTool>, ToolFetchError> {
-        // Per-server credentials have precedence. Replace only the REST extractor's default shared header.
-        if !matches!(
-            request.server_auth_header,
-            Some(ServerAuthHeader::PerServer(_))
-        ) {
-            request.server_auth_header = request
-                .raw_headers
-                .get(&self.client_header)
-                .map(|value| ServerAuthHeader::Shared(SecretString::from(value.as_str())));
-        }
-        for name in request.server.fields.extra_headers.iter().flatten() {
-            let key = name.to_ascii_lowercase();
-            if CREDENTIAL_HEADER_NAMES.contains(&key.as_str())
-                || self.proxy_header.as_ref() == Some(&key)
-                || key.starts_with("x-mcp-")
-                || key == self.client_header
-            {
-                continue;
-            }
-            if let Some(value) = request.raw_headers.get(&key) {
-                request
-                    .extra_headers
-                    .get_or_insert_with(BTreeMap::new)
-                    .insert(name.clone(), value.clone());
-            }
-        }
-        self.inner.list_server_tools(request).await
+        let listing = &self.inner.upstream.listing;
+        let server = request.server;
+        // B4727 supplies stored OAuth here. Merge only at the secret-typed listing boundary.
+        let oauth = request.extra_headers.into_iter().flatten();
+        let mut extra_headers = self.forwarded();
+        extra_headers.extend(oauth.map(|(key, value)| (key, SecretString::from(value))));
+        let input = ListingRequest {
+            mcp_auth_header: self.auth.as_ref(),
+            extra_headers,
+            add_prefix: false,
+            caller: Caller {
+                auth: request.user_auth,
+                raw_headers: &self.raw,
+                client_ip: request.client_ip,
+                root_path: request
+                    .root
+                    .unwrap_or(&listing.clients.settings.scalar_root_path),
+            },
+            logging: None,
+            oauth2_headers: None,
+        };
+        let mut context = McpContext::default();
+        let tools = Box::pin(listing.server_tools(server, &input, &mut context)).await?;
+        let decoded = serde_json::to_vec(&tools).and_then(|bytes| serde_json::from_slice(&bytes));
+        Ok(decoded
+            .map_err(|error| map_failure(Failure::Json(error), &server.fields.name, false))?)
     }
 
     forward!(filter_allowed_tools(tools: Vec<MCPTool>, server: &MCPServer) -> Vec<MCPTool>);
