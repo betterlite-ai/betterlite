@@ -1,8 +1,11 @@
 task: B10672
 deviations:
-  - what: A chat stream frame whose first choice is empty still reaches the client when a later choice carries content, tool calls, other fields, or a present annotations, function_call, provider_specific_fields, reasoning_content or reasoning_items.
+  - what: A chat stream frame whose first choice is empty or carries only media still reaches the client with all its choices when a later choice carries content, tool calls, other fields, or a present annotations, function_call, provider_specific_fields, reasoning_content or reasoning_items.
     why: LiteLLM decides visibility from choices[0] alone and drops the later choice's content without a trace. betterlite keeps sending it so no generated text is lost.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1438-L1439
+  - what: A nonempty image or audio delta still reaches the client as one untiered choice at index zero when a finish reason is pending or already sent. A pending reason follows the media before closing usage. A terminal frame already sent is never repeated.
+    why: LiteLLM treats media alone as an empty delta and can replace it with a terminal frame or suppress it after the stop. This loses the generated image or audio.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1018-L1059
   - what: A delta that carries only refusal text or thinking_blocks reaches the client, and on a fresh stream it takes the opening assistant role.
     why: LiteLLM's is_chunk_non_empty does not look at refusal or thinking_blocks, so it silently drops refusal text and thinking blocks that arrive alone. betterlite keeps them so no generated output is lost.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L819-L864

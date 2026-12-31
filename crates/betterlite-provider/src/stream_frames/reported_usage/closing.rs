@@ -1,3 +1,4 @@
+use betterlite_bedrock::converse_events::wire::non_empty;
 use betterlite_models::call_helpers::finish_reason::map_finish_reason;
 use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
 use betterlite_openai::text_completion_stream::without_nulls;
@@ -44,22 +45,33 @@ pub(super) fn single(projected: &mut Projected, terminal: Option<&str>, fresh: b
     }
 }
 
-// LiteLLM's OpenAI media branch keeps only audio and images from a tool-free first delta without content.
-pub(super) fn media_only(projected: &mut Projected) -> bool {
-    let choices = projected.chunk.choices.first_mut();
-    let (Some(first), Some(extra)) = (choices, projected.extensions.first_mut()) else {
+pub(super) fn prepare_media(
+    state: &Accumulator,
+    delta: &mut Delta,
+    extensions: &mut [JsonObject],
+    reported: bool,
+) -> bool {
+    let Some(first) = extensions.first_mut() else {
         return false;
     };
-    let tooled = first.delta.tool_calls.is_some() || first.delta.function_call.is_some();
-    let given = MEDIA
-        .iter()
-        .any(|key| extra.get(*key).is_some_and(|value| *value != Json::Null));
-    let media = given && !tooled;
-    if media && first.delta.content.as_deref().is_none_or(str::is_empty) {
-        first.delta = Delta::default();
-        extra.retain(|key, value| MEDIA.contains(&key.as_str()) && *value != Json::Null);
+    let media = delta.tool_calls.is_none()
+        && delta.function_call.is_none()
+        && delta.content.as_deref().is_none_or(str::is_empty)
+        && MEDIA.iter().any(|key| first.contains_key(*key));
+    if media {
+        *delta = Delta::default();
+        first.retain(|key, _| MEDIA.contains(&key.as_str()));
     }
-    media
+    // A pending or sent finish reason must not discard generated media.
+    let send = media && (state.finish_reason.is_none() || first.values().any(non_empty));
+    // Only the unpriced opening media delta bypasses LiteLLM's Delta reconstruction.
+    let untouched = media && !state.progress.sent_first_chunk && !reported;
+    for fields in extensions.iter_mut().skip(usize::from(untouched)) {
+        if matches!(fields.get("images"), Some(Json::List(images)) if images.is_empty()) {
+            fields.shift_remove("images");
+        }
+    }
+    send
 }
 
 // A stream that ends before any provider chunk still closes with a fresh id and time.

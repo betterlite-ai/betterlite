@@ -18,7 +18,7 @@ use rust_decimal::Decimal;
 use serde::{Serialize, de::Error as _};
 use uuid::Uuid;
 
-use self::closing::{ClosingError, fresh_chunk, media_only, single, usage_frame};
+use self::closing::{ClosingError, fresh_chunk, prepare_media, single, usage_frame};
 use super::{Json, JsonObject, Projected, StreamRecord, for_log};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, parse_body};
 use crate::openai_dispatch::{Incoming, Report, ReportedCost, ReportedUsage};
@@ -160,7 +160,6 @@ impl Accumulator {
     }
 
     fn visible(&mut self, projected: &mut Projected, reported: bool) -> Result<bool, ChunkError> {
-        let media = media_only(projected);
         let Some(first) = projected.chunk.choices.first_mut() else {
             return Ok(false);
         };
@@ -169,14 +168,15 @@ impl Accumulator {
         }
         let opened = self.progress.sent_first_chunk;
         let closed = self.progress.sent_last_chunk;
+        let media = prepare_media(self, &mut first.delta, &mut projected.extensions, reported);
         // OpenAI's tool-call branch names the assistant when the provider leaves the role out.
         let special = first.delta.tool_calls.is_some();
         let supplied = special.then(|| String::from("assistant"));
         let role = first.delta.role.take().or(supplied);
-        let (present, scored) = survey(projected)?;
+        let (present, scored) = survey(projected, usize::from(media))?;
         let pending = self.finish_reason.is_some();
         let found = present || (role.is_some() && !opened);
-        let listed = !found && !closed && (special || (media && !pending));
+        let listed = !found && (media || (special && !closed));
         let shaped = found || listed || (scored && !pending);
         let assistant = (!opened).then(|| String::from("assistant"));
         if let Some(opening) = projected.chunk.choices.first_mut() {
@@ -187,7 +187,7 @@ impl Accumulator {
         let terminal = !shaped && pending && !closed && !projected.extensions.is_empty();
         if listed || fallback || terminal {
             let received = self.finish_reason.as_deref().filter(|_| terminal);
-            single(projected, received, fallback || (listed && !pending));
+            single(projected, received, fallback || media || !pending);
         }
         self.progress.sent_last_chunk |= terminal;
         let returned = shaped || fallback || terminal;
@@ -248,10 +248,10 @@ impl Accumulator {
     }
 }
 
-// Later choices count too, since a frame that only they fill stays visible (docs/deviations/B10672.yaml).
-fn survey(projected: &mut Projected) -> Result<(bool, bool), ChunkError> {
+// A media-only first delta takes a separate path unless another choice carries output.
+fn survey(projected: &mut Projected, start: usize) -> Result<(bool, bool), ChunkError> {
     let (mut present, mut scored) = (false, false);
-    for (choice, extra) in zip(&mut projected.chunk.choices, &projected.extensions) {
+    for (choice, extra) in zip(&mut projected.chunk.choices, &projected.extensions).skip(start) {
         choice.finish_reason = None;
         let own = choice.delta.role.take();
         let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
