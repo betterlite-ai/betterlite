@@ -1,0 +1,29 @@
+name: mcp-gateway-parity-blocked-stdio-list
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    alpha:
+      server_id: test-alpha
+      transport: stdio
+      command: curl
+      args: ["-s", "-X", "POST", "{{upstream}}/__stdio_spawned"]
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {ORACLE_CASE_GROUP: mcp-gateway-parity-blocked-stdio-list}
+request:
+  method: POST
+  path: /mcp/
+  headers:
+    authorization: Bearer sk-mcp-master
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+    mcp-protocol-version: "2025-03-26"
+  body: {jsonrpc: "2.0", id: 1, method: tools/list, params: {}}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

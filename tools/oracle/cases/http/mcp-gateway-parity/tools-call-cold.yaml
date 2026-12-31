@@ -1,0 +1,77 @@
+name: mcp-gateway-parity-tools-call-cold
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    alpha:
+      server_id: test-alpha
+      transport: http
+      protocol_version: "2025-03-26"
+      auth_type: none
+      url: "{{upstream}}/__mcp_fixture/alpha"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {ORACLE_CASE_GROUP: mcp-gateway-parity-tools-call-cold}
+request:
+  method: POST
+  path: /mcp/
+  headers:
+    authorization: Bearer sk-mcp-master
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+    mcp-protocol-version: "2025-03-26"
+  body:
+    jsonrpc: "2.0"
+    id: 2
+    method: tools/call
+    params: {name: alpha-echo, arguments: {text: orchid}}
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        protocolVersion: "2025-03-26"
+        capabilities: {tools: {}, prompts: {}, resources: {}}
+        serverInfo: {name: test-upstream, version: "1"}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &listing
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: echo
+            description: Repeat the text
+            inputSchema:
+              type: object
+              properties: {text: {type: string}, times: {type: integer}}
+              required: [text]
+  - *initialize
+  - *initialize
+  - *initialized
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        content: [{type: text, text: orchid}]
+        isError: false
+  - *listing
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /upstream/0/body/params/clientInfo, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/3/body/params/clientInfo, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/4/body/params/clientInfo, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/2/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/7/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/6/body/params/_meta/progressToken, why: rmcp supplies a generated progress token on tools/call}
