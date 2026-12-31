@@ -237,8 +237,9 @@ impl<'env> CreateConfigFactory for ResponsesConfigs<'env> {
             "chatgpt" => Kind::Chatgpt,
             "github_copilot" => Kind::GithubCopilot,
             slug => {
-                let registry = JSONProviderRegistry::load();
-                let descriptor = registry.get(slug)?;
+                let provider = slug.parse::<ProviderId>().ok()?;
+                let mut registry = JSONProviderRegistry::load();
+                let descriptor = registry.providers.swap_remove(&provider)?;
                 if !descriptor
                     .config
                     .supported_endpoints
@@ -247,9 +248,7 @@ impl<'env> CreateConfigFactory for ResponsesConfigs<'env> {
                 {
                     return None;
                 }
-                Kind::Json(Box::new(ResponsesPolicy {
-                    descriptor: descriptor.clone(),
-                }))
+                Kind::Json(Box::new(ResponsesPolicy { descriptor }))
             }
         };
         Some(ResponsesProviderConfig {
