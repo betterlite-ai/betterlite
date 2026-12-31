@@ -8,6 +8,9 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_transcribe::records::JobLookup;
 use bytes::Bytes;
 use secrecy::SecretString;
+use tokio::sync::AcquireError;
+use tokio::task::JoinError;
+use tokio::time::error::Elapsed;
 
 use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
@@ -24,9 +27,12 @@ pub trait SpeechSettings: Send + Sync {
 pub enum SpeechSecretError {
     #[error(transparent)]
     Lookup(#[from] SecretLookupError),
-    // the mount's deadline passed, or its bounded pool could not run the read
-    #[error("the speech secret lookup did not finish")]
-    Unfinished,
+    #[error("the speech secret lookup pool is closed")]
+    Closed(#[source] AcquireError),
+    #[error("the speech secret lookup task failed")]
+    Join(#[source] JoinError),
+    #[error("the speech secret lookup timed out")]
+    TimedOut(#[source] Elapsed),
 }
 
 // get_secret_str and B3602's get_credentials, each under whatever bound the mount puts on a read

@@ -79,31 +79,31 @@ impl BoundedSecrets {
     }
 
     async fn bounded(&self, wanted: SecretRead) -> Result<Option<SecretString>, SpeechSecretError> {
-        let inner = Arc::clone(&self.inner);
-        let slots = Arc::clone(&self.slots);
-        let tasks = self.tasks.clone();
-        let admitted = async move {
-            let slot = slots
+        let admitted = async {
+            let slot = Arc::clone(&self.slots)
                 .acquire_owned()
                 .await
-                .map_err(|_closed| SpeechSecretError::Unfinished)?;
+                .map_err(SpeechSecretError::Closed)?;
             // a request that stops waiting leaves the task running, so its slot stays taken until the read returns
-            let job = tasks.spawn(async move {
+            let inner = Arc::clone(&self.inner);
+            let job = self.tasks.spawn(async move {
                 let answer = wanted.read(inner.as_ref()).await;
                 drop(slot);
                 answer
             });
-            job.await.map_err(|error| {
-                tracing::warn!(%error, ?wanted, "the speech secret lookup task failed");
-                SpeechSecretError::Unfinished
+            job.await.map_err(|source| {
+                tracing::warn!(
+                    ?wanted,
+                    panicked = source.is_panic(),
+                    "the speech secret lookup task failed"
+                );
+                SpeechSecretError::Join(source)
             })?
         };
-        timeout(SECRET_WAIT, admitted)
-            .await
-            .unwrap_or_else(|_elapsed| {
-                tracing::warn!(?wanted, "the speech secret lookup timed out");
-                Err(SpeechSecretError::Unfinished)
-            })
+        timeout(SECRET_WAIT, admitted).await.map_err(|source| {
+            tracing::warn!(?wanted, "the speech secret lookup timed out");
+            SpeechSecretError::TimedOut(source)
+        })?
     }
 }
 

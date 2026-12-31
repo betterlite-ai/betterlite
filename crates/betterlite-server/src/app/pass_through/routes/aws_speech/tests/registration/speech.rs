@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::future;
 use std::io;
 use std::mem;
@@ -32,8 +33,9 @@ use futures_util::stream::{once, pending};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
-use tokio::task::JoinSet;
+use tokio::sync::{AcquireError, Semaphore};
+use tokio::task::{JoinError, JoinSet};
+use tokio::time::error::Elapsed;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -394,8 +396,16 @@ async fn live_settings_read_the_store_on_every_call() {
 }
 
 #[derive(Default)]
+enum LookupMode {
+    #[default]
+    Answer,
+    Stall,
+    Panic,
+}
+
+#[derive(Default)]
 struct HeldSecrets {
-    stalls: bool,
+    mode: LookupMode,
     asked: Mutex<Vec<String>>,
 }
 
@@ -406,10 +416,11 @@ impl SpeechSecrets for HeldSecrets {
         name: &'static str,
     ) -> Result<Option<SecretString>, SpeechSecretError> {
         self.asked.lock().unwrap().push(format!("secret:{name}"));
-        if self.stalls {
-            future::pending::<()>().await;
+        match self.mode {
+            LookupMode::Answer => Ok(Some(SecretString::from(format!("{name}-value")))),
+            LookupMode::Stall => future::pending().await,
+            LookupMode::Panic => panic!("the secret manager panicked"),
         }
-        Ok(Some(SecretString::from(format!("{name}-value"))))
     }
 
     async fn provider_key(
@@ -447,16 +458,43 @@ async fn bounded_reads_answer_through_their_own_slot() {
     );
 }
 
+#[tokio::test]
+async fn a_closed_pool_keeps_the_acquire_error_without_a_read() {
+    let inner = Arc::new(HeldSecrets::default());
+    let secrets = bounded(Arc::clone(&inner), 1);
+    secrets.slots.close();
+    let error = secrets.provider_key("azure_speech").await.unwrap_err();
+    assert!(matches!(error, SpeechSecretError::Closed(_)));
+    assert!(error.source().unwrap().is::<AcquireError>());
+    assert!(inner.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_lookup_keeps_the_join_error_and_returns_its_slot() {
+    let secrets = bounded(
+        Arc::new(HeldSecrets {
+            mode: LookupMode::Panic,
+            asked: Mutex::new(Vec::new()),
+        }),
+        1,
+    );
+    let error = secrets.secret_str("AWS_REGION_NAME").await.unwrap_err();
+    assert!(error.source().unwrap().is::<JoinError>());
+    assert!(matches!(error, SpeechSecretError::Join(source) if source.is_panic()));
+    assert_eq!(secrets.slots.available_permits(), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stalled_lookup_ends_at_the_deadline_and_keeps_its_slot() {
     let inner = Arc::new(HeldSecrets {
-        stalls: true,
+        mode: LookupMode::Stall,
         asked: Mutex::new(Vec::new()),
     });
     let secrets = bounded(Arc::clone(&inner), 1);
     let started = Instant::now();
-    let stalled = secrets.secret_str("AWS_REGION_NAME").await;
-    assert!(matches!(stalled, Err(SpeechSecretError::Unfinished)));
+    let error = secrets.secret_str("AWS_REGION_NAME").await.unwrap_err();
+    assert!(matches!(error, SpeechSecretError::TimedOut(_)));
+    assert!(error.source().unwrap().is::<Elapsed>());
     assert!(started.elapsed() >= SECRET_WAIT);
     assert_eq!(secrets.slots.available_permits(), 0);
     assert_eq!(inner.asked.lock().unwrap().len(), 1);
@@ -467,8 +505,9 @@ async fn an_exhausted_pool_ends_at_the_deadline_without_a_read() {
     let inner = Arc::new(HeldSecrets::default());
     let secrets = bounded(Arc::clone(&inner), 0);
     let started = Instant::now();
-    let refused = secrets.provider_key("azure_speech").await;
-    assert!(matches!(refused, Err(SpeechSecretError::Unfinished)));
+    let error = secrets.provider_key("azure_speech").await.unwrap_err();
+    assert!(matches!(error, SpeechSecretError::TimedOut(_)));
+    assert!(error.source().unwrap().is::<Elapsed>());
     assert!(started.elapsed() >= SECRET_WAIT);
     assert!(inner.asked.lock().unwrap().is_empty());
 }

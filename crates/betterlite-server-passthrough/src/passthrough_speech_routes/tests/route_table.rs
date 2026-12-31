@@ -1,8 +1,17 @@
+use std::future::pending;
+use std::time::Duration;
+
+use axum::body::to_bytes;
 use axum::http::StatusCode;
+use betterlite_core::api::request_body::JsonObject;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
+use tokio::time::timeout;
 
-use super::support::{AWS_ENV, AZURE_ENV, harness, request, send};
+use crate::passthrough_speech_routes::ports::SpeechSecretError;
+use crate::passthrough_speech_routes::secret_failure;
+
+use super::support::{AWS_ENV, AZURE_ENV, harness, json, request, send};
 
 #[rstest]
 #[case::get("GET")]
@@ -63,4 +72,18 @@ async fn a_request_without_auth_is_refused() {
     let answer = send(&harness, unauthenticated).await;
     assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(harness.relay.calls().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_secret_timeout_keeps_the_generic_error_response() {
+    let elapsed = timeout(Duration::ZERO, pending::<()>()).await.unwrap_err();
+    let response = secret_failure(&SpeechSecretError::TimedOut(elapsed));
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<JsonObject>(&body).unwrap(),
+        json(
+            r#"{"error":{"message":"the speech pass-through settings could not be read","type":"internal_server_error"}}"#
+        )
+    );
 }
