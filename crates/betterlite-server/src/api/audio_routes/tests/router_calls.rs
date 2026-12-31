@@ -23,6 +23,7 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::provider_fixture::{configured_server, routed_state};
+use super::provider_reads::AUDIO;
 use super::support::{
     Part, SPEECH_BODY, authenticated_request, body_bytes, body_json, config_with, key_caller,
     multipart, post, receive, speech_tls, speech_tunnel, transcription_form,
@@ -114,7 +115,7 @@ async fn router_speech_retry() {
 
 #[tokio::test]
 async fn router_transcription_retry() {
-    let transcript = r#"{"text":"hello","usage":{"type":"duration","seconds":10}}"#;
+    let transcript = r#"{"text":"hello","duration":10}"#;
     let upstream = serve_each(vec![unavailable(), reply("200 OK", &JSON, transcript)]).unwrap();
     let (state, routes) = app(&format!("http://{}/v1", upstream.address), "num_retries: 1");
     let response = routes
@@ -619,6 +620,11 @@ model_list:
 
 #[rstest]
 #[case::no_duration(r#"{"text":"one second"}"#, 1, None)]
+#[case::zero_tokens(
+    r#"{"text":"one second","usage":{"type":"tokens","input_tokens":0,"output_tokens":0,"total_tokens":0,"input_token_details":{"audio_tokens":0,"text_tokens":0}}}"#,
+    1,
+    None
+)]
 #[case::rounded(
     r#"{"text":"one second","usage":{"type":"duration","seconds":2}}"#,
     1,
@@ -647,6 +653,25 @@ async fn router_measures_wav(
     assert_eq!(body["text"], "one second");
     assert_eq!(body.get("duration").and_then(JsonValue::as_u64), reported);
     assert!(body.get("_hidden_params").is_none());
+    assert_eq!(upstream.finish().unwrap().len(), 1);
+}
+
+#[rstest]
+#[case::unmeasurable(r#"{"text":"hello","usage":{"type":"duration","seconds":10}}"#, 0)]
+#[case::hidden(
+    r#"{"text":"hello","_hidden_params":{"audio_transcription_duration":4}}"#,
+    4
+)]
+#[tokio::test]
+async fn router_unreadable_duration(#[case] transcript: &str, #[case] seconds: i64) {
+    let upstream = serve_each(vec![reply("200 OK", &JSON, transcript)]).unwrap();
+    let (_state, routes) = app(&format!("http://{}/v1", upstream.address), "num_retries: 0");
+    let response = routes.oneshot(upload(b"RIFF-wav")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(price(&response), Decimal::new(seconds, 4));
+    let body = body_json(response).await;
+    assert!(body.get("_hidden_params").is_none());
+    assert!(body.get("duration").is_none());
     assert_eq!(upstream.finish().unwrap().len(), 1);
 }
 
@@ -767,6 +792,39 @@ environment_variables: {{HTTPS_PROXY: 'http://{}'}}",
 }
 
 #[tokio::test]
+async fn router_registry_shared_base() {
+    let upstream = serve_each(vec![reply("200 OK", &JSON, AUDIO)]).unwrap();
+    let mut server = configured_server(
+        &config_with("general_settings: {master_key: sk-test}", &[]),
+        None,
+    );
+    let source = format!(
+        "model_list:
+  - model_name: tts
+    model_info: {{id: late}}
+    litellm_params: {{model: tts-1, api_key: shared-key, api_base: 'http://{}', extra_headers: {{X-Project: late}}}}",
+        upstream.address
+    );
+    server.model_read_through.read_through = Some(Arc::new(Registry {
+        handle: Arc::clone(&server.shared.router),
+        config: config_with(&source, &[]),
+    }));
+    let routes = router(Arc::new(server), Router::new(), Router::new());
+    let mut request = authenticated_request(SPEECH, AUTH);
+    *request.body_mut() =
+        Body::from(r#"{"model":"tts","input":"hello","custom_llm_provider":"minimax"}"#);
+    let response = routes.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "late");
+    assert_eq!(body_bytes(response).await, b"ID3");
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent[0].line, "POST /v1/t2a_v2 HTTP/1.1");
+    let headers = sent[0].head.to_ascii_lowercase();
+    assert!(headers.contains("authorization: bearer shared-key"));
+    assert!(headers.contains("x-project: late"));
+}
+
+#[tokio::test]
 async fn router_soniox_job_headers() {
     let upstream = Upstream {
         calls: Arc::default(),
@@ -820,4 +878,62 @@ async fn router_speech_fallback_credentials() {
     assert!(second.contains("authorization: bearer replacement"));
     assert!(second.contains("x-source: backup"));
     assert!(sent[1].body.contains("echo"));
+}
+
+#[rstest]
+#[case::voxtral(
+    "mistral/voxtral-mini-tts-2603",
+    "",
+    reply("200 OK", &JSON, r#"{"audio_data":"YWJj"}"#),
+    "/v1/audio/speech",
+    "authorization: bearer replacement"
+)]
+#[case::elevenlabs(
+    "tts-1",
+    ", custom_llm_provider: elevenlabs",
+    reply("200 OK", &[("content-type", "audio/mpeg")], "abc"),
+    "/v1/text-to-speech/Joanna",
+    "xi-api-key: replacement"
+)]
+#[tokio::test]
+async fn router_speech_provider_keys(
+    #[case] model: &str,
+    #[case] provider: &str,
+    #[case] success: Vec<u8>,
+    #[case] path: &str,
+    #[case] expected: &str,
+) {
+    let upstream = serve_each(vec![unavailable(), success]).unwrap();
+    let base = upstream.address;
+    let source = format!(
+        "model_list:
+  - model_name: tts
+    model_info: {{id: primary}}
+    litellm_params: {{model: {model}, api_key: deployed, api_base: 'http://{base}/v1'}}
+  - model_name: backup
+    model_info: {{id: secondary}}
+    litellm_params: {{model: {model}, api_key: spare, api_base: 'http://{base}'}}
+router_settings: {{num_retries: 0, fallbacks: [{{tts: [{{model: backup, api_key: replacement, voice: Joanna{provider}}}]}}]}}"
+    );
+    let routes = audio_router(routed_state(config_with(&source, &[]), None));
+    let mut request = authenticated_request(SPEECH, None);
+    *request.body_mut() =
+        Body::from(r#"{"model":"tts","input":"hello","voice":"alloy","api_key":"caller"}"#);
+    let response = routes.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "secondary");
+    assert_eq!(body_bytes(response).await, b"abc");
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent[0]
+            .head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer caller")
+    );
+    assert!(sent[1].line.starts_with(&format!("POST {path}")));
+    let headers = sent[1].head.to_ascii_lowercase();
+    assert!(headers.contains(expected));
+    assert!(!headers.contains("bearer caller"));
+    assert!(!headers.contains("bearer spare"));
 }
