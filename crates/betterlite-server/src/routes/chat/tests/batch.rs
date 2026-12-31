@@ -1,5 +1,7 @@
-use std::net::SocketAddr;
+use std::io::Write as _;
+use std::net::{SocketAddr, TcpListener as BlockingListener};
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use axum::Router;
@@ -8,7 +10,9 @@ use axum::http::{HeaderMap, StatusCode};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::read_request;
 use betterlite_http_fixture::server::{serve, serve_each};
+use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
@@ -37,8 +41,17 @@ struct Answered {
 
 // a gateway whose router holds alpha and beta, both on the upstream, with no retries
 async fn routed_app(upstream: SocketAddr, install: bool) -> (Router, Arc<ServerState>) {
+    Box::pin(limited_app(upstream, install, "")).await
+}
+
+// the same gateway with the general_settings it is given
+async fn limited_app(
+    upstream: SocketAddr,
+    install: bool,
+    general: &str,
+) -> (Router, Arc<ServerState>) {
     let extra = format!(
-        "  - model_name: alpha\n    litellm_params:\n      model: openai/oracle-model\n      api_key: sk-test\n      api_base: http://{upstream}/v1\n  - model_name: beta\n    litellm_params:\n      model: openai/oracle-model\n      api_key: sk-test\n      api_base: http://{upstream}/v1\nrouter_settings:\n  num_retries: 0\n"
+        "  - model_name: alpha\n    litellm_params:\n      model: openai/oracle-model\n      api_key: sk-test\n      api_base: http://{upstream}/v1\n  - model_name: beta\n    litellm_params:\n      model: openai/oracle-model\n      api_key: sk-test\n      api_base: http://{upstream}/v1\nrouter_settings:\n  num_retries: 0\n{general}"
     );
     let (app, state, _test) = hooked_app("openai/oracle-model", upstream, &extra).await;
     if install {
@@ -71,7 +84,11 @@ fn chat(model: &str, extra: &str) -> String {
 
 #[tokio::test]
 async fn a_comma_model_answers_the_json_list_of_every_model() {
-    let answer = reply("200 OK", &JSON_HEADERS, ANSWER);
+    let partial = ANSWER.replace(
+        r#""total_tokens":7}"#,
+        r#""total_tokens":7,"prompt_tokens_details":{"cached_tokens":1}}"#,
+    );
+    let answer = reply("200 OK", &JSON_HEADERS, &partial);
     let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
     let (app, _state) = routed_app(upstream.address, true).await;
     let got = answered(app, &chat("alpha, beta", "")).await;
@@ -93,15 +110,27 @@ async fn a_comma_model_answers_the_json_list_of_every_model() {
     assert!(first.get("_hidden_params").is_none(), "{first}");
     let message = &first["choices"][0]["message"];
     assert_eq!(message["content"], "Hello!");
+    let usage = &first["usage"];
     let dumped = [
         first.get("system_fingerprint"),
         first.get("moderation"),
         first.get("service_tier"),
-        first["usage"].get("prompt_tokens_details"),
+        usage.get("completion_tokens_details"),
         message.get("tool_calls"),
     ];
     let null = JsonValue::Null;
     assert_eq!(dumped, [Some(&null); 5], "{first}");
+    // a detail object the provider sent keeps its value and gains every field its wrapper declares, as null
+    let prompt = &usage["prompt_tokens_details"];
+    assert_eq!(prompt["cached_tokens"], 1_u8, "{first}");
+    let filled = [
+        "audio_tokens",
+        "text_tokens",
+        "image_tokens",
+        "video_tokens",
+    ]
+    .map(|name| prompt.get(name));
+    assert_eq!(filled, [Some(&null); 4], "{first}");
     assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
@@ -116,27 +145,76 @@ async fn fastest_response_answers_the_winner_with_its_header_and_group() {
         "True"
     );
     assert_eq!(got.headers["x-litellm-model-group"], "alpha");
+    // the deployment name comes from the request's logging object, which the batch call filled
+    assert!(
+        got.headers.contains_key("x-litellm-model-name"),
+        "{:?}",
+        got.headers
+    );
     assert_eq!(got.body["model"], "alpha");
     assert_eq!(got.body["id"], "chatcmpl-oracle");
     upstream.finish().unwrap();
 }
 
+// answers one connection with the content of the request's message, so each row shows which list it answered
+fn echoed(listener: &BlockingListener) -> String {
+    let (mut stream, _peer) = listener.accept().unwrap();
+    let request = read_request(&mut stream).unwrap();
+    let sent: JsonValue = serde_json::from_str(&request.body).unwrap();
+    let content = sent["messages"][0]["content"].as_str().unwrap().to_owned();
+    let body = ANSWER.replace("Hello!", &content);
+    let answer = reply("200 OK", &JSON_HEADERS, &body);
+    stream.write_all(&answer).unwrap();
+    content
+}
+
 #[tokio::test]
 async fn a_list_of_message_lists_answers_one_list_each_with_the_failed_model_in_its_slot() {
-    let answer = reply("200 OK", &JSON_HEADERS, ANSWER);
-    let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
-    let (app, _state) = routed_app(upstream.address, true).await;
-    let lists = r#"{"model":"alpha,nope","messages":[[{"role":"user","content":"hi"}],[{"role":"user","content":"yo"}]]}"#;
+    let listener = BlockingListener::bind("127.0.0.1:0").unwrap();
+    let (app, _state) = routed_app(listener.local_addr().unwrap(), true).await;
+    let upstream = thread::spawn(move || [echoed(&listener), echoed(&listener)]);
+    let lists = r#"{"model":"alpha,nope","messages":[[{"role":"user","content":"first"}],[{"role":"user","content":"second"}]]}"#;
     let got = answered(app, lists).await;
     assert_eq!(got.status, StatusCode::OK, "{}", got.text);
     let Some([first, second]) = got.body.as_array().map(Vec::as_slice) else {
         panic!("one list per message list, got {}", got.text);
     };
-    assert_eq!(first, second);
+    // each row answers its own message list, whichever call the upstream served first
+    assert_eq!(
+        first[0]["choices"][0]["message"]["content"], "first",
+        "{first}"
+    );
+    assert_eq!(
+        second[0]["choices"][0]["message"]["content"], "second",
+        "{second}"
+    );
     assert_eq!(first[0]["object"], "chat.completion", "{first}");
     assert_eq!(first[1]["status_code"], 400_u16, "{first}");
     assert_eq!(first[1]["model"], "nope");
+    assert_eq!(second[1]["model"], "nope");
     assert!(first[1].get("response").is_none(), "{first}");
+    let mut served = upstream.join().unwrap();
+    served.sort_unstable();
+    assert_eq!(served, ["first", "second"]);
+}
+
+#[rstest]
+#[case::list(false)]
+#[case::grouped_lists(true)]
+#[tokio::test]
+async fn a_list_over_max_response_size_mb_answers_the_size_400(#[case] grouped: bool) {
+    let answer = reply("200 OK", &JSON_HEADERS, ANSWER);
+    let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
+    let general = "general_settings:\n  max_response_size_mb: 0.0001\n";
+    let (app, _state) = limited_app(upstream.address, true, general).await;
+    let body = if grouped {
+        r#"{"model":"alpha,nope","messages":[[{"role":"user","content":"hi"}],[{"role":"user","content":"yo"}]]}"#.to_owned()
+    } else {
+        chat("alpha,beta", "")
+    };
+    let got = answered(app, &body).await;
+    assert_eq!(got.status, StatusCode::BAD_REQUEST, "{}", got.text);
+    assert_eq!(got.body["error"]["param"], "content-length", "{}", got.text);
     assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
@@ -176,8 +254,14 @@ async fn without_a_router_a_comma_model_takes_the_rest_of_route_request() {
     let upstream = SocketAddr::from(([127, 0, 0, 1], 9));
     let (app, _state) = routed_app(upstream, false).await;
     let got = answered(app, &chat("alpha,beta", "")).await;
-    assert_ne!(got.status, StatusCode::OK, "{}", got.body);
-    assert!(got.body.get("error").is_some(), "{}", got.body);
+    // the unsplit model takes route_request's ordinary model-not-found answer
+    assert_eq!(got.status, StatusCode::BAD_REQUEST, "{}", got.body);
+    let error = &got.body["error"];
+    assert_eq!(error["type"], "invalid_request_error", "{}", got.body);
+    assert_eq!(error["param"], JsonValue::Null, "{}", got.body);
+    assert_eq!(error["code"], "400", "{}", got.body);
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("alpha,beta"), "{message}");
 }
 
 // each upstream stream answers one chunk, then ends once the gateway hangs up
