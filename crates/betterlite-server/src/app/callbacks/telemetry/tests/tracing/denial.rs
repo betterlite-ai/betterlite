@@ -13,6 +13,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::jwt_settings::records::ScopeMapping;
 use betterlite_error::proxy_error_types::{ModelAccessObject, ProxyErrorTypes};
 use opentelemetry::trace::SpanKind;
+use opentelemetry_sdk::trace::SpanData;
 use rstest::rstest;
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -82,16 +83,18 @@ impl MasterKeyResolver for Denial {
 }
 
 #[rstest]
-#[case::generic("otel", ENDPOINT, CHAT_PATH, CHAT)]
-#[case::fallback("", ENDPOINT, CHAT_PATH, CHAT)]
-#[case::wrapped("langfuse_otel", LANGFUSE, CHAT_PATH, CHAT)]
-#[case::path_model("otel", ENDPOINT, DEPLOYMENT, MESSAGES)]
+#[case::generic("otel", ENDPOINT, CHAT_PATH, CHAT, false)]
+#[case::fallback("", ENDPOINT, CHAT_PATH, CHAT, false)]
+#[case::wrapped("langfuse_otel", LANGFUSE, CHAT_PATH, CHAT, false)]
+#[case::path_model("otel", ENDPOINT, DEPLOYMENT, MESSAGES, false)]
+#[case::transformed("otel", ENDPOINT, CHAT_PATH, CHAT, true)]
 #[tokio::test]
 async fn virtual_key_model_denial(
     #[case] callback: &str,
     #[case] endpoint: &str,
     #[case] path: &str,
     #[case] body: &'static str,
+    #[case] replace: bool,
 ) {
     let boot = launch(
         MODEL,
@@ -104,15 +107,30 @@ async fn virtual_key_model_denial(
     *lock(&boot.state.master_database_auth.resolver) = Some(Arc::new(VirtualKey {
         models: &["private-model"],
     }));
-    let wire = request_denied(&boot, path, body, StatusCode::FORBIDDEN).await;
-    assert!(
-        wire.contains(r#""type":"key_model_access_denied""#),
-        "{wire}"
-    );
-    assert!(wire.contains(r#""param":"model""#), "{wire}");
+    if replace {
+        add_proxy_callbacks(
+            &boot.state.shared.proxy_logging,
+            Arc::new(Source(Arc::new(Mask))),
+        );
+    }
+    let status = StatusCode::FORBIDDEN;
+    let wire = request_denied(&boot, path, body, status).await;
+    let final_class = if replace {
+        assert!(wire.contains(r#""type":"auth_error""#), "{wire}");
+        assert!(wire.contains("access denied"), "{wire}");
+        PROXY
+    } else {
+        assert!(
+            wire.contains(r#""type":"key_model_access_denied""#),
+            "{wire}"
+        );
+        assert!(wire.contains(r#""param":"model""#), "{wire}");
+        assert!(wire.contains("tracing-chat"), "{wire}");
+        DENIED
+    };
     assert!(wire.contains(r#""code":"403""#), "{wire}");
     assert!(!wire.contains("private-model"));
-    assert_denial(&boot, endpoint, path, DENIED, DENIED, StatusCode::FORBIDDEN);
+    assert_denial(&boot.spans(endpoint), path, final_class, DENIED, status);
 }
 
 #[rstest]
@@ -161,7 +179,7 @@ async fn model_scope_denial(
         Denial::Typed if callback.is_empty() => final_class,
         Denial::Typed | Denial::Transformed | Denial::Backend => ORIGINAL,
     };
-    assert_denial(&boot, ENDPOINT, CHAT_PATH, final_class, event, status);
+    assert_denial(&boot.spans(ENDPOINT), CHAT_PATH, final_class, event, status);
 }
 
 async fn request_denied(boot: &Boot, path: &str, body: &'static str, status: StatusCode) -> String {
@@ -178,17 +196,15 @@ async fn request_denied(boot: &Boot, path: &str, body: &'static str, status: Sta
 }
 
 fn assert_denial(
-    boot: &Boot,
-    endpoint: &str,
+    spans: &[SpanData],
     path: &str,
     final_class: &str,
     event: &str,
     status: StatusCode,
 ) {
-    let spans = boot.spans(endpoint);
     assert!(!format!("{spans:?}").contains("private-model"));
     assert!(!spans.iter().any(|span| span.span_kind == SpanKind::Client));
-    let server = root(&spans);
+    let server = root(spans);
     assert_rejection(server, final_class, event, status);
     let name = format!("auth {path}");
     let phase = spans
@@ -218,7 +234,7 @@ async fn event_only_missing_key(
         Recording::SuccessOnly,
     )
     .await;
-    let response = boot.request("/v1/chat/completions", CHAT, false).await;
+    let response = boot.request(CHAT_PATH, CHAT, false).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let _body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let spans = boot.spans(endpoint);
