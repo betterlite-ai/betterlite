@@ -1,11 +1,8 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::vertex_completion_dispatch::Resolution;
-use betterlite_http::client_kind::ClientKind;
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::{client_kind::ClientKind, proxy::ProxiedClient};
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexRejection,
 };
@@ -19,6 +16,7 @@ use betterlite_vertex::gemini_http::error::{GeminiHttpError, GeminiStreamError};
 use betterlite_vertex::gemini_http::post::{self, GeminiPost, OpenFuture, PostFuture, PostRequest};
 use betterlite_vertex::gemini_request::error::RequestError;
 use betterlite_vertex::gemini_response_parts::projection::CallMode;
+use betterlite_vertex::gemini_stream::error::StreamError;
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::vertex_embedding_call::post::{ClientTimeout, PostError, Timeout};
@@ -29,12 +27,9 @@ use uuid::Uuid;
 
 use crate::studio_dispatch::MODEL_PREFIX;
 
-use super::body;
 use super::error::{envelope, warn_rejection};
 use super::execution::{read_failure, rejected};
-use super::frames;
-use super::options::mapped_options;
-use super::runtime::VertexChatRuntime;
+use super::{body, frames, options::mapped_options, runtime::VertexChatRuntime};
 
 // B1327's GeminiCall, given the composition's catalog, credentials, cache and counters
 pub(crate) async fn dispatch<Fetch>(
@@ -211,12 +206,19 @@ fn request_failure(cause: RequestError) -> VertexChatFailure {
     }
 }
 
-// a frame's typed failure becomes the seam failure the relay logs, and a provider refusal keeps its status
+// Embedded errors are provider answers. The local rejection logger would expose their messages.
 pub(super) fn stream_failure(error: GeminiStreamError) -> VertexChatFailure {
     match error {
         GeminiStreamError::Http(http) => http_failure(http),
         GeminiStreamError::Timeout => VertexChatFailure::Timeout,
         GeminiStreamError::Body { source } => read_failure(source),
+        GeminiStreamError::Chunk(StreamError::Embedded { status, message }) => {
+            provider_failure(&VertexAiError {
+                status_code: status,
+                message,
+                headers: None,
+            })
+        }
         other @ (GeminiStreamError::Line { .. }
         | GeminiStreamError::TooLarge { .. }
         | GeminiStreamError::Chunk(_)) => rejected(500, VertexRejection::Body, &other),
@@ -224,9 +226,6 @@ pub(super) fn stream_failure(error: GeminiStreamError) -> VertexChatFailure {
 }
 
 fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
-    if let Some(vertex) = http.provider() {
-        return provider_failure(vertex);
-    }
     match http {
         GeminiHttpError::Credentials { source } => {
             warn_rejection(&source);

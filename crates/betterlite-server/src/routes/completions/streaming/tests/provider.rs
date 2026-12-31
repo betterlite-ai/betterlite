@@ -405,13 +405,28 @@ async fn native_read(late: bool) -> CompletionStreamAnswer {
     }
 }
 
-// The message deliberately lacks a classification hint. Only Gemini's numeric code can supply the 429.
+// The message deliberately lacks a classification hint. Only the embedded code identifies the status.
+#[rstest]
+#[case::rate_limit(
+    "429",
+    "RESOURCE_EXHAUSTED",
+    r#""type":"throttling_error","param":null,"code":"429""#
+)]
+#[case::bad_request(
+    r#""400""#,
+    "INVALID_ARGUMENT",
+    r#""type":null,"param":null,"code":"400""#
+)]
 #[tokio::test]
-async fn gemini_private_stream_error() {
+async fn gemini_private_stream_error(
+    #[case] code: &str,
+    #[case] label: &str,
+    #[case] fields: &str,
+) {
     let secret = "sk-embedded-gemini-secret-abcdefghijklmnopqrstuvwxyz";
     let content = r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"good"}]},"index":0}]}"#;
     let refused = format!(
-        r#"data: {{"error":{{"code":429,"status":"RESOURCE_EXHAUSTED","message":"refused {secret}"}}}}"#
+        r#"data: {{"error":{{"code":{code},"status":"{label}","message":"refused {secret}"}}}}"#
     );
     let response = format!("{content}\n\n{refused}\n\n{content}\n\n");
     let reply = provider_reply("200 OK", "text/event-stream", &response);
@@ -423,7 +438,7 @@ async fn gemini_private_stream_error() {
     let captured = logs.contents();
     assert!(captured.contains("capturing Gemini dispatch"));
     assert!(!captured.contains(secret));
-    assert!(!captured.contains("RESOURCE_EXHAUSTED"));
+    assert!(!captured.contains(label));
     let request = String::from_utf8(sent).unwrap();
     assert!(request.contains("streamGenerateContent"));
     assert_eq!(status, StatusCode::OK);
@@ -436,6 +451,5 @@ async fn gemini_private_stream_error() {
     assert_eq!(written.len(), 2);
     let first = serde_json::to_string(&written[0]).unwrap();
     assert!(first.contains(r#""content":"good""#));
-    let last = terminal(r#""type":"throttling_error","param":null,"code":"429""#);
-    assert_eq!(written[1], last);
+    assert_eq!(written[1], terminal(fields));
 }
