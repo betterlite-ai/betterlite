@@ -9,7 +9,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Backend};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::provider::Provider;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::generic_attempts::ExecutorCallbacks;
@@ -147,18 +147,10 @@ impl AudioExecutor {
                 deployment = pick(args)?;
             }
         }
-        // ChatTarget already qualifies custom providers once, even on a bare deployment model.
-        let vertex = matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta");
-        if request.call_type == SPEECH
-            && (vertex || Provider::slug(&deployment) == "mistral")
-            && let Backend::Unsupported { model } = &deployment.provider
-        {
-            deployment.litellm_model.clone_from(model);
-            if vertex {
-                let mut pins = VertexPins::default();
-                pins.deployments.push(PinParams(args.clone()));
-                apply_pins(slice::from_mut(&mut deployment), &pins);
-            }
+        if matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta") {
+            let mut pins = VertexPins::default();
+            pins.deployments.push(PinParams(args.clone()));
+            apply_pins(slice::from_mut(&mut deployment), &pins);
         }
         Ok((deployment, shared))
     }

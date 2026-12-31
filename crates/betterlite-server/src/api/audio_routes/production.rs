@@ -35,6 +35,7 @@ use betterlite_openai::transcription::error::TranscriptionError;
 use betterlite_provider::compatible_providers_m_z::audio;
 use betterlite_provider::operation::OperationError;
 use betterlite_provider::prepared::deployment::Deployment;
+use betterlite_provider::provider::Provider as Adapter;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::xai_mistral::audio::{Audio, AudioError};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
@@ -91,10 +92,13 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             let server = state.ok_or_else(|| unsupported(deployment))?;
             return speech::speech(server, call, deployment, self, &route).await;
         }
-        let qualified = deployment.litellm_model.as_str();
+        let qualified = match &deployment.provider {
+            Provider::OpenAi { .. } => "",
+            Provider::Unsupported { model } => model.as_str(),
+        };
         if let Some(("vertex_ai" | "vertex_ai_beta", model)) = qualified.split_once('/') {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            return vertex::speech(server, deployment, model, call, self.vertex_mint).await;
+            return vertex::speech(server, deployment, model, call, self).await;
         }
         let voxtral = qualified.strip_prefix("mistral/");
         if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
@@ -231,7 +235,7 @@ fn openai_model<'deployment>(
     {
         return Ok(Some(provider_model.as_str()));
     }
-    if !has_slug(&deployment.litellm_model, providers) {
+    if !providers.contains(&Adapter::slug(deployment)) {
         return Err(unsupported(deployment));
     }
     Ok(None)

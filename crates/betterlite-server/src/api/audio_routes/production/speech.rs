@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::proxy::bypass::resolve_httpx;
@@ -83,7 +83,7 @@ pub(super) async fn speech<Context>(
     };
     let override_slug = request.custom_llm_provider.as_deref();
     let eden = override_slug.unwrap_or_else(|| Provider::slug(deployment)) == "edenai";
-    let wire = openai::Observed(&clients, &provider.headers, false);
+    let wire = openai::Observed(&clients, &provider.headers, StdMutex::default());
     let audio = invoke(state, target, request, &context, &wire).await?;
     Ok(served(audio, deployment, eden))
 }

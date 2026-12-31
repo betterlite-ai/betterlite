@@ -35,7 +35,7 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use url::Url;
 use uuid::Uuid;
 
@@ -140,7 +140,7 @@ where
     let scopes = [call.organization.as_deref(), call.project.as_deref()];
     let base = connection(deployment, state, index, Endpoint::Speech(scopes), key).await?;
     let mut logger = SilentSpeechLogger;
-    let observed = Observed(&executor.client, &provider.headers, true);
+    let observed = Observed(&executor.client, &provider.headers, Mutex::default());
     let future = audio_speech(
         SpeechCall {
             request,
@@ -254,14 +254,26 @@ impl TranscriptionLogger for SilentTranscriptionLogger {
 pub(super) struct Observed<'call, T>(
     pub(super) &'call T,
     pub(super) &'call OnceLock<ResponseHeaders>,
-    // Include successes only for OpenAI. A Runway submission must leave room for a later poll failure.
-    pub(super) bool,
+    pub(super) Mutex<Option<ResponseHeaders>>,
 );
 
 impl<T> Observed<'_, T> {
-    fn record(&self, status: u16, headers: &HeaderMap) {
-        if self.2 || !(200..300).contains(&status) {
-            self.1.get_or_init(|| ResponseHeaders::from(headers));
+    fn record(&self, headers: &HeaderMap) {
+        let mut latest = self.2.lock().unwrap_or_else(PoisonError::into_inner);
+        *latest = Some(ResponseHeaders::from(headers));
+    }
+}
+
+// A later Runway poll or download supersedes the submission, and any response may fail decoding.
+impl<T> Drop for Observed<'_, T> {
+    fn drop(&mut self) {
+        if let Some(last) = self
+            .2
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            self.1.get_or_init(|| last);
         }
     }
 }
@@ -269,7 +281,7 @@ impl<T> Observed<'_, T> {
 impl<T: SpeechTransport> SpeechTransport for Observed<'_, T> {
     async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
         let reply = self.0.send(request).await?;
-        self.record(reply.status, &reply.headers);
+        self.record(&reply.headers);
         Ok(reply)
     }
 }
@@ -277,7 +289,7 @@ impl<T: SpeechTransport> SpeechTransport for Observed<'_, T> {
 impl<T: TaskTransport + Sync> TaskTransport for Observed<'_, T> {
     async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
         let reply = self.0.get(url, headers).await?;
-        self.record(reply.status, &reply.headers);
+        self.record(&reply.headers);
         Ok(reply)
     }
 }
@@ -289,7 +301,7 @@ impl<T: ArtifactTransport> ArtifactTransport for Observed<'_, T> {
         limit: usize,
     ) -> Result<UpstreamResponse, TransportError> {
         let reply = self.0.fetch(request, limit).await?;
-        self.record(reply.status, &reply.headers);
+        self.record(&reply.headers);
         Ok(reply)
     }
 }
