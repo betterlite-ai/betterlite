@@ -26,16 +26,13 @@ use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_router::catalog_updates::entries::ModelEntry;
-use betterlite_router_ports::call_ports::call_types::vector::VectorContext;
 use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
-use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_server_base::auth_context::testing::master_caller;
 use futures_util::{StreamExt as _, stream};
 use indexmap::IndexMap;
-use opentelemetry::Context;
 use rstest::rstest;
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -43,6 +40,9 @@ use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
+mod search_context;
+
+use self::search_context::SearchContext;
 use super::vector_store::vector_store_router;
 use super::{RerankTarget, SdkRuntime, router_metadata};
 use crate::api::rerank_routes::RerankRouter as _;
@@ -643,25 +643,6 @@ async fn vector_router_failure_answers_as_the_sdk_call() {
     assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
-// Observe the context the SDK would use for a router-managed embedding model.
-struct SearchContext;
-
-#[async_trait]
-impl GenericCallExecutor for SearchContext {
-    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        assert_eq!(request.call_type, "avector_store_search");
-        assert!(!request.args.contains_key("router"));
-        assert!(
-            !request
-                .args
-                .contains_key("_direct_vector_store_embedding_executor")
-        );
-        let scope = Context::current();
-        let vector = scope.get::<VectorContext>().unwrap();
-        Ok(GenericOutcome::Json(Json::Bool(vector.router.is_some())))
-    }
-}
-
 #[rstest]
 #[case::absent("", true)]
 #[case::null(r#","model":null"#, true)]
@@ -746,6 +727,11 @@ async fn rerank_attempt_uses_log() {
     SEARCHED
 )]
 #[case::create("avector_store_create", r#"{"name":"notes"}"#, CREATED)]
+#[case::update(
+    "avector_store_update",
+    r#"{"vector_store_id":"vs_a","name":"notes"}"#,
+    CREATED
+)]
 #[tokio::test]
 async fn vector_attempt_uses_log(#[case] name: &str, #[case] args: &str, #[case] answer: &str) {
     let upstream = serve(reply("200 OK", &JSON_HEADERS, answer), Duration::ZERO).unwrap();
@@ -775,6 +761,26 @@ async fn vector_attempt_uses_log(#[case] name: &str, #[case] args: &str, #[case]
 }
 
 #[tokio::test]
+async fn vector_update_call_type() {
+    let mock = serve(reply("200 OK", &JSON_HEADERS, CREATED), Duration::ZERO).unwrap();
+    let state = vector_server(&format!("http://{}", mock.address), UNUSED_BASE);
+    let calls = router_calls(&state).unwrap();
+    let args =
+        serde_json::from_str(r#"{"vector_store_id":"vs_a","name":"notes","model":"vs-group"}"#)
+            .unwrap();
+    let answer = calls
+        .call_types
+        .call("avector_store_update", args)
+        .await
+        .unwrap();
+    let expected = serde_json::from_str::<Json>(CREATED).unwrap();
+    assert!(matches!(answer, GenericOutcome::Json(body) if body == expected));
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, "POST /vector_stores/vs_a HTTP/1.1");
+    assert!(sent.body.contains("notes"));
+}
+
+#[tokio::test]
 async fn vector_pins_deployment_name() {
     let deployed = vector_upstream();
     let state = vector_server(&format!("http://{}", deployed.address), UNUSED_BASE);
@@ -799,6 +805,7 @@ async fn rerank_blocked() {
 #[rstest]
 #[case::search(VECTOR_SEARCH, r#"{"query":"hello","model":"paused"}"#)]
 #[case::create("/v1/vector_stores", r#"{"name":"notes","model":"paused"}"#)]
+#[case::update("/vector_stores/vs_a", r#"{"name":"notes","model":"paused"}"#)]
 #[tokio::test]
 async fn vector_blocked_group(#[case] path: &str, #[case] body: &str) {
     let state = live_deployment(
