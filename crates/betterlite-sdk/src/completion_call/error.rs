@@ -140,14 +140,12 @@ pub fn sent_body(bytes: &[u8]) -> Option<Json> {
 // the type, param and code openai.APIError reads off the body; the body's message stays out, so the class message stays the one dispatch builds
 #[must_use]
 pub fn provider_body(bytes: &[u8]) -> Option<RawExceptionBody> {
-    let sent = serde_json::to_vec(&sent_body(bytes)?).ok()?;
-    let body: RawExceptionBody = serde_json::from_slice(&sent).ok()?;
-    Some(RawExceptionBody {
-        kind: body.kind,
-        param: body.param,
-        code: body.code,
+    let encoded = serde_json::to_vec(&sent_body(bytes)?).ok()?;
+    let decoded = serde_json::from_slice::<RawExceptionBody>(&encoded);
+    decoded.ok().map(|body| RawExceptionBody {
         message: None,
         error: None,
+        ..body
     })
 }
 // only a provider answer carries a status body and headers, reached directly or through the MCP loop
