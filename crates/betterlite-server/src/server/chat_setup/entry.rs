@@ -14,7 +14,6 @@ use betterlite_http::proxy::{limits::TransportLimits, pool::ClientPool};
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
@@ -230,7 +229,7 @@ impl RowInputs {
         lookup(&self.context(&snapshot, &names, &self.environment))
     }
 
-    fn context<'call, E: ?Sized>(
+    pub(crate) fn context<'call, E: ?Sized>(
         &'call self,
         snapshot: &'call Arc<CatalogSnapshot>,
         names: &'call BTreeSet<String>,
@@ -258,19 +257,7 @@ impl RowInputs {
         })
     }
 
-    pub(crate) fn resolve_in(
-        &self,
-        deployment: &ModelDeployment,
-        sections: EntrySections,
-        environment: &dyn EnvironmentLookup,
-    ) -> Result<ChatDeployment, RowError> {
-        let snapshot = self.model_cost.load();
-        let names = BTreeSet::new();
-        let context = self.context(&snapshot, &names, environment);
-        self.resolve_sections(deployment, sections, &context)
-    }
-
-    fn resolve_sections<C: DeploymentContext>(
+    pub(crate) fn resolve_sections<C: DeploymentContext>(
         &self,
         deployment: &ModelDeployment,
         sections: EntrySections,

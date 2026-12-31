@@ -252,16 +252,29 @@ fn default_key_lookup_discards_empty_and_boolean_secrets() {
 }
 
 #[rstest]
-#[case::prefix("azure_ai/gpt-4o", "gpt-4o")]
-#[case::declared("azure/gpt-4o, custom_llm_provider: azure_ai", "azure/gpt-4o")]
+#[case::prefix("azure_ai/gpt-4o", "gpt-4o", false)]
+#[case::declared("azure/gpt-4o, custom_llm_provider: azure_ai", "azure/gpt-4o", false)]
+#[case::added_with_malformed_fallback("openai/gpt-4o", "gpt-4o", true)]
 #[tokio::test]
-async fn default_key_managed_base_selects_azure_openai(#[case] model: &str, #[case] name: &str) {
+async fn default_key_managed_base_selects_azure_openai(
+    #[case] model: &str,
+    #[case] name: &str,
+    #[case] added: bool,
+) {
     let mock = upstream();
     let params = format!("model: {model}, api_key: own, api_version: '2024-06-01'");
-    let state = server(&params, &[]);
+    let malformed = [("AZURE_AI_API_BASE", "https://[broken")];
+    let state = server(&params, if added { &malformed } else { &[] });
     let base = format!("http://{}", mock.address);
     let reader = install(&state, None, &[("AZURE_AI_API_BASE", &base)]);
-    send(&state).await;
+    if added {
+        let parts = router_completion(&state).unwrap().completion.parts;
+        let fields = r#""model_info":{"id":"added"},"api_key":"own","api_version":"2024-06-01","#;
+        let request = attempt("azure_ai/gpt-4o", fields);
+        parts.async_target.call(request, None).await.unwrap();
+    } else {
+        send(&state).await;
+    }
     let sent = mock.finish().unwrap();
     let path = format!("POST /openai/deployments/{name}/chat/completions");
     assert!(sent.line.starts_with(&path), "{}", sent.line);

@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_config::types::ModelDeployment;
 use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
+use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_provider::provider::Provider;
 use betterlite_router::model_catalog_lookup::fields::text;
@@ -11,17 +12,17 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::completion_request::ports::{ModelMetadata, ProviderLookup};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::JoinSet;
 
 use super::super::identity::r#override;
-use super::{ChatTarget, Leg, model_info_id, row_error};
+use super::{ChatTarget, EntrySections, Leg, model_info_id, row_error};
 use crate::app::inference::completion_target::targets::Attempt;
-use crate::server::chat_setup::entry::{EntrySections, RowError};
 
 mod tests;
+
+pub(super) type ManagedContext<'call> = ResolutionContext<'call, dyn EnvironmentLookup + 'call>;
 
 struct ManagedEnvironment<'call> {
     secrets: Arc<SecretLookup>,
@@ -67,55 +68,59 @@ impl ChatTarget {
                 Arc::make_mut(&mut self.rows).defaults.organization = Some(org.clone());
             }
             // ChatCalls carries the same live lookup as Shared.secrets, including manager replacements.
-            let lookup = ManagedEnvironment {
+            let lookup: &dyn EnvironmentLookup = &ManagedEnvironment {
                 secrets: Arc::clone(&self.client.calls.anthropic.secrets.lookup),
                 environment: &self.rows.environment,
             };
-            let prepared = self.pick_with(&request, Some(&lookup));
+            let snapshot = self.rows.model_cost.load();
+            let names = BTreeSet::new();
+            let context = self.rows.context(&snapshot, &names, lookup);
+            let prepared = self.pick_with(&request, Some(&context));
             // The async SDK infers the original provider before applying an Azure override.
             if let Ok(picked) = &prepared
                 && !azure_override(&request)
                 && !picked.api_base.is_empty()
                 && let slug @ ("openai" | "azure" | "azure_ai") = Provider::slug(picked)
             {
-                self.bridge_arguments(&mut request, picked, slug);
+                self.bridge_arguments(&mut request, picked, slug, &context);
             }
             Arc::make_mut(&mut self.rows).prepared = Some(prepared);
             (self, request)
         });
         let Some(Ok(ready)) = jobs.join_next().await else {
-            return Err(CallError::from(plain_error(
-                "could not resolve chat deployment",
-            )));
+            let error = plain_error("could not resolve chat deployment");
+            return Err(CallError::from(error));
         };
         Ok(ready)
     }
 
-    fn bridge_arguments(&self, request: &mut RequestMap, picked: &ChatDeployment, slug: &str) {
+    fn bridge_arguments(
+        &self,
+        request: &mut RequestMap,
+        picked: &ChatDeployment,
+        slug: &str,
+        context: &ManagedContext<'_>,
+    ) {
         let explicit = text(request, "custom_llm_provider").filter(|name| !name.is_empty());
-        // Keep the original arguments on a failed lookup so the SDK reports its own async error.
+        let azure_ai = explicit.map_or_else(
+            || picked.litellm_model.starts_with("azure_ai/"),
+            |provider| provider == "azure_ai",
+        );
         if explicit.is_none() && matches!(self.leg, Leg::Async) {
-            let metadata: &dyn ModelMetadata = if model_info_id(request).is_some() {
-                self
-            } else {
-                &self.client.metadata
-            };
-            let lookup = ProviderLookup {
+            let original = ResolutionRequest {
                 model: text(request, "model").unwrap_or_default(),
                 custom_llm_provider: None,
                 api_base: text(request, "api_base")
                     .filter(|base| !base.is_empty())
                     .or_else(|| text(request, "base_url")),
-                api_key: None,
+                api_key: picked.api_key.as_ref(),
             };
-            if metadata.resolve_provider(&lookup).is_err() {
+            // The same qualified Azure AI model already resolved its managed defaults in this context.
+            let same = azure_ai && original.model == picked.litellm_model;
+            if (!same || original.api_base.is_some()) && resolve(&original, context).is_err() {
                 return;
             }
         }
-        let azure_ai = explicit.map_or_else(
-            || picked.litellm_model.starts_with("azure_ai/"),
-            |provider| provider == "azure_ai",
-        );
         if explicit != Some(slug) {
             let provider = Json::Text(slug.to_owned());
             request.insert("custom_llm_provider".to_owned(), provider);
@@ -139,10 +144,10 @@ impl ChatTarget {
         found: &ChatDeployment,
         request: &RequestMap,
         original: Option<&(ModelDeployment, EntrySections)>,
-        environment: Option<&dyn EnvironmentLookup>,
+        context: Option<&ManagedContext<'_>>,
     ) -> Result<ChatDeployment, CallError> {
         let mut picked = r#override::for_attempt(found, request)?;
-        let (Some(inputs), Some(lookup)) = (original, environment) else {
+        let (Some(inputs), Some(resolution)) = (original, context) else {
             return Ok(picked);
         };
         let (mut row, mut sections) = inputs.clone();
@@ -160,7 +165,7 @@ impl ChatTarget {
         }
         let fresh = self
             .rows
-            .resolve_in(&row, sections, lookup)
+            .resolve_sections(&row, sections, resolution)
             .map_err(|error| row_error(&self.client, &row.model_name, error, true))?;
         picked.provider = fresh.provider;
         picked.use_xai_oauth = fresh.use_xai_oauth;
@@ -171,19 +176,6 @@ impl ChatTarget {
         picked.endpoint = fresh.endpoint;
         picked.authorization = fresh.authorization;
         Ok(picked)
-    }
-
-    pub(super) fn resolve_row(
-        &self,
-        row: &ModelDeployment,
-        params: &RequestMap,
-        environment: Option<&dyn EnvironmentLookup>,
-    ) -> Result<ChatDeployment, RowError> {
-        match environment {
-            Some(lookup) => EntrySections::of_row(params, &self.rows.environment)
-                .and_then(|sections| self.rows.resolve_in(row, sections, lookup)),
-            None => self.rows.resolve(row, params),
-        }
     }
 }
 
