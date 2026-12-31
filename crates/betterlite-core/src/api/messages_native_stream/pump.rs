@@ -7,6 +7,7 @@ use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
+use super::http::HttpMode;
 use super::queue::{ClientQueue, QueueItem};
 use super::registry::{Slot, StreamRegistry};
 use super::retention::RetentionBudget;
@@ -39,6 +40,7 @@ pub(super) struct Pump<S, F> {
     pub(super) budget: RetentionBudget,
     pub(super) saw_terminal: bool,
     pub(super) drain: Option<Slot>,
+    pub(super) http: Option<HttpMode>,
 }
 
 impl<S, F> Pump<S, F>
@@ -50,7 +52,7 @@ where
         &mut self,
         mut stream: P,
         queue: &ClientQueue<P::Error>,
-        registry: &Arc<StreamRegistry>,
+        registry: &StreamRegistry,
     ) where
         P: MessagesChunkSource + Send,
         P::Error: Clone + Send + Sync + 'static,
@@ -81,14 +83,21 @@ where
 
     async fn process<E>(
         &mut self,
-        chunk: SseChunk,
+        source: SseChunk,
         queue: &ClientQueue<E>,
-        registry: &Arc<StreamRegistry>,
+        registry: &StreamRegistry,
     ) -> Step
     where
         E: Send + Sync,
     {
         self.logging.record_first_chunk();
+        let chunk = match (&mut self.http, source) {
+            (Some(http), SseChunk::Bytes(bytes)) => {
+                http.retain(&mut self.budget, &mut self.collected, &bytes);
+                return self.deliver(bytes, queue, registry).await;
+            }
+            (_, other) => other,
+        };
         let decoded = match Self::decode(&chunk, &self.boundaries) {
             Ok(decoded) => decoded,
             Err(failure) => return self.limit_reached(queue, failure).await,
@@ -113,10 +122,28 @@ where
             return self.limit_reached(queue, failure).await;
         }
         self.collected.push(encoded.clone());
+        self.deliver(encoded, queue, registry).await
+    }
+
+    async fn deliver<E>(
+        &mut self,
+        encoded: Vec<u8>,
+        queue: &ClientQueue<E>,
+        registry: &StreamRegistry,
+    ) -> Step
+    where
+        E: Send + Sync,
+    {
         if queue.client_detached.load(Ordering::SeqCst) {
             return self.detached_chunk(registry);
         }
-        let _queued = queue.enqueue(QueueItem::Chunk(encoded)).await;
+        if self.http.is_some() {
+            if !queue.write_http(Some(encoded)).await {
+                return self.detached_chunk(registry);
+            }
+        } else {
+            let _queued = queue.enqueue(QueueItem::Chunk(encoded)).await;
+        }
         Step::Continue
     }
 
@@ -137,7 +164,7 @@ where
         }
     }
 
-    fn detached_chunk(&mut self, registry: &Arc<StreamRegistry>) -> Step {
+    fn detached_chunk(&mut self, registry: &StreamRegistry) -> Step {
         if self.drain.is_some() {
             return Step::Continue;
         }
@@ -159,20 +186,29 @@ where
     where
         E: Send + Sync,
     {
-        if queue.client_detached.load(Ordering::SeqCst) {
-            self.bill(true);
+        let incomplete = self.http.is_none() && !self.saw_terminal;
+        let teardown = queue.client_detached.load(Ordering::SeqCst)
+            || (incomplete
+                && !queue
+                    .enqueue(QueueItem::Chunk(incomplete_error_sse_event()))
+                    .await);
+        // The HTTP reader can claim the staged log on drop as soon as the upstream finishes.
+        self.bill(teardown);
+        if teardown {
             return;
         }
-        if !self.saw_terminal
-            && !queue
-                .enqueue(QueueItem::Chunk(incomplete_error_sse_event()))
-                .await
-        {
-            self.bill(true);
-            return;
-        }
-        self.bill(false);
-        if !queue.enqueue(QueueItem::End).await {
+        let abandoned = match &self.http {
+            None => !queue.enqueue(QueueItem::End).await,
+            Some(http) => {
+                let _queued = queue.write_http(None).await;
+                if http.superseded.load(Ordering::Acquire) {
+                    drop(http.slots.take_pending());
+                    return;
+                }
+                queue.client_detached.load(Ordering::SeqCst)
+            }
+        };
+        if abandoned {
             let _dispatched = self.logging.dispatch_pending_logging();
         }
     }
@@ -185,13 +221,16 @@ where
         let reported = ReportedFailure::from(error.clone());
         let failure = Arc::new(error);
         self.schedule_failure(reported.clone()).await;
-        if !queue.client_detached.load(Ordering::SeqCst)
-            && queue.enqueue(QueueItem::Failed(Arc::clone(&failure))).await
+        if queue.failure_consumed(&failure, self.http.is_some()).await {
+            return;
+        }
+        // An abandoned attempt shares its logging state with the replacement.
+        if self
+            .http
+            .as_ref()
+            .is_some_and(|http| http.superseded.load(Ordering::Acquire))
         {
-            queue.wait_detached().await;
-            if !queue.take_all_contains(&failure) {
-                return;
-            }
+            return;
         }
         self.logging.fire_detached_failure_hook(&reported).await;
     }
@@ -227,6 +266,13 @@ where
     }
 
     fn bill(&mut self, teardown: bool) {
+        if self
+            .http
+            .as_ref()
+            .is_some_and(|http| http.superseded.load(Ordering::Acquire))
+        {
+            return;
+        }
         let collected = take(&mut self.collected);
         let _logged = self.logging.bill_collected_chunks(collected, teardown);
     }

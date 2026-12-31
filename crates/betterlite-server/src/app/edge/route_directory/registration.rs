@@ -82,6 +82,7 @@ pub(super) fn mounted(application: &Router, urls: &DocsUrls) -> Vec<Route> {
     catalog.add("GET", PATH, "get_routes", "get_routes");
     catalog.include(OUTSIDE_GATE);
     catalog.include(MCP_PUBLIC);
+    mcp_public::register(&mut catalog);
     catalog.include(INFERENCE_PUBLIC);
     catalog.include(AGENTS_PUBLIC);
     catalog.include(SPEND_PUBLIC);
@@ -132,7 +133,7 @@ impl Mounted {
         }
     }
 
-    fn add(&mut self, method: &str, path: &str, name: &str, endpoint: &str) {
+    fn matches(&self, method: &str, path: &str) -> bool {
         let request = Request::builder()
             .method(method)
             .uri(path)
@@ -141,15 +142,19 @@ impl Mounted {
             Ok(valid) => valid,
             Err(error) => {
                 tracing::error!(%error, %path, "cannot match registered path");
-                return;
+                return false;
             }
         };
         // The replacement service is ready synchronously, including on a current-thread runtime.
         let Some(Ok(response)) = self.matcher.clone().oneshot(probe).now_or_never() else {
             tracing::error!(%path, "route matching did not complete");
-            return;
+            return false;
         };
-        if response.status() == StatusCode::OK {
+        response.status() == StatusCode::OK
+    }
+
+    fn add(&mut self, method: &str, path: &str, name: &str, endpoint: &str) {
+        if self.matches(method, path) {
             self.routes.push(Route {
                 path: Some(path.to_owned()),
                 methods: Some(Some(vec![method.to_owned()])),

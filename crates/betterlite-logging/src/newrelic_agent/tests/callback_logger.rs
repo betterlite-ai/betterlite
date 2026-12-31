@@ -1,12 +1,95 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use betterlite_config::sections::logging_privacy::Settings;
+use betterlite_models::decisions::Json;
 use chrono::DateTime;
 
-use super::support::{attribute, default_fixture, event, json, payload};
+use super::support::{
+    attribute, default_fixture, event, event_with_dynamic, json, object, payload,
+};
 use crate::callback_logger::CallbackLogger;
 use crate::logging_pre_post::hooks::{ApiCallLogger, PostCallEvent, PreCallEvent};
+use crate::logging_privacy::PrivacySource;
 use crate::newrelic_agent::events::{ERROR_METRIC_NAME, MESSAGE_EVENT_NAME, SUMMARY_EVENT_NAME};
 use crate::newrelic_agent::logger::NewRelicLogger;
+
+#[derive(Default)]
+struct PrivacyCounter(AtomicUsize);
+
+impl PrivacySource for PrivacyCounter {
+    fn current(&self) -> Settings {
+        let index = self.0.fetch_add(1, Ordering::SeqCst);
+        Settings {
+            turn_off_message_logging: index != 1,
+            redact_user_api_key_info: false,
+        }
+    }
+}
+
+#[tokio::test]
+async fn global_turn_off_redacts() {
+    let mut fixture = default_fixture();
+    let reads = Arc::new(PrivacyCounter::default());
+    fixture.privacy = Arc::<PrivacyCounter>::clone(&reads);
+    let logger = fixture.build();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 0);
+    logger.log_success_event(&event(payload())).unwrap();
+    logger
+        .async_log_success_event(event(payload()))
+        .await
+        .unwrap();
+    logger
+        .log_success_event(&event_with_dynamic(payload(), Json::Null))
+        .unwrap();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 3);
+    let messages = fixture.application.events_named(MESSAGE_EVENT_NAME);
+    assert_eq!(messages.len(), 6);
+    assert_eq!(attribute(&messages[0], "content"), None);
+    assert_eq!(attribute(&messages[1], "content"), None);
+    assert_eq!(
+        attribute(&messages[2], "content"),
+        Some(&json(r#""hello""#))
+    );
+    assert_eq!(attribute(&messages[3], "content"), Some(&json(r#""hi""#)));
+    assert_eq!(attribute(&messages[4], "content"), None);
+    assert_eq!(attribute(&messages[5], "content"), None);
+}
+
+#[test]
+fn request_headers_redact_new_relic_content() {
+    let fixture = default_fixture();
+    let logger = fixture.build();
+    let mut request = event(payload());
+    Arc::make_mut(&mut request).litellm_metadata = Arc::new(object(
+        r#"{"headers":{"x-litellm-enable-message-redaction":true}}"#,
+    ));
+    logger.log_success_event(&request).unwrap();
+    let messages = fixture.application.events_named(MESSAGE_EVENT_NAME);
+    assert_eq!(messages.len(), 2);
+    assert_eq!(attribute(&messages[0], "content"), None);
+    assert_eq!(attribute(&messages[1], "content"), None);
+}
+
+#[test]
+fn request_can_enable_new_relic_content() {
+    let mut fixture = default_fixture();
+    fixture.privacy = Arc::new(Settings {
+        turn_off_message_logging: true,
+        redact_user_api_key_info: false,
+    });
+    let logger = fixture.build();
+    let dynamic = json(r#"{"turn_off_message_logging":false}"#);
+    logger
+        .log_success_event(&event_with_dynamic(payload(), dynamic))
+        .unwrap();
+    let messages = fixture.application.events_named(MESSAGE_EVENT_NAME);
+    assert_eq!(
+        attribute(&messages[0], "content"),
+        Some(&json(r#""hello""#))
+    );
+    assert_eq!(attribute(&messages[1], "content"), Some(&json(r#""hi""#)));
+}
 
 #[test]
 fn callback_logger_reports_its_name_and_message_logging_flags() {
