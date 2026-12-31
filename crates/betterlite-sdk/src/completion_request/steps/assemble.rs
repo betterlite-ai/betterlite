@@ -6,16 +6,20 @@ use crate::completion_request::args::JsonObject;
 use crate::completion_request::error::{CompletionRequestError, RequestResult};
 use crate::completion_request::ports::ParameterMappingRequest;
 use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::filters::apply_openai_param_overrides;
 use betterlite_context::non_default_params::function_fallback::pre_process_optional_params;
-use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_context::non_default_params::names::DEFAULT_CHAT_COMPLETION_PARAMS;
 use betterlite_context::non_default_params::pre_process::{
-    PreProcessOptions, PreProcessRequest, pre_process_non_default_params,
+    PreProcessOptions, PreProcessRequest, add_chat_provider_params, base_pre_process_params,
+    pre_process_non_default_params,
 };
+use betterlite_core::api::responses_parameters::nested::apply_nested_drop_params;
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ChatParameters, ParameterPolicy};
 use betterlite_prompts::builtin::Field;
 use betterlite_prompts::factory::custom::function_call_prompt;
 use serde::Serialize;
+use std::mem::take;
 fn override_field<T>(params: &mut JsonObject, name: &str, value: Option<&T>) -> RequestResult<()>
 where
     T: Serialize + ?Sized,
@@ -154,17 +158,11 @@ fn apply_function_fallback(
 fn map_options(
     state: &mut Preparation<'_>,
     inputs: &MappingInputs,
-    mapper: Option<&dyn OptionalParamsMapper>,
-) -> RequestResult<()> {
+    request: &PreProcessRequest<'_>,
+) -> RequestResult<Params> {
     let policy = parameter_policy(state, inputs);
     let mut special = pre_process_non_default_params(
-        &PreProcessRequest {
-            passed_params: &inputs.named,
-            special_params: &inputs.extra,
-            custom_llm_provider: &inputs.provider,
-            additional_drop_params: &inputs.additional_drop,
-            provider_config: mapper,
-        },
+        request,
         PreProcessOptions {
             remove_sensitive_keys: false,
             add_provider_specific_params: false,
@@ -190,20 +188,27 @@ fn map_options(
     apply_function_fallback(state, &mut optional_params, optional.add_function_to_prompt)?;
     params.extend(optional_params);
     state.call.options.params = params;
+    Ok(special)
+}
+fn provider_params(
+    state: &mut Preparation<'_>,
+    inputs: &MappingInputs,
+    request: &PreProcessRequest<'_>,
+    special: &mut Params,
+) -> RequestResult<()> {
+    let mut passed =
+        base_pre_process_params(request, DEFAULT_CHAT_COMPLETION_PARAMS, &["messages"])
+            .passed_params;
+    // get_optional_params pops base_model as a routing hint, so an Azure row's base model never reaches extra_body
+    passed.remove("base_model");
+    let merged = add_chat_provider_params(take(&mut state.call.options.params), &passed, request)?;
+    let overridden = apply_openai_param_overrides(merged, special, &inputs.allowed);
+    state.call.options.params = apply_nested_drop_params(overridden, &inputs.additional_drop)?;
     Ok(())
 }
-fn processed_non_default(
-    inputs: &MappingInputs,
-    mapper: Option<&dyn OptionalParamsMapper>,
-) -> RequestResult<JsonObject> {
+fn processed_non_default(request: &PreProcessRequest<'_>) -> RequestResult<JsonObject> {
     let processed = pre_process_non_default_params(
-        &PreProcessRequest {
-            passed_params: &inputs.named,
-            special_params: &inputs.extra,
-            custom_llm_provider: &inputs.provider,
-            additional_drop_params: &inputs.additional_drop,
-            provider_config: mapper,
-        },
+        request,
         PreProcessOptions {
             remove_sensitive_keys: true,
             add_provider_specific_params: true,
@@ -227,7 +232,15 @@ pub(crate) fn assemble(state: &mut Preparation<'_>, provider: &str) -> RequestRe
         &inputs.provider,
         state.call.base_model.as_deref(),
     );
-    map_options(state, &inputs, chat_policy.mapper)?;
-    state.call.non_default_params = processed_non_default(&inputs, chat_policy.mapper)?;
+    let request = PreProcessRequest {
+        passed_params: &inputs.named,
+        special_params: &inputs.extra,
+        custom_llm_provider: &inputs.provider,
+        additional_drop_params: &inputs.additional_drop,
+        provider_config: chat_policy.mapper,
+    };
+    let mut special = map_options(state, &inputs, &request)?;
+    provider_params(state, &inputs, &request, &mut special)?;
+    state.call.non_default_params = processed_non_default(&request)?;
     Ok(())
 }
