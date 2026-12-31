@@ -20,6 +20,9 @@ use tower::ServiceExt as _;
 const DENIED: &str = "ModelAccessDeniedProxyException";
 const PROXY: &str = "ProxyException";
 const ORIGINAL: &str = "ModelAccessDeniedHTTPException";
+const CHAT_PATH: &str = "/v1/chat/completions";
+const DEPLOYMENT: &str = "/openai/deployments/tracing-chat/chat/completions";
+const MESSAGES: &str = r#"{"messages":[{"role":"user","content":"greet me"}]}"#;
 
 #[derive(Clone, Copy, Debug)]
 enum Denial {
@@ -79,11 +82,17 @@ impl MasterKeyResolver for Denial {
 }
 
 #[rstest]
-#[case::generic("otel", ENDPOINT)]
-#[case::fallback("", ENDPOINT)]
-#[case::wrapped("langfuse_otel", LANGFUSE)]
+#[case::generic("otel", ENDPOINT, CHAT_PATH, CHAT)]
+#[case::fallback("", ENDPOINT, CHAT_PATH, CHAT)]
+#[case::wrapped("langfuse_otel", LANGFUSE, CHAT_PATH, CHAT)]
+#[case::path_model("otel", ENDPOINT, DEPLOYMENT, MESSAGES)]
 #[tokio::test]
-async fn virtual_key_model_denial(#[case] callback: &str, #[case] endpoint: &str) {
+async fn virtual_key_model_denial(
+    #[case] callback: &str,
+    #[case] endpoint: &str,
+    #[case] path: &str,
+    #[case] body: &'static str,
+) {
     let boot = launch(
         MODEL,
         "127.0.0.1:1",
@@ -95,7 +104,7 @@ async fn virtual_key_model_denial(#[case] callback: &str, #[case] endpoint: &str
     *lock(&boot.state.master_database_auth.resolver) = Some(Arc::new(VirtualKey {
         models: &["private-model"],
     }));
-    let wire = request_denied(&boot, CHAT, StatusCode::FORBIDDEN).await;
+    let wire = request_denied(&boot, path, body, StatusCode::FORBIDDEN).await;
     assert!(
         wire.contains(r#""type":"key_model_access_denied""#),
         "{wire}"
@@ -103,7 +112,7 @@ async fn virtual_key_model_denial(#[case] callback: &str, #[case] endpoint: &str
     assert!(wire.contains(r#""param":"model""#), "{wire}");
     assert!(wire.contains(r#""code":"403""#), "{wire}");
     assert!(!wire.contains("private-model"));
-    assert_denial(&boot, endpoint, DENIED, DENIED, StatusCode::FORBIDDEN);
+    assert_denial(&boot, endpoint, path, DENIED, DENIED, StatusCode::FORBIDDEN);
 }
 
 #[rstest]
@@ -141,7 +150,7 @@ async fn model_scope_denial(
             Arc::new(Source(Arc::new(Mask))),
         );
     }
-    let _wire = request_denied(&boot, body, status).await;
+    let _wire = request_denied(&boot, CHAT_PATH, body, status).await;
     let event = match denial {
         Denial::ProjectedGrant => DENIED,
         Denial::SearchTool
@@ -152,11 +161,11 @@ async fn model_scope_denial(
         Denial::Typed if callback.is_empty() => final_class,
         Denial::Typed | Denial::Transformed | Denial::Backend => ORIGINAL,
     };
-    assert_denial(&boot, ENDPOINT, final_class, event, status);
+    assert_denial(&boot, ENDPOINT, CHAT_PATH, final_class, event, status);
 }
 
-async fn request_denied(boot: &Boot, body: &'static str, status: StatusCode) -> String {
-    let request = Request::post("/v1/chat/completions")
+async fn request_denied(boot: &Boot, path: &str, body: &'static str, status: StatusCode) -> String {
+    let request = Request::post(path)
         .header("content-type", "application/json")
         .header("traceparent", REMOTE)
         .header("authorization", "Bearer sk-virtual")
@@ -168,15 +177,23 @@ async fn request_denied(boot: &Boot, body: &'static str, status: StatusCode) -> 
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-fn assert_denial(boot: &Boot, endpoint: &str, final_class: &str, event: &str, status: StatusCode) {
+fn assert_denial(
+    boot: &Boot,
+    endpoint: &str,
+    path: &str,
+    final_class: &str,
+    event: &str,
+    status: StatusCode,
+) {
     let spans = boot.spans(endpoint);
     assert!(!format!("{spans:?}").contains("private-model"));
     assert!(!spans.iter().any(|span| span.span_kind == SpanKind::Client));
     let server = root(&spans);
     assert_rejection(server, final_class, event, status);
+    let name = format!("auth {path}");
     let phase = spans
         .iter()
-        .find(|span| span.name == "auth /v1/chat/completions")
+        .find(|span| span.name.as_ref() == name)
         .unwrap();
     assert_eq!(phase.parent_span_id, server.span_context.span_id());
     assert!(phase.end_time <= server.end_time);
