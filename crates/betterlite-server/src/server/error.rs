@@ -7,11 +7,13 @@ use betterlite_config::tls::TlsPolicyError;
 use betterlite_env::EnvError;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
-use betterlite_http::error::ProviderFailure;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_http::error::{FailureMapping, ProviderFailure};
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::DeploymentError;
 use betterlite_openai::chat::execution::ChatError;
+use betterlite_openai::text_completion_transport::error::{ErrorStatus, TextCompletionError};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::RuntimeError;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntimeError;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntimeError;
@@ -109,25 +111,31 @@ pub(crate) fn chat_failure(error: CallError<ChatError>) -> ChatFailure {
 // The provider's text only feeds classification; the client reads fixed gateway text under the class's own type and status.
 pub(crate) const STREAM_FAILURE_MESSAGE: &str = "the provider failed while streaming";
 
+// an event before any content keeps its message-only class, so a first-frame error still answers as plain JSON with that status
 pub(crate) fn stream_error_envelope(
     provider: &str,
     model: &str,
     reported: &Json,
     redactor: &Redactor,
+    started: bool,
 ) -> ErrorResponse {
     let message = reported_message(reported);
-    if let Json::Object(fields) = reported
-        && let Some(status) = fields.get("code").and_then(reported_status)
-    {
-        let failure = ProviderFailure {
-            status,
-            error_type: reported_text(fields.get("type")),
-            param: reported_text(fields.get("param")),
-            message,
-        };
-        return provider_envelope(provider, model, &failure, redactor);
-    }
-    classified(provider, model, message, None, redactor)
+    let (Json::Object(fields), true) = (reported, started) else {
+        return classified(provider, model, &message, (None, None), redactor);
+    };
+    // an explicit status_code outranks the code, and a symbolic code leaves the body to the mapper on its own
+    let status = fields
+        .get("status_code")
+        .and_then(reported_status)
+        .or_else(|| fields.get("code").and_then(reported_status));
+    let body = RawExceptionBody {
+        kind: reported_text(fields.get("type")),
+        param: reported_text(fields.get("param")),
+        code: None,
+        message: Some(message.clone()),
+        error: None,
+    };
+    classified(provider, model, &message, (status, Some(body)), redactor)
 }
 
 // a failed read carries no SSE frame, so the readers write the event an error frame with the same fields would map to
@@ -137,32 +145,39 @@ pub(crate) fn failure_envelope(
     origin: &Origin,
     fallback: Option<&Redactor>,
 ) -> serde_json::Result<String> {
-    let envelope = match (origin, fallback) {
-        (Origin::Provider(provider), Some(redactor)) => {
-            provider_envelope(&provider.slug, model, failure, redactor)
+    let provider = match origin {
+        Origin::Provider(provider) => provider.slug.as_str(),
+        Origin::Bedrock => "bedrock",
+    };
+    let message = &failure.message;
+    let envelope = match (fallback, failure.mapping) {
+        (None, FailureMapping::Raw | FailureMapping::Mapped) => internal_envelope(),
+        (Some(redactor), FailureMapping::Mapped) => {
+            let fields = (failure.error_type.clone(), failure.param.clone());
+            written(failure.status, fields, message, redactor)
         }
-        (Origin::Bedrock, Some(redactor)) => provider_envelope("bedrock", model, failure, redactor),
-        (Origin::Provider(_) | Origin::Bedrock, None) => internal_envelope(),
+        (Some(redactor), FailureMapping::Raw) => {
+            let body = RawExceptionBody {
+                kind: wire_text(&failure.error_type),
+                param: wire_text(&failure.param),
+                code: None,
+                message: Some(message.clone()),
+                error: None,
+            };
+            let reported = (Some(failure.status), Some(body));
+            classified(provider, model, message, reported, redactor)
+        }
     };
     serde_json::to_string(&envelope)
 }
 
-// the provider's status picks the class, and its type and param fill the fields that class reads from the body
-fn provider_envelope(
-    provider: &str,
-    model: &str,
-    failure: &ProviderFailure,
-    redactor: &Redactor,
-) -> ErrorResponse {
-    let body = RawExceptionBody {
-        kind: failure.error_type.clone(),
-        param: failure.param.clone(),
-        code: None,
-        message: Some(failure.message.clone()),
-        error: None,
+// LiteLLM's OpenAIError: a text stream's failure keeps the SDK error's status, 500 when it had none, and its text
+pub(crate) fn text_failure(error: &TextCompletionError) -> ProviderFailure {
+    let status = match error.status {
+        ErrorStatus::Code(status) => status,
+        ErrorStatus::Missing | ErrorStatus::Null => 500,
     };
-    let reported = Some((failure.status, body));
-    classified(provider, model, failure.message.clone(), reported, redactor)
+    ProviderFailure::raw(status, error.message.clone())
 }
 
 // a numeric or decimal-string HTTP error code is the provider's status; a symbolic or vendor code such as rate_limit_exceeded or 1302 is not
@@ -183,34 +198,63 @@ fn reported_text(field: Option<&Json>) -> Option<String> {
     }
 }
 
-// a message-only error keeps its old classification, so the body only travels with a status
+// openai.APIError reads the body with .get, so an absent and a null field both reach the mapper as None
+fn wire_text(field: &WireField) -> Option<String> {
+    match field {
+        WireField::Text(text) => Some(text.clone()),
+        WireField::Missing(_) | WireField::Null => None,
+    }
+}
+
 fn classified(
     provider: &str,
     model: &str,
-    message: String,
-    reported: Option<(u16, RawExceptionBody)>,
+    message: &str,
+    (status_code, body): (Option<u16>, Option<RawExceptionBody>),
     redactor: &Redactor,
 ) -> ErrorResponse {
-    let (status_code, body) = reported.unzip();
     let raw = RawException {
         model: model.to_owned(),
         custom_llm_provider: provider.to_owned(),
-        error_str: message.clone(),
+        error_str: message.to_owned(),
         status_code,
         status_code_is_synthesized: false,
-        message: Some(message),
+        message: Some(message.to_owned()),
         body,
         exception_type: String::new(),
     };
-    let class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);
-    let metadata = class.metadata();
+    let metadata = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor).metadata();
+    let fields = (metadata.error_type, metadata.param);
+    written(metadata.status_code, fields, message, redactor)
+}
+
+// ProxyException sets the code from the status unless the text names no healthy deployment (429) or a tag-routing denial (401)
+fn written(
+    status: u16,
+    (error_type, param): (WireField, WireField),
+    message: &str,
+    redactor: &Redactor,
+) -> ErrorResponse {
+    let init = ProxyExceptionInit {
+        message: message.to_owned(),
+        code: ExceptionCode::Status(i64::from(status)),
+        ..ProxyExceptionInit::default()
+    };
     let error = ErrorObject {
         message: String::from(STREAM_FAILURE_MESSAGE),
-        error_type: metadata.error_type,
-        param: metadata.param,
-        code: WireField::Text(metadata.status_code.to_string()),
+        error_type: redacted(error_type, redactor),
+        param: redacted(param, redactor),
+        code: WireField::Text(ProxyException::new(init).code),
     };
     ErrorResponse { error }
+}
+
+// a provider's own type or param can carry a credential, so it is redacted like a message
+fn redacted(field: WireField, redactor: &Redactor) -> WireField {
+    match field {
+        WireField::Text(text) => WireField::Text(redactor.redact_string(&text)),
+        kept @ (WireField::Missing(_) | WireField::Null) => kept,
+    }
 }
 
 // extract_error_from_chunk reads error.message; the dispatcher classifies on it and nothing else reads it.

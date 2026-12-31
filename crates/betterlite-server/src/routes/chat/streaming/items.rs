@@ -1,4 +1,4 @@
-use super::render::{Batch, close, next_batch, stream_chunk};
+use super::render::{Batch, client_frame, close, next_batch, stream_chunk};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
@@ -20,7 +20,7 @@ use crate::app::inference::chat_stream::assembly::{PartialCharge, StreamBilling 
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::app::inference::chat_stream::logging::finish_billing;
 use crate::app::inference::failure_logging::FailureExit;
-use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
+use crate::routes::completions::streaming::chunks::{Event, Origin};
 use crate::server::error::{STREAM_FAILURE_MESSAGE, failure_envelope, reported_status};
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
@@ -80,6 +80,7 @@ where
         parser: SseParser::default(),
         buffered: IntoIter::default(),
         billing,
+        sent: false,
     };
     async_stream::stream! {
         loop {
@@ -111,6 +112,8 @@ struct Reader {
     billing: Arc<Billing>,
     usage: Accumulator,
     report: Option<JsonObject>,
+    // whether a chunk reached the client, which decides how a provider failure reads
+    sent: bool,
 }
 
 impl Reader {
@@ -143,7 +146,10 @@ impl Reader {
                 continue;
             };
             match self.decode(&event) {
-                Decoded::Chunk(body) => return Read::Visible(self.logged_chunk(body, None)),
+                Decoded::Chunk(body) => {
+                    self.sent = true;
+                    return Read::Visible(self.logged_chunk(body, None));
+                }
                 Decoded::Skipped => {}
                 Decoded::Done => {
                     let source = &self.source;
@@ -169,7 +175,11 @@ impl Reader {
         }
     }
 
+    // before any chunk a provider failure keeps the relay's own 500, as a broken read always did
     fn refused(&self, failure: &ProviderFailure) -> StreamFailure {
+        if !self.sent {
+            return relay_failure(&failure.status);
+        }
         let redactor = Some(&self.source.executor.redactor);
         match failure_envelope(failure, &self.source.model, &self.origin, redactor) {
             Ok(envelope) => provider_failure(envelope.as_bytes()),
@@ -183,7 +193,8 @@ impl Reader {
         }
         let source = &self.source;
         let redactor = Some(&source.executor.redactor);
-        let sanitized = match Event::decode(event, &source.model, &self.origin, redactor) {
+        let sanitized = match Event::decode(event, &source.model, &self.origin, redactor, self.sent)
+        {
             Ok(Event::Chunk(bytes)) => bytes,
             Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
             Err(error) => return Decoded::Failed(relay_failure(&error)),

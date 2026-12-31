@@ -907,7 +907,7 @@ async fn ordinary_provider_error() {
 fn stream_errors_drop_the_provider_text_and_object(#[case] reported: &str, #[case] code: &str) {
     let parsed: Json = serde_json::from_str(reported).expect("error object");
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
-    let envelope = stream_error_envelope("bedrock", "bedrock/test", &parsed, &redactor);
+    let envelope = stream_error_envelope("bedrock", "bedrock/test", &parsed, &redactor, false);
     assert_eq!(envelope.error.message, STREAM_FAILURE_MESSAGE);
     assert_eq!(envelope.error.code, WireField::Text(String::from(code)));
     let wire = serde_json::to_string(&envelope).expect("envelope");
@@ -923,7 +923,7 @@ async fn raw_provider_errors_use_the_resolved_slug() {
     let (code, headers, bytes, _) =
         provider_answer(TEXT_REQUEST, &reply, "/v1/completions", setup).await;
     let text = String::from_utf8(bytes).expect("utf8");
-    assert_eq!(code, StatusCode::BAD_REQUEST, "{text}");
+    assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
     assert_eq!(headers["content-type"], "application/json");
     assert!(text.contains(STREAM_FAILURE_MESSAGE), "{text}");
     assert!(!text.contains("ThrottlingException"), "{text}");

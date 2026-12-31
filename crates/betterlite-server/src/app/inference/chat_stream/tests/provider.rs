@@ -5,9 +5,11 @@ use std::time::{Duration, SystemTime};
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, StatusCode};
 use betterlite_core::operation::chat::ChatStreamAnswer;
-use betterlite_http::error::{HttpError, ProviderFailure, StreamReadError};
+use betterlite_error::envelope::WireField;
+use betterlite_http::error::{FailureMapping, HttpError, ProviderFailure, StreamReadError};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::stream::SseParser;
 use futures_util::stream::{self, StreamExt as _};
 use rstest::rstest;
 use tokio_util::task::TaskTracker;
@@ -23,6 +25,7 @@ use crate::state::ServerState;
 const REQUEST: &[u8] =
     br#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 const PRIVATE: &str = "sk-private-provider-text";
+const REFUSED: &str = "data: {\"error\":{\"message\":\"upstream refused\",\"code\":429}}\n\n";
 
 // the client's frames for one upstream answer, through the route's generator and its first-byte answer
 async fn streamed(
@@ -63,11 +66,14 @@ async fn streamed(
     )
 }
 
-// the data of each SSE frame, parsed
+// an SSE client drops an event that misses its closing blank line, so the parser must leave nothing behind
 fn frames(text: &str) -> Vec<Json> {
-    text.split("\n\n")
-        .filter(|frame| !frame.is_empty())
-        .map(|frame| serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap())
+    let mut parser = SseParser::default();
+    let events = parser.push(text.as_bytes()).unwrap();
+    assert!(parser.finish().is_empty(), "{text}");
+    events
+        .iter()
+        .map(|event| serde_json::from_slice(event).unwrap())
         .collect()
 }
 
@@ -88,6 +94,11 @@ fn delta_content(chunk: &Json) -> Option<&str> {
         return None;
     };
     Some(content)
+}
+
+fn terminal(fields: &str) -> Json {
+    let error = format!(r#"{{"error":{{"message":"{STREAM_FAILURE_MESSAGE}",{fields}}}}}"#);
+    serde_json::from_str(&error).unwrap()
 }
 
 // a failed follow-up read and the same failure as an SSE event both end the stream on one mapped error frame
@@ -112,9 +123,10 @@ async fn chat_provider_failure(
     let message = format!("upstream refused {PRIVATE}");
     let failure = ProviderFailure {
         status,
-        error_type: Some(reported.to_owned()),
-        param: Some(param.to_owned()),
+        error_type: WireField::Text(reported.to_owned()),
+        param: WireField::Text(param.to_owned()),
         message: message.clone(),
+        mapping: FailureMapping::Raw,
     };
     let typed = vec![
         Ok(FIRST.as_bytes().to_vec()),
@@ -126,16 +138,56 @@ async fn chat_provider_failure(
     );
     let framed = format!("{event}\n\n");
     let in_band = sse(&[FIRST, &framed, LAST]);
-    let error = format!(
-        r#"{{"error":{{"message":"{STREAM_FAILURE_MESSAGE}","type":"{expected}","param":"{param}","code":"{status}"}}}}"#
-    );
-    let terminal: Json = serde_json::from_str(&error).unwrap();
-    assert_terminal(streamed(&state, typed).await, &terminal);
-    assert_terminal(streamed(&state, in_band).await, &terminal);
+    let fields = format!(r#""type":"{expected}","param":"{param}","code":"{status}""#);
+    let expected_frame = terminal(&fields);
+    assert_terminal(streamed(&state, typed).await, &expected_frame);
+    assert_terminal(streamed(&state, in_band).await, &expected_frame);
+}
+
+// after the first delta a symbolic or absent code still forwards the event's body, ProxyException's phrases set the code, and a credential in type or param is redacted
+#[rstest]
+#[case::symbolic_rate_limit(
+    r#"{"message":"Rate limit reached","type":"requests","param":"model","code":"rate_limit_exceeded"}"#,
+    r#""type":"throttling_error","param":"model","code":"429""#
+)]
+#[case::absent_code(
+    r#"{"message":"Rate limit reached","param":"model"}"#,
+    r#""type":"throttling_error","param":"model","code":"429""#
+)]
+#[case::no_healthy_deployment(
+    r#"{"message":"No healthy deployment available","code":400}"#,
+    r#""type":null,"param":null,"code":"429""#
+)]
+#[case::tag_routing(
+    r#"{"message":"Not allowed to access model due to tags configuration","code":400}"#,
+    r#""type":null,"param":null,"code":"401""#
+)]
+#[case::credentials(
+    r#"{"message":"refused","type":"sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","param":"sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","code":400}"#,
+    r#""type":"REDACTED","param":"REDACTED","code":"400""#
+)]
+#[tokio::test]
+async fn chat_error_event_fields(#[case] reported: &str, #[case] fields: &str) {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let event = format!("data: {{\"error\":{reported}}}\n\n");
+    let answered = streamed(&state, sse(&[FIRST, &event, LAST])).await;
+    assert!(!answered.2.contains("sk-aaaa"), "{}", answered.2);
+    assert_terminal(answered, &terminal(fields));
+}
+
+// before the first delta a provider failure still answers as the relay's 500, typed or as an event
+#[rstest]
+#[case::typed(vec![Err(StreamReadError::Provider(Box::new(ProviderFailure::raw(429, String::from("upstream refused")))))])]
+#[case::in_band(sse(&[REFUSED]))]
+#[tokio::test]
+async fn chat_failure_before_content(#[case] upstream: Vec<Result<Vec<u8>, StreamReadError>>) {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let (answered, _, text) = streamed(&state, upstream).await;
+    assert_eq!(answered, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
 }
 
 // the first delta, then the one mapped error frame and nothing after it
-fn assert_terminal((answered, content_type, text): (StatusCode, String, String), terminal: &Json) {
+fn assert_terminal((answered, content_type, text): (StatusCode, String, String), last: &Json) {
     assert_eq!(answered, StatusCode::OK, "{text}");
     assert!(
         content_type.starts_with("text/event-stream"),
@@ -144,7 +196,7 @@ fn assert_terminal((answered, content_type, text): (StatusCode, String, String),
     let written = frames(&text);
     assert_eq!(written.len(), 2, "{text}");
     assert_eq!(delta_content(&written[0]), Some("good"), "{text}");
-    assert_eq!(&written[1], terminal, "{text}");
+    assert_eq!(&written[1], last, "{text}");
     assert!(!text.contains("bye"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
     assert!(!text.contains(PRIVATE), "{text}");

@@ -12,7 +12,6 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_http::error::HttpError;
 use betterlite_openai::stream::SseParser;
 use futures_util::stream::{self, StreamExt as _};
 use rand::SeedableRng as _;
@@ -931,8 +930,8 @@ async fn unknown_model_redacts_a_key_like_model() {
 #[tokio::test]
 async fn a_bridged_anthropic_stream_ends_after_its_bytes() {
     let frame: &[u8] = b"data: {\"choices\":[{\"index\":0,\"delta\":{}}]}\n\n";
-    let first = Ok::<Vec<u8>, HttpError>(frame.to_vec()).map_err(From::from);
-    let second = Ok::<Vec<u8>, HttpError>(frame.to_vec()).map_err(From::from);
+    let first = Ok(frame.to_vec());
+    let second = Ok(frame.to_vec());
     let mut chunks = ChatChunks {
         bytes: stream::iter([first, second]).boxed(),
         parser: SseParser::default(),

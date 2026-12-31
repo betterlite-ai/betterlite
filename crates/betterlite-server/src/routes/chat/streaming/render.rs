@@ -1,10 +1,13 @@
 use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_error::dispatch::RawExceptionBody;
 use betterlite_foundry::model_router::is_model_router_call;
-use betterlite_http::error::{ProviderFailure, StreamReadError};
+use betterlite_http::error::{HttpError, ProviderFailure, StreamReadError};
 use betterlite_http::proxy::timed_out;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::vertex::VertexChatFailure;
 use betterlite_openai::stream::SseParser;
+use betterlite_provider::bedrock_dispatch::frames::projection::UsageMode;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
 use futures_util::stream::BoxStream;
@@ -251,4 +254,32 @@ pub(super) fn stream_chunk(
         kind: ChunkKind::ModelStream,
         hidden,
     })
+}
+
+pub(super) fn client_frame(
+    event: &[u8],
+    model: &str,
+    usage: &mut Accumulator,
+    origin: &Origin,
+) -> Result<(Option<JsonObject>, Option<JsonObject>), io::Error> {
+    let mode = match origin {
+        Origin::Bedrock => UsageMode::Grafted,
+        Origin::Provider(_) => UsageMode::Typed,
+    };
+    usage.push(event, model, mode).map_err(io::Error::other)
+}
+
+// a Vertex refusal keeps its status and text for the error mapper; any other cause is logged and read as a broken transport
+pub(super) fn vertex_failure(failure: VertexChatFailure) -> StreamReadError {
+    let VertexChatFailure::Provider { status, body, .. } = &failure else {
+        tracing::warn!(error = ?failure, "the vertex stream failed");
+        return StreamReadError::Transport(HttpError::Timeout);
+    };
+    // the dispatch wrote LiteLLM's error envelope, and VertexAIError carries only its message
+    let reported: RawExceptionBody = serde_json::from_slice(body).unwrap_or_default();
+    let message = reported
+        .error
+        .and_then(|detail| detail.message)
+        .unwrap_or_default();
+    StreamReadError::Provider(Box::new(ProviderFailure::raw(*status, message)))
 }

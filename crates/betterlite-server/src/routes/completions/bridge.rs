@@ -29,9 +29,10 @@ use super::CompletionCalls;
 use super::error::chat_call_failure;
 use super::options::chat_input;
 pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
-use super::streaming::chunks::{chat_stream_answer, frames_answer};
+use super::streaming::chunks::{Origin, chat_stream_answer, frames_answer};
 use super::streaming::{self, StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat};
+use crate::server::error::{failure_envelope, text_failure};
 
 pub(super) const MISMATCHED: &str = "the provider answered a different operation";
 
@@ -220,11 +221,26 @@ pub(super) async fn text_stream(
         return Err(TextCompletionFailure::internal(MISMATCHED));
     };
     let named = call.request.model.as_deref().unwrap_or_default().to_owned();
+    let origin = Origin::from(&call.deployment);
+    let executor = Arc::clone(&calls.state.executor);
+    let mut sent = false;
     let body = answer
         .stream
         .map(move |item| {
-            let chunk =
-                item.map_err(|error| TextCompletionFailure::new(500, None, error.to_string()))?;
+            let chunk = match item {
+                Ok(chunk) => chunk,
+                // after the first chunk a provider failure ends the stream on its mapped error frame, as a chat stream's does
+                Err(error) if sent => {
+                    let redactor = Some(&executor.redactor);
+                    let failure = text_failure(&error);
+                    let frame = failure_envelope(&failure, &named, &origin, redactor)
+                        .and_then(|text| serde_json::from_str(&text));
+                    return frame
+                        .map_err(|source| TextCompletionFailure::internal(&source.to_string()));
+                }
+                Err(error) => return Err(TextCompletionFailure::new(500, None, error.to_string())),
+            };
+            sent = true;
             let value = shaped_chunk(chunk, &named)
                 .map_err(|source| TextCompletionFailure::new(500, None, source.to_string()))?;
             serde_json::from_value::<Json>(value)

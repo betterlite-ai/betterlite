@@ -1,6 +1,12 @@
 task: B10682
 deviations:
-  - what: An SSE error event whose code is a number or a decimal string is classified under that status, with the event's type and param as the error body, so a code of 429 ends the stream on throttling_error and "429". LiteLLM hands an OpenAI SDK error raised inside the stream through without remapping it, and that error carries the event's code only as its code attribute, not as a status.
-    why: The task asks for one mapping shared by a failed follow-up read and an in-band error event, with the actual status preferred over a symbolic code. A symbolic code such as rate_limit_exceeded and an event without a code keep the old message-only classification.
+  - what: After the first chunk an SSE error event's explicit status_code, or failing that a numeric or decimal-string code in 400-599, is passed to the error mapper as the provider's status, so a code of 429 ends the stream on throttling_error and "429". LiteLLM hands an OpenAI SDK error raised inside the stream through without remapping it, and that error carries the event's code only as its code attribute, not as a status.
+    why: The task asks for one mapping shared by a failed follow-up read and an in-band error event, with the actual status preferred over a symbolic code. A symbolic or absent code passes no status, and the event's type and param still reach the mapper as its body.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2273-L2274
+  - what: Before any chunk reaches the client, an SSE error event keeps its message-only classification and a typed provider failure (a Vertex refusal, a native text stream error) answers the route's plain 500, as every failed read did before. LiteLLM turns an error in the first chunk into a JSON response under that error's code.
+    why: The task keeps pre-stream HTTP errors unchanged; only a failure after content takes the new terminal SSE mapping.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1020-L1049
+  - what: A native text stream error whose SDK error carries an explicit null status is classified under 500, the same as one with no status. LiteLLM's handler passes getattr(e, "status_code", 500), so an explicit None stays None.
+    why: ProviderFailure carries a status the mapper always reads; a null status only comes from an HTTP status error that has no code, which a stream that already answered 200 does not raise.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L314-L321
 kept_bugs: []

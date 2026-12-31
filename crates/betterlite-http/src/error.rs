@@ -1,3 +1,4 @@
+use betterlite_error::envelope::WireField;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -33,7 +34,29 @@ pub enum StreamReadError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderFailure {
     pub status: u16,
-    pub error_type: Option<String>,
-    pub param: Option<String>,
+    pub error_type: WireField,
+    pub param: WireField,
     pub message: String,
+    pub mapping: FailureMapping,
+}
+
+impl ProviderFailure {
+    // a provider error the gateway's mapper still classifies, with no type or param of its own
+    #[must_use]
+    pub const fn raw(status: u16, message: String) -> Self {
+        Self {
+            status,
+            error_type: WireField::MISSING,
+            param: WireField::MISSING,
+            message,
+            mapping: FailureMapping::Raw,
+        }
+    }
+}
+
+// Raw still goes through the gateway's error mapper; Mapped is an exception a mapper already classified, written as it is
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureMapping {
+    Raw,
+    Mapped,
 }

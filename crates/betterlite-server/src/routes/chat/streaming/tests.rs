@@ -18,6 +18,7 @@ use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_http_fixture::{reply::reply as upstream_reply, server::serve};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::Provider;
+use betterlite_openai::chat::deployment::vertex::VertexChatFailure;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
@@ -27,10 +28,12 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_openai::text_completion_transport::error::TextCompletionError;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
+use betterlite_provider::operation::OperationResult;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
+use betterlite_provider::vertex_dispatch::VertexAiResult;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use betterlite_tokenizer::count::runtime::runtime_counter;
-use futures_util::{StreamExt as _, stream};
+use futures_util::{FutureExt as _, StreamExt as _, stream};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -38,7 +41,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::completion_failure;
-use super::relay::{RelaySource, TextSource, answered_result, relay_bytes};
+use super::relay::{RelaySource, TextSource, answered_result, relay_bytes, relayed_stream};
 use super::render::RelayModel;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
@@ -330,6 +333,8 @@ async fn mock_calls_behavior_tests_behavior(
 
 #[rstest]
 #[case::transport(Err(StreamReadError::Transport(HttpError::Timeout)))]
+#[case::vertex_transport(vertexed(VertexChatFailure::Timeout))]
+#[case::provider_before_content(vertexed(VertexChatFailure::Provider { status: 429, headers: Box::default(), body: QUOTA.to_vec() }))]
 #[case::invalid_json(Ok(b"data: invalid\n\n".to_vec()))]
 #[case::invalid_utf8(Ok(b"data: \xff\n\n".to_vec()))]
 #[case::oversized(Ok(vec![b'x'; 0x0010_0001]))]
@@ -337,15 +342,9 @@ async fn mock_calls_behavior_tests_behavior(
 async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, StreamReadError>) {
     let mut source = empty_relay();
     source.upstream = stream::iter(vec![input, Ok(b"data: [DONE]\n\n".to_vec())]).boxed();
-    let (event, remaining) = next_frame::<RelaySource, io::Error>(Pump::new(source))
-        .await
-        .unwrap();
-    let _failure = event.unwrap_err();
-    assert!(
-        next_frame::<RelaySource, io::Error>(remaining)
-            .await
-            .is_none()
-    );
+    let pump = stream::unfold(Pump::new(source), next_frame::<RelaySource, io::Error>);
+    let frames: Vec<_> = pump.collect().await;
+    assert!(matches!(frames.as_slice(), [Err(_)]), "{frames:?}");
 }
 
 fn empty_relay() -> RelaySource {
@@ -361,6 +360,7 @@ fn empty_relay() -> RelaySource {
         parser: SseParser::default(),
         model: RelayModel::default(),
         executor,
+        sent: false,
     }
 }
 
@@ -400,7 +400,7 @@ fn text_chunk(body: &str) -> StreamChunk {
     serde_json::from_str(body).expect("text chunk")
 }
 
-async fn bridged(chunks: Vec<&str>, include_usage: bool) -> Vec<Result<Bytes, HttpError>> {
+async fn bridged(chunks: Vec<&str>, include_usage: bool) -> Vec<Result<Bytes, StreamReadError>> {
     let items: Vec<_> = chunks
         .into_iter()
         .map(|body| Ok(text_chunk(body)))
@@ -410,13 +410,10 @@ async fn bridged(chunks: Vec<&str>, include_usage: bool) -> Vec<Result<Bytes, Ht
         model: String::from("client"),
         include_usage,
     };
-    let mut frames = Vec::new();
-    let mut pump = Pump::new(source);
-    while let Some((frame, next)) = next_frame::<TextSource, HttpError>(pump).await {
-        frames.push(frame);
-        pump = next;
-    }
-    frames
+    let pump = Pump::new(source);
+    stream::unfold(pump, next_frame::<TextSource, StreamReadError>)
+        .collect()
+        .await
 }
 
 // A frame the text bridge wrote, read as the chat chunk the client parses
@@ -441,7 +438,7 @@ struct BridgedDetails {
     text_tokens: u64,
 }
 
-fn payload(frame: &Result<Bytes, HttpError>) -> BridgedFrame {
+fn payload(frame: &Result<Bytes, StreamReadError>) -> BridgedFrame {
     let bytes = frame.as_ref().expect("frame");
     let text = from_utf8(bytes).expect("utf8");
     let body = text.strip_prefix("data: ").expect("data event").trim_end();
@@ -560,7 +557,7 @@ async fn answered_result_takes_the_buffered_conversion_and_the_stream() {
 }
 
 // Collect the client-facing frames for one upstream response and stream_options setting.
-async fn relayed(stream_options: &str, events: &str) -> String {
+async fn relayed(stream_options: &str, upstream: Vec<Result<Vec<u8>, StreamReadError>>) -> String {
     let body = format!(
         "{{\"model\":\"g\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}],\"stream\":true{stream_options}}}"
     );
@@ -571,7 +568,7 @@ async fn relayed(stream_options: &str, events: &str) -> String {
         model: String::from("amazon_nova/test"),
     };
     let answer = ChatStreamAnswer {
-        body: stream::iter([Ok(events.as_bytes().to_vec())]).boxed(),
+        body: stream::iter(upstream).boxed(),
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::ZERO,
     };
@@ -591,56 +588,58 @@ async fn relayed(stream_options: &str, events: &str) -> String {
 #[tokio::test]
 async fn relay_bytes_keeps_the_usage_chunk_only_when_the_client_asks() {
     let usage = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":16,\"completion_tokens\":6,\"total_tokens\":22,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\ndata: [DONE]\n\n";
-    let asked = relayed(r#","stream_options":{"include_usage":true}"#, usage).await;
+    let events = || vec![Ok(usage.as_bytes().to_vec())];
+    let asked = relayed(r#","stream_options":{"include_usage":true}"#, events()).await;
     assert!(asked.contains(r#""cached_tokens":4"#), "{asked}");
     let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
     assert!(asked.contains(details), "{asked}");
-    let empty = relayed(r#","stream_options":{}"#, usage).await;
+    let empty = relayed(r#","stream_options":{}"#, events()).await;
     assert!(!empty.contains(r#""total_tokens":22"#), "{empty}");
 }
 
-const THROTTLED: &str = r#""type":"throttling_error""#;
+const THROTTLED: &str = r#""type":"throttling_error","param":null,"code":"429""#;
+const REASONING: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"why\"}}]}\n\n";
+const RATE_LIMITED: &str = "data: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\n";
+const SANITIZED: &str = "data: {\"error\":{\"message\":\"boom sk-private\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\n";
+const LATER: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"later\"}}]}\n\ndata: [DONE]\n\n";
+const QUOTA: &[u8] = br#"{"error":{"message":"quota exceeded sk-private","code":"429"}}"#;
 
-// a provider's typed failure reaches the client as LiteLLM's error event and ends the relay without [DONE]
+// one Vertex frame failure as the chat relay reads it
+fn vertexed(failure: VertexChatFailure) -> Result<Vec<u8>, StreamReadError> {
+    let frames = stream::iter([Err(failure)]).boxed();
+    let mut relayed = relayed_stream(OperationResult::VertexAi(VertexAiResult::Stream(frames)));
+    let read = relayed.as_mut().unwrap().next();
+    read.now_or_never().flatten().unwrap()
+}
+
+// a provider failure ends the relay on its one mapped frame: after content an event or a typed Vertex read keeps its status, and a first-frame event keeps its message-only class and none of its own fields
+#[rstest]
+#[case::event(REASONING, Ok(RATE_LIMITED.as_bytes().to_vec()), THROTTLED)]
+#[case::typed_rate_limit(REASONING, vertexed(VertexChatFailure::Provider { status: 429, headers: Box::default(), body: QUOTA.to_vec() }), THROTTLED)]
+#[case::typed_bad_request(REASONING, vertexed(VertexChatFailure::Provider { status: 400, headers: Box::default(), body: QUOTA.to_vec() }), r#""type":null,"param":null,"code":"400""#)]
+#[case::first_event("", Ok(SANITIZED.as_bytes().to_vec()), r#""type":null,"param":null,"code":"500""#)]
 #[tokio::test]
-async fn relay_bytes_ends_on_a_provider_error_event() {
-    let failure = concat!(
-        "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"why\"}}]}\n\n",
-        "data: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\n",
-        "data: [DONE]\n\n"
-    );
-    let written = relayed("", failure).await;
-    assert!(written.contains(THROTTLED), "{written}");
-    assert!(written.contains(r#""code":"429""#), "{written}");
-    assert!(written.contains(STREAM_FAILURE_MESSAGE), "{written}");
-    assert!(!written.contains("Amazon_novaException"), "{written}");
-    assert!(!written.contains("sk-private"), "{written}");
-    assert!(written.contains(r#""reasoning_content":"why""#));
-    assert!(!written.contains("[DONE]"), "{written}");
+async fn relay_bytes_ends_on_a_provider_failure(
+    #[case] leading: &str,
+    #[case] failure: Result<Vec<u8>, StreamReadError>,
+    #[case] fields: &str,
+) {
+    let later = Ok(LATER.as_bytes().to_vec());
+    let written = relayed("", vec![Ok(leading.as_bytes().to_vec()), failure, later]).await;
+    let error = format!(r#"data: {{"error":{{"message":"{STREAM_FAILURE_MESSAGE}",{fields}}}}}"#);
+    let before = written.strip_suffix(&format!("{error}\n\n")).unwrap();
+    let reasoned = before.contains(r#""reasoning_content":"why""#);
+    assert_eq!(reasoned, !leading.is_empty(), "{written}");
+    assert_eq!(before.is_empty(), leading.is_empty(), "{written}");
 }
 
 // a null error is not an error event: a direct Nova chunk keeps its choices and the stream its [DONE]
 #[tokio::test]
 async fn relay_bytes_keeps_a_null_error_chunk() {
     let chunk = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"\\u0065rror\":null}\n\ndata: [DONE]\n\n";
-    let written = relayed("", chunk).await;
+    let written = relayed("", vec![Ok(chunk.as_bytes().to_vec())]).await;
     assert!(written.contains(r#""content":"kept""#), "{written}");
     assert!(written.ends_with("data: [DONE]\n\n"), "{written}");
-}
-
-// a raw provider error event reaches the client as its mapped status and type, with none of its own fields
-#[tokio::test]
-async fn relay_bytes_sanitizes_a_provider_error_event() {
-    let failure = "data: {\"error\":{\"message\":\"boom sk-private\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\n";
-    let written = relayed("", failure).await;
-    assert!(written.contains(THROTTLED), "{written}");
-    assert!(written.contains(r#""code":"429""#), "{written}");
-    assert!(written.contains(STREAM_FAILURE_MESSAGE), "{written}");
-    assert!(!written.contains("Amazon_novaException"), "{written}");
-    assert!(!written.contains("sk-private"), "{written}");
-    assert!(!written.contains("private-param"));
-    assert!(!written.contains("provider_details"), "{written}");
-    assert!(!written.contains("private-value"), "{written}");
 }
 
 // the client chat text answered_result writes for one client stream_options value, over a text usage chunk

@@ -31,13 +31,13 @@ use betterlite_tokenizer::count::Counter;
 use futures_util::stream::{self, BoxStream};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
-use super::render::{Batch, RelayModel, close, next_batch};
+use super::render::{Batch, RelayModel, client_frame, close, next_batch, vertex_failure};
 use crate::app::inference::chat_stream::hidden_params;
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
-use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
+use crate::routes::completions::streaming::chunks::{Event, Origin};
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
-use crate::server::error::failure_envelope;
+use crate::server::error::{failure_envelope, text_failure};
 use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk};
 
@@ -49,6 +49,8 @@ pub(super) struct RelaySource {
     pub(super) usage: Accumulator,
     pub(super) counter: Arc<Counter>,
     pub(super) executor: Arc<ChatExecutor>,
+    // before any chunk a provider failure aborts the relay as a broken read always did
+    pub(super) sent: bool,
 }
 
 #[async_trait]
@@ -60,13 +62,14 @@ impl FrameSource<io::Error> for RelaySource {
         let events = match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await?
         {
             Batch::Events(events) => events,
-            Batch::Failed(failure) => {
+            Batch::Failed(failure) if self.sent => {
                 let redactor = Some(&self.executor.redactor);
                 let model = &self.model.requested;
                 let envelope = failure_envelope(&failure, model, &self.origin, redactor)?;
                 pending.push_back(Bytes::from(format!("data: {envelope}\n\n")));
                 return Ok(true);
             }
+            Batch::Failed(cause) => return Err(io::Error::other(StreamReadError::Provider(cause))),
         };
         for event in events {
             if event == b"[DONE]" {
@@ -80,16 +83,18 @@ impl FrameSource<io::Error> for RelaySource {
             }
             let redactor = &self.executor.redactor;
             let model = &self.model.requested;
-            let sanitized = match Event::decode(&event, model, &self.origin, Some(redactor))? {
-                Event::Failed(error) => {
-                    let text = String::from_utf8(error).map_err(io::Error::other)?;
-                    pending.push_back(Bytes::from(format!("data: {text}\n\n")));
-                    return Ok(true);
-                }
-                Event::Chunk(bytes) => bytes,
-            };
+            let sanitized =
+                match Event::decode(&event, model, &self.origin, Some(redactor), self.sent)? {
+                    Event::Failed(error) => {
+                        let text = String::from_utf8(error).map_err(io::Error::other)?;
+                        pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+                        return Ok(true);
+                    }
+                    Event::Chunk(bytes) => bytes,
+                };
             if let (Some(chunk), _) = client_frame(&sanitized, "", &mut self.usage, &self.origin)? {
                 pending.push_back(self.model.frame(chunk, None)?);
+                self.sent = true;
             }
         }
         Ok(false)
@@ -103,17 +108,17 @@ pub(super) struct TextSource {
 }
 
 #[async_trait]
-impl FrameSource<HttpError> for TextSource {
+impl FrameSource<StreamReadError> for TextSource {
     type Item = Bytes;
 
-    async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, HttpError> {
+    async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, StreamReadError> {
         let Some(item) = self.stream.next().await else {
             pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
             return Ok(true);
         };
         let chunk = item.map_err(|error| {
             tracing::warn!(message = %error, "the text provider stream failed");
-            HttpError::Timeout
+            StreamReadError::Provider(Box::new(text_failure(&error)))
         })?;
         let framed = chat_chunk(&chunk, &self.model, self.include_usage).map_err(|error| {
             tracing::warn!(message = %error, "the text chunk could not be written");
@@ -145,6 +150,7 @@ pub(super) fn relay_bytes(
         parser: SseParser::default(),
         model: RelayModel::new(request, &deployment.model_group, &hidden),
         usage: Accumulator::new(include, &request.messages, header, limit, provider),
+        sent: false,
     };
     stream::unfold(Pump::new(source), next_frame)
 }
@@ -200,9 +206,8 @@ pub(super) fn streamed_result(
         include_usage,
     };
     ChatResult::Stream(ChatStreamAnswer {
-        body: stream::unfold(Pump::new(source), next_frame::<TextSource, HttpError>)
+        body: stream::unfold(Pump::new(source), next_frame::<TextSource, StreamReadError>)
             .map_ok(|bytes| bytes.to_vec())
-            .map_err(StreamReadError::from)
             .boxed(),
         upstream_headers: HeaderMap::new(),
         upstream_time: answer.upstream_time,
@@ -249,13 +254,7 @@ pub(super) fn relayed_stream(
     } else if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result {
         frame_bytes(stream)
     } else if let OperationResult::VertexAi(VertexAiResult::Stream(vertex)) = result {
-        // A vertex frame ends the stream with its typed failure, logged here before the relay's abort.
-        vertex
-            .map_err(|failure| {
-                tracing::warn!(error = ?failure, "the vertex stream failed");
-                HttpError::Timeout
-            })
-            .boxed()
+        return Ok(vertex.map_err(vertex_failure).boxed());
     } else if let OperationResult::Stream(stream) = result {
         stream.body_stream()
     } else {

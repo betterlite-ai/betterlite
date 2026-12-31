@@ -22,7 +22,6 @@ use betterlite_provider::bedrock_dispatch::{BedrockChat, BedrockChatResult, gate
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::provider::Provider as DispatchProvider;
 pub(crate) use betterlite_provider::stream_frames::ProviderOrigin;
-use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_base::first_byte_sse::ProducedResponse;
 use betterlite_server_management::messages_first_chunk::answer::first_chunk_answer;
@@ -51,7 +50,12 @@ pub(crate) fn frames_answer(
     upstream_time: Duration,
     executor: Arc<ChatExecutor>,
 ) -> TextStreamAnswer {
-    let pump: Pump<RedactedChunks, Json> = Pump::new(RedactedChunks { chunks, executor });
+    let redacted = RedactedChunks {
+        chunks,
+        executor,
+        sent: false,
+    };
+    let pump: Pump<RedactedChunks, Json> = Pump::new(redacted);
     TextStreamAnswer {
         body: stream::unfold(pump, next_frame::<RedactedChunks, TextCompletionFailure>).boxed(),
         upstream_headers: headers,
@@ -63,6 +67,7 @@ pub(crate) fn frames_answer(
 struct RedactedChunks {
     chunks: ChatChunks,
     executor: Arc<ChatExecutor>,
+    sent: bool,
 }
 
 pub(crate) fn chat_stream_answer(
@@ -117,6 +122,7 @@ impl Event {
         model: &str,
         origin: &Origin,
         fallback: Option<&Redactor>,
+        started: bool,
     ) -> Result<Self, serde_json::Error> {
         if bytes == b"[DONE]" {
             return Ok(Self::Chunk(bytes.to_vec()));
@@ -136,8 +142,8 @@ impl Event {
             return serde_json::to_vec(&internal_envelope()).map(Self::Failed);
         };
         let slug = provider.slug.as_str();
-        serde_json::to_vec(&stream_error_envelope(slug, model, &reported, redactor))
-            .map(Self::Failed)
+        let envelope = stream_error_envelope(slug, model, &reported, redactor, started);
+        serde_json::to_vec(&envelope).map(Self::Failed)
     }
 }
 
@@ -180,9 +186,10 @@ impl FrameSource<TextCompletionFailure> for RedactedChunks {
     type Item = Json;
 
     async fn fill(&mut self, pending: &mut VecDeque<Json>) -> Result<bool, TextCompletionFailure> {
-        self.chunks
-            .fill_with(pending, Some(self.executor.as_ref()))
-            .await
+        let classifier = Some((self.executor.as_ref(), self.sent));
+        let ended = self.chunks.fill_with(pending, classifier).await;
+        self.sent |= !pending.is_empty();
+        ended
     }
 }
 
@@ -212,9 +219,10 @@ impl ChatChunks {
     pub(super) async fn fill_with(
         &mut self,
         pending: &mut VecDeque<Json>,
-        fallback: Option<&ChatExecutor>,
+        fallback: Option<(&ChatExecutor, bool)>,
     ) -> Result<bool, TextCompletionFailure> {
-        let redact = fallback.map(|executor| &executor.redactor);
+        let redact = fallback.map(|(caller, _)| &caller.redactor);
+        let sent = fallback.is_some_and(|(_, sent)| sent);
         let (origin, redactor) = match &self.usage {
             ChunkUsage::Chat(_) => (&Origin::Provider(ProviderOrigin::new("openai")), redact),
             ChunkUsage::Anthropic => (&Origin::Provider(ProviderOrigin::new("anthropic")), redact),
@@ -222,22 +230,22 @@ impl ChatChunks {
         };
         let (events, ended) = match self.bytes.next().await {
             Some(Ok(bytes)) => (self.parser.push(&bytes), false),
-            Some(Err(StreamReadError::Provider(failure))) => {
+            // before any content a provider failure still aborts the answer as the route's 500
+            Some(Err(StreamReadError::Provider(failure))) if sent => {
                 let envelope = failure_envelope(&failure, &self.model, origin, redactor)
                     .and_then(|text| serde_json::from_str(&text))
                     .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
                 pending.push_back(envelope);
                 return Ok(true);
             }
-            Some(Err(StreamReadError::Transport(error))) => {
-                return Err(TextCompletionFailure::internal(&error.to_string()));
-            }
+            Some(Err(error)) => return Err(TextCompletionFailure::internal(&error.to_string())),
             None => (Ok(self.parser.finish()), true),
         };
         let parsed =
             events.map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
         for event in parsed {
-            match Event::decode(&event, &self.model, origin, redactor)
+            let started = sent || !pending.is_empty();
+            match Event::decode(&event, &self.model, origin, redactor, started)
                 .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?
             {
                 Event::Failed(bytes) => {
@@ -284,17 +292,4 @@ fn chunk_frame(event: &[u8], model: &str) -> Result<Json, TextCompletionFailure>
         fields.insert(String::from("model"), Json::Text(model.to_owned()));
     }
     Ok(frame)
-}
-
-pub(crate) fn client_frame(
-    event: &[u8],
-    model: &str,
-    usage: &mut Accumulator,
-    origin: &Origin,
-) -> Result<(Option<JsonObject>, Option<JsonObject>), io::Error> {
-    let mode = match origin {
-        Origin::Bedrock => UsageMode::Grafted,
-        Origin::Provider(_) => UsageMode::Typed,
-    };
-    usage.push(event, model, mode).map_err(io::Error::other)
 }
