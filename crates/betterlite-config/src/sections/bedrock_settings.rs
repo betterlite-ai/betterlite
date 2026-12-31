@@ -191,11 +191,8 @@ where
     }
 }
 
-fn snapshot<L>(
-    raw: RawParams,
-    index: usize,
-    lookup: &L,
-) -> Result<(AwsSettings, EmbeddingTarget), ConfigError>
+type Snapshot = (AwsSettings, EmbeddingTarget);
+fn snapshot<L>(raw: RawParams, index: usize, lookup: &L) -> Result<Snapshot, ConfigError>
 where
     L: EnvironmentLookup,
 {
@@ -218,12 +215,10 @@ where
             .lookup("AWS_BEARER_TOKEN_BEDROCK")
             .map(SecretString::from),
     };
+    let endpoint = raw.aws_bedrock_runtime_endpoint;
     let target = EmbeddingTarget {
         region: configured.region_name.clone(),
-        endpoint: resolver.value(
-            raw.aws_bedrock_runtime_endpoint,
-            "aws_bedrock_runtime_endpoint",
-        )?,
+        endpoint: resolver.value(endpoint, "aws_bedrock_runtime_endpoint")?,
     };
     Ok((configured.with_environment(lookup), target))
 }
