@@ -91,6 +91,38 @@ async fn responses_logging_masks_tool_credentials() {
 }
 
 #[tokio::test]
+async fn merged_mcp_object_masks_authorization_and_keeps_function_schemas() {
+    let rig = Rig::new();
+    rig.wire.queue(200, OK_RESPONSE);
+    let gateway = NoInterception;
+    let bridge = RecordingBridge::new(&rig.events);
+    let nothing = Nothing;
+    let seams = Seams::new(&rig, &nothing, &gateway, &bridge);
+    let servers = r#"{"docs":{"authorization_token":"sentinel-0017","name":"docs"}}"#;
+    let schema = r#"[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"query":{"type":"object","properties":{"filter":{"type":"object","properties":{"value":{"type":"array","items":{"type":"string"}}}}}}}}}]"#;
+    let mut request = call("openai/gpt-4o");
+    request.extra_body = Some(Object::from([
+        ("mcp_servers".to_owned(), prompt_json(servers)),
+        ("tools".to_owned(), prompt_json(schema)),
+    ]));
+    let mut harness = raw_logging_harness();
+    run_create(&seams.deps(), &request, &mut harness)
+        .await
+        .unwrap();
+    assert_eq!(
+        recorded(&harness, "mcp_servers"),
+        Some(&json(
+            r#"{"docs":{"authorization_token":"sent*****0017","name":"docs"}}"#
+        ))
+    );
+    assert_eq!(recorded(&harness, "tools"), Some(&json(schema)));
+    assert!(!format!("{:?}", harness.state.model_call_details).contains("sentinel"));
+    let body = object(&body_json(&rig.wire.requests()[0]));
+    assert_eq!(field(&body, "mcp_servers"), &prompt_json(servers));
+    assert_eq!(field(&body, "tools"), &prompt_json(schema));
+}
+
+#[tokio::test]
 async fn oversized_extra_body_field_is_redacted_in_the_record() {
     let rig = Rig::new();
     rig.wire.queue(200, OK_RESPONSE);
