@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::studio_dispatch::MODEL_PREFIX;
 
 use super::body;
-use super::error::envelope;
+use super::error::{envelope, warn_rejection};
 use super::execution::{read_failure, rejected};
 use super::frames;
 use super::options::mapped_options;
@@ -234,9 +234,21 @@ pub(super) fn stream_failure(error: GeminiStreamError) -> VertexChatFailure {
 fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
     match http {
         GeminiHttpError::Credentials { source } => {
-            rejected(500, VertexRejection::Credentials, &source)
+            warn_rejection(&source);
+            VertexChatFailure::Rejected {
+                status: 500,
+                kind: VertexRejection::Credentials,
+                message: source.to_string(),
+            }
         }
-        GeminiHttpError::Target { source } => rejected(400, VertexRejection::Target, &source),
+        GeminiHttpError::Target { source } => {
+            warn_rejection(&source);
+            VertexChatFailure::Rejected {
+                status: 400,
+                kind: VertexRejection::Target,
+                message: source.to_string(),
+            }
+        }
         GeminiHttpError::Flag { field } => {
             tracing::warn!(field, "the vertex dispatch rejected the call");
             VertexChatFailure::Rejected {
