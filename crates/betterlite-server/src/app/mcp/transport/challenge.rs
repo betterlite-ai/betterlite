@@ -55,16 +55,9 @@ impl ChallengePorts for ProdPorts {
     }
 
     async fn ensure_discovered(&self, server: MCPServer) -> Result<MCPServer, McpHttpError> {
-        let tools = self.tools()?;
-        tools
-            .mcp
-            .core
-            .registry
-            .slots
-            .ensure_discovered(&server)
-            .boxed()
-            .await
-            .map_err(|error| McpHttpError::from(ClientError::Discovery(error).response()))
+        let slots = Arc::clone(&self.tools()?.mcp.core.registry.slots);
+        let discovered = slots.ensure_discovered(&server).boxed().await;
+        discovered.map_err(|error| McpHttpError::from(ClientError::Discovery(error).response()))
     }
 
     async fn has_user_oauth_token(
