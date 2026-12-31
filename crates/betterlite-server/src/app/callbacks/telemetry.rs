@@ -288,11 +288,10 @@ pub(crate) fn start(state: &ServerState) {
     let hooks = &state.auth_errors.hook;
     let mut hook = hooks.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(previous) = hook.take() {
-        let adapter = Failures {
+        *hook = Some(Arc::new(Failures {
             previous,
             mode,
             post_call,
-        };
-        *hook = Some(Arc::new(adapter));
+        }));
     }
 }
