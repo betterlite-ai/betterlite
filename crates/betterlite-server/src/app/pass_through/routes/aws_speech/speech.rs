@@ -1,7 +1,8 @@
+pub mod signer;
+
 use std::collections::BTreeMap;
 use std::mem;
 use std::sync::{Arc, PoisonError};
-use std::time::SystemTime;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -10,12 +11,7 @@ use axum::extract::Request;
 use axum::middleware::{Next, from_fn};
 use axum::response::Response;
 use axum::routing::head;
-use betterlite_bedrock::aws_settings::sources::Credentials;
-use betterlite_bedrock::embedding_call::Clock;
-use betterlite_bedrock::signing::error::SigningError;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
-use betterlite_bedrock::signing::json_post::{JsonPost, sign_aws_json_post};
-use betterlite_bedrock::signing::request::AwsSignedRequest;
 use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
 use betterlite_core::api::request_body::{DecodedJson, JsonObject, RequestBodyError};
 use betterlite_http::proxy::ProxiedClient;
@@ -26,20 +22,19 @@ use betterlite_server_passthrough::passthrough_speech_routes::ports::{
 use betterlite_server_passthrough::passthrough_speech_routes::{
     AZURE_SPEECH_ROOT, AZURE_SPEECH_ROUTE, SpeechRouteDeps, router,
 };
-use betterlite_sigv4::sign::{Signable, SigningMode, sign_request};
+use betterlite_transcribe::live::TranscribeJobLookup;
 use betterlite_transcribe::live::exchange::PooledHttp;
-use betterlite_transcribe::live::signing::AwsSigner;
-use betterlite_transcribe::live::{ProbeError, TranscribeJobLookup};
 use betterlite_transcribe::records::JobLookup;
 use rust_decimal::Decimal;
 
+use self::signer::SpeechSigner;
 use super::refused;
 use crate::app::pass_through::IntakeDone;
 use crate::app::pass_through::configured::answers::exception_response;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::app::pass_through::routes::deps::{PassThroughState, RequestRoutes};
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
-use crate::bedrock_comprehend_routes::ports::{AwsCredentials, SystemClock};
+use crate::bedrock_comprehend_routes::ports::SystemClock;
 use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::transcribe_logging::TranscribeRates;
 use crate::passthrough_route_factory::EndpointCall;
@@ -50,9 +45,6 @@ use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::passthrough_saas_routes::forward::route_params;
 use crate::request_body::decode_request_body;
 use crate::state::ServerState;
-
-const TRANSCRIBE_SERVICE: &str = "transcribe";
-const S3_SERVICE: &str = "s3";
 
 // B3625's router over the shared state, with the intake mark the admission layer waits for
 pub fn speech_router(ps: &PassThroughState, signing: Arc<AwsSigningExecutor>) -> Router {
@@ -168,89 +160,6 @@ impl SpeechBodies for RequestBodies {
                 Err(SpeechBodyError::Json(RequestBodyError::InvalidJson))
             }
         }
-    }
-}
-
-// run_aws_signing: get_credentials for the region on the request task, the signature on the bounded signing pool
-#[derive(Clone)]
-pub struct SpeechSigner {
-    pub credentials: Arc<dyn AwsCredentials>,
-    pub signing: Arc<AwsSigningExecutor>,
-    pub clock: Arc<dyn Clock>,
-}
-
-impl SpeechSigner {
-    async fn signed<Sign>(&self, region: &str, sign: Sign) -> Result<AwsSignedRequest, ProbeError>
-    where
-        Sign: FnOnce(&Credentials, SystemTime) -> Result<AwsSignedRequest, SigningError>
-            + Send
-            + 'static,
-    {
-        let credentials = self
-            .credentials
-            .credentials(Some(region))
-            .await
-            .map_err(|source| ProbeError::Credentials(Box::new(source)))?;
-        let now = self.clock.now();
-        let signed = self
-            .signing
-            .run(move || sign(&credentials, now))
-            .await
-            .map_err(ProbeError::Signing)?;
-        signed.map_err(ProbeError::Signing)
-    }
-}
-
-#[async_trait]
-impl AwsSigner for SpeechSigner {
-    async fn sign_json_post(
-        &self,
-        region: &str,
-        url: &str,
-        body: &str,
-        headers: &[(String, String)],
-    ) -> Result<AwsSignedRequest, ProbeError> {
-        let region_name = region.to_owned();
-        let target = url.to_owned();
-        let text = body.to_owned();
-        let pairs = headers.to_vec();
-        self.signed(region, move |credentials: &Credentials, now| {
-            sign_aws_json_post(JsonPost {
-                service_name: TRANSCRIBE_SERVICE,
-                region: Some(&region_name),
-                url: &target,
-                body: &text,
-                headers: &pairs,
-                credentials,
-                now,
-            })
-        })
-        .await
-    }
-
-    async fn sign_s3_get(&self, region: &str, url: &str) -> Result<AwsSignedRequest, ProbeError> {
-        let region_name = region.to_owned();
-        let target = url.to_owned();
-        self.signed(region, move |credentials: &Credentials, now| {
-            let headers = sign_request(&Signable {
-                method: "GET",
-                url: &target,
-                headers: &[],
-                body: &[],
-                service: S3_SERVICE,
-                region: &region_name,
-                credentials,
-                mode: SigningMode::SigV4Auth,
-                now,
-            })?;
-            Ok(AwsSignedRequest {
-                method: "GET".to_owned(),
-                url: target,
-                headers,
-                body: Vec::new(),
-            })
-        })
-        .await
     }
 }
 
