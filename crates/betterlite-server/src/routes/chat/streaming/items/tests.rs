@@ -812,7 +812,7 @@ async fn text_bridge_stops_on_error_without_done() {
         include_usage: false,
     };
     let (frame, remaining) = next_frame(Pump::new(source)).await.unwrap();
-    assert!(matches!(frame, Err(StreamReadError::Provider(failure)) if failure.status == 422));
+    assert!(matches!(frame, Err(StreamReadError::Provider(cause)) if cause.status == Some(422)));
     assert!(next_frame(remaining).await.is_none());
 }
 

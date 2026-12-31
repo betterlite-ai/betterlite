@@ -26,6 +26,9 @@ const REQUEST: &[u8] =
     br#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 const PRIVATE: &str = "sk-private-provider-text";
 const REFUSED: &str = "data: {\"error\":{\"message\":\"upstream refused\",\"code\":429}}\n\n";
+const NO_HEALTHY: &str =
+    "data: {\"error\":{\"message\":\"No healthy deployment available\",\"code\":400}}\n\n";
+const TAG_ROUTING: &str = "data: {\"error\":{\"message\":\"Not allowed to access model due to tags configuration\",\"code\":400}}\n\n";
 
 // the client's frames for one upstream answer, through the route's generator and its first-byte answer
 async fn streamed(
@@ -122,7 +125,7 @@ async fn chat_provider_failure(
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let message = format!("upstream refused {PRIVATE}");
     let failure = ProviderFailure {
-        status,
+        status: Some(status),
         error_type: WireField::Text(reported.to_owned()),
         param: WireField::Text(param.to_owned()),
         message: message.clone(),
@@ -175,10 +178,12 @@ async fn chat_error_event_fields(#[case] reported: &str, #[case] fields: &str) {
     assert_terminal(answered, &terminal(fields));
 }
 
-// before the first delta a provider failure still answers as the relay's 500, typed or as an event
+// before the first delta a provider failure still answers as the relay's 500, typed or as an event, and ProxyException's routing phrases set no code there
 #[rstest]
-#[case::typed(vec![Err(StreamReadError::Provider(Box::new(ProviderFailure::raw(429, String::from("upstream refused")))))])]
+#[case::typed(vec![Err(StreamReadError::Provider(Box::new(ProviderFailure { status: Some(429), error_type: WireField::MISSING, param: WireField::MISSING, message: String::from("upstream refused"), mapping: FailureMapping::Raw })))])]
 #[case::in_band(sse(&[REFUSED]))]
+#[case::no_healthy_deployment(sse(&[NO_HEALTHY]))]
+#[case::tag_routing(sse(&[TAG_ROUTING]))]
 #[tokio::test]
 async fn chat_failure_before_content(#[case] upstream: Vec<Result<Vec<u8>, StreamReadError>>) {
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;

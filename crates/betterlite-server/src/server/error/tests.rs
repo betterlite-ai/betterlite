@@ -3,15 +3,10 @@
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::{FailureMapping, ProviderFailure};
 use betterlite_models::decisions::Json;
-use betterlite_openai::text_completion_transport::error::{
-    ErrorSource, ErrorStatus, TextCompletionError,
-};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
 
-use super::{
-    STREAM_FAILURE_MESSAGE, failure_envelope, reported_status, stream_error_envelope, text_failure,
-};
+use super::{STREAM_FAILURE_MESSAGE, failure_envelope, reported_status, stream_error_envelope};
 use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
 
 const KEY: &str = "sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -41,7 +36,7 @@ fn text(value: &str) -> WireField {
 }
 
 fn failure(
-    status: u16,
+    status: Option<u16>,
     fields: (WireField, WireField),
     mapping: FailureMapping,
 ) -> ProviderFailure {
@@ -65,37 +60,49 @@ fn wire(fields: &str) -> String {
 #[case::bedrock(
     Origin::Bedrock,
     true,
-    failure(429, (text("rate_limit_error"), text("model")), FailureMapping::Raw),
+    failure(Some(429), (text("rate_limit_error"), text("model")), FailureMapping::Raw),
     r#""type":"throttling_error","param":null,"code":"429""#
 )]
 #[case::without_redactor(
     openai(),
     false,
-    failure(429, (text("rate_limit_error"), text("model")), FailureMapping::Raw),
+    failure(Some(429), (text("rate_limit_error"), text("model")), FailureMapping::Raw),
     r#""type":null,"param":null,"code":"500""#
 )]
 #[case::explicit_nulls(
     openai(),
     true,
-    failure(400, (WireField::Null, WireField::Null), FailureMapping::Raw),
+    failure(Some(400), (WireField::Null, WireField::Null), FailureMapping::Raw),
     r#""type":null,"param":null,"code":"400""#
 )]
 #[case::mapped_unsupported_params(
     openai(),
     true,
-    failure(400, (WireField::MISSING, WireField::Null), FailureMapping::Mapped),
+    failure(Some(400), (WireField::MISSING, WireField::Null), FailureMapping::Mapped),
     r#""type":"None","param":null,"code":"400""#
 )]
 #[case::mapped_credentials(
     openai(),
     true,
-    failure(400, (text(KEY), text(KEY)), FailureMapping::Mapped),
+    failure(Some(400), (text(KEY), text(KEY)), FailureMapping::Mapped),
     r#""type":"REDACTED","param":"REDACTED","code":"400""#
+)]
+#[case::raw_without_status(
+    openai(),
+    true,
+    failure(None, (WireField::MISSING, WireField::MISSING), FailureMapping::Raw),
+    r#""type":null,"param":null,"code":"500""#
+)]
+#[case::mapped_without_status(
+    openai(),
+    true,
+    failure(None, (WireField::Null, WireField::Null), FailureMapping::Mapped),
+    r#""type":null,"param":null,"code":"500""#
 )]
 #[case::raw_credentials(
     openai(),
     true,
-    failure(400, (text(KEY), text(KEY)), FailureMapping::Raw),
+    failure(Some(400), (text(KEY), text(KEY)), FailureMapping::Raw),
     r#""type":"REDACTED","param":"REDACTED","code":"400""#
 )]
 fn failure_envelope_classifies_under_the_origin(
@@ -119,7 +126,7 @@ fn failure_envelope_classifies_under_the_origin(
 fn failure_envelope_applies_the_proxy_codes(#[case] message: &str, #[case] code: &str) {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let mut reported = failure(
-        400,
+        Some(400),
         (WireField::Null, WireField::Null),
         FailureMapping::Mapped,
     );
@@ -131,7 +138,7 @@ fn failure_envelope_applies_the_proxy_codes(#[case] message: &str, #[case] code:
     );
 }
 
-// after content an explicit status_code outranks the code and a symbolic code keeps the body; before content an event keeps its message-only class
+// after content an explicit status_code outranks the code and a symbolic code keeps the body; before content an event keeps its message-only class and plain code, with no ProxyException rule
 #[rstest]
 #[case::status_code(
     r#"{"message":"refused","type":"invalid_request_error","param":"messages","code":"429","status_code":400}"#,
@@ -153,6 +160,16 @@ fn failure_envelope_applies_the_proxy_codes(#[case] message: &str, #[case] code:
     false,
     r#""type":null,"param":null,"code":"500""#
 )]
+#[case::before_content_no_healthy_deployment(
+    r#"{"message":"No healthy deployment available for chat","code":400}"#,
+    false,
+    r#""type":null,"param":null,"code":"500""#
+)]
+#[case::before_content_tag_routing(
+    r#"{"message":"Not allowed to access model due to tags configuration","code":400}"#,
+    false,
+    r#""type":null,"param":null,"code":"500""#
+)]
 fn stream_error_envelope_reads_the_event(
     #[case] reported: &str,
     #[case] started: bool,
@@ -162,20 +179,4 @@ fn stream_error_envelope_reads_the_event(
     let parsed: Json = serde_json::from_str(reported).unwrap();
     let envelope = stream_error_envelope("openai", "chat", &parsed, &redactor, started);
     assert_eq!(serde_json::to_string(&envelope).unwrap(), wire(fields));
-}
-
-// a text stream's failure keeps the SDK error's status, and one without a status reads as LiteLLM's 500
-#[rstest]
-#[case::status(ErrorStatus::Code(429), 429)]
-#[case::missing(ErrorStatus::Missing, 500)]
-#[case::null(ErrorStatus::Null, 500)]
-fn text_failure_keeps_the_status(#[case] status: ErrorStatus, #[case] expected: u16) {
-    let error = TextCompletionError {
-        status,
-        message: String::from("Rate limit reached"),
-        headers: None,
-        source: Box::new(ErrorSource::Raised),
-    };
-    let expected_failure = ProviderFailure::raw(expected, String::from("Rate limit reached"));
-    assert_eq!(text_failure(&error), expected_failure);
 }

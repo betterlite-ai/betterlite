@@ -178,7 +178,7 @@ impl Reader {
     // before any chunk a provider failure keeps the relay's own 500, as a broken read always did
     fn refused(&self, failure: &ProviderFailure) -> StreamFailure {
         if !self.sent {
-            return relay_failure(&failure.status);
+            return relay_failure(&"the provider failed the stream before any content");
         }
         let redactor = Some(&self.source.executor.redactor);
         match failure_envelope(failure, &self.source.model, &self.origin, redactor) {
