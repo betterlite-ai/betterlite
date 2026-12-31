@@ -6,9 +6,12 @@ mod openai;
 mod tests;
 mod vertex;
 
+use std::time::SystemTime;
+
 use betterlite_anthropic::count_tokens::counter::AnthropicTokenCounter;
 use betterlite_anthropic::count_tokens::handler::AnthropicCountTokensHandler;
-use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_bedrock::count_call::counter::{CountTokensCall, CountTokensDeployment};
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::types::ModelDeployment;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ProviderIdentity, ResolutionRequest, resolve};
@@ -17,10 +20,12 @@ use betterlite_openai::count_tokens::handler::CountTokensHandler as OpenAiHandle
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_vertex::google_token_counter::counter::StudioTokenCounter;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde_json::value::to_raw_value;
 
-use self::count::ProviderCounter;
+use self::count::{ProviderCounter, list_json};
 use self::vertex::VertexCounter;
 use super::metadata::MetadataState;
+use super::{TokenCountRequest, TokenCountResponse, UtilityRouteError, decode, internal};
 use crate::app::pass_through::ports::bedrock_model_info;
 use crate::state::ServerState;
 
@@ -29,6 +34,15 @@ pub(super) struct ProviderChoice {
     pub counter: Option<ProviderCounter>,
     pub model: Option<String>,
     pub provider: Option<String>,
+}
+
+impl ProviderChoice {
+    pub(super) fn vertex_settings(&mut self) -> Option<&mut VertexSettings> {
+        let Some(ProviderCounter::Vertex(vertex)) = &mut self.counter else {
+            return None;
+        };
+        Some(&mut vertex.counter.settings)
+    }
 }
 
 // providers.json registers these slugs, but litellm.types.utils.LlmProviders has no member for them
@@ -88,25 +102,26 @@ impl CounterParams for usize {
     }
 }
 
-impl CounterParams for &JsonObject {
+pub(super) struct SelectedDeployment<'row> {
+    pub(super) row: ModelDeployment,
+    pub(super) params: &'row JsonObject,
+}
+
+impl CounterParams for &SelectedDeployment<'_> {
     fn custom<'row>(&'row self, _state: &'row ServerState) -> Option<&'row str> {
-        text(self, "custom_llm_provider")
+        text(self.params, "custom_llm_provider")
     }
 
     fn vertex(self, state: &ServerState) -> VertexCounter {
         // Start with an unpinned counter. Only this call's settings receive the live pins.
         let mut vertex = VertexCounter::from_deployment(state, state.executor.deployments.len());
         let settings = &mut vertex.counter.settings;
-        let field = |key| text(self, key).filter(|value| !value.is_empty());
+        let field = |key| text(self.params, key).filter(|value| !value.is_empty());
         if let Some(project) = field("vertex_project").or_else(|| field("vertex_ai_project")) {
             settings.project = Some(project.to_owned());
         }
         if let Some(location) = field("vertex_location").or_else(|| field("vertex_ai_location")) {
             settings.location = Some(location.to_owned());
-        }
-        if let Some(value) = field("vertex_credentials").or_else(|| field("vertex_ai_credentials"))
-        {
-            settings.credentials = Some(ConfiguredCredentials::Text(SecretString::from(value)));
         }
         vertex
     }
@@ -230,5 +245,38 @@ fn anthropic_fallback(state: &ServerState, full: &str, model: Option<String>) ->
         )),
         model,
         provider: None,
+    }
+}
+
+impl SelectedDeployment<'_> {
+    pub(super) async fn count(
+        &self,
+        state: &ServerState,
+        counter: &ProviderCounter,
+        model_to_use: &str,
+        request: &TokenCountRequest,
+    ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
+        let ProviderCounter::Bedrock(bedrock) = counter else {
+            return counter.count(state, &self.row, model_to_use, request).await;
+        };
+        // Bedrock signs with the full parameter map, including the selected account and region.
+        let mut deployment = CountTokensDeployment::default();
+        for (name, value) in self.params {
+            let raw = to_raw_value(value).map_err(|error| internal(&error))?;
+            deployment.litellm_params.insert(name.clone(), raw);
+        }
+        let messages = list_json(request.messages.as_ref());
+        let tools = list_json(request.tools.as_ref());
+        let call = CountTokensCall {
+            deployment: Some(&deployment),
+            request_model: &request.model,
+            model_to_use,
+            messages: messages.as_ref(),
+            tools: tools.as_ref(),
+            system: request.system.as_ref(),
+            now: SystemTime::now(),
+        };
+        let response = Box::pin(bedrock.count_tokens(&call)).await;
+        response.as_ref().map(decode).transpose()
     }
 }

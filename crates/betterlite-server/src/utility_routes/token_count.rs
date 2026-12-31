@@ -4,7 +4,8 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::loader::parse_deployment;
-use betterlite_config::types::{Config, ModelDeployment};
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_config::types::Config;
 use betterlite_models::decisions::Json as ModelJson;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::model_catalog_lookup::alias::{AliasTarget, from_config};
@@ -20,7 +21,7 @@ use super::UtilityRouteError;
 use super::error_response;
 use super::internal;
 use super::local_count::count_local;
-use super::provider_counter::provider_token_counter;
+use super::provider_counter::{ProviderChoice, SelectedDeployment, provider_token_counter};
 use super::token_counter as route_token_counter;
 use crate::app::inference::router_calls::{load_credentials, router_calls};
 use crate::state::ServerState;
@@ -74,8 +75,7 @@ async fn provider_answer(
     request: &TokenCountRequest,
     model_to_use: &mut String,
 ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
-    let deployment = picked.provider_params(state)?;
-    let choice = provider_token_counter(state, &deployment, &picked.litellm_params);
+    let (deployment, choice) = picked.counter(state)?;
     if let Some(model) = choice.model {
         *model_to_use = model;
     }
@@ -85,7 +85,7 @@ async fn provider_answer(
     if !counter.should_use(choice.provider.as_deref()) {
         return Ok(None);
     }
-    let pending = counter.count(state, &deployment, model_to_use.as_str(), request);
+    let pending = deployment.count(state, counter, model_to_use, request);
     let Some(answer) = Box::pin(pending).await? else {
         return Ok(None);
     };
@@ -111,7 +111,7 @@ async fn provider_answer(
 }
 
 #[derive(Serialize)]
-struct Picked {
+pub(super) struct Picked {
     model_name: String,
     litellm_params: JsonObject,
     model_info: JsonObject,
@@ -126,7 +126,7 @@ fn selection_error(error: &RouterError) {
     );
 }
 
-async fn select(state: &ServerState, model: &str) -> Result<Picked, RouterError> {
+pub(super) async fn select(state: &ServerState, model: &str) -> Result<Picked, RouterError> {
     if state.shared.router.get().is_none() {
         return Err(RouterError::from("no router"));
     }
@@ -147,11 +147,51 @@ async fn select(state: &ServerState, model: &str) -> Result<Picked, RouterError>
 }
 
 impl Picked {
-    fn provider_params(&self, state: &ServerState) -> Result<ModelDeployment, UtilityRouteError> {
+    pub(super) fn counter(
+        &self,
+        state: &ServerState,
+    ) -> Result<(SelectedDeployment<'_>, ProviderChoice), UtilityRouteError> {
         let source =
             SecretString::from(serde_json::to_string(self).map_err(|error| internal(&error))?);
-        parse_deployment(source.expose_secret(), &state.shared.environment)
-            .map_err(|error| internal(&error))
+        let row = parse_deployment(source.expose_secret(), &state.shared.environment)
+            .map_err(|error| internal(&error))?;
+        let mut selected = SelectedDeployment {
+            row,
+            params: &self.litellm_params,
+        };
+        let mut choice = provider_token_counter(state, &selected.row, &selected);
+        if let Some(settings) = choice.vertex_settings()
+            && let Some(credentials) = self.vertex_credentials()?
+        {
+            settings.credentials = Some(credentials);
+        }
+        if choice.provider.as_deref() == Some("gemini")
+            && selected.row.litellm_params.api_key.is_none()
+        {
+            selected.row.litellm_params.api_key =
+                text(selected.params, "gemini_api_key").map(SecretString::from);
+        }
+        Ok((selected, choice))
+    }
+
+    fn vertex_credentials(&self) -> Result<Option<ConfiguredCredentials>, UtilityRouteError> {
+        for name in ["vertex_credentials", "vertex_ai_credentials"] {
+            let encoded = match self.litellm_params.get(name) {
+                None | Some(ModelJson::Null) => continue,
+                Some(ModelJson::Text(value)) if value.is_empty() => continue,
+                Some(ModelJson::Text(value)) => value.clone(),
+                Some(document @ ModelJson::Object(_)) => {
+                    serde_json::to_string(document).map_err(|error| internal(&error))?
+                }
+                Some(ModelJson::Bool(_) | ModelJson::Number(_) | ModelJson::List(_)) => {
+                    return Err(internal(&format!("{name} must be a document or string")));
+                }
+            };
+            return ConfiguredCredentials::from_text(encoded)
+                .map(Some)
+                .map_err(|error| internal(&error));
+        }
+        Ok(None)
     }
 }
 
