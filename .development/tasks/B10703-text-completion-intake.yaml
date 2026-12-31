@@ -37,6 +37,9 @@ description: |-
   parameters and headers survive for requests within the limits.
 scope:
   paths:
+    - "crates/betterlite-provider/src/azure_dispatch.rs"
+    - "crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway/params.rs"
     - "crates/betterlite-server/src/app/inference/router_completion/chat_target/tests/provenance.rs"
     - "crates/betterlite-server/src/app/inference/router_completion/chat_target/tests/**"
     - "crates/betterlite-server/src/virtual_key_auth/pipeline.rs"
