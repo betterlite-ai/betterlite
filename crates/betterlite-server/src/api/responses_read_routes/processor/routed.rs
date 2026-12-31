@@ -80,7 +80,6 @@ impl ServerProcessor {
     }
 }
 
-// the route's answer: the response, the delete result or the item list the router's call returned, with its hidden params
 fn provider_outcome(
     operation: ProviderOperation,
     outcome: MessagesOutcome,

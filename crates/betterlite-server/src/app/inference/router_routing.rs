@@ -49,7 +49,6 @@ const TABLE_CALL_TYPES: [(&str, &str); 5] = [
     ("amoderation", "moderation"),
 ];
 
-// the call type router.py registers a table route type under; None for a route the generic call serves
 #[must_use]
 pub fn table_call_type(route_type: &str) -> Option<&'static str> {
     TABLE_CALL_TYPES

@@ -72,7 +72,6 @@ pub(super) async fn provider_flow(
     .await
 }
 
-// the request data, the caller's key and the model the client named, once the body is read
 struct Prepared {
     data: JsonMap,
     parts: Parts,

@@ -89,7 +89,6 @@ impl ProviderCallFailure {
     }
 }
 
-// litellm.aget_responses and its siblings once a deployment is known; the router's executors run them
 pub(crate) struct ProviderCalls {
     client: ProxiedClient,
     pub(super) redactor: Arc<Redactor>,
@@ -123,7 +122,7 @@ impl ProviderCalls {
 
     pub(crate) async fn call(
         &self,
-        request: ProviderRequest,
+        request: ProviderRequest<'_>,
         deployment: &ChatDeployment,
     ) -> Result<ProviderReply, Box<ProviderCallFailure>> {
         match request.operation {

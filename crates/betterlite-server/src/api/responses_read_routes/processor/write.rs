@@ -21,7 +21,7 @@ use super::{
 
 pub(super) async fn write(
     calls: &ProviderCalls,
-    request: ProviderRequest,
+    request: ProviderRequest<'_>,
     deployment: &ChatDeployment,
 ) -> Result<ProviderReply, Box<ProviderCallFailure>> {
     let operation = lifecycle_operation(request.operation)?;
@@ -40,14 +40,14 @@ pub(super) async fn write(
         request_timeout: calls.request_timeout,
     };
     let call = write_call(&request.data, deployment, operation);
-    let mut logging = request.logging;
+    let logging = request.logging;
     let body = match operation {
         LifecycleOperation::Delete => lifecycle
-            .adelete_responses(&call, &mut logging, &env)
+            .adelete_responses(&call, &mut *logging, &env)
             .await
             .map(|result| (ProviderBody::Delete(result), AdditionalHeaders::new())),
         LifecycleOperation::Cancel => lifecycle
-            .acancel_responses(&call, &mut logging, &env)
+            .acancel_responses(&call, &mut *logging, &env)
             .await
             .map(|reply| {
                 let body = ProviderBody::Response(Box::new(reply.response));

@@ -191,7 +191,6 @@ fn answered(
     Ok((headers, Json(body)).into_response())
 }
 
-// the served deployment as the response's _hidden_params name it
 struct Served<'hidden> {
     model_id: Option<&'hidden str>,
     api_base: &'hidden str,

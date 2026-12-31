@@ -275,7 +275,7 @@ fn supplied_logging(call_id: &str) -> LoggingState {
     .unwrap()
 }
 
-// route_request's GET on the proxy's logging object; the call id _hidden_params names
+// route_request's GET on the proxy's logging object, whose pre_call log the provider call writes; the call id _hidden_params names
 async fn stamped_call_id(state: &Arc<ServerState>, args: &str) -> Option<String> {
     let logging = Arc::new(Mutex::new(supplied_logging("supplied-call")));
     let data = serde_json::from_str(args).unwrap();
@@ -288,6 +288,12 @@ async fn stamped_call_id(state: &Arc<ServerState>, args: &str) -> Option<String>
     ))
     .await
     .unwrap();
+    let logged = logging.lock().unwrap();
+    assert!(
+        logged.model_call_details.contains_key("additional_args"),
+        "the provider call logged on another object"
+    );
+    drop(logged);
     let MessagesOutcome::Message { hidden, .. } = outcome else {
         panic!("the read answered a stream");
     };

@@ -1,6 +1,7 @@
 mod moderation;
 pub(crate) mod route;
 
+use std::mem;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -20,6 +21,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, IdSource as _, WrapperClock as _};
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_container::stack::init;
@@ -72,7 +74,6 @@ pub(crate) fn responses_read_executors(
     Ok(executors)
 }
 
-// what every by-id and moderation executor shares: the deployment picker, update_response_metadata and the clock
 struct ExecutorParts {
     target: ChatTarget,
     metadata: AttemptMetadata,
@@ -80,7 +81,6 @@ struct ExecutorParts {
     redactor: Arc<Redactor>,
 }
 
-// the answer before update_response_metadata, with the deployment that served it and the provider's processed headers
 struct Answered<'call> {
     request: &'call GenericRequest,
     deployment: &'call ChatDeployment,
@@ -100,7 +100,7 @@ impl ExecutorParts {
         picked.map_err(|error| GenericError::from(error.class))
     }
 
-    // function_setup's logging object for the provider call; update_response_metadata reads the request's handle, which moderation's table call leaves None
+    // the logging object function_setup builds when the call was passed none
     fn logging(&self, request: &GenericRequest) -> Result<LoggingState, GenericError> {
         let args = &request.args;
         let call_id = args.get("litellm_call_id").and_then(Json::optional_str);
@@ -185,10 +185,16 @@ impl GenericCallExecutor for ReadExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let start = self.parts.runtime.now();
         let deployment = self.parts.deployment(&request.args)?;
+        let built = self.parts.logging(&request)?;
+        // function_setup reuses a passed litellm_logging_obj, so the provider call runs on the handle's state
+        let mut logging = match &request.logging {
+            Some(handle) => swapped(handle, built)?,
+            None => built,
+        };
         let provider = ProviderRequest {
             operation: self.operation,
             data: converted::<_, JsonMap>(&request.args).map_err(GenericError::from)?,
-            logging: self.parts.logging(&request)?,
+            logging: &mut logging,
             litellm_metadata: match request.args.get("litellm_metadata") {
                 Some(Json::Object(metadata)) => Some(metadata.clone()),
                 Some(
@@ -198,6 +204,9 @@ impl GenericCallExecutor for ReadExecutor {
             },
         };
         let reply = self.reads.call(provider, &deployment).await;
+        if let Some(handle) = &request.logging {
+            let _placeholder = swapped(handle, logging)?;
+        }
         let (body, additional_headers) = reply.map_err(|failure| failed(*failure))?;
         let converted_body = match body {
             ProviderBody::Response(response) => converted(&*response),
@@ -213,6 +222,14 @@ impl GenericCallExecutor for ReadExecutor {
         };
         Ok(self.parts.answered(answer).await)
     }
+}
+
+fn swapped(handle: &LoggingHandle, state: LoggingState) -> Result<LoggingState, GenericError> {
+    let mut held = handle
+        .state
+        .lock()
+        .map_err(|poisoned| GenericError::from(plain_error(&poisoned.to_string())))?;
+    Ok(mem::replace(&mut *held, state))
 }
 
 // the router sees the provider's exception with its class, so a class-specific retry policy applies

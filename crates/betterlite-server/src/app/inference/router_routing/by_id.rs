@@ -13,13 +13,16 @@ pub(super) async fn by_id_read(
     mut args: RequestMap,
     scope: &AttemptScope,
 ) -> Result<GenericOutcome, GenericError> {
+    let argument = |key: &str| {
+        GenericError::from(FailureCause::Argument {
+            key: key.to_owned(),
+            expected: "a string",
+        })
+    };
     // the table takes custom_llm_provider and client off the arguments and binds neither back for a by-id read
     let provider = args.shift_remove("custom_llm_provider");
     if !matches!(provider, None | Some(Json::Null | Json::Text(_))) {
-        return Err(GenericError::from(FailureCause::Argument {
-            key: String::from("custom_llm_provider"),
-            expected: "a string",
-        }));
+        return Err(argument("custom_llm_provider"));
     }
     args.shift_remove("client");
     let executor = call_types.executors.executor(call_type)?;
@@ -27,10 +30,7 @@ pub(super) async fn by_id_read(
         None | Some(Json::Null) => None,
         Some(Json::Text(id)) => get_model_id_from_response_id(Some(id)),
         Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            return Err(GenericError::from(FailureCause::Argument {
-                key: String::from("response_id"),
-                expected: "a string",
-            }));
+            return Err(argument("response_id"));
         }
     };
     if let Some(encoded) = model {

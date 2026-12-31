@@ -34,7 +34,7 @@ enum ReadCall {
 
 pub(super) async fn read(
     calls: &ProviderCalls,
-    request: ProviderRequest,
+    request: ProviderRequest<'_>,
     deployment: &ChatDeployment,
 ) -> Result<ProviderReply, Box<ProviderCallFailure>> {
     let call = match request.operation {
@@ -67,7 +67,7 @@ pub(super) async fn read(
 async fn run_read_call(
     lifecycle: ReadLifecycle,
     call: ReadCall,
-    mut logging: LoggingState,
+    logging: &mut LoggingState,
     provider: &str,
 ) -> Result<ProviderReply, Box<ProviderCallFailure>> {
     let failed = |error: Box<LifecycleFailure>| {
@@ -79,7 +79,7 @@ async fn run_read_call(
     };
     let env = ServerProcessor::env(&lifecycle.redactor);
     let log = LifecycleLog {
-        state: &mut logging,
+        state: logging,
         env,
     };
     match call {
@@ -122,7 +122,7 @@ fn read_lifecycle(calls: &ProviderCalls, deployment: &ChatDeployment) -> ReadLif
     }
 }
 
-fn read_identity(request: &ProviderRequest, deployment: &ChatDeployment) -> ReadIdentity {
+fn read_identity(request: &ProviderRequest<'_>, deployment: &ChatDeployment) -> ReadIdentity {
     let data = &request.data;
     ReadIdentity {
         response_id: text(data, "response_id").unwrap_or_default(),
@@ -139,7 +139,7 @@ fn read_identity(request: &ProviderRequest, deployment: &ChatDeployment) -> Read
 }
 
 fn input_items_call(
-    request: &ProviderRequest,
+    request: &ProviderRequest<'_>,
     deployment: &ChatDeployment,
 ) -> ResponsesInputItemsCall {
     let data = &request.data;

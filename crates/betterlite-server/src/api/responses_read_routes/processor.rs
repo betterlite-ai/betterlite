@@ -46,7 +46,6 @@ pub(crate) enum ProviderOperation {
 impl ProviderOperation {
     pub(crate) const ALL: [Self; 4] = [Self::Get, Self::Delete, Self::Cancel, Self::InputItems];
 
-    // the route type the endpoint hands route_request, which is also the router's call type
     pub(crate) const fn route_type(self) -> RouteType {
         match self {
             Self::Get => RouteType::GetResponses,
@@ -57,10 +56,10 @@ impl ProviderOperation {
     }
 }
 
-pub(crate) struct ProviderRequest {
+pub(crate) struct ProviderRequest<'call> {
     pub(crate) operation: ProviderOperation,
     pub(crate) data: JsonMap,
-    pub(crate) logging: LoggingState,
+    pub(crate) logging: &'call mut LoggingState,
     // the router's litellm_metadata, whose model_info.id the retrieved response's id is re-encoded with
     pub(crate) litellm_metadata: Option<IndexMap<String, Json>>,
 }
@@ -78,7 +77,6 @@ pub(crate) struct ProviderOutcome {
     pub(crate) body: ProviderBody,
     pub(crate) model_id: String,
     pub(crate) api_base: String,
-    // the answer's _hidden_params, which get_custom_headers reads
     pub(crate) hidden: JsonMap,
 }
 
@@ -132,7 +130,6 @@ impl ProviderFailure {
 
 #[async_trait]
 pub(crate) trait ResponsesProcessor: Send + Sync {
-    // the provider's answer, or the route's failure answer
     async fn invoke(
         &self,
         operation: ProviderOperation,
@@ -166,7 +163,6 @@ impl WriteClientSource for ProxiedSource {
     }
 }
 
-// the route's processor: route_request over the router's call types, a failure through _handle_llm_api_exception
 pub(crate) struct ServerProcessor {
     pub(crate) state: Arc<ServerState>,
 }
