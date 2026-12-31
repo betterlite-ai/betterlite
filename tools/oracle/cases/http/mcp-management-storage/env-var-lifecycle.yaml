@@ -1,0 +1,108 @@
+name: mcp-management-storage-env-var-lifecycle
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-env
+env:
+  PROXY_BASE_URL: https://gateway.example.test
+upstream: []
+database:
+  seed:
+    users: [{user_id: storage-env-user}]
+    keys:
+      - {token: sk-storage-env-user, user_id: storage-env-user, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &admin_json {authorization: Bearer sk-mcp-env, content-type: application/json}
+      body: &server
+        server_id: storage-env
+        server_name: storage_env
+        transport: http
+        url: http://127.0.0.1:9/mcp
+        auth_type: none
+        allow_all_keys: true
+        env_vars:
+          - {name: STORAGE_REGION, value: eu-test, scope: global}
+          - {name: STORAGE_TOKEN, scope: user, description: Personal storage token}
+        static_headers:
+          x-storage-region: "${STORAGE_REGION}"
+          x-storage-token: "${STORAGE_TOKEN}"
+    captures: [{name: created, source: {body: {pointer: /server_id}}}]
+    compare: &written
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Each database timestamps its own insert}
+        - {pointer: /updated_at, why: Each database timestamps its own write}
+
+  - request:
+      method: GET
+      path: /v1/mcp/server/storage-env
+      headers: &admin {authorization: Bearer sk-mcp-env}
+      body: null
+    captures: [{name: region, source: {body: {pointer: /env_vars/0/value}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: The row carries the local insert time}
+        - {pointer: /updated_at, why: The row carries the local write time}
+        - {pointer: /last_health_check, why: The proxies probe port 9 at different times}
+        - {pointer: /health_check_error, why: The clients describe a refused connection differently}
+
+  - request:
+      method: GET
+      path: /v1/mcp/server
+      headers: &user {authorization: Bearer sk-storage-env-user}
+      body: null
+    captures: [{name: visible, source: {body: {pointer: /0/server_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: The registry carries the local insert time}
+        - {pointer: /0/updated_at, why: The registry carries the local write time}
+
+  - request: {method: GET, path: "/v1/mcp/user-env-vars/status", headers: *user, body: null}
+    captures:
+      - {name: setup, source: {body: {pointer: /0/setup_url}}}
+      - {name: missing, source: {body: {pointer: /0/required/0/name}}}
+    compare: &full {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+
+  - request:
+      method: POST
+      path: /v1/mcp/server/storage-env/user-env-vars
+      headers: {authorization: Bearer sk-storage-env-user, content-type: application/json}
+      body: {values: {STORAGE_TOKEN: token-one}}
+    captures: [{name: saved, source: {body: {pointer: /required/0/name}}}]
+    compare: *full
+
+  - request: {method: GET, path: "/v1/mcp/server/storage-env/user-env-vars", headers: *user, body: null}
+    compare: *full
+
+  - request: {method: GET, path: "/v1/mcp/user-env-vars/status", headers: *user, body: null}
+    compare: *full
+
+  - request: {method: DELETE, path: "/v1/mcp/server/storage-env", headers: *admin, body: null}
+    compare: *full
+
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin_json
+      body: *server
+    captures: [{name: recreated, source: {body: {pointer: /server_id}}}]
+    compare: *written
+
+  - request: {method: GET, path: "/v1/mcp/server/storage-env/user-env-vars", headers: *user, body: null}
+    captures: [{name: reset, source: {body: {pointer: /required/0/name}}}]
+    compare: *full
+
+  - request: {method: GET, path: "/v1/mcp/user-env-vars/status", headers: *user, body: null}
+    captures: [{name: listed_again, source: {body: {pointer: /0/required/0/name}}}]
+    compare: *full
