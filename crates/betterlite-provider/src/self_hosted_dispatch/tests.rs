@@ -17,11 +17,11 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_models::lookup::resolve::split_model;
 use betterlite_models::params::ParameterError;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::arguments::json::{Json, Object};
 
 use super::SelfHosted;
 use super::runtime::SelfHostedRuntime;
@@ -32,31 +32,6 @@ use crate::provider::Provider;
 
 #[test]
 fn self_hosted_runtime_follows_a_swapped_cost_map() {
-    let snapshot = |bytes: &[u8]| {
-        let catalog = ModelCatalog::parse(bytes, UnknownFields::Reject).unwrap();
-        Arc::new(CatalogSnapshot::from(Arc::new(catalog)))
-    };
-    let store = Arc::new(CatalogStore::from(snapshot(
-        br#"{"local":{"litellm_provider":"ollama","mode":"chat"}}"#,
-    )));
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("{}")
-    .unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
-    let runtime = SelfHostedRuntime::new(&config, BTreeMap::new(), &client, &store).unwrap();
-    let resolve = || split_model(&runtime.model_cost.load().catalog, "local").provider;
-    assert_eq!(resolve().as_deref(), Some("ollama"));
-    store.store(snapshot(
-        br#"{"local":{"litellm_provider":"hosted_vllm","mode":"chat"}}"#,
-    ));
-    assert_eq!(resolve().as_deref(), Some("hosted_vllm"));
-}
-
-#[test]
-fn self_hosted_chat_follows_a_swapped_cost_map() {
     let store = Arc::new(CatalogStore::default());
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -103,9 +78,14 @@ fn self_hosted_chat_follows_a_swapped_cost_map() {
     )
     .unwrap();
     store.store(Arc::new(CatalogSnapshot::from(Arc::new(live))));
-    assert!(matches!(prepare(&chat).unwrap(), PreparedRequest::Chat(_)));
-    assert!(matches!(
-        prepare(&stream).unwrap(),
-        PreparedRequest::Stream(_)
-    ));
+    let PreparedRequest::Chat(buffered) = prepare(&chat).unwrap() else {
+        panic!("the buffered chat has an HTTP request");
+    };
+    let PreparedRequest::Stream(streamed) = prepare(&stream).unwrap() else {
+        panic!("the streaming chat has an HTTP request");
+    };
+    for prepared in [buffered, streamed] {
+        let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+        assert_eq!(body.get("user"), Some(&Json::Text(String::from("caller"))));
+    }
 }

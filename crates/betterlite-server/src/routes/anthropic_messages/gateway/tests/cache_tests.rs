@@ -17,7 +17,10 @@ use serde_json::json;
 
 use super::super::GatewayRouterMessages;
 use super::super::cache::GatewayCache;
-use super::{GatewayMessagesDispatch, MESSAGE, answering, clock, load, no_interceptors, object};
+use super::{
+    GatewayMessagesDispatch, MESSAGE, answer_of, answering, anthropic_config, clock, error_of,
+    load, no_interceptors, object, raw_snapshot, text_of,
+};
 use crate::app::inference::router_completion::proxy_seam;
 use crate::routes::anthropic_messages::dispatch_and_routing;
 use crate::routes::tests::{state_for, state_in};
@@ -268,4 +271,26 @@ async fn messages_reuses_the_runtime_catalog_and_pins_cache_facts_during_a_call(
     );
     assert!(cache_control_marks(&before.cache).contains("cache_control"));
     assert!(!cache_control_marks(&after.cache).contains("cache_control"));
+}
+
+#[tokio::test]
+async fn packaged_sampling_follows_a_swapped_cost_map() {
+    let upstream = answering(MESSAGE);
+    let base = format!("http://{}", upstream.address);
+    let state = state_for(&anthropic_config(&base));
+    let store = &state.shared.model_cost;
+    store.store(raw_snapshot(
+        br#"{"claude-sonnet-5-5":{"supports_sampling_params":true}}"#,
+    ));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = object(&format!(
+        r#"{{"model":"anthropic/claude-sonnet-5-5","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"{base}","api_key":"sk-upstream","temperature":0}}"#
+    ));
+    let first = dispatch.dispatch(data.clone(), None).await.unwrap();
+    assert_eq!(text_of(&answer_of(first)), Some("hello"));
+    assert!(upstream.finish().unwrap().body.contains("temperature"));
+    store.store(raw_snapshot(br#"{"claude-sonnet-5-5":{"mode":"chat"}}"#));
+    let error = error_of(dispatch.dispatch(data, None).await);
+    assert_eq!(error.status(), 400);
+    assert!(error.to_string().contains("temperature"));
 }

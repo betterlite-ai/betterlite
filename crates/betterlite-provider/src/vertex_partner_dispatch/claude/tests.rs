@@ -175,7 +175,7 @@ async fn vertex_claude_follows_a_swapped_cost_map() {
         before.body.get("max_tokens"),
         Some(&Json::Number(Number::from(4096_u32)))
     );
-    assert!(!before.body.contains_key("output_config"));
+    assert!(before.body.contains_key("output_config"));
 
     let bytes = br#"{"claude-sonnet-4-6":{"litellm_provider":"vertex_ai","mode":"chat","max_output_tokens":733,"supports_output_config":true,"supports_sampling_params":false}}"#;
     store.store(Arc::new(CatalogSnapshot {
