@@ -1,6 +1,3 @@
-use std::collections::BTreeMap;
-
-use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::request::{EmbeddingRow, passthrough_headers};
@@ -9,7 +6,6 @@ use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::azure_dispatch::{call_environment::PrepareWithSecrets as _, prepare_with_deployment};
-use crate::embedding_rerank_providers::{Common, embedding};
 use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::body::authorization_value;
@@ -150,7 +146,7 @@ impl Transport {
 
     pub async fn prepare(
         self,
-        (provider, slug): (&Provider, &str),
+        provider: &Provider,
         operation: &OperationRequest,
         deployment: &mut Deployment,
         catalog: &CatalogCapabilities,
@@ -158,48 +154,10 @@ impl Transport {
         if let Provider::Azure(adapter) = provider {
             return prepare_with_deployment(adapter, operation, deployment, self).await;
         }
-        if let Ok(id @ (ProviderId::Cohere | ProviderId::CohereChat)) = slug.parse()
-            && let OperationRequest::Embedding(input) = operation
-        {
-            provider.credentials(operation, deployment).await?;
-            return self.cohere(id, &input.request, deployment);
-        }
         let prepared = provider
             .prepare_with_secrets(operation, deployment, catalog)
             .await?;
         self.apply(prepared)
-    }
-
-    // Cohere consumes the headers while building its own request, before the HTTP call is sealed.
-    fn cohere(
-        &self,
-        provider: ProviderId,
-        request: &EmbeddingRequest,
-        deployment: &Deployment,
-    ) -> Result<PreparedRequest, OperationError> {
-        let runtime =
-            deployment
-                .regional
-                .as_ref()
-                .ok_or_else(|| OperationError::UnavailableAdapter {
-                    provider: provider.to_string(),
-                })?;
-        let settings = &runtime.embedding_rerank;
-        let common = Common {
-            provider,
-            model: &deployment.model,
-            api_key: deployment.api_key.as_ref(),
-            api_base: Some(deployment.api_base.as_str()).filter(|base| !base.is_empty()),
-            headers: Some(&self.headers),
-            extra_headers: &Headers::new(),
-            settings: &settings.provider,
-            host: &settings.host,
-            environment: &BTreeMap::new(),
-            timeout: deployment.timeout,
-        };
-        Ok(PreparedRequest::EmbeddingRerank(embedding::prepare(
-            &common, request,
-        )?))
     }
 
     // main.py hands the OpenAI SDK the headers with extra_headers merged over them, which replace the SDK's own
@@ -208,6 +166,8 @@ impl Transport {
             insert_headers(&mut chat.http.headers, Some(&self.headers))?;
         } else if let PreparedRequest::HostedPlatform(hosted) = &mut prepared {
             insert_headers(&mut hosted.chat.http.headers, Some(&self.headers))?;
+        } else if let PreparedRequest::EmbeddingRerank(call) = &mut prepared {
+            call.apply_headers(&self.headers)?;
         }
         Ok(prepared)
     }

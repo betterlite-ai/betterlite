@@ -5,6 +5,7 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -12,6 +13,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::request::EmbeddingRow;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
@@ -22,10 +24,11 @@ use tokio::runtime::Builder as RuntimeBuilder;
 use url::Url;
 
 use crate::compatible_providers::Compatible;
+use crate::embedding_rerank_providers::EmbeddingRerank;
 use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::openai_dispatch::OpenAi;
 use crate::openai_dispatch::headers::Transport;
-use crate::operation::embedding::checked_request;
+use crate::operation::embedding::{checked_request, merged_request};
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult,
@@ -567,6 +570,73 @@ fn the_transport_headers_reach_the_prepared_embedding() {
         header(&embedding.http.headers, "authorization"),
         Some("Bearer configured-key")
     );
+}
+
+#[rstest]
+#[case::cohere("cohere", "embed-v4.0", true)]
+#[case::cohere_chat("cohere_chat", "embed-v4.0", true)]
+#[case::voyage_ignores_caller_headers("voyage", "voyage-3", false)]
+#[tokio::test]
+async fn embedding_adapter_redacts_credentials_in_prepared_and_http_request_logs(
+    #[case] slug: &str,
+    #[case] model: &str,
+    #[case] forwarded: bool,
+) {
+    let adapter = EmbeddingRerank::from_slug(slug).unwrap();
+    let provider = Provider::EmbeddingRerank(adapter);
+    let mut entry = regional_deployment(None);
+    model.clone_into(&mut entry.model);
+    let given = EmbeddingRequest::parse(
+        br#"{"input":"hi","headers":{"x-api-key":"caller-secret","X-Auth-Token":"caller-token","x-trace":"visible"}}"#,
+    )
+    .unwrap();
+    let (merged, transport) = merged_request(&given, EmbeddingRow::default()).unwrap();
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: entry.model.clone(),
+        request: checked_request(&merged, slug, &entry).unwrap(),
+    }));
+    let prepared = transport
+        .prepare(&provider, &operation, &mut entry, &catalog())
+        .await
+        .unwrap();
+    let PreparedRequest::EmbeddingRerank(call) = prepared else {
+        panic!("expected an embedding family request");
+    };
+    let debug = format!("{call:?}");
+    assert!(!debug.contains("headers"));
+    assert!(!debug.contains("x-trace"));
+    check_embedding_log(&debug, OutboundRequest::from(&call), forwarded);
+}
+
+fn check_embedding_log(debug: &str, outbound: OutboundRequest, forwarded: bool) {
+    assert_eq!(
+        header(&outbound.headers, "x-api-key"),
+        forwarded.then_some("caller-secret")
+    );
+    assert_eq!(
+        header(&outbound.headers, "x-auth-token"),
+        forwarded.then_some("caller-token")
+    );
+    assert!(
+        outbound
+            .headers
+            .get("authorization")
+            .unwrap()
+            .is_sensitive()
+    );
+    if forwarded {
+        assert!(outbound.headers.get("x-api-key").unwrap().is_sensitive());
+        assert!(outbound.headers.get("x-auth-token").unwrap().is_sensitive());
+    }
+    let log = format!("{outbound:?}");
+    assert_eq!(log.contains("visible"), forwarded);
+    let http = outbound.into_http().unwrap();
+    let body = String::from_utf8_lossy(http.body());
+    assert!(!body.contains("headers"));
+    let messages = format!("{debug} {log} {http:?} {body}");
+    assert!(!messages.contains("configured-key"));
+    assert!(!messages.contains("caller-secret"));
+    assert!(!messages.contains("caller-token"));
 }
 
 fn answer(status: u16, body: &str) -> Upstream {

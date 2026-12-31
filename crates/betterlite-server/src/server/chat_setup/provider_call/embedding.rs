@@ -160,10 +160,9 @@ pub(crate) async fn provider_embedding_with(
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     }
     let (checked, transport) = embedding_operation(deployment, &inputs, request, row, false)?;
-    let adapter = (&provider, Provider::slug(deployment));
     let operation = OperationRequest::Embedding(Box::new(checked));
     let prepared = transport
-        .prepare(adapter, &operation, &mut inputs, &executor.catalog)
+        .prepare(&provider, &operation, &mut inputs, &executor.catalog)
         .await
         .map_err(embedding_error)?;
     let started = Instant::now();
