@@ -1,8 +1,8 @@
-use betterlite_config::sections::compatible_image_credentials::Host;
 use betterlite_core::api::image_generation_call::error::{provider_failure, value_failure};
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
 use betterlite_error::dispatch::RawException;
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams, ImageResponse};
+use betterlite_openai::compatible_image_hosts::Host;
 use betterlite_openai::compatible_image_hosts::credentials::{complete_url, validate_environment};
 use betterlite_openai::compatible_image_hosts::error::{
     CompatibleImageReplyError, ImageCredentialError, ImageOptionError,

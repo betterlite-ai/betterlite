@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::sections::compatible_image_credentials::Host;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_openai::api::image_contracts::records::{
     ImageData, ImageHeaders, ImageHttpResponse, ImageParams, ImageResponse,
 };
+use betterlite_openai::compatible_image_hosts::Host;
 use betterlite_openai::compatible_image_hosts::credentials::{complete_url, validate_environment};
 use betterlite_openai::compatible_image_hosts::options::{
     map_openai_params, request_body, supported_params,

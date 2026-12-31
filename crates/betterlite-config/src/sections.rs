@@ -125,7 +125,6 @@ pub mod cloud_storage;
 pub mod code_interpreter_interception;
 pub mod codestral_credentials;
 pub mod cohere_rerank_settings;
-pub mod compatible_image_credentials;
 pub mod compatible_provider_settings;
 pub mod compatible_providers_m_z;
 pub mod complexity_adaptive_placement;

@@ -5,7 +5,13 @@ pub mod pricing;
 pub mod reply;
 mod tests;
 
-use betterlite_config::sections::compatible_image_credentials::Host;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub enum Host {
+    #[serde(rename = "aiml")]
+    Aiml,
+    #[serde(rename = "cometapi")]
+    CometApi,
+}
 
 pub const AIML_DEFAULT_API_BASE: &str = "https://api.aimlapi.com";
 pub const COMETAPI_DEFAULT_API_BASE: &str = "https://api.cometapi.com";
