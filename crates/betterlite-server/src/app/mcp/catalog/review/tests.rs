@@ -196,14 +196,16 @@ async fn literal_routes_preserve_server_ids(#[case] method: &str, #[case] id: &s
 }
 
 #[tokio::test]
-async fn access_groups_do_not_depend_on_secret_decryption() {
+async fn access_groups_ignore_transport_and_secret_decoding() {
     let db = AgentDatabase::start().await;
     db.run(
         r#"INSERT INTO "LiteLLM_MCPServerTable"
-           (server_id, server_name, url, mcp_access_groups, static_headers, approval_status)
-           VALUES ('one', 'one', 'https://one.test', ARRAY['public'], '{}', 'active'),
-                  ('two', 'two', 'https://two.test', ARRAY['staff'], '"unreadable-ciphertext"', 'active'),
-                  ('three', 'three', 'https://three.test', ARRAY['draft','public'], '{}', 'draft')"#,
+           (server_id, server_name, url, mcp_access_groups, static_headers, approval_status, transport)
+           VALUES ('one', 'one', 'https://one.test', ARRAY['public'], '{}', 'active', 'http'),
+                  ('two', 'two', 'https://two.test', ARRAY['staff'], '"unreadable-ciphertext"', 'active', 'sse'),
+                  ('three', 'three', 'https://three.test', ARRAY['draft','public'], '{}', 'draft', 'http'),
+                  ('four', 'four', 'https://four.test', ARRAY['future'], '{}', 'active', 'unknown'),
+                  ('five', 'five', 'https://five.test', NULL, '{}', 'active', 'http')"#,
     )
     .await;
     let state = database_state(&db);
@@ -220,7 +222,10 @@ async fn access_groups_do_not_depend_on_secret_decryption() {
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 1024).await.unwrap();
-    assert_eq!(&*body, br#"{"access_groups":["draft","public","staff"]}"#);
+    assert_eq!(
+        &*body,
+        br#"{"access_groups":["draft","future","public","staff"]}"#
+    );
     db.close().await;
 }
 
@@ -364,8 +369,8 @@ async fn registration_approval_evicts_the_submitters_cached_ids() {
     let summary = catalog.get_mcp_submissions().await.unwrap();
     assert_eq!(summary.pending_review, 1);
     assert_eq!(summary.items.first().unwrap().server_id, "docs");
-    let tables = catalog.server_tables().await.unwrap();
-    assert_eq!(tables.first().unwrap().server_id, "docs");
+    let stored = catalog.server("docs").await.unwrap().unwrap();
+    assert_eq!(stored.server_id, "docs");
     assert!(catalog.server_by_id("docs").await.is_none());
     assert_eq!(
         cache.get(key).await.unwrap(),

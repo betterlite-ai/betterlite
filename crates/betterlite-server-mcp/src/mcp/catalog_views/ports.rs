@@ -41,9 +41,9 @@ pub trait CatalogHealth: Send + Sync {
     async fn add_server(&self, server: &McpServerTable) -> Result<(), MutationError>;
 }
 
-// B4711's server table handle: the plain find-many, the row read, and one batched credential query
 #[async_trait]
 pub trait CatalogDatabase: Send + Sync {
+    // Only mcp_access_groups is populated so unknown server formats still contribute their groups.
     async fn server_tables(&self) -> Result<Vec<McpServerTable>, McpTableError>;
 
     async fn server(&self, server_id: &str) -> Result<Option<McpServerTable>, McpTableError>;

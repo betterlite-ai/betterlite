@@ -12,6 +12,7 @@ use betterlite_db::mcp::table_access::types::{MCPSubmissionsSummary, McpTableErr
 use betterlite_db::mcp::table_access::user_tables::db_find_user_credential_rows;
 use betterlite_db::mcp_stored_contracts::PinnedMCPTool;
 use betterlite_db::postgres_store::errors::{DbError, backend};
+use betterlite_mcp::registry::table::EMPTY_ROW;
 use betterlite_mcp::server_payload::request::NewMCPServerRequest;
 use betterlite_server_mcp::mcp::catalog_views::ports::CatalogDatabase;
 use betterlite_server_mcp::mcp::server_writes::{CreatedServer, ServerWriteError};
@@ -39,22 +40,21 @@ impl Catalog {
 #[async_trait]
 impl CatalogDatabase for Catalog {
     async fn server_tables(&self) -> Result<Vec<McpServerTable>, McpTableError> {
-        // Project only groups and the required server fields so unreadable secrets cannot hide groups.
+        // The group union must work even for rows this version cannot load as servers.
         let client = self.table()?.reader().session().await?;
         let rows = client
             .query(
-                r#"SELECT row_to_json(projected)::text FROM (
-                    SELECT server_id, transport, COALESCE(mcp_access_groups, '{}') AS mcp_access_groups
-                    FROM "LiteLLM_MCPServerTable"
-                ) AS projected"#,
+                r#"SELECT COALESCE(mcp_access_groups, '{}') FROM "LiteLLM_MCPServerTable""#,
                 &[],
             )
             .await
             .map_err(backend)?;
         let mut servers = Vec::with_capacity(rows.len());
         for row in &rows {
-            let projected: &str = row.try_get(0).map_err(backend)?;
-            servers.push(serde_json::from_str(projected).map_err(McpTableError::Json)?);
+            servers.push(McpServerTable {
+                mcp_access_groups: row.try_get(0).map_err(backend)?,
+                ..EMPTY_ROW
+            });
         }
         Ok(servers)
     }
