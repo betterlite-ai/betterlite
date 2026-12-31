@@ -47,8 +47,8 @@ async fn azure_drops_text_extras_before_merging_the_body() {
     let (result, _test) =
         text_exchange("stepped", "azure/chat-up", &extra, body, HOSTED_CHAT_REPLY).await;
     let payload = sent_json(result);
-    assert_eq!(payload["best_of"], 2);
-    assert_eq!(payload["logprobs"], 3);
+    assert_eq!(payload["best_of"], 2_i64);
+    assert_eq!(payload["logprobs"], 3_i64);
     assert_eq!(payload["guided_json"]["type"], "object");
     assert!(payload["guided_json"].get("description").is_none());
     for key in [

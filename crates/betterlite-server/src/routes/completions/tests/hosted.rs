@@ -703,7 +703,7 @@ async fn named_text_drops(#[case] drops: &str, #[case] details: &str) {
     let (result, _test) =
         text_exchange("stepped", TEXT_OPENAI, extra, &body, HOSTED_TEXT_REPLY).await;
     let payload = sent_json(result);
-    assert_eq!(payload["best_of"], 2);
+    assert_eq!(payload["best_of"], 2_i64);
     assert!(payload.get("echo").is_none(), "{payload}");
     assert!(payload.get("additional_drop_params").is_none(), "{payload}");
     let expected: JsonValue = serde_json::from_str(details).unwrap();
@@ -830,7 +830,7 @@ async fn nvidia_preserves_mapped_values_and_omits_unsupplied_names() {
     let body = r#"{"model":"routed","prompt":"hello","max_tokens":5,"max_completion_tokens":9}"#;
     let (result, _test) = text_exchange("stepped", model, extra, body, HOSTED_CHAT_REPLY).await;
     let payload = sent_json(result);
-    assert_eq!(payload["max_tokens"], 9, "{payload}");
+    assert_eq!(payload["max_tokens"], 9_i64, "{payload}");
     assert!(payload.get("max_completion_tokens").is_none(), "{payload}");
     assert!(payload.get("verbosity").is_none(), "{payload}");
 }
