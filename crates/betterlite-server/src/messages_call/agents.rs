@@ -26,11 +26,13 @@ use crate::app::agents::services::AgentServices;
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::sdk_hooks::messages::status_class;
 use crate::registry_read_through::lookup::get_agent_with_read_through;
+use crate::spend::estimates::counter::TokenizerCounter;
 
 mod completion;
 
 pub struct AgentRoute {
     pub(crate) client: ProxiedClient,
+    pub(crate) counter: Option<TokenizerCounter>,
     pub(crate) services: Arc<AgentServices>,
     pub(crate) caller: Arc<UserAPIKeyAuth>,
 }
@@ -55,19 +57,19 @@ impl AgentLookup for AgentBridge<'_> {
     async fn get(&self, id_or_name: &str) -> Result<Option<AgentResponse>, Self::Failure> {
         let reads = &self.route.services.access_groups;
         let found = get_agent_with_read_through(reads, &reads.read_through, id_or_name).await;
-        found
-            .map(|mut agent| {
-                self.params
-                    .get_or_init(|| agent.litellm_params.unwrap_or_default());
-                agent.agent_card_params.retain(|name, _| name == "url");
-                transcode(&Destination {
-                    agent_id: agent.agent_id,
-                    agent_name: agent.agent_name,
-                    identity_managed: agent.identity_managed,
-                    agent_card_params: agent.agent_card_params,
-                })
-            })
-            .transpose()
+        let Some(mut agent) = found else {
+            return Ok(None);
+        };
+        self.params
+            .get_or_init(|| agent.litellm_params.unwrap_or_default());
+        agent.agent_card_params.retain(|name, _| name == "url");
+        transcode(&Destination {
+            agent_id: agent.agent_id,
+            agent_name: agent.agent_name,
+            identity_managed: agent.identity_managed,
+            agent_card_params: agent.agent_card_params,
+        })
+        .map(Some)
     }
 }
 
@@ -87,7 +89,7 @@ impl CompletionBridge for AgentBridge<'_> {
     type Output = Result<MessagesOutcome, MessagesCallError>;
 
     async fn call(&self, _route_type: &str, data: JsonObject) -> Self::Output {
-        let reply = completion::complete(&self.route.client, self.params.get(), data).await;
+        let reply = completion::complete(self.route, self.params.get(), data).await;
         reply.map_err(|error| {
             let message = error.to_string();
             let class =

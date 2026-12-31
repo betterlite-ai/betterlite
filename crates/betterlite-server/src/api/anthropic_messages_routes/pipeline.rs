@@ -6,6 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_tokenizer::count::Counter;
 use chrono::{DateTime, FixedOffset};
 use futures_util::future::try_join;
 
@@ -25,6 +26,7 @@ use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::router_views::RouterViews;
+use crate::spend::estimates::counter::TokenizerCounter;
 use crate::sse_error_frames::SseFailure;
 
 mod answers;
@@ -85,8 +87,10 @@ impl MessagesPipeline {
             });
         let request_value = JsonValue::Object(data.clone());
         let (routing, mut steps) = self.call_steps();
+        let tokenizer = parts.extensions.get::<Arc<Counter>>().cloned();
         steps.agents = Some(AgentRoute {
             client: self.agent_client.clone(),
+            counter: tokenizer.map(|counter| TokenizerCounter { counter }),
             services: Arc::clone(&self.agents),
             caller: Arc::new(key.auth.clone()),
         });

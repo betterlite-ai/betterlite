@@ -1,16 +1,13 @@
 use std::collections::BTreeMap;
 
-use betterlite_a2a::a2a_text::{A2aResponse, A2aTextError, extract_text_from_a2a_response};
+use async_trait::async_trait;
 use betterlite_a2a::version_convert::JsonObject;
 use betterlite_core::api::messages_chat_output::{
-    error::ChatOutputError,
-    records::{ChoiceRecord, MessageRecord, ResponseRecord},
-    response::response_message,
+    error::ChatOutputError, response::response_message,
 };
 use betterlite_core::api::messages_fake_stream::{MessagesFakeStream, MessagesFakeStreamError};
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_http::proxy::{
-    ProxiedClient,
     outbound::{OutboundRequest, RequestBody},
     transport_error::TransportError,
 };
@@ -18,17 +15,19 @@ use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_prompts::{arguments::json::Object as Options, message_content::Message};
 use betterlite_provider::a2a_chat::{
-    MAX_TEXT_DEPTH,
-    error::A2aFailure,
+    error::{A2aError, A2aFailure},
+    reply::{ReplyInput, TokenCounter, transform_response},
     request::{transform_request, validate_environment},
 };
 use betterlite_provider::ollama_chat::ids::RandomIds;
+use betterlite_tokenizer::count::error::CountError;
 use http::Method;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use url::Url;
 
+use super::AgentRoute;
 use crate::app::inference::sdk_hooks::direct::streamed;
 use crate::messages_call::outcome::MessagesOutcome;
 
@@ -48,8 +47,8 @@ pub(super) enum AgentError {
     Transport(#[from] TransportError),
     #[error("the agent returned HTTP {0}")]
     Refused(u16),
-    #[error(transparent)]
-    Text(#[from] A2aTextError),
+    #[error("the A2A agent returned an invalid reply")]
+    Reply(#[from] A2aError),
     #[error(transparent)]
     Output(#[from] ChatOutputError),
     #[error(transparent)]
@@ -79,14 +78,28 @@ struct Settings {
     headers: BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
-struct Reply {
-    id: Option<String>,
-    error: Option<Box<RawValue>>,
+#[async_trait]
+impl TokenCounter for AgentRoute {
+    async fn count_messages(&self, model: &str, messages: &[Message]) -> Result<u64, CountError> {
+        let counter = self.counter.as_ref().ok_or(CountError::MissingInput)?;
+        let rows: Vec<_> = serde_json::to_vec(messages)
+            .and_then(|bytes| serde_json::from_slice(&bytes))
+            .map_err(|source| CountError::Json { source })?;
+        let count = counter
+            .count_tokens(model, None, Some(&rows), false)
+            .await?;
+        u64::try_from(count).map_err(|_| CountError::Overflow)
+    }
+
+    async fn count_response_tokens(&self, model: &str, text: &str) -> Result<u64, CountError> {
+        let counter = self.counter.as_ref().ok_or(CountError::MissingInput)?;
+        let count = counter.count_tokens(model, Some(text), None, true).await?;
+        u64::try_from(count).map_err(|_| CountError::Overflow)
+    }
 }
 
 pub(super) async fn complete(
-    client: &ProxiedClient,
+    route: &AgentRoute,
     params: Option<&BTreeMap<String, Box<RawValue>>>,
     data: JsonObject,
 ) -> Result<MessagesOutcome, AgentError> {
@@ -94,6 +107,7 @@ pub(super) async fn complete(
     let settings: Settings = transcode(&params)?;
     let headers = validate_environment(&settings.headers, settings.api_key.as_ref());
     let body = transform_request(&request.messages, &Options::new(), &RandomIds)?;
+    let client = &route.client;
     let upstream = client
         .send_buffered(OutboundRequest {
             method: Method::POST,
@@ -107,33 +121,15 @@ pub(super) async fn complete(
     if !(200..300).contains(&upstream.status) {
         return Err(AgentError::Refused(upstream.status));
     }
-    let reply: Reply = serde_json::from_slice(&upstream.body)?;
-    if reply.error.is_some() {
-        return Err(AgentError::Refused(502));
-    }
-    let response: A2aResponse = serde_json::from_slice(&upstream.body)?;
-    let text = extract_text_from_a2a_response(&response, MAX_TEXT_DEPTH)?;
-    answer_message(reply.id.unwrap_or(body.id), request, text)
-}
-
-fn answer_message(
-    id: String,
-    request: Request,
-    text: String,
-) -> Result<MessagesOutcome, AgentError> {
-    let record = ResponseRecord {
-        id,
-        model: request.model,
-        usage: None,
-        choices: vec![ChoiceRecord {
-            message: MessageRecord {
-                content: Some(text),
-                ..MessageRecord::default()
-            },
-            ..ChoiceRecord::default()
-        }],
+    let input = ReplyInput {
+        status: upstream.status,
+        headers: &BTreeMap::new(),
+        body: &upstream.body,
+        messages: &request.messages,
+        model: &request.model,
     };
-    let answer = response_message(&record, None, None)?;
+    let reply = transform_response(&input, &RandomIds, route).await?;
+    let answer = response_message(&transcode(&reply)?, None, None)?;
     let hidden = Object::new();
     if request.stream.unwrap_or(false) {
         let events = MessagesFakeStream::new(&transcode(&answer)?)?;

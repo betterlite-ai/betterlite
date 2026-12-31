@@ -105,8 +105,14 @@ async fn messages_registry_only_agent(#[case] stream: bool) {
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(text.contains("agent answer"), "{text}");
     assert_eq!(text.contains("message_stop"), stream);
+    if !stream {
+        let response: JsonValue = serde_json::from_str(&text).unwrap();
+        assert!(response["usage"]["input_tokens"].as_u64().unwrap() > 0);
+        assert!(response["usage"]["output_tokens"].as_u64().unwrap() > 0);
+    }
     let sent = upstream.finish().unwrap();
     assert!(sent.line.starts_with("POST /agent "));
+    assert!(sent.body.contains("message/send"));
     assert!(sent.head.contains("Bearer sk-registry"));
     assert!(sent.head.contains("x-agent: support"));
     assert!(sent.body.contains("user: hello"));
