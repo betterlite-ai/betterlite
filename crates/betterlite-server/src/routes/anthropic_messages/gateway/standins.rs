@@ -70,7 +70,13 @@ impl SummaryCompletion for GatewayCompletion<'_> {
             return completion.complete(call).await;
         };
         let started = summary::start(logging, &call, deployment, api_base, self.aliases);
-        let answer = completion.complete(call).await?;
+        let answer = match completion.complete(call).await {
+            Ok(answer) => answer,
+            Err(failure) => {
+                summary::log_failure(logging, started, &failure).await;
+                return Err(failure);
+            }
+        };
         if let Err(error) = started.and_then(|state| summary::log(&logging.success, state, &answer))
         {
             tracing::warn!(%error, "the compaction summary could not be logged");

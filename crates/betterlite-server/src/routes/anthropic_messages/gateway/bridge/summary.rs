@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use betterlite_core::api::summary_execution::completion::SummaryCall;
+use betterlite_core::api::summary_execution::completion::{SummaryCall, SummaryCallFailure};
 use betterlite_core::api::summary_execution::extract::{
     CompletionAnswer, CompletionChoice, ExtractionError, extract_usage,
 };
@@ -23,6 +23,7 @@ use serde_json::Number;
 use thiserror::Error;
 
 use super::logging::BridgeLogging;
+use crate::app::inference::failure_logging::call_exception;
 use crate::app::inference::success_logging::{SuccessExit, chat_reply};
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
@@ -167,4 +168,21 @@ pub(in super::super) fn log(
     let full = chat_reply(&serde_json::to_vec(&reply)?, answered_at)?;
     exit.log_full_reply(&Arc::new(Mutex::new(state)), full);
     Ok(())
+}
+
+// the summary's own acompletion logs its failure before the editor forwards the request uncompacted
+pub(in super::super) async fn log_failure(
+    logging: &BridgeLogging,
+    started: Result<LoggingState, SummaryLogError>,
+    failure: &SummaryCallFailure,
+) {
+    match started {
+        Ok(state) => {
+            let exception = call_exception(&failure.message, None, &[]);
+            logging
+                .log_failure(&Arc::new(Mutex::new(state)), exception)
+                .await;
+        }
+        Err(error) => tracing::warn!(%error, "the failed compaction summary could not be logged"),
+    }
 }

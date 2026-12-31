@@ -18,7 +18,9 @@ use super::super::{
     GatewayMessagesDispatch, GatewayParts, GatewayRouterMessages, GatewaySetupError, host, parts,
 };
 use super::logging::BridgeLogging;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
+use crate::server::ServerError;
 
 // The route and the router own the server logging wiring. The skills advisor borrows a bare state for unlogged subcalls.
 pub(crate) trait GatewayServer: Borrow<ServerState> {
@@ -72,8 +74,12 @@ impl GatewayParts {
             if let Some(state) = server.logging_server() {
                 let success = SuccessExit::for_server(state)
                     .map_err(|error| GatewaySetupError::Success(Box::new(error)))?;
+                let failure = FailureExit::for_server(state).map_err(|error| {
+                    GatewaySetupError::Success(Box::new(ServerError::from(error)))
+                })?;
                 polyfill.logging = Some(BridgeLogging {
                     success,
+                    failure: Arc::new(failure),
                     loggers: state.callback_loggers.resolver(),
                     redactor: Arc::clone(&state.redactor),
                     next_id: Uuid::new_v4,

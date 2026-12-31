@@ -11,6 +11,7 @@ use super::policies::{
 };
 use super::standins::GatewayCompletion;
 use super::{GatewayParts, render};
+use crate::app::inference::failure_logging::call_exception;
 use crate::messages_call::MessagesCallError;
 use async_trait::async_trait;
 use betterlite_anthropic::stream_state::state::UuidV4;
@@ -50,22 +51,26 @@ pub(super) async fn chat_entry(
     logging: Option<Arc<Mutex<LoggingState>>>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let (shared_chat, editor) = ports(parts)?;
+    let services = editor.completion.logging;
     let chat = GatewayChatCompletion {
         calls: Arc::clone(&shared_chat.calls),
         context: Some(ChatCallContext {
             api_key: call.api_key.clone(),
             logging: logging.map(|state| ChatLog {
                 state,
-                exit: editor
-                    .completion
-                    .logging
-                    .map(|services| services.success.clone()),
+                exit: services.map(|bridge| bridge.success.clone()),
+                failure: services.map(|bridge| Arc::clone(&bridge.failure)),
                 reply: Mutex::new(None),
             }),
         }),
     };
     let outcome = run_chat(parts, host, &call, &chat, &editor).await;
     if let Some(log) = chat.context.and_then(|context| context.logging) {
+        // the inner acompletion logs the failure on the shared logging object before it raises
+        if let (Err(error), Some(bridge)) = (&outcome, services) {
+            let exception = call_exception(&error.to_string(), Some(error.status()), &[]);
+            bridge.log_failure(&log.state, exception).await;
+        }
         log.finish();
     }
     outcome

@@ -1,0 +1,143 @@
+#![cfg(test)]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
+use futures_util::StreamExt as _;
+use rstest::rstest;
+
+use super::bridge_log::{fixture, streamed, summary_fixture};
+use super::{
+    COMPLETION, GatewayMessagesDispatch, answer_of, answering, anthropic_config, anthropic_request,
+    chat_config, clock, error_of, no_interceptors, object, openai_request, text_of,
+};
+use crate::api::anthropic_messages_routes::tests::support::{CALL_ID, logging_state};
+use crate::app::pass_through::routes::deps::runtime::shared_runtime;
+use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
+use crate::proxy_logging::failure_ports::tests::record_failures;
+use crate::routes::chat::call_hooks::tests::drain_tasks;
+use crate::routes::tests::state_for;
+
+const ANTHROPIC_ERROR: &str =
+    r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad input"}}"#;
+const OPENAI_ERROR: &str =
+    r#"{"error":{"message":"bad input","type":"invalid_request_error","param":null,"code":null}}"#;
+
+// the two frames a cut stream delivers before its connection drops short of the declared length
+const CUT_STREAM: &str = concat!(
+    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-3-haiku-20240307\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":7,\"output_tokens\":0}}}\n\n",
+    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+);
+
+fn rejecting(body: &str) -> Serving {
+    serve(
+        reply(
+            "400 Bad Request",
+            &[("content-type", "application/json")],
+            body,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+#[rstest]
+#[case::with_state(true)]
+#[case::without_state(false)]
+#[tokio::test]
+async fn gateway_failure_log_a_failed_native_call_logs_once_on_the_requests_state(
+    #[case] supplied: bool,
+) {
+    let upstream = rejecting(ANTHROPIC_ERROR);
+    let base = format!("http://{}", upstream.address);
+    let server = state_for(&anthropic_config(&base));
+    let seen = record_failures(&server);
+    let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
+    let state = supplied.then(|| Arc::new(Mutex::new(logging_state())));
+    let failure = error_of(dispatch.dispatch(anthropic_request(&base, ""), state).await);
+    assert_eq!(failure.status(), 400);
+    upstream.finish().unwrap();
+    drain_tasks(&server).await;
+    let expected = if supplied {
+        vec![Some(CALL_ID.to_owned())]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(seen.call_ids(), expected);
+}
+
+#[tokio::test]
+async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage() {
+    let cut = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 8192\r\nconnection: close\r\n\r\n{CUT_STREAM}"
+    );
+    let upstream = serve(cut.into_bytes(), Duration::ZERO).unwrap();
+    let base = format!("http://{}", upstream.address);
+    let server = state_for(&anthropic_config(&base));
+    let _runtime = shared_runtime(&server).unwrap();
+    let seen = record_failures(&server);
+    let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
+    let state = Some(Arc::new(Mutex::new(logging_state())));
+    let answer = dispatch
+        .dispatch(anthropic_request(&base, r#","stream":true"#), state)
+        .await
+        .unwrap();
+    let MessagesOutcome::Stream { mut source, .. } = answer else {
+        panic!("expected a stream");
+    };
+    while source.items.next().await.is_some() {}
+    upstream.finish().unwrap();
+    drain_tasks(&server).await;
+    assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+    // the message_start frame the client already saw carries seven input tokens
+    assert!(seen.total_tokens().iter().all(|total| *total >= 7_i64));
+}
+
+#[tokio::test]
+async fn gateway_failure_log_a_failed_bridged_call_logs_once_on_the_requests_state() {
+    let upstream = rejecting(OPENAI_ERROR);
+    let base = format!("http://{}/v1", upstream.address);
+    let run = fixture(&chat_config(&base));
+    let failure = error_of(
+        run.dispatch
+            .dispatch(openai_request(""), Some(Arc::clone(&run.state)))
+            .await,
+    );
+    assert_eq!(failure.status(), 400);
+    upstream.finish().unwrap();
+    assert!(run.logged().await.is_empty());
+    assert_eq!(run.failures.call_ids(), vec![Some(CALL_ID.to_owned())]);
+}
+
+#[tokio::test]
+async fn gateway_failure_log_a_bridged_stream_error_logs_once_on_the_requests_state() {
+    let (run, frames) = streamed("data: invalid\n\n", false).await;
+    assert!(frames.contains("event: error"), "{frames}");
+    assert!(run.logged().await.is_empty());
+    assert_eq!(run.failures.call_ids(), vec![Some(CALL_ID.to_owned())]);
+}
+
+#[tokio::test]
+async fn gateway_failure_log_a_failed_summary_logs_its_own_row_and_the_request_answers() {
+    let main = answering(COMPLETION);
+    let summary = rejecting(OPENAI_ERROR);
+    let base = format!("http://{}/v1", main.address);
+    let summary_base = format!("http://{}/v1", summary.address);
+    let run = summary_fixture(&base, &summary_base, Some(&summary_base), None);
+    let history = "hello world ".repeat(30_000);
+    let data = object(&format!(
+        r#"{{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{{"role":"user","content":"{history}"}}],"context_management":{{"edits":[{{"type":"compact_20260112","trigger":{{"type":"input_tokens","value":50000}}}}]}}}}"#
+    ));
+    let body = answer_of(run.send(data).await);
+    assert_eq!(text_of(&body), Some("bridged"));
+    main.finish().unwrap();
+    summary.finish().unwrap();
+    let rows = run.logged().await;
+    assert_eq!(rows.len(), 1);
+    let failed = run.failures.call_ids();
+    assert_eq!(failed.len(), 1);
+    assert_ne!(failed[0].as_deref(), Some(CALL_ID));
+    assert!(failed[0].is_some());
+}

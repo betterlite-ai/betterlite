@@ -51,6 +51,7 @@ mod bridge_log;
 mod cache_tests;
 mod chat_bridge_tests;
 mod copilot;
+mod failure_log;
 mod json_tail;
 mod live_keys;
 mod logging;

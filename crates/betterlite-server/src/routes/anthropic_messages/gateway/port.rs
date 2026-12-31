@@ -35,6 +35,7 @@ use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata}
 use super::{GatewayMessagesConfig, GatewayParts};
 use crate::state::shared::Shared;
 
+pub(super) mod failure;
 mod logging;
 mod prepare;
 pub(super) mod stream;
@@ -115,8 +116,8 @@ impl NativeRequest {
             native: &native_seams,
         }
         .dispatch::<GatewayMessagesConfig, Self>(input, self)
-        .await?;
-        Ok(answered.outcome)
+        .await;
+        failure::logged(self, parts, input, answered.map(|answer| answer.outcome)).await
     }
 
     async fn exchange(

@@ -2,20 +2,42 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
+use betterlite_logging::logging_failure::FailureReport;
+use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_redact::secret::Redactor;
 use uuid::Uuid;
 
 use super::super::host::{self, GatewayHost};
 use super::super::render;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::messages_call::MessagesCallError;
 
 pub(in super::super) struct BridgeLogging {
     pub(in super::super) success: SuccessExit,
+    // the wrapper's except branch: a failed call logs on the request's state, a failed summary on its own
+    pub(in super::super) failure: Arc<FailureExit>,
     pub(super) loggers: Arc<dyn LoggerResolver>,
     pub(super) redactor: Arc<Redactor>,
     pub(super) next_id: fn() -> Uuid,
+}
+
+impl BridgeLogging {
+    // the @client wrapper's except branch, with end_time the moment the call failed
+    pub(in super::super) async fn log_failure(
+        &self,
+        state: &Arc<Mutex<LoggingState>>,
+        exception: ExceptionFacts,
+    ) {
+        let report = FailureReport {
+            exception: Arc::new(exception),
+            traceback: String::new(),
+            start_time: None,
+            end_time: Some(self.success.handler.clock.now()),
+        };
+        self.failure.log_call(state, report).await;
+    }
 }
 
 pub(super) struct HandlerState<'request> {
@@ -55,6 +77,7 @@ impl Drop for HandlerState<'_> {
 pub(in super::super) struct ChatLog {
     pub(in super::super) state: Arc<Mutex<LoggingState>>,
     pub(in super::super) exit: Option<SuccessExit>,
+    pub(in super::super) failure: Option<Arc<FailureExit>>,
     pub(in super::super) reply: Mutex<Option<FullReply>>,
 }
 
