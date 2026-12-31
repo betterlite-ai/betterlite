@@ -8,6 +8,7 @@ use super::convert::MessagesAnswer;
 use super::error::native_error;
 use super::session::MessagesCore;
 use super::stream::NativeMessagesStream;
+use crate::user_secret_manager::session_lookup;
 
 // B6040 sends a file as bytes beside the payload, and an Anthropic messages body has no part for one.
 const UNSUPPORTED_FILES: &str = "the anthropic messages call has no place for a file";
@@ -23,8 +24,10 @@ impl NativeMessagesSession {
     #[new]
     #[cfg_attr(test, mutants::skip)]
     fn new(settings: &str) -> PyResult<Self> {
+        let mut core = MessagesCore::build(settings)?;
+        core.secrets.lookup = Arc::new(session_lookup());
         Ok(Self {
-            core: Arc::new(MessagesCore::build(settings)?),
+            core: Arc::new(core),
         })
     }
 

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
-use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::anthropic_credentials::Settings as CredentialSettings;
@@ -34,17 +34,22 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::host::{
     ANTHROPIC, AnthropicMessagesHost,
 };
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::completion::setup::outbound_client;
 
 use super::convert::{MessagesAnswer, SessionWire, answer_of, lend_credentials};
 use super::error::SessionError;
 
-// One Python messages session: the host every call of it sends with and the key the session lends.
+// One Python messages session: the host every call of it sends with, its secret reader and the key it lends.
 pub(crate) struct MessagesCore {
     pub(crate) host: AnthropicMessagesHost,
-    pub(crate) settings: AnthropicSettings,
+    // the router's executors build a core with no Python reader, so the native session swaps its reader in
+    pub(crate) secrets: LiveSecrets,
+    pub(crate) use_bearer_for_custom_base: bool,
     // the key the session settings name, lent to a call whose payload carries none
     api_key: Option<SecretString>,
 }
@@ -62,7 +67,11 @@ impl MessagesCore {
         let patterns = CandidatePatterns::new()?;
         let api_key = wire.api_key;
         Ok(Self {
-            settings: AnthropicSettings::from(&credentials),
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment.clone())),
+            },
+            use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
             host: AnthropicMessagesHost {
                 client,
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
