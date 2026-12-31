@@ -7,7 +7,7 @@ config: |
     public_model_groups_links:
       Docs: https://docs.example.test
       Status: {url: https://status.example.test, index: 2, owner: platform}
-env: {DOCS_TITLE: Acme Models}
+env: {}
 request: {method: GET, path: /public/model_hub/info, headers: {}, body: null}
 upstream: []
 compare:

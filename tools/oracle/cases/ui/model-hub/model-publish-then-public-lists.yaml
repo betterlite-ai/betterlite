@@ -12,7 +12,7 @@ config: |
       model_info: {id: hub-embed-id, mode: embedding, max_input_tokens: 4096}
     - model_name: hub-mini
       litellm_params: {model: openai/gpt-4o-mini, api_key: oracle-key}
-env: {STORE_MODEL_IN_DB: "True"}
+env: {ORACLE_CASE_GROUP: ui-model-hub-model-publish-then-public-lists, STORE_MODEL_IN_DB: "True"}
 upstream: []
 database:
   seed:

@@ -3,7 +3,7 @@
 name: ui-model-hub-skill-toggle-then-skill-hub
 config: |
   general_settings: {master_key: oracle-master}
-env: {}
+env: {ORACLE_CASE_GROUP: ui-model-hub-skill-toggle-then-skill-hub}
 upstream: []
 database:
   seed:

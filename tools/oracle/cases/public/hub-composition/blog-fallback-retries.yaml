@@ -5,7 +5,7 @@ config: |
     master_key: oracle-master
   litellm_settings:
     blog_posts_url: "{{upstream}}/blog/rss.xml"
-env: {}
+env: {ORACLE_CASE_GROUP: public-hub-composition-blog-fallback-retries}
 upstream:
   - {status: 503, headers: {content-type: text/plain}, body: unavailable}
   - status: 200

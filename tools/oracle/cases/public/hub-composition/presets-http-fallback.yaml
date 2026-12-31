@@ -5,7 +5,7 @@ config: |
     master_key: oracle-master
   litellm_settings:
     autorouter_presets_url: "{{upstream}}/presets.json"
-env: {}
+env: {ORACLE_CASE_GROUP: public-hub-composition-presets-http-fallback}
 request: {method: GET, path: /public/autorouter_presets, headers: {}, body: null}
 upstream:
   - {status: 503, headers: {content-type: text/plain}, body: unavailable}

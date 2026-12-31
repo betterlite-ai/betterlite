@@ -7,7 +7,7 @@ config: |
     - model_name: hub-chat
       litellm_params: {model: openai/gpt-4o, api_key: oracle-key}
       model_info: {id: hub-chat-id, mode: chat, max_input_tokens: 64000, max_output_tokens: 4096}
-env: {STORE_MODEL_IN_DB: "True"}
+env: {ORACLE_CASE_GROUP: ui-model-hub-useful-links-then-info, STORE_MODEL_IN_DB: "True"}
 upstream: []
 database:
   seed:
