@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::sync::Arc;
 
+use super::records::GENERAL_SETTINGS;
 use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
@@ -25,6 +26,7 @@ use betterlite_server_mcp::proxy_config_state::database::{
     ConfigStateDatabase, DatabaseConfigState, SectionWrite,
 };
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
+use deadpool_postgres::Client;
 
 use super::ports::{ConfigFieldRowError, ConfigFieldRows};
 use crate::config_param_cache::store::{
@@ -114,6 +116,7 @@ pub struct OwnedConfigDatabase {
 
 #[derive(Clone, Copy)]
 enum OwnedWrite<'write> {
+    Invalidate,
     Section(&'write SectionWrite),
     ConfigRows(&'write [(String, JsonValue)]),
     Environment {
@@ -141,6 +144,10 @@ impl OwnedConfigDatabase {
             invalidator: &invalidator,
         };
         match operation {
+            OwnedWrite::Invalidate => {
+                invalidator.invalidate_param(GENERAL_SETTINGS).await;
+                Ok(None)
+            }
             OwnedWrite::Section(write) => database.merge_section(write).await,
             OwnedWrite::ConfigRows(rows) => {
                 database.insert_config(rows).await?;
@@ -158,6 +165,20 @@ impl OwnedConfigDatabase {
 
 #[async_trait]
 impl ConfigStateDatabase for OwnedConfigDatabase {
+    async fn field_session(&self) -> Result<Option<Client>, ConfigStateError> {
+        self.store
+            .session()
+            .await
+            .map(Some)
+            .map_err(|source| ConfigStateError::Database { source })
+    }
+
+    async fn invalidate_general(&self) {
+        if let Err(error) = self.write(OwnedWrite::Invalidate).await {
+            tracing::error!(%error, "could not invalidate the general settings cache");
+        }
+    }
+
     fn seal_environment(
         &self,
         values: &BTreeMap<String, JsonValue>,
