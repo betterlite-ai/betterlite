@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod vector_read_calls;
+
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
