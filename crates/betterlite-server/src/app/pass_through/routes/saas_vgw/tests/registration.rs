@@ -12,7 +12,7 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use crate::app::pass_through::routes::deps::PassThroughState;
-use crate::app::pass_through::routes::saas_vgw::saas_deps;
+use crate::app::pass_through::routes::saas_vgw::saas_mount;
 use crate::passthrough_saas_routes::deps::ProviderCredentials as _;
 use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
@@ -26,6 +26,8 @@ const TINYFISH_LISTED: &str = "GET, POST";
 const FAL_NO_KEY: &str =
     "FAL_AI_API_KEY is not set and no fal_ai pass-through deployment credentials are configured";
 const TINYFISH_NO_KEY: &str = "TinyFish API key not found. Set the TINYFISH_API_KEY environment variable or add a deployment with use_in_pass_through: true.";
+const VAULT_RUN: &str =
+    r#"{"url": "https://example.com", "goal": "Read the account page.", "use_vault": true}"#;
 const FAL_PRICED: &str = "fal_ai/fal-ai/flux/schnell";
 const VLLM_BASE_MISSING: &str = "Provider vllm api base not found";
 
@@ -62,6 +64,7 @@ struct InternalFields {
 struct Reply {
     status: StatusCode,
     allow: Option<String>,
+    location: Option<String>,
     body: Vec<u8>,
 }
 
@@ -95,14 +98,19 @@ async fn set_secret(state: &ServerState, name: &str, value: &str) {
 async fn call(application: Router, request: Request<Body>) -> Reply {
     let response = application.oneshot(request).await.unwrap();
     let status = response.status();
-    let allow = response
-        .headers()
-        .get(header::ALLOW)
-        .map(|value| value.to_str().unwrap().to_owned());
+    let text = |name: header::HeaderName| {
+        response
+            .headers()
+            .get(name)
+            .map(|value| value.to_str().unwrap().to_owned())
+    };
+    let allow = text(header::ALLOW);
+    let location = text(header::LOCATION);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     Reply {
         status,
         allow,
+        location,
         body: body.to_vec(),
     }
 }
@@ -126,6 +134,12 @@ fn keyed(method: &str, path: &str) -> Request<Body> {
         .headers_mut()
         .insert(header::AUTHORIZATION, bearer);
     authenticated
+}
+
+fn vault_run() -> Request<Body> {
+    let mut built = keyed("POST", "/tinyfish/v1/automation/run");
+    *built.body_mut() = Body::from(VAULT_RUN);
+    built
 }
 
 fn detail(reply: &Reply) -> String {
@@ -282,23 +296,13 @@ async fn fal_prices_the_request_from_the_cost_service() {
 
 #[tokio::test]
 async fn deps_read_the_pass_through_state() {
-    let lookup = BTreeMap::from([(
-        "TINYFISH_ALLOW_AUTHENTICATED_RUNS".to_owned(),
-        "true".to_owned(),
-    )]);
-    let base = "http://fal-queue.example";
-    let environment = BTreeMap::from([("FAL_AI_QUEUE_API_BASE".to_owned(), base.to_owned())]);
-    let state = server(TUNED, lookup, environment);
+    let state = server(TUNED, BTreeMap::new(), BTreeMap::new());
     let shared = PassThroughState::new(&state).unwrap();
     let service = state.cost_service.service.as_ref().unwrap();
-    let deps = saas_deps(&shared, service);
-    assert_eq!(deps.fal_queue_base.as_deref(), Some(base));
-    assert!(deps.tinyfish_route.allow_authenticated_runs);
-    let sections = &state.config.sections;
-    assert_eq!(deps.tinyfish_route, sections.tinyfish_route);
+    let deps = saas_mount(&shared, service).deps().await.unwrap();
     assert_eq!(
         deps.passthrough_timeout,
-        sections.passthrough_request_policies
+        state.config.sections.passthrough_request_policies
     );
     assert_eq!(
         deps.passthrough_timeout.request_timeout.to_bits(),
@@ -308,19 +312,137 @@ async fn deps_read_the_pass_through_state() {
     let expected = service.lookup.raw_cost_map_entry(FAL_PRICED).unwrap();
     assert!(!priced.is_empty());
     assert!(priced.keys().eq(expected.keys()));
-    set_secret(&state, "FAL_AI_API_KEY", "sk-fal-live").await;
-    let key = deps.credentials.provider_key("fal_ai", None).await.unwrap();
-    assert_eq!(key.unwrap().expose_secret(), "sk-fal-live");
 }
 
+// a reload rewrites the live map the key lookup reads, so the queue base and the key move together as os.getenv sees them
 #[tokio::test]
-async fn deps_without_a_queue_base_keep_the_default() {
+async fn deps_follow_a_reload_of_the_live_environment() {
     let state = plain();
     let shared = PassThroughState::new(&state).unwrap();
     let service = state.cost_service.service.as_ref().unwrap();
-    let deps = saas_deps(&shared, service);
-    assert!(deps.fal_queue_base.is_none());
-    assert!(!deps.tinyfish_route.allow_authenticated_runs);
+    let saas = saas_mount(&shared, service);
+    let unset = saas.deps().await.unwrap();
+    assert!(unset.fal_queue_base.is_none());
+    assert!(!unset.tinyfish_route.allow_authenticated_runs);
+    set_secret(&state, "FAL_AI_QUEUE_API_BASE", "http://fal-first.example").await;
+    set_secret(&state, "FAL_AI_API_KEY", "sk-fal-first").await;
+    set_secret(&state, "TINYFISH_ALLOW_AUTHENTICATED_RUNS", " True ").await;
+    let first = saas.deps().await.unwrap();
+    assert_eq!(
+        first.fal_queue_base.as_deref(),
+        Some("http://fal-first.example")
+    );
+    assert!(first.tinyfish_route.allow_authenticated_runs);
+    let first_key = first
+        .credentials
+        .provider_key("fal_ai", None)
+        .await
+        .unwrap();
+    assert_eq!(first_key.unwrap().expose_secret(), "sk-fal-first");
+    set_secret(&state, "FAL_AI_QUEUE_API_BASE", "http://fal-second.example").await;
+    set_secret(&state, "FAL_AI_API_KEY", "sk-fal-second").await;
+    set_secret(&state, "TINYFISH_ALLOW_AUTHENTICATED_RUNS", "1").await;
+    let second = saas.deps().await.unwrap();
+    assert_eq!(
+        second.fal_queue_base.as_deref(),
+        Some("http://fal-second.example")
+    );
+    assert!(!second.tinyfish_route.allow_authenticated_runs);
+    let second_key = second
+        .credentials
+        .provider_key("fal_ai", None)
+        .await
+        .unwrap();
+    assert_eq!(second_key.unwrap().expose_secret(), "sk-fal-second");
+}
+
+// a queue base no URL parser accepts fails the target join, so the answer shows the route read the reloaded base
+#[tokio::test]
+async fn the_fal_route_reads_the_reloaded_queue_base() {
+    let state = plain();
+    let application = app(&state);
+    let path = "/fal_ai/fal-ai/flux/schnell/requests/req-1/status";
+    let before = call(application.clone(), keyed("GET", path)).await;
+    assert_eq!(before.status, StatusCode::UNAUTHORIZED);
+    set_secret(&state, "FAL_AI_API_KEY", "sk-fal").await;
+    set_secret(&state, "FAL_AI_QUEUE_API_BASE", "not a url").await;
+    let after = call(application, keyed("GET", path)).await;
+    assert_eq!(after.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let parsed: Internal = serde_json::from_slice(&after.body).unwrap();
+    assert_eq!(parsed.error.kind, "internal_server_error");
+}
+
+#[tokio::test]
+async fn the_tinyfish_route_reads_the_reloaded_vault_switch() {
+    let state = plain();
+    let application = app(&state);
+    let refused = call(application.clone(), vault_run()).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    set_secret(&state, "TINYFISH_ALLOW_AUTHENTICATED_RUNS", "true").await;
+    let allowed = call(application, vault_run()).await;
+    assert_eq!(allowed.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(detail(&allowed), TINYFISH_NO_KEY);
+}
+
+// Starlette's 405 names the first route whose path matched, and LiteLLM's native file and batch routes come first
+#[rstest]
+#[case::fal_files("HEAD", "/fal_ai/v1/files", "POST")]
+#[case::fal_batches("TRACE", "/fal_ai/v1/batches", "POST")]
+#[case::tinyfish_files("PUT", "/tinyfish/v1/files", "POST")]
+#[case::tinyfish_file("HEAD", "/tinyfish/v1/files/file-1", "GET")]
+#[case::tinyfish_cancel("PATCH", "/tinyfish/v1/batches/job/cancel", "GET")]
+#[case::empty_item("HEAD", "/assemblyai/v1/files/", "GET")]
+#[case::encoded_collection("HEAD", "/eu.assemblyai/v1%2Ffiles", "POST")]
+#[case::not_native("HEAD", "/fal_ai/v1/models", LISTED)]
+#[case::files_prefix("HEAD", "/fal_ai/v1/files-extra", LISTED)]
+#[case::tinyfish_other("HEAD", "/tinyfish/v2/files", TINYFISH_LISTED)]
+#[tokio::test]
+async fn a_native_path_names_the_first_partial_match(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] allow: &str,
+) {
+    let reply = call(app(&plain()), keyed(method, path)).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.allow.as_deref(), Some(allow));
+}
+
+#[rstest]
+#[case::fal("/fal_ai", "/fal_ai/")]
+#[case::assemblyai("/assemblyai?speech=1", "/assemblyai/?speech=1")]
+#[case::eu_assemblyai("/eu.assemblyai", "/eu.assemblyai/")]
+#[case::tinyfish("/tinyfish", "/tinyfish/")]
+#[tokio::test]
+async fn a_slashless_prefix_redirects_to_its_slash_form(
+    #[case] path: &str,
+    #[case] location: &str,
+    #[values("GET", "POST", "PUT", "HEAD")] method: &str,
+) {
+    let reply = call(app(&plain()), keyed(method, path)).await;
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(reply.location.as_deref(), Some(location));
+}
+
+#[tokio::test]
+async fn a_slash_redirect_names_the_request_host() {
+    let mut redirected = keyed("GET", "/tinyfish");
+    redirected
+        .headers_mut()
+        .insert(header::HOST, HeaderValue::from_static("proxy.example"));
+    let reply = call(app(&plain()), redirected).await;
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("http://proxy.example/tinyfish/")
+    );
+}
+
+// docs/deviations/B8609.yaml: axum matches the raw path, so an escaped prefix misses the mounted routes
+#[tokio::test]
+async fn an_escaped_prefix_misses_the_mounted_routes() {
+    let reply = call(app(&plain()), keyed("GET", "/tiny%66ish/v1/runs")).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(detail(&reply), "Not Found");
 }
 
 // the SaaS merge sits beside VGW's, the config routes and the configured fallback in one app
