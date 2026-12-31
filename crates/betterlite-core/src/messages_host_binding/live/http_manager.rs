@@ -12,8 +12,8 @@ use secrecy::SecretString;
 struct HttpReader(Arc<dyn StoredKeyWriter>);
 
 impl ManagerSecretReader for HttpReader {
-    fn read_secret<'call>(&'call self, name: &'call str) -> ReaderFuture<'call> {
-        Box::pin(self.read(name))
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
+        Box::pin(self.read(secret_name))
     }
 }
 
