@@ -694,7 +694,8 @@ async fn bulk_publishes_once_per_save(#[case] agent: &str) {
         .await
         .unwrap();
     assert_eq!(saved, names(&[agent]));
-    assert_eq!(*running.0.lock().unwrap(), [saved]);
+    let recorded = running.0.lock().unwrap().clone();
+    assert_eq!(recorded, [saved]);
     pool.close();
     fixture.close_async().await.unwrap();
 }
