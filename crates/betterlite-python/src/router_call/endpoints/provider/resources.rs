@@ -53,7 +53,7 @@ pub(super) struct Resources {
     batches: Batches,
     tokens: Arc<ResponseTokens>,
 }
-pub(in crate::router_call) type Costs =(SettingsWire, Arc<RetainedPricing>);
+pub(in crate::router_call) type Costs = (SettingsWire, Arc<RetainedPricing>);
 pub(super) fn cost_engine(
     snapshot: Arc<CatalogSnapshot>,
     wire: SettingsWire,

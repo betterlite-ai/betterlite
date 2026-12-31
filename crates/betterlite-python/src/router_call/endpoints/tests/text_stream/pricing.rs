@@ -516,8 +516,12 @@ async fn endpoint_text_stream_qualified(#[case] costs: &str, #[case] expected: O
     qualified_stream(QUALIFIED_RATES, "", 3, costs, expected).await;
 }
 
-#[test]
-fn endpoint_text_stream_registered_schedules() {
+// An unresolved backend and a per-second price both keep catalog token rates out.
+#[rstest]
+#[case::instruct("east", false)]
+#[case::per_second("south", false)]
+#[case::schedule_only("north", true)]
+fn endpoint_text_stream_registered_schedules(#[case] id: &str, #[case] inherited: bool) {
     let settings = format!(
         r#"{{"model_list":[
         {{"model_name":"a","litellm_params":{{"model":"{TEXT_MODEL}","api_key":"sk-test"}},"model_info":{{"id":"east",{SCHEDULE}}}}},
@@ -526,17 +530,14 @@ fn endpoint_text_stream_registered_schedules() {
     );
     let (assembled, _caches) = assemble_endpoints(&settings);
     let registry = assembled.router.registry.lock().unwrap();
-    // An unresolved backend and a per-second price both keep catalog token rates out.
-    for (id, inherited) in [("east", false), ("south", false), ("north", true)] {
-        let Some(Json::Object(entry)) = registry.model_cost.get(id) else {
-            panic!("{id} was not registered")
-        };
-        assert!(entry.contains_key("off_peak_pricing"), "{id}");
-        for rate in ["input_cost_per_token", "output_cost_per_token"] {
-            let priced = matches!(entry.get(rate), Some(Json::Number(_)));
-            assert_eq!(priced, inherited, "{id} {rate}");
-        }
-    }
+    let Some(Json::Object(entry)) = registry.model_cost.get(id) else {
+        panic!("{id} was not registered")
+    };
+    assert!(entry.contains_key("off_peak_pricing"));
+    let input = entry.get("input_cost_per_token");
+    let output = entry.get("output_cost_per_token");
+    assert_eq!(matches!(input, Some(Json::Number(_))), inherited);
+    assert_eq!(matches!(output, Some(Json::Number(_))), inherited);
 }
 
 #[tokio::test]
