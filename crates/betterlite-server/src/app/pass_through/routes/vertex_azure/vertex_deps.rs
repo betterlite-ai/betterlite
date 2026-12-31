@@ -7,7 +7,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
 
-use super::caller_keys::CallerKeyRelay;
+use super::caller_keys::CallerKeyAuth;
 use super::loader::RequestLoader;
 use crate::app::pass_through::ports::router::PassthroughLookup;
 use crate::app::pass_through::ports::vector::access::VectorAccessAdapter;
@@ -17,21 +17,21 @@ use crate::vertex_passthrough_routes::deps::{
     VertexAuthParts, VertexRelay, VertexResolution, VertexRouteDeps,
 };
 
-// B3623's routes over B8641's adapters; the relay drops the caller key headers after both key checks
+// B3623's routes over B8641's adapters; the key check drops the caller key headers once it has read the key
 pub(super) fn vertex_deps(ps: &PassThroughState, relay: Arc<dyn VertexRelay>) -> VertexRouteDeps {
     let ports = &ps.ports;
     let config = &ps.config;
     let sections = &config.sections;
     VertexRouteDeps {
-        key_auth: Arc::<KeyAuthAdapter>::clone(&ports.key_auth),
+        key_auth: Arc::new(CallerKeyAuth {
+            server: Arc::clone(&ps.routes.server),
+            startup: sections.auth_headers.custom_key_header_name.clone(),
+            auth: Arc::<KeyAuthAdapter>::clone(&ports.key_auth),
+        }),
         store_access: Arc::<VectorAccessAdapter>::clone(&ports.vector_access),
         credentials: Arc::<CredentialAdapter>::clone(&ports.credentials),
         deployment_lookup: Some(Arc::<PassthroughLookup>::clone(&ports.deployment_lookup)),
-        relay: Arc::new(CallerKeyRelay {
-            server: Arc::clone(&ps.routes.server),
-            startup: sections.auth_headers.custom_key_header_name.clone(),
-            relay,
-        }),
+        relay,
         resolution: resolution(ps),
         auth: VertexAuthParts {
             clock: Arc::new(SystemClock),

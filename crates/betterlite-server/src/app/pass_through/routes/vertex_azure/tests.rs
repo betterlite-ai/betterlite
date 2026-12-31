@@ -32,7 +32,6 @@ use super::mount;
 use super::vertex_deps::vertex_deps;
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::auth_context::testing::master_caller;
-use crate::endpoints::passthrough_config_reads::db_read::PASS_THROUGH_FIELD;
 use crate::passthrough::route_registration::{
     PassThroughEndpoint, initialize_pass_through_endpoints,
 };
@@ -60,14 +59,21 @@ const GOOGLE_KEY: (&str, &str) = ("x-goog-api-key", "b3629-google-key");
 
 const MASTER_BEARER: (&str, &str) = ("authorization", "Bearer sk-b3629-master");
 
-const CUSTOM_KEY_FIELD: &str = "litellm_key_header_name";
-
 const PROJECT: &str = "b3629-project";
 
-const STORED_ENDPOINTS: &str = r#"[
-    {"path": "/first", "target": "http://127.0.0.1:9/first", "headers": {"litellm_user_api_key": "X-First-Key"}},
-    {"path": "/second", "target": "http://127.0.0.1:9/second"}
-]"#;
+const RELOADED_SETTINGS: &str = r#"{
+    "litellm_key_header_name": "Authorization",
+    "pass_through_endpoints": [
+        {"path": "/first", "target": "http://127.0.0.1:9/first", "headers": {"litellm_user_api_key": "X-First-Key"}},
+        {"path": "/second", "target": "http://127.0.0.1:9/second"}
+    ]
+}"#;
+
+const MAPPED_AUTHORIZATION: &str = r#"{
+    "pass_through_endpoints": [
+        {"path": "/mapped", "target": "http://127.0.0.1:9/mapped", "headers": {"litellm_user_api_key": "Authorization"}}
+    ]
+}"#;
 
 fn server_for(yaml: &str) -> Arc<ServerState> {
     let config = ConfigLoader {
@@ -97,14 +103,13 @@ async fn answered(app: &Router, request: Request) -> (StatusCode, String) {
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
-fn store_general(server: &ServerState, key: &str, text: &str) {
-    server
-        .shared
-        .config_sync
-        .policy
-        .general()
-        .insert(key, serde_json::from_str(text).unwrap())
-        .unwrap();
+// a config reload: the live general settings take the new section and the running policy publishes it
+async fn reload_general(server: &ServerState, text: &str) {
+    let sync = &server.shared.config_sync;
+    let mut live = sync.live_config.lock().await;
+    live.general_settings
+        .load_yaml(serde_json::from_str(text).unwrap());
+    sync.policy.publish(&live);
 }
 
 fn seeded_snapshot() -> CredentialSnapshot {
@@ -280,37 +285,35 @@ async fn registration_the_live_forward_hands_the_vertex_router_a_fresh_match() {
     );
 }
 
-// both key checks read the startup header; after them every caller key name the startup and current settings give stays home and the Google key goes on
+// both key checks read the startup header; after them every caller key name the startup and current settings give leaves by name and the Google key goes on
 #[rstest]
 #[case::custom_key(
     CUSTOM_KEY_CONFIG,
-    &[(CUSTOM_KEY_FIELD, "\"x-custom-key\"")],
+    r#"{"litellm_key_header_name": "x-custom-key"}"#,
     &[("x-custom-key", "Bearer sk-b3629-master"), GOOGLE_KEY],
     &["x-custom-key"]
 )]
 #[case::reloaded_names(
     GATEWAY_KEY_CONFIG,
-    &[(CUSTOM_KEY_FIELD, "\"Authorization\""), (PASS_THROUGH_FIELD, STORED_ENDPOINTS)],
+    RELOADED_SETTINGS,
     &[
         ("x-pass-gateway-key", "Bearer sk-b3629-master"),
         ("x-litellm-api-key", "sk-b3629-litellm-header"),
         ("authorization", "Bearer sk-b3629-bearer"),
-        ("x-first-key", "sk-b3629-mapped-header"),
+        ("x-first-key", "sk-b3629-mapped-\u{e9}"),
         GOOGLE_KEY,
     ],
-    &["x-pass-gateway-key", "authorization", "x-first-key"]
+    &["x-pass-gateway-key", "gateway-key", "authorization", "x-first-key"]
 )]
 #[tokio::test]
 async fn registration_the_caller_key_headers_stay_home_after_both_key_checks(
     #[case] config: &str,
-    #[case] stored: &[(&str, &str)],
+    #[case] reloaded: &str,
     #[case] headers: &[(&str, &str)],
     #[case] dropped: &[&str],
 ) {
     let server = server_for(config);
-    stored
-        .iter()
-        .for_each(|(key, text)| store_general(&server, key, text));
+    reload_general(&server, reloaded).await;
     let ps = PassThroughState::new(&server).unwrap();
     let recording = Arc::new(RecordingRelay::default());
     let routes = vertex_routes_router(vertex_deps(&ps, Arc::<RecordingRelay>::clone(&recording)));
@@ -329,29 +332,45 @@ async fn registration_the_caller_key_headers_stay_home_after_both_key_checks(
     assert_eq!(sent.get(GOOGLE_KEY.0), Some(&google));
 }
 
+// a mapped caller header is no Google credential, so with no other one the route answers 401 and calls nothing upstream
+#[tokio::test]
+async fn registration_a_mapped_caller_header_is_no_upstream_credential() {
+    let server = server_for(MASTER_KEY_CONFIG);
+    reload_general(&server, MAPPED_AUTHORIZATION).await;
+    let ps = PassThroughState::new(&server).unwrap();
+    let recording = Arc::new(RecordingRelay::default());
+    let routes = vertex_routes_router(vertex_deps(&ps, Arc::<RecordingRelay>::clone(&recording)));
+    let app = with_key_auth(routes, &server);
+    let headers = [
+        ("x-litellm-api-key", "sk-b3629-master"),
+        ("authorization", "Bearer sk-b3629-mapped"),
+    ];
+    let (status, body) = answered(&app, bare("POST", GENERATE_PATH, &headers)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(recording.calls.lock().unwrap().is_empty());
+}
+
 // LiteLLM's isinstance checks skip a name, an entry or a headers map of another type and keep the valid mappings
 #[rstest]
-#[case::name_not_text(CUSTOM_KEY_FIELD, "5", &[])]
-#[case::endpoints_null(PASS_THROUGH_FIELD, "null", &[])]
-#[case::endpoints_not_a_list(PASS_THROUGH_FIELD, "\"not a list\"", &[])]
+#[case::name_not_text(r#"{"litellm_key_header_name": 5}"#, &[])]
+#[case::endpoints_null(r#"{"pass_through_endpoints": null}"#, &[])]
+#[case::endpoints_not_a_list(r#"{"pass_through_endpoints": "not a list"}"#, &[])]
 #[case::mixed_list(
-    PASS_THROUGH_FIELD,
-    r#"[
+    r#"{"pass_through_endpoints": [
         {"path": "/a", "target": "http://127.0.0.1:9/a", "headers": {"litellm_user_api_key": 5}},
         "not an endpoint",
         {"path": "/b", "target": "http://127.0.0.1:9/b", "headers": "not a map"},
         {"path": "/c", "target": "http://127.0.0.1:9/c", "headers": {"litellm_user_api_key": "X-Kept-Key"}}
-    ]"#,
+    ]}"#,
     &["x-kept-key"]
 )]
 #[tokio::test]
 async fn registration_a_stored_value_of_another_type_names_no_caller_key(
-    #[case] key: &str,
-    #[case] text: &str,
+    #[case] reloaded: &str,
     #[case] expected: &[&str],
 ) {
     let server = server_for(MASTER_KEY_CONFIG);
-    store_general(&server, key, text);
+    reload_general(&server, reloaded).await;
     assert_eq!(current_caller_key_names(&server), expected);
 }
 

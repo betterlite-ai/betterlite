@@ -1,16 +1,18 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::response::Response;
+use axum::extract::Request;
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
+use secrecy::SecretString;
 use serde::Deserialize;
 use serde_with::de::DeserializeAsWrap;
 use serde_with::{DefaultOnError, serde_as};
 
 use crate::endpoints::passthrough_config_reads::db_read::PASS_THROUGH_FIELD;
 use crate::state::ServerState;
-use crate::vertex_passthrough_routes::deps::{RelayError, VertexRelay, VertexRelayCall};
-
-const CUSTOM_KEY_FIELD: &str = "litellm_key_header_name";
+use crate::vertex_passthrough_routes::deps::VertexKeyAuth;
 
 // LiteLLM's isinstance checks skip one entry, headers map or name of another type and keep the rest
 #[serde_as]
@@ -33,10 +35,9 @@ type StoredEndpoints = DeserializeAsWrap<Option<Vec<EndpointHeaders>>, Option<Ve
 
 // _operator_configured_caller_key_header_names reads proxy_server.general_settings on each call
 pub(super) fn current_caller_key_names(server: &ServerState) -> Vec<String> {
-    let general = server.shared.config_sync.policy.general();
-    let custom = general
-        .get(CUSTOM_KEY_FIELD)
-        .and_then(|value| String::deserialize(value).ok());
+    let policy = &server.shared.config_sync.policy;
+    let custom = policy.litellm_key_header_name();
+    let general = policy.general();
     let endpoints = general.get(PASS_THROUGH_FIELD).map(|listed| {
         // serde's error quotes the stored value, which may hold a credential, so only a fixed text is logged
         StoredEndpoints::deserialize(listed).map_or_else(
@@ -61,24 +62,26 @@ pub(super) fn current_caller_key_names(server: &ServerState) -> Vec<String> {
         .collect()
 }
 
-// runs after both key checks: the startup and current caller key names leave the raw request, and the forwarded headers lose the values the caller sent under them
-pub(super) struct CallerKeyRelay {
+// LiteLLM drops these names from the forwarded headers whatever their value, so they leave the request once the route's key check has read the key
+pub(super) struct CallerKeyAuth {
     pub(super) server: Arc<ServerState>,
     pub(super) startup: Option<String>,
-    pub(super) relay: Arc<dyn VertexRelay>,
+    pub(super) auth: Arc<dyn VertexKeyAuth>,
 }
 
 #[async_trait]
-impl VertexRelay for CallerKeyRelay {
-    async fn relay(&self, mut call: VertexRelayCall<'_>) -> Result<Response, RelayError> {
+impl VertexKeyAuth for CallerKeyAuth {
+    async fn authenticate(
+        &self,
+        api_key: &SecretString,
+        request: &mut Request,
+    ) -> Result<UserAPIKeyAuth, AuthFailure> {
+        let authenticated = self.auth.authenticate(api_key, request).await?;
+        let headers = request.headers_mut();
         let startup = self.startup.iter().map(|name| name.to_lowercase());
         for name in startup.chain(current_caller_key_names(&self.server)) {
-            let sent = call.request.headers_mut().remove(name.as_str());
-            // the gateway's own Authorization carries another value, so only the caller's copy goes
-            if call.custom_headers.get(name.as_str()) == sent.as_ref() {
-                call.custom_headers.remove(name.as_str());
-            }
+            headers.remove(name.as_str());
         }
-        self.relay.relay(call).await
+        Ok(authenticated)
     }
 }
