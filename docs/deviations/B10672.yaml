@@ -1,0 +1,12 @@
+task: B10672
+deviations:
+  - what: A chat stream frame whose first choice is empty still reaches the client when a later choice carries content, tool calls or other fields.
+    why: LiteLLM decides visibility from choices[0] alone and drops the later choice's content without a trace. betterlite keeps sending it so no generated text is lost.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1438-L1439
+kept_bugs:
+  - what: Only the first choice's finish_reason becomes the stream's reason, so a second choice that finishes in the same frame loses its reason.
+    why: Clients rely on one terminal choice per stream, even when two content deltas travel together.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L624-L628
+  - what: A visible delta drops the finish_reason of every choice it carries and sends the remembered reason only in the later terminal frame.
+    why: Clients that wait for the terminal frame see the same single stop that LiteLLM sends.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L970-L977

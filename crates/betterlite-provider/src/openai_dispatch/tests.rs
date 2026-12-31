@@ -26,11 +26,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fs, io, iter};
 
 use super::completion;
-use crate::bedrock_dispatch::frames::projection::UsageMode;
+use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields};
 use crate::stream_frames::frames as provider_frames;
 use crate::stream_frames::reported_usage::{Accumulator, ClosingError, reported_totals};
 use async_trait::async_trait;
 use betterlite_http::error::HttpError;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::Provider;
@@ -496,9 +497,14 @@ fn only_usage_leaves_a_meaningful_delta(#[case] delta: &str) {
         .unwrap()
         .0
         .unwrap();
-    let expected: JsonObject = serde_json::from_str(&format!(
+    let mut expected: JsonObject = serde_json::from_str(&format!(
         r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":{choices}}}"#
     )).unwrap();
+    let Some(Json::List(sent)) = expected.get_mut("choices") else {
+        panic!("the expected frame has no choices");
+    };
+    let opening = sent.first_mut().and_then(delta_fields).unwrap();
+    opening.insert("role".to_owned(), Json::Text("assistant".to_owned()));
     assert_eq!(visible, expected);
 }
 

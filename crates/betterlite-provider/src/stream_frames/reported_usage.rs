@@ -1,11 +1,11 @@
-use std::mem;
+use std::{iter::zip, mem};
 
 use betterlite_context::bedrock_model::strip_bedrock_routing_prefix;
 use betterlite_http::{error::HttpError, proxy::limits::TransportLimits};
 use betterlite_logging::fields::usage::{parse::usage_from_mapping, project::usage_json};
-use betterlite_openai::chat::deployment::Provider;
+use betterlite_models::call_helpers::finish_reason::map_finish_reason;
 use betterlite_openai::stream::chunk::{Choice, Chunk, ChunkError, Delta};
-use betterlite_openai::text_completion_stream::without_nulls;
+use betterlite_openai::{chat::deployment::Provider, text_completion_stream::without_nulls};
 use betterlite_redact::error::RedactionError;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::{
@@ -25,6 +25,8 @@ use thiserror::Error;
 use super::{Json, JsonObject, Projected, StreamRecord, for_log};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, parse_body};
 use crate::openai_dispatch::{Incoming, Report, ReportedCost, ReportedUsage};
+
+mod tests;
 
 #[derive(Debug, Error)]
 pub enum ClosingError {
@@ -147,35 +149,35 @@ impl Accumulator {
     }
 
     fn visible(&mut self, projected: &mut Projected) -> Result<bool, ChunkError> {
-        let mut show = false;
-        let choices = &mut projected.chunk.choices;
-        for (position, (choice, extra)) in choices.iter_mut().zip(&projected.extensions).enumerate()
-        {
-            let reason = choice.finish_reason.take();
-            if position == 0 && reason.is_some() {
-                self.finish_reason = reason;
-            }
-            if self.sent_first_chunk {
-                choice.delta.role = None;
-            }
+        let Some(first) = projected.chunk.choices.first_mut() else {
+            return Ok(false);
+        };
+        if let Some(reason) = first.finish_reason.take() {
+            self.finish_reason = Some(reason);
+        }
+        let mut show = first.delta.role.is_some() && !self.sent_first_chunk;
+        first.delta.role = (!self.sent_first_chunk).then(|| String::from("assistant"));
+        for (choice, extra) in zip(&mut projected.chunk.choices, &projected.extensions) {
+            choice.finish_reason = None;
+            let role = choice.delta.role.take();
             let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
             show |= choice.logprobs.is_some() || delta.values().chain(extra.values()).any(nonempty);
-        }
-        if show || self.sent_last_chunk {
-            self.sent_first_chunk |= show;
-            return Ok(show);
+            choice.delta.role = role;
         }
         // Usage-only reports have a synthetic choice but no corresponding extension map.
-        if self.finish_reason.is_some()
-            && !projected.extensions.is_empty()
-            && let Some(first) = choices.first_mut()
-        {
-            first.delta = Delta::default();
-            first.finish_reason.clone_from(&self.finish_reason);
+        let terminal = !show && !self.sent_last_chunk && !projected.extensions.is_empty();
+        if let Some(received) = self.finish_reason.as_deref().filter(|_| terminal) {
+            projected.chunk.choices = vec![Choice {
+                index: 0,
+                delta: Delta::default(),
+                finish_reason: Some(map_finish_reason(received).reason.as_str().to_owned()),
+                logprobs: None,
+            }];
             self.sent_last_chunk = true;
-            return Ok(true);
+            show = true;
         }
-        Ok(false)
+        self.sent_first_chunk |= show;
+        Ok(show)
     }
 
     #[must_use]
