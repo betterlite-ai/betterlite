@@ -1,5 +1,5 @@
-use super::chat::BridgedReply;
 use super::{dispatch::Dispatched, provider::Provider};
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::responses_agentic_execution::executor::{
@@ -60,9 +60,13 @@ impl ContinuationExecutor for Continuation {
         request.api_key = self.provider.deployment.api_key.clone();
         request.timeout = Some(self.provider.deployment.timeout_seconds);
         // the nested call has a bridge slot of its own, so its chat answer never stands in for the request's
-        let mut nested = self.provider.clone();
-        nested.bridged = BridgedReply::default();
-        let dispatched = Dispatched::new(nested, self.logging(&call.model)?);
+        let state = logging(
+            &self.provider.server,
+            &call.model,
+            "aresponses",
+            &self.call_id,
+        )?;
+        let dispatched = Dispatched::new(self.provider.mcp_round(), state);
         let answer = dispatched.execute(request).await?;
         match answer {
             Created::Responses(stamped) => Ok(transcode(&stamped.response)?),
@@ -80,25 +84,28 @@ impl ContinuationExecutor for Continuation {
     }
 }
 
-impl Continuation {
-    fn logging(&self, model: &str) -> Result<LoggingState, ContinuationError> {
-        let init: LoggingInit = transcode(&LogSeed {
-            model,
-            call_type: "aresponses",
-            start_time: chrono::Utc::now().fixed_offset(),
-            litellm_call_id: &self.call_id,
-            function_id: Uuid::new_v4().to_string(),
-        })?;
-        let mut context = CorrelationContext::default();
-        Ok(LoggingState::new(
-            init,
-            CorrelationSetup {
-                context: &mut context,
-                settings: CorrelationSettings::default(),
-            },
-            &self.provider.server.executor.redactor,
-            || Uuid::new_v4().to_string(),
-            || Duration::ZERO,
-        )?)
-    }
+pub(super) fn logging(
+    server: &ServerState,
+    model: &str,
+    call_type: &'static str,
+    call_id: &str,
+) -> Result<LoggingState, ContinuationError> {
+    let init: LoggingInit = transcode(&LogSeed {
+        model,
+        call_type,
+        start_time: chrono::Utc::now().fixed_offset(),
+        litellm_call_id: call_id,
+        function_id: Uuid::new_v4().to_string(),
+    })?;
+    let mut context = CorrelationContext::default();
+    Ok(LoggingState::new(
+        init,
+        CorrelationSetup {
+            context: &mut context,
+            settings: CorrelationSettings::default(),
+        },
+        &server.executor.redactor,
+        || Uuid::new_v4().to_string(),
+        || Duration::ZERO,
+    )?)
 }

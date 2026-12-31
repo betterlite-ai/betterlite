@@ -2,11 +2,11 @@ use super::answer::RequestLog;
 use super::provider::Provider;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::responses_create::{call::ResponsesCreateCall, error::CreateError};
 use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
-use betterlite_core::api::responses_routes::interception::refusal_entry;
 use betterlite_core::dispatch::{
     Dispatch, NoRules, error::DispatchError, log::TracingCallLog, responses,
 };
@@ -18,6 +18,7 @@ use betterlite_logging::logging_pre_post::{
     env::{DebugSettings, GlobalFlags, PrePostEnv, TracingSink},
 };
 use betterlite_logging::{logging_privacy::request::Decision, logging_state::LoggingState};
+use chrono::{DateTime, FixedOffset};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -97,20 +98,7 @@ impl ResponsesCall for Pipeline {
             .map_err(|error| failure(error.to_string()))?
             .take()
             .ok_or_else(|| failure(String::from("Responses call already consumed")))?;
-        let env = PrePostEnv {
-            debug: DebugSettings::default(),
-            globals: GlobalFlags::default(),
-            decision: Decision {
-                content: false,
-                key_info: false,
-            },
-            redactor: &self.provider.server.executor.redactor,
-            log: &TracingSink,
-            input_callbacks: &[],
-            sentry: None,
-            logger_fn: None,
-            now: logging.start_time,
-        };
+        let env = environment(&self.provider.server, logging.start_time);
         let mut log = LogContext {
             state: &mut logging,
             env: &env,
@@ -122,33 +110,45 @@ impl ResponsesCall for Pipeline {
     }
 }
 
+pub(super) fn environment(server: &ServerState, now: DateTime<FixedOffset>) -> PrePostEnv<'_> {
+    PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor: &server.executor.redactor,
+        log: &TracingSink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now,
+    }
+}
+
 impl Pipeline {
     fn error(&self, error: &AsyncCreateError) -> ResponsesFailure {
-        let projected = error.sdk_failure(&self.provider.server.executor.redactor);
-        let not_built = if let AsyncCreateCause::Create(CreateError::Interception(cause)) =
-            error.cause.as_ref()
+        if let AsyncCreateCause::Create(CreateError::Interception(cause)) = error.cause.as_ref()
+            && let Some(detail) = cause.discovery_denial()
         {
-            if let Some(detail) = cause.discovery_denial() {
-                return ResponsesFailure {
-                    status: 403,
-                    error_type: Some("permission_error".to_owned()),
-                    param: None,
-                    code: Some("403".to_owned()),
-                    message: detail.to_owned(),
-                    not_built: None,
-                };
-            }
-            refusal_entry(cause)
-        } else {
-            None
-        };
+            return ResponsesFailure {
+                status: 403,
+                error_type: Some("permission_error".to_owned()),
+                param: None,
+                code: Some("403".to_owned()),
+                message: detail.to_owned(),
+                not_built: None,
+            };
+        }
+        let projected = error.sdk_failure(&self.provider.server.executor.redactor);
         ResponsesFailure {
             status: projected.status,
             message: projected.message,
             error_type: projected.kind,
             param: projected.param,
             code: projected.code,
-            not_built,
+            not_built: None,
         }
     }
 }
