@@ -99,7 +99,7 @@ impl RouteServices for RouterServices {
     }
 
     fn latency(&self) -> Option<Arc<LatencyObservations>> {
-        self.strategy.latency.get().map(Arc::clone)
+        self.strategy.latency.load_full()
     }
 
     fn health_inputs(&self) -> HealthInputsFuture<'_> {

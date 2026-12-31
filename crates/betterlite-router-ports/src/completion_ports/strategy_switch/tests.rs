@@ -1,0 +1,323 @@
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+
+use betterlite_router::router_core::services::{RouteServices, SelectorChanges, StrategySwitch};
+use betterlite_router::router_runtime_settings::applied::{AppliedSettings, AppliedStrategy};
+use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::routing_groups::index::RoutingGroupIndex;
+use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs};
+use betterlite_router::strategy_dispatch::groups::GroupStrategy;
+use betterlite_router::strategy_dispatch::selector::SelectorState;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use betterlite_sdk::router_completion::ports::Routing as _;
+use betterlite_sdk::router_completion::types::Selection;
+
+use super::{Settled, settle};
+use crate::completion_ports::routing::{RoutingAdapter, RoutingConfig};
+use crate::completion_ports::tests::support::{
+    Cooldowns, chat_request, lock, routing_config, two_deployments,
+};
+use crate::proxy_router::indexes::RouterIndexes;
+use crate::proxy_router::router::ProxyRouter;
+
+#[derive(Default)]
+struct Recorded(Mutex<Vec<SelectorState>>);
+
+impl SelectorChanges for Recorded {
+    fn changed(&self, state: &SelectorState) {
+        lock(&self.0).push(state.clone());
+    }
+}
+
+struct Switching(StrategySwitch);
+
+impl RouteServices for Switching {
+    fn strategy_switch(&self) -> Option<&StrategySwitch> {
+        Some(&self.0)
+    }
+}
+
+fn switching() -> (RoutingConfig, Arc<Recorded>) {
+    let recorded = Arc::new(Recorded::default());
+    let changes = Arc::<Recorded>::clone(&recorded);
+    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    config.services = Arc::new(Switching(StrategySwitch {
+        kept: Mutex::new(None),
+        changes,
+    }));
+    (config, recorded)
+}
+
+fn applied(router: &ProxyRouter, strategy: RoutingStrategy, args: Option<SelectorArgs>) {
+    let mut settings = AppliedSettings::default();
+    settings.strategy = Some(AppliedStrategy { strategy, args });
+    *router
+        .applied
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(settings);
+}
+
+fn latency(buffer: f64, ttft_percentile: Option<f64>) -> Option<SelectorArgs> {
+    Some(SelectorArgs::Latency(LatencyArgs {
+        ttl_seconds: 3600.0_f64,
+        lowest_latency_buffer: buffer,
+        max_latency_list_size: 10_u32,
+        ttft_percentile,
+    }))
+}
+
+fn grouped(router: &ProxyRouter, strategy: RoutingStrategy) {
+    let group = RoutingGroup {
+        group_name: String::from("grouped"),
+        models: vec![String::from("chat")],
+        routing_strategy: GroupStrategy::Routing(strategy),
+        routing_strategy_args: None,
+        model_priorities: None,
+    };
+    let known = BTreeSet::from([String::from("chat")]);
+    let built = RoutingGroupIndex::build(vec![group], &known, &BTreeMap::new()).unwrap();
+    let mut indexes = RouterIndexes::clone(&router.indexes_snapshot());
+    indexes.routing_groups = built.index;
+    *router
+        .indexes
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(indexes);
+}
+
+fn strategies(state: &SelectorState) -> Vec<RoutingStrategy> {
+    state
+        .callbacks
+        .iter()
+        .map(|selector| selector.strategy)
+        .collect()
+}
+
+fn changes(recorded: &Recorded) -> Vec<SelectorState> {
+    lock(&recorded.0).clone()
+}
+
+#[tokio::test]
+async fn strategy_switch_reinits_the_adapter_dispatch_once_across_two_calls() {
+    let router = two_deployments();
+    let (config, recorded) = switching();
+    let adapter = RoutingAdapter {
+        source: Arc::new(Arc::clone(&router)),
+        config: Arc::new(config),
+    };
+    applied(
+        &router,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.0_f64, None),
+    );
+    let request = chat_request("chat");
+    let messages = request.get("messages").cloned().unwrap();
+    for _call in 0_u8..2_u8 {
+        let selection = Selection("chat", &messages, None, &request, None, None);
+        adapter.select(&selection).await.unwrap();
+    }
+    let seen = changes(&recorded);
+    assert_eq!(seen.len(), 1);
+    let selector = seen[0].selector.unwrap();
+    assert_eq!(selector.strategy, RoutingStrategy::LatencyBasedRouting);
+    assert_eq!(
+        strategies(&seen[0]),
+        vec![RoutingStrategy::LatencyBasedRouting]
+    );
+}
+
+#[test]
+fn strategy_switch_args_alone_rebuild_the_default_selector_and_keep_it_for_invalid_args() {
+    let router = two_deployments();
+    grouped(&router, RoutingStrategy::LeastBusy);
+    let (config, recorded) = switching();
+    applied(
+        &router,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.0_f64, None),
+    );
+    settle(&config, &router).unwrap();
+    applied(
+        &router,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.5_f64, None),
+    );
+    let rebuilt = settle(&config, &router).unwrap();
+    assert_eq!(rebuilt.args, latency(0.5_f64, None));
+    let seen = changes(&recorded);
+    assert_eq!(seen.len(), 2);
+    let (first, second) = (seen[0].selector.unwrap(), seen[1].selector.unwrap());
+    assert_ne!(first.id, second.id);
+    assert_eq!(second.args, latency(0.5_f64, None).unwrap());
+    // the args path leaves the group selectors registered as they were
+    let group_selector = |state: &SelectorState| {
+        state
+            .callbacks
+            .iter()
+            .find(|selector| selector.strategy == RoutingStrategy::LeastBusy)
+            .map(|selector| selector.id)
+    };
+    assert_eq!(group_selector(&seen[0]), group_selector(&seen[1]));
+    assert!(!seen[1].callbacks.contains(&first));
+    applied(
+        &router,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.5_f64, Some(1.5_f64)),
+    );
+    let kept = settle(&config, &router).unwrap();
+    assert_eq!(kept.args, latency(0.5_f64, None));
+    assert_eq!(changes(&recorded).len(), 2);
+}
+
+#[test]
+fn strategy_switch_new_routing_groups_rebuild_only_the_group_selectors() {
+    let router = two_deployments();
+    let (config, recorded) = switching();
+    settle(&config, &router).unwrap();
+    assert!(changes(&recorded).is_empty());
+    grouped(&router, RoutingStrategy::LeastBusy);
+    settle(&config, &router).unwrap();
+    grouped(&router, RoutingStrategy::LatencyBasedRouting);
+    let settled = settle(&config, &router).unwrap();
+    assert_eq!(settled.strategy, RoutingStrategy::SimpleShuffle);
+    let seen = changes(&recorded);
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].selector, None);
+    assert_eq!(strategies(&seen[0]), vec![RoutingStrategy::LeastBusy]);
+    assert_eq!(
+        strategies(&seen[1]),
+        vec![RoutingStrategy::LatencyBasedRouting]
+    );
+    // the same groups in a new Arc change nothing
+    grouped(&router, RoutingStrategy::LatencyBasedRouting);
+    settle(&config, &router).unwrap();
+    assert_eq!(changes(&recorded).len(), 2);
+}
+
+#[test]
+fn strategy_switch_a_new_strategy_rebuilds_the_group_selectors_too() {
+    let router = two_deployments();
+    grouped(&router, RoutingStrategy::LeastBusy);
+    let (config, recorded) = switching();
+    settle(&config, &router).unwrap();
+    applied(
+        &router,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.0_f64, None),
+    );
+    settle(&config, &router).unwrap();
+    let seen = changes(&recorded);
+    assert_eq!(seen.len(), 2);
+    let group_ids = |state: &SelectorState| {
+        state
+            .callbacks
+            .iter()
+            .filter(|selector| selector.strategy == RoutingStrategy::LeastBusy)
+            .map(|selector| selector.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(group_ids(&seen[0]).len(), 1);
+    assert_eq!(group_ids(&seen[1]).len(), 1);
+    assert_ne!(group_ids(&seen[0]), group_ids(&seen[1]));
+}
+
+#[test]
+fn strategy_switch_a_rebuilt_router_with_the_same_applied_values_triggers_nothing() {
+    let router = two_deployments();
+    let (config, recorded) = switching();
+    applied(
+        &router,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.0_f64, None),
+    );
+    settle(&config, &router).unwrap();
+    let rebuilt = two_deployments();
+    applied(
+        &rebuilt,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.0_f64, None),
+    );
+    let settled = settle(&config, &rebuilt).unwrap();
+    // a rebuilt router reads no applied value until the sync publishes again, and keeps the strategy
+    let unpublished = settle(&config, &two_deployments()).unwrap();
+    assert_eq!(changes(&recorded).len(), 1);
+    let expected = Settled {
+        strategy: RoutingStrategy::LatencyBasedRouting,
+        args: latency(0.0_f64, None),
+    };
+    assert_eq!(settled, expected);
+    assert_eq!(unpublished, expected);
+}
+
+#[test]
+fn strategy_switch_two_concurrent_calls_apply_one_change_once() {
+    let router = two_deployments();
+    let (config, recorded) = switching();
+    applied(
+        &router,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.0_f64, None),
+    );
+    thread::scope(|scope| {
+        let first = scope.spawn(|| settle(&config, &router).unwrap());
+        let second = scope.spawn(|| settle(&config, &router).unwrap());
+        assert_eq!(first.join().unwrap(), second.join().unwrap());
+    });
+    assert_eq!(changes(&recorded).len(), 1);
+}
+
+#[test]
+fn strategy_switch_an_init_that_fails_keeps_the_previous_strategy() {
+    let router = two_deployments();
+    let (config, recorded) = switching();
+    applied(
+        &router,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.0_f64, Some(0.0_f64)),
+    );
+    let settled = settle(&config, &router).unwrap();
+    assert_eq!(settled.strategy, RoutingStrategy::SimpleShuffle);
+    assert!(changes(&recorded).is_empty());
+}
+
+#[test]
+fn strategy_switch_lar1_leaves_the_previous_selector_registered() {
+    let router = two_deployments();
+    let (config, recorded) = switching();
+    applied(
+        &router,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.0_f64, None),
+    );
+    settle(&config, &router).unwrap();
+    applied(&router, RoutingStrategy::Lar1, None);
+    let settled = settle(&config, &router).unwrap();
+    assert_eq!(settled.strategy, RoutingStrategy::Lar1);
+    let seen = changes(&recorded);
+    assert_eq!(seen.len(), 2);
+    assert_eq!(
+        strategies(&seen[1]),
+        vec![RoutingStrategy::LatencyBasedRouting]
+    );
+}
+
+#[test]
+fn strategy_switch_without_a_kept_dispatch_routes_on_the_applied_value() {
+    let router = two_deployments();
+    let config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    let boot = Settled {
+        strategy: RoutingStrategy::SimpleShuffle,
+        args: None,
+    };
+    assert_eq!(settle(&config, &router).unwrap(), boot);
+    applied(
+        &router,
+        RoutingStrategy::LatencyBasedRouting,
+        latency(0.5_f64, None),
+    );
+    let settled = settle(&config, &router).unwrap();
+    assert_eq!(settled.strategy, RoutingStrategy::LatencyBasedRouting);
+    assert_eq!(settled.args, latency(0.5_f64, None));
+}

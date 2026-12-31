@@ -25,7 +25,7 @@ impl SelectorChanges for StrategyState {
 impl StrategyState {
     // LowestLatencyLoggingHandler(router_cache, routing_args): the samples outlive the selector, so a later one reads them
     fn build_latency(&self, arguments: LatencyArgs) {
-        if self.latency.get().is_some() {
+        if self.latency.load().is_some() {
             return;
         }
         let settings = Settings {
@@ -35,9 +35,11 @@ impl StrategyState {
             ttft_percentile: arguments.ttft_percentile,
         };
         match LatencyObservations::new(settings, wall_clock()) {
-            // a concurrent switch that built it first keeps its own
+            // only an empty cell takes it, so a concurrent switch that built one first keeps its own
             Ok(service) => {
-                self.latency.get_or_init(|| Arc::new(service));
+                let empty: Option<Arc<LatencyObservations>> = None;
+                self.latency
+                    .compare_and_swap(&empty, Some(Arc::new(service)));
             }
             Err(error) => {
                 tracing::error!(%error, "the latency routing samples cache cannot be built");
