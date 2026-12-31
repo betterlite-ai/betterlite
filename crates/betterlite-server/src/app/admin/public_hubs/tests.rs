@@ -152,6 +152,26 @@ async fn cost_map_is_the_finalized_store() {
 }
 
 #[tokio::test]
+async fn cost_map_shows_router_registrations() {
+    let server = state(
+        "model_list:\n  - model_name: acme\n    litellm_params:\n      model: openai/acme-finetune\n      api_key: sk-test\n    model_info:\n      max_input_tokens: 4096\n",
+    );
+    let app = application(&server);
+    let registered = r#""openai/acme-finetune":"#;
+    let (_, before) = send(&app, Method::GET, "/public/litellm_model_cost_map", None).await;
+    assert!(!before.contains(registered));
+    server
+        .shared
+        .router
+        .install_from_config(&server.config, false, RouterConstruction::default())
+        .unwrap();
+    let (status, after) = send(&app, Method::GET, "/public/litellm_model_cost_map", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(after.contains(registered));
+    assert!(after.contains(r#""sample_spec":"#));
+}
+
+#[tokio::test]
 async fn custom_auth_runs_once() {
     let (server, counter) = with_custom_auth(state(""));
     let app = application(&server);
