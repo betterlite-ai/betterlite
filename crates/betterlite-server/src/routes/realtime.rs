@@ -36,12 +36,16 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 }
 
 impl ServerState {
-    pub(crate) fn realtime_transport(self: &Arc<Self>) -> (Arc<dyn RealtimeCallsDispatch>, f64) {
-        let timeout = self
-            .config
+    fn realtime_timeout(&self) -> f64 {
+        self.config
             .litellm_settings
             .request_timeout
-            .unwrap_or(RequestTimeout::DEFAULT_SECONDS);
-        (Arc::new(Transport::build(self, timeout)), timeout)
+            .unwrap_or(RequestTimeout::DEFAULT_SECONDS)
+    }
+
+    pub(crate) fn realtime_transport(self: &Arc<Self>) -> (Arc<dyn RealtimeCallsDispatch>, f64) {
+        let timeout = self.realtime_timeout();
+        let transport = Transport::build(self, timeout);
+        (Arc::new(transport), timeout)
     }
 }

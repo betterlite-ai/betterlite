@@ -18,7 +18,7 @@ use crate::app::inference::router_calls::realtime_executors::tests::{
 use crate::cache_settings_read::route::stored_cipher;
 use crate::state::ServerState;
 
-async fn offer(state: &Arc<ServerState>, model: &str) -> Response {
+async fn offer(state: &Arc<ServerState>, model: &str, body: Body) -> Response {
     let cipher = stored_cipher(state.config.general_settings.cipher.clone());
     let plain = StoredValue::<()>::Text(SecretString::from("ephemeral".to_owned()));
     let StoredValue::Text(token) = cipher.encrypt_value(plain, None).unwrap() else {
@@ -27,7 +27,7 @@ async fn offer(state: &Arc<ServerState>, model: &str) -> Response {
     let request = Request::post(format!("/v1/realtime/calls?model={model}"))
         .header("authorization", format!("Bearer {}", token.expose_secret()))
         .header("content-type", "application/sdp")
-        .body(Body::from("v=0\r\n"))
+        .body(body)
         .unwrap();
     super::routes(state).oneshot(request).await.unwrap()
 }
@@ -36,7 +36,7 @@ async fn offer(state: &Arc<ServerState>, model: &str) -> Response {
 async fn router_retries_webrtc() {
     let upstream = retry_upstream("application/sdp", "answer");
     let state = configured(upstream.address);
-    let response = offer(&state, "voice").await;
+    let response = offer(&state, "voice", Body::from("v=0\r\n")).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "application/sdp");
     assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), "answer");
@@ -64,7 +64,7 @@ async fn router_webrtc_live_deployment() {
     .unwrap();
     let state = configured("127.0.0.1:1".parse().unwrap());
     add_live(&state, upstream.address, "openai/gpt-realtime");
-    let response = offer(&state, "fresh").await;
+    let response = offer(&state, "fresh", Body::from("v=0\r\n")).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(response.headers()["content-type"], "application/custom");
     let request = upstream.finish().unwrap();
@@ -76,10 +76,20 @@ async fn router_webrtc_live_deployment() {
 #[tokio::test]
 async fn router_unknown_webrtc_model() {
     let state = configured("127.0.0.1:1".parse().unwrap());
-    let response = offer(&state, "unknown").await;
+    let response = offer(&state, "unknown", Body::from("v=0\r\n")).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let body = str::from_utf8(&bytes).unwrap();
     assert!(body.contains("invalid_request_error"), "{body}");
     assert!(body.contains("unknown"), "{body}");
+}
+
+#[tokio::test]
+async fn router_rejects_non_utf8_offers() {
+    let state = configured("127.0.0.1:1".parse().unwrap());
+    let response = offer(&state, "voice", Body::from(vec![255_u8])).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body = str::from_utf8(&bytes).unwrap();
+    assert!(body.contains("the SDP offer is not UTF-8"), "{body}");
 }

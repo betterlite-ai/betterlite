@@ -3,17 +3,6 @@
 mod flow;
 mod live_secrets;
 
-use super::call::Chosen;
-use crate::app::inference::router_calls::realtime_executors::tests::{
-    add_live, configured, retry_upstream,
-};
-use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_completion::tests::install_router;
-use crate::state::ServerState;
-use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::types::Selection;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,19 +28,30 @@ use betterlite_core::api::realtime_ephemeral_ids::session::{
 };
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::types::Selection;
 use betterlite_secrets::secret_codec::{DecryptPolicy, FailureLog, FailureValue, StoredValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
+use crate::app::inference::router_calls::realtime_executors::tests::{
+    add_live, configured, retry_upstream,
+};
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::routes::tests::router as application_router;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
 
+use super::call::Chosen;
 use super::client_secret;
 use super::errors::{Raised, Route};
 use super::grants::RouteGrants;
@@ -302,7 +302,7 @@ async fn routing_picks_the_configured_deployment() {
     assert!(
         text(at(&body, &["error", "message"]))
             .unwrap()
-            .contains("no-such-model")
+            .contains("Invalid model name passed in model=no-such-model")
     );
 }
 
