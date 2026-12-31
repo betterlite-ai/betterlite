@@ -1,25 +1,24 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use axum::Router;
-use axum::middleware::from_fn_with_state;
 use betterlite_auth::auth_headers::mode::flags;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
 
-use super::caller_keys::without_current_caller_keys;
+use super::caller_keys::CallerKeyRelay;
 use super::loader::RequestLoader;
 use crate::app::pass_through::ports::router::PassthroughLookup;
 use crate::app::pass_through::ports::vector::access::VectorAccessAdapter;
-use crate::app::pass_through::ports::vertex::{CredentialAdapter, KeyAuthAdapter, RelayAdapter};
+use crate::app::pass_through::ports::vertex::{CredentialAdapter, KeyAuthAdapter};
 use crate::app::pass_through::routes::deps::PassThroughState;
-use crate::vertex_passthrough_routes::deps::{VertexAuthParts, VertexResolution, VertexRouteDeps};
-use crate::vertex_passthrough_routes::vertex_routes_router;
+use crate::vertex_passthrough_routes::deps::{
+    VertexAuthParts, VertexRelay, VertexResolution, VertexRouteDeps,
+};
 
-// B3623's routes over B8641's adapters; the caller key names the running settings give leave in the route layer
-pub(super) fn vertex_deps(ps: &PassThroughState) -> VertexRouteDeps {
+// B3623's routes over B8641's adapters; the relay drops the caller key headers after both key checks
+pub(super) fn vertex_deps(ps: &PassThroughState, relay: Arc<dyn VertexRelay>) -> VertexRouteDeps {
     let ports = &ps.ports;
     let config = &ps.config;
     let sections = &config.sections;
@@ -28,7 +27,11 @@ pub(super) fn vertex_deps(ps: &PassThroughState) -> VertexRouteDeps {
         store_access: Arc::<VectorAccessAdapter>::clone(&ports.vector_access),
         credentials: Arc::<CredentialAdapter>::clone(&ports.credentials),
         deployment_lookup: Some(Arc::<PassthroughLookup>::clone(&ports.deployment_lookup)),
-        relay: Arc::<RelayAdapter>::clone(&ports.relay),
+        relay: Arc::new(CallerKeyRelay {
+            server: Arc::clone(&ps.routes.server),
+            startup: sections.auth_headers.custom_key_header_name.clone(),
+            relay,
+        }),
         resolution: resolution(ps),
         auth: VertexAuthParts {
             clock: Arc::new(SystemClock),
@@ -60,12 +63,4 @@ fn resolution(ps: &PassThroughState) -> VertexResolution {
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::from(ps.config.as_ref()),
     }
-}
-
-// route_layer keeps each route's MatchedPath for the deadline check and leaves the bare prefixes to the configured fallback
-pub(super) fn vertex_router(ps: &PassThroughState) -> Router {
-    vertex_routes_router(vertex_deps(ps)).route_layer(from_fn_with_state(
-        Arc::clone(&ps.routes.server),
-        without_current_caller_keys,
-    ))
 }

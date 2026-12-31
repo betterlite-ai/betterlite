@@ -1,14 +1,15 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{MatchedPath, Path, Request, State};
-use axum::http::{HeaderMap, HeaderName, StatusCode};
-use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{Next, from_fn};
 use axum::response::Response;
 use axum::routing::any;
 use betterlite_config::loader::ConfigLoader;
@@ -24,7 +25,7 @@ use secrecy::{ExposeSecret, SecretString};
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
-use super::caller_keys::{current_caller_key_names, without_current_caller_keys};
+use super::caller_keys::current_caller_key_names;
 use super::live::{LiveHttpAdapter, live_deps};
 use super::loader::RequestLoader;
 use super::mount;
@@ -38,6 +39,8 @@ use crate::passthrough::route_registration::{
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
+use crate::vertex_passthrough_routes::deps::{RelayError, VertexRelay, VertexRelayCall};
+use crate::vertex_passthrough_routes::vertex_routes_router;
 
 const UPGRADE: [(&str, &str); 2] = [
     ("connection", "keep-alive, Upgrade"),
@@ -46,8 +49,14 @@ const UPGRADE: [(&str, &str); 2] = [
 
 const MASTER_KEY_CONFIG: &str = "general_settings:\n  master_key: sk-b3629-master\n";
 
-const STARTUP_KEY_CONFIG: &str =
-    "general_settings:\n  master_key: sk-b3629-master\n  litellm_key_header_name: x-startup-key\n";
+const CUSTOM_KEY_CONFIG: &str =
+    "general_settings:\n  master_key: sk-b3629-master\n  litellm_key_header_name: x-custom-key\n";
+
+const GATEWAY_KEY_CONFIG: &str = "general_settings:\n  master_key: sk-b3629-master\n  litellm_key_header_name: x-pass-gateway-key\n";
+
+const GENERATE_PATH: &str = "/vertex_ai/v1/projects/b3629-project/locations/us-central1/publishers/google/models/gemini-2.0-flash:generateContent";
+
+const GOOGLE_KEY: (&str, &str) = ("x-goog-api-key", "b3629-google-key");
 
 const MASTER_BEARER: (&str, &str) = ("authorization", "Bearer sk-b3629-master");
 
@@ -59,16 +68,6 @@ const STORED_ENDPOINTS: &str = r#"[
     {"path": "/first", "target": "http://127.0.0.1:9/first", "headers": {"litellm_user_api_key": "X-First-Key"}},
     {"path": "/second", "target": "http://127.0.0.1:9/second"}
 ]"#;
-
-// a caller credential of its own under every name a setting can give one, and the Google key the caller sends for Vertex
-const CALLER_HEADERS: [(&str, &str); 6] = [
-    ("authorization", "Bearer sk-b3629-bearer"),
-    ("x-litellm-api-key", "sk-b3629-litellm-header"),
-    ("x-startup-key", "sk-b3629-startup-header"),
-    ("x-reloaded-key", "sk-b3629-reloaded-header"),
-    ("x-first-key", "sk-b3629-mapped-header"),
-    ("x-goog-api-key", "b3629-google-key"),
-];
 
 fn server_for(yaml: &str) -> Arc<ServerState> {
     let config = ConfigLoader {
@@ -138,10 +137,19 @@ async fn fallback_marker() -> &'static str {
     "fallback"
 }
 
-async fn header_names(headers: HeaderMap) -> String {
-    let mut names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
-    names.sort_unstable();
-    names.join(",")
+// stands in for the pass-through relay and keeps the forwarded headers and the raw request headers it was handed
+#[derive(Default)]
+struct RecordingRelay {
+    calls: Mutex<Vec<(HeaderMap, HeaderMap)>>,
+}
+
+#[async_trait]
+impl VertexRelay for RecordingRelay {
+    async fn relay(&self, call: VertexRelayCall<'_>) -> Result<Response, RelayError> {
+        let raw = call.request.headers().clone();
+        self.calls.lock().unwrap().push((call.custom_headers, raw));
+        Ok(Response::default())
+    }
 }
 
 // with no auth layer the Live handler refuses for the key it reads, which only the upgrade arm asks for
@@ -242,7 +250,7 @@ async fn registration_a_bare_vertex_prefix_reaches_its_configured_endpoint(#[cas
         &shared.environment,
     )
     .unwrap();
-    let app = router(Arc::clone(&server), Router::new(), Router::new());
+    let app = router(server, Router::new(), Router::new());
     let (status, _body) = answered(&app, bare("GET", path, &[MASTER_BEARER])).await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
@@ -272,55 +280,79 @@ async fn registration_the_live_forward_hands_the_vertex_router_a_fresh_match() {
     );
 }
 
-// LiteLLM reads general_settings per call: a reloaded litellm_key_header_name and a stored endpoint mapping both drop, the key reads and the Google key stay
+// both key checks read the startup header; after them every caller key name the startup and current settings give stays home and the Google key goes on
 #[rstest]
-#[case::reloaded_name(
-    "\"X-Reloaded-Key\"",
-    "authorization,x-goog-api-key,x-litellm-api-key,x-startup-key"
+#[case::custom_key(
+    CUSTOM_KEY_CONFIG,
+    &[(CUSTOM_KEY_FIELD, "\"x-custom-key\"")],
+    &[("x-custom-key", "Bearer sk-b3629-master"), GOOGLE_KEY],
+    &["x-custom-key"]
 )]
-#[case::authorization(
-    "\"Authorization\"",
-    "authorization,x-goog-api-key,x-litellm-api-key,x-reloaded-key,x-startup-key"
-)]
-#[case::litellm_key(
-    "\"x-litellm-api-key\"",
-    "authorization,x-goog-api-key,x-litellm-api-key,x-reloaded-key,x-startup-key"
+#[case::reloaded_names(
+    GATEWAY_KEY_CONFIG,
+    &[(CUSTOM_KEY_FIELD, "\"Authorization\""), (PASS_THROUGH_FIELD, STORED_ENDPOINTS)],
+    &[
+        ("x-pass-gateway-key", "Bearer sk-b3629-master"),
+        ("x-litellm-api-key", "sk-b3629-litellm-header"),
+        ("authorization", "Bearer sk-b3629-bearer"),
+        ("x-first-key", "sk-b3629-mapped-header"),
+        GOOGLE_KEY,
+    ],
+    &["x-pass-gateway-key", "authorization", "x-first-key"]
 )]
 #[tokio::test]
-async fn registration_the_current_caller_key_headers_leave_before_the_route(
-    #[case] reloaded: &str,
-    #[case] kept: &str,
+async fn registration_the_caller_key_headers_stay_home_after_both_key_checks(
+    #[case] config: &str,
+    #[case] stored: &[(&str, &str)],
+    #[case] headers: &[(&str, &str)],
+    #[case] dropped: &[&str],
 ) {
-    let ps = configured(STARTUP_KEY_CONFIG);
-    let server = Arc::clone(&ps.routes.server);
-    store_general(&server, CUSTOM_KEY_FIELD, reloaded);
-    store_general(&server, PASS_THROUGH_FIELD, STORED_ENDPOINTS);
-    let app = Router::new()
-        .route("/vertex_ai/{*endpoint}", any(header_names))
-        .route_layer(from_fn_with_state(server, without_current_caller_keys));
-    let (status, body) = answered(&app, bare("POST", "/vertex_ai/v1/x", &CALLER_HEADERS)).await;
-    assert_eq!((status, body.as_str()), (StatusCode::OK, kept));
-    let startup = vertex_deps(&ps).auth.litellm_key_header_name;
-    assert_eq!(startup.as_deref(), Some("x-startup-key"));
+    let server = server_for(config);
+    stored
+        .iter()
+        .for_each(|(key, text)| store_general(&server, key, text));
+    let ps = PassThroughState::new(&server).unwrap();
+    let recording = Arc::new(RecordingRelay::default());
+    let routes = vertex_routes_router(vertex_deps(&ps, Arc::<RecordingRelay>::clone(&recording)));
+    let app = with_key_auth(routes, &server);
+    let (status, body) = answered(&app, bare("POST", GENERATE_PATH, headers)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let calls = recording.calls.lock().unwrap();
+    let (sent, raw) = calls.first().unwrap();
+    let leaked: Vec<&str> = dropped
+        .iter()
+        .copied()
+        .filter(|name| sent.contains_key(*name) || raw.contains_key(*name))
+        .collect();
+    assert!(leaked.is_empty(), "{leaked:?}");
+    let google = HeaderValue::from_static(GOOGLE_KEY.1);
+    assert_eq!(sent.get(GOOGLE_KEY.0), Some(&google));
 }
 
-// a header name that is not a string is skipped as LiteLLM's isinstance checks skip it; a stored list of another shape names none
+// LiteLLM's isinstance checks skip a name, an entry or a headers map of another type and keep the valid mappings
 #[rstest]
-#[case::name_not_text(CUSTOM_KEY_FIELD, "5")]
-#[case::endpoints_null(PASS_THROUGH_FIELD, "null")]
-#[case::endpoints_not_a_list(PASS_THROUGH_FIELD, "\"not a list\"")]
-#[case::mapping_not_text(
+#[case::name_not_text(CUSTOM_KEY_FIELD, "5", &[])]
+#[case::endpoints_null(PASS_THROUGH_FIELD, "null", &[])]
+#[case::endpoints_not_a_list(PASS_THROUGH_FIELD, "\"not a list\"", &[])]
+#[case::mixed_list(
     PASS_THROUGH_FIELD,
-    r#"[{"path": "/x", "target": "http://127.0.0.1:9/x", "headers": {"litellm_user_api_key": 5}}]"#
+    r#"[
+        {"path": "/a", "target": "http://127.0.0.1:9/a", "headers": {"litellm_user_api_key": 5}},
+        "not an endpoint",
+        {"path": "/b", "target": "http://127.0.0.1:9/b", "headers": "not a map"},
+        {"path": "/c", "target": "http://127.0.0.1:9/c", "headers": {"litellm_user_api_key": "X-Kept-Key"}}
+    ]"#,
+    &["x-kept-key"]
 )]
 #[tokio::test]
 async fn registration_a_stored_value_of_another_type_names_no_caller_key(
     #[case] key: &str,
     #[case] text: &str,
+    #[case] expected: &[&str],
 ) {
     let server = server_for(MASTER_KEY_CONFIG);
     store_general(&server, key, text);
-    assert!(current_caller_key_names(&server).is_empty());
+    assert_eq!(current_caller_key_names(&server), expected);
 }
 
 // LiteLLM's Live route reads the module-level VertexBase, so a token in startup's cache is used and nothing loads; the offline loader would fail
@@ -350,7 +382,7 @@ async fn registration_the_live_route_reuses_a_token_in_the_startup_cache() {
 async fn registration_live_and_http_share_the_credential_router_and_cost_map() {
     let ps = configured(MASTER_KEY_CONFIG);
     let live = live_deps(&ps);
-    let routes = vertex_deps(&ps);
+    let routes = vertex_deps(&ps, Arc::new(RecordingRelay::default()));
     assert!(Arc::ptr_eq(&routes.resolution.model_cost, &ps.model_cost));
     assert!(Arc::ptr_eq(&live.credentials, &ps.ports.credentials.router));
     assert!(Arc::ptr_eq(&live.credentials, &ps.registries.credentials));
