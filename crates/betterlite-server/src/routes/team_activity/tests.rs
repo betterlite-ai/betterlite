@@ -3,20 +3,26 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::Extension;
-use axum::body::to_bytes;
+use axum::body::{Body, to_bytes};
 use axum::extract::{Query, State};
-use axum::http::{StatusCode, Uri};
+use axum::http::{Request, StatusCode, Uri};
+use axum::response::Response;
+use axum::{Extension, Router};
 use betterlite_analytics::canonical_date::InvalidDateRange;
+use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_server_management::team_activity::error::TeamActivityError;
 use betterlite_server_management::team_activity::scope::{ApiKeyFilter, TeamDailyActivityScope};
 use betterlite_server_management::team_request_contracts::spend::TeamUserSpendResponse;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
+use rstest::rstest;
+use tower::ServiceExt as _;
 
 use crate::auth_context::testing::master_caller;
 use crate::routes::tests::{ReplicaPair, empty_config, state_over};
+use crate::routes::{customer_read, organization_activity, tag_reads, user_activity};
+use crate::state::ServerState;
 
 use super::{
     DailyActivityQuery, SpendByUserParams, TeamActivityState, caller_auth, daily_page,
@@ -215,11 +221,7 @@ async fn page_keys(state: &TeamActivityState, query: &DailyActivityQuery) -> Vec
         .collect()
 }
 
-// LiteLLM's team daily activity reads prisma_client.db, so the replica's rows answer until a probe marks it down
-#[tokio::test]
-async fn team_activity_reads_the_replica() {
-    let pair = ReplicaPair::open().await;
-    pair.seed(SIDE_SPEND).await;
+fn daily_request(pair: &ReplicaPair) -> (TeamActivityState, DailyActivityQuery) {
     let server = state_over(&empty_config(), Some(pair.stores.clone()));
     let state = TeamActivityState {
         database: Some(pair.stores.clone()),
@@ -235,10 +237,80 @@ async fn team_activity_reads_the_replica() {
         page_size: None,
         exclude_team_ids: None,
     };
+    (state, query)
+}
+
+#[tokio::test]
+async fn team_activity_reads_the_replica() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(SIDE_SPEND).await;
+    let (state, query) = daily_request(&pair);
     assert_eq!(page_keys(&state, &query).await, ["replica-key"]);
     pair.degrade();
     assert_eq!(page_keys(&state, &query).await, ["writer-key"]);
     pair.close().await;
+}
+
+#[tokio::test]
+async fn admin_daily_activity_needs_no_writer_connection() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(SIDE_SPEND).await;
+    let (state, query) = daily_request(&pair);
+    pair.stores.writer.pool.as_ref().unwrap().close();
+    let response = Box::pin(team_daily_activity(
+        State(Arc::new(state)),
+        Some(Extension(master_caller())),
+        Query(query),
+    ))
+    .await
+    .unwrap();
+    assert_replica_page(response).await;
+    pair.close().await;
+}
+
+#[rstest]
+#[case::customer("customer", DailyActivityTable::Customer, customer_read::routes)]
+#[case::organization(
+    "organization",
+    DailyActivityTable::Organization,
+    organization_activity::routes
+)]
+#[case::tag("tag", DailyActivityTable::Tag, tag_reads::routes)]
+#[case::user("user", DailyActivityTable::User, user_activity::routes)]
+#[tokio::test]
+async fn daily_activity_routes_serve_the_reader_during_a_writer_outage(
+    #[case] entity: &str,
+    #[case] table: DailyActivityTable,
+    #[case] mount: fn(&Arc<ServerState>) -> Router,
+) {
+    let pair = ReplicaPair::open().await;
+    let metadata = table.metadata();
+    pair.seed(&format!(
+        r#"INSERT INTO "{}" (id, "{}", date, api_key, model, api_requests, successful_requests, updated_at)
+           VALUES ('row', 'entity', '2026-08-01', 'SIDE-key', 'gpt-4o', 1, 1, NOW())"#,
+        metadata.relation, metadata.entity_field
+    )).await;
+    let server = state_over(&empty_config(), Some(pair.stores.clone()));
+    let app = mount(&server);
+    pair.stores.writer.pool.as_ref().unwrap().close();
+    let request = Request::get(format!(
+        "/{entity}/daily/activity?start_date=2026-08-01&end_date=2026-08-01"
+    ))
+    .extension(master_caller())
+    .extension(server)
+    .body(Body::empty())
+    .unwrap();
+    assert_replica_page(app.oneshot(request).await.unwrap()).await;
+    pair.close().await;
+}
+
+async fn assert_replica_page(response: Response) {
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let page: DailySpendPage = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(page.metadata.total_api_requests, 1);
+    let day = page.results.first().unwrap();
+    assert!(day.breakdown.api_keys.contains_key("replica-key"));
 }
 
 async fn spend_row(state: &Arc<TeamActivityState>) -> (String, Option<String>) {

@@ -10,7 +10,6 @@ use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
-use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_server_management::team_activity::date_range::{
@@ -136,17 +135,9 @@ async fn daily_page(
         },
     )
     .await?;
-    let (writer, reader) = stores
-        .sessions()
-        .await
-        .map_err(|error| TeamActivityError::internal(&error))?;
-    let database = PostgresDailyActivityDatabase {
-        writer: &writer,
-        reader: reader.as_ref(),
-    };
     let repository = daily_activity_repository(
-        database,
-        stores.writer.as_ref().clone(),
+        stores.clone(),
+        stores.read_target().clone(),
         Arc::new(SpendLogHistory::default()),
     );
     let request = daily_page_request(&scope, query);

@@ -1,10 +1,19 @@
-use super::super::support::scope;
+use super::super::support::{FakeReads, fixed_now, scope};
 use super::support::{PostgresRepository, insert, insert_all, repository, run, run_pair, usage};
 use crate::daily_activity_contracts::identifiers::DailyActivityTable;
 use crate::daily_activity_contracts::{DailyActivityScope, ExportType};
+use crate::daily_activity_repository::DailyActivityRepository;
+use crate::daily_activity_repository::database::DailyActivityDatabase as _;
+use crate::database_replica::availability::Availability;
+use crate::database_replica::stores::RoutedStores;
+use crate::postgres_store::errors::DbError;
+use crate::postgres_store::session::PostgresStore;
+use deadpool_postgres::Pool;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive as _;
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 const ROUTING_WRITER_SEED: &str = "INSERT INTO \"LiteLLM_DailyUserSpend\" (id, user_id, date, api_key, model, spend, prompt_tokens, completion_tokens, cache_read_input_tokens, api_requests, successful_requests, failed_requests, updated_at) VALUES
     ('w1', 'e1', '2026-08-01', 'k-writer', NULL, 7.0, 10, 5, 0, 1, 1, 0, NOW());
@@ -121,6 +130,69 @@ async fn raw_and_table_reads_route_to_the_reader() {
         writer.batch_execute(ROUTING_WRITER_SEED).await.unwrap();
         reader.batch_execute(ROUTING_READER_SEED).await.unwrap();
         assert_routing(&repository, &scope(DailyActivityTable::User)).await;
+    })
+    .await;
+}
+
+async fn seed_pool(pool: &Pool, sql: &str) {
+    let session = pool.get().await.unwrap();
+    session.batch_execute(sql).await.unwrap();
+}
+
+#[tokio::test]
+async fn daily_queries_release_the_pool_and_follow_reader_health() {
+    run_pair(|writer, reader| async move {
+        seed_pool(&writer, ROUTING_WRITER_SEED).await;
+        seed_pool(&reader, ROUTING_READER_SEED).await;
+        let availability = Arc::new(Availability::default());
+        let repository = DailyActivityRepository {
+            database: RoutedStores {
+                writer: Arc::new(PostgresStore { pool: Some(writer) }),
+                reader: Arc::new(PostgresStore {
+                    pool: Some(reader.clone()),
+                }),
+                availability: Arc::clone(&availability),
+            },
+            proxy_reads: FakeReads::default(),
+            clock: fixed_now,
+        };
+        let range = scope(DailyActivityTable::User);
+        let page = repository.daily_rows(&range, 1, 10).await.unwrap();
+        assert_eq!(page.total_count, 2);
+        assert_eq!(page.rows.len(), 2);
+        let status = reader.status();
+        assert_eq!(status.available, status.size);
+        availability
+            .reader_unavailable
+            .store(true, Ordering::SeqCst);
+        reader.close();
+        assert_eq!(
+            repository.search_keys(&range, "k-", 10).await.unwrap(),
+            ["k-writer"]
+        );
+        let wanted = BTreeSet::from(["sk-1".to_owned()]);
+        repository.key_metadata(&wanted, None).await.unwrap();
+        let call = repository.proxy_reads.last_call();
+        assert_eq!(call.resolved["sk-1"].key_alias.as_deref(), Some("writer"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn missing_and_closed_activity_pools_keep_their_errors() {
+    let tokens = ["sk-1".to_owned()];
+    let missing = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    assert!(matches!(
+        missing.active_tokens(&tokens).await,
+        Err(DbError::NoDbConnected)
+    ));
+    run(|pool| async move {
+        pool.close();
+        let closed = RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) }));
+        assert!(matches!(
+            closed.deleted_tokens(&tokens).await,
+            Err(DbError::Pool { .. })
+        ));
     })
     .await;
 }

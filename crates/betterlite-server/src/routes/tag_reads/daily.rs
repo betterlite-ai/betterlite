@@ -3,7 +3,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
-use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_server_management::organization_activity::DailyActivityFailure;
@@ -30,19 +29,9 @@ impl TagDailyActivity for DatabaseTagDailyActivity {
         &self,
         request: TagDailyActivityRequest,
     ) -> Result<DailySpendPage, DailyActivityFailure> {
-        let (writer, reader) =
-            self.stores
-                .sessions()
-                .await
-                .map_err(|error| DailyActivityFailure::Failed {
-                    message: format!("Failed to fetch analytics: {error}"),
-                })?;
         let repository = daily_activity_repository(
-            PostgresDailyActivityDatabase {
-                writer: &writer,
-                reader: reader.as_ref(),
-            },
-            self.stores.writer.as_ref().clone(),
+            self.stores.clone(),
+            self.stores.read_target().clone(),
             Arc::new(SpendLogHistory::default()),
         );
         let page_request = daily_page_request(&request);

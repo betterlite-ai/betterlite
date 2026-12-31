@@ -12,7 +12,6 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
-use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -97,8 +96,8 @@ async fn wrapped(auth: &UserAPIKeyAuth, query: &UserActivityQuery, pages: &Spend
     };
     // an async block, not an async fn: ManagementFailure is past result_large_err's cap
     let handler = async move {
-        let writer = pages.stores.as_ref().map(|stores| stores.writer.as_ref());
-        get_user_daily_activity(writer, query, auth, pages)
+        let reader = pages.stores.as_ref().map(RoutedStores::read_target);
+        get_user_daily_activity(reader, query, auth, pages)
             .await
             .map_err(management_failure)
     };
@@ -148,27 +147,12 @@ impl UserActivityPages for SpendPages {
         users: UserMetadataResolver,
     ) -> impl Future<Output = Result<Self::Page, PageFailure>> + Send {
         let history = Arc::clone(&self.history);
-        // the service hands in stores.writer, so only a route without stores wraps the store it gets
         let stores = self
             .stores
             .clone()
             .unwrap_or_else(|| RoutedStores::writer_only(Arc::new(database.clone())));
         async move {
-            let (writer, reader) =
-                stores
-                    .sessions()
-                    .await
-                    .map_err(|error| PageFailure::Failed {
-                        message: error.to_string(),
-                    })?;
-            let repository = daily_activity_repository(
-                PostgresDailyActivityDatabase {
-                    writer: &writer,
-                    reader: reader.as_ref(),
-                },
-                stores.writer.as_ref().clone(),
-                history,
-            );
+            let repository = daily_activity_repository(stores, database.clone(), history);
             let resolve = move |records: &[DailySpendRecord]| {
                 users.clone().resolve(
                     records

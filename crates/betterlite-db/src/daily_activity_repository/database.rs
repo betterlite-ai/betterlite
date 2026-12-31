@@ -7,9 +7,12 @@ use super::rows::records::{
 use super::rows::{DatabaseRow, RowError};
 use crate::daily_activity_contracts::identifiers::DailyActivityTable;
 use crate::daily_activity_contracts::{DailyActivityRow, SqlParameter, SqlQuery};
+use crate::database_replica::stores::RoutedStores;
+use crate::postgres_store::diagnostics::PoolFailure;
 use crate::postgres_store::errors::{DbError, backend};
 use deadpool_postgres::Client;
-use std::future::Future;
+use std::borrow::Borrow;
+use std::future::{Future, ready};
 use std::pin::Pin;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
@@ -59,16 +62,49 @@ pub struct PostgresDailyActivityDatabase<'client> {
     pub reader: Option<&'client Client>,
 }
 
-impl DailyActivityDatabase for PostgresDailyActivityDatabase<'_> {
+// A caller can lend an existing session or let each query check out its current read target.
+trait ActivitySource: Send + Sync {
+    type Session: Borrow<Client> + Send + Sync;
+
+    fn read_session(&self)
+    -> impl Future<Output = Result<Self::Session, DbError<RowError>>> + Send;
+}
+
+impl<'client> ActivitySource for PostgresDailyActivityDatabase<'client> {
+    type Session = &'client Client;
+
+    fn read_session(
+        &self,
+    ) -> impl Future<Output = Result<Self::Session, DbError<RowError>>> + Send {
+        ready(Ok(self.reader.unwrap_or(self.writer)))
+    }
+}
+
+impl ActivitySource for RoutedStores {
+    type Session = Client;
+
+    async fn read_session(&self) -> Result<Client, DbError<RowError>> {
+        let pool = self
+            .read_target()
+            .pool
+            .as_ref()
+            .ok_or(DbError::NoDbConnected)?;
+        pool.get().await.map_err(|driver| DbError::Pool {
+            source: PoolFailure { driver },
+        })
+    }
+}
+
+impl<Source: ActivitySource> DailyActivityDatabase for Source {
     fn query_raw<'database>(
         &'database self,
         query: &'database SqlQuery,
     ) -> DatabaseFuture<'database, Option<Vec<DatabaseRow>>> {
         Box::pin(async move {
             let params = bind_params(&query.params);
-            let rows = self
-                .reader
-                .unwrap_or(self.writer)
+            let session = self.read_session().await?;
+            let client: &Client = session.borrow();
+            let rows = client
                 .query(query.sql.as_str(), &params)
                 .await
                 .map_err(backend)?;
@@ -103,11 +139,10 @@ impl DailyActivityDatabase for PostgresDailyActivityDatabase<'_> {
         table: DailyActivityTable,
         predicate: &'database SqlQuery,
     ) -> CountFuture<'database> {
-        Box::pin(count_daily_query(
-            self.reader.unwrap_or(self.writer),
-            table,
-            predicate,
-        ))
+        Box::pin(async move {
+            let session = self.read_session().await?;
+            count_daily_query(session.borrow(), table, predicate).await
+        })
     }
 
     fn find_daily<'database>(
@@ -117,13 +152,10 @@ impl DailyActivityDatabase for PostgresDailyActivityDatabase<'_> {
         skip: i64,
         take: i64,
     ) -> DatabaseFuture<'database, Vec<DailyActivityRow>> {
-        Box::pin(find::find_daily_query(
-            self.reader.unwrap_or(self.writer),
-            table,
-            predicate,
-            skip,
-            take,
-        ))
+        Box::pin(async move {
+            let session = self.read_session().await?;
+            find::find_daily_query(session.borrow(), table, predicate, skip, take).await
+        })
     }
 }
 
@@ -146,7 +178,7 @@ async fn count_daily_query(
 }
 
 fn token_rows<'database>(
-    database: &'database PostgresDailyActivityDatabase<'_>,
+    database: &'database impl ActivitySource,
     tokens: &'database [String],
     sql: &'static str,
 ) -> DatabaseFuture<'database, Vec<Row>> {
@@ -156,7 +188,8 @@ fn token_rows<'database>(
         }
         let values = tokens.to_vec();
         let params: [&(dyn ToSql + Sync); 1] = [&values];
-        let client = database.reader.unwrap_or(database.writer);
+        let session = database.read_session().await?;
+        let client: &Client = session.borrow();
         client.query(sql, &params).await.map_err(backend)
     })
 }
