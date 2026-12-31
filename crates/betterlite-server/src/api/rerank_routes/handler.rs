@@ -123,7 +123,7 @@ async fn dispatch(
     }
     match &state.router {
         Some(router) => router.route(args, auth_is_proxy_admin(key)).await,
-        None => direct_rerank(state.cache.as_ref(), state.sdk.as_ref(), args, &*data)
+        None => direct_rerank(state, args, data)
             .await
             .map_err(RerankFailure::from_exception),
     }

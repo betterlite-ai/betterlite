@@ -1,42 +1,41 @@
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use serde::Serialize;
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step};
 
-use super::{RerankCache, RerankRouter};
+use super::{RerankCache, RerankRouteState};
 
 // litellm.arerank(**data) under the client decorator: a hit answers without the provider, a miss stores its answer
-pub(crate) async fn direct_rerank<Data: Serialize + Sync>(
-    cache: Option<&RerankCache>,
-    sdk: &dyn RerankRouter,
+pub(super) async fn direct_rerank(
+    state: &RerankRouteState,
     args: AsyncRerankArgs,
-    hooked: &Data,
+    hooked: &RequestData,
 ) -> Result<RerankResponse, RerankException> {
-    let mut attempt = rerank_attempt(cache, hooked, &args.model).await;
-    if let Some(lookup) = attempt.as_mut()
-        && let Found::Hit { answer, cache_key } = lookup.found().await
+    let mut attempt = rerank_attempt(state.cache.as_ref(), hooked, &args.model).await;
+    if let Some(cache) = attempt.as_mut()
+        && let Found::Hit { answer, cache_key } = cache.found().await
         && let Some(response) = hit_response(answer, cache_key)
     {
         return Ok(response);
     }
-    let response = sdk.arerank(args).await?;
+    let response = state.sdk.arerank(args).await?;
     store_rerank(attempt.as_deref(), &response);
     Ok(response)
 }
 
 // without a router the kwargs are the request alone, so the lookup runs whenever a cache exists
-async fn rerank_attempt<Data: Serialize + Sync>(
+async fn rerank_attempt(
     cache: Option<&RerankCache>,
-    hooked: &Data,
+    hooked: &RequestData,
     model: &str,
 ) -> Option<Box<CacheAttempt>> {
     let route = cache?;
