@@ -5,11 +5,13 @@ use axum::http::HeaderMap;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
+use betterlite_provider::operation::embedding::checked_request;
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -38,6 +40,12 @@ pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError
         },
         OperationError::TooLarge { limit } => EmbeddingError::Http {
             source: HttpError::TooLarge { limit },
+        },
+        // LiteLLM's UnsupportedParamsError is a 400 the caller can fix
+        OperationError::Parameters {
+            source: ParameterError::Unsupported { names, .. },
+        } => EmbeddingError::Unsupported {
+            name: names.join(", "),
         },
         kept @ (OperationError::Http { .. }
         | OperationError::InvalidHeader { .. }
@@ -124,10 +132,7 @@ pub(crate) async fn provider_embedding_with(
     if matches!(&provider, Provider::Gemini(_)) {
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     }
-    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
-        model: inputs.model.clone(),
-        request: request.clone(),
-    }));
+    let operation = embedding_operation(deployment, &inputs, request)?;
     let prepared = provider
         .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
         .await
@@ -146,6 +151,24 @@ pub(crate) async fn provider_embedding_with(
         return Err(CallError::Mismatched);
     };
     Ok((*response, upstream_headers, upstream_time))
+}
+
+// get_optional_params_embeddings runs here for the openai and azure arms; the other adapters map their own options once
+fn embedding_operation(
+    deployment: &ChatDeployment,
+    inputs: &Deployment,
+    request: &EmbeddingRequest,
+) -> Result<OperationRequest, CallError<EmbeddingError>> {
+    let slug = Provider::slug(deployment);
+    let sent = if matches!(slug, "openai" | "azure") {
+        checked_request(request, slug, inputs).map_err(embedding_error)?
+    } else {
+        request.clone()
+    };
+    Ok(OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: inputs.model.clone(),
+        request: sent,
+    })))
 }
 
 // main.py L6814-L6816: the explicit key, then GOOGLE_API_KEY or GEMINI_API_KEY, then litellm_settings.api_key, without PALM_API_KEY

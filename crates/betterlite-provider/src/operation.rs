@@ -265,4 +265,5 @@ pub(crate) fn success(response: UpstreamResponse) -> Result<UpstreamResponse, Op
     Ok(response)
 }
 
+pub mod embedding;
 mod tests;
