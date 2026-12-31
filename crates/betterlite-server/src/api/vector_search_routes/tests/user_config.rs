@@ -23,7 +23,6 @@ const SEARCH_PATH: &str = "/v1/vector_stores/vs_a/search";
 const USER_ROW: &str = r#"{"model_list":[{"model_name":"vs-group","litellm_params":{"model":"openai/text-embedding-3-small","api_key":"sk-user"}}]}"#;
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 
-// the user's upstream answers a search and then a create
 fn user_upstream() -> Serving<Vec<CapturedRequest>> {
     serve_each(vec![
         reply("200 OK", &JSON_HEADERS, RESULT),
@@ -93,7 +92,6 @@ async fn search_and_create(app: &Router, fields: &str) {
     assert_eq!(created, StatusCode::OK, "{create_body}");
 }
 
-// the search and then the create reached the user's upstream with the user's key and no user_config
 async fn assert_user_calls(user: Serving<Vec<CapturedRequest>>) {
     let calls = spawn_blocking(move || user.finish())
         .await
@@ -121,7 +119,7 @@ async fn assert_user_calls(user: Serving<Vec<CapturedRequest>>) {
     }
 }
 
-// the proxy's upstream got the one search, and the user's upstream got nothing
+// route_request's api_key and api_base branch comes before its user_config branch, so the proxy's router serves the call
 async fn assert_proxy_search(proxy: Serving, user: Serving) {
     let sent = spawn_blocking(move || proxy.finish())
         .await
@@ -170,7 +168,7 @@ async fn user_config_environment_reference_is_refused() {
     untouched(proxy).await;
 }
 
-// the refusal answers as the route's other failures do, naming the field it refused as param
+// the vector endpoints raise every route_request failure through _handle_llm_api_exception, so the refusal keeps its param
 #[rstest]
 #[case::list("[]", "user_config")]
 #[case::destination(
