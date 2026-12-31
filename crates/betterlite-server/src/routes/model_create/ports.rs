@@ -1,10 +1,8 @@
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_base::team_access::caller::TeamCaller;
-use betterlite_server_management::model_block::reload::PodReload;
 use betterlite_server_management::model_create::checks::NoMemberRouter;
 use betterlite_server_management::model_create::error::CreateFailure;
 use betterlite_server_management::model_create::request::CreateModelRequest;
@@ -18,12 +16,12 @@ use betterlite_server_management::model_write_fields::access::ModelWriteAccess;
 use betterlite_server_management::model_write_fields::teams::WriterTeamRows;
 use betterlite_server_management::team_models::store::PostgresTeamModels;
 
+use super::reload::SyncReload;
 use super::{ModelCreateState, RouteChecks, UnwiredModelCache, codec};
 
 // The stores and checks one /model/new call reads; every borrow outlives the request's own locals.
 pub(super) struct Ports<'db> {
     table: PostgresModelTable<'db>,
-    repository: ModelRepository<'db>,
     team_store: PostgresTeamModels<'db>,
     team_rows: WriterTeamRows,
     cache: UnwiredModelCache,
@@ -40,12 +38,6 @@ impl<'db> Ports<'db> {
             table: PostgresModelTable::new(
                 Some(client),
                 redis_config_change_publisher::<TableError>(None),
-                codec(&state.cipher),
-            ),
-            repository: ModelRepository::new(
-                Some(client),
-                redis_config_change_publisher::<TableError>(None),
-                None,
                 codec(&state.cipher),
             ),
             team_store: PostgresTeamModels {
@@ -71,7 +63,9 @@ impl<'db> Ports<'db> {
         caller: &TeamCaller,
         request: &CreateModelRequest,
     ) -> Result<StoredDeployment, CreateFailure> {
-        let mut reload = PodReload::new(&self.repository);
+        let mut reload = SyncReload {
+            server: &state.server,
+        };
         let writer = ModelWriter {
             table: &self.table,
             slot: None,
