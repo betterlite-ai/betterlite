@@ -12,7 +12,7 @@ use betterlite_core::operation::{CallResult, Entry, Operation};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
+use betterlite_openai::edenai_common::{RESPONSE_COST_HEADER, cost_value};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
@@ -60,7 +60,7 @@ pub(super) async fn execute(
     answer: &Answer<'_>,
 ) -> Response {
     let result = dispatch(state, operation, answer).await.map(|mut body| {
-        let cost = reported_cost(&provider_headers(&mut body));
+        let cost = generation_cost(&mut body);
         (body, cost)
     });
     // image_generation gives get_custom_headers only the cost, never the provider's additional headers.
@@ -159,21 +159,32 @@ pub(super) async fn failure_response(
 }
 
 // Generation still carries its metadata in the body. Remove it before the hooks and public reply.
-fn provider_headers(reply: &mut Json) -> AdditionalHeaders {
+fn generation_cost(reply: &mut Json) -> Option<JsonValue> {
     if let Json::Object(body) = reply
-        && let Some(Json::Object(mut hidden)) = body.shift_remove("_hidden_params")
-        && let Some(Json::Object(headers)) = hidden.shift_remove("additional_headers")
+        && let Some(Json::Object(hidden)) = body.shift_remove("_hidden_params")
+        && let Some(Json::Object(headers)) = hidden.get("additional_headers")
+        && let Some(Json::Number(cost)) = headers.get(RESPONSE_COST_HEADER)
     {
-        return headers;
-    }
-    AdditionalHeaders::new()
-}
-
-pub(super) fn reported_cost(headers: &AdditionalHeaders) -> Option<JsonValue> {
-    if let Some(Json::Number(cost)) = headers.get(RESPONSE_COST_HEADER) {
         return Some(JsonValue::Number(cost.clone()));
     }
     None
+}
+
+pub(super) fn reported_cost(headers: &AdditionalHeaders) -> Option<JsonValue> {
+    match headers.get(RESPONSE_COST_HEADER)? {
+        Json::Number(cost) => Some(JsonValue::Number(cost.clone())),
+        Json::Text(text) => {
+            let cost = cost_value(&JsonValue::String(text.clone()))?.normalize();
+            // LiteLLM converts the gateway cost to a float but preserves the provider header verbatim.
+            let number = if cost.is_integer() {
+                format!("{cost}.0")
+            } else {
+                cost.to_string()
+            };
+            number.parse().ok().map(JsonValue::Number)
+        }
+        Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
+    }
 }
 
 // image_endpoints calls get_custom_headers with the deployment's identity as the response's hidden params
