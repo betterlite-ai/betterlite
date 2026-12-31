@@ -165,13 +165,14 @@ fn provider_envelope(
     classified(provider, model, failure.message.clone(), reported, redactor)
 }
 
-// a numeric or decimal-string code is the provider's status; a symbolic one such as rate_limit_exceeded is not
+// a numeric or decimal-string HTTP error code is the provider's status; a symbolic or vendor code such as rate_limit_exceeded or 1302 is not
 pub(crate) fn reported_status(code: &Json) -> Option<u16> {
-    match code {
-        Json::Number(number) => number.to_string().parse().ok(),
-        Json::Text(text) => text.parse().ok(),
-        Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
-    }
+    let status: u16 = match code {
+        Json::Number(number) => number.to_string().parse().ok()?,
+        Json::Text(text) => text.parse().ok()?,
+        Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => return None,
+    };
+    (400..=599).contains(&status).then_some(status)
 }
 
 fn reported_text(field: Option<&Json>) -> Option<String> {
@@ -242,3 +243,5 @@ pub(crate) fn internal_envelope() -> ErrorResponse {
     };
     ErrorResponse { error }
 }
+
+mod tests;

@@ -991,7 +991,7 @@ async fn openai_stream_failure() {
     let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
     let text = bedrock_stream("openai/gpt-4o", response).await;
     assert!(text.contains(r#""content":"hi""#));
-    assert!(text.contains(r#""code":"500""#), "{text}");
+    assert!(text.contains(r#""code":"400""#), "{text}");
     assert!(text.contains(r#""type":null"#));
     assert!(text.contains(STREAM_FAILURE_MESSAGE), "{text}");
     assert!(!text.contains("ThrottlingException"), "{text}");
