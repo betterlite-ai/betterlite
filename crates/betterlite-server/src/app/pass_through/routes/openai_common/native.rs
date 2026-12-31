@@ -103,7 +103,7 @@ struct Fallthrough {
     upgrades: bool,
 }
 
-// the key auth stack a router of the native files and batches paths sits in: the application's, with the native routes, or a public one, with the provider relays
+// Native methods and relay methods can have different auth layers on the same path.
 #[derive(Clone, Copy)]
 pub enum Side<'routes> {
     Native(&'routes Arc<Router>),
@@ -163,43 +163,37 @@ fn mounted(path: &str) -> Option<Provider> {
         .find(|provider| provider.prefix() == prefix)
 }
 
-// FastAPI's files and batches routers come before the provider pass-throughs, while axum's static provider prefixes shadow their /{provider} paths, so the native side takes the methods the native routes serve; for the rest FastAPI falls through to the pass-through that owns the prefix, and since the provider relays read their endpoint as the one path parameter, only a fall-through route takes the paths with a parameter of their own
+// Static provider prefixes shadow /{provider} in axum, but FastAPI tries the native files and batches routes first.
 pub fn provider_paths<Providers>(
     side: Side<'_>,
     providers: Providers,
-    fallthroughs: &Fallthroughs,
+    fallthroughs: Option<&Fallthroughs>,
 ) -> Router
 where
     Providers: IntoIterator<Item = Provider>,
 {
     let mut router = Router::new();
     for provider in providers {
-        // only the OpenAI pass-through serves a WebSocket
-        let owner = provider.owner().map(|owned| match owned {
-            Owner::OpenAi => (&fallthroughs.openai, true),
-            Owner::Nvidia => (&fallthroughs.nvidia, false),
-        });
-        for NativePath {
-            path,
-            item,
-            served,
-            unserved,
-            ..
-        } in native_paths(provider)
-        {
+        // Only the OpenAI pass-through serves WebSocket upgrades.
+        let owner = match provider.owner().zip(fallthroughs) {
+            Some((Owner::OpenAi, routes)) => Some((&routes.openai, true)),
+            Some((Owner::Nvidia, routes)) => Some((&routes.nvidia, false)),
+            None => None,
+        };
+        for route in native_paths(provider) {
             let handler: MethodRouter = match side {
                 Side::Native(native) => match owner {
                     Some((relay, upgrades)) => {
-                        on(served, native_first).with_state(Arc::new(Fallthrough {
+                        on(route.served, native_first).with_state(Arc::new(Fallthrough {
                             native: Arc::clone(native),
                             relay: Arc::clone(relay),
                             upgrades,
                         }))
                     }
-                    None => on(served, forward).with_state(Arc::clone(native)),
+                    None => on(route.served, forward).with_state(Arc::clone(native)),
                 },
                 Side::Relay(relays) => {
-                    let target = if item {
+                    let target = if route.item {
                         owner.map(|(relay, _upgrades)| relay)
                     } else {
                         Some(relays)
@@ -207,10 +201,10 @@ where
                     let Some(relay) = target else {
                         continue;
                     };
-                    on(unserved, forward).with_state(Arc::clone(relay))
+                    on(route.unserved, forward).with_state(Arc::clone(relay))
                 }
             };
-            router = router.route(&path, handler);
+            router = router.route(&route.path, handler);
         }
     }
     router

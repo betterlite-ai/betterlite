@@ -68,8 +68,8 @@ pub fn keyed_routes(
     };
     let relay_set = Arc::new(relays.clone());
     let providers = KEYED.into_iter().chain(GEMINI);
-    let paths = provider_paths(Side::Native(application), providers, &fallthroughs).merge(
-        provider_paths(Side::Relay(&relay_set), KEYED, &fallthroughs),
+    let paths = provider_paths(Side::Native(application), providers, Some(&fallthroughs)).merge(
+        provider_paths(Side::Relay(&relay_set), KEYED, Some(&fallthroughs)),
     );
     let decoded = relays.route_layer(from_fn_with_state(Arc::new(paths.clone()), decoded_native));
     paths.merge(decoded).merge(socket_router(sockets))
@@ -97,18 +97,11 @@ async fn decoded_native(
     forward(State(paths), request).await
 }
 
-// gemini_proxy_route has no user_api_key_auth dependency and checks the key or x-goog-api-key value itself, so it reads its body under a deadline of its own; merged last, its plain fallback stays the router's
+// Gemini checks the query key or x-goog-api-key itself, so only its relay needs a separate intake deadline.
 pub fn mount_public(router: Router, ps: &PassThroughState) -> Router {
-    let relay = gemini_router(Arc::new(common_deps(ps)));
-    let gemini_relay = Arc::new(relay.clone());
-    // Gemini's relay reads its endpoint as the one path parameter, so no fall-through route serves its paths
-    let unowned = Fallthroughs {
-        openai: Arc::new(Router::new()),
-        nvidia: Arc::new(Router::new()),
-    };
-    let gemini = relay
-        .merge(provider_paths(Side::Relay(&gemini_relay), GEMINI, &unowned))
+    let relay = gemini_router(Arc::new(common_deps(ps)))
         .route_layer(from_fn(bounded_intake))
         .route_layer(from_fn(refuse_head));
-    router.merge(gemini)
+    let paths = provider_paths(Side::Relay(&Arc::new(relay.clone())), GEMINI, None);
+    router.merge(relay).merge(paths)
 }
