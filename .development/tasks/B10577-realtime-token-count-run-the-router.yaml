@@ -61,6 +61,8 @@ description: >-
   secret value and times, each with a why.
 scope:
   paths:
+  - "crates/betterlite-server/src/utility_routes/provider_counter/tests.rs"
+  - "crates/betterlite-server/src/utility_routes/provider_counter.rs"
   - crates/betterlite-server/src/routes/realtime.rs
   - crates/betterlite-server/src/routes/realtime/**
   - crates/betterlite-server/src/api/realtime_secret_routes.rs
