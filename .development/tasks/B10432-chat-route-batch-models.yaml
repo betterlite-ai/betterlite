@@ -101,6 +101,11 @@ description: >-
   error.type, error.param and error.code, and ignore error.message, Python's AttributeError text).
 scope:
   paths:
+    - "crates/betterlite-sdk/src/call_wrapper/**"
+    - "crates/betterlite-python/src/completion/**"
+    - "crates/betterlite-provider/src/openai_dispatch/tests.rs"
+    - "crates/betterlite-provider/src/legacy_dispatch/**"
+    - "crates/betterlite-provider/src/aiohttp_openai_dispatch.rs"
     - "crates/betterlite-python/src/router_call/endpoints.rs"
     - "crates/betterlite-python/src/router_call/endpoints/tests.rs"
     - "crates/betterlite-error/src/dispatch.rs"
