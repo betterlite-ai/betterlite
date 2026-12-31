@@ -9,7 +9,7 @@ use crate::chat::ChatRequest;
 use crate::chat::deployment::ChatDeployment;
 use crate::openai_base_config::{CatalogCapabilities, Object};
 use crate::reasoning_models::{
-    DropParams, ProviderResolution, ReasoningPolicy, gpt_5, select_policy,
+    DropParams, ProviderResolution, ReasoningPolicy, gpt_5, o_series, select_policy,
 };
 use crate::text_completion_request::CompletionRequest;
 
@@ -23,7 +23,10 @@ pub fn uses_model_policy(
     fields.contains_key("extra_body")
         || fields.contains_key("base_model")
         || request.logprobs.is_some()
-        || select_policy(model, catalog) == ReasoningPolicy::Gpt5
+        || matches!(
+            select_policy(model, catalog),
+            ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search
+        )
 }
 
 pub async fn prepare<Supports>(
@@ -38,15 +41,24 @@ where
 {
     let hint = request.passthrough.shift_remove("base_model");
     let base = hint.as_ref().and_then(Value::as_str);
-    let canonical = base
-        .and_then(|name| (&config.flags).resolve_provider(name))
-        .filter(|entry| entry.provider.is_empty() || entry.provider == "openai");
-    let effective = canonical
-        .as_ref()
-        .map(|entry| entry.model.as_str())
-        .or(base);
+    // Name checks read the hint as given, and catalog flags read the row its alias names.
+    let canonical = base.and_then(|name| {
+        [Some(name), name.strip_prefix("openai/")]
+            .into_iter()
+            .flatten()
+            .filter_map(|key| (&config.flags).resolve_provider(key))
+            .find(|entry| entry.provider.is_empty() || entry.provider == "openai")
+    });
     let native = supports(None).unwrap_or_default();
-    let accepted = effective.and_then(|name| supports(Some(name)));
+    let mut accepted = base.and_then(|name| supports(Some(name)));
+    if let Some(entry) = canonical.filter(|entry| Some(entry.model.as_str()) != base) {
+        let listed = accepted.get_or_insert_with(Vec::new);
+        for name in supports(Some(&entry.model)).unwrap_or_default() {
+            if !listed.contains(&name) {
+                listed.push(name);
+            }
+        }
+    }
     if request.passthrough.shift_remove("logprobs").is_some() {
         request.logprobs = Some(true);
     }
@@ -66,6 +78,14 @@ where
     // Only the mapped fields need to pass through the generic OpenAI parameter validator.
     let names = mapped.keys().cloned().map(Value::String).collect();
     fields.insert("allowed_openai_params".to_owned(), Value::Array(names));
+    // LiteLLM applies flat drops before mapping, so a name the mapper wrote stays.
+    let drops = paths
+        .iter()
+        .filter(|path| !mapped.contains_key(*path))
+        .cloned()
+        .map(Value::String)
+        .collect();
+    fields.insert("additional_drop_params".to_owned(), Value::Array(drops));
     fields.extend(mapped);
     let mut prepared: ChatRequest = serde_json::from_value(Value::Object(fields))
         .map_err(|source| ParameterError::Encode { source })?;
@@ -130,32 +150,43 @@ async fn mapped_fields(
     policy: &ParameterPolicy,
 ) -> Result<Object, ParameterError> {
     let mut mapped = Object::new();
-    if select_policy(config.model, &config.catalog) == ReasoningPolicy::Gpt5 {
-        let model = format!("openai/{}", config.model);
-        let mut flags = &config.flags;
-        gpt_5::map_params(
-            &mut flags,
-            &mut gpt_5::Mapping {
+    let drop_params = DropParams {
+        global: false,
+        request: policy.drop_params,
+    };
+    let mut flags = &config.flags;
+    let outcome = match select_policy(config.model, &config.catalog) {
+        ReasoningPolicy::OSeries => {
+            let mut resolver = flags;
+            let mut mapping = o_series::Mapping {
+                model: config.model,
+                non_default_params: &mut input,
+                optional_params: &mut mapped,
+                drop_params,
+                catalog: &config.catalog,
+            };
+            o_series::map_params(&mut flags, &mut resolver, &mut mapping).await
+        }
+        ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search => {
+            let model = format!("openai/{}", config.model);
+            let mut mapping = gpt_5::Mapping {
                 model: &model,
                 non_default_params: &mut input,
                 optional_params: &mut mapped,
-                drop_params: DropParams {
-                    global: false,
-                    request: policy.drop_params,
-                },
+                drop_params,
                 catalog: &config.catalog,
-            },
-        )
-        .await
-        .map_err(|error| ParameterError::Unsupported {
-            model: config.model.to_owned(),
-            names: vec![error.to_string()],
-        })?;
-    }
-    let mapped_name = |name| native.contains(name) || policy.allowed_openai_params.contains(name);
-    mapped.retain(|name, _| mapped_name(name));
+            };
+            gpt_5::map_params(&mut flags, &mut mapping).await
+        }
+        ReasoningPolicy::Audio | ReasoningPolicy::Base => Ok(()),
+    };
+    outcome.map_err(|error| ParameterError::Unsupported {
+        model: config.model.to_owned(),
+        names: vec![error.to_string()],
+    })?;
+    // The mappers consume what they rewrite, so only untouched supported or allowlisted inputs are copied.
     for (name, value) in input {
-        if mapped_name(&name) {
+        if native.contains(&name) || policy.allowed_openai_params.contains(&name) {
             mapped.entry(name).or_insert(value);
         }
     }

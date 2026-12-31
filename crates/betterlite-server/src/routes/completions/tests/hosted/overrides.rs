@@ -443,6 +443,12 @@ async fn gpt5_checks_effort_and_temperature(
     "response_format"
 )]
 #[case::top_p("gpt-5", "gpt-5.1", r#""top_p":0.5"#, "top_p")]
+#[case::mixed_case_hint(
+    "gpt-4",
+    "GPT-4",
+    r#""response_format":{"type":"json_object"}"#,
+    "response_format"
+)]
 #[tokio::test]
 async fn openai_base_model_admits_without_mapping(
     #[case] model: &str,
@@ -476,8 +482,11 @@ async fn gpt5_sampling_checked_without_logprobs() {
     check_depth(result, Err("top_p"));
 }
 
+#[rstest]
+#[case::bare("gpt-5-hint")]
+#[case::qualified("openai/gpt-5-hint")]
 #[tokio::test]
-async fn openai_alias_admits_logprobs_without_mapping() {
+async fn openai_alias_admits_logprobs_without_mapping(#[case] hint: &str) {
     let answer = reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -495,12 +504,105 @@ async fn openai_alias_admits_logprobs_without_mapping() {
                    "supports_none_reasoning_effort":true,"aliases":["gpt-5-hint"]}
     }"#,
         ));
-    let body = r#"{"model":"routed","prompt":"hi","logprobs":3,"base_model":"gpt-5-hint",
-        "allowed_openai_params":[],"drop_params":false}"#;
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hi","logprobs":3,"base_model":"{hint}",
+        "allowed_openai_params":[],"drop_params":false}}"#
+    );
     check_depth(
-        exchange(app, posted("/v1/completions", body), served).await,
+        exchange(app, posted("/v1/completions", &body), served).await,
         Ok(None),
     );
+}
+
+#[rstest]
+#[case::rejected(false)]
+#[case::dropped(true)]
+#[tokio::test]
+async fn openai_o_series_maps_before_restoring_allowlist(
+    #[case] drop_params: bool,
+    #[values(false, true)] stream: bool,
+) {
+    let response = if stream {
+        HOSTED_CHAT_STREAM
+    } else {
+        HOSTED_CHAT_REPLY
+    };
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hi","stream":{stream},"logprobs":3,"temperature":0.5,
+        "max_tokens":42,"allowed_openai_params":["logprobs","temperature","max_tokens"],
+        "drop_params":{drop_params}}}"#
+    );
+    let (result, _test) = text_exchange("stepped", "openai/o3-mini", "", &body, response).await;
+    if !drop_params {
+        check_depth(result, Err("temperature"));
+        return;
+    }
+    let payload = sent_json(result);
+    assert_eq!(payload["logprobs"], 3_i64);
+    assert_eq!(payload["max_completion_tokens"], 42_i64);
+    assert!(payload.get("max_tokens").is_none(), "{payload}");
+    assert!(payload.get("temperature").is_none(), "{payload}");
+}
+
+#[rstest]
+#[case::neutral_temperature(r#","temperature":1"#)]
+#[case::no_temperature("")]
+#[tokio::test]
+async fn openai_o_series_keeps_neutral_temperature(#[case] supplied: &str) {
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hi","logprobs":3,"max_tokens":42,
+        "allowed_openai_params":["logprobs"],"drop_params":false{supplied}}}"#
+    );
+    let (result, _test) =
+        text_exchange("stepped", "openai/o3-mini", "", &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload.get("temperature").is_some(), !supplied.is_empty());
+    assert_eq!(payload["max_completion_tokens"], 42_i64);
+    assert!(payload.get("max_tokens").is_none(), "{payload}");
+}
+
+#[rstest]
+#[case::extra_body(r#","extra_body":{}"#)]
+#[case::plain("")]
+#[tokio::test]
+async fn openai_gpt5_search_maps_max_tokens(
+    #[case] supplied: &str,
+    #[values("bare", "stepped")] route: &str,
+) {
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hi","max_tokens":42,"allowed_openai_params":["max_tokens"]{supplied}}}"#
+    );
+    let model = "openai/gpt-5-search-api";
+    let (result, _test) = text_exchange(route, model, "", &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["max_completion_tokens"], 42_i64);
+    assert!(payload.get("max_tokens").is_none(), "{payload}");
+    assert!(payload.get("allowed_openai_params").is_none());
+}
+
+#[rstest]
+#[case::caller(
+    r#","additional_drop_params":["max_completion_tokens","vendor_flag"]"#,
+    ""
+)]
+#[case::deployment(
+    "",
+    "      additional_drop_params: [max_completion_tokens, vendor_flag]\n"
+)]
+#[tokio::test]
+async fn openai_named_drops_precede_token_mapping(#[case] supplied: &str, #[case] extra: &str) {
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hi","max_tokens":42,
+        "extra_body":{{"vendor_flag":true,"vendor_kept":1}}{supplied}}}"#
+    );
+    let (result, _test) =
+        text_exchange("stepped", "openai/gpt-5.1", extra, &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["max_completion_tokens"], 42_i64);
+    assert!(payload.get("max_tokens").is_none(), "{payload}");
+    assert!(payload.get("vendor_flag").is_none(), "{payload}");
+    assert_eq!(payload["vendor_kept"], 1_i64);
+    assert!(payload.get("additional_drop_params").is_none());
 }
 
 #[rstest]

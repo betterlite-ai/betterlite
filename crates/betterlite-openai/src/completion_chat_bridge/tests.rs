@@ -10,7 +10,8 @@ use std::sync::Arc;
 use super::answer::{
     chat_completion_body, text_answer_body, text_completion_body, text_completion_response,
 };
-use super::overrides::{apply_openai, depth_flag, take_openai};
+use super::openai::prepare;
+use super::overrides::{apply_openai, take_openai};
 use super::{ChatEndpoint, chat_endpoint, chat_request, text_endpoint_model, text_request};
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults, Provider};
 use crate::chat::response::ChatResponse;
@@ -401,40 +402,39 @@ fn openai_overrides_reject_routing_controls() {
     assert!(!chat.passthrough.contains_key("model"));
 }
 
+async fn logprobs_flag(
+    target: &ChatDeployment,
+    call_drop: Option<bool>,
+    supported: &[&str],
+) -> Result<Option<bool>, String> {
+    let source = Arc::new(CatalogSnapshot::default());
+    let flags = Capabilities::live(&source, &KeyCache::default());
+    let config = Reasoning::for_model("o3-mini", flags, None);
+    let mut request = chat(r#"{"model":"routed","messages":[{"role":"user","content":"hi"}]}"#);
+    let fields = &mut request.passthrough;
+    fields.insert("logprobs".to_owned(), Value::from(3_i64));
+    if let Some(flag) = call_drop {
+        fields.insert("drop_params".to_owned(), Value::Bool(flag));
+    }
+    let listed: Vec<String> = supported.iter().copied().map(str::to_owned).collect();
+    prepare(&mut request, target, &config, &[], |_| Some(listed.clone()))
+        .await
+        .map_err(|error| error.to_string())?;
+    assert!(!request.passthrough.contains_key("logprobs"));
+    Ok(request.logprobs)
+}
+
 #[tokio::test]
 async fn logprobs_uses_deployment_and_global_drop_settings() {
     let mut target = deployment("openai/o3-mini");
-    let mut request = chat(r#"{"model":"routed","messages":[{"role":"user","content":"hi"}]}"#);
-    let source = Arc::new(CatalogSnapshot::default());
-    let flags = Capabilities::live(&source, &KeyCache::default());
-    let config = Reasoning::azure("o3-mini", flags).unwrap();
     target.drop_policy.drop_params = Some(true);
-    assert_eq!(
-        depth_flag(&mut request, &target, &config, &[], |_| false)
-            .await
-            .unwrap(),
-        None
-    );
-    request
-        .passthrough
-        .insert("drop_params".to_owned(), Value::Bool(false));
-    let error = depth_flag(&mut request, &target, &config, &[], |_| false)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("logprobs"));
+    assert_eq!(logprobs_flag(&target, None, &[]).await, Ok(None));
+    let error = logprobs_flag(&target, Some(false), &[]).await.unwrap_err();
+    assert!(error.contains("logprobs"), "{error}");
     target.global_drop_params = true;
-    assert_eq!(
-        depth_flag(&mut request, &target, &config, &[], |_| false)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        depth_flag(&mut request, &target, &config, &[], |_| true)
-            .await
-            .unwrap(),
-        Some(true)
-    );
+    assert_eq!(logprobs_flag(&target, Some(false), &[]).await, Ok(None));
+    let kept = logprobs_flag(&target, Some(false), &["logprobs"]).await;
+    assert_eq!(kept, Ok(Some(true)));
 }
 
 #[test]
