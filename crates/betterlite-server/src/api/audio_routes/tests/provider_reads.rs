@@ -26,24 +26,22 @@ use h2::server::handshake;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{sleep, timeout};
 use tokio_rustls::server::TlsStream;
 
-use super::provider_fixture::BoundProvider;
+use super::provider_fixture::{configured_executor, fixture, routed_state};
 use super::support::{
-    BodyPreparation, FakeHooks, NoHooks, SPEECH_BODY, body_bytes, body_json, config_with, post,
-    post_json, receive, speech_tls, transcription_form,
+    FakeHooks, SPEECH_BODY, body_bytes, body_json, config_with, post, post_json, receive,
+    speech_tls, transcription_form,
 };
 use crate::api::audio_routes::AudioState;
 use crate::api::audio_routes::calls::AudioFailure;
-use crate::api::audio_routes::production::ProductionCalls;
 use crate::api::audio_routes::production::upstream::{Upstream, serve};
 use crate::server::chat_setup::chat_executor;
-use crate::server::chat_setup::vertex_embedding::tests::test_vertex_mint;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
@@ -60,15 +58,8 @@ pub(super) fn configured_routes(
     reader: &Arc<RecordingReader>,
     first_client: Option<ProxiedClient>,
 ) -> AudioState {
-    let environment = config
-        .environment_variables
-        .iter()
-        .filter_map(|(name, value)| {
-            Some((name.clone(), value.as_ref()?.expose_secret().to_owned()))
-        })
-        .collect();
-    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
-    production_routes(config, key, reader, first_client, (executor, environment))
+    let resources = configured_executor(&config);
+    production_routes(config, key, reader, first_client, resources)
 }
 
 fn production_routes(
@@ -96,18 +87,7 @@ fn production_routes(
     );
     dependencies.secrets = Arc::clone(&dependencies.live_secrets.lookup);
     let server = ServerState::new(&config, Arc::new(executor), Arc::new(dependencies));
-    AudioState {
-        config: Arc::new(config),
-        user_model: None,
-        calls: Arc::new(ProductionCalls {
-            executor: Arc::new(BoundProvider(server)),
-            vertex_mint: test_vertex_mint(),
-            cache: Arc::default(),
-        }),
-        preparation: Arc::new(BodyPreparation),
-        hooks: Arc::new(NoHooks),
-        upload_closes: Arc::default(),
-    }
+    fixture(config, server, false)
 }
 
 fn refused_provider(port: u16) -> (TcpSocket, ProxiedClient) {
@@ -674,31 +654,25 @@ async fn speech_duplicate_id_tls(#[case] reset_first: bool) {
     let params =
         format!("model: '{MINIMAX}', api_base: 'https://{address}', api_key: deployed, timeout: 1");
     let source = format!(
-        "model_list:\n  - model_name: tts\n    litellm_params: {{{params}, ssl_verify: false}}\n  - model_name: tts\n    litellm_params: {{{params}, ssl_verify: true}}"
+        "model_list:
+  - model_name: tts
+    model_info: {{id: shared}}
+    litellm_params: {{{params}, ssl_verify: false, weight: 0}}
+  - model_name: tts
+    model_info: {{id: shared}}
+    litellm_params: {{{params}, ssl_verify: true, weight: 1}}
+router_settings: {{num_retries: 0}}"
     );
     let config = config_with(&source, &[]);
-    let environment = BTreeMap::new();
-    let mut executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
-    assert_eq!(
-        executor.deployments[0].model_id,
-        executor.deployments[1].model_id
-    );
-    executor.deployments[1].weight = 1;
     let mut insecure = ProxiedClient::outbound_for_deployment(
-        &executor.client.policy,
+        &Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap()),
         &config,
         &config.model_list[0],
-        &environment,
+        &BTreeMap::new(),
     )
     .unwrap();
     insecure.limits = submission_limits();
-    let state = production_routes(
-        config,
-        None,
-        &Arc::default(),
-        Some(insecure),
-        (executor, environment),
-    );
+    let state = routed_state(config, Some(insecure));
     let verify = reject_untrusted_connections(&listener, reset_first);
     let request = post_json(state, SPEECH, SPEECH_BODY);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, verify))
