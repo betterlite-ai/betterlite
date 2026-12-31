@@ -1,6 +1,5 @@
 use self::eligibility::passthrough_router;
 use self::route_inputs::{RouteInputs, RouteShape, prepared_route, route_context};
-use super::affinity_parts::AffinityParts;
 use super::chains::{parse_chain, resolve};
 use super::error_classes::selection_error;
 use super::errors::sdk_deployment;
@@ -46,6 +45,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 pub(crate) mod eligibility;
 mod pre_call;
+mod pre_routing;
 pub(crate) mod route_inputs;
 const SYNC_PLUGIN_REFUSAL: &str = "Router(plugins=[...]) is configured, but this call resolved to the synchronous deployment-selection path, which never runs the routing-plugin pipeline. This happens for sync Router methods (e.g. Router.completion()) and for async calls with a routing_strategy that has no async-native selector (e.g. legacy 'usage-based-routing', v1). Silently skipping configured plugins would let a policy plugin (e.g. a deny-all rule) be bypassed. Use an async Router method with a supported routing_strategy (simple-shuffle, usage-based-routing-v2, cost-based-routing, latency-based-routing, least-busy), or remove `plugins` from the Router config.";
 pub(crate) fn router_from_generic(error: GenericError) -> RouterError {
@@ -175,11 +175,6 @@ impl RoutingAdapter {
         if synchronous && !router.routing_plugins.is_empty() {
             return Err(RouterError::from(String::from(SYNC_PLUGIN_REFUSAL)));
         }
-        if let Some(handle) = selection.5 {
-            handle
-                .arm(selection.0, selection.3, selection.1, selection.4)
-                .await?;
-        }
         let shape = RouteShape {
             specific_deployment: selection.2.is_some(),
             affinity,
@@ -189,6 +184,20 @@ impl RoutingAdapter {
         let (inputs, dispatch, resolved) = prepared_route(self, router, selection, shape).await?;
         let attempt = self.route_with(&inputs, dispatch, resolved).await?;
         Ok(sdk_deployment(&attempt.deployment))
+    }
+    // LiteLLM's sync get_available_deployment runs no pre-routing hook, so the arming table arms the call
+    async fn unhooked(
+        &self,
+        router: &ProxyRouter,
+        selection: &Selection<'_>,
+        kind: RouteKind,
+    ) -> Result<Picked, RouterError> {
+        pre_routing::table_arm(selection).await?;
+        Ok(Picked {
+            deployment: self.pick(router, selection, None, kind).await?,
+            edits: RequestMap::new(),
+            removed: Vec::new(),
+        })
     }
     async fn route_facts(
         &self,
@@ -210,33 +219,26 @@ impl Routing for RoutingAdapter {
     }
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         let router = self.source.current()?;
-        self.pick(&router, selection, None, RouteKind::Blocking)
-            .await
+        let picked = self.unhooked(&router, selection, RouteKind::Blocking);
+        Ok(picked.await?.deployment)
     }
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
         let router = self.source.current()?;
-        let (kind, parts) = match self.config.strategy {
+        match self.config.strategy {
             RoutingStrategy::UsageBasedRouting | RoutingStrategy::ProviderBudgetRouting => {
-                (RouteKind::Blocking, None)
+                self.unhooked(&router, selection, RouteKind::Blocking).await
             }
             // Async lar1 filters tags but still has no native plugin selector.
-            RoutingStrategy::Lar1 => (RouteKind::Selection, None),
+            RoutingStrategy::Lar1 => {
+                self.unhooked(&router, selection, RouteKind::Selection)
+                    .await
+            }
             RoutingStrategy::SimpleShuffle
             | RoutingStrategy::UsageBasedRoutingV2
             | RoutingStrategy::CostBasedRouting
             | RoutingStrategy::LatencyBasedRouting
-            | RoutingStrategy::LeastBusy => {
-                let services = self.config.services.as_ref();
-                let lent = AffinityParts::lend(services, selection.3, selection.1);
-                (RouteKind::Selection, lent)
-            }
-        };
-        let affinity = parts.as_ref().map(|held| &held.lent);
-        let deployment = self.pick(&router, selection, affinity, kind).await?;
-        Ok(Picked {
-            deployment,
-            edits: parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?,
-        })
+            | RoutingStrategy::LeastBusy => pre_routing::hooked(self, &router, selection).await,
+        }
     }
     fn model_names_contains(&self, model: &str) -> bool {
         self.source

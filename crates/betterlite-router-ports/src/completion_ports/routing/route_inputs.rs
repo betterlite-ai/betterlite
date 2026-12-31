@@ -254,7 +254,7 @@ fn invalid_message(index: usize, error: &serde_json::Error) -> RouterError {
         "the request field messages has an invalid message at index {index}: {error}"
     ))
 }
-fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
+pub(super) fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
     serde_json::to_value(request)
         .and_then(serde_json::from_value)
         .map_err(|error| {
