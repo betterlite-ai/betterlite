@@ -118,8 +118,9 @@ fn endpoint_headers(server: &ServerState) -> Vec<JsonObject> {
     let Some(listed) = general.get(PASS_THROUGH_FIELD) else {
         return Vec::new();
     };
-    let entries = Option::<Vec<EndpointHeaders>>::deserialize(listed).unwrap_or_else(|error| {
-        tracing::warn!(%error, "general_settings.pass_through_endpoints is not a list of endpoints, so it names no caller key header");
+    // serde's error quotes the stored value, which may hold a credential, so only a fixed text is logged
+    let entries = Option::<Vec<EndpointHeaders>>::deserialize(listed).unwrap_or_else(|_invalid| {
+        tracing::warn!("general_settings.pass_through_endpoints is not a list of endpoints, so it names no caller key header");
         None
     });
     drop(general);

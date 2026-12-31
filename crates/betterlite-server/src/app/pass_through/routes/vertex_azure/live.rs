@@ -18,8 +18,8 @@ use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::app::pass_through::routes::sockets::SocketPorts;
 
 // FastAPI matches the websocket route only for an upgrade, so every HTTP request on the path is /vertex_ai/{endpoint:path} with "live"
-pub struct LiveHttpAdapter {
-    pub vertex: Router,
+pub(super) struct LiveHttpAdapter {
+    pub(super) vertex: Router,
 }
 
 #[async_trait]
