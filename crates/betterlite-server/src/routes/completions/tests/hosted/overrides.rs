@@ -253,3 +253,20 @@ async fn openai_text_logprobs_overrides(
     assert!(payload.get("extra_body").is_none());
     assert!(payload.get("_text_openai_overrides").is_none());
 }
+
+#[rstest]
+#[case::flat("logprobs", None)]
+#[case::provider("extra_body.logprobs", Some(3_i64))]
+#[case::whole("extra_body", Some(3_i64))]
+#[tokio::test]
+async fn openai_text_logprobs_drops(#[case] path: &str, #[case] depth: Option<i64>) {
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","logprobs":3,
+        "extra_body":{{"logprobs":true}},"additional_drop_params":["{path}"]}}"#
+    );
+    let (result, _test) =
+        text_exchange("stepped", "openai/gpt-4o", "", &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload.get("logprobs"), depth.map(JsonValue::from).as_ref());
+    assert!(payload.get("additional_drop_params").is_none());
+}

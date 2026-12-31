@@ -124,6 +124,15 @@ async fn exact_keys_and_explicit_provider_flags_win(#[case] model: &str, #[case]
 }
 
 #[test]
+fn fixed_catalog_keeps_mixed_case_aliases() {
+    let catalog = ModelCatalog::parse(CATALOG, UnknownFields::Reject).unwrap();
+    let source = ModelCostMap::default();
+    let mut flags = &azure("o3-mini", &catalog, &source).unwrap().flags;
+    let canonical = flags.resolve_provider("o3-mini").unwrap();
+    assert_eq!(flags.resolve_provider("custom-MINI"), Some(canonical));
+}
+
+#[test]
 fn ordinary_deployments_skip_reasoning_mapping() {
     let source = ModelCostMap::parse(b"{}").unwrap();
     let catalog = ModelCatalog::parse(b"{}", UnknownFields::Reject).unwrap();

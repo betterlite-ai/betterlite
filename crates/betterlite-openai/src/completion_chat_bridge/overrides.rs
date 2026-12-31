@@ -127,12 +127,10 @@ pub fn stage_openai(kwargs: &mut IndexMap<String, Value>, provider: &str, defaul
     let Some(Value::Object(body)) = kwargs.get_mut("extra_body") else {
         return;
     };
-    let mut overrides = Params::new();
-    for &name in TYPED_PARAMETER_NAMES {
-        if let Some(value) = body.remove(name) {
-            overrides.insert(name.to_owned(), value);
-        }
-    }
+    let mut overrides: Params = TYPED_PARAMETER_NAMES
+        .iter()
+        .filter_map(|name| body.remove_entry(*name))
+        .collect();
     let drops = kwargs
         .get("additional_drop_params")
         .and_then(Value::as_array);
