@@ -87,7 +87,11 @@ fn agent_step(runtime: &Runtime, step: &AgentStep, output: AgentOutput) -> Value
         secrets: &secrets,
         sources: &sources,
     };
-    let Ok(resolved) = runtime.block_on(AgentSecrets::resolve(&request)) else {
+    let Ok(resolved) = runtime.block_on(AgentSecrets::resolve(
+        request.params,
+        request.environment,
+        request.secrets,
+    )) else {
         return json!({"kind": "error"});
     };
     let reply: Result<Value, CredentialsError> = match output {

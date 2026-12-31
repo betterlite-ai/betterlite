@@ -27,7 +27,7 @@ use tokio::sync::Mutex;
 
 use super::BuildInputs;
 use super::list::SdkCallbackEntry;
-use sandbox::{DispatchRegistry, NoSandboxConfig, ToolRegistry};
+use sandbox::{DispatchRegistry, NoSandboxConfig, ResolvedTools, ToolRegistry};
 
 pub mod sandbox;
 mod tests;
@@ -80,14 +80,15 @@ impl CodeInterpreterCallback {
     fn sandbox<'call>(
         &'call self,
         logger: &'call mut InterceptionLogger<NoSandboxConfig>,
+        tools: &'call ResolvedTools,
     ) -> (
-        SandboxProvider<'call, NoSandboxConfig, DispatchRegistry, ToolRegistry>,
+        SandboxProvider<'call, NoSandboxConfig, DispatchRegistry, ResolvedTools>,
         &'call mut SandboxCache,
     ) {
         let provider = SandboxProvider {
             sandbox_config: logger.sandbox_config.as_ref(),
             registry: &self.registry,
-            tool_registry: &self.tools,
+            tool_registry: tools,
             sandbox_tool_name: logger.sandbox_tool_name.as_deref(),
         };
         (provider, &mut logger.cache)
@@ -200,11 +201,12 @@ impl AgenticCallback for CodeInterpreterCallback {
             tool_calls: &tool_calls,
             kwargs: &kwargs,
         };
+        let resolved = self.tools.resolved().await;
         let mut logger = self.logger.lock().await;
         build_agentic_loop_plan(
             &mut *logger,
             &self.registry,
-            &self.tools,
+            &resolved,
             &self.clock,
             &request,
         )
@@ -221,8 +223,9 @@ impl AgenticCallback for CodeInterpreterCallback {
         let metadata = plan_metadata(plan)?;
         let parsed = serde_json::from_str(response.get())
             .map_err(|error| agentic_error(error.to_string()))?;
+        let tools = self.tools.resolved().await;
         let mut logger = self.logger.lock().await;
-        let (provider, cache) = self.sandbox(&mut logger);
+        let (provider, cache) = self.sandbox(&mut logger, &tools);
         let merged = provider.post_response_hook(cache, &metadata, parsed).await;
         drop(logger);
         to_raw_value(&merged).map_err(|error| agentic_error(error.to_string()))
@@ -234,8 +237,9 @@ impl AgenticCallback for CodeInterpreterCallback {
         _kwargs: &JsonMap,
     ) -> Result<(), AgenticHookError> {
         let metadata = plan_metadata(plan)?;
+        let tools = self.tools.resolved().await;
         let mut logger = self.logger.lock().await;
-        let (provider, cache) = self.sandbox(&mut logger);
+        let (provider, cache) = self.sandbox(&mut logger, &tools);
         provider.cleanup_hook(cache, &metadata).await;
         Ok(())
     }

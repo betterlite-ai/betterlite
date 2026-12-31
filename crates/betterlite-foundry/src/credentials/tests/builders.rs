@@ -72,14 +72,16 @@ pub(super) fn agent_request<'data>(
 pub(super) async fn agent_token(
     request: &AgentTokenRequest<'_>,
 ) -> Result<SecretString, CredentialsError> {
-    let resolved = AgentSecrets::resolve(request).await?;
+    let resolved =
+        AgentSecrets::resolve(request.params, request.environment, request.secrets).await?;
     get_azure_ai_agent_entra_token(request, &resolved)
 }
 
 pub(super) async fn agent_headers(
     request: &AgentTokenRequest<'_>,
 ) -> Result<BTreeMap<String, String>, CredentialsError> {
-    let resolved = AgentSecrets::resolve(request).await?;
+    let resolved =
+        AgentSecrets::resolve(request.params, request.environment, request.secrets).await?;
     resolve_agent_auth_header(request, &resolved)
 }
 
