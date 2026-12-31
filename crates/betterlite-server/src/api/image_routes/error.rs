@@ -121,7 +121,8 @@ pub(super) fn generation_failure(failure: ImageRouteFailure, id: &str, include: 
         code: ExceptionCode::Status(i64::from(failure.status)),
         param: failure.param,
         headers: BTreeMap::from([("x-litellm-call-id".to_owned(), id.to_owned())]),
-        ..ProxyExceptionInit::default()
+        openai_code: failure.code,
+        provider_specific_fields: BTreeMap::new(),
     });
     failure_response(&exception, include)
 }

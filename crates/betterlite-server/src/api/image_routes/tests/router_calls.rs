@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::body::Body;
 use axum::http::Request;
 use betterlite_http_fixture::reply::reply;
@@ -10,7 +11,7 @@ use tower::ServiceExt as _;
 
 use super::{
     ANSWER, Answer, Captured, Fixture, answer, assert_envelope, edit_request, executor, form_of,
-    generation_request, header_of, load, lock, uploads_of,
+    generation_request, header_of, load, lock, mount, state_for, uploads_of,
 };
 use crate::api::llm_api_exception::logged_model_id;
 use crate::app::inference::router_calls::router_calls;
@@ -206,4 +207,22 @@ async fn generation_targets_a_specific_deployment() {
     assert_eq!(result.status, 200, "{:?}", result.body);
     assert_eq!(result.headers["x-litellm-model-id"], "picked");
     assert!(upstream.finish().unwrap()[0].body.contains("paint"));
+}
+
+#[tokio::test]
+async fn explicit_credentials_run_direct_without_a_router() {
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
+    let mut fixture = fixture(upstream.address, "num_retries: 0");
+    let server = state_for(&fixture.server.config);
+    assert!(server.shared.router.get().is_none());
+    fixture.router = mount(Arc::clone(&fixture.state)).layer(Extension(server));
+    let address = upstream.address;
+    let data = format!(
+        r#"{{"model":"openai/dall-e-3","prompt":"paint","api_key":"direct","api_base":"http://{address}/v1"}}"#
+    );
+    let request = generation_request("/images/generations", &data);
+    let result = send(&fixture, request).await;
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    let sent = upstream.finish().unwrap();
+    assert!(sent[0].head.to_lowercase().contains("bearer direct"));
 }
