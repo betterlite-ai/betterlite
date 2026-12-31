@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
+use betterlite_server_management::model_reload::cache::ReconcileOutcome;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 
 use crate::deployment_sync::DeploymentSync;
@@ -21,6 +22,18 @@ impl DeploymentSyncPort for SyncPortAdapter {
                 return;
             };
             let _outcome = Box::pin(self.sync.add_deployment(Some(database.client()))).await;
+        })
+    }
+
+    // clear_cache already holds MODEL_RECONCILE_LOCK, so the public wrapper would deadlock.
+    fn add_deployment_locked(&self) -> Pin<Box<dyn Future<Output = ReconcileOutcome> + Send + '_>> {
+        Box::pin(async move {
+            let Some(database) = &self.database else {
+                return ReconcileOutcome::default();
+            };
+            self.sync
+                .add_deployment_locked(Some(database.client()))
+                .await
         })
     }
 

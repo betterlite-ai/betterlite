@@ -63,9 +63,8 @@ impl<'db> Ports<'db> {
         caller: &TeamCaller,
         request: &CreateModelRequest,
     ) -> Result<StoredDeployment, CreateFailure> {
-        let mut reload = SyncReload {
-            sync: state.server.shared.model_sync.deployment_sync.as_ref(),
-        };
+        let (mut reload, before) =
+            SyncReload::prepare(&state.server.shared, state.database.as_ref(), &state.cipher);
         let writer = ModelWriter {
             table: &self.table,
             slot: None,
@@ -92,7 +91,7 @@ impl<'db> Ports<'db> {
             teams,
             checks: &self.checks,
             attribution: state.attribution.as_ref(),
-            catalog: None,
+            catalog: before.as_ref(),
             environment: state.environment.as_deref(),
             alerting: &state.alerting,
             alerts: &self.alerts,

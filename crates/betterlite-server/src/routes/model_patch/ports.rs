@@ -99,9 +99,8 @@ impl<'db> Ports<'db> {
             .get_param(GENERAL_SETTINGS)
             .await
             .map(|row| row.map(|param| param.param_value));
-        let mut reload = SyncReload {
-            sync: state.server.shared.model_sync.deployment_sync.as_ref(),
-        };
+        let (mut reload, before) =
+            SyncReload::prepare(&state.server.shared, state.database.as_ref(), &state.cipher);
         let write_access = self.write_access(state);
         let policy = self.policy(state);
         let sources = self.sources(state);
@@ -123,7 +122,7 @@ impl<'db> Ports<'db> {
             member_router: None::<&NoPatchRouter>,
             rename: &self.rename,
             audit: &self.audit,
-            catalog: None,
+            catalog: before.as_ref(),
             environment: state.environment.as_deref(),
             now: Utc::now(),
         };
