@@ -37,6 +37,7 @@ use betterlite_server_mcp::mcp::ops_gateway::{
 };
 use betterlite_server_mcp::mcp::session_registry::tracking::Tracking as _;
 use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
+use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::BoxFuture;
 use http::request::Builder;
 use rmcp::{
@@ -466,6 +467,24 @@ async fn discovery_uses_explicit_caller() {
         .unwrap();
     assert_eq!(selected.call.tools.unwrap().len(), 1);
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn responses_denied_listing() {
+    let refused = RefusedPort::bind().unwrap();
+    let (app, _state) = responses_app(refused.address, refused.address).await;
+    let request = mcp_post("/responses")
+        .extension(ConnectInfo(SocketAddr::from(([203, 0, 113, 1], 8080))))
+        .body(Body::from(DISCOVER))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = text(response).await;
+    assert!(body.contains("permission_error"), "{body}");
+    assert!(
+        body.contains("The key is not allowed to access the requested MCP servers: test_srv"),
+        "{body}"
+    );
 }
 
 #[tokio::test]
