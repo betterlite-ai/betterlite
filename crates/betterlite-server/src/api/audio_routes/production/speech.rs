@@ -23,13 +23,13 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::edenai_common::reported_cost_from_headers;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::result::SpeechTransport;
+use betterlite_provider::provider::Provider;
 use betterlite_router::routing_timeouts::seconds::Seconds;
-use futures_util::StreamExt as _;
-use futures_util::stream;
-use indexmap::IndexMap;
+use futures_util::{StreamExt as _, stream};
 use tokio::sync::Mutex;
 
 use super::super::calls::{
@@ -82,8 +82,10 @@ pub(super) async fn speech(
         runway_versions: versions.as_deref().unwrap_or_default(),
         fresh: || async { connect().await.ok() },
     };
+    let override_slug = request.custom_llm_provider.as_deref();
+    let eden = override_slug.unwrap_or_else(|| Provider::slug(deployment)) == "edenai";
     let audio = invoke(state, target, request, &context, &clients).await?;
-    Ok(served(audio, deployment))
+    Ok(served(audio, deployment, eden))
 }
 
 async fn invoke<T>(
@@ -255,20 +257,18 @@ impl Submission {
     }
 }
 
-pub(super) fn served(content: BinaryContent, deployment: &ChatDeployment) -> ServedSpeech {
+fn served(content: BinaryContent, deployment: &ChatDeployment, eden: bool) -> ServedSpeech {
+    let content_type = content.headers.get("content-type").cloned();
+    let cost = eden
+        .then(|| reported_cost_from_headers(&content.headers.into_iter().collect()))
+        .flatten();
     ServedSpeech {
-        content_type: content_type(&content.headers),
+        response_cost: cost,
+        content_type,
         body: stream::once(ready(Ok::<Vec<u8>, HttpError>(content.body))).boxed(),
         model_id: deployment.model_id.clone(),
         api_base: deployment.api_base.clone(),
     }
-}
-
-fn content_type(headers: &IndexMap<String, String>) -> Option<String> {
-    headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        .map(|(_, value)| value.clone())
 }
 
 fn failure(exception: SpeechException) -> AudioFailure {

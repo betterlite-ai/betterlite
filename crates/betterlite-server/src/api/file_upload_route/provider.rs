@@ -17,8 +17,10 @@ use betterlite_core::api::file_provider_write::{ConfigUpload, FileWriteError};
 use betterlite_core::api::file_provider_write::{
     DeleteTarget, FileWriteProviders, ProviderCall, UploadTarget,
 };
+use betterlite_core::api::resource_sdk_settings::timeout::TimeoutValue;
 use betterlite_core::api::vertex_service_bindings::BatchProjection;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::{FileCreate, FileDeleted, FileObject};
@@ -44,6 +46,22 @@ use std::{collections::BTreeMap, future::ready, time::Duration};
 use uuid::Uuid;
 
 pub(super) struct Providers<'server>(pub &'server ServerState);
+
+// With arbitrary_precision, a fractional JSON number reaches an untagged enum as a map.
+pub(super) fn scalar_timeout(
+    field: &str,
+    value: Option<Json>,
+) -> Result<Option<TimeoutValue>, Failure> {
+    let seconds = match value {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Text(text)) => Some(TimeoutValue::String(text)),
+        Some(Json::Number(number)) => number.as_f64().map(TimeoutValue::Number),
+        Some(Json::Bool(_) | Json::List(_) | Json::Object(_)) => None,
+    };
+    seconds
+        .map(Some)
+        .ok_or_else(|| internal(format!("Invalid {field}")))
+}
 
 #[async_trait]
 impl HttpGetter for &Providers<'_> {
