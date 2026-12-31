@@ -86,6 +86,22 @@ enum Place {
     Other,
 }
 
+impl Place {
+    // what a list's items are read as, and the entries each one charges
+    const fn item(self) -> (Self, usize) {
+        match self {
+            Self::Names => (Self::Text, 1_usize),
+            Self::Scopes => (Self::Scope, 1_usize),
+            Self::Body
+            | Self::Envelope
+            | Self::Scope
+            | Self::Headers
+            | Self::Text
+            | Self::Other => (Self::Other, 0_usize),
+        }
+    }
+}
+
 // one JSON value, read where it lies so no list or map is built to count it
 struct Scan<'tally>(Place, &'tally mut Tally);
 
@@ -132,16 +148,7 @@ impl<'de> Visitor<'de> for Scan<'_> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         let Self(place, tally) = self;
-        let (inner, entry) = match place {
-            Place::Names => (Place::Text, 1_usize),
-            Place::Scopes => (Place::Scope, 1_usize),
-            Place::Body
-            | Place::Envelope
-            | Place::Scope
-            | Place::Headers
-            | Place::Text
-            | Place::Other => (Place::Other, 0_usize),
-        };
+        let (inner, entry) = place.item();
         while seq.next_element_seed(Scan(inner, &mut *tally))?.is_some() {
             tally.charge(entry, 0)?;
         }

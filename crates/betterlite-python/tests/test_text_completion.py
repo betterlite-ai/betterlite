@@ -718,33 +718,33 @@ def test_text_stream_drop(policy_server: TextServer, *, asynchronous: bool) -> N
     (sent,) = policy_server.calls
     assert "stream" not in sent["body"]
 
-class RawCall(StreamCall, total=False):
+class RawCall(TypedDict, total=False):
+    additional_drop_params: list[JsonValue]
+    allowed_openai_params: list[JsonValue]
     provider_specific_header: list[JsonValue]
     timeout: str
 
-def raw_options(kind: str, url: str, *, by_count: bool, over: bool) -> RawCall:
-    extra = 1 if over else 0
-    names: list[JsonValue] = ["x"] * (256 + extra) if by_count else ["x" * (65_536 + extra)]
-    call: RawCall = {"model": TEXT_MODEL, "api_base": url, "api_key": GOOD_KEY}
-    if kind == "additional_drop_params":
-        call["additional_drop_params"] = names
-    elif kind == "allowed_openai_params":
-        call["allowed_openai_params"] = names
-    else:
-        # each scope charges its provider, header name and value, matched or not
-        width = 1 if by_count else 65_536 - 2 * (len(kind) + len("x-scope")) - len("end")
-        values = ["x" * width] * (255 + extra if by_count else 1)
-        values.append("ends" if over and not by_count else "end")
-        call["provider_specific_header"] = [
-            {"custom_llm_provider": kind, "extra_headers": {"x-scope": value}} for value in values
-        ]
-    return call
+# each scope charges its provider, header name and value, matched or not
+def raw_items(kind: str, *, by_count: bool, over: bool) -> list[JsonValue]:
+    if kind.endswith("_params"):
+        return ["x"] * (257 if over else 256) if by_count else ["x" * (65_537 if over else 65_536)]
+    width = 1 if by_count else 65_536 - 2 * (len(kind) + len("x-scope")) - len("end")
+    values = ["x" * width] * ((256 if over else 255) if by_count else 1)
+    values.append("ends" if over and not by_count else "end")
+    return [{"custom_llm_provider": kind, "extra_headers": {"x-scope": text}} for text in values]
 
-def raw_text_call(call: RawCall, *, asynchronous: bool) -> None:
+def raw_options(kind: str, items: list[JsonValue]) -> RawCall:
+    if kind == "additional_drop_params":
+        return {"additional_drop_params": items}
+    if kind == "allowed_openai_params":
+        return {"allowed_openai_params": items}
+    return {"provider_specific_header": items}
+
+def raw_text_call(url: str, call: RawCall, *, asynchronous: bool) -> None:
     if asynchronous:
-        asyncio.run(atext_completion(prompt="hi", **call))
+        asyncio.run(atext_completion("hi", TEXT_MODEL, api_key=GOOD_KEY, api_base=url, **call))
     else:
-        text_completion(prompt="hi", **call)
+        text_completion("hi", TEXT_MODEL, api_key=GOOD_KEY, api_base=url, **call)
 
 @pytest.mark.parametrize(
     "kind", ["additional_drop_params", "allowed_openai_params", "fireworks_ai", TEXT_PROVIDER],
@@ -754,14 +754,14 @@ def raw_text_call(call: RawCall, *, asynchronous: bool) -> None:
 def test_raw_text_collections(
     policy_server: TextServer, kind: str, *, by_count: bool, asynchronous: bool,
 ) -> None:
-    accepted = raw_options(kind, policy_server.url, by_count=by_count, over=False)
-    raw_text_call(accepted, asynchronous=asynchronous)
-    refused = raw_options(kind, policy_server.url, by_count=by_count, over=True)
+    accepted = raw_options(kind, raw_items(kind, by_count=by_count, over=False))
+    raw_text_call(policy_server.url, accepted, asynchronous=asynchronous)
+    refused = raw_options(kind, raw_items(kind, by_count=by_count, over=True))
     # a later timeout TextCallWire refuses proves the limit is read before the wire decode
     refused["timeout"] = "soon"
     field = kind if kind.endswith("_params") else "provider_specific_header"
     with pytest.raises(BadRequestError, match=field) as raised:
-        raw_text_call(refused, asynchronous=asynchronous)
+        raw_text_call(policy_server.url, refused, asynchronous=asynchronous)
     assert raised.value.status_code == BAD_REQUEST
     scoped = [Headers(call["headers"]).get("x-scope") for call in policy_server.calls]
     assert scoped == ["end" if kind == TEXT_PROVIDER else None]
