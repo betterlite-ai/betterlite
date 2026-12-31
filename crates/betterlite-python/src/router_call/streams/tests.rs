@@ -62,25 +62,26 @@ fn fallback(
     "",
     true,
     "InternalServerError",
-    r#"{"message":"The server had an error processing your request.","code":"server_error","extra":1}"#,
-    r#"{"message":"The server had an error processing your request.","code":"server_error","extra":1}"#
+    (
+        r#"{"message":"The server had an error processing your request.","code":"server_error","extra":1}"#,
+        r#"{"message":"The server had an error processing your request.","code":"server_error","extra":1}"#
+    )
 )]
 #[case::connection_error_after_a_chunk(
     CONNECTION,
     "hi",
     false,
     "APIConnectionError",
-    r#"{"message":"provider failed","code":503}"#,
-    "null"
+    (r#"{"message":"provider failed","code":503}"#, "null")
 )]
 fn fallback_payload_carries_the_mapped_cause(
     #[case] cause: &str,
     #[case] partial: &str,
     #[case] first: bool,
     #[case] kind: &str,
-    #[case] sent: &str,
-    #[case] body: &str,
+    #[case] exchange: (&str, &str),
 ) {
+    let (sent, body) = exchange;
     let (error, failure) = fallback(cause, partial, first, Some(json(sent)));
     let payload = raised(&error, failure);
     let field = |value: &Json, name: &str| object_field(value, name).cloned();
@@ -165,7 +166,7 @@ fn provider_bodies_reach_the_exceptions_litellm_hands_them(
 
 #[rstest]
 #[case::error_member(r#"{"error":{"code":400}}"#, Some(r#"{"code":400}"#))]
-#[case::null_error_member(r#"{"error":null}"#, Some("null"))]
+#[case::null_error_member(r#"{"error":null}"#, None)]
 #[case::whole_object(r#"{"message":"rejected"}"#, Some(r#"{"message":"rejected"}"#))]
 #[case::text(r#""rejected""#, Some(r#""rejected""#))]
 #[case::unparsed("null", None)]

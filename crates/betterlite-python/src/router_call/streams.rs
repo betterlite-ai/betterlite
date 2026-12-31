@@ -28,11 +28,14 @@ pub(in crate::router_call) struct TextFailure {
     pub(in crate::router_call) body: Option<Json>,
 }
 impl TextFailure {
-    // The SDK's body for a status error: the answer's "error" member when it has one, else the answer.
+    // The SDK's body for a status error: the answer's "error" member when it has one, else the answer, and none for null.
     pub(in crate::router_call) fn answered(sent: Json) -> Self {
         let error = object_field(&sent, "error").cloned();
-        let body = error.or_else(|| (sent != Json::Null).then_some(sent));
-        Self { cause: None, body }
+        let body = error.unwrap_or(sent);
+        Self {
+            cause: None,
+            body: (body != Json::Null).then_some(body),
+        }
     }
 }
 // A provider's error body keeps its shape with every text value redacted.
@@ -151,7 +154,6 @@ impl ChatSource {
         }
     }
 }
-
 #[cfg_attr(test, mutants::skip)]
 async fn next_of(source: &mut ChatSource) -> Result<Option<Json>, StreamError> {
     let raised = |error: RouterError| stream_error(&error, TextFailure::default());
@@ -169,7 +171,6 @@ async fn close_source(source: &mut ChatSource) {
         ChatSource::Text(stream) => stream.0.close().await,
     }
 }
-
 // One Python chat stream: the current source, the hidden params it last reported, and the cancel signal.
 #[pyclass(module = "betterlite._native")]
 pub(crate) struct NativeRouterChatStream {
@@ -177,7 +178,6 @@ pub(crate) struct NativeRouterChatStream {
     hidden: Arc<StdMutex<JsonObject>>,
     cancel: CancellationToken,
 }
-
 impl From<ChatSource> for NativeRouterChatStream {
     #[cfg_attr(test, mutants::skip)]
     fn from(source: ChatSource) -> Self {
