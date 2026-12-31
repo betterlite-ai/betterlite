@@ -206,13 +206,13 @@ async fn the_usage_strategy_reads_the_rpm_checks_windows() {
 
 #[tokio::test]
 async fn v2_pre_call_runs_for_the_configured_v2_strategy() {
-    let built = state(&strategy_config("usage-based-routing-v2", ""));
-    let checks = built.pre_call_checks();
+    let strategies = state(&strategy_config("usage-based-routing-v2", ""));
+    let checks = strategies.pre_call_checks();
     assert_eq!(checks.len(), 1);
-    let check = built.pre_call.as_ref().unwrap();
+    let registered = strategies.pre_call.as_ref().unwrap();
     assert!(Arc::ptr_eq(
-        &check.accounting,
-        built.usage_v2.as_ref().unwrap()
+        &registered.accounting,
+        strategies.usage_v2.as_ref().unwrap()
     ));
     let request = JsonMap::new();
     let limited = deployment("dep-a", Some(1));
@@ -226,8 +226,8 @@ async fn v2_pre_call_runs_for_the_configured_v2_strategy() {
 
 #[tokio::test]
 async fn v2_pre_call_async_check_refuses_a_deployment_at_its_rpm_limit() {
-    let built = state(&strategy_config("usage-based-routing-v2", ""));
-    let checks = built.pre_call_checks();
+    let strategies = state(&strategy_config("usage-based-routing-v2", ""));
+    let checks = strategies.pre_call_checks();
     let check = checks.first().unwrap();
     let request = JsonMap::new();
     let limited = deployment("dep-a", Some(2));
@@ -252,8 +252,8 @@ fn v2_pre_call_list_is_empty_without_the_router_strategy(
     } else {
         groups(&["usage-based-routing-v2"])
     };
-    let built = state(&strategy_config(strategy, &settings));
-    assert!(built.pre_call_checks().is_empty());
-    assert!(built.pre_call.is_none());
-    assert_eq!(built.usage_v2.is_some(), !group.is_empty());
+    let strategies = state(&strategy_config(strategy, &settings));
+    assert!(strategies.pre_call_checks().is_empty());
+    assert!(strategies.pre_call.is_none());
+    assert_eq!(strategies.usage_v2.is_some(), !group.is_empty());
 }
