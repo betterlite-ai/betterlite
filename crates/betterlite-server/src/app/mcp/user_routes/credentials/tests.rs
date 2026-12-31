@@ -209,8 +209,9 @@ async fn subscribe(peer: &Arc<ServerState>, redis: &RedisCache) {
     let auth = &peer.shared.auth_cache;
     let router = &peer.shared.cache;
     let local = CacheOptions {
+        ttl: None,
         local_only: true,
-        ..CacheOptions::default()
+        refresh_ttl: false,
     };
     router.set_cache("rpm", &Json::Bool(true), local);
     auth.tier("user")
