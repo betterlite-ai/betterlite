@@ -29,10 +29,8 @@ use betterlite_openai::image_generation::family::{
 };
 use betterlite_openai::modelscope_image::params as modelscope;
 // ast-grep-ignore: no-long-names
-use betterlite_openai::openrouter_image::generation::OpenRouterImageGenerationConfig as OpenRouterConfig;
-use betterlite_provider::gateway_provider_dispatch::images::{
-    ImageConfig, ImageTag, openrouter_config,
-};
+use betterlite_openai::openrouter_image::generation::get_openrouter_image_generation_config as openrouter_config;
+use betterlite_openai::openrouter_image::shared::SUPPORTED_PARAMS;
 use betterlite_vertex::studio_image_edit::options::SUPPORTED_OPENAI_PARAMS;
 use http::HeaderMap;
 use serde::{Serialize, de::DeserializeOwned};
@@ -58,7 +56,7 @@ pub(super) enum RouteMapper<'store> {
     // BedrockImageGeneration.get_config_class: Titan, Nova Canvas, Stability 3 or Stability by the model name
     Bedrock,
     Media(&'static MediaMapper),
-    OpenRouter(OpenRouterConfig),
+    OpenRouter,
 }
 
 impl<'store> RouteMapper<'store> {
@@ -101,12 +99,7 @@ impl<'store> RouteMapper<'store> {
                 Some(Self::Media(&MediaMapper::Compatible(Host::CometApi)))
             }
             ImageGenerationConfigTag::EdenAi => Some(Self::EdenAi),
-            ImageGenerationConfigTag::OpenRouter(_model) => {
-                match openrouter_config(&ImageTag::Generation(tag)) {
-                    Some(ImageConfig::Generation(config)) => Some(Self::OpenRouter(config)),
-                    Some(ImageConfig::Edit(_)) | None => None,
-                }
-            }
+            ImageGenerationConfigTag::OpenRouter(_model) => Some(Self::OpenRouter),
             ImageGenerationConfigTag::Gemini(_)
             | ImageGenerationConfigTag::LiteLlmProxy
             | ImageGenerationConfigTag::VertexAi(_) => None,
@@ -138,7 +131,7 @@ impl OptionalParamsMapper for RouteMapper<'_> {
             Self::Runway => &RUNWAY_PARAMS,
             Self::Fal(profile, _) => profile.supported(),
             Self::Media(media) => media.supported_openai_params(model),
-            Self::OpenRouter(config) => &config.supported_params,
+            Self::OpenRouter => &SUPPORTED_PARAMS,
             Self::Bedrock => match select_family(Some(model)) {
                 Family::Titan => titan::SUPPORTED_OPENAI_PARAMS,
                 Family::Nova => nova::SUPPORTED_OPENAI_PARAMS,
@@ -194,8 +187,8 @@ impl OptionalParamsMapper for RouteMapper<'_> {
             Self::Media(media) => {
                 media.map_openai_params(non_default_params, optional, model, drop_params)
             }
-            Self::OpenRouter(config) => merged(non_default_params, optional, |given, mapped| {
-                config.map_params(given, mapped, drop_params)
+            Self::OpenRouter => merged(non_default_params, optional, |given, mapped| {
+                openrouter_config(model).map_params(given, mapped, drop_params)
             }),
             Self::Bedrock => bedrock_params(non_default_params, optional, model),
         }
