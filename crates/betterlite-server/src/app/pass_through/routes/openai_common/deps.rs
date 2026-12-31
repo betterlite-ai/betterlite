@@ -19,6 +19,7 @@ use crate::app::pass_through::routes::deps::{PassThroughState, RequestRoutes};
 use crate::app::pass_through::routes::sockets::SocketPorts;
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 
+#[must_use]
 pub fn common_deps(ps: &PassThroughState) -> CommonRoutesDeps {
     let routes: Arc<dyn PassThroughRoutes> = Arc::<RequestRoutes>::clone(&ps.routes);
     let factory = Arc::new(FactoryRoutes { routes });
@@ -41,6 +42,7 @@ pub fn common_deps(ps: &PassThroughState) -> CommonRoutesDeps {
 }
 
 // _operator_configured_caller_key_header_names reads litellm_key_header_name and each pass-through endpoint's headers
+#[must_use]
 pub fn caller_headers(config: &Config) -> CallerHeaderSettings {
     let auth = &config.sections.auth_headers;
     let endpoint_headers = auth
@@ -65,6 +67,7 @@ pub fn caller_headers(config: &Config) -> CallerHeaderSettings {
 }
 
 // SocketPorts serves the upgrade, so the relay finds the session it registered
+#[must_use]
 pub fn openai_deps(ps: &PassThroughState, common: &CommonRoutesDeps) -> OpenAiRouterDeps {
     OpenAiRouterDeps {
         handler: Arc::clone(&common.handler),
@@ -77,6 +80,7 @@ pub fn openai_deps(ps: &PassThroughState, common: &CommonRoutesDeps) -> OpenAiRo
 }
 
 // llm_router is None while no router is installed, and then every NVIDIA NIM call answers the 400 rejection
+#[must_use]
 pub fn nvidia_deps(ps: &PassThroughState) -> NvidiaRouteDeps {
     let live = LiveModelAdapter {
         views: Arc::clone(&ps.pipeline.processor.processor.views.views),
@@ -96,6 +100,7 @@ pub fn nvidia_deps(ps: &PassThroughState) -> NvidiaRouteDeps {
     }
 }
 
+#[must_use]
 pub fn socket_routes(ps: &PassThroughState, common: Arc<CommonRoutesDeps>) -> SocketRoutes {
     SocketRoutes {
         common,

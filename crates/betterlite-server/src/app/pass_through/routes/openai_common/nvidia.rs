@@ -8,6 +8,7 @@ use betterlite_config::sections::assistant_keepalive;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{DecodedJson, JsonObject};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject as ParamObject;
 use betterlite_server_passthrough::passthrough_nvidia_relay::{
@@ -15,8 +16,6 @@ use betterlite_server_passthrough::passthrough_nvidia_relay::{
     RequestBodyPort,
 };
 use betterlite_server_passthrough::passthrough_vertex_live::LiveModelPort as _;
-
-use betterlite_error::proxy_exception::ProxyException;
 
 use crate::app::pass_through::llm_pipeline::router_hop::RouterHop;
 use crate::app::pass_through::ports::live::LiveModelAdapter;
@@ -137,10 +136,12 @@ async fn relayed_reply(hop: &RouterHop, call: NvidiaRelayCall) -> ProducedRespon
         streaming: call.streaming,
         auth: &call.key,
     };
-    late_reply(relay_router_model(&deps, relayed).await, call.streaming)
+    let answer = Box::pin(relay_router_model(&deps, relayed)).await;
+    late_reply(answer, call.streaming)
 }
 
 // a late answer replays a StreamingResponse's body, and any other answer is framed whole
+#[must_use]
 pub fn late_reply(answer: Response, streaming: bool) -> ProducedResponse {
     if streaming && answer.status().is_success() {
         return ProducedResponse::Streaming(StreamedResponse::relayed(answer, "NVIDIA NIM"));

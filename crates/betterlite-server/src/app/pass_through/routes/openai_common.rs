@@ -1,7 +1,7 @@
-mod deps;
-mod factory;
-mod nvidia;
-mod sockets;
+pub mod deps;
+pub mod factory;
+pub mod nvidia;
+pub mod sockets;
 
 mod tests;
 

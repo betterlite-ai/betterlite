@@ -61,7 +61,7 @@ fn provider_app() -> Router {
     router(state, Router::new(), Router::new())
 }
 
-fn keyed(method: &Method, path: &str) -> HttpRequest<Body> {
+fn keyed(method: Method, path: &str) -> HttpRequest<Body> {
     HttpRequest::builder()
         .method(method)
         .uri(path)
@@ -84,7 +84,7 @@ fn user_key() -> UserAPIKeyAuth {
 #[case::cursor(Method::POST, "/cursor/v0/agents")]
 #[tokio::test]
 async fn provider_routes_answer_through_the_merged_app(#[case] method: Method, #[case] path: &str) {
-    let reply = send(provider_app(), keyed(&method, path)).await;
+    let reply = send(provider_app(), keyed(method, path)).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(error_message(&reply), BAD_BASE_MESSAGE);
 }
@@ -102,7 +102,7 @@ async fn provider_routes_answer_through_the_merged_app(#[case] method: Method, #
 #[case::alias_patch(Method::PATCH, "/openai_passthrough/v1/assistants/a-1")]
 #[tokio::test]
 async fn openai_routes_answer_the_missing_key(#[case] method: Method, #[case] path: &str) {
-    let reply = send(provider_app(), keyed(&method, path)).await;
+    let reply = send(provider_app(), keyed(method, path)).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(error_message(&reply), MISSING_OPENAI_KEY);
 }
@@ -121,7 +121,7 @@ async fn openai_routes_sit_behind_the_key_auth() {
 async fn nvidia_route_rejects_a_path_with_no_model_group() {
     let reply = send(
         provider_app(),
-        keyed(&Method::POST, "/nvidia_nim/none/v1/infer"),
+        keyed(Method::POST, "/nvidia_nim/none/v1/infer"),
     )
     .await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
@@ -135,7 +135,7 @@ async fn nvidia_route_rejects_a_path_with_no_model_group() {
 #[case::v1_listen("/deepgram/v1/listen")]
 #[tokio::test]
 async fn deepgram_paths_reach_the_socket_port(#[case] path: &str) {
-    let reply = send(provider_app(), keyed(&Method::GET, path)).await;
+    let reply = send(provider_app(), keyed(Method::GET, path)).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
 }
 
