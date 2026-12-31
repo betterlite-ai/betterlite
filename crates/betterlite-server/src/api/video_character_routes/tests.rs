@@ -24,7 +24,6 @@ use std::future::ready;
 use std::sync::Arc;
 
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::user_router::UserRouterSource;
 use crate::app::inference::video_runtime::VideoRuntime;
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
@@ -638,9 +637,6 @@ impl PreCall<UserAPIKeyAuth> for Inspect {
 async fn pre_call_denial(#[case] method: Method, #[case] path: &str) {
     let server = state_for(&empty_config());
     let state = CharacterRoutes {
-        users: Arc::new(UserRouterSource {
-            state: Arc::clone(&server),
-        }),
         server,
         runtime: Ok(None),
         pre_call: Arc::new(Inspect),
@@ -713,9 +709,6 @@ fn mounted_character(server: Arc<ServerState>, parts: RouterParts) -> (Router, V
     let runtime = VideoRuntime::build(&server).unwrap().unwrap();
     let routes = CharacterRoutes {
         pre_call: pre_call_step(&server),
-        users: Arc::new(UserRouterSource {
-            state: Arc::clone(&server),
-        }),
         server,
         runtime: Ok(Some(runtime.clone())),
         dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),

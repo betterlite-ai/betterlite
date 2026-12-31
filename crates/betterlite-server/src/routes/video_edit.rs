@@ -1,6 +1,5 @@
 use crate::api::video_edit_extension_routes::{Routes, mount};
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::user_router::UserRouterSource;
 use crate::app::inference::video_runtime::VideoRuntime;
 use crate::state::ServerState;
 use axum::Router;
@@ -11,8 +10,5 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         server: Arc::clone(state),
         step: pre_call_step(state),
         router: VideoRuntime::build(state).transpose(),
-        users: Arc::new(UserRouterSource {
-            state: Arc::clone(state),
-        }),
     })
 }

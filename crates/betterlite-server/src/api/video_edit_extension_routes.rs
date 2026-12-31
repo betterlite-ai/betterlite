@@ -3,6 +3,7 @@ use self::sdk::Session;
 use crate::api::response_tail::logging_view;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::vector_management_read::caller::CallerView;
+use crate::app::inference::user_router::video::video_ports;
 use crate::app::inference::video_runtime::deployment::selected;
 use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError, VideoSession};
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
@@ -31,7 +32,6 @@ use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply, VideoUpload};
-use betterlite_core::api::video_router_calls::user_config::VideoUserPorts;
 use betterlite_core::dispatch::{error::DispatchError, video_edit, video_extension};
 use betterlite_core::operation::video_edit::{Job, Routing, VideoEditRequest, invalid};
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
@@ -52,8 +52,6 @@ pub(crate) struct Routes {
     pub(crate) server: Arc<ServerState>,
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(crate) router: Option<Result<VideoRuntime, VideoRuntimeError>>,
-    // given even when the proxy has no router, since LiteLLM runs the user_config branch either way
-    pub(crate) users: Arc<VideoUserPorts>,
 }
 
 pub(crate) fn mount(routes: Routes) -> Router {
@@ -235,10 +233,8 @@ impl Call<'_> {
         mut args: VideoCallArgs,
         logging: LoggingState,
     ) -> Result<VideoReply, DispatchError> {
-        args.fields.insert(
-            "litellm_logging_obj".to_owned(),
-            JsonValue::String(logging.litellm_call_id.clone()),
-        );
+        let id = JsonValue::String(logging.litellm_call_id.clone());
+        args.fields.insert("litellm_logging_obj".to_owned(), id);
         let session = Arc::new(Session {
             server: Arc::clone(&self.routes.server),
             logging: Arc::new(Mutex::new(logging)),
@@ -256,7 +252,7 @@ impl Call<'_> {
             args,
             direct: session,
             routing,
-            users: Arc::clone(&self.routes.users),
+            users: video_ports(&self.routes.server, self.key),
             user_model: None,
             team: team_id(self.key).map(str::to_owned),
             admin: auth_is_proxy_admin(self.key),

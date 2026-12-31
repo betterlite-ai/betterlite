@@ -1,6 +1,5 @@
 use crate::api::video_character_routes::{Routes, mount};
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::user_router::UserRouterSource;
 use crate::app::inference::video_runtime::VideoRuntime;
 use crate::state::ServerState;
 use axum::Router;
@@ -14,9 +13,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let pending = async move {
         Some(Arc::new(Routes {
             pre_call: pre_call_step(&server),
-            users: Arc::new(UserRouterSource {
-                state: Arc::clone(&server),
-            }),
             server,
             runtime,
             dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),

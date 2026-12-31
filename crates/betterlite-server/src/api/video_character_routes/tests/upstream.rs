@@ -13,7 +13,7 @@ use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_video::{GenericDispatch, RouterVideo};
-use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
 use std::sync::Mutex;
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -22,7 +22,7 @@ use super::{
     JsonValue, Object, character_fixture, character_model, check_upstream, mounted_character, sdk,
     send,
 };
-use crate::app::inference::user_router::UserRouterSource;
+use crate::app::inference::user_router::video::video_ports;
 use crate::app::inference::video_runtime::VideoRuntime;
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
 use crate::routes::tests::empty_config;
@@ -292,7 +292,7 @@ pub(super) async fn specific_flag(runtime: &VideoRuntime, model: &str) -> bool {
             view: Arc::<RouteViews>::clone(&runtime.view),
             calls: Arc::new(RouterVideo::new(Arc::new(SelectionFlag))),
         }),
-        users: Arc::new(UserRouterSource { state: server }),
+        users: video_ports(&server, &master_caller().principal.source_key.0.unwrap()),
     };
     let VideoReply::Json(JsonValue::Bool(flag)) = execute(request, &context).await.unwrap() else {
         panic!("character dispatch did not reach selection")

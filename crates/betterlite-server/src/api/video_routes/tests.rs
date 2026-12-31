@@ -12,7 +12,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::VideoCallArgs;
-use betterlite_core::api::video_router_calls::user_config::VideoUserPorts;
 use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
 use betterlite_core::operation::video_generation::Job;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
@@ -37,7 +36,7 @@ use crate::api::video_content_remix_routes::tests::{
 use crate::api::video_content_remix_routes::{Resolver, Routes, Startup};
 use crate::app::callbacks::start;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::user_router::UserRouterSource;
+use crate::app::inference::user_router::video::video_ports;
 use crate::app::tests::started_state;
 use crate::guardrails::pre_call_hook::record_evaluations;
 use crate::management_effects::wrapper::default_management_auth;
@@ -297,14 +296,12 @@ fn recording_app(recorder: &Arc<Recorder>) -> Router {
         ready: OnceCell::new(),
         build: Box::new(move |state| {
             let calls = Arc::clone(&direct);
-            let users: Arc<VideoUserPorts> = Arc::new(UserRouterSource {
-                state: Arc::clone(state),
-            });
+            let server_state = Arc::clone(state);
             Routes {
                 server: Arc::clone(state),
                 step: pre_call_step(state),
                 resolve: Arc::clone(&resolve),
-                bind: Arc::new(move |output, _| {
+                bind: Arc::new(move |output, key| {
                     Ok(VideoContentRequest {
                         fields: output.data,
                         uploads: Vec::new(),
@@ -312,7 +309,7 @@ fn recording_app(recorder: &Arc<Recorder>) -> Router {
                         user_model: Some("user".to_owned()),
                         direct: Arc::<Recorder>::clone(&calls),
                         router: None,
-                        users: Arc::clone(&users),
+                        users: video_ports(&server_state, key),
                         team_id: None,
                         admin_without_team: false,
                     })

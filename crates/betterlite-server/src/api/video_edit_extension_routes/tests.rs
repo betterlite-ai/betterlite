@@ -3,7 +3,6 @@
 use super::sdk::Session;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::user_router::UserRouterSource;
 use crate::app::inference::video_runtime::VideoRuntime;
 use crate::app::inference::video_runtime::tests::video_router;
 use crate::failure_hook::hook::FailureHookInput;
@@ -272,9 +271,6 @@ fn authenticated_routes(base: &str) -> Router {
     let server = state_for(&config_for(base));
     mount(Routes {
         step: pre_call_step(&server),
-        users: Arc::new(UserRouterSource {
-            state: Arc::clone(&server),
-        }),
         server,
         router: None,
     })
@@ -465,9 +461,6 @@ fn edit_catalog(blocked: bool) -> (Router, Serving, VideoRuntime) {
     let runtime = VideoRuntime::build(&server).unwrap().unwrap();
     let app = mount(Routes {
         step: pre_call_step(&server),
-        users: Arc::new(UserRouterSource {
-            state: Arc::clone(&server),
-        }),
         server,
         router: Some(Ok(runtime.clone())),
     });

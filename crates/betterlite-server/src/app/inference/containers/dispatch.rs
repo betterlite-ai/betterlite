@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::container_router_calls::plan::{ContainerIdDecoder, DecodedContainerId};
 use betterlite_core::api::container_router_calls::types::{
     ContainerCallArgs, ContainerCalls, ContainerReply, ContainerRouteType,
 };
 use betterlite_core::api::response_id_codecs::container::decode_container_id;
-use betterlite_core::api::user_router_ports::UserRouterPorts;
 use betterlite_core::dispatch::container_call::{error::ContainerEntryError, run};
 use betterlite_core::operation::container_call::ContainerCallRequest;
 use betterlite_sdk::call_setup::RequestMap;
@@ -20,7 +20,7 @@ use betterlite_sdk::router_container::{
 use betterlite_sdk::router_generic::RouterGeneric;
 
 use super::sdk::Upstream;
-use crate::app::inference::user_router::UserRouterSource;
+use crate::app::inference::user_router::{UserRouterSource, containers::ContainerSource};
 use crate::state::ServerState;
 
 pub(crate) struct ManagedId;
@@ -41,8 +41,7 @@ impl ContainerIdDecoder for ManagedId {
 pub(super) struct Dispatch {
     router: Option<Arc<dyn ContainerCalls>>,
     direct: Arc<dyn ContainerCalls>,
-    users: Arc<dyn UserRouterPorts<dyn ContainerCalls>>,
-    user_model: Option<String>,
+    state: Arc<ServerState>,
 }
 
 impl Dispatch {
@@ -67,10 +66,7 @@ impl Dispatch {
         Ok(Self {
             router,
             direct: Arc::new(DirectContainer { sdk }),
-            users: Arc::new(UserRouterSource {
-                state: Arc::clone(state),
-            }),
-            user_model: state.shared.cli.user_model.clone(),
+            state: Arc::clone(state),
         })
     }
 
@@ -78,14 +74,20 @@ impl Dispatch {
         &self,
         route: ContainerRouteType,
         args: ContainerCallArgs,
+        key: &UserAPIKeyAuth,
     ) -> Result<ContainerReply, ContainerEntryError> {
         let request = ContainerCallRequest {
             route,
             args,
-            user_model: self.user_model.clone(),
+            user_model: self.state.shared.cli.user_model.clone(),
             router: self.router.as_ref().map(Arc::clone),
             direct: Arc::clone(&self.direct),
-            users: Arc::clone(&self.users),
+            users: Arc::new(ContainerSource {
+                source: UserRouterSource {
+                    state: Arc::clone(&self.state),
+                },
+                caller: Arc::new(key.clone()),
+            }),
         };
         run(request).await
     }

@@ -173,7 +173,7 @@ impl Call<'_> {
         let dispatched = self
             .requests
             .dispatch
-            .execute(self.route, args)
+            .execute(self.route, args, self.key)
             .map_err(|error| LlmApiFailure::from(rejected(&error)));
         let ((), answer) = try_join(Box::pin(during), Box::pin(dispatched)).await?;
         update_request_status(logging, id, RequestStatus::Success).await;

@@ -30,7 +30,7 @@ use super::with_request_timeout;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::video_content_remix_routes::{Routes, Startup, mount};
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::user_router::UserRouterSource;
+use crate::app::inference::user_router::video::video_ports;
 use crate::app::inference::video_runtime::studio::{Prepared, Providers, Session};
 use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError};
 use crate::pre_call::step_port::PreCallOutput;
@@ -159,9 +159,7 @@ fn bind(
         }),
         view: None,
         router: None,
-        users: Arc::new(UserRouterSource {
-            state: Arc::clone(state),
-        }),
+        users: video_ports(state, key),
     }
 }
 
