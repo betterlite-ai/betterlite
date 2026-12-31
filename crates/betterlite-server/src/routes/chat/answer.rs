@@ -66,30 +66,25 @@ pub(super) async fn answered(
     call: &CallContext<'_>,
     prepared: PreparedChat,
 ) -> Response {
-    let Answer {
-        headers: mut response_headers,
-        body: raw,
-        hidden,
-        facts,
-        deployment,
-    } = answer;
+    let mut response_headers = answer.headers;
+    let deployment = answer.deployment;
     let Some(mut stepped) = prepared.stepped else {
         if let Some(bare) = &prepared.stream {
             guardrail_headers(&mut response_headers, &bare.data);
         }
         let json = [(CONTENT_TYPE, HeaderValue::from_static("application/json"))];
-        return (response_headers, json, raw).into_response();
+        return (response_headers, json, answer.body).into_response();
     };
-    let body = match serde_json::from_slice::<JsonValue>(&raw) {
+    let body = match serde_json::from_slice::<JsonValue>(&answer.body) {
         Ok(body) => body,
         Err(error) => return internal_failure(&error.to_string(), call, deployment),
     };
     // the call's own result, read before the post-call hook rewrites the body
-    let reply = match chat_reply(&raw, stepped.hooked.answered_at) {
+    let reply = match chat_reply(&answer.body, stepped.hooked.answered_at) {
         Ok(reply) => reply,
         Err(error) => return internal_failure(&error.to_string(), call, deployment),
     };
-    usage::record(&stepped, facts, &body).await;
+    usage::record(&stepped, answer.facts, &body).await;
     let logging = Arc::clone(&stepped.hooked.logging);
     let post_call = stepped.hooked.post_call(body, &mut response_headers);
     let outcome = stepped
@@ -101,7 +96,7 @@ pub(super) async fn answered(
             if let Some(fields) = answered.as_object_mut() {
                 override_model(
                     fields,
-                    hidden,
+                    answer.hidden,
                     &stepped.hooked.data,
                     stepped.client_model.as_deref(),
                 );

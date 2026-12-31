@@ -9,6 +9,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
 
+use super::agent::AgentCompletion;
 use super::answers::{json_answer, stream_answer};
 use super::direct::DirectCall;
 use super::{GoogleGeneration, RouteKind};
@@ -136,7 +137,7 @@ impl GoogleGeneration {
         let steps = MessagesCallSteps::new(
             route_type,
             MessagesCallParts {
-                routing: self.routing(route_type, key, &dispatch),
+                routing: self.routing(route_type, key),
                 dispatch,
                 read_through: None,
                 mock: self.state.config.sections.mock_testing_params,
@@ -159,7 +160,6 @@ impl GoogleGeneration {
         &self,
         route_type: &'static str,
         key: &UserAPIKeyAuth,
-        dispatch: &Arc<dyn MessagesDispatch>,
     ) -> Option<Arc<dyn MessagesRouting>> {
         let shared = &self.state.shared;
         shared.router_views.current()?;
@@ -173,7 +173,7 @@ impl GoogleGeneration {
             agents: Some(AgentRoute {
                 services: self.state.jwt_team_authorization.agents.clone(),
                 key: Some(key.clone()),
-                bridge: Arc::clone(dispatch),
+                bridge: Arc::new(AgentCompletion(Arc::clone(&self.sdk_call))),
             }),
         }))
     }

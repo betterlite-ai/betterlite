@@ -27,7 +27,13 @@ const REFUSAL: &str = "Agent 'support' is not allowed for your key/team";
 async fn a2a_route_checks_the_callers_key(#[case] fields: &str, #[case] refused: bool) {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = installed(&gemini);
-    let agent: AgentResponse = serde_json::from_str(SUPPORT).unwrap();
+    let fixture = upstream(
+        "200 OK",
+        &JSON_HEADERS,
+        r#"{"jsonrpc":"2.0","id":"one","result":{"kind":"message","role":"agent","parts":[{"kind":"text","text":"agent-ok"}]}}"#,
+    );
+    let registration = SUPPORT.replace("127.0.0.1:1", &fixture.address.to_string());
+    let agent: AgentResponse = serde_json::from_str(&registration).unwrap();
     state.shared.agents.registry.register_agent(agent);
     let harness = harness(&state, FakePreCall::passing(LOGGING));
     let key =
@@ -41,7 +47,17 @@ async fn a2a_route_checks_the_callers_key(#[case] fields: &str, #[case] refused:
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let text = str::from_utf8(&body).unwrap();
-    assert_eq!(status == StatusCode::FORBIDDEN, refused, "{status} {text}");
+    if refused {
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        assert!(matches!(fixture.finish(), Err(FixtureError::NoRequest)));
+    } else {
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert!(text.contains("agent-ok"), "{text}");
+        let sent = fixture.finish().unwrap();
+        assert_eq!(sent.line, "POST /a2a HTTP/1.1");
+        assert!(sent.body.contains("message/send"), "{}", sent.body);
+        assert!(sent.body.contains("hi"), "{}", sent.body);
+    }
     assert_eq!(text.contains(REFUSAL), refused, "{text}");
     assert!(matches!(gemini.finish(), Err(FixtureError::NoRequest)));
 }
