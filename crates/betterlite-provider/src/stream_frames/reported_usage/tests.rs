@@ -49,6 +49,8 @@ const INDEXED_IMAGE: &str = r#"[{"index":1,"delta":{"images":[{"type":"image_url
 const IMAGE: &str = r#"[{"index":0,"delta":{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#;
 const IMAGE_FRAME: &str = r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]}"#;
 const TOOL_IMAGE: &str = r#"[{"index":1,"delta":{"tool_calls":[{"index":0,"id":"t","type":"function","function":{"name":"draw","arguments":"{}"}}],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#;
+const EMPTY_TOOLS_IMAGE: &str = r#"[{"index":1,"delta":{"tool_calls":[],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#;
+const TOOLS_IMAGE_ZERO: &str = r#"[{"index":0,"delta":{"tool_calls":[],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#;
 const FUNCTION_IMAGE: &str = r#"[{"index":1,"delta":{"function_call":{"name":"draw","arguments":"{}"},"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#;
 
 fn send(usage: &mut Accumulator, frame: Frame<'_>) -> Option<JsonObject> {
@@ -524,6 +526,48 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
     Pending("length"),
     &[Choices(LENGTH)]
 )]
+#[case::new_empty_tools_image(
+    New,
+    &[Choices(EMPTY_TOOLS_IMAGE)],
+    &[Some(r#"[{"index":1,"delta":{"role":"assistant","tool_calls":[],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::pending_empty_tools_image(
+    Pending("length"),
+    &[Priced(EMPTY_TOOLS_IMAGE)],
+    &[Some(TOOLS_IMAGE_ZERO)],
+    Pending("length"),
+    &[Choices(LENGTH), Usage]
+)]
+#[case::late_empty_tools_image(
+    Stopped("stop"),
+    &[Choices(EMPTY_TOOLS_IMAGE)],
+    &[Some(TOOLS_IMAGE_ZERO)],
+    Stopped("stop"),
+    &[]
+)]
+#[case::late_priced_tools_image(
+    Stopped("stop"),
+    &[Priced(EMPTY_TOOLS_IMAGE)],
+    &[Some(r#"[{"index":0,"delta":{"role":"assistant","tool_calls":[],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#)],
+    Stopped("stop"),
+    &[Usage]
+)]
+#[case::open_tools_secondary_image(
+    Open,
+    &[Choices(r#"[{"index":0,"delta":{"tool_calls":[]}},{"index":1,"delta":{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"tool_calls":[]}},{"index":1,"delta":{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::tools_image_annotations(
+    Open,
+    &[Choices(r#"[{"index":1,"delta":{"tool_calls":[],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}],"annotations":[]}}]"#)],
+    &[Some(r#"[{"index":1,"delta":{"tool_calls":[],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}],"annotations":[]}}]"#)],
+    Open,
+    &[Choices(STOP)]
+)]
 fn chunk_states(
     #[case] before: State,
     #[case] provider: &[Frame<'static>],
@@ -609,6 +653,18 @@ fn configured_empty_stream_closes_with_stop() {
 #[case::open_image(Open, Tiered(INDEXED_IMAGE), Some(IMAGE_FRAME), &[(Choices(STOP), None), (Usage, None)])]
 #[case::pending_image(Pending("length"), Tiered(INDEXED_IMAGE), Some(IMAGE_FRAME), &[(Choices(LENGTH), None), (Usage, None)])]
 #[case::late_image(Stopped("stop"), Tiered(INDEXED_IMAGE), Some(IMAGE_FRAME), &[(Usage, None)])]
+#[case::open_empty_tools_image(
+    Open,
+    Tiered(EMPTY_TOOLS_IMAGE),
+    Some(r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"tool_calls":[],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]}"#),
+    &[(Choices(STOP), None), (Usage, None)]
+)]
+#[case::open_empty_tools_audio(
+    Open,
+    Tiered(r#"[{"index":1,"delta":{"tool_calls":[],"audio":{"id":"a","data":"AAAA","expires_at":99,"transcript":"hi"}}}]"#),
+    Some(r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"tool_calls":[],"audio":{"id":"a","data":"AAAA","expires_at":99,"transcript":"hi"}}}]}"#),
+    &[(Choices(STOP), None), (Usage, None)]
+)]
 fn tiered_priced_frames(
     #[case] before: State,
     #[case] provider: Frame<'static>,
