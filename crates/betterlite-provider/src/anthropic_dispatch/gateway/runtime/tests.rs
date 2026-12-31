@@ -219,14 +219,15 @@ fn the_raw_catalog_is_reused_until_the_snapshot_changes() {
     );
 }
 
-// LiteLLM's _expand_model_aliases: aliases follow the canonical entries in declared order, a literal key or an earlier claim keeps its entry
+// LiteLLM's _finalize_model_cost_map: the generalization rules leave the map, aliases follow the canonical entries in declared order, a literal key or an earlier claim keeps its entry
 #[test]
 fn the_expanded_map_adds_each_uncontested_alias_once_per_snapshot() {
     let source = br#"{
         "first":{"mode":"chat","aliases":["zeta","second","sample_spec","shared"]},
         "second":{"mode":"embedding"},
-        "third":{"mode":"completion","aliases":["shared","alpha"]},
-        "sample_spec":{}
+        "third":{"mode":"completion","supports_sampling_params":false,"aliases":["shared","alpha","fallback_generalizations"]},
+        "sample_spec":{},
+        "fallback_generalizations":{"rules":[]}
     }"#;
     let snapshot = Arc::new(CatalogSnapshot {
         cost_map: Arc::new(ModelCostMap::parse(source).unwrap()),
@@ -246,7 +247,8 @@ fn the_expanded_map_adds_each_uncontested_alias_once_per_snapshot() {
             "sample_spec",
             "zeta",
             "shared",
-            "alpha"
+            "alpha",
+            "fallback_generalizations"
         ]
     );
     let entry = |name: &str| expanded.map.entries[name].get().to_owned();
@@ -254,7 +256,15 @@ fn the_expanded_map_adds_each_uncontested_alias_once_per_snapshot() {
     assert_eq!(entry("sample_spec"), "{}");
     assert_eq!(entry("first"), r#"{"mode":"chat"}"#);
     assert_eq!(entry("shared"), entry("first"));
-    assert_eq!(entry("alpha"), r#"{"mode":"completion"}"#);
+    assert_eq!(
+        entry("alpha"),
+        r#"{"mode":"completion","supports_sampling_params":false}"#
+    );
+    assert_eq!(entry("fallback_generalizations"), entry("alpha"));
     let raw = catalogs.current(&snapshot);
     assert!(raw.contains_key("zeta"));
+    assert_eq!(
+        exact_capability(&raw, "fallback_generalizations", "supports_sampling_params").unwrap(),
+        Some(false)
+    );
 }

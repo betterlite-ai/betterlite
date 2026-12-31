@@ -219,6 +219,8 @@ impl CapabilityCatalogs {
 // LiteLLM's _expand_model_aliases: each entry drops its aliases, then the aliases follow every canonical entry in listed order
 fn expand(loaded: &CatalogSnapshot) -> IndexMap<String, Box<RawValue>> {
     let mut entries = loaded.cost_map.entries.clone();
+    // _finalize_model_cost_map pops the generalization rules before the aliases expand
+    entries.shift_remove("fallback_generalizations");
     let mut claims = Vec::new();
     for (index, (name, raw)) in entries.iter_mut().enumerate() {
         let Ok(Declared {
