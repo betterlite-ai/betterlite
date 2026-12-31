@@ -33,12 +33,12 @@ use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{
     SuccessHook as _,
 };
 use futures_util::StreamExt as _;
+use futures_util::future::{Either, select};
 use futures_util::stream;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use tokio::net::TcpListener;
-use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -54,15 +54,16 @@ use crate::app::agents::a2a_ports::error::A2aProviderError;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
 use crate::app::agents::services::tests::{Groups, access_reads};
 use crate::app::inference::chat_stream::tests::logging_state;
-use crate::app::inference::shared_stream_ports::{PerStreamCleanup, PerStreamHooks};
+use crate::app::inference::shared_stream_ports::PerStreamHooks;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::{RecordingProxyHooks, proxy_logging};
 use crate::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
+use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{empty_config, state_for, state_in};
 use crate::sse_data_generator::types::{
-    CleanupOutcome, FailureKind, FailureParam, FailureType, ItemStream, StreamCleanup as _,
-    StreamFailure, StreamHooks as _,
+    CleanupOutcome, FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
+    StreamHooks as _,
 };
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
@@ -161,6 +162,10 @@ async fn route_state_is_built_over_the_shared_registry_and_settings() {
     assert_eq!(built.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(built.custom_urls.proxy_base_url, None);
     assert_eq!(built.keepalive_seconds, None);
+    assert!(Arc::ptr_eq(
+        built.generator.redactor.as_ref().unwrap(),
+        &state.redactor
+    ));
 }
 
 #[rstest]
@@ -429,11 +434,9 @@ fn text(value: &str) -> StreamItem {
 
 #[tokio::test]
 async fn per_stream_hooks_offer_every_stream_and_chunk_to_the_proxy_hooks() {
-    let hooks = PerStreamHooks {
-        state: state_for(&empty_config()),
-    };
-    assert!(hooks.needs_iterator_wrap());
-    assert!(hooks.needs_per_chunk_hook());
+    let built = route_state(&state_for(&empty_config())).unwrap();
+    assert!(built.generator.hooks.needs_iterator_wrap());
+    assert!(built.generator.hooks.needs_per_chunk_hook());
 }
 
 #[tokio::test]
@@ -492,10 +495,8 @@ async fn per_stream_cleanup_releases_the_stash_of_the_call_its_request_data_name
     let state = state_for(&empty_config());
     let stashes = &state.shared.proxy_logging.dynamic_stashes;
     let _slot = stashes.claim(Some("call-7"));
-    let cleanup = PerStreamCleanup {
-        state: Arc::clone(&state),
-    };
-    cleanup.finalize(CleanupOutcome {
+    let built = route_state(&state).unwrap();
+    built.generator.cleanup.finalize(CleanupOutcome {
         request: None,
         request_data: serde_json::from_str(r#"{"litellm_call_id":"call-7"}"#).unwrap(),
         key: key(),
@@ -544,23 +545,10 @@ async fn stamp(request: Request<Body>, next: Next) -> Response {
     next.run(request).await
 }
 
-// an agent that accepts connections and never answers
-async fn silent_agent() -> (String, JoinSet<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((socket, _peer)) = listener.accept().await {
-            held.push(socket);
-        }
-    });
-    (format!("http://{address}/agent"), tasks)
-}
-
 #[tokio::test]
 async fn a_stream_dropped_before_its_first_event_releases_the_reservation_once() {
-    let (agent_url, _agent) = silent_agent().await;
+    let agent_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let agent_url = format!("http://{}/agent", agent_listener.local_addr().unwrap());
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -577,7 +565,7 @@ async fn a_stream_dropped_before_its_first_event_releases_the_reservation_once()
         .register_agent(agent(&registered));
     let releaser = Arc::new(CountingReleaser::default());
     let tasks = TaskTracker::new();
-    let application = routes(&state)
+    let application = with_key_auth(routes(&state), &state)
         .layer(from_fn(stamp))
         .layer(BudgetReleaseLayer {
             releaser: Arc::clone(&releaser),
@@ -593,9 +581,14 @@ async fn a_stream_dropped_before_its_first_event_releases_the_reservation_once()
     let response = application.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let mut frames = response.into_body().into_data_stream();
-    timeout(Duration::from_millis(300), frames.next())
-        .await
-        .unwrap_err();
+    // Drop only after the SDK connects, with the agent still holding its first response.
+    let connected = select(Box::pin(agent_listener.accept()), frames.next());
+    let Either::Left((accepted, _pending)) =
+        timeout(Duration::from_secs(5), connected).await.unwrap()
+    else {
+        panic!("the stream ended or emitted an event before the agent connected");
+    };
+    let _socket = accepted.unwrap();
     drop(frames);
     tasks.close();
     tasks.wait().await;

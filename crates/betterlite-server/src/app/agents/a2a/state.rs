@@ -20,7 +20,7 @@ use crate::state::ServerState;
 use crate::state::shared::Shared;
 
 // the collaborators B8589's handlers take by type: B4814's stream, B141's backend auth and B8632's hooks made per stream
-pub struct ServerA2a;
+pub(crate) struct ServerA2a;
 
 impl A2aServices for ServerA2a {
     type Upstream = A2aUpstream;

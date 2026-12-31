@@ -47,37 +47,6 @@ pub(crate) async fn shared_stream_generator(
     cost: Option<Arc<dyn CostInjection>>,
 ) -> SharedStreamGenerator<UserAPIKeyAuth, ProxyStreamHooks> {
     let hooks = proxy_stream_hooks(state, None).await;
-    proxy_generator(state, hooks, cleanup, reservation, redactor, cost)
-}
-
-// The same generator for a route whose state holds one generator for every stream, so the hooks and the cleanup are made per stream
-#[must_use]
-pub(crate) fn route_stream_generator(
-    state: &Arc<ServerState>,
-    counter: &Arc<Counter>,
-) -> SharedStreamGenerator<UserAPIKeyAuth, PerStreamHooks> {
-    let hooks = PerStreamHooks {
-        state: Arc::clone(state),
-    };
-    let cleanup = Arc::new(PerStreamCleanup {
-        state: Arc::clone(state),
-    });
-    // read once here, since a secret manager read blocks
-    let ptu = load_ptu_cost_flag(&state.shared.secrets, &state.shared.environment);
-    let cost = cost_injection(state, Some(counter), ptu);
-    // the edge layer owns the slot and takes it when the handler returns, before the body streams
-    let redactor = Some(Arc::clone(&state.redactor));
-    proxy_generator(state, hooks, cleanup, None, redactor, cost)
-}
-
-fn proxy_generator<H>(
-    state: &ServerState,
-    hooks: H,
-    cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
-    reservation: Option<ReservationHandle>,
-    redactor: Option<Arc<Redactor>>,
-    cost: Option<Arc<dyn CostInjection>>,
-) -> SharedStreamGenerator<UserAPIKeyAuth, H> {
     let release = ProxyReservationRelease {
         settlement: state.shared.budget.settlement(),
         tracker: state.shared.http.tracker.clone(),
@@ -91,6 +60,34 @@ fn proxy_generator<H>(
         redactor,
         limits: DEFAULT_LIMITS,
         anthropic_ping: Some(state.config.sections.anthropic_sse_ping.interval.clone()),
+    }
+}
+
+// A2A shares one generator across requests, so it resolves hooks and cleanup at stream time.
+#[must_use]
+pub(crate) fn route_stream_generator(
+    state: &Arc<ServerState>,
+    counter: &Arc<Counter>,
+) -> SharedStreamGenerator<UserAPIKeyAuth, PerStreamHooks> {
+    let hooks = Arc::new(PerStreamHooks {
+        state: Arc::clone(state),
+    });
+    // read once here, since a secret manager read blocks
+    let ptu = load_ptu_cost_flag(&state.shared.secrets, &state.shared.environment);
+    SharedStreamGenerator {
+        hooks: Arc::clone(&hooks),
+        cleanup: hooks,
+        // The edge layer takes the request's slot before the body streams.
+        reservation: Arc::new(ProxyReservationRelease {
+            settlement: state.shared.budget.settlement(),
+            tracker: state.shared.http.tracker.clone(),
+            reservation: None,
+        }),
+        cost: cost_injection(state, Some(counter), ptu),
+        redactor: Some(Arc::clone(&state.redactor)),
+        limits: DEFAULT_LIMITS,
+        // The A2A relay owns its keepalive frames.
+        anthropic_ping: None,
     }
 }
 
@@ -155,12 +152,7 @@ impl StreamHooks<UserAPIKeyAuth> for PerStreamHooks {
     fn fire_deferred_stream_logging(&self, _request_data: &JsonObject) {}
 }
 
-// B8633's cleanup for the call the ending stream's request data names
-pub(crate) struct PerStreamCleanup {
-    pub(crate) state: Arc<ServerState>,
-}
-
-impl StreamCleanup<UserAPIKeyAuth> for PerStreamCleanup {
+impl StreamCleanup<UserAPIKeyAuth> for PerStreamHooks {
     fn finalize(&self, outcome: CleanupOutcome<UserAPIKeyAuth>) {
         call_cleanup(&self.state, &outcome.request_data).finalize(outcome);
     }
