@@ -361,20 +361,24 @@ async fn configured_browser() -> Router {
     network.use_x_forwarded_for = true;
     network.mcp_trusted_proxy_ranges = Some(vec!["10.0.0.0/8".to_owned()]);
     let state = state_for(&settings);
-    let mcp = McpState::shared(&state);
     let data = r#"{"docs":{
         "url":"https://docs.example.test/mcp","transport":"http",
         "auth_type":"oauth2","client_id":"docs-client",
         "authorization_url":"https://idp.example.test/authorize",
         "token_url":"https://idp.example.test/token"
     }}"#;
+    mount_with_servers(&state, data).await
+}
+
+async fn mount_with_servers(state: &Arc<ServerState>, data: &str) -> Router {
+    let mcp = McpState::shared(state);
     let servers = serde_json::from_str(data).unwrap();
     mcp.core
         .registry
         .load_servers_from_config(&servers, None)
         .await
         .unwrap();
-    mount_public(Router::new(), &state)
+    mount_public(Router::new(), state)
 }
 
 async fn start_authorization(app: &Router, redirect: &str) -> Response {
@@ -479,8 +483,41 @@ async fn register_client(app: &Router) -> Client {
     serde_json::from_slice(&bytes).unwrap()
 }
 
-async fn start_connect(app: &Router, resource: &str) -> (String, String) {
-    let client = register_client(app).await;
+struct ConnectFlow {
+    app: Router,
+    handle: String,
+    cookies: String,
+}
+
+#[derive(Clone, Copy)]
+enum FlowAction {
+    Describe,
+    Approve,
+}
+
+impl ConnectFlow {
+    async fn send(&self, action: FlowAction) -> Response {
+        let (builder, body) = match action {
+            FlowAction::Describe => (
+                Request::get(format!("/authorize/flow?flow={}", self.handle)),
+                Body::empty(),
+            ),
+            FlowAction::Approve => (
+                Request::post("/authorize/complete").header(header::CONTENT_TYPE, FORM),
+                Body::from(format!("flow={}&decision=approve", self.handle)),
+            ),
+        };
+        let request = builder
+            .header(header::HOST, "gateway.test")
+            .header(header::COOKIE, self.cookies.as_str())
+            .body(body)
+            .unwrap();
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+}
+
+async fn start_connect(app: Router, resource: &str) -> ConnectFlow {
+    let client = register_client(&app).await;
     let mut endpoint = Url::parse("http://gateway.test/authorize/mcp-session").unwrap();
     endpoint.query_pairs_mut().extend_pairs([
         ("client_id", client.client_id.as_str()),
@@ -507,10 +544,11 @@ async fn start_connect(app: &Router, resource: &str) -> (String, String) {
         .unwrap();
     let cookie = reply.headers()[header::SET_COOKIE].to_str().unwrap();
     let (pair, _) = cookie.split_once(';').unwrap();
-    (
-        handle.into_owned(),
-        format!("{}; {pair}", session.to_str().unwrap()),
-    )
+    ConnectFlow {
+        app,
+        handle: handle.into_owned(),
+        cookies: format!("{}; {pair}", session.to_str().unwrap()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -523,27 +561,14 @@ struct Connect {
 async fn cookie_only_connect_flow_can_be_read_and_completed_once() {
     let state = state_for(&config());
     let app = mount_public(Router::new(), &state);
-    let (handle, cookies) = start_connect(&app, "http://gateway.test/mcp").await;
-    let read = Request::get(format!("/authorize/flow?flow={handle}"))
-        .header(header::HOST, "gateway.test")
-        .header(header::COOKIE, cookies.as_str())
-        .body(Body::empty())
-        .unwrap();
-    let status = app.clone().oneshot(read).await.unwrap();
+    let flow = start_connect(app, "http://gateway.test/mcp").await;
+    let status = flow.send(FlowAction::Describe).await;
     assert_eq!(status.status(), StatusCode::OK);
     let bytes = to_bytes(status.into_body(), 4096).await.unwrap();
-    let flow: Connect = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(flow.state, "unscoped");
-    assert_eq!(flow.client_origin, "https://app.example.com");
-    let finish = || {
-        Request::post("/authorize/complete")
-            .header(header::HOST, "gateway.test")
-            .header(header::COOKIE, cookies.as_str())
-            .header(header::CONTENT_TYPE, FORM)
-            .body(Body::from(format!("flow={handle}&decision=approve")))
-            .unwrap()
-    };
-    let grant = app.clone().oneshot(finish()).await.unwrap();
+    let description: Connect = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(description.state, "unscoped");
+    assert_eq!(description.client_origin, "https://app.example.com");
+    let grant = flow.send(FlowAction::Approve).await;
     assert_eq!(grant.status(), StatusCode::SEE_OTHER);
     let callback = location(&grant);
     assert_eq!(callback.host_str(), Some("app.example.com"));
@@ -552,60 +577,21 @@ async fn cookie_only_connect_flow_can_be_read_and_completed_once() {
             .query_pairs()
             .any(|(key, value)| key == "code" && !value.is_empty())
     );
-    let replay = app.oneshot(finish()).await.unwrap();
+    let replay = flow.send(FlowAction::Approve).await;
     assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
     assert!(!replay.headers().contains_key(header::LOCATION));
 }
 
-struct ScopedFlow {
-    app: Router,
-    handle: String,
-    cookies: String,
-}
-
-impl ScopedFlow {
-    async fn start(state: &Arc<ServerState>) -> Self {
-        let mcp = McpState::shared(state);
-        let data = r#"{"docs":{
-            "url":"https://docs.example.test/mcp","transport":"http",
-            "auth_type":"oauth2","oauth2_flow":"authorization_code",
-            "client_id":"docs-client","allow_all_keys":true,
-            "authorization_url":"https://idp.example.test/authorize",
-            "token_url":"https://idp.example.test/token"
-        }}"#;
-        let servers = serde_json::from_str(data).unwrap();
-        mcp.core
-            .registry
-            .load_servers_from_config(&servers, None)
-            .await
-            .unwrap();
-        let app = mount_public(Router::new(), state);
-        let (handle, cookies) = start_connect(&app, "http://gateway.test/docs/mcp").await;
-        Self {
-            app,
-            handle,
-            cookies,
-        }
-    }
-
-    async fn describe(&self) -> Response {
-        let request = Request::get(format!("/authorize/flow?flow={}", self.handle))
-            .header(header::HOST, "gateway.test")
-            .header(header::COOKIE, self.cookies.as_str())
-            .body(Body::empty())
-            .unwrap();
-        self.app.clone().oneshot(request).await.unwrap()
-    }
-
-    async fn complete(&self) -> Response {
-        let request = Request::post("/authorize/complete")
-            .header(header::HOST, "gateway.test")
-            .header(header::COOKIE, self.cookies.as_str())
-            .header(header::CONTENT_TYPE, FORM)
-            .body(Body::from(format!("flow={}&decision=approve", self.handle)))
-            .unwrap();
-        self.app.clone().oneshot(request).await.unwrap()
-    }
+async fn scoped_flow(state: &Arc<ServerState>) -> ConnectFlow {
+    let data = r#"{"docs":{
+        "url":"https://docs.example.test/mcp","transport":"http",
+        "auth_type":"oauth2","oauth2_flow":"authorization_code",
+        "client_id":"docs-client","allow_all_keys":true,
+        "authorization_url":"https://idp.example.test/authorize",
+        "token_url":"https://idp.example.test/token"
+    }}"#;
+    let app = mount_with_servers(state, data).await;
+    start_connect(app, "http://gateway.test/docs/mcp").await
 }
 
 #[derive(Deserialize)]
@@ -626,16 +612,16 @@ async fn scoped_flow_propagates_database_outage_on_read_and_approval() {
     let db = AgentDatabase::start().await;
     let stores = RoutedStores::writer_only(Arc::new(db.store()));
     let state = state_over(&config(), Some(stores));
-    let flow = ScopedFlow::start(&state).await;
+    let flow = scoped_flow(&state).await;
     db.store().pool.unwrap().close();
     assert_reload_failure(
-        flow.describe().await,
+        flow.send(FlowAction::Describe).await,
         StatusCode::SERVICE_UNAVAILABLE,
         TRANSIENT_MESSAGE,
     )
     .await;
     assert_reload_failure(
-        flow.complete().await,
+        flow.send(FlowAction::Approve).await,
         StatusCode::SERVICE_UNAVAILABLE,
         TRANSIENT_MESSAGE,
     )
@@ -648,9 +634,9 @@ async fn scoped_flow_propagates_database_outage_on_read_and_approval() {
 #[tokio::test]
 async fn scoped_flow_preserves_missing_database_status_and_detail() {
     let state = state_for(&config());
-    let flow = ScopedFlow::start(&state).await;
+    let flow = scoped_flow(&state).await;
     assert_reload_failure(
-        flow.describe().await,
+        flow.send(FlowAction::Describe).await,
         StatusCode::INTERNAL_SERVER_ERROR,
         "Server misconfigured: no database connection",
     )
@@ -662,13 +648,14 @@ async fn a_denied_user_sees_a_stale_flow() {
     let db = AgentDatabase::start().await;
     let stores = RoutedStores::writer_only(Arc::new(db.store()));
     let state = state_over(&config(), Some(stores));
-    let flow = ScopedFlow::start(&state).await;
-    let reply = flow.describe().await;
+    let flow = scoped_flow(&state).await;
+    let reply = flow.send(FlowAction::Describe).await;
     assert_eq!(reply.status(), StatusCode::OK);
     let bytes = to_bytes(reply.into_body(), 4096).await.unwrap();
     let description: Connect = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(description.state, "stale");
-    assert_eq!(flow.complete().await.status(), StatusCode::BAD_REQUEST);
+    let decision = flow.send(FlowAction::Approve).await;
+    assert_eq!(decision.status(), StatusCode::BAD_REQUEST);
     drop(flow);
     drop(state);
     db.close().await;
@@ -681,11 +668,11 @@ async fn queued_registry_writer_proceeds_during_user_reload() {
         .await;
     let stores = RoutedStores::writer_only(Arc::new(db.store()));
     let state = state_over(&config(), Some(stores));
-    let flow = ScopedFlow::start(&state).await;
+    let flow = scoped_flow(&state).await;
     let mcp = McpState::shared(&state);
     let pool = db.store().pool.unwrap();
     let connections = (pool.get().await.unwrap(), pool.get().await.unwrap());
-    let mut request = pin!(flow.describe());
+    let mut request = pin!(flow.send(FlowAction::Describe));
     timeout(Duration::from_secs(5), async {
         while pool.status().waiting == 0 {
             assert!(request.as_mut().now_or_never().is_none());
