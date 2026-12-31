@@ -1,0 +1,11 @@
+name: mcp-review-submissions-no-key-401
+config: |
+  general_settings: {master_key: sk-mcp-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: "/v1/mcp/server/submissions"
+  headers: {}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own authentication message}]}

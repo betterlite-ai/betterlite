@@ -1,0 +1,65 @@
+name: ui-chat-app-mcp-apps-connect-mode
+config: |
+  general_settings: {master_key: sk-mcp-master}
+  model_list:
+    - model_name: mock-anchor
+      litellm_params: {model: openai/mock-anchor, custom_llm_provider: openai, api_base: "{{upstream}}", api_key: sk-unused}
+      model_info: {id: mock-endpoint, mode: chat}
+env: {ORACLE_CASE_GROUP: ui-chat-app-mcp-apps-connect-mode}
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: chat-user, user_email: reader@example.com}]
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-chat-session, user_id: chat-user, team_id: litellm-dashboard, role: internal_user}
+      - {token: sk-chat-key, user_id: chat-user, role: internal_user}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: docs, version: "1.0.0"}}
+  - {status: 202, headers: {}, events: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools: [{name: search, description: Search records, inputSchema: {type: object, properties: {}}}]
+steps:
+  # Create after startup so background discovery cannot consume the panel's mock replies.
+  - request: {method: GET, path: "/v1/model/info?litellm_model_id=mock-endpoint",
+      headers: &admin {authorization: Bearer sk-mcp-master, content-type: application/json}, body: null}
+    captures: [{name: mock, source: {body: {pointer: /data/0/litellm_params/api_base}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin
+      body:
+        server_id: docs-id
+        server_name: documentation
+        alias: docs
+        url: "{{capture:mock:raw}}/__mcp_fixture/docs"
+        transport: http
+        auth_type: none
+        allow_all_keys: true
+        available_on_public_internet: true
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: &clock each database stamps the row with its own clock},
+      {pointer: /updated_at, why: *clock}]}
+  # Compare connected_app_reachable on the same row for a virtual key and a UI session.
+  - request: {method: GET, path: "/v1/mcp/server?connected_app_view=true",
+      headers: {authorization: Bearer sk-chat-key}, body: null}
+    compare: &servers {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock}]}
+  - request: {method: GET, path: "/v1/mcp/server?connected_app_view=true",
+      headers: &session {authorization: Bearer sk-chat-session}, body: null}
+    captures: [{name: selected, source: {body: {pointer: /0/server_id}}}]
+    compare: *servers
+  - request: {method: GET, path: "/mcp-rest/tools/list?server_id={{capture:selected:query}}", headers: *session, body: null}
+    captures: [{name: tool, source: {body: {pointer: /tools/0/name}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
