@@ -216,3 +216,29 @@ fn relayed_frames_take_back_root_fields(#[case] delta: &str, #[case] citations: 
     let nested: Json = serde_json::from_str(FINGERPRINTED).unwrap();
     assert_eq!(frame.get("provider_specific_fields"), Some(&nested));
 }
+
+#[rstest]
+#[case::follow_up_round(
+    r#"{"mcp_tool_calls":[{"id":"c"}],"mcp_call_results":[{"tool_call_id":"c"}]}"#,
+    true
+)]
+#[case::no_call_results(r#"{"mcp_tool_calls":[{"id":"c"}]}"#, false)]
+#[case::provider_output(r#"{"mcp_call_results":[{"tool_call_id":"c"}],"x":1}"#, false)]
+fn mcp_terminal_keeps_its_finish_reason(#[case] fields: &str, #[case] finished: bool) {
+    let mut accumulator = Accumulator::default();
+    let text = relay_event(r#"{"content":"hi"}"#);
+    accumulator
+        .push(text.as_bytes(), "", UsageMode::Typed)
+        .unwrap();
+    let delta = format!(r#"{{"provider_specific_fields":{fields}}},"finish_reason":"tool_calls""#);
+    let terminal = relay_event(&delta);
+    let (shown, _) = accumulator
+        .push(terminal.as_bytes(), "", UsageMode::Typed)
+        .unwrap();
+    let frame = serde_json::to_string(&shown.unwrap()).unwrap();
+    let reason = r#""finish_reason":"tool_calls""#;
+    assert_eq!(frame.contains(reason), finished, "{frame}");
+    assert!(frame.contains(&format!(
+        r#""delta":{{"provider_specific_fields":{fields}}}"#
+    )));
+}

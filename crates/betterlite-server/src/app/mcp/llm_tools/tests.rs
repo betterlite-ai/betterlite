@@ -462,23 +462,23 @@ type StreamCheck = fn(&JsonValue, &JsonValue, &[JsonValue]);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_auto_streams(#[case] scenario: Scenario, #[case] check: StreamCheck) {
     let record = Arc::new(Record {
+        actions: Mutex::default(),
+        requests: Mutex::default(),
         scenario,
-        ..Record::default()
     });
     let body = exchange("/v1/chat/completions", true, &record).await;
     let raw = SseParser::default().push(body.as_bytes()).unwrap();
     let (done, data) = raw.split_last().unwrap();
     assert_eq!(done.as_slice(), b"[DONE]");
-    let parsed = data
-        .iter()
-        .map(|event| serde_json::from_slice(event).unwrap());
-    let events: Vec<JsonValue> = parsed.collect();
+    let parsed = data.iter().map(|item| serde_json::from_slice(item));
+    let events: Vec<JsonValue> = parsed.collect::<Result<_, _>>().unwrap();
     let first = events.first().unwrap();
     let tools = &first["choices"][0]["delta"]["provider_specific_fields"]["mcp_list_tools"];
     assert_eq!(tools[0]["function"]["name"], "alpha-echo");
     let end = &events[1];
     let provider_fields: JsonValue = serde_json::from_str(TERMINAL_PROVIDER_FIELDS).unwrap();
     assert_eq!(end["provider_specific_fields"], provider_fields);
+    assert_eq!(end["choices"][0]["finish_reason"], "tool_calls");
     let fields = &end["choices"][0]["delta"]["provider_specific_fields"];
     assert_eq!(fields["mcp_tool_calls"][0]["id"], "call_1");
     assert_eq!(fields["mcp_call_results"][0]["tool_call_id"], "call_1");

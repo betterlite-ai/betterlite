@@ -25,11 +25,11 @@ const OUTPUT_KEYS: [&str; 4] = [
 const MCP_KEYS: [&str; 3] = ["mcp_list_tools", "mcp_tool_calls", "mcp_call_results"];
 
 // A provider's id, created and fingerprint replace the chunk's own only on the rendered frame, so the stream keeps its identity.
-#[derive(Default)]
 pub(crate) struct StreamIdentity {
     id: Option<String>,
     created: Option<u64>,
     fingerprint: Option<String>,
+    finish_reason: Option<String>,
 }
 
 impl StreamIdentity {
@@ -44,6 +44,11 @@ impl StreamIdentity {
         if let Some(fingerprint) = &self.fingerprint {
             shown.system_fingerprint = Some(fingerprint.clone());
         }
+        if let Some(reason) = &self.finish_reason
+            && let Some(choice) = shown.choices.first_mut()
+        {
+            choice.finish_reason = Some(reason.clone());
+        }
         serde_json::to_vec(&shown).and_then(|bytes| serde_json::from_slice(&bytes))
     }
 }
@@ -53,6 +58,7 @@ struct Decision {
     output: bool,
     fingerprint: bool,
     preserved: bool,
+    finish_reason: Option<String>,
 }
 
 // LiteLLM copies the chunk's provider object onto its root, then the chunk's own branch decides which root values win.
@@ -63,12 +69,14 @@ pub(super) fn lift(body: &mut JsonObject) -> (Option<JsonObject>, JsonObject, St
         .extract_if(.., |key, _value| !RESERVED.contains(&key.as_str()))
         .collect();
     let supplied = body.shift_remove(PROVIDER);
-    let Some(Json::Object(provider)) = supplied else {
-        return (None, kept(extras, &decision), StreamIdentity::default());
+    let provider = if let Some(Json::Object(fields)) = supplied {
+        Some(fields)
+    } else {
+        None
     };
-    let identity = overrides(body, &provider, &decision);
+    let identity = overrides(body, provider.as_ref(), &decision);
     let mut root = JsonObject::new();
-    for (key, value) in &provider {
+    for (key, value) in provider.iter().flatten() {
         let copied = !matches!(value, Json::Null)
             && !key.starts_with('_')
             && !RESERVED.contains(&key.as_str())
@@ -77,32 +85,39 @@ pub(super) fn lift(body: &mut JsonObject) -> (Option<JsonObject>, JsonObject, St
             root.insert(key.clone(), value.clone());
         }
     }
-    root.extend(kept(extras, &decision));
-    (Some(provider), root, identity)
-}
-
-// Only the branches that call preserve_upstream_non_openai_attributes put the event's own root extras back.
-fn kept(extras: JsonObject, decision: &Decision) -> JsonObject {
-    if !decision.preserved {
-        return JsonObject::new();
+    // Only the branches that call preserve_upstream_non_openai_attributes put the event's own root extras back.
+    if decision.preserved {
+        let public = extras
+            .into_iter()
+            .filter(|(key, value)| !key.starts_with('_') && !matches!(value, Json::Null));
+        root.extend(public);
     }
-    extras
-        .into_iter()
-        .filter(|(key, value)| !key.starts_with('_') && !matches!(value, Json::Null))
-        .collect()
+    (provider, root, identity)
 }
 
-// An event without its own id or created takes the provider's into the typed parse, so only a held value is swapped.
-fn overrides(body: &mut JsonObject, provider: &JsonObject, decision: &Decision) -> StreamIdentity {
-    let mut identity = StreamIdentity::default();
-    if let Some(Json::Text(id)) = provider.get("id") {
+// An event without its own id or created takes the provider's into the typed parse, so only a held value is overridden.
+fn overrides(
+    body: &mut JsonObject,
+    provider: Option<&JsonObject>,
+    decision: &Decision,
+) -> StreamIdentity {
+    let mut identity = StreamIdentity {
+        id: None,
+        created: None,
+        fingerprint: None,
+        finish_reason: decision.finish_reason.clone(),
+    };
+    let Some(fields) = provider else {
+        return identity;
+    };
+    if let Some(Json::Text(id)) = fields.get("id") {
         if matches!(body.get("id"), Some(Json::Text(_))) {
             identity.id = Some(id.clone());
         } else {
             body.insert(String::from("id"), Json::Text(id.clone()));
         }
     }
-    if let Some(Json::Number(created)) = provider.get("created")
+    if let Some(Json::Number(created)) = fields.get("created")
         && let Some(count) = created.as_u64()
     {
         if matches!(body.get("created"), Some(Json::Number(held)) if held.is_u64()) {
@@ -111,7 +126,7 @@ fn overrides(body: &mut JsonObject, provider: &JsonObject, decision: &Decision) 
             body.insert(String::from("created"), Json::Number(created.clone()));
         }
     }
-    if let Some(Json::Text(fingerprint)) = provider.get("system_fingerprint")
+    if let Some(Json::Text(fingerprint)) = fields.get("system_fingerprint")
         && !decision.fingerprint
     {
         identity.fingerprint = Some(fingerprint.clone());
@@ -151,18 +166,33 @@ fn decide(body: &JsonObject) -> Decision {
             .is_some_and(|value| !matches!(value, Json::Null))
     };
     let finished = given(choice, "finish_reason");
-    let provided = |fields: &JsonObject| {
-        fields.is_empty() || fields.keys().any(|key| !MCP_KEYS.contains(&key.as_str()))
+    let metadata = if let Some(Json::Object(fields)) = delta.get(PROVIDER) {
+        Some(fields)
+    } else {
+        None
     };
+    let provided = metadata.is_some_and(|fields| {
+        fields.is_empty() || fields.keys().any(|key| !MCP_KEYS.contains(&key.as_str()))
+    });
     let output = matches!(delta.get("content"), Some(Json::Text(text)) if !text.is_empty())
         || matches!(delta.get("tool_calls"), Some(Json::List(calls)) if !calls.is_empty())
         || OUTPUT_KEYS.into_iter().any(|key| given(delta, key))
-        || matches!(delta.get(PROVIDER), Some(Json::Object(fields)) if provided(fields))
+        || provided
         || (given(delta, "role") && !finished);
     let calls = given(delta, "tool_calls") || given(delta, "function_call");
+    // The MCP loop's last chunk has no provider output, so LiteLLM sends it as the terminal chunk; a follow-up round needs call results.
+    let looping = !output && metadata.is_some_and(|fields| given(fields, "mcp_call_results"));
+    let finish_reason = if let Some(Json::Text(reason)) = choice.get("finish_reason")
+        && looping
+    {
+        Some(reason.clone())
+    } else {
+        None
+    };
     Decision {
         output,
         fingerprint: output || calls,
         preserved: output || finished,
+        finish_reason,
     }
 }
