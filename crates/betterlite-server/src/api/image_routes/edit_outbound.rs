@@ -10,7 +10,6 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::studio_dispatch::media;
 use std::borrow::Borrow;
-use std::sync::Arc;
 
 use super::success::now_seconds;
 use super::{ImageCalls, edit_providers, error};
@@ -26,10 +25,7 @@ impl EditPort for ImageCalls {
     ) -> Result<ImageEditResult, ImageRouteFailure> {
         Attempt {
             calls: self,
-            client: RecordingClient {
-                inner: self.executor.client.clone(),
-                record: Arc::default(),
-            },
+            client: RecordingClient::from(self),
         }
         .edit(deployment, prompt, files, options)
         .await

@@ -276,7 +276,7 @@ fn edit_call(
         size,
         user,
         extra_headers: chosen(&mut kwargs, "extra_headers")?,
-        extra_query: None,
+        extra_query: chosen(&mut kwargs, "extra_query")?,
         extra_body: chosen(&mut kwargs, "extra_body")?,
         timeout: Some(deployment.timeout_seconds),
         custom_llm_provider: None,

@@ -114,6 +114,8 @@ fn steps(
                 calls: Arc::clone(&state.calls),
                 dispatch: Arc::clone(&state.dispatch),
                 server: Arc::downgrade(server),
+                now: calls.images.provider.now,
+                id: calls.images.provider.id,
             },
         }),
         mock: server.config.sections.mock_testing_params,

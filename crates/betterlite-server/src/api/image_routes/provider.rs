@@ -31,6 +31,8 @@ pub(crate) struct ImageProvider {
     pub(crate) calls: Arc<ImageCalls>,
     pub(crate) dispatch: Arc<Dispatch>,
     pub(crate) server: Weak<ServerState>,
+    pub(crate) now: fn() -> SystemTime,
+    pub(crate) id: fn() -> Uuid,
 }
 
 pub(super) struct Attempt<C> {
@@ -47,8 +49,8 @@ impl ImageProvider {
         client: RecordingClient,
     ) -> Result<Json, ImageRouteFailure> {
         let context = CallContext::start(CallInputs {
-            now: SystemTime::now,
-            id: Uuid::new_v4,
+            now: self.now,
+            id: self.id,
             deadline: None,
             privacy: false,
         });

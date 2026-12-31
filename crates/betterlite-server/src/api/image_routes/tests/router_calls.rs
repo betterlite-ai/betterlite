@@ -151,6 +151,17 @@ async fn edit_reuses_the_uploads_and_stamps_the_request() {
     assert_eq!(files[0][1].2.as_slice(), b"mask data");
 }
 
+fn assert_unsupported_size(result: &Answer) {
+    assert_eq!(result.status, 400);
+    assert_eq!(error_field(result, "type"), "invalid_request_error");
+    assert_eq!(error_field(result, "param"), "size");
+    assert_eq!(error_field(result, "code"), "400");
+    assert_eq!(
+        error_field(result, "message"),
+        "OpenAIException - unsupported size"
+    );
+}
+
 #[tokio::test]
 async fn edit_error_releases_files_and_projects_provider_headers() {
     let invalid =
@@ -158,14 +169,7 @@ async fn edit_error_releases_files_and_projects_provider_headers() {
     let upstream = serve_each(vec![reply("400 Bad Request", &HEADERS, invalid)]).unwrap();
     let fixture = fixture(upstream.address, "num_retries: 0");
     let result = send(&fixture, edit()).await;
-    assert_eq!(result.status, 400);
-    assert_eq!(error_field(&result, "type"), "invalid_request_error");
-    assert_eq!(error_field(&result, "param"), "size");
-    assert_eq!(error_field(&result, "code"), "400");
-    assert_eq!(
-        error_field(&result, "message"),
-        "OpenAIException - unsupported size"
-    );
+    assert_unsupported_size(&result);
     assert_eq!(result.headers["llm_provider-x-request-id"], "upstream-id");
     assert_eq!(result.headers["x-ratelimit-remaining-requests"], "7");
     let calls = router_calls(&fixture.server).unwrap();
@@ -322,7 +326,7 @@ async fn edit_sends_deployment_headers_and_multipart_body_fields() {
     let fixture = provider_fixture(
         upstream.address,
         "openai/gpt-image-1",
-        "extra_headers: {x-vendor-id: tenant}\n      extra_body: {vendor: custom}",
+        "extra_headers: {x-vendor-id: tenant}\n      extra_body: {vendor: custom}\n      extra_query: {omit: ignored}",
     );
     let result = send(&fixture, edit()).await;
     assert_eq!(result.status, 200, "{:?}", result.body);
@@ -337,6 +341,8 @@ async fn edit_sends_deployment_headers_and_multipart_body_fields() {
     assert_eq!(field_text(&form, "vendor").as_deref(), Some("custom"));
     assert_eq!(field_text(&form, "extra_headers"), None);
     assert_eq!(field_text(&form, "extra_body"), None);
+    assert!(!captured.head.contains("omit="));
+    assert_eq!(field_text(&form, "extra_query[omit]"), None);
 }
 
 #[rstest]
@@ -376,14 +382,7 @@ async fn generation_preserves_provider_error_fields() {
     let upstream = serve_each(vec![reply("400 Bad Request", &HEADERS, body)]).unwrap();
     let fixture = fixture(upstream.address, "num_retries: 0");
     let result = send(&fixture, generate()).await;
-    assert_eq!(result.status, 400);
-    assert_eq!(error_field(&result, "type"), "invalid_request_error");
-    assert_eq!(error_field(&result, "param"), "size");
-    assert_eq!(error_field(&result, "code"), "400");
-    assert_eq!(
-        error_field(&result, "message"),
-        "OpenAIException - unsupported size"
-    );
+    assert_unsupported_size(&result);
     upstream.finish().unwrap();
 }
 

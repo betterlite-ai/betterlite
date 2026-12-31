@@ -1,7 +1,8 @@
 use betterlite_error::dispatch::{DispatchInput, dispatch};
 use std::mem;
 use std::sync::{Arc, PoisonError};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
+use uuid::Uuid;
 
 use crate::api::image_routes::transport::{Recorded, RecordingClient};
 use crate::proxy_router::handle::RouterHandle;
@@ -114,6 +115,8 @@ fn provider(state: &Arc<ServerState>, seam: &RouterSeam<'_>) -> ImageProvider {
         }),
         dispatch: Arc::new(dispatch),
         server: Arc::downgrade(state),
+        now: SystemTime::now,
+        id: Uuid::new_v4,
     }
 }
 
@@ -154,11 +157,8 @@ impl ImageExecutor {
         } else {
             None
         };
-        let record = Arc::default();
-        let client = RecordingClient {
-            inner: provider.calls.executor.client.clone(),
-            record: Arc::clone(&record),
-        };
+        let client = RecordingClient::from(provider.calls.as_ref());
+        let record = Arc::clone(&client.record);
         let start = self.clock.now();
         let call = provider.send(&deployment, &request.args, files.as_deref(), client);
         let reply = Box::pin(call).await;

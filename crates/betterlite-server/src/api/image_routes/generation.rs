@@ -183,10 +183,7 @@ impl GenerationPort for ImageCalls {
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
         Attempt {
             calls: self,
-            client: RecordingClient {
-                inner: self.executor.client.clone(),
-                record: Arc::default(),
-            },
+            client: RecordingClient::from(self),
         }
         .generate(deployment, prompt, optional_params)
         .await

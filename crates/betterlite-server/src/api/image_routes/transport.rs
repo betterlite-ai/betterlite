@@ -27,7 +27,7 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
 use url::Url;
 
-use super::error;
+use super::{ImageCalls, error};
 
 // Per attempt. Only the transport and the provider transforms can populate this record.
 #[derive(Default)]
@@ -42,6 +42,15 @@ pub(crate) struct Recorded {
 pub(crate) struct RecordingClient {
     pub(crate) inner: ProxiedClient,
     pub(crate) record: Arc<Mutex<Recorded>>,
+}
+
+impl From<&ImageCalls> for RecordingClient {
+    fn from(calls: &ImageCalls) -> Self {
+        Self {
+            inner: calls.executor.client.clone(),
+            record: Arc::default(),
+        }
+    }
 }
 
 impl RecordingClient {
