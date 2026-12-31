@@ -5,20 +5,12 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{MethodFilter, on};
 use betterlite_auth::route_match::canonical::decoded_route_path;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use tower::ServiceExt as _;
 
 use crate::api::vector_file_routes::failure::detail_response;
 
 const ROOTS: [&str; 3] = ["/vllm/", "/gigachat/", "/watsonx/"];
 const LISTED_METHODS: &str = "GET, POST, PUT, DELETE, PATCH";
-// axum decodes a capture once, so everything but the path's own separators stays escaped
-const ROUTE_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'/')
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
 
 pub(super) fn merge(native: Router, providers: Router) -> Router {
     // Both create handlers extract a single provider, so collection paths must not capture an endpoint too.
@@ -80,24 +72,36 @@ fn native_serves(found: Overlap<'_>, method: &Method) -> bool {
 }
 
 async fn native_items(state: State<Router>, mut request: Request, next: Next) -> Response {
-    let served = decoded_route_path(request.uri().path())
-        .filter(|route| overlap(route).is_some_and(|found| native_serves(found, request.method())));
-    let Some(route) = served else {
+    let Some(route) = decoded_route_path(request.uri().path()) else {
         return next.run(request).await;
     };
-    // An escaped name or separator would not match the native pattern, so the route goes back canonical.
-    if route != request.uri().path() {
-        let Some(uri) = native_uri(&route, request.uri().query()) else {
-            return next.run(request).await;
-        };
+    let served = overlap(&route).filter(|found| native_serves(*found, request.method()));
+    let Some(found) = served else {
+        return next.run(request).await;
+    };
+    // Without a rebuilt URI the native router still answers, so an overlap never reaches the provider.
+    if let Some(uri) = native_uri(&route, found, request.uri()) {
         *request.uri_mut() = uri;
     }
     dispatch(state, request).await
 }
 
-fn native_uri(route: &str, query: Option<&str>) -> Option<Uri> {
-    let mut target: String = utf8_percent_encode(route, ROUTE_ESCAPES).collect();
-    if let Some(text) = query {
+// An escaped name or separator would not match the native pattern, so only that prefix goes back decoded.
+fn native_uri(route: &str, found: Overlap<'_>, original: &Uri) -> Option<Uri> {
+    let prefix = match found {
+        Overlap::Collection => route,
+        Overlap::File(id) | Overlap::Batch(id) => route.strip_suffix(id)?,
+    };
+    // The id and query keep the client's escaping, so axum decodes the id once and the URI never grows.
+    let mut tail = original.path();
+    for _ in prefix.bytes() {
+        tail = match tail.strip_prefix('%') {
+            Some(escaped) => escaped.get(2..)?,
+            None => tail.get(1..)?,
+        };
+    }
+    let mut target = format!("{prefix}{tail}");
+    if let Some(text) = original.query() {
         target.push('?');
         target.push_str(text);
     }

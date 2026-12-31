@@ -332,6 +332,18 @@ async fn registration_native_items_keep_the_provider(
     assert!(parsed.error.message.contains(provider));
 }
 
+// escaping the 2,000 colons again would push this 62,029-byte URI past http's 65,534-byte limit
+#[tokio::test]
+async fn registration_a_long_escaped_cancel_stays_native() {
+    let colons = ":".repeat(2_000);
+    let query = "a".repeat(60_000);
+    let path = format!("/vllm/v1/batches/{colons}%2Fcancel?x={query}");
+    let reply = call(booted(), keyed("POST", &path)).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let parsed: Envelope = serde_json::from_slice(&reply.body).unwrap();
+    assert!(parsed.error.message.contains("vllm"));
+}
+
 #[tokio::test]
 async fn registration_native_file_content_keeps_the_whole_id() {
     let app = booted();
