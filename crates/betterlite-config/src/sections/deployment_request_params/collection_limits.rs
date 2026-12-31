@@ -1,7 +1,7 @@
 use std::fmt;
 
 use serde::Deserialize;
-use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Deserializer as JsonReader;
 use thiserror::Error;
 
@@ -27,13 +27,13 @@ pub enum Layout {
 
 // Only an overflow is this scan's error; JSON the scan can't read is the request parser's to name.
 pub fn check_collections(json: &[u8], layout: Layout) -> Result<(), CollectionError> {
-    let mut overflow = None;
-    let fields = Fields {
-        layout,
-        overflow: &mut overflow,
+    let place = match layout {
+        Layout::Body => Place::Body,
+        Layout::Envelope => Place::Envelope,
     };
-    let scanned = fields.deserialize(&mut JsonReader::from_slice(json));
-    match (overflow, scanned) {
+    let mut tally = Tally::default();
+    let scanned = Scan(place, &mut tally).deserialize(&mut JsonReader::from_slice(json));
+    match (tally.overflow, scanned) {
         (Some(field), _) => Err(CollectionError::Oversized { field }),
         (None, Ok(()) | Err(_)) => Ok(()),
     }
@@ -46,105 +46,38 @@ enum Key {
     AllowedOpenaiParams,
     ProviderSpecificHeader,
     Arguments,
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize)]
-#[serde(field_identifier, rename_all = "snake_case")]
-enum ScopeKey {
     CustomLlmProvider,
     ExtraHeaders,
     #[serde(other)]
     Other,
 }
 
-// the request object; a collection key's value is counted where it lies, so no list or map is built
-struct Fields<'slot> {
-    layout: Layout,
-    overflow: &'slot mut Option<&'static str>,
-}
-
-// ast-grep-ignore: no-custom-serde
-impl<'de> DeserializeSeed<'de> for Fields<'_> {
-    type Value = ();
-
-    // ast-grep-ignore: no-custom-serde
-    fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_map(self)
-    }
-}
-
-// ast-grep-ignore: no-custom-serde
-impl<'de> Visitor<'de> for Fields<'_> {
-    type Value = ();
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON object")
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        while let Some(key) = map.next_key::<Key>()? {
-            let (field, place) = match key {
-                Key::AdditionalDropParams => ("additional_drop_params", Place::Names),
-                Key::AllowedOpenaiParams => ("allowed_openai_params", Place::Names),
-                Key::ProviderSpecificHeader => ("provider_specific_header", Place::Scopes),
-                Key::Arguments if matches!(self.layout, Layout::Envelope) => {
-                    let overflow = &mut *self.overflow;
-                    let layout = Layout::Body;
-                    map.next_value_seed(Fields { layout, overflow })?;
-                    continue;
-                }
-                Key::Arguments | Key::Other => {
-                    map.next_value::<IgnoredAny>()?;
-                    continue;
-                }
-            };
-            let mut tally = Tally::default();
-            let scanned = map.next_value_seed(Collection {
-                place,
-                tally: &mut tally,
-            });
-            if tally.over {
-                *self.overflow = Some(field);
-            }
-            scanned?;
-        }
-        Ok(())
-    }
-}
-
+// the collection being read and what it has used so far
 #[derive(Default)]
 struct Tally {
+    field: &'static str,
     entries: usize,
     bytes: usize,
-    over: bool,
+    overflow: Option<&'static str>,
 }
 
 impl Tally {
-    fn charge<E>(&mut self, entries: usize, bytes: usize) -> Result<(), E>
-    where
-        E: de::Error,
-    {
+    fn charge<E: de::Error>(&mut self, entries: usize, bytes: usize) -> Result<(), E> {
         self.entries = self.entries.saturating_add(entries);
         self.bytes = self.bytes.saturating_add(bytes);
-        self.over = self.entries > MAX_ENTRIES || self.bytes > MAX_BYTES;
-        if self.over {
-            return Err(E::custom("a text collection passed its limit"));
+        if self.entries <= MAX_ENTRIES && self.bytes <= MAX_BYTES {
+            return Ok(());
         }
-        Ok(())
+        self.overflow = Some(self.field);
+        Err(E::custom("a text collection passed its limit"))
     }
 }
 
 // a scope counts once, and a name, a provider and a header name or value count their decoded bytes
 #[derive(Clone, Copy)]
 enum Place {
+    Body,
+    Envelope,
     Names,
     Scopes,
     Scope,
@@ -153,147 +86,118 @@ enum Place {
     Other,
 }
 
-struct Collection<'tally> {
-    place: Place,
-    tally: &'tally mut Tally,
-}
+// one JSON value, read where it lies so no list or map is built to count it
+struct Scan<'tally>(Place, &'tally mut Tally);
 
 // ast-grep-ignore: no-custom-serde
-impl<'de> DeserializeSeed<'de> for Collection<'_> {
+impl<'de> DeserializeSeed<'de> for Scan<'_> {
     type Value = ();
 
     // ast-grep-ignore: no-custom-serde
-    fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
-    where
-        D: Deserializer<'de>,
-    {
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
         deserializer.deserialize_any(self)
     }
 }
 
 // ast-grep-ignore: no-custom-serde
-impl<'de> Visitor<'de> for Collection<'_> {
+impl<'de> Visitor<'de> for Scan<'_> {
     type Value = ();
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("any JSON value")
     }
-
-    fn visit_bool<E>(self, _: bool) -> Result<(), E>
-    where
-        E: de::Error,
-    {
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
         Ok(())
     }
 
-    fn visit_i64<E>(self, _: i64) -> Result<(), E>
-    where
-        E: de::Error,
-    {
-        Ok(())
-    }
-
-    fn visit_u64<E>(self, _: u64) -> Result<(), E>
-    where
-        E: de::Error,
-    {
-        Ok(())
-    }
-
-    fn visit_f64<E>(self, _: f64) -> Result<(), E>
-    where
-        E: de::Error,
-    {
-        Ok(())
-    }
-
-    fn visit_unit<E>(self) -> Result<(), E>
-    where
-        E: de::Error,
-    {
-        Ok(())
-    }
-
-    fn visit_str<E>(self, v: &str) -> Result<(), E>
-    where
-        E: de::Error,
-    {
-        match self.place {
-            Place::Text => self.tally.charge(0, v.len()),
-            Place::Names | Place::Scopes | Place::Scope | Place::Headers | Place::Other => Ok(()),
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<(), E> {
+        let Self(place, tally) = self;
+        if matches!(place, Place::Text) {
+            return tally.charge(0, v.len());
         }
+        Ok(())
     }
 
-    fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        let (place, entry) = match self.place {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let Self(place, tally) = self;
+        let (inner, entry) = match place {
             Place::Names => (Place::Text, 1_usize),
             Place::Scopes => (Place::Scope, 1_usize),
-            Place::Scope | Place::Headers | Place::Text | Place::Other => (Place::Other, 0_usize),
+            Place::Body
+            | Place::Envelope
+            | Place::Scope
+            | Place::Headers
+            | Place::Text
+            | Place::Other => (Place::Other, 0_usize),
         };
-        let tally = self.tally;
-        while seq
-            .next_element_seed(Collection {
-                place,
-                tally: &mut *tally,
-            })?
-            .is_some()
-        {
+        while seq.next_element_seed(Scan(inner, &mut *tally))?.is_some() {
             tally.charge(entry, 0)?;
         }
         Ok(())
     }
 
-    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let tally = self.tally;
-        match self.place {
-            Place::Scopes => {
-                tally.charge(1, 0)?;
-                scope_fields(&mut map, tally)
-            }
-            Place::Scope => scope_fields(&mut map, tally),
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let Self(place, tally) = self;
+        match place {
             Place::Headers => {
-                while map
-                    .next_key_seed(Collection {
-                        place: Place::Text,
-                        tally: &mut *tally,
-                    })?
-                    .is_some()
-                {
-                    map.next_value_seed(Collection {
-                        place: Place::Text,
-                        tally: &mut *tally,
-                    })?;
+                while map.next_key_seed(Scan(Place::Text, &mut *tally))?.is_some() {
+                    map.next_value_seed(Scan(Place::Text, &mut *tally))?;
                 }
                 Ok(())
             }
-            Place::Names | Place::Text | Place::Other => {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(())
+            Place::Scopes => {
+                tally.charge(1, 0)?;
+                fields(&mut map, Place::Scope, tally)
             }
+            Place::Body
+            | Place::Envelope
+            | Place::Names
+            | Place::Scope
+            | Place::Text
+            | Place::Other => fields(&mut map, place, tally),
         }
     }
 }
 
-fn scope_fields<'de, A>(map: &mut A, tally: &mut Tally) -> Result<(), A::Error>
+// a request's or a scope's fields, each value read in the place its key gives it
+fn fields<'de, A>(map: &mut A, place: Place, tally: &mut Tally) -> Result<(), A::Error>
 where
     A: MapAccess<'de>,
 {
-    while let Some(key) = map.next_key::<ScopeKey>()? {
-        let place = match key {
-            ScopeKey::CustomLlmProvider => Place::Text,
-            ScopeKey::ExtraHeaders => Place::Headers,
-            ScopeKey::Other => Place::Other,
+    let request = matches!(place, Place::Body | Place::Envelope);
+    let scope = matches!(place, Place::Scope);
+    while let Some(key) = map.next_key::<Key>()? {
+        let (field, inner) = match key {
+            Key::AdditionalDropParams if request => ("additional_drop_params", Place::Names),
+            Key::AllowedOpenaiParams if request => ("allowed_openai_params", Place::Names),
+            Key::ProviderSpecificHeader if request => ("provider_specific_header", Place::Scopes),
+            Key::Arguments if matches!(place, Place::Envelope) => ("arguments", Place::Body),
+            Key::CustomLlmProvider if scope => (tally.field, Place::Text),
+            Key::ExtraHeaders if scope => (tally.field, Place::Headers),
+            Key::AdditionalDropParams
+            | Key::AllowedOpenaiParams
+            | Key::ProviderSpecificHeader
+            | Key::Arguments
+            | Key::CustomLlmProvider
+            | Key::ExtraHeaders
+            | Key::Other => (tally.field, Place::Other),
         };
-        map.next_value_seed(Collection {
-            place,
-            tally: &mut *tally,
-        })?;
+        if request {
+            (tally.field, tally.entries, tally.bytes) = (field, 0, 0);
+        }
+        map.next_value_seed(Scan(inner, &mut *tally))?;
     }
     Ok(())
 }
