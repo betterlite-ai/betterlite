@@ -122,6 +122,29 @@ fn route_choice(
 ) {
     let input = ContainerRouteInput {
         has_api_key_or_base,
+        has_user_config: false,
+        user_model,
+    };
+    assert_eq!(plan_container_route(&input, has_router), expected);
+}
+
+// route_request runs user_config after the credential shortcut and before every router branch
+#[rstest]
+#[case::with_router(false, None, true, ContainerRoute::UserConfig)]
+#[case::without_router(false, None, false, ContainerRoute::UserConfig)]
+#[case::user_model_without_router(false, Some("gpt-4o"), false, ContainerRoute::UserConfig)]
+#[case::user_model_with_router(false, Some("gpt-4o"), true, ContainerRoute::UserConfig)]
+#[case::key_with_router(true, None, true, ContainerRoute::Router)]
+#[case::key_without_router(true, None, false, ContainerRoute::Direct)]
+fn user_config_comes_after_the_credentials_and_before_the_router(
+    #[case] has_api_key_or_base: bool,
+    #[case] user_model: Option<&str>,
+    #[case] has_router: bool,
+    #[case] expected: ContainerRoute,
+) {
+    let input = ContainerRouteInput {
+        has_api_key_or_base,
+        has_user_config: true,
         user_model,
     };
     assert_eq!(plan_container_route(&input, has_router), expected);

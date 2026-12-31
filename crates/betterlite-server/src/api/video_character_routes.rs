@@ -9,6 +9,7 @@ use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply, VideoUpload};
+use betterlite_core::api::video_router_calls::user_config::VideoUserPorts;
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::operation::video_create_character::{Routing, VideoCreateCharacterRequest};
 use betterlite_core::operation::{CallResult, Operation};
@@ -49,6 +50,8 @@ pub(crate) struct Routes {
     pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(crate) runtime: Result<Option<VideoRuntime>, VideoRuntimeError>,
     pub(crate) dispatch: Dispatch,
+    // given even when the proxy has no router, since LiteLLM runs the user_config branch either way
+    pub(crate) users: Arc<VideoUserPorts>,
 }
 
 impl Resolver for VideoRuntime {
@@ -182,6 +185,7 @@ fn operation(call: &Call<'_>, data: &Object, file: Option<VideoUpload>, log: Log
         user_model: None,
         direct: adapter,
         routing,
+        users: Arc::clone(&call.state.users),
     };
     if create {
         Operation::VideoCreateCharacter(entry)

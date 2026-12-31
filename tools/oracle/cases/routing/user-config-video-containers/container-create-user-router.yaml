@@ -1,0 +1,40 @@
+kind: http_scenario
+name: container-create-user-router
+config: |
+  general_settings: {master_key: sk-test, allow_client_side_credentials: true}
+  model_list:
+    - model_name: proxy-model
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/config/v1", api_key: sk-config}
+  environment_variables:
+    OPENAI_API_BASE: "{{upstream}}/env/v1"
+env: {}
+steps:
+  - name: openai-user-deployment
+    request:
+      method: POST
+      path: /v1/containers
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        name: box
+        model: proxy-model
+        user_config:
+          model_list:
+            - model_name: proxy-model
+              litellm_params: {model: openai/gpt-4o, api_key: sk-user}
+              model_info: {id: client-row}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: cntr_user
+          object: container
+          created_at: 1700000000
+          status: running
+          name: box
+          last_active_at: 1700000010
+          expires_after: {anchor: last_active_at, minutes: 20}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization]
+      body: whole
+      ignore: [{pointer: /id, why: "LiteLLM may encode the container id with the deployment id"}]

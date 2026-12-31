@@ -1,0 +1,19 @@
+kind: http_scenario
+name: video-outside-user-router
+config: |
+  general_settings: {master_key: sk-test, allow_client_side_credentials: true}
+  model_list:
+    - model_name: proxy-video
+      litellm_params: {model: openai/sora-2, api_base: "{{upstream}}/config/v1", api_key: sk-config}
+env: {}
+steps:
+  - name: user-router-without-the-model
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: proxy-video
+        prompt: a red ball
+        user_config: {model_list: []}
+    compare: {headers: [content-type], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

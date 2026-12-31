@@ -8,6 +8,7 @@ use super::video_generation::Job;
 use crate::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
 use crate::api::video_router_calls::route::VideoRouteView;
 use crate::api::video_router_calls::types::{VideoCallArgs, VideoUpload};
+use crate::api::video_router_calls::user_config::VideoUserPorts;
 
 #[async_trait]
 pub trait Direct: Send + Sync {
@@ -24,8 +25,15 @@ pub struct VideoContentRequest {
     pub admin_without_team: bool,
     pub user_model: Option<String>,
     pub view: Option<Arc<dyn VideoRouteView + Send + Sync>>,
-    pub router: Option<Arc<dyn VideoRouterCalls>>,
+    // every route hands both ports; None is a request built for the direct call alone
+    pub router: Option<VideoPorts>,
     pub direct: Arc<dyn Direct>,
+}
+
+pub struct VideoPorts {
+    // None when the proxy has no router, where LiteLLM still runs the user_config branch
+    pub proxy: Option<Arc<dyn VideoRouterCalls>>,
+    pub users: Arc<VideoUserPorts>,
 }
 
 pub type VideoContentResult = Vec<u8>;

@@ -6,6 +6,7 @@ use betterlite_core::api::container_router_calls::types::{
     ContainerCallArgs, ContainerCalls, ContainerReply, ContainerRouteType,
 };
 use betterlite_core::api::response_id_codecs::container::decode_container_id;
+use betterlite_core::api::user_router_ports::UserRouterPorts;
 use betterlite_core::dispatch::container_call::{error::ContainerEntryError, run};
 use betterlite_core::operation::container_call::ContainerCallRequest;
 use betterlite_sdk::call_setup::RequestMap;
@@ -19,9 +20,10 @@ use betterlite_sdk::router_container::{
 use betterlite_sdk::router_generic::RouterGeneric;
 
 use super::sdk::Upstream;
+use crate::app::inference::user_router::UserRouterSource;
 use crate::state::ServerState;
 
-pub(super) struct ManagedId;
+pub(crate) struct ManagedId;
 
 impl ContainerIdDecoder for ManagedId {
     fn decode(&self, container_id: &str) -> DecodedContainerId {
@@ -39,6 +41,7 @@ impl ContainerIdDecoder for ManagedId {
 pub(super) struct Dispatch {
     router: Option<Arc<dyn ContainerCalls>>,
     direct: Arc<dyn ContainerCalls>,
+    users: Arc<dyn UserRouterPorts<dyn ContainerCalls>>,
     user_model: Option<String>,
 }
 
@@ -64,6 +67,9 @@ impl Dispatch {
         Ok(Self {
             router,
             direct: Arc::new(DirectContainer { sdk }),
+            users: Arc::new(UserRouterSource {
+                state: Arc::clone(state),
+            }),
             user_model: state.shared.cli.user_model.clone(),
         })
     }
@@ -79,6 +85,7 @@ impl Dispatch {
             user_model: self.user_model.clone(),
             router: self.router.as_ref().map(Arc::clone),
             direct: Arc::clone(&self.direct),
+            users: Arc::clone(&self.users),
         };
         run(request).await
     }

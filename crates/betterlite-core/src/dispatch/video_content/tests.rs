@@ -12,12 +12,13 @@ use rstest::rstest;
 
 use crate::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
 use crate::api::video_router_calls::route::VideoRouteView;
+use crate::api::video_router_calls::tests::users::{DOCUMENT, UserPorts, assert_refused, refusing};
 use crate::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use crate::dispatch::error::DispatchError;
 use crate::dispatch::log::TracingCallLog;
 use crate::dispatch::tests::support::{Trace, context};
 use crate::dispatch::{Dispatch, NoRules};
-use crate::operation::video_content::{Direct, VideoContentRequest};
+use crate::operation::video_content::{Direct, VideoContentRequest, VideoPorts};
 use crate::operation::video_generation::Job;
 use crate::operation::{CallResult, Operation};
 
@@ -151,12 +152,95 @@ pub(crate) fn request(trace: &Trace, model: Option<&str>) -> VideoContentRequest
         fields,
         uploads: Vec::new(),
         view: Some(view),
-        router: Some(router),
+        router: Some(VideoPorts {
+            proxy: Some(router),
+            users: Arc::new(UserPorts::default()),
+        }),
         direct: calls,
         team_id: Some("studio".to_owned()),
         admin_without_team: false,
         user_model: None,
     }
+}
+
+// a request whose data carries user_config, with the given fake as its user router source
+pub(crate) fn user_job(
+    trace: &Trace,
+    users: &Arc<UserPorts>,
+    model: Option<&str>,
+) -> VideoContentRequest {
+    let mut job = request(trace, model);
+    let document = serde_json::from_str::<JsonValue>(DOCUMENT).unwrap();
+    job.fields.insert("user_config".to_owned(), document);
+    job.router = Some(VideoPorts {
+        proxy: Some(Arc::new(trace.clone())),
+        users: Arc::<UserPorts>::clone(users),
+    });
+    job
+}
+
+#[tokio::test]
+async fn user_config_runs_content_on_the_user_router() {
+    let trace = Trace::default();
+    let users = Arc::new(UserPorts::default());
+    let job = user_job(&trace, &users, Some("private"));
+    let bytes = super::execute(job, &context(None, SystemTime::UNIX_EPOCH))
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"user");
+    users.assert_ran("avideo_content", "private");
+    assert!(trace.steps().is_empty());
+}
+
+#[tokio::test]
+async fn user_config_runs_without_a_proxy_router() {
+    let trace = Trace::default();
+    let users = Arc::new(UserPorts::default());
+    let mut job = user_job(&trace, &users, Some("sora"));
+    job.view = None;
+    job.router = Some(VideoPorts {
+        proxy: None,
+        users: Arc::<UserPorts>::clone(&users),
+    });
+    let bytes = super::execute(job, &context(None, SystemTime::UNIX_EPOCH))
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"user");
+    users.assert_ran("avideo_content", "sora");
+    assert!(trace.steps().is_empty());
+}
+
+#[rstest]
+#[tokio::test]
+async fn user_config_refusal_answers_content_with_its_status(
+    #[values("invalid", "build")] kind: &str,
+) {
+    let trace = Trace::default();
+    let users = refusing(kind);
+    let failure = super::execute(
+        user_job(&trace, &users, Some("cinema")),
+        &context(None, SystemTime::UNIX_EPOCH),
+    )
+    .await
+    .unwrap_err();
+    assert_refused(failure, kind, &users);
+    assert!(trace.steps().is_empty());
+}
+
+#[tokio::test]
+async fn user_config_without_ports_is_internal() {
+    let trace = Trace::default();
+    let users = Arc::new(UserPorts::default());
+    let mut job = user_job(&trace, &users, Some("cinema"));
+    job.router = None;
+    let failure = super::execute(job, &context(None, SystemTime::UNIX_EPOCH))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        failure,
+        DispatchError::Rejected { status: 500, .. }
+    ));
+    assert!(users.configs.lock().unwrap().is_empty());
 }
 
 #[rstest]

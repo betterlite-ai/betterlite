@@ -14,6 +14,8 @@ use crate::api::video_router_calls::route::{
     VideoRoute, VideoRouteInput, VideoRouteView, plan_video_route,
 };
 use crate::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
+use crate::api::video_router_calls::user_config::{USER_CONFIG, user_calls};
+use crate::dispatch::llm_passthrough::route::RouteFlag;
 use crate::operation::video_content::{Direct, VideoContentRequest, VideoContentResult};
 
 pub(super) enum Target {
@@ -25,46 +27,51 @@ pub struct VideoContentRejection {
     pub error: DispatchError,
     pub headers: BTreeMap<String, String>,
 }
-pub(super) fn plan(
-    request: VideoContentRequest,
-    kind: VideoCallKind,
-) -> Result<Target, DispatchError> {
-    let fields = request.fields;
+fn choose_route(request: &VideoContentRequest, kind: VideoCallKind) -> VideoRoute {
+    let fields = &request.fields;
     let input = VideoRouteInput {
         kind,
         model: fields.get("model").and_then(JsonValue::as_str),
         team_id: request.team_id.as_deref(),
         is_proxy_admin_without_team: request.admin_without_team,
-        has_api_key_or_base: has_api_key_or_base(&fields),
+        has_api_key_or_base: has_api_key_or_base(fields),
+        has_user_config: RouteFlag(fields.contains_key(USER_CONFIG)),
         user_model: request.user_model.as_deref(),
     };
     let view = request
         .view
         .as_deref()
         .map(|loaded| -> &dyn VideoRouteView { loaded });
-    match plan_video_route(&input, view) {
-        VideoRoute::Direct => Ok(Target::Direct(
-            request.direct,
-            VideoCallArgs {
-                fields,
-                uploads: request.uploads,
-                specific_deployment: false,
-            },
-        )),
+    plan_video_route(&input, view)
+}
+
+pub(super) async fn plan(
+    request: VideoContentRequest,
+    kind: VideoCallKind,
+) -> Result<Target, DispatchError> {
+    let chosen = choose_route(&request, kind);
+    let mut args = VideoCallArgs {
+        fields: request.fields,
+        uploads: request.uploads,
+        specific_deployment: false,
+    };
+    match chosen {
+        VideoRoute::Direct => Ok(Target::Direct(request.direct, args)),
         VideoRoute::Router {
             model,
             specific_deployment,
         } => {
-            let calls = request.router.ok_or_else(|| invalid_reply(kind))?;
-            Ok(Target::Router(
-                calls,
-                model,
-                VideoCallArgs {
-                    fields,
-                    uploads: request.uploads,
-                    specific_deployment,
-                },
-            ))
+            let proxy = request.router.and_then(|ports| ports.proxy);
+            let calls = proxy.ok_or_else(|| invalid_reply(kind))?;
+            args.specific_deployment = specific_deployment;
+            Ok(Target::Router(calls, model, args))
+        }
+        VideoRoute::UserConfig { model } => {
+            let ports = request.router.ok_or_else(|| invalid_reply(kind))?;
+            let calls = user_calls(ports.users.as_ref(), &mut args)
+                .await
+                .map_err(rejected)?;
+            Ok(Target::Router(calls, model, args))
         }
         VideoRoute::NotFound { model } => Err(rejected(VideoRouterError::not_found(kind, &model))),
     }
@@ -135,6 +142,7 @@ where
 {
     let kind = VideoCallKind::Content;
     let target = plan(request, kind)
+        .await
         .map_err(empty_rejection)
         .map_err(Box::new)?;
     match target {

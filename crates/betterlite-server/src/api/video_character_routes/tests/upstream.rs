@@ -22,6 +22,7 @@ use super::{
     JsonValue, Object, character_fixture, character_model, check_upstream, mounted_character, sdk,
     send,
 };
+use crate::app::inference::user_router::UserRouterSource;
 use crate::app::inference::video_runtime::VideoRuntime;
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
 use crate::routes::tests::empty_config;
@@ -273,6 +274,7 @@ pub(super) async fn specific_flag(runtime: &VideoRuntime, model: &str) -> bool {
     });
     let mut fields = Object::new();
     fields.insert("model".to_owned(), JsonValue::from(model));
+    let server = state_for(&empty_config());
     let request = VideoCreateCharacterRequest {
         args: VideoCallArgs {
             fields,
@@ -283,13 +285,14 @@ pub(super) async fn specific_flag(runtime: &VideoRuntime, model: &str) -> bool {
         admin: true,
         user_model: None,
         direct: Arc::new(sdk::Calls {
-            server: state_for(&empty_config()),
+            server: Arc::clone(&server),
             logging: Mutex::new(None),
         }),
         routing: Some(Routing {
             view: Arc::<RouteViews>::clone(&runtime.view),
             calls: Arc::new(RouterVideo::new(Arc::new(SelectionFlag))),
         }),
+        users: Arc::new(UserRouterSource { state: server }),
     };
     let VideoReply::Json(JsonValue::Bool(flag)) = execute(request, &context).await.unwrap() else {
         panic!("character dispatch did not reach selection")

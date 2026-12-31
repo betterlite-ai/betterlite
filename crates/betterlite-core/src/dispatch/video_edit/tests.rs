@@ -3,6 +3,7 @@
 use crate::api::bfl::edit::media::SuppliedMedia;
 use crate::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
 use crate::api::video_router_calls::route::VideoRouteView;
+use crate::api::video_router_calls::tests::users::{DOCUMENT, UserPorts, assert_refused, refusing};
 use crate::api::video_router_calls::types::{
     VideoCallArgs, VideoCallKind, VideoReply, VideoUpload,
 };
@@ -86,6 +87,7 @@ pub(in crate::dispatch) async fn exercise(kind: &str, model: Option<&str>) {
         args: arguments(kind, model),
         direct: Arc::<Recorder>::clone(&recorder),
         routing: None,
+        users: Arc::new(UserPorts::default()),
         user_model: Some("default".to_owned()),
         team: None,
         admin: false,
@@ -209,6 +211,7 @@ async fn router_choice(
             view: Arc::new(View),
             calls: Arc::<Recorder>::clone(&calls),
         }),
+        users: Arc::new(UserPorts::default()),
         user_model: None,
         team: team.map(str::to_owned),
         admin,
@@ -243,6 +246,7 @@ async fn explicit_credentials(#[case] name: &str) {
         args,
         direct: Arc::new(Recorder::default()),
         routing: None,
+        users: Arc::new(UserPorts::default()),
         user_model: None,
         team: None,
         admin: false,
@@ -254,6 +258,65 @@ async fn explicit_credentials(#[case] name: &str) {
         panic!("missing JSON")
     };
     assert_eq!(value.get(name).unwrap(), "given");
+}
+
+// the proxy plan would pick its router for cinema; the user's router takes the call and the proxy's gets none
+pub(in crate::dispatch) async fn run_user_config(
+    kind: &str,
+    users: &Arc<UserPorts>,
+) -> Result<CallResult, DispatchError> {
+    let proxy = Arc::new(Recorder::default());
+    let mut args = arguments(kind, Some("cinema"));
+    args.specific_deployment = true;
+    args.fields
+        .insert("prompt".to_owned(), JsonValue::from("change"));
+    let document = serde_json::from_str::<JsonValue>(DOCUMENT).unwrap();
+    args.fields.insert("user_config".to_owned(), document);
+    let request = VideoEditRequest {
+        args,
+        direct: Arc::<Recorder>::clone(&proxy),
+        routing: Some(Routing {
+            view: Arc::new(View),
+            calls: Arc::<Recorder>::clone(&proxy),
+        }),
+        users: Arc::<UserPorts>::clone(users),
+        user_model: None,
+        team: None,
+        admin: false,
+    };
+    let operation = if kind == "edit" {
+        Operation::VideoEdit(request)
+    } else {
+        Operation::VideoExtension(request)
+    };
+    let context = CallContext::start(CallInputs {
+        now: || SystemTime::UNIX_EPOCH,
+        id: Uuid::nil,
+        deadline: None,
+        privacy: false,
+    });
+    let dispatch = Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog));
+    let result = dispatch.execute(operation, &context).await;
+    assert!(proxy.0.lock().unwrap().is_empty());
+    result
+}
+
+#[tokio::test]
+async fn user_config_runs_edit_on_the_user_router() {
+    let users = Arc::new(UserPorts::default());
+    let reply = run_user_config("edit", &users).await.unwrap();
+    assert!(matches!(reply, CallResult::VideoEdit(VideoReply::Json(value)) if value == "user"));
+    users.assert_ran("avideo_edit", "cinema");
+}
+
+#[rstest]
+#[tokio::test]
+async fn user_config_refusal_answers_edit_with_its_status(
+    #[values("invalid", "build")] kind: &str,
+) {
+    let users = refusing(kind);
+    let failure = run_user_config("edit", &users).await.unwrap_err();
+    assert_refused(failure, kind, &users);
 }
 
 #[test]

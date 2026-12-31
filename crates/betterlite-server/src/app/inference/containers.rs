@@ -1,4 +1,4 @@
-mod dispatch;
+pub(crate) mod dispatch;
 mod failure;
 mod input;
 mod sdk;

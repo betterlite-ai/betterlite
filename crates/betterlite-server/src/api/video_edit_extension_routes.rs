@@ -31,6 +31,7 @@ use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply, VideoUpload};
+use betterlite_core::api::video_router_calls::user_config::VideoUserPorts;
 use betterlite_core::dispatch::{error::DispatchError, video_edit, video_extension};
 use betterlite_core::operation::video_edit::{Job, Routing, VideoEditRequest, invalid};
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
@@ -51,6 +52,8 @@ pub(crate) struct Routes {
     pub(crate) server: Arc<ServerState>,
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(crate) router: Option<Result<VideoRuntime, VideoRuntimeError>>,
+    // given even when the proxy has no router, since LiteLLM runs the user_config branch either way
+    pub(crate) users: Arc<VideoUserPorts>,
 }
 
 pub(crate) fn mount(routes: Routes) -> Router {
@@ -242,7 +245,6 @@ impl Call<'_> {
             deployment: None,
             filename: args.uploads.first().map(|file| file.filename.clone()),
         });
-        let team = team_id(self.key);
         let routing = self.source.map(|runtime| {
             let sdk = VideoSession::Edits(Arc::<Session>::clone(&session));
             Routing {
@@ -254,8 +256,9 @@ impl Call<'_> {
             args,
             direct: session,
             routing,
+            users: Arc::clone(&self.routes.users),
             user_model: None,
-            team: team.map(str::to_owned),
+            team: team_id(self.key).map(str::to_owned),
             admin: auth_is_proxy_admin(self.key),
         };
         let context = CallContext::start(CallInputs {

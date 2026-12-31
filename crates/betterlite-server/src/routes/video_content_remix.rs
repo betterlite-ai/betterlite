@@ -16,7 +16,7 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_core::api::video_content_call::{
     VideoContentCaller, handler::ContentTransportHandler,
 };
-use betterlite_core::operation::video_content::VideoContentRequest;
+use betterlite_core::operation::video_content::{VideoContentRequest, VideoPorts};
 use betterlite_http::proxy::pool::ClientPool;
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
@@ -30,6 +30,7 @@ use super::with_request_timeout;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::video_content_remix_routes::{Routes, Startup, mount};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::user_router::UserRouterSource;
 use crate::app::inference::video_runtime::studio::{Prepared, Providers, Session};
 use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError};
 use crate::pre_call::step_port::PreCallOutput;
@@ -157,7 +158,13 @@ fn bind(
             pool,
         }),
         view: None,
-        router: None,
+        // LiteLLM runs the user_config branch with or without a router; bind_jobs adds the proxy's
+        router: Some(VideoPorts {
+            proxy: None,
+            users: Arc::new(UserRouterSource {
+                state: Arc::clone(state),
+            }),
+        }),
     }
 }
 
