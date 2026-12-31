@@ -265,10 +265,10 @@ impl SlowManager {
 }
 
 impl SyncSecretReader for SlowManager {
-    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
+    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
         assert_ne!(thread::current().id(), self.runtime_thread);
         self.reads.fetch_add(1, Ordering::SeqCst);
-        if matches!(name, "LANGFUSE_PUBLIC_KEY" | "pk") {
+        if matches!(secret_name, "LANGFUSE_PUBLIC_KEY" | "pk") {
             self.started.notify_one();
             self.resume
                 .lock()
