@@ -10,7 +10,7 @@ use futures_util::FutureExt as _;
 use rstest::rstest;
 use uuid::Uuid;
 
-use self::Frame::{Choices, Priced, Usage};
+use self::Frame::{Choices, Priced, Tiered, Usage};
 use self::State::{New, Open, Pending, Stopped};
 use super::Accumulator;
 use crate::bedrock_dispatch::frames::projection::UsageMode;
@@ -27,6 +27,7 @@ enum State {
 enum Frame<'text> {
     Choices(&'text str),
     Priced(&'text str),
+    Tiered(&'text str),
     Usage,
 }
 
@@ -44,19 +45,20 @@ const SCORED_ROLE: &str = r#"[{"index":0,"delta":{"role":"assistant"},"logprobs"
 const TOOLS: &str = r#"[{"index":0,"delta":{"tool_calls":[]}}]"#;
 const PAIR: &str = r#"[{"index":0,"delta":{"role":"assistant","content":"b"}},{"index":1,"delta":{"content":"c"}}]"#;
 
-fn push(usage: &mut Accumulator, frame: Frame<'_>) -> Option<Outline> {
-    let (choices, report) = match frame {
-        Choices(listed) => (listed, "null"),
-        Priced(listed) => (listed, COST),
-        Usage => ("[]", COST),
+fn send(usage: &mut Accumulator, frame: Frame<'_>) -> Option<JsonObject> {
+    let (choices, report, tier) = match frame {
+        Choices(listed) => (listed, "null", ""),
+        Priced(listed) => (listed, COST, ""),
+        Tiered(listed) => (listed, COST, r#","service_tier":"priority""#),
+        Usage => ("[]", COST, ""),
     };
     let event = format!(
-        r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":{choices},"usage":{report}}}"#
+        r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up"{tier},"choices":{choices},"usage":{report}}}"#
     );
     let (client, _) = usage
         .push(event.as_bytes(), "up", UsageMode::Typed)
         .unwrap();
-    client.as_ref().map(outline)
+    client
 }
 
 fn outline(frame: &JsonObject) -> Outline {
@@ -71,7 +73,9 @@ fn outline(frame: &JsonObject) -> Outline {
 
 fn expected(frame: Frame<'_>) -> Outline {
     match frame {
-        Choices(choices) | Priced(choices) => (serde_json::from_str(choices).unwrap(), None),
+        Choices(choices) | Priced(choices) | Tiered(choices) => {
+            (serde_json::from_str(choices).unwrap(), None)
+        }
         Usage => (
             serde_json::from_str(EMPTY).unwrap(),
             Some(String::from("0.25")),
@@ -104,13 +108,13 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
     };
     let opened = r#"[{"index":0,"delta":{"role":"assistant","content":"a"}}]"#;
     assert_eq!(
-        push(&mut usage, Choices(&opening)),
+        send(&mut usage, Choices(&opening)).as_ref().map(outline),
         Some(expected(Choices(opened)))
     );
     if let Stopped(reason) = before {
         let bare = format!(r#"[{{"index":0,"delta":{{}},"finish_reason":"{reason}"}}]"#);
         assert_eq!(
-            push(&mut usage, Choices(&bare)),
+            send(&mut usage, Choices(&bare)).as_ref().map(outline),
             Some(expected(Choices(&bare)))
         );
     }
@@ -406,6 +410,13 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
     Open,
     &[Choices(STOP)]
 )]
+#[case::open_priced_pending_tools(
+    Open,
+    &[Priced(r#"[{"index":0,"delta":{"tool_calls":[]},"finish_reason":"length"}]"#)],
+    &[None],
+    Pending("length"),
+    &[Choices(LENGTH), Usage]
+)]
 #[case::open_priced_secondary_tools(
     Open,
     &[Priced(r#"[{"index":0,"delta":{"tool_calls":[]}},{"index":1,"delta":{"role":"assistant"}}]"#)],
@@ -422,11 +433,11 @@ fn chunk_states(
 ) {
     let include_usage = provider
         .iter()
-        .any(|frame| matches!(frame, Usage | Priced(_)));
+        .any(|frame| matches!(frame, Usage | Priced(_) | Tiered(_)));
     let mut usage = prepared(before, include_usage);
     let pushed: Vec<_> = provider
         .iter()
-        .map(|frame| push(&mut usage, *frame))
+        .map(|frame| send(&mut usage, *frame).as_ref().map(outline))
         .collect();
     let shown: Vec<_> = sent
         .iter()
@@ -478,48 +489,25 @@ fn configured_empty_stream_closes_with_stop() {
 #[rstest]
 #[case::annotations(
     Open,
-    r#"{"annotations":[]},"finish_reason":"length""#,
-    r#"[{"index":0,"delta":{"annotations":[]}}],"service_tier":"priority""#,
-    Pending("length"),
-    &[Choices(LENGTH), Usage]
+    Tiered(r#"[{"index":0,"delta":{"annotations":[]},"finish_reason":"length"}]"#),
+    r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"annotations":[]}}],"service_tier":"priority"}"#
 )]
 #[case::pending_tools(
     Open,
-    r#"{"tool_calls":[]},"finish_reason":"length""#,
-    r#"[{"index":0,"delta":{"tool_calls":[]}}],"service_tier":"priority""#,
-    Pending("length"),
-    &[Choices(LENGTH), Usage]
+    Tiered(r#"[{"index":0,"delta":{"tool_calls":[]},"finish_reason":"length"}]"#),
+    r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"tool_calls":[]}}],"service_tier":"priority"}"#
 )]
 #[case::late_tools(
     Stopped("stop"),
-    r#"{"tool_calls":[]}"#,
-    r#"[{"index":0,"delta":{"role":"assistant","tool_calls":[]}}]"#,
-    Stopped("stop"),
-    &[Usage]
+    Tiered(TOOLS),
+    r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[]}}]}"#
 )]
 fn tiered_priced_frames(
     #[case] before: State,
-    #[case] choice: &str,
+    #[case] provider: Frame<'static>,
     #[case] sent: &str,
-    #[case] after: State,
-    #[case] closing: &[Frame<'static>],
 ) {
     let mut usage = prepared(before, true);
-    let event = format!(
-        r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","service_tier":"priority","choices":[{{"index":0,"delta":{choice}}}],"usage":{{"cost":0.25}}}}"#
-    );
-    let (client, _) = usage
-        .push(event.as_bytes(), "up", UsageMode::Typed)
-        .unwrap();
-    let frame: JsonObject = serde_json::from_str(&format!(
-        r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":{sent}}}"#
-    ))
-    .unwrap();
-    assert_eq!(client, Some(frame));
-    assert_state(&usage, after);
-    let counter = CollectedCounter::bundled().unwrap();
-    let frames = usage.finish(&counter).now_or_never().unwrap().unwrap();
-    let finished: Vec<_> = frames.iter().map(outline).collect();
-    let closed: Vec<_> = closing.iter().map(|frame| expected(*frame)).collect();
-    assert_eq!(finished, closed);
+    let frame: JsonObject = serde_json::from_str(sent).unwrap();
+    assert_eq!(send(&mut usage, provider), Some(frame));
 }
