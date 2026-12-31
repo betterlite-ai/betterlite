@@ -220,8 +220,8 @@ async fn selector_follows_a_swapped_cost_map() {
     let listed = selector.select("claude-2.1", None).await.unwrap();
     assert_eq!(listed.1, TokenizerType::HuggingFace);
     assert_eq!(listed.0.encode("hello world").unwrap(), [9381, 2253]);
-    // add_known_models never drops a model, so a map without it keeps the Anthropic tokenizer
+    // docs/deviations/B10426.yaml: the current map decides, so a map that drops the model drops its tokenizer too
     store.store(Arc::default());
     let dropped = selector.select("claude-2.1", None).await.unwrap();
-    assert_eq!(dropped.1, TokenizerType::HuggingFace);
+    assert_eq!(dropped.1, TokenizerType::OpenAi);
 }
