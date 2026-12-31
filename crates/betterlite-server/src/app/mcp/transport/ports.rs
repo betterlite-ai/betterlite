@@ -157,7 +157,8 @@ impl TransportPorts for ProdPorts {
     }
     fn operations(&self) -> Operations {
         let slot = &self.backend.0;
-        let backend = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let backend = held.as_ref().map(Arc::clone);
         Operations {
             backend,
             versions: self.configured_versions(),
