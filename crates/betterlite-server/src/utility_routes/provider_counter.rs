@@ -19,6 +19,7 @@ use betterlite_openai::count_tokens::counter::OpenAiTokenCounter;
 use betterlite_openai::count_tokens::handler::CountTokensHandler as OpenAiHandler;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_vertex::google_token_counter::counter::StudioTokenCounter;
+use futures_util::FutureExt as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::value::to_raw_value;
 
@@ -231,7 +232,8 @@ impl SelectedDeployment<'_> {
             system: request.system.as_ref(),
             now: SystemTime::now(),
         };
-        let response = Box::pin(bedrock.count_tokens(&call)).await;
+        // Keep the AWS SDK future out of the route's Send check, as in ProviderCounter::count.
+        let response = bedrock.count_tokens(&call).boxed().await;
         response.as_ref().map(decode).transpose()
     }
 }
