@@ -15,14 +15,42 @@ use super::error::EnterpriseError;
 pub async fn environment(
     source: &EnvironmentSource<'_>,
 ) -> Result<WatsonxEnvironment, EnterpriseError> {
-    let mut environment = WatsonxEnvironment {
-        watsonx_iam_url: None,
-        wx_api_key: None,
-        watsonx_api_key: None,
-        watsonx_apikey: None,
-        watsonx_zenapikey: None,
-        watsonx_token: None,
-        watsonx_api_base: None,
+    let credentials = read_credentials(source).await?;
+    read_locations(source, credentials).await
+}
+
+struct Credentials {
+    iam_url: Option<String>,
+    wx_api_key: Option<SecretString>,
+    watsonx_api_key: Option<SecretString>,
+    watsonx_apikey: Option<SecretString>,
+    watsonx_zenapikey: Option<SecretString>,
+    watsonx_token: Option<SecretString>,
+}
+
+async fn read_credentials(source: &EnvironmentSource<'_>) -> Result<Credentials, EnterpriseError> {
+    Ok(Credentials {
+        iam_url: source.text("WATSONX_IAM_URL").await?,
+        wx_api_key: source.secret("WX_API_KEY").await?,
+        watsonx_api_key: source.secret("WATSONX_API_KEY").await?,
+        watsonx_apikey: source.secret("WATSONX_APIKEY").await?,
+        watsonx_zenapikey: source.secret("WATSONX_ZENAPIKEY").await?,
+        watsonx_token: source.secret("WATSONX_TOKEN").await?,
+    })
+}
+
+async fn read_locations(
+    source: &EnvironmentSource<'_>,
+    credentials: Credentials,
+) -> Result<WatsonxEnvironment, EnterpriseError> {
+    Ok(WatsonxEnvironment {
+        watsonx_iam_url: credentials.iam_url,
+        wx_api_key: credentials.wx_api_key,
+        watsonx_api_key: credentials.watsonx_api_key,
+        watsonx_apikey: credentials.watsonx_apikey,
+        watsonx_zenapikey: credentials.watsonx_zenapikey,
+        watsonx_token: credentials.watsonx_token,
+        watsonx_api_base: source.text("WATSONX_API_BASE").await?,
         watsonx_url: source.text("WATSONX_URL").await?,
         wx_url: source.text("WX_URL").await?,
         wml_url: source.text("WML_URL").await?,
@@ -36,23 +64,7 @@ pub async fn environment(
         watsonx_space_id: source.text("WATSONX_SPACE_ID").await?,
         wx_space_id: source.text("WX_SPACE_ID").await?,
         space_id: source.text("SPACE_ID").await?,
-    };
-    read_credentials(source, &mut environment).await?;
-    Ok(environment)
-}
-
-async fn read_credentials(
-    source: &EnvironmentSource<'_>,
-    environment: &mut WatsonxEnvironment,
-) -> Result<(), EnterpriseError> {
-    environment.watsonx_iam_url = source.text("WATSONX_IAM_URL").await?;
-    environment.wx_api_key = source.secret("WX_API_KEY").await?;
-    environment.watsonx_api_key = source.secret("WATSONX_API_KEY").await?;
-    environment.watsonx_apikey = source.secret("WATSONX_APIKEY").await?;
-    environment.watsonx_zenapikey = source.secret("WATSONX_ZENAPIKEY").await?;
-    environment.watsonx_token = source.secret("WATSONX_TOKEN").await?;
-    environment.watsonx_api_base = source.text("WATSONX_API_BASE").await?;
-    Ok(())
+    })
 }
 
 // an absent or null value takes the next default, and an explicit text is used as given, empty included
