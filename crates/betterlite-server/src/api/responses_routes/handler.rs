@@ -182,6 +182,7 @@ pub(super) fn provider(
     let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
         .map_err(|error| plain_error(&error.to_string()))?;
     Ok(Provider {
+        rejection: Arc::default(),
         stream_headers: Arc::default(),
         auth: default_management_auth(source_key)
             .map_err(|error| plain_error(&error.to_string()))?,

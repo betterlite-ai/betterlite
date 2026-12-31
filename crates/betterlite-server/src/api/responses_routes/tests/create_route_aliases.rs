@@ -354,6 +354,7 @@ fn continuation_for(address: SocketAddr) -> Continuation {
         .map_err(Arc::new);
     Continuation {
         provider: Provider {
+            rejection: Arc::default(),
             stream_headers: Arc::default(),
             auth: default_management_auth(None).unwrap(),
             server,

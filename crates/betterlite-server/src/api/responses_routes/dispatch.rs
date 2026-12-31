@@ -18,24 +18,21 @@ use betterlite_core::dispatch::{
 use betterlite_core::operation::responses::{
     ResponsesCall, ResponsesFailure, ResponsesRequest, ResponsesResult,
 };
-use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::{
     context::LogContext,
     env::{DebugSettings, GlobalFlags, PrePostEnv, TracingSink},
 };
 use betterlite_logging::{logging_privacy::request::Decision, logging_state::LoggingState};
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use chrono::{DateTime, FixedOffset};
 use std::mem::swap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 struct Pipeline {
     provider: Provider,
     logging: Mutex<Option<LoggingState>>,
     shared: Option<Arc<Mutex<LoggingState>>>,
-    rejection: OnceLock<(ErrorClass, ResponseHeaders)>,
 }
 
 // one create through the core dispatch, and the request's logging state the pipeline hands back after it
@@ -55,7 +52,6 @@ impl Dispatched {
             provider,
             logging: Mutex::new(Some(logging)),
             shared,
-            rejection: OnceLock::new(),
         });
         Self { pipeline, call_id }
     }
@@ -86,7 +82,7 @@ impl Dispatched {
     }
 
     pub(super) fn raised(&self, error: DispatchError) -> GenericError {
-        let Some((class, headers)) = self.pipeline.rejection.get() else {
+        let Some((class, headers)) = self.pipeline.provider.rejection.get() else {
             return GenericError::from(raised_failure(error));
         };
         GenericError::from(class.clone()).with_response_headers(headers.clone())
@@ -191,7 +187,7 @@ impl Pipeline {
                 &error.model,
                 &self.provider.server.executor.redactor,
             );
-            let _previous = self.rejection.set((class, headers.collect()));
+            let _previous = self.provider.rejection.set((class, headers.collect()));
         }
     }
 }
