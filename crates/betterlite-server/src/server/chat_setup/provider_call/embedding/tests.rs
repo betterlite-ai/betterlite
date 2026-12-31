@@ -245,6 +245,7 @@ fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_bod
         panic!("the request passes the parameter check");
     };
     let printed = format!("{checked:?}");
+    assert!(printed.contains("text-embedding-3-small"), "{printed}");
     assert!(!printed.contains("caller-secret"), "{printed}");
     let prepared = Provider::OpenAi(OpenAi)
         .prepare(

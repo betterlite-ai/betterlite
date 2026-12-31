@@ -11,7 +11,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
-use super::{RowOptions, checked_request, merged_request};
+use super::{RowOptions, Supported, checked_request, merged_request};
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
 
@@ -438,7 +438,7 @@ fn provider_specific_support_rejects_user_or_drops_only_user(#[case] provider: &
 #[test]
 fn vertex_float_is_a_no_op_and_credentials_still_reach_the_installed_guard() {
     let given = request(
-        r#"{"input":"a","encoding_format":"float","vertex_credentials":"one","vertex_ai_credentials":"two","additional_drop_params":["vertex_credentials"]}"#,
+        r#"{"input":"a","encoding_format":"float","vertex_credentials":null,"vertex_ai_credentials":"two","additional_drop_params":["vertex_credentials"]}"#,
     );
     let sent = checked_request(&given, "vertex_ai", &deployment(NEWER)).unwrap();
     assert_eq!(sent.encoding_format, None);
@@ -481,6 +481,7 @@ fn the_model_support_list_filters_each_optional_parameter(
     #[case] dimensions: Option<u32>,
     #[case] format: Option<EncodingFormat>,
 ) {
+    assert!(Supported::for_provider(provider, model).is_some());
     let given =
         request(r#"{"input":"a","dimensions":8,"encoding_format":"base64","drop_params":true}"#);
     let sent = checked_request(&given, provider, &deployment(model)).unwrap();
