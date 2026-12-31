@@ -126,14 +126,8 @@ impl AwsSettings {
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub deployments: Vec<AwsSettings>,
-    pub embedding_targets: Vec<EmbeddingTarget>,
-}
-
-// Embeddings rank AWS_REGION ahead of AWS_REGION_NAME, even when the latter matches an explicit region.
-#[derive(Debug, Clone, Default)]
-pub struct EmbeddingTarget {
-    pub region: Option<String>,
-    pub endpoint: Option<String>,
+    // Explicit region and endpoint, before AWS_REGION_NAME fills the legacy settings.
+    pub embedding_targets: Vec<(Option<String>, Option<String>)>,
 }
 
 impl Section for Raw {
@@ -143,17 +137,18 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let mut deployments = Vec::with_capacity(self.model_list.len());
-        let mut embedding_targets = Vec::with_capacity(self.model_list.len());
+        let mut settings = Settings::default();
         for (index, deployment) in self.model_list.into_iter().enumerate() {
-            let (settings, target) = snapshot(deployment.litellm_params, index, lookup)?;
-            deployments.push(settings);
-            embedding_targets.push(target);
+            let mut raw = deployment.litellm_params;
+            let resolver = Resolver { index, lookup };
+            let value = raw.aws_bedrock_runtime_endpoint.take();
+            let endpoint = resolver.value(value, "aws_bedrock_runtime_endpoint")?;
+            let aws = snapshot(raw, index, lookup)?;
+            let target = (aws.region_name.clone(), endpoint);
+            settings.embedding_targets.push(target);
+            settings.deployments.push(aws.with_environment(lookup));
         }
-        Ok(Settings {
-            deployments,
-            embedding_targets,
-        })
+        Ok(settings)
     }
 }
 
@@ -191,8 +186,7 @@ where
     }
 }
 
-type Snapshot = (AwsSettings, EmbeddingTarget);
-fn snapshot<L>(raw: RawParams, index: usize, lookup: &L) -> Result<Snapshot, ConfigError>
+fn snapshot<L>(raw: RawParams, index: usize, lookup: &L) -> Result<AwsSettings, ConfigError>
 where
     L: EnvironmentLookup,
 {
@@ -215,12 +209,7 @@ where
             .lookup("AWS_BEARER_TOKEN_BEDROCK")
             .map(SecretString::from),
     };
-    let endpoint = raw.aws_bedrock_runtime_endpoint;
-    let target = EmbeddingTarget {
-        region: configured.region_name.clone(),
-        endpoint: resolver.value(endpoint, "aws_bedrock_runtime_endpoint")?,
-    };
-    Ok((configured.with_environment(lookup), target))
+    Ok(configured)
 }
 
 mod tests;

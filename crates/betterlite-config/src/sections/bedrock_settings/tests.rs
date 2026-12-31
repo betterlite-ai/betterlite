@@ -25,11 +25,10 @@ fn embedding_targets_keep_only_configured_values() {
     let settings = config.sections.bedrock_settings;
     let inherited = &settings.deployments[1];
     assert_eq!(inherited.region_name.as_deref(), Some("eu-west-1"));
-    let rows = settings.embedding_targets;
-    assert_eq!(rows[0].region.as_deref(), Some("eu-west-1"));
-    assert_eq!(rows[0].endpoint.as_deref(), Some("https://runtime.test"));
-    assert!(rows[1].region.is_none());
-    assert!(rows[1].endpoint.is_none());
+    let (region, endpoint) = &settings.embedding_targets[0];
+    assert_eq!(region.as_deref(), Some("eu-west-1"));
+    assert_eq!(endpoint.as_deref(), Some("https://runtime.test"));
+    assert_eq!(settings.embedding_targets[1], (None, None));
 }
 
 #[test]
