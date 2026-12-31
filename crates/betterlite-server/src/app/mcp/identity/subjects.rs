@@ -7,7 +7,6 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::SystemClock;
 use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_key_lookup::KeyLookups;
-use betterlite_auth::auth_key_lookup::reader::KeyReader;
 use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
 use betterlite_auth::identity_store::{IdentityStore, ports::Dependencies};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -40,8 +39,11 @@ pub(super) fn stores(
     config: &Config,
     shared: &Shared,
 ) -> Result<[LiveSubjectStore; 2], BuildError> {
+    let limits = &config.sections.database_failures;
+    let tasks = &shared.http.tracker;
     let reader = shared_stores(shared)
-        .map(|stores| key_reader(config, shared, stores))
+        .zip(shared.db_reconnect.as_ref())
+        .map(|(stores, reconnect)| shared.key_reader(limits, stores, reconnect, tasks))
         .transpose()?;
     let cache = &shared.auth_cache;
     let writer = Arc::new(AuthInvalidation {
@@ -77,16 +79,6 @@ pub(super) fn stores(
         clock: Arc::new(SystemWallClock),
     };
     Ok([store(), store()])
-}
-fn key_reader(
-    config: &Config,
-    shared: &Shared,
-    stores: RoutedStores,
-) -> Result<Arc<KeyReader>, BuildError> {
-    // A missing reader tells session_key_is_live to skip revocation checks. Only a database-free server can do that.
-    let reconnect = shared.db_reconnect.as_ref().ok_or(BuildError::Users)?;
-    let limits = &config.sections.database_failures;
-    Ok(shared.key_reader(limits, stores, reconnect, &shared.http.tracker)?)
 }
 impl ActiveUserEmail for Callers {
     async fn active_user_email(&self, user_id: &str) -> Option<String> {

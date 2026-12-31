@@ -38,7 +38,6 @@ use super::compose::compose;
 use super::error::InstallError;
 use super::{InstalledKeys, Slot};
 use crate::app::agents::services::AgentServices;
-use crate::app::mcp::identity::BuildError;
 use crate::app::mcp::state::McpState;
 use crate::auth::master_database_auth::DatabaseTeams;
 use crate::routes;
@@ -538,7 +537,8 @@ async fn a_store_without_its_reconnect_cannot_install_key_auth() {
     assert!(state.identity_store.store().is_none());
     assert!(Slot::install(&state).await.is_none());
     let mcp = McpState::shared(&state);
-    assert!(matches!(&mcp.identity.callers, Err(BuildError::Users)));
+    let callers = mcp.identity.callers.as_ref().unwrap();
+    assert!(callers.bridge.subjects.store.key_lookups.reader.is_none());
 }
 
 #[tokio::test]
