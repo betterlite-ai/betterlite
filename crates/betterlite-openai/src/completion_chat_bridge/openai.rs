@@ -8,7 +8,9 @@ use super::reasoning::Reasoning;
 use crate::chat::ChatRequest;
 use crate::chat::deployment::ChatDeployment;
 use crate::openai_base_config::{CatalogCapabilities, Object};
-use crate::reasoning_models::{DropParams, ReasoningPolicy, gpt_5, o_series, select_policy};
+use crate::reasoning_models::{
+    DropParams, ReasoningError, ReasoningPolicy, gpt_5, o_series, select_policy,
+};
 use crate::text_completion_execution::catalog::CompletionCatalog;
 use crate::text_completion_request::CompletionRequest;
 
@@ -47,20 +49,7 @@ where
 {
     let hint = request.passthrough.shift_remove("base_model");
     let base = hint.as_ref().and_then(Value::as_str);
-    // The deployment's config lists the hint's parameters too, with the hint read as given.
-    let reasoned = reasoning_params(config, config.model).await;
-    let hinted = match base {
-        Some(name) if reasoned.is_some() => reasoning_params(config, name).await,
-        Some(name) => supports(Some(name)),
-        None => None,
-    };
-    let native = reasoned.unwrap_or_else(|| supports(None).unwrap_or_default());
-    let mut accepted = native.clone();
-    for listed in hinted.into_iter().flatten() {
-        if !accepted.contains(&listed) {
-            accepted.push(listed);
-        }
-    }
+    let (native, accepted) = parameter_lists(config, base, &supports).await;
     if request.passthrough.shift_remove("logprobs").is_some() {
         request.logprobs = Some(true);
     }
@@ -140,6 +129,31 @@ fn validate(
     Ok(validated.standard.into_iter().collect())
 }
 
+// The deployment's config lists the hint's parameters too, with the hint read as given.
+async fn parameter_lists<Supports>(
+    config: &Reasoning<'_>,
+    base: Option<&str>,
+    supports: &Supports,
+) -> (Vec<String>, Vec<String>)
+where
+    Supports: Fn(Option<&str>) -> Option<Vec<String>>,
+{
+    let reasoned = reasoning_params(config, config.model).await;
+    let hinted = match base {
+        Some(name) if reasoned.is_some() => reasoning_params(config, name).await,
+        Some(name) => supports(Some(name)),
+        None => None,
+    };
+    let native = reasoned.unwrap_or_else(|| supports(None).unwrap_or_default());
+    let mut accepted = native.clone();
+    for listed in hinted.into_iter().flatten() {
+        if !accepted.contains(&listed) {
+            accepted.push(listed);
+        }
+    }
+    (native, accepted)
+}
+
 // OpenAI's O-series and GPT-5 configs read capabilities through the live, alias-expanded catalog.
 async fn reasoning_params(config: &Reasoning<'_>, model: &str) -> Option<Vec<String>> {
     let mut flags = &config.flags;
@@ -163,44 +177,54 @@ async fn mapped_fields(
     native: &[String],
     policy: &ParameterPolicy,
 ) -> Result<Object, ParameterError> {
-    let mut mapped = Object::new();
     let drop_params = DropParams {
         global: false,
         request: policy.drop_params,
     };
-    let mut flags = &config.flags;
-    let outcome = match select_policy(config.model, &config.catalog) {
-        ReasoningPolicy::OSeries => {
-            let mut resolver = flags;
-            let mut mapping = o_series::Mapping {
-                model: config.model,
-                non_default_params: &mut input,
-                optional_params: &mut mapped,
-                drop_params,
-                catalog: &config.catalog,
-            };
-            o_series::map_params(&mut flags, &mut resolver, &mut mapping).await
-        }
-        ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search => {
-            let mut mapping = gpt_5::Mapping {
-                model: config.model,
-                non_default_params: &mut input,
-                optional_params: &mut mapped,
-                drop_params,
-                catalog: &config.catalog,
-            };
-            gpt_5::map_params(&mut flags, &mut mapping).await
-        }
-        ReasoningPolicy::Audio | ReasoningPolicy::Base => Ok(()),
-    };
-    outcome.map_err(|error| ParameterError::Unsupported {
-        model: config.model.to_owned(),
-        names: vec![error.to_string()],
-    })?;
+    let mut mapped = reasoning_map(config, &mut input, drop_params)
+        .await
+        .map_err(|error| ParameterError::Unsupported {
+            model: config.model.to_owned(),
+            names: vec![error.to_string()],
+        })?;
     for (name, value) in input {
         if native.contains(&name) || policy.allowed_openai_params.contains(&name) {
             mapped.entry(name).or_insert(value);
         }
+    }
+    Ok(mapped)
+}
+
+async fn reasoning_map(
+    config: &Reasoning<'_>,
+    input: &mut Object,
+    drop_params: DropParams,
+) -> Result<Object, ReasoningError> {
+    let mut mapped = Object::new();
+    let mut flags = &config.flags;
+    match select_policy(config.model, &config.catalog) {
+        ReasoningPolicy::OSeries => {
+            let mut resolver = flags;
+            let mut mapping = o_series::Mapping {
+                model: config.model,
+                non_default_params: input,
+                optional_params: &mut mapped,
+                drop_params,
+                catalog: &config.catalog,
+            };
+            o_series::map_params(&mut flags, &mut resolver, &mut mapping).await?;
+        }
+        ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search => {
+            let mut mapping = gpt_5::Mapping {
+                model: config.model,
+                non_default_params: input,
+                optional_params: &mut mapped,
+                drop_params,
+                catalog: &config.catalog,
+            };
+            gpt_5::map_params(&mut flags, &mut mapping).await?;
+        }
+        ReasoningPolicy::Audio | ReasoningPolicy::Base => {}
     }
     Ok(mapped)
 }

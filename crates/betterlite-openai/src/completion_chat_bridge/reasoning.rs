@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
@@ -141,11 +142,9 @@ impl<'catalog> Capabilities<'catalog> {
         let mut names = IndexSet::new();
         if let Some(source) = self.source.filter(|source| !source.entries.is_empty()) {
             names.extend(source.entries.keys().cloned());
-            for row in source.entries.values() {
-                if let Ok(Aliases { aliases }) = serde_json::from_str(row.get()) {
-                    names.extend(aliases);
-                }
-            }
+            let rows = source.entries.values();
+            let declared = rows.filter_map(|row| serde_json::from_str::<Aliases>(row.get()).ok());
+            names.extend(declared.flat_map(|row| row.aliases));
         } else {
             names.extend(self.catalog.lookup.keys().cloned());
         }
@@ -220,28 +219,35 @@ impl ProviderResolution for &Capabilities<'_> {
 }
 
 impl ReasoningCapabilities for &Capabilities<'_> {
-    async fn supports_factory(&mut self, request: &CapabilityRequest<'_>, key: &str) -> bool {
-        self.flag(&self.lookup_name(request), key) == Some(true)
-    }
-
-    async fn declared_value_factory(
+    fn supports_factory(
         &mut self,
         request: &CapabilityRequest<'_>,
         key: &str,
-    ) -> Option<String> {
-        self.declared(&self.lookup_name(request), |entry| {
+    ) -> impl Future<Output = bool> + Send {
+        ready(self.flag(&self.lookup_name(request), key) == Some(true))
+    }
+
+    fn declared_value_factory(
+        &mut self,
+        request: &CapabilityRequest<'_>,
+        key: &str,
+    ) -> impl Future<Output = Option<String>> + Send {
+        let declared = self.declared(&self.lookup_name(request), |entry| {
             entry.fields.metadata.default_reasoning_effort
-        })
-        .filter(|_| key == "default_reasoning_effort")
-        .map(|level| effort_wire_name(level).to_owned())
+        });
+        ready(
+            declared
+                .filter(|_| key == "default_reasoning_effort")
+                .map(|level| effort_wire_name(level).to_owned()),
+        )
     }
 
-    async fn is_explicitly_disabled_factory(
+    fn is_explicitly_disabled_factory(
         &mut self,
         request: &CapabilityRequest<'_>,
         key: &str,
-    ) -> bool {
-        self.flag(&self.lookup_name(request), key) == Some(false)
+    ) -> impl Future<Output = bool> + Send {
+        ready(self.flag(&self.lookup_name(request), key) == Some(false))
     }
 
     async fn supports_response_schema(&mut self, request: &CapabilityRequest<'_>) -> bool {
