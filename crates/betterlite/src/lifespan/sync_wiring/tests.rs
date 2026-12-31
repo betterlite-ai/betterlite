@@ -67,6 +67,7 @@ use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingUpdate, values};
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::state::shared::StrategiesSlot;
 use betterlite_server_management::jobs::ptu::PtuRollupRegistration;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -318,6 +319,7 @@ struct Base {
 
 struct Registries {
     router: Arc<RouterHandle>,
+    strategies: StrategiesSlot,
     mcp: Arc<McpRegistry>,
     callbacks: Arc<RwLock<CallbackRegistry>>,
     credentials: Arc<CredentialRegistry>,
@@ -347,6 +349,7 @@ impl World {
             config_params: &self.config_params,
             object_sync: &self.object_sync,
             router: &self.registries.router,
+            strategies: &self.registries.strategies,
             lookups: &self.base.lookups,
             callbacks: &self.registries.callbacks,
             credentials: &self.registries.credentials,
@@ -468,6 +471,7 @@ fn registries() -> Registries {
     let cleanup_job: JobFn = Arc::new(|| -> BoxFuture<'static, ()> { Box::pin(async {}) });
     Registries {
         router: Arc::new(RouterHandle::default()),
+        strategies: Arc::default(),
         mcp: mcp_registry(&loaded_config("{}")),
         callbacks: Arc::new(RwLock::new(CallbackRegistry::new(8_usize))),
         credentials: Arc::new(CredentialRegistry::default()),
@@ -646,6 +650,7 @@ async fn overlay_object_sync_and_deployment_sync_share_one_state_and_environment
     let inputs = world.deployment();
     let ports = sync_ports(&inputs);
     let data = reconcile_data(&inputs);
+    assert_eq!(Arc::strong_count(&world.registries.strategies), 2);
     assert!(Arc::ptr_eq(&ports.overlay, &world.overlay.state));
     assert!(Arc::ptr_eq(&ports.config, &world.overlay.port));
     assert!(Arc::ptr_eq(
