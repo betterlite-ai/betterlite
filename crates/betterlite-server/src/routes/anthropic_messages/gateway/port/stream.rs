@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream;
-use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
+use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_native_stream::registry::StreamRegistry;
 use betterlite_core::api::messages_native_stream::{
     ClientRelay, MessagesChunkSource, RelayConfigError, RelayLimits,
@@ -25,6 +25,7 @@ use super::super::host::GatewayHost;
 use super::super::stream_logging::{GatewayStreamSeams, StreamLog};
 use super::{NativeRequest, PortError};
 use crate::app::inference::failure_logging::FailureExit;
+use crate::routes::anthropic_messages::raised;
 
 pub(in super::super) struct StreamServices {
     pub(in super::super) failure: Arc<FailureExit>,
@@ -40,10 +41,7 @@ impl NativeRequest {
         superseded: Arc<AtomicBool>,
     ) -> Self {
         let streams = parts
-            .polyfill
-            .as_ref()
-            .ok()
-            .and_then(|polyfill| polyfill.logging.as_ref())
+            .bridge_logging()
             .map(|wiring| Arc::clone(&wiring.streams));
         Self {
             host,
@@ -116,16 +114,7 @@ impl MessagesExecuteStream for HostSseStream {
                 .map_err(Arc::unwrap_or_clone),
             Self::Unlogged(source) => source.next_chunk().await,
         };
-        next.map_err(|error| {
-            MessagesExecuteError::Raised(Box::new(RaisedException {
-                class: error.kind,
-                message: error.message,
-                status: Some(500_u16),
-                kind: None,
-                param: None,
-                code: None,
-            }))
-        })
+        next.map_err(|error| raised(&error.kind, error.message, Some(500_u16)))
     }
 }
 

@@ -116,23 +116,26 @@ impl GatewayParts {
         state: &Arc<Mutex<LoggingState>>,
         error: &MessagesCallError,
     ) {
-        if let Ok(polyfill) = &self.polyfill
-            && let Some(logging) = &polyfill.logging
+        let Some(logging) = self.bridge_logging() else {
+            return;
+        };
+        let exception = if let MessagesCallError::Context(context) = error {
+            failure_facts(CONTEXT_CLASS, context.message.clone(), Some(context.status))
+        } else if let MessagesCallError::Call(failure) = error
+            && let Some(class) = &failure.error_type
+            && class.starts_with(char::is_uppercase)
         {
-            logging.log_failure(state, message_exception(error)).await;
-        }
+            failure_facts(class, failure.message.clone(), failure.status)
+        } else {
+            call_exception(&error.to_string(), Some(error.status()), &[])
+        };
+        logging.log_failure(state, exception).await;
     }
-}
 
-fn message_exception(error: &MessagesCallError) -> ExceptionFacts {
-    if let MessagesCallError::Context(context) = error {
-        return failure_facts(CONTEXT_CLASS, context.message.clone(), Some(context.status));
+    pub(in super::super) fn bridge_logging(&self) -> Option<&BridgeLogging> {
+        self.polyfill
+            .as_ref()
+            .ok()
+            .and_then(|polyfill| polyfill.logging.as_ref())
     }
-    if let MessagesCallError::Call(failure) = error
-        && let Some(class) = &failure.error_type
-        && class.starts_with(char::is_uppercase)
-    {
-        return failure_facts(class, failure.message.clone(), failure.status);
-    }
-    call_exception(&error.to_string(), Some(error.status()), &[])
 }

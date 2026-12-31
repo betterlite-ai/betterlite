@@ -7,17 +7,21 @@ use axum::body::to_bytes;
 use axum::http::{Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
+use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
+use betterlite_http::error::HttpError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_generic::ports::MessagesLog;
 use futures_util::StreamExt as _;
+use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
 use super::super::GatewayRouterMessages;
+use super::super::port::stream::host_stream;
 use super::bridge_log::{fixture, streamed, summary_fixture};
 use super::{
     COMPLETION, GatewayMessagesDispatch, answer_of, answering, anthropic_config, anthropic_request,
@@ -33,6 +37,7 @@ use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::state_for;
+use crate::sse_data_generator::types::FailureType;
 
 const ANTHROPIC_ERROR: &str =
     r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad input"}}"#;
@@ -163,6 +168,10 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
         panic!("the attached client missed the upstream error");
     };
     assert_eq!(error.status_code, Some(500));
+    assert_eq!(
+        error.error_type,
+        FailureType::Text("InternalServerError".to_owned())
+    );
     runtime.worker.flush().await;
     assert_eq!(runtime.worker.stats().accepted, 1);
     upstream.finish().unwrap();
@@ -174,6 +183,19 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
     let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
     let information = &details["standard_logging_object"]["error_information"];
     assert_eq!(information["error_class"], "InternalServerError");
+}
+
+#[tokio::test]
+async fn gateway_failure_log_a_stream_without_state_keeps_the_read_error() {
+    let reads = stream::iter([Err(HttpError::Timeout)]).boxed();
+    let mut body = host_stream(reads, None);
+    let MessagesExecuteError::Raised(error) = body.next_chunk().await.unwrap_err() else {
+        panic!("expected the native stream's read exception");
+    };
+    assert_eq!(error.class, "InternalServerError");
+    assert_eq!(error.message, HttpError::Timeout.to_string());
+    assert_eq!(error.status, Some(500));
+    assert_eq!((error.kind, error.param, error.code), (None, None, None));
 }
 
 #[rstest]
