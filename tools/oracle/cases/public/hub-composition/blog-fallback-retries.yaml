@@ -1,0 +1,18 @@
+# A fallback is not cached: the first GET gets a 503 and answers the bundled posts, and the second GET fetches again and answers the feed's post.
+name: public-hub-composition-blog-fallback-retries
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    blog_posts_url: "{{upstream}}/blog/rss.xml"
+env: {}
+upstream:
+  - {status: 503, headers: {content-type: text/plain}, body: unavailable}
+  - status: 200
+    headers: {content-type: application/rss+xml}
+    body: {body_kind: bytes, fixture: public/hub-composition/feed.xml, content_type: application/rss+xml}
+steps:
+  - request: {method: GET, path: /public/litellm_blog_posts, headers: {}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /public/litellm_blog_posts, headers: {}, body: null}
+    compare: *same

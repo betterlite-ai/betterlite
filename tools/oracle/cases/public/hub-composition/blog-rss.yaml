@@ -1,0 +1,18 @@
+# blog_posts_url points at the mock feed: the item without a link is skipped and only the first valid item comes back, with its pubDate as YYYY-MM-DD.
+name: public-hub-composition-blog-rss
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    blog_posts_url: "{{upstream}}/blog/rss.xml"
+env: {}
+request: {method: GET, path: /public/litellm_blog_posts, headers: {}, body: null}
+upstream:
+  - status: 200
+    headers: {content-type: application/rss+xml}
+    body: {body_kind: bytes, fixture: public/hub-composition/feed.xml, content_type: application/rss+xml}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
