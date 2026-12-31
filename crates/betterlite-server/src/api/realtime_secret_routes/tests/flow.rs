@@ -62,6 +62,7 @@ fn served_models(port: u16) -> Config {
   - model_name: {DEFAULT_TRANSCRIPTION_MODEL}
     litellm_params:
       model: openai/gpt-4o-transcribe
+      extra_headers: {{X-Tenant: default-speech}}
       api_key: upstream-key
       api_base: http://127.0.0.1:{port}
 "
@@ -413,7 +414,12 @@ async fn transcription_empty_model_uses_the_default() {
         ("200 OK", r#"{"client_secret":{"value":"eph_w"}}"#),
     )
     .await;
-    assert!(exchange.head.to_lowercase().contains("x-tenant: speech"));
+    assert!(
+        exchange
+            .head
+            .to_lowercase()
+            .contains("x-tenant: default-speech")
+    );
     let sent: Json = serde_json::from_str(&exchange.sent).unwrap();
     assert_eq!(at(&sent, &["model"]), &Json::Null);
     assert_eq!(
