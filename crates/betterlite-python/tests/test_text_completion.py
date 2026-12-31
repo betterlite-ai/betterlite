@@ -40,6 +40,7 @@ BAD_KEY: Final = "bad-key"
 TEXT_MODEL: Final = "gpt-3.5-turbo-instruct"
 CHAT_MODEL: Final = "gpt-4o"
 TEXT_PROVIDER: Final = "text-completion-openai"
+NAME_FIELDS: Final = ("additional_drop_params", "allowed_openai_params")
 API_BASE_PATH: Final = "/v1"
 TEXT_PATH: Final = "/v1/completions"
 CHAT_PATH: Final = "/v1/chat/completions"
@@ -699,6 +700,8 @@ class TextCall(StreamOptions, total=False):
     model: str | None
     api_base: str
     api_key: str
+
+class CollectionCall(TextCall, total=False):
     provider_specific_header: list[JsonValue]
     timeout: str
 
@@ -722,15 +725,15 @@ def test_text_stream_drop(policy_server: TextServer, *, asynchronous: bool) -> N
 
 # each scope charges its provider, header name and value, matched or not
 def raw_items(kind: str, *, by_count: bool, over: bool) -> list[JsonValue]:
-    if kind.endswith("_params"):
+    if kind in NAME_FIELDS:
         return ["x"] * (257 if over else 256) if by_count else ["x" * (65_537 if over else 65_536)]
     width = 1 if by_count else 65_536 - 2 * (len(kind) + len("x-scope")) - len("end")
     values = ["x" * width] * ((256 if over else 255) if by_count else 1)
     values.append("ends" if over and not by_count else "end")
     return [{"custom_llm_provider": kind, "extra_headers": {"x-scope": text}} for text in values]
 
-def raw_call(url: str, kind: str, *, by_count: bool, over: bool) -> TextCall:
-    call: TextCall = {"model": TEXT_MODEL, "api_key": GOOD_KEY, "api_base": url}
+def raw_call(url: str, kind: str, *, by_count: bool, over: bool) -> CollectionCall:
+    call: CollectionCall = {"model": TEXT_MODEL, "api_key": GOOD_KEY, "api_base": url}
     items = raw_items(kind, by_count=by_count, over=over)
     if kind == "additional_drop_params":
         call["additional_drop_params"] = items
@@ -740,9 +743,7 @@ def raw_call(url: str, kind: str, *, by_count: bool, over: bool) -> TextCall:
         call["provider_specific_header"] = items
     return call
 
-@pytest.mark.parametrize(
-    "kind", ["additional_drop_params", "allowed_openai_params", "fireworks_ai", TEXT_PROVIDER],
-)
+@pytest.mark.parametrize("kind", [*NAME_FIELDS, "fireworks_ai", TEXT_PROVIDER])
 @pytest.mark.parametrize("by_count", [True, False])
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_raw_text_collections(
@@ -754,7 +755,7 @@ def test_raw_text_collections(
     refused = raw_call(policy_server.url, kind, by_count=by_count, over=True)
     # The collection error must precede TextCallWire's error on the invalid timeout.
     refused["timeout"] = "soon"
-    field = kind if kind.endswith("_params") else "provider_specific_header"
+    field = kind if kind in NAME_FIELDS else "provider_specific_header"
     with pytest.raises(BadRequestError, match=field) as raised:
         direct_call(refused, asynchronous=asynchronous)
     assert raised.value.status_code == BAD_REQUEST
