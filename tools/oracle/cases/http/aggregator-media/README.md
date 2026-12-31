@@ -31,5 +31,9 @@ Edits compare the deployment name, group, retry and fallback counts, plus
 `llm_provider-x-litellm-response-cost` and both names for the remaining
 request count. The starry night edit reports 0.0387243 from usage even
 when the upstream header says 0.25. Omitting the usage cost makes both
-cost headers read 0.25. Only the local creation timestamp and the wording
-of error messages are excluded from body comparisons.
+cost headers read 0.25. Each scenario ends with one image and no upstream
+price. The gateway then uses the selected deployment's
+`litellm_params.output_cost_per_image` rate of 0.16.
+
+Only the local creation timestamp and the wording of error messages are
+excluded from body comparisons.

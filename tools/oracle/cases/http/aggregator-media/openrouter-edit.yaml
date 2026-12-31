@@ -263,8 +263,14 @@ steps:
             completion_tokens_details: {image_tokens: 1290}
     capture: [{name: deployment_price_image, pointer: /body/data/0/b64_json}]
     compare:
-      headers: [content-type, x-litellm-response-cost, llm_provider-x-litellm-response-cost, x-litellm-model-name, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
-      headers_present: [content-type, x-litellm-response-cost, x-litellm-model-name, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+      headers: *edit_headers
+      headers_present:
+        - content-type
+        - x-litellm-response-cost
+        - x-litellm-model-name
+        - x-litellm-model-group
+        - x-litellm-attempted-retries
+        - x-litellm-attempted-fallbacks
       upstream_headers: [authorization, content-type]
       body: whole
       ignore:

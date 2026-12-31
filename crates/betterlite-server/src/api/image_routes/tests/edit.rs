@@ -1,11 +1,11 @@
-use axum::Extension;
+use axum::http::header::AUTHORIZATION;
 use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 
 use super::*;
-use crate::server::shared_state::shared;
-use crate::state::ServerState;
+use crate::app::inference::chat_stream::tests::booted;
+use crate::proxy_router::tests::router_over;
 
 #[tokio::test]
 async fn image_edit_form() {
@@ -339,50 +339,53 @@ fn assert_openrouter_headers(headers: &HeaderMap, edit: bool, price: &str) {
     }
 }
 
-fn priced_router(base: &str, params: &str, info: &str) -> Router {
-    let config = load(&format!(
+async fn priced_router(base: &str, registered: Option<&str>) -> Router {
+    let params = if registered.is_none() {
+        ", output_cost_per_image: 0.16"
+    } else {
+        ""
+    };
+    let yaml = format!(
         r#"model_list:
   - model_name: other-image
     litellm_params: {{model: openrouter/google/gemini-2.5-flash-image, api_base: "{base}", api_key: sk-other, output_cost_per_image: 0.53}}
     model_info: {{id: other}}
   - model_name: openrouter-image
     litellm_params: {{model: openrouter/google/gemini-2.5-flash-image, api_base: "{base}", api_key: sk-upstream{params}}}
-    model_info: {{id: selected{info}}}
+    model_info: {{id: selected}}
 general_settings: {{master_key: sk-test}}
 router_settings: {{num_retries: 0}}
 "#
-    ));
-    let calls = executor(&config);
-    let services = shared(
-        Arc::clone(&calls.model_cost),
-        calls.client.clone(),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    let fixture = Fixture::new(&config, Arc::clone(&calls));
-    let server = ServerState::new(&config, calls, Arc::new(services));
-    fixture.router.layer(Extension(Arc::new(server)))
+    );
+    let (app, server) = booted(&yaml).await;
+    if let Some(rows) = registered {
+        let entries = serde_json::from_str(rows).unwrap();
+        let router = router_over(&server.config, entries);
+        assert!(server.shared.router_views.handle.install(router));
+    }
+    app
 }
 
-const IMAGE_RATE: &str = ", output_cost_per_image: 0.16";
+const REGISTERED_PRICES: &str = r#"[
+    {"model_name":"other-image","litellm_params":{"model":"openrouter/google/gemini-2.5-flash-image"},
+     "model_info":{"id":"other","output_cost_per_image":0.53}},
+    {"model_name":"openrouter-image","litellm_params":{"model":"openrouter/google/gemini-2.5-flash-image"},
+     "model_info":{"id":"selected","output_cost_per_image":0.16}}
+]"#;
 
 #[rstest]
-#[case::generation(false, "", IMAGE_RATE)]
-#[case::edit(true, "", IMAGE_RATE)]
-#[case::generation_params(false, IMAGE_RATE, "")]
-#[case::edit_params(true, IMAGE_RATE, "")]
+#[case::generation(false, Some(REGISTERED_PRICES))]
+#[case::edit(true, Some(REGISTERED_PRICES))]
+#[case::generation_params(false, None)]
+#[case::edit_params(true, None)]
 #[tokio::test]
-async fn unpriced_image_uses_model_rate(
-    #[case] edit: bool,
-    #[case] params: &str,
-    #[case] info: &str,
-) {
+async fn unpriced_image_uses_model_rate(#[case] edit: bool, #[case] registered: Option<&str>) {
     let headers = [("content-type", "application/json")];
     let reply = http_reply("200 OK", &headers, HEADER_PRICED);
     let serving = serve(reply, Duration::ZERO).unwrap();
     let base = format!("http://{}/api/v1", serving.address);
-    let router = priced_router(&base, params, info);
-    let request = if edit {
+    let router = priced_router(&base, registered).await;
+    let mut request = if edit {
         let parts = [
             ("model", None, "openrouter-image"),
             ("prompt", None, "paint"),
@@ -395,8 +398,11 @@ async fn unpriced_image_uses_model_rate(
             r#"{"model":"openrouter-image","prompt":"paint"}"#,
         )
     };
+    request
+        .headers_mut()
+        .insert(AUTHORIZATION, HeaderValue::from_static("Bearer sk-test"));
     let answered = answer(router.oneshot(request).await.unwrap()).await;
-    assert_eq!(answered.status, 200);
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
     serving.finish().unwrap();
     assert_eq!(answered.headers["x-litellm-model-id"], "selected");
     assert_eq!(answered.headers["x-litellm-response-cost"], "0.16");
