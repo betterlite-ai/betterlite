@@ -6,7 +6,7 @@ use betterlite_core::api::fine_tuning_read::FineTuningReadError;
 use betterlite_models::decisions::{Extra, Json};
 use thiserror::Error;
 
-use super::error::{FineTuningDispatchError, ResponseOrigin};
+use super::error::{FineTuningDispatchError, ResponseOrigin, WireResponse};
 use super::provider_error::error_message;
 
 const EXCEPTION: &str = "Exception";
@@ -52,7 +52,7 @@ pub struct RaisedClass {
 #[derive(Debug, Clone)]
 pub struct ClassResponse {
     pub body: Json,
-    pub content: Option<Box<[u8]>>,
+    pub wire: Option<Box<WireResponse>>,
     pub headers: BTreeMap<String, String>,
     // The provider and model when the exception names them.
     pub llm_provider: Option<String>,
@@ -66,10 +66,10 @@ impl ClassResponse {
         let (None, Json::Object(fields)) = (&self.llm_provider, &self.body) else {
             return None;
         };
-        if let Some(Json::Object(error)) = fields.get("error") {
-            return Some(error);
-        }
-        Some(fields)
+        let Json::Object(error) = fields.get("error").unwrap_or(&self.body) else {
+            return None;
+        };
+        Some(error)
     }
 }
 
@@ -101,7 +101,7 @@ const fn plain(class: &'static str, message: String) -> FailureView {
 fn unsupported(provider: &str, message: String) -> FailureView {
     let response = ClassResponse {
         body: Json::Text(UNSUPPORTED_BODY.to_owned()),
-        content: None,
+        wire: None,
         headers: BTreeMap::new(),
         llm_provider: Some(provider.to_owned()),
         model: Some(UNSUPPORTED_MODEL.to_owned()),
@@ -158,9 +158,9 @@ pub fn dispatch_view(error: &FineTuningDispatchError) -> FailureView {
             origin,
             status,
             body,
-            content,
+            wire,
             headers,
-        } => provider_failure(*origin, *status, body, content, headers),
+        } => provider_failure(*origin, *status, body, wire, headers),
         FineTuningDispatchError::MissingAzureBase => {
             FailureView::ValueError(AZURE_BASE_MESSAGE.to_owned())
         }
@@ -185,7 +185,7 @@ fn provider_failure(
     origin: ResponseOrigin,
     status: u16,
     body: &Json,
-    content: &[u8],
+    wire: &WireResponse,
     headers: &BTreeMap<String, String>,
 ) -> FailureView {
     let (class, llm_provider) = match origin {
@@ -203,7 +203,7 @@ fn provider_failure(
         status: Some(status),
         response: Some(ClassResponse {
             body: body.clone(),
-            content: Some(Box::from(content)),
+            wire: Some(Box::new(wire.clone())),
             headers: headers.clone(),
             llm_provider,
             model: None,

@@ -12,7 +12,7 @@ use betterlite_core::api::fine_tuning_create::{
     FineTuningCreateDispatch as _, FineTuningCreateTarget, VertexCreateCall,
 };
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -29,6 +29,7 @@ use betterlite_vertex::token_cache::key::CredentialKey;
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use betterlite_vertex::token_cache::state::TokenState;
 use betterlite_vertex::vertex_fine_tuning::execution::{TuningExecutionError, TuningTransport};
+use http::Method;
 use http::header::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::SecretString;
@@ -36,10 +37,12 @@ use serde_json::Number;
 use url::Url;
 
 use super::super::failure::{ClassResponse, FailureView, dispatch_view};
-use super::super::provider_error::{provider_error, response_headers};
+use super::super::provider_error::{masked_content, provider_error, response_headers};
 use super::dispatch::{client, request_header};
 use super::{body_of, data, field, openai_timeout};
-use crate::api::fine_tuning_dispatch::error::{FineTuningDispatchError, ResponseOrigin};
+use crate::api::fine_tuning_dispatch::error::{
+    FineTuningDispatchError, ResponseOrigin, WireResponse,
+};
 use crate::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
 use crate::api::fine_tuning_dispatch::vertex::{VertexTuning, adapter_size};
 
@@ -273,12 +276,14 @@ async fn vertex_provider_error_preserves_status_body_and_headers(
         status,
         body,
         headers,
-        ..
+        wire,
     } = error
     else {
         panic!("a failed POST must preserve the provider response");
     };
     assert_eq!(status, expected);
+    assert_eq!(wire.url, TUNING_URL);
+    assert_eq!(wire.method, "POST");
     assert_eq!(headers.get("set-cookie").unwrap(), "REDACTED");
     assert_eq!(headers.get("x-debug").unwrap(), "one, two");
     assert_eq!(body, body_of(body_text.as_bytes()));
@@ -387,7 +392,7 @@ fn vertex_sdk_fields_keep_flat_bodies_and_ignore_non_objects() {
     let fields = body_of(br#"{"message":"try later"}"#);
     let mut response = ClassResponse {
         body: fields.clone(),
-        content: None,
+        wire: None,
         headers: BTreeMap::new(),
         llm_provider: Some("vertex_ai".to_owned()),
         model: None,
@@ -395,12 +400,16 @@ fn vertex_sdk_fields_keep_flat_bodies_and_ignore_non_objects() {
     assert_eq!(response.sdk_fields(), None);
     response.llm_provider = None;
     assert_eq!(Json::Object(response.sdk_fields().unwrap().clone()), fields);
+    response.body = body_of(br#"{"error":"slow down","param":"ignored"}"#);
+    assert_eq!(response.sdk_fields(), None);
     response.body = Json::Text("try later".to_owned());
     assert_eq!(response.sdk_fields(), None);
 }
 
 #[rstest]
 #[case::text("https://vertex.test/?key=private-value&retry=1")]
+#[case::quoted(r#"https://vertex.test/?key="private-value"&retry=1"#)]
+#[case::escaped(r#"{"error":{"message":"https://vertex.test/?key=\"private-value\"&retry=1"},"links":["?key\u003dprivate-value"]}"#)]
 #[case::json(r#"{"error":{"message":"https://vertex.test/?key=private-value&retry=1"},"links":["?key=private-value"]}"#)]
 fn vertex_http_error_masks_keys_before_dispatch(#[case] text: &str) {
     let response = UpstreamResponse {
@@ -408,7 +417,7 @@ fn vertex_http_error_masks_keys_before_dispatch(#[case] text: &str) {
         body: text.as_bytes().to_vec(),
         headers: HeaderMap::new(),
     };
-    let error = provider_error(&response, ResponseOrigin::Vertex);
+    let error = provider_error(&response, ResponseOrigin::Vertex, WireResponse::default());
     assert!(!format!("{error:?}").contains("private-value"));
     let FailureView::Class(raised) = dispatch_view(&error) else {
         panic!("a Vertex HTTP error carries a status");
@@ -418,4 +427,29 @@ fn vertex_http_error_masks_keys_before_dispatch(#[case] text: &str) {
         "https://vertex.test/?key=[REDACTED_API_KEY]&retry=1"
     );
     assert_eq!(raised.status, Some(503));
+    let bytes = raised.response.unwrap().wire.unwrap().bytes;
+    assert!(!String::from_utf8(bytes).unwrap().contains("private-value"));
+}
+
+#[test]
+fn vertex_wire_request_omits_userinfo_fragment_and_sensitive_query_values() {
+    let request = OutboundRequest {
+        method: Method::POST,
+        url: Url::parse("https://user:pass@vertex.test:8443/path?key=first&retry=1&key=second&access%5Ftoken=token-value#private").unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Empty,
+        deadline: Duration::ZERO,
+    };
+    let wire = WireResponse::from(&request);
+    assert_eq!(
+        wire.url,
+        "https://vertex.test:8443/path?key=[REDACTED_API_KEY]&retry=1&key=[REDACTED_API_KEY]&access%5Ftoken=REDACTED"
+    );
+}
+
+#[test]
+fn vertex_unmodified_error_content_keeps_binary_data() {
+    let body = b"invalid byte: \xff";
+    assert_eq!(masked_content(body).as_slice(), body);
 }

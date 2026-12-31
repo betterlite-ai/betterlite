@@ -23,7 +23,7 @@ use http::header::{HeaderMap, HeaderName, HeaderValue};
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::error::{FineTuningDispatchError, ResponseOrigin};
+use super::error::{FineTuningDispatchError, ResponseOrigin, WireResponse};
 use super::provider_error::{error_message, provider_error, response_headers};
 use super::requests::{WireCall, create_body, deadline, request_for};
 
@@ -825,7 +825,7 @@ fn error_provider_error_keeps_status_body_and_headers() {
         body: kept_body,
         headers: kept_headers,
         ..
-    } = provider_error(&response, ResponseOrigin::Sdk)
+    } = provider_error(&response, ResponseOrigin::Sdk, WireResponse::default())
     else {
         panic!("the provider error carries the answer");
     };
@@ -841,7 +841,7 @@ fn error_provider_error_keeps_status_body_and_headers() {
         Some("1")
     );
     assert_eq!(
-        provider_error(&response, ResponseOrigin::Sdk).to_string(),
+        provider_error(&response, ResponseOrigin::Sdk, WireResponse::default()).to_string(),
         "the provider answered with status 429"
     );
 }
@@ -854,7 +854,7 @@ fn error_provider_error_keeps_a_text_body() {
         body: b"oops".to_vec(),
     };
     let FineTuningDispatchError::Provider { status, body, .. } =
-        provider_error(&response, ResponseOrigin::Sdk)
+        provider_error(&response, ResponseOrigin::Sdk, WireResponse::default())
     else {
         panic!("the provider error carries the answer");
     };
@@ -871,7 +871,7 @@ fn error_provider_error_keeps_invalid_utf8_as_an_empty_text() {
         body: vec![0xff],
     };
     let FineTuningDispatchError::Provider { body, .. } =
-        provider_error(&response, ResponseOrigin::Sdk)
+        provider_error(&response, ResponseOrigin::Sdk, WireResponse::default())
     else {
         panic!("the provider error carries the answer");
     };

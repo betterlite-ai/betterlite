@@ -19,7 +19,7 @@ use jiff::tz::TimeZone;
 use secrecy::ExposeSecret as _;
 use tokio::sync::OnceCell;
 
-use super::error::{FineTuningDispatchError, ResponseOrigin};
+use super::error::{FineTuningDispatchError, ResponseOrigin, WireResponse};
 use super::provider_error::{masked_content, provider_error};
 use super::requests::deadline;
 
@@ -34,11 +34,12 @@ where
     Transport: TuningTransport,
 {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        let wire = WireResponse::from(&request);
         let mut response = self.transport.send(request).await?;
         if !(200..300).contains(&response.status) {
             let _first = self
                 .failure
-                .set(provider_error(&response, ResponseOrigin::Vertex));
+                .set(provider_error(&response, ResponseOrigin::Vertex, wire));
         } else if response.status != 200 {
             response.body = masked_content(&response.body);
         }

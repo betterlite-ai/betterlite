@@ -391,3 +391,37 @@ async fn dispatch_cancel_answers_the_azure_job() {
         "POST /openai/fine_tuning/jobs/ftjob-1/cancel?api-version=2025-02-01-preview HTTP/1.1"
     );
 }
+
+#[tokio::test]
+async fn dispatch_failed_list_preserves_the_outbound_method_and_paging() {
+    let serving = serve_job("429 Too Many Requests", ERROR_BODY);
+    let timeout = openai_timeout();
+    let key = SecretString::from("sk-test");
+    let call = OpenAiReadCall {
+        values: ReadValues {
+            is_async: true,
+            operation: ReadOperation::List {
+                after: Some("last job"),
+                limit: Some(3),
+            },
+            timeout: &timeout,
+            max_retries: None,
+        },
+        api_base: format!("http://{}/v1", serving.address),
+        api_key: Some(&key),
+        api_version: None,
+        organization: None,
+    };
+    let dispatch = WireDispatch { client: client() };
+    let error = dispatch.read(ReadTarget::OpenAi(call)).await.unwrap_err();
+    let FineTuningDispatchError::Provider { wire, .. } = error else {
+        panic!("the list failed without a provider response");
+    };
+    let path = "/v1/fine_tuning/jobs?after=last+job&limit=3";
+    assert_eq!(wire.url, format!("http://{}{path}", serving.address));
+    assert_eq!(wire.method, "GET");
+    assert_eq!(
+        serving.finish().unwrap().line,
+        format!("GET {path} HTTP/1.1")
+    );
+}

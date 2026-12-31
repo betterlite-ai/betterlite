@@ -3,4 +3,10 @@ deviations:
   - what: Fine-tuning provider exceptions redact credential-bearing response headers before logging or serialization.
     why: LiteLLM's masked HTTP status error retains response headers. A session cookie must never appear in a debug dump or native exception message.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L556-L605
+  - what: Vertex fine-tuning errors also mask key parameters in response.content, including decoded JSON strings.
+    why: LiteLLM retains the original response bytes. They can expose credentials even when the exception message is masked.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L568-L598
+  - what: Fine-tuning error request URLs omit user information and fragments and mask sensitive query parameters beyond key.
+    why: A credential in a configured URL must stay out of debug output and both request attributes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L558-L561
 kept_bugs: []

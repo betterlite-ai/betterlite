@@ -6,6 +6,7 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::error::FineTuneError;
 use betterlite_vertex::vertex_fine_tuning::execution::TuningExecutionError;
+use http::Method;
 use http::header::InvalidHeaderValue;
 use thiserror::Error;
 
@@ -14,6 +15,13 @@ use thiserror::Error;
 pub enum ResponseOrigin {
     Sdk,
     Vertex,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WireResponse {
+    pub method: Method,
+    pub url: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug, Error)]
@@ -49,7 +57,7 @@ pub enum FineTuningDispatchError {
         origin: ResponseOrigin,
         status: u16,
         body: Json,
-        content: Box<[u8]>,
+        wire: Box<WireResponse>,
         headers: BTreeMap<String, String>,
     },
     #[error("the provider request failed: {source}")]

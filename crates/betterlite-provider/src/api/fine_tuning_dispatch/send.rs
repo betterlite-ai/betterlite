@@ -9,7 +9,7 @@ use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::job::{FineTuneJob, decode_fine_tune_job};
 
-use super::error::{FineTuningDispatchError, ResponseOrigin};
+use super::error::{FineTuningDispatchError, ResponseOrigin, WireResponse};
 use super::provider_error::provider_error;
 use super::requests::{WireCall, cancel_call, read_call, request_for};
 use super::vertex::VertexTuning;
@@ -47,16 +47,13 @@ impl WireDispatch {
         integrations: Option<&[Json]>,
     ) -> Result<(UpstreamResponse, bool), FineTuningDispatchError> {
         let (request, is_azure) = request_for(call, integrations)?;
-        let response = accepted(self.send(request).await?)?;
-        Ok((response, is_azure))
+        let wire = WireResponse::from(&request);
+        let response = self.send(request).await?;
+        if (200..300).contains(&response.status) {
+            return Ok((response, is_azure));
+        }
+        Err(provider_error(&response, ResponseOrigin::Sdk, wire))
     }
-}
-
-fn accepted(response: UpstreamResponse) -> Result<UpstreamResponse, FineTuningDispatchError> {
-    if (200..300).contains(&response.status) {
-        return Ok(response);
-    }
-    Err(provider_error(&response, ResponseOrigin::Sdk))
 }
 
 // The create call's loose integrations list rides beside the core record, which only takes objects.
