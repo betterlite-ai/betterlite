@@ -105,18 +105,19 @@ impl OpenAiDefaults {
         explicit: Option<SecretString>,
         environment: &dyn EnvironmentLookup,
     ) -> Option<SecretString> {
-        explicit
-            .or_else(|| {
-                self.api_keys
-                    .iter()
-                    .find(|key| !key.expose_secret().is_empty())
-                    .cloned()
-            })
-            .or_else(|| {
-                environment
-                    .lookup("OPENAI_API_KEY")
-                    .filter(|value| !value.is_empty())
-                    .map(SecretString::from)
-            })
+        if explicit.is_some() {
+            return explicit;
+        }
+        if let Some(key) = self
+            .api_keys
+            .iter()
+            .find(|key| !key.expose_secret().is_empty())
+        {
+            return Some(key.clone());
+        }
+        environment
+            .lookup("OPENAI_API_KEY")
+            .filter(|value| !value.is_empty())
+            .map(SecretString::from)
     }
 }

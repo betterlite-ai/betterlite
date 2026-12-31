@@ -288,9 +288,11 @@ fn openai_chain_row_key_still_reads_both_bases_and_the_organization() {
 #[test]
 fn openai_chain_settings_stop_all_three_reads() {
     let vars = Variables::default();
+    let mut settings = defaults();
+    settings.api_keys.insert(0, SecretString::from(""));
     let resolved = resolved_with(
         "{model_name: g, litellm_params: {model: openai/m}}",
-        &defaults(),
+        &settings,
         None,
         &vars,
     );
@@ -366,10 +368,14 @@ fn openai_chain_provider_values_precede_fallbacks() {
 
 #[test]
 fn openai_chain_empty_answers_leave_the_key_and_organization_unset() {
-    let mut vars = Variables::default();
-    for name in ["OPENAI_API_KEY", "OPENAI_ORGANIZATION", "OPENAI_API_BASE"] {
-        vars.values.insert(name.to_owned(), String::new());
-    }
+    let vars = Variables {
+        asked: Mutex::default(),
+        values: BTreeMap::from([
+            ("OPENAI_API_KEY".to_owned(), String::new()),
+            ("OPENAI_ORGANIZATION".to_owned(), String::new()),
+            ("OPENAI_API_BASE".to_owned(), String::new()),
+        ]),
+    };
     let resolved = resolved_with(
         "{model_name: g, litellm_params: {model: openai/m}}",
         &OpenAiDefaults::default(),
