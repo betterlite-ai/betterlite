@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -14,6 +13,7 @@ use betterlite_config::sections::settings::{FieldSource, JsonValue, Section};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::{
     SecretLookup,
     ports::{OidcHttp, OidcHttpError, OidcRequest, OidcResponse},
@@ -28,7 +28,7 @@ use rstest::rstest;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{Receiver, channel};
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
 
 use super::super::listen;
@@ -193,13 +193,13 @@ async fn an_unrelated_write_forwards_the_reloaded_environment_header() {
 struct Stalled(Notify);
 
 impl OidcHttp for Stalled {
-    fn get(&self, request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        self.0.notify_one();
-        let (_send, wait) = sync_channel::<()>(1);
-        wait.recv_timeout(request.timeouts.read.min(Duration::from_secs(8)))
-            .unwrap_err();
-        Err(OidcHttpError::Request {
-            message: "deadline".to_owned(),
+    fn get(&self, request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            self.0.notify_one();
+            sleep(request.timeouts.read.min(Duration::from_secs(8))).await;
+            Err(OidcHttpError::Request {
+                message: "deadline".to_owned(),
+            })
         })
     }
 }

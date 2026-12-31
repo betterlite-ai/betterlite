@@ -21,25 +21,22 @@ pub struct LiveSecrets {
 }
 
 impl LiveSecrets {
-    // get_secret over a copy of the live map, so the guard is gone before the manager read awaits
-    pub async fn secret(&self, name: &str) -> Result<Option<SecretValue>, SecretLookupError> {
-        let environment = self.environment.lock().await.clone();
-        self.lookup.get_secret(&environment, name, None).await
-    }
-
     // get_secret_str, with an empty text read as unset
     pub async fn secret_str(&self, name: &str) -> Result<Option<SecretString>, SecretLookupError> {
+        let environment = self.environment.lock().await.clone();
         Ok(self
-            .secret(name)
+            .lookup
+            .get_secret_str(&environment, name, None)
             .await?
-            .and_then(SecretValue::into_text)
             .filter(|text| !text.expose_secret().is_empty()))
     }
 
     // get_secret_bool: a boolean as given, a text through text_to_bool
     pub async fn secret_bool(&self, name: &str) -> Result<Option<bool>, SecretLookupError> {
+        let environment = self.environment.lock().await.clone();
         Ok(self
-            .secret(name)
+            .lookup
+            .get_secret(&environment, name, None)
             .await?
             .as_ref()
             .and_then(SecretValue::as_bool))
@@ -60,8 +57,10 @@ impl LiveSecrets {
 
     // get_secret into a str slot, where a boolean is outside the type the slot takes
     pub async fn secret_text(&self, name: &str) -> Result<Option<SecretString>, SecretTextError> {
+        let environment = self.environment.lock().await.clone();
         let secret = self
-            .secret(name)
+            .lookup
+            .get_secret(&environment, name, None)
             .await
             .map_err(|source| SecretTextError::Lookup {
                 name: name.to_owned(),
@@ -78,10 +77,11 @@ impl LiveSecrets {
 
     // isinstance(get_secret(name), str): a text as written, an empty one included
     pub async fn secret_if_text(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+        let environment = self.environment.lock().await.clone();
         Ok(self
-            .secret(name)
+            .lookup
+            .get_secret_str(&environment, name, None)
             .await?
-            .and_then(SecretValue::into_text)
             .map(|text| text.expose_secret().to_owned()))
     }
 }

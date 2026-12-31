@@ -97,17 +97,18 @@ impl SecretLookup {
         }
     }
 
-    pub fn get_secret(
+    pub async fn get_secret(
         &self,
         env: &BTreeMap<String, String>,
         secret_name: &str,
         _default_value: Option<SecretValue>,
-    ) -> impl Future<Output = SecretResult> {
+    ) -> SecretResult {
         self.resolve(SecretRequest {
             source: ManagerSource::Live,
             env,
             name: secret_name,
         })
+        .await
     }
 
     pub async fn resolve(&self, request: SecretRequest<'_>) -> SecretResult {

@@ -7,6 +7,7 @@ use axum::body::Bytes;
 use axum::extract::Request;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::oidc::credential_dirs::resolve_oidc_file_path;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::{
     SecretLookup,
     ports::{OidcHttp, OidcHttpError, OidcRequest, OidcResponse, OidcTokenCache},
@@ -26,16 +27,18 @@ struct Deadline {
 }
 
 impl OidcHttp for Deadline {
-    fn get(&self, mut request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        let left = self
-            .end
-            .checked_duration_since(Instant::now())
-            .ok_or_else(|| OidcHttpError::Request {
-                message: "header lookup timed out".to_owned(),
-            })?;
-        request.timeouts.connect = request.timeouts.connect.min(left);
-        request.timeouts.read = request.timeouts.read.min(left);
-        self.source.get(request)
+    fn get(&self, mut request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            let left = self
+                .end
+                .checked_duration_since(Instant::now())
+                .ok_or_else(|| OidcHttpError::Request {
+                    message: "header lookup timed out".to_owned(),
+                })?;
+            request.timeouts.connect = request.timeouts.connect.min(left);
+            request.timeouts.read = request.timeouts.read.min(left);
+            self.source.get(request).await
+        })
     }
 }
 
