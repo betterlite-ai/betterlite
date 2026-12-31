@@ -9,6 +9,7 @@ use betterlite_router::auto_router_compression::routing::{
 };
 use betterlite_router::auto_router_compression::{Markers, policy_for_model};
 use betterlite_router::automatic_router_pipeline::HookCall;
+// ast-grep-ignore: no-long-names - B8231 exports the lookup under this name.
 use betterlite_server_base::registry_read_through::lookup::get_guardrail_with_read_through as read_guardrail;
 use betterlite_server_guardrails::guardrail_dispatch::live::LiveGuardrail;
 use betterlite_server_guardrails::guardrail_ports::read_through::RuntimeGuardrailLookup;

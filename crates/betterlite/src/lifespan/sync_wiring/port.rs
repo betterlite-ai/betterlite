@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::future::{Future, ready};
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 
@@ -27,14 +27,10 @@ impl DeploymentSyncPort for SyncPortAdapter {
 
     // clear_cache already holds MODEL_RECONCILE_LOCK, so the public wrapper would deadlock.
     fn add_deployment_locked(&self) -> Pin<Box<dyn Future<Output = ReconcileOutcome> + Send + '_>> {
-        Box::pin(async move {
-            let Some(database) = &self.database else {
-                return ReconcileOutcome::default();
-            };
-            self.sync
-                .add_deployment_locked(Some(database.client()))
-                .await
-        })
+        match &self.database {
+            Some(database) => Box::pin(self.sync.add_deployment_locked(Some(database.client()))),
+            None => Box::pin(ready(ReconcileOutcome::default())),
+        }
     }
 
     fn router_settings(&self) -> Option<RouterRuntimeSettings> {

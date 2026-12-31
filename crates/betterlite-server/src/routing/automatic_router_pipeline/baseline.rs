@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, Weak};
 
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
+use betterlite_models::model_registration::{
+    JsonObject, ModelCostEntries, ModelInfoLookup, ModelRegistry,
+};
+use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_predicates::kinds::deployment_tags;
 use betterlite_router::routing_baselines::baseline::{
@@ -81,7 +84,10 @@ async fn price(attempt: &Attempt<'_>, strategy: &ComplexityStrategy) -> Option<B
         .clone();
     let mut registry = ModelRegistry {
         model_cost,
-        ..ModelRegistry::default()
+        runtime_registered: ModelCostEntries::new(),
+        provider_sets: ProviderModelSets::default(),
+        keys: ModelCostKeys::default(),
+        live_replay: None,
     };
     let mut resolver = BaselineResolver {
         deployments: &attempt.snapshot.catalog.models,
