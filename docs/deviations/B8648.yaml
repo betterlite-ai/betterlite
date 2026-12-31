@@ -6,4 +6,10 @@ deviations:
   - what: The watsonx Orchestrate bearer tokens the A2A routes mint live in one bounded cache of 1024 entries built at mount, where LiteLLM's module dict grows without limit.
     why: Each distinct credential set adds an entry that LiteLLM never evicts, so a long running proxy leaks memory; B4807 already moved the dict into a bounded cache and this task picks its size.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/providers/watsonx_orchestrate/handler.py#L29
+  - what: An A2A stream's proxy hooks read the callback list each time a hook runs, where LiteLLM's async_streaming_data_generator reads litellm.callbacks once when the stream starts.
+    why: B8589's route state holds one shared stream generator for every stream, so the hooks can't be built per stream; the answers only differ when a callback is added or removed while a stream is open.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L523-L531
+  - what: When a streaming callback raises on an A2A chunk, post_call_failure_hook gets an error rebuilt from the stream failure (an HTTP error with its status and detail, else the message), not the exception object the callback raised.
+    why: The chunk hook and the failure hook of a shared generator run on separate hook objects, so the raised exception can't be carried from one to the other.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L535-L549
 kept_bugs: []

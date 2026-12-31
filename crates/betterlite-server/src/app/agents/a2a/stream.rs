@@ -24,7 +24,7 @@ use futures_util::StreamExt as _;
 use uuid::Uuid;
 
 use super::runtime::A2aRuntime;
-use super::send::{EntryError, wire_request};
+use super::send::{EntryError, WireRequest};
 
 // the server has no success handler for the SDK's A2A accounting iterator, so its end-of-stream log goes nowhere
 pub struct UnloggedStream;
@@ -89,8 +89,13 @@ impl UpstreamAgentStream for A2aUpstream {
 }
 
 pub(super) fn stream_call(open: StreamOpen) -> Result<StreamCall, SendCallError> {
-    let request =
-        wire_request(&open.request_id, &open.params).map_err(|source| SendCallError::Json {
+    let wire = WireRequest {
+        id: &open.request_id,
+        params: &open.params,
+    };
+    let request = serde_json::to_value(wire)
+        .and_then(serde_json::from_value)
+        .map_err(|source| SendCallError::Json {
             value: "stream request",
             source,
         })?;

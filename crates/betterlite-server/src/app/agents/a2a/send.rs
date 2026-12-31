@@ -27,16 +27,9 @@ pub type EntryError = SendEntryError<A2aCompletionError, A2aProviderError>;
 
 // SendMessageRequest(id=..., params=...): the route's v0.3 params become the client's request through their JSON
 #[derive(Serialize)]
-struct WireRequest<'call> {
-    id: &'call AgentJson,
-    params: &'call MessageSendParamsV03,
-}
-
-pub fn wire_request(
-    id: &AgentJson,
-    params: &MessageSendParamsV03,
-) -> Result<SendMessageRequest, serde_json::Error> {
-    serde_json::to_value(WireRequest { id, params }).and_then(serde_json::from_value)
+pub(super) struct WireRequest<'call> {
+    pub(super) id: &'call AgentJson,
+    pub(super) params: &'call MessageSendParamsV03,
 }
 
 // B4814's asend_message over the runtime built at mount; a2a_client is always None, so api_base makes the client
@@ -51,11 +44,15 @@ impl AgentSend for A2aSend {
         request: SendRequest,
         logging: &mut LoggingState,
     ) -> Result<LiteLLMSendMessageResponse, PortFailure> {
-        let sent = wire_request(&request.request_id, &request.params).map_err(|error| {
-            PortFailure::Failed {
+        let wire = WireRequest {
+            id: &request.request_id,
+            params: &request.params,
+        };
+        let sent: SendMessageRequest = serde_json::to_value(wire)
+            .and_then(serde_json::from_value)
+            .map_err(|error| PortFailure::Failed {
                 message: error.to_string(),
-            }
-        })?;
+            })?;
         let call = SendCall {
             a2a_client: None,
             request: sent,

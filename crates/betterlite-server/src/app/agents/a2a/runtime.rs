@@ -41,20 +41,34 @@ pub(crate) fn a2a_runtime(state: &ServerState) -> Result<A2aRuntime, A2aStateErr
     let calls = state.chat_calls().map_err(A2aStateError::Counter)?;
     let tls =
         TlsPolicy::resolve(&state.config, &shared.environment, None).map_err(A2aStateError::Tls)?;
+    let client = Client::from_server(state).map_err(A2aStateError::Completion)?;
+    // B142's provider configs over the server's pool, AWS chain and the direct completion client
+    let providers = A2aProviders {
+        http: A2aHttp {
+            client: shared.http.clone(),
+        },
+        agentcore: agentcore(state),
+        completion: Arc::new(A2aCompletion {
+            client: Arc::new(client),
+        }),
+        clock: A2aClock {
+            started: Instant::now(),
+        },
+        tokens: Arc::new(BoundedTokenCache::new(TOKEN_CACHE_SIZE)),
+    };
     Ok(A2aRuntime {
         http: shared.http.clone(),
         environment: shared.environment.clone(),
         tls,
         counter: Arc::clone(&calls.counter),
         redactor: Arc::clone(&state.redactor),
-        providers: a2a_providers(state)?,
+        providers,
     })
 }
 
-// B142's provider configs over the server's pool, AWS chain and the direct completion client
-fn a2a_providers(state: &ServerState) -> Result<A2aProviders, A2aStateError> {
+// AgentCore signs with the agent's api_key, else AWS_BEARER_TOKEN_BEDROCK, else the AWS chain
+fn agentcore(state: &ServerState) -> A2aAgentCore {
     let shared = &state.shared;
-    let client = Client::from_server(state).map_err(A2aStateError::Completion)?;
     let configured_bearer = shared
         .environment
         .get(BEARER_TOKEN_NAME)
@@ -66,24 +80,12 @@ fn a2a_providers(state: &ServerState) -> Result<A2aProviders, A2aStateError> {
         .request_timeout
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
         .unwrap_or(DEFAULT_TIMEOUT);
-    Ok(A2aProviders {
-        http: A2aHttp {
-            client: shared.http.clone(),
-        },
-        agentcore: A2aAgentCore {
-            client: shared.http.clone(),
-            credentials: shared.aws_credentials.clone(),
-            configured_bearer,
-            regions: state.config.sections.bedrock_aws_endpoints.clone(),
-            timeout,
-            now: SystemTime::now,
-        },
-        completion: Arc::new(A2aCompletion {
-            client: Arc::new(client),
-        }),
-        clock: A2aClock {
-            started: Instant::now(),
-        },
-        tokens: Arc::new(BoundedTokenCache::new(TOKEN_CACHE_SIZE)),
-    })
+    A2aAgentCore {
+        client: shared.http.clone(),
+        credentials: shared.aws_credentials.clone(),
+        configured_bearer,
+        regions: state.config.sections.bedrock_aws_endpoints.clone(),
+        timeout,
+        now: SystemTime::now,
+    }
 }
