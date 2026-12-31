@@ -17,6 +17,7 @@ use crate::bedrock_dispatch_contract::Bedrock;
 use crate::compatible_providers::Compatible;
 use crate::embedding_rerank_providers::EmbeddingRerank;
 use crate::foundry_dispatch::AzureAi;
+use crate::gateway_provider_dispatch::adapter::EdenAi;
 use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::legacy_dispatch::Legacy;
 use crate::openai_dispatch::OpenAi;
@@ -43,6 +44,7 @@ use self::subscription::Subscription;
 #[repr(align(8))] // the Box is the enum's only pointer; 8-byte variant layouts satisfy variant_size_differences without boxing the one-byte adapters
 pub enum Provider {
     OpenAi(OpenAi),
+    EdenAi(EdenAi),
     AiohttpOpenAi(AiohttpOpenAi),
     Azure(Box<Azure>),
     AzureAi(AzureAi),
@@ -218,6 +220,7 @@ impl Provider {
     ) -> Result<Self, OperationError> {
         match slug {
             "openai" => Ok(Self::OpenAi(OpenAi)),
+            "edenai" => Ok(Self::EdenAi(EdenAi)),
             "aiohttp_openai" => Ok(Self::AiohttpOpenAi(AiohttpOpenAi)),
             "azure" | "azure_text" => Ok(Self::Azure(Box::new(Azure {
                 composition: AdapterComposition(Arc::clone(composition)),
@@ -258,6 +261,7 @@ impl Provider {
 
 dispatch_to_adapters!(
     OpenAi,
+    EdenAi,
     AiohttpOpenAi,
     Azure,
     AzureAi,

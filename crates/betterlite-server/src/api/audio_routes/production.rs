@@ -1,4 +1,5 @@
 mod cached;
+mod guardrails;
 mod openai;
 pub(crate) mod provider_error;
 mod speech;
@@ -48,6 +49,7 @@ const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "elevenlabs",
     "deepgram",
+    "edenai",
     "groq",
     "hosted_vllm",
     "nvidia_riva",
@@ -93,6 +95,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 run_speech(self.executor.as_ref(), request, deployment, index, &call).await?
             };
             return Ok(ServedSpeech {
+                response_cost: None,
                 content_type: response.content_type,
                 body: response.body,
                 model_id: deployment.model_id.clone(),
@@ -122,14 +125,19 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         let attempt = match cached::lookup(&self.cache, state, deployment, &call).await {
-            Lookup::Hit(served) => return Ok(*served),
+            Lookup::Hit(cached_response) => return Ok(*cached_response),
             Lookup::Call(attempt) => attempt,
         };
-        let served = self
+        let data = call.data;
+        let mut transcript = self
             .provider_transcription(deployment, call, key.as_ref())
             .await?;
-        cached::store(attempt.as_deref(), &served);
-        Ok(served)
+        if let Some(list) = &deployment.request_params.guardrails {
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            transcript = guardrails::scan(server, list, data, transcript).await?;
+        }
+        cached::store(attempt.as_deref(), &transcript);
+        Ok(transcript)
     }
 }
 impl<Context> ProductionCalls<Context> {
@@ -174,7 +182,8 @@ impl<Context> ProductionCalls<Context> {
             return serve_transcription(self.executor.as_ref(), deployment, model, call, key).await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
-        transcription::transcription(server, call, deployment).await
+        let explicit = key.filter(|_| has_slug(&deployment.litellm_model, &["edenai"]));
+        transcription::transcription(server, call, deployment, explicit).await
     }
 }
 async fn build_client(

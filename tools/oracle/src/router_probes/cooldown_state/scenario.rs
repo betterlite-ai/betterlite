@@ -11,6 +11,7 @@ use betterlite_router::cooldown_state::health::{
 use betterlite_router::cooldown_state::record::{CooldownRecord, KEY_PREFIX, KEY_SUFFIX};
 use betterlite_router::cooldown_state::settings::Settings;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::routing_read_batch::local::DEFAULT_MAX_LAST_READS;
 use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
 use betterlite_router::routing_value_store::{Clock, RouteKey};
 use rust_decimal::{Decimal, prelude::ToPrimitive as _};
@@ -62,6 +63,7 @@ impl<'case> Scenario<'case> {
             enable_health_check_routing: input.health.enabled,
             staleness_threshold: input.settings.staleness_threshold.0,
             ignore_transient_errors: false,
+            read_batch_capacity: DEFAULT_MAX_LAST_READS,
         };
         let shared = Arc::new(shared_cooldowns(input)?);
         let cooldowns = CooldownCache::new(&settings, shared, Arc::clone(&clock_fn));

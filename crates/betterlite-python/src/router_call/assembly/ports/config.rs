@@ -108,6 +108,7 @@ pub(super) fn fallbacks_config(
         access: None,
         budget: None,
         services: Arc::clone(services),
+        observers: Vec::new(),
     }
 }
 

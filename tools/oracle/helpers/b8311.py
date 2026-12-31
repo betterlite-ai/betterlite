@@ -2,10 +2,11 @@ import json
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Literal, NotRequired, TypedDict
+from typing import ClassVar, Final, Literal, NotRequired, Protocol, TypedDict, runtime_checkable
 
 import litellm
-from pydantic import JsonValue, TypeAdapter
+from litellm.types.llms.openai import HttpxBinaryResponseContent
+from pydantic import ConfigDict, JsonValue, TypeAdapter
 
 litellm.suppress_debug_info = True
 
@@ -16,7 +17,7 @@ REFERER_HEADERS: Final[tuple[str, ...]] = (
     "http-referer",
     "x-title",
 )
-ENV_PREFIXES: Final[tuple[str, ...]] = ("OPENROUTER_", "OR_", "VERCEL_")
+ENV_PREFIXES: Final[tuple[str, ...]] = ("OPENROUTER_", "OR_", "VERCEL_", "EDENAI_")
 
 CHAT_ANSWER: Final[JsonValue] = {
     "id": "chatcmpl-1",
@@ -66,11 +67,14 @@ class OptionalParams(TypedDict):
 
 
 class Case(TypedDict):
-    op: Literal["chat", "embedding"]
-    provider: Literal["openrouter", "vercel_ai_gateway"]
+    op: Literal["chat", "embedding", "speech"]
+    provider: Literal["openrouter", "vercel_ai_gateway", "edenai"]
     model: str
     messages: NotRequired[list[Message]]
     input: NotRequired[str]
+    voice: NotRequired[str]
+    response_format: NotRequired[str]
+    speed: NotRequired[int]
     api_base: NotRequired[str]
     api_key: NotRequired[str]
     headers: NotRequired[dict[str, str]]
@@ -85,6 +89,11 @@ class RequestRecord(TypedDict):
     url: str
     headers: dict[str, str]
     body: dict[str, JsonValue] | None
+
+
+@runtime_checkable
+class SpeechApi(Protocol):
+    def speech(self, **fields: str | int | None) -> HttpxBinaryResponseContent: ...
 
 
 class AnswerHandler(BaseHTTPRequestHandler):
@@ -203,6 +212,24 @@ def params_view(recorded: RequestRecord | None) -> JsonValue:
     }
 
 
+def speech(case: Case, server: AnswerServer) -> JsonValue:
+    text = case.get("input")
+    if text is None:
+        raise ValueError("the speech case names no input")
+    api = TypeAdapter(SpeechApi, config=ConfigDict(arbitrary_types_allowed=True))
+    api.validate_python(litellm).speech(
+        model=f"{case['provider']}/{case['model']}",
+        input=text,
+        voice=case.get("voice"),
+        api_base=case.get("api_base"),
+        api_key=case.get("api_key"),
+        response_format=case.get("response_format"),
+        speed=case.get("speed"),
+    )
+    recorded = next(item for item in server.requests if item["url"].endswith("/audio/speech"))
+    return {"request": request_view(recorded, server.base), "body": recorded["body"]}
+
+
 def run(input_value: dict[str, JsonValue]) -> JsonValue:
     case = TypeAdapter(Case).validate_python(input_value)
     embedding = case["op"] == "embedding"
@@ -216,6 +243,8 @@ def run(input_value: dict[str, JsonValue]) -> JsonValue:
     )
     try:
         prepared(case, server)
+        if case["op"] == "speech":
+            return speech(case, server)
         if embedding:
             litellm.embedding(
                 model=f"{case['provider']}/{case['model']}",
