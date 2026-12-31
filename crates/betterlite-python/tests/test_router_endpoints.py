@@ -292,6 +292,13 @@ def test_calls_async_unknown() -> None:
     with pytest.raises(ValueError, match="atranscription"):
         asyncio.run(router.atranscription(b"audio", "public"))
 
+class TextOptions(text.StreamOptions, total=False):
+    mock_response: str
+    mock_tool_calls: list[dict[str, JsonValue]]
+    tool_choice: str
+    drop_params: bool
+    stream: bool
+
 class TestText:
     @pytest.fixture(autouse=True)
     def _setup(self, policy_server: text.TextServer) -> None:
@@ -307,7 +314,7 @@ class TestText:
         (text.TEXT_MODEL, {"drop_params": False, "max_completion_tokens": 2,
                            "mock_response": "local"}, "local", True),
     ])
-    def test_calls_text(self, model: str, opts: text.TextOptions, want: str, *, drop: bool) -> None:
+    def test_calls_text(self, model: str, opts: TextOptions, want: str, *, drop: bool) -> None:
         betterlite.drop_params = drop
         target = model if opts else "text-completion-openai/foo"
         router = router_for(self.url, target, group=model)
@@ -327,7 +334,7 @@ class TestText:
 
     def test_text_fireworks_alias(self) -> None:
         router = router_for(self.url, FIREWORKS, group=FIREWORKS)
-        opts: text.ToolMock = {"tool_choice": "required", "mock_response": "mocked"}
+        opts: TextOptions = {"tool_choice": "required", "mock_response": "mocked"}
         with pytest.raises(errors.UnsupportedParamsError, match="tool_choice"):
             router.text_completion(FIREWORKS, "hi", **opts)
         sent = router.text_completion(FIREWORKS, "hi", base_model="firerouter/long-context", **opts)
@@ -337,7 +344,7 @@ class TestText:
     @pytest.mark.parametrize("model", [TOGETHER, text.TEXT_MODEL])
     def test_calls_text_keyword(self, model: str) -> None:
         router = router_for(self.url, model, group=model)
-        opts: text.TextOptions = {"max_completion_tokens": 2, "stream": True}
+        opts: TextOptions = {"max_completion_tokens": 2, "stream": True}
         if model == text.TEXT_MODEL:
             opts["allowed_openai_params"] = ["max_completion_tokens"]
         with pytest.raises(errors.InternalServerError, match="max_completion_tokens") as raised:
