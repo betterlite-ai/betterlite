@@ -114,3 +114,20 @@ async fn live_reader_masks_a_provider_message_before_the_router_records_it() {
     assert!(matches!(error.class, ErrorClass::RateLimit(_)));
     assert!(!error.to_string().contains(secret));
 }
+
+// exception_type's openai branch keeps a status outside its named arms as APIError with that status
+#[rstest]
+#[case::first_event("")]
+#[case::after_content("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n")]
+#[tokio::test]
+async fn live_reader_keeps_a_409_stream_error_status(#[case] before: &str) {
+    let context = Context::current_with_value(Live::default());
+    let data = format!("{before}data: {{\"error\":{{\"message\":\"conflict\",\"code\":409}}}}\n\n");
+    let _metadata = async { capture(answer(&[&data]), &limited(data.len())) }
+        .with_context(context.clone())
+        .await;
+    let items: Vec<_> = stream_items(Json::Null, &context).collect().await;
+    let error = items.into_iter().find_map(Result::err).unwrap();
+    assert!(matches!(error.class, ErrorClass::Api(_)), "{error}");
+    assert_eq!(error.class.metadata().status_code, 409);
+}

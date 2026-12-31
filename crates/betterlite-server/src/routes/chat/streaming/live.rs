@@ -1,9 +1,9 @@
 use std::sync::PoisonError;
 use std::{io, mem};
 
-use crate::server::error::STREAM_FAILURE_MESSAGE;
 use betterlite_core::operation::chat::ChatStreamAnswer;
-use betterlite_error::{error::TaxonomyError, parse::extract_facts, status::status_error_class};
+use betterlite_error::error::TaxonomyError;
+use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -86,13 +86,18 @@ fn decode(payload: &[u8], redactor: &Redactor) -> Result<Json, RouterError> {
             && error != Json::Null
             && let Ok(Some(StreamEvent::Error(event))) = parse_event(payload, "", true)
         {
-            let facts = extract_facts(payload, Some(event.status_code));
+            // CustomStreamWrapper raises OpenAIError(status_code, message) into exception_type's openai branch
             let message = redactor.redact_internal_details(&event.message);
-            let class = status_error_class(&facts, &message, "openai", None, None);
-            return Err(class.map_or_else(
-                || RouterError::from(STREAM_FAILURE_MESSAGE),
-                RouterError::from,
-            ));
+            let input = OpenaiExceptionInput {
+                model: String::new(),
+                custom_llm_provider: "openai".to_owned(),
+                error_str: message.clone(),
+                status_code: Some(event.status_code),
+                status_code_is_synthesized: false,
+                message: Some(message),
+                body: None,
+            };
+            return Err(RouterError::from(map_openai_exception(&input)));
         }
     }
     Ok(raw)
