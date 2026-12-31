@@ -205,12 +205,19 @@ impl CapabilityCatalogs {
 
     #[must_use]
     pub fn model_cost(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<LiveCostMap> {
-        self.cost.get(snapshot, |loaded, _previous| expand(loaded))
+        self.cost.get(snapshot, |loaded, _previous| {
+            let entries = expand(loaded);
+            let vertex = VertexModelSets::build(&entries);
+            LiveCostMap {
+                map: Arc::new(ModelCostMap { entries, vertex }),
+                keys: Mutex::default(),
+            }
+        })
     }
 }
 
 // LiteLLM's _expand_model_aliases: each entry drops its aliases, then the aliases follow every canonical entry in listed order
-fn expand(loaded: &CatalogSnapshot) -> LiveCostMap {
+fn expand(loaded: &CatalogSnapshot) -> IndexMap<String, Box<RawValue>> {
     let mut entries = loaded.cost_map.entries.clone();
     let mut claims = Vec::new();
     for (name, raw) in &mut entries {
@@ -242,11 +249,7 @@ fn expand(loaded: &CatalogSnapshot) -> LiveCostMap {
             entries.insert(alias, record);
         }
     }
-    let vertex = VertexModelSets::build(&entries);
-    LiveCostMap {
-        map: Arc::new(ModelCostMap { entries, vertex }),
-        keys: Mutex::default(),
-    }
+    entries
 }
 
 #[derive(Deserialize)]
