@@ -1,7 +1,7 @@
 use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 
 use crate::operation::OperationError;
 use crate::prepared::body::authorization_value;
@@ -77,27 +77,19 @@ pub const fn present_text(value: Option<&str>) -> Option<&str> {
     }
 }
 
-// main.py logs the map completion() resolved; the experimental branch logs the map validate_environment wrote instead.
+// main.py logs the map completion() resolved; under the experimental handler B504's validate_environment first writes the key and the content type into it.
 #[must_use]
 pub fn logged_chat_headers(
     composition: &Composition,
     credentials: &Resolved,
     headers: Option<&Headers>,
 ) -> Option<Headers> {
-    if composition.provider.experimental_handler {
-        return experiment_logged_headers(headers, credentials.api_key.as_ref());
-    }
-    headers.cloned()
-}
-
-// B504's validate_environment writes the key and the content type into the map it was handed, which main.py then logs.
-fn experiment_logged_headers(
-    headers: Option<&Headers>,
-    api_key: Option<&SecretString>,
-) -> Option<Headers> {
     // a call without caller headers passed None, and validate_environment mutated its own fresh map instead
     let mut logged = headers.cloned()?;
-    if let Some(key) = api_key {
+    if !composition.provider.experimental_handler {
+        return Some(logged);
+    }
+    if let Some(key) = credentials.api_key.as_ref() {
         logged.insert(
             String::from("Authorization"),
             format!("Bearer {}", key.expose_secret()),
