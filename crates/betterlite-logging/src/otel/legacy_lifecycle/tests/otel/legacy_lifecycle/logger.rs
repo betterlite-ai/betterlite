@@ -35,6 +35,7 @@ const PAYLOAD: &str = r#"{
     "model": "gpt-4o",
     "model_map_information": {},
     "messages": [{"role": "user", "content": "secret request"}],
+    "response": {"choices": [{"message": {"role": "assistant", "content": "private reply"}}]},
     "api_base": "https://api.openai.com",
     "metadata": {},
     "saved_cache_cost": 0.0,
@@ -73,17 +74,6 @@ impl PrivacySource for EventPrivacy {
     }
 }
 
-fn chat_event(id: &str) -> LoggerEvent {
-    let mut request = event(id);
-    Arc::make_mut(&mut request.payload).response = Some(
-        serde_json::from_str(
-            r#"{"choices":[{"message":{"role":"assistant","content":"private reply"}}]}"#,
-        )
-        .unwrap(),
-    );
-    request
-}
-
 #[rstest::rstest]
 #[case::generic(None)]
 #[case::arize(Some("arize"))]
@@ -97,10 +87,10 @@ fn global_turn_off_redacts(#[case] callback: Option<&str>) {
         Arc::<EventPrivacy>::clone(&reads),
     );
     assert_eq!(reads.0.load(Ordering::SeqCst), 0);
-    logger.log_success_event(&chat_event("first")).unwrap();
+    logger.log_success_event(&event("first")).unwrap();
     assert_eq!(rig.names(), ["litellm_request"]);
-    logger.log_success_event(&chat_event("second")).unwrap();
-    logger.log_failure_event(&chat_event("third")).unwrap();
+    logger.log_success_event(&event("second")).unwrap();
+    logger.log_failure_event(&event("third")).unwrap();
     assert_eq!(reads.0.load(Ordering::SeqCst), 3);
     let spans = rig.spans();
     assert_eq!(spans.len(), 4);
@@ -148,7 +138,9 @@ fn callback_logger_failure_event_writes_error_span() {
     let rig = Rig::new();
     let logger =
         LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
-    logger.log_failure_event(&event("call-1")).expect("failure");
+    let mut request = event("call-1");
+    Arc::make_mut(&mut request.payload).response = None;
+    logger.log_failure_event(&request).expect("failure");
     let spans = rig.spans();
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].name, "litellm_request");
