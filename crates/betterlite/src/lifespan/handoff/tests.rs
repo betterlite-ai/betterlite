@@ -1,10 +1,12 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
-use betterlite_server::server::listener::ListenerOptions;
+use betterlite_server::server::listener::{ListenerOptions, RequestLimit, TlsFiles};
 
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::ports::{ProxyServe, ServeAddress, ServeApp, ServeError};
@@ -213,9 +215,15 @@ async fn handoff_outputs_reach_the_server() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let listener = ListenerOptions {
         keep_alive_seconds: 31,
-        limit_concurrency: None,
-        max_requests: None,
-        tls: None,
+        limit_concurrency: NonZeroUsize::new(8),
+        max_requests: Some(RequestLimit {
+            limit: 250,
+            jitter: 17,
+        }),
+        tls: Some(TlsFiles {
+            certfile: PathBuf::from("server.crt"),
+            keyfile: PathBuf::from("server.key"),
+        }),
     };
     let serve = CapturingServe {
         listener: listener.clone(),
