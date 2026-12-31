@@ -68,7 +68,6 @@ pub struct GoogleSdkCall {
     pub session: GenaiSession,
     // the router seam's: the adapter finds the picked row among that router's own deployments, never config.yaml's
     pub executor: Arc<ChatExecutor>,
-    // litellm.acompletion for an a2a/ model, which no model_list row serves
     pub(crate) a2a: A2aCompletion,
 }
 

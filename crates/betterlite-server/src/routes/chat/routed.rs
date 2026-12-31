@@ -43,7 +43,6 @@ pub(super) enum RoutedError {
     Unstepped,
 }
 
-// base_process_llm_request's route_request with route type acompletion: the router when one is installed, the direct call otherwise
 pub(super) async fn router_chat(
     state: &ChatRouteState,
     mut prepared: PreparedChat,
@@ -72,7 +71,6 @@ pub(super) async fn router_chat(
     }
 }
 
-// the request's steps: the direct litellm.acompletion, the router's routing when a router is installed, and the model read-through
 fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, Box<RouterCallsError>> {
     let server = &step.server;
     let calls = router_calls(server).map_err(Box::new)?;
@@ -102,7 +100,6 @@ fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, Box<RouterCallsError>
     Ok(MessagesCallSteps::new(ACOMPLETION, parts))
 }
 
-// gather(during_call_hook, route_request) over the hooked data, stamping the instant the call answered
 async fn hooked_call(
     steps: &MessagesCallSteps,
     hooked: &mut Hooked,

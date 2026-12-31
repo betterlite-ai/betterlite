@@ -16,7 +16,6 @@ const MODEL_GROUP: &str = "x-litellm-model-group";
 const MODEL_NAME: &str = "x-litellm-model-name";
 const API_BASE: &str = "x-litellm-model-api-base";
 
-// get_custom_headers over the router's answer: its hidden params, the logging object its last attempt wrote, and the group that attempt routed to
 pub(super) fn routed_headers(
     step: &Stepped,
     hidden: &JsonMap,
@@ -42,7 +41,6 @@ pub(super) fn routed_headers(
     let timing = step.server.config.sections.detailed_timing;
     let mut headers = custom_headers(&input, timing);
     let model = hidden.get("litellm_model_name").and_then(JsonValue::as_str);
-    // the deployment the answering attempt called, as the SDK stamped it on the response
     if let Some(name) = model.and_then(|text| HeaderValue::try_from(text).ok()) {
         headers.insert(MODEL_NAME, name);
     }

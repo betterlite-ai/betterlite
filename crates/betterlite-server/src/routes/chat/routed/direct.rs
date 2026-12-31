@@ -21,7 +21,6 @@ use crate::app::inference::router_routing::failure::router_failure;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 
-// litellm.acompletion(**data) with no router: the request's model and credentials on the shared SDK target
 #[async_trait]
 impl MessagesDispatch for CompletionCall {
     async fn dispatch(
@@ -63,7 +62,6 @@ impl MessagesDispatch for CompletionCall {
     }
 }
 
-// what litellm.acompletion returned, a stream carrying the model it called and the provider's headers as its hidden params
 fn direct_answer(outcome: CallOutcome, model: Json, context: &Context) -> AsyncAnswer {
     match outcome {
         CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => {
@@ -83,7 +81,6 @@ fn direct_answer(outcome: CallOutcome, model: Json, context: &Context) -> AsyncA
     }
 }
 
-// CustomStreamWrapper over the chunks litellm.acompletion read, with the model it called as its hidden params
 struct DirectChunks {
     items: Chunks,
     hidden: JsonObject,

@@ -28,19 +28,16 @@ use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::{FailureParam, FailureType, ItemStream, StreamFailure};
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
-// Router.acompletion over B9946's one RouterCompletion, with the caller's key its selection reads
 #[derive(Clone)]
 pub struct CompletionCall {
     pub(crate) failure: Arc<FailureExit>,
     pub(crate) logging: Arc<Mutex<LoggingState>>,
     pub(crate) router: Arc<RouterCompletion>,
     pub(crate) caller: Option<UserAPIKeyAuth>,
-    // a stream the client dropped closes on the server's tracker
     pub(crate) tasks: TaskTracker,
     pub(crate) redactor: Arc<Redactor>,
 }
 
-// Router.acompletion's answer as the steps answer it: a response leaves its hidden params, a stream reads one chunk object per item
 pub fn completion_outcome(
     answer: AsyncAnswer,
     tasks: &TaskTracker,
@@ -86,7 +83,6 @@ impl Drop for OpenStream {
 #[derive(Default)]
 pub(crate) struct FirstRead(pub(crate) Mutex<Option<JsonObject>>);
 
-// Keep adopted fallback metadata separate from the body throughout the generator.
 pub(super) fn chunk_items(open: OpenStream, redactor: &Arc<Redactor>) -> ItemStream {
     stream::unfold(
         (open, Arc::clone(redactor)),

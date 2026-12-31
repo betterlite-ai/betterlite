@@ -46,7 +46,6 @@ pub(crate) const A2A_PREFIX: &str = "a2a/";
 const STREAM: &str = "stream";
 const NO_ENTRA: &str = "The Google generation routes mint no Entra token for an A2A agent.";
 
-// litellm.acompletion's a2a arm under the GenAI adapter: _complete_a2a's registry lookup, then the HTTP handler over A2AConfig
 pub(crate) struct A2aCompletion {
     pub(crate) client: ProxiedClient,
     pub(crate) agents: RegistryA2aLookup,
@@ -91,7 +90,6 @@ impl A2aCompletion {
         u64::try_from(tokens).ok().ok_or(CountError::Overflow)
     }
 
-    // A2AConfig.transform_request posted to the agent's URL, and whether the mapped params ask the agent for a stream
     async fn send(
         &self,
         call: &CompletionCall,
@@ -131,7 +129,6 @@ impl A2aCompletion {
         Ok((sent, optional.get(STREAM) == Some(&Json::Bool(true))))
     }
 
-    // A2AConfig.transform_response over the whole reply, or the agent's error class for a status outside 2xx
     async fn reply(
         &self,
         sent: StreamResponse,
@@ -178,7 +175,6 @@ impl TokenCounter for A2aCompletion {
     }
 }
 
-// ModelResponse's own object and created next to the fields A2AConfig.transform_response fills
 #[derive(Serialize)]
 struct Completed<'reply> {
     #[serde(flatten)]

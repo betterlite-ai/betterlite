@@ -183,7 +183,6 @@ impl MessagesRouting for RouterRouting {
         routed(outcome)
     }
 
-    // route_a2a_agent_request: None for any other model, so the caller's own routing goes on
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {
         let model = data.get("model").and_then(JsonValue::as_str)?;
         if !model.starts_with(A2A_PREFIX) {

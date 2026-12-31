@@ -95,7 +95,6 @@ fn routing_failure(error: RoutingError<serde_json::Error>) -> MessagesCallError 
     failure
 }
 
-// get_agent_with_read_through, read back as the fields route_a2a_model reads
 #[derive(Serialize)]
 struct RoutedAgent<'agent> {
     agent_id: &'agent str,
@@ -140,7 +139,6 @@ impl InvocationGate for AgentRoute {
     }
 }
 
-// litellm.<route_type>(**data) with the agent's api_base, which is the route's own direct dispatch
 impl CompletionBridge for AgentRoute {
     type Output = Result<MessagesOutcome, MessagesCallError>;
 

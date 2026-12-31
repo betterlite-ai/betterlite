@@ -82,7 +82,6 @@ impl From<RouterError> for ChunkError {
 
 pub type Chunks = BoxStream<'static, Result<Json, ChunkError>>;
 
-// A single attempt owns the upstream iterator while the SDK passes its JSON metadata to the wrapper.
 #[derive(Default)]
 pub struct Live(pub Mutex<Option<Chunks>>);
 
