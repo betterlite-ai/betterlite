@@ -9,7 +9,8 @@ use betterlite_core::api::messages_native_execute::seams::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
+use betterlite_provider::anthropic_dispatch::gateway::runtime::raw_catalog;
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::json;
@@ -24,8 +25,8 @@ use crate::routes::tests::{state_for, state_in};
 const ENABLED: &str = "enable_anthropic_prompt_caching";
 const TTL: &str = "anthropic_prompt_caching_ttl";
 
-#[test]
-fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() {
+#[tokio::test]
+async fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() {
     let enabled = BTreeMap::from([(
         "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING".to_owned(),
         "true".to_owned(),
@@ -35,23 +36,16 @@ fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() {
     }
     .load("")
     .unwrap();
-    let store = Arc::new(CatalogStore::bundled());
-    let on = GatewayCache::new(
-        &config,
-        &enabled,
-        Arc::default(),
-        Arc::clone(&store),
-        Arc::default(),
+    let on = GatewayMessagesDispatch::new(&state_in(&config, enabled), no_interceptors(), clock());
+    let off = GatewayMessagesDispatch::new(&state_for(&load("")), no_interceptors(), clock());
+    assert!(
+        cache_control_marks(&on.parts.host.as_ref().unwrap().current().cache)
+            .contains("cache_control")
     );
-    let off = GatewayCache::new(
-        &load(""),
-        &BTreeMap::new(),
-        Arc::default(),
-        store,
-        Arc::default(),
+    assert!(
+        !cache_control_marks(&off.parts.host.as_ref().unwrap().current().cache)
+            .contains("cache_control")
     );
-    assert!(cache_control_marks(&on).contains("cache_control"));
-    assert!(!cache_control_marks(&off).contains("cache_control"));
 }
 
 #[tokio::test]
@@ -62,7 +56,7 @@ async fn db_override_enable_anthropic_prompt_caching() {
     let state = state_for(&config);
     let overrides = &state.shared.config_sync.runtime_overrides;
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let cache = &dispatch.parts.cache;
+    let cache = &dispatch.parts.host.as_ref().unwrap().current().cache;
     assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
     overrides.set(ENABLED, json!(false));
     assert!(!cache_control_marks(cache).contains("cache_control"));
@@ -88,7 +82,7 @@ async fn db_override_anthropic_prompt_caching_ttl() {
     let state = state_in(&config, environment);
     let overrides = &state.shared.config_sync.runtime_overrides;
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let cache = &dispatch.parts.cache;
+    let cache = &dispatch.parts.host.as_ref().unwrap().current().cache;
     assert!(!cache_control_marks(cache).contains("cache_control"));
     overrides.set(ENABLED, json!(true));
     assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
@@ -113,7 +107,7 @@ async fn db_override_anthropic_prompt_caching_ttl_router() {
     ));
     let seam = proxy_seam(&state).unwrap();
     let router = GatewayRouterMessages::new(&state, &seam).unwrap();
-    let cache = &router.parts.cache;
+    let cache = &router.parts.host.as_ref().unwrap().current().cache;
     assert!(!cache_control_marks(cache).contains("ttl"));
     let overrides = &state.shared.config_sync.runtime_overrides;
     overrides.set(TTL, json!("1h"));
@@ -144,7 +138,8 @@ async fn db_override_enable_anthropic_prompt_caching_messages_dispatch() {
 #[case::supported("openai", true, "prompt_cache_breakpoint")]
 #[case::disabled("openai", false, "cache_control")]
 #[case::other_provider("anthropic", true, "cache_control")]
-fn the_map_selects_the_breakpoint_dialect_for_a_bare_model(
+#[tokio::test]
+async fn the_map_selects_the_breakpoint_dialect_for_a_bare_model(
     #[case] provider: &str,
     #[case] flag: bool,
     #[case] expected: &str,
@@ -152,18 +147,14 @@ fn the_map_selects_the_breakpoint_dialect_for_a_bare_model(
     let source = format!(
         r#"{{"custom":{{"litellm_provider":"{provider}","supports_prompt_cache_breakpoint":{flag}}}}}"#
     );
-    let store = CatalogStore::from(Arc::new(CatalogSnapshot {
+    let state = state_for(&load(""));
+    state.shared.model_cost.store(Arc::new(CatalogSnapshot {
         cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
         catalog: Arc::default(),
         provenance: CatalogProvenance::default(),
     }));
-    let cache = GatewayCache::new(
-        &load(""),
-        &BTreeMap::new(),
-        Arc::default(),
-        Arc::new(store),
-        Arc::default(),
-    );
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let cache = &dispatch.parts.host.as_ref().unwrap().current().cache;
     let messages: Vec<Json> = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
     let mut kwargs = serde_json::from_str(
         r#"{"cache_control_injection_points":[{"location":"message","role":"user","index":null,"control":null}]}"#,
@@ -199,4 +190,30 @@ pub(super) fn cache_control_marks(cache: &GatewayCache) -> String {
         })
         .unwrap();
     serde_json::to_string(&outcome.messages).unwrap()
+}
+
+#[tokio::test]
+async fn messages_reuses_the_runtime_catalog_and_pins_cache_facts_during_a_call() {
+    let state = state_for(&load(
+        "litellm_settings: {enable_anthropic_prompt_caching: true}",
+    ));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let hosts = dispatch.parts.host.as_ref().unwrap();
+    let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
+    let before = hosts.current();
+    let snapshot = runtime.model_cost.load();
+    let raw = raw_catalog(&runtime.raw, &snapshot);
+    assert!(Arc::ptr_eq(&before.anthropic.source, &raw));
+    assert!(Arc::ptr_eq(&before.cache.raw, &raw));
+    assert!(Arc::ptr_eq(&before.anthropic.map, &snapshot.cost_map));
+    assert!(Arc::ptr_eq(&before.anthropic.catalog, &snapshot.catalog));
+    state.shared.model_cost.store(Arc::default());
+    let after = hosts.current();
+    assert!(Arc::ptr_eq(
+        &before.anthropic.patterns,
+        &after.anthropic.patterns
+    ));
+    assert!(!Arc::ptr_eq(&before.cache.raw, &after.cache.raw));
+    assert!(cache_control_marks(&before.cache).contains("cache_control"));
+    assert!(!cache_control_marks(&after.cache).contains("cache_control"));
 }

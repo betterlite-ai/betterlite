@@ -54,10 +54,11 @@ pub(super) async fn dispatch_with(
     let host = parts
         .host
         .as_ref()
-        .map_err(|error| render::plain(error.to_string()))?;
+        .map_err(|error| render::plain(error.to_string()))?
+        .current();
     let request = projection::entry_request(data, parts.settings.default_max_tokens)?;
     let seams = MessagesEntrySeams {
-        cache: &parts.cache,
+        cache: &host.cache,
         provider_resolution: &host.anthropic,
         pre_request_hooks: &hooks.sdk.pre_request,
         search_short_circuits: &hooks.sdk.search,
@@ -74,7 +75,7 @@ pub(super) async fn dispatch_with(
     let call = GatewayCall {
         parts,
         native: NativeRequest {
-            host: Arc::clone(host),
+            host,
             logging,
             superseded: Arc::default(),
             shared: Weak::clone(&parts.shared),

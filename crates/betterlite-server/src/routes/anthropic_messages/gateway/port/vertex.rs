@@ -138,7 +138,7 @@ async fn authenticate(
     let dependencies = LoadDeps {
         environment: &host.vertex.adc,
         files: &files,
-        http: &host.vertex_google,
+        http: host.vertex_google.as_ref(),
         aws,
         clock: Arc::clone(&host.vertex_credential_clock),
     };

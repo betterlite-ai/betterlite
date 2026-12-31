@@ -910,12 +910,13 @@ async fn the_gateway_reads_the_shared_environment_and_its_clock() {
     let pinned = chrono::DateTime::parse_from_rfc3339("2026-01-02T03:04:05+00:00").unwrap();
     let at = pinned;
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), Arc::new(move || at));
-    assert_eq!(dispatch.parts.cache.environment, environment);
     let host = dispatch
         .parts
         .host
         .as_ref()
-        .expect("the host builds from an empty config");
+        .expect("the host builds from an empty config")
+        .current();
+    assert_eq!(host.cache.environment, environment);
     assert_eq!(host.anthropic.environment, environment);
     assert!(Arc::ptr_eq(
         &host.secrets.lookup,
@@ -987,10 +988,10 @@ async fn gateway_cache_follows_a_swapped_cost_map() {
     let store = &state.shared.model_cost;
     store.store(Arc::default());
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let cache = &dispatch.parts.cache;
-    assert!(!cache_tests::cache_control_marks(cache).contains("cache_control"));
+    let hosts = dispatch.parts.host.as_ref().unwrap();
+    assert!(!cache_tests::cache_control_marks(&hosts.current().cache).contains("cache_control"));
     store.store(raw_snapshot(
         br#"{"claude-sonnet-4-5":{"supports_prompt_caching":true}}"#,
     ));
-    assert!(cache_tests::cache_control_marks(cache).contains("cache_control"));
+    assert!(cache_tests::cache_control_marks(&hosts.current().cache).contains("cache_control"));
 }

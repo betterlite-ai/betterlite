@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::prompt_cache_accounting::{CacheTtl, Settings, ttl_from_setting};
-use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::{RawCatalog, exact_capability};
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_execute::seams::{
@@ -10,15 +9,12 @@ use betterlite_core::api::messages_native_execute::seams::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_models::source::CatalogStore;
-use betterlite_models::source::derived::CatalogDerived;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::messages::{MessagesInjection, maybe_inject_cache_control};
 use betterlite_prompts::cache_defaults::{CacheFacts, CachePolicy};
 use betterlite_prompts::cache_placement::system::SystemPrompt as CacheSystemPrompt;
 use betterlite_prompts::message_content::Message;
-use betterlite_provider::anthropic_dispatch::gateway::runtime::raw_catalog;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
@@ -70,31 +66,15 @@ impl CacheFacts for CallFacts<'_> {
     }
 }
 
-pub(crate) struct GatewayCache {
-    model_cost: Arc<CatalogStore>,
-    raw: Arc<CatalogDerived<RawCatalog>>,
-    startup: Settings,
-    overrides: Arc<RuntimeOverrides>,
+pub(super) struct GatewayCache {
+    pub(super) map: Arc<ModelCostMap>,
+    pub(super) raw: Arc<RawCatalog>,
+    pub(super) startup: Settings,
+    pub(super) overrides: Arc<RuntimeOverrides>,
     pub(super) environment: BTreeMap<String, String>,
 }
 
 impl GatewayCache {
-    pub(super) fn new(
-        config: &Config,
-        environment: &BTreeMap<String, String>,
-        overrides: Arc<RuntimeOverrides>,
-        model_cost: Arc<CatalogStore>,
-        raw: Arc<CatalogDerived<RawCatalog>>,
-    ) -> Self {
-        Self {
-            model_cost,
-            raw,
-            startup: config.sections.prompt_cache_accounting,
-            overrides,
-            environment: environment.clone(),
-        }
-    }
-
     fn policy(&self) -> CachePolicy<'static> {
         let global_enabled = self
             .overrides
@@ -120,11 +100,9 @@ impl CacheControlHook for GatewayCache {
         &self,
         request: CacheControlRequest<'_>,
     ) -> Result<CacheControlOutcome, MessagesExecuteError> {
-        let snapshot = self.model_cost.load();
-        let raw = raw_catalog(&self.raw, &snapshot);
         let facts = CallFacts {
-            raw: &raw,
-            map: &snapshot.cost_map,
+            raw: &self.raw,
+            map: &self.map,
         };
         let messages: Vec<Message> = as_json(request.messages)?;
         let system: Option<CacheSystemPrompt> = as_json(request.system)?;

@@ -60,7 +60,7 @@ impl MessagesCore {
         let bytes = (BundledCatalog::default().asset)()?;
         let map = ModelCostMap::parse(&bytes)?;
         let source = serde_json::from_slice(&bytes).map_err(SessionError::CatalogJson)?;
-        let catalog = ModelCatalog::parse(&bytes, UnknownFields::Reject)?;
+        let catalog = ModelCatalog::parse(&bytes, UnknownFields::Reject).unwrap_or_default();
         let patterns = CandidatePatterns::new()?;
         let api_key = wire.api_key;
         Ok(Self {
@@ -69,9 +69,9 @@ impl MessagesCore {
                 client,
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
                 catalog: Arc::new(catalog),
-                map,
-                source,
-                patterns,
+                map: Arc::new(map),
+                source: Arc::new(source),
+                patterns: Arc::new(patterns),
                 provider_catalog: Catalog::new(),
                 environment,
                 known_model_names: BTreeSet::new(),
