@@ -29,6 +29,7 @@ use indexmap::IndexMap;
 use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
 use std::time::Duration;
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::proxy_logging::testing::proxy_logging_with_limiter;
@@ -444,4 +445,136 @@ async fn cache_checks_share_the_authenticated_caller(#[case] bucket: &str) {
         .await
         .unwrap();
     assert_ne!(request, kwargs);
+}
+
+const PREFIX_BODY: &str = r#"{"max_tokens":20000,"messages":[{"role":"user","content":[
+    {"type":"text","text":"You are a helpful assistant.","cache_control":{"type":"ephemeral"}},
+    {"type":"text","text":"What is 2 + 2?"}
+]}]}"#;
+
+// The public deployment endpoints qualify for predictions. Only token counting uses the
+// configured Anthropic base, a loopback provider that reports a 50k-token cached prefix.
+async fn cache_state(tasks: &mut JoinSet<()>) -> Arc<ServerState> {
+    use axum::Router;
+    use axum::routing::post;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/v1/messages/count_tokens",
+        post(|| async { r#"{"input_tokens":50000}"# }),
+    );
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("ANTHROPIC_API_BASE".to_owned(), base.clone())]),
+    }
+    .load("")
+    .unwrap();
+    assert_eq!(config.sections.anthropic_credentials.api_base, base);
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    shared.proxy_logging = proxy_logging_with_limiter().unwrap().logging;
+    let entries = serde_json::from_str(r#"[
+      {"model_name":"smart","litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"cache_aware_routing":true,"tiers":{"SIMPLE":"fast","MEDIUM":"strong"}}}},
+      {"model_name":"fast","litellm_params":{"model":"anthropic/claude-haiku-4-5","api_key":"test-provider","api_base":"https://api.anthropic.com"},"model_info":{"id":"fast-id"}},
+      {"model_name":"strong","litellm_params":{"model":"anthropic/claude-sonnet-5","api_key":"test-provider","api_base":"https://api.anthropic.com"},"model_info":{"id":"strong-id"}}
+    ]"#).unwrap();
+    assert!(shared.router.install(router_over(&config, entries)));
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    start(&state).await.unwrap();
+    state
+}
+
+async fn warm_prefix(state: &ServerState, auth: &UserAPIKeyAuth) {
+    use crate::proxy_logging::adapters::prompt_cache::UsageObservationCache;
+    use betterlite_anthropic::cache_plan::parse_prompt;
+    use betterlite_anthropic::cache_prediction_targets::scope::cache_scope;
+    use betterlite_auth::auth_limit_inputs::account::account_limits;
+    use betterlite_core::api::response_id_traversal::response_id::transcode;
+    use betterlite_logging::cache_observer::{CacheObservation, ObservationCache as _};
+
+    let cache = UsageObservationCache {
+        cache: state.shared.proxy_logging.internal_usage_cache(),
+    };
+    let hash = account_limits(auth).hashed_api_key.unwrap();
+    let scope = cache_scope(hash, "strong-id", "test-provider", "claude-sonnet-5");
+    let fingerprint = parse_prompt(PREFIX_BODY).unwrap().fingerprint;
+    let live = state.shared.strategies.get().unwrap();
+    let now = (live.registration.ports.clock)();
+    let key = format!("prompt-cache-observation:{scope}:{fingerprint}");
+    let observation = CacheObservation {
+        fingerprint,
+        cached_tokens: 50_000,
+        observed_at: now,
+        expires_at: now + 300.0_f64,
+    };
+    cache
+        .set(&key, &transcode(&observation).unwrap(), 300.0_f64, false)
+        .await;
+}
+
+fn cache_request() -> (JsonMap, Vec<Message>) {
+    use betterlite_core::api::response_id_traversal::response_id::transcode;
+
+    let wire = format!(
+        r#"{{
+        "litellm_metadata":{{"user_api_key_auth":{LIMITED_KEY},"user_api_key_hash":"other"}},
+        "proxy_server_request":{{"url":"https://api.anthropic.com/v1/messages","headers":{{}},"body":{PREFIX_BODY}}}
+    }}"#
+    );
+    let kwargs = serde_json::from_str(&wire).unwrap();
+    let body: JsonMap = serde_json::from_str(PREFIX_BODY).unwrap();
+    let messages: Vec<Message> = transcode(&body["messages"]).unwrap();
+    (kwargs, messages)
+}
+
+#[rstest]
+#[case::cold(false, "fast", "SIMPLE", "heuristic_scorer")]
+#[case::cheaper_warm_prefix(true, "strong", "MEDIUM", "prompt_cache_cost")]
+#[tokio::test]
+async fn live_hook_compares_authenticated_cache_costs(
+    #[case] warm: bool,
+    #[case] model: &str,
+    #[case] tier: &str,
+    #[case] cause: &str,
+) {
+    let mut tasks = JoinSet::new();
+    let state = cache_state(&mut tasks).await;
+    let auth = caller(OPEN_KEY);
+    if warm {
+        warm_prefix(&state, &auth).await;
+    }
+    let router = state.shared.router.get().unwrap();
+    let service = ServerHook {
+        state: &state,
+        router: &router,
+        caller: Some(&auth),
+        eligibility: &Probe(Some(true)),
+        surface: Surface::Messages,
+        compaction: None,
+        model_hop_armed: false,
+        deadline: Instant::now() + Duration::from_secs(10),
+    };
+    let (mut kwargs, messages) = cache_request();
+    let call = HookCall {
+        model: "smart",
+        request_kwargs: &mut kwargs,
+        messages: Some(&messages),
+        input: None,
+        specific_deployment: false,
+        request: &Request::default(),
+    };
+    let selected = service
+        .hook(call, None, &mut StdRng::seed_from_u64(42))
+        .await
+        .unwrap()
+        .unwrap();
+    let decision = selected.routing_decision.unwrap();
+    assert_eq!(selected.model, model);
+    assert_eq!(decision["tier"], Json::Text(tier.to_owned()));
+    assert_eq!(decision["cause"], Json::Text(cause.to_owned()));
 }
