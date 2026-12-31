@@ -137,18 +137,11 @@ pub fn sent_body(bytes: &[u8]) -> Option<Json> {
         Err(_) => Json::Text(text.trim().to_owned()),
     })
 }
-// the openai SDK's e.body: the error object, or the whole body without one
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum ProviderBody {
-    Wrapped { error: RawExceptionBody },
-    Flat(RawExceptionBody),
-}
 // the type, param and code openai.APIError reads off the body; the body's message stays out, so the class message stays the one dispatch builds
 #[must_use]
 pub fn provider_body(bytes: &[u8]) -> Option<RawExceptionBody> {
-    let (ProviderBody::Wrapped { error: body } | ProviderBody::Flat(body)) =
-        serde_json::from_slice(bytes).ok()?;
+    let sent = serde_json::to_vec(&sent_body(bytes)?).ok()?;
+    let body: RawExceptionBody = serde_json::from_slice(&sent).ok()?;
     Some(RawExceptionBody {
         kind: body.kind,
         param: body.param,
