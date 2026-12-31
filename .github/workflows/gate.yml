@@ -129,8 +129,7 @@ jobs:
             fi
           fi
           # betterlite-server's lib test build took 103 minutes after 63 minutes of the other task checks in run 52076641394, so the checks that build it run in a task-server part beside them
-          # a pull request runs no task-server part, so its checks take minutes; the queue and main's runs still build and test betterlite-server (Max, 12-31: CI in minutes, force merge)
-          if [[ $EVENT != pull_request ]] && [[ $parts == '["lint","task"]' ]] && grep -q -E -- '-p betterlite-server([^-]|$)' .development/tasks/"$task"-*.yaml; then
+          if [[ $parts == '["lint","task"]' ]] && grep -q -E -- '-p betterlite-server([^-]|$)' .development/tasks/"$task"-*.yaml; then
             parts='["lint","task","task-server"]'
           fi
           # a tests part builds only its own packages, so one part builds every test target for the cargo cache; rust-cache keys on the manifests, and on 11-15 run 43776330827 built for 17 minutes and saved nothing
