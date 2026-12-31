@@ -5,13 +5,16 @@ use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::app::callbacks::telemetry::spend_loggers;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
 use betterlite_config::sections::sensitive_data_routing::Settings as SensitiveRoutingSettings;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
+use betterlite_logging::clickhouse::clickhouse_logging::context::LensAnalysis;
 use betterlite_logging::dynamic_callbacks::resolve::resolve_callback_string;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_privacy::callbacks::TrustedCallbacks;
@@ -89,6 +92,21 @@ fn unavailable_name(answer: Result<Option<Arc<dyn CallbackLogger>>, RegistryErro
             logger.is_some()
         ),
     }
+}
+
+#[tokio::test]
+async fn trace_factory_reads_live_privacy() {
+    let (loaded, values) = shared_with(
+        "litellm_settings:\n  turn_off_message_logging: true\n",
+        &[("CLICKHOUSE_URL", "http://localhost:8123")],
+    );
+    let loggers = spend_loggers(&loaded, &values, LensAnalysis::default()).unwrap();
+    assert!(loggers.privacy.current().turn_off_message_logging);
+    let overrides = &values.config_sync.runtime_overrides;
+    overrides.set("turn_off_message_logging", JsonValue::Bool(false));
+    assert!(!loggers.privacy.current().turn_off_message_logging);
+    overrides.set("turn_off_message_logging", JsonValue::Bool(true));
+    assert!(loggers.privacy.current().turn_off_message_logging);
 }
 
 #[tokio::test]
