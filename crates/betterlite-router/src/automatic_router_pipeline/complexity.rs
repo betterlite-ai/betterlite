@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use crate::classifier_message_text::encrypted::encrypted_classifier_task;
 use betterlite_config::sections::routing_plugins::DEFAULT_CLASSIFIER_TIMEOUT_MS;
 use betterlite_models::decisions::Json;
 use rand::Rng;
 
 use crate::affinity_claims::AffinityClaims;
 use crate::cache_cost_routing::CacheCostRouting;
+use crate::classifier_message_text::encrypted::encrypted_classifier_task;
 use crate::complexity_pipeline::turn::Semantic;
 use crate::complexity_pipeline::{
     Classifier, ComplexityDecision, DefaultPool, Observations, Pipeline, PipelineError,
@@ -86,34 +86,10 @@ pub async fn decide(
         plugins: strategy.sessions.plugins_configured.0,
         savings_baseline: ports.savings_baseline,
     };
-    let encrypted = if let Some(resolve) = call.resolve_item {
-        let request = &call.request;
-        let input = request
-            .input
-            .or_else(|| request.request_kwargs.get("input"));
-        let messages = request.messages.is_some_and(|rows| !rows.is_empty());
-        let markers = gates.markers(request.request_kwargs);
-        encrypted_classifier_task(input, messages, resolve, &markers)?
-    } else {
-        None
-    };
-    route(strategy, ports, &gates, call, encrypted.as_ref()).await
-}
-
-async fn route(
-    strategy: &ComplexityStrategy,
-    ports: &ComplexityPorts<'_>,
-    gates: &PlacementGates<'_>,
-    call: ComplexityCall<'_>,
-    encrypted: Option<&Json>,
-) -> Result<Option<ComplexityDecision>, PipelineError> {
-    let observations = Observations {
-        encrypted_task: encrypted.or(call.observations.encrypted_task),
-        ..call.observations
-    };
-    Pipeline {
-        gates,
-        classifier: classifier(strategy, custom_classifier(strategy).as_ref()),
+    let custom = custom_classifier(strategy);
+    let pipeline = Pipeline {
+        gates: &gates,
+        classifier: classifier(strategy, custom.as_ref()),
         plugins: strategy
             .plugins
             .as_ref()
@@ -133,9 +109,34 @@ async fn route(
         cache_cost: ports.cache_cost,
         session: &strategy.sessions,
         pins: ports.pins,
+    };
+    call.run(&pipeline).await
+}
+
+impl ComplexityCall<'_> {
+    async fn run(
+        self,
+        pipeline: &Pipeline<'_>,
+    ) -> Result<Option<ComplexityDecision>, PipelineError> {
+        let request = self.request;
+        let encrypted = if let Some(resolve) = self.resolve_item {
+            let input = request
+                .input
+                .or_else(|| request.request_kwargs.get("input"));
+            let messages = request.messages.is_some_and(|rows| !rows.is_empty());
+            let markers = pipeline.gates.markers(request.request_kwargs);
+            encrypted_classifier_task(input, messages, resolve, &markers)?
+        } else {
+            None
+        };
+        let observations = Observations {
+            encrypted_task: encrypted.as_ref().or(self.observations.encrypted_task),
+            ..self.observations
+        };
+        pipeline
+            .classify_and_route(request, &observations, self.random)
+            .await
     }
-    .classify_and_route(call.request, &observations, call.random)
-    .await
 }
 
 // aclassify's dispatch over the classifier ComplexityRouter.__init__ built

@@ -1,10 +1,11 @@
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::adaptive_selection::{SnapshotCell, StateSnapshot};
 
-use super::RouterLive;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::Serialize;
+
+use super::RouterLive;
 
 #[derive(Debug, Serialize)]
 pub(super) struct RoutersBody {
@@ -13,8 +14,12 @@ pub(super) struct RoutersBody {
 
 #[derive(Debug, Serialize)]
 pub(super) struct SnapshotWire {
-    #[serde(flatten)]
-    live: LiveWire,
+    feedback_contexts_live: usize,
+    feedback_attributed_total: u64,
+    feedback_without_context_total: u64,
+    cross_model_feedback_total: u64,
+    response_signal_updates_total: u64,
+    queue: QueueWire,
     router_name: String,
     available_models: Vec<String>,
     weights: WeightsWire,
@@ -33,16 +38,6 @@ struct WeightsWire {
 // the exact Decimal value lands as a JSON number, as LiteLLM's float costs do
 #[derive(Debug, Serialize)]
 struct CostWire(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal);
-
-#[derive(Debug, Serialize)]
-struct LiveWire {
-    feedback_contexts_live: usize,
-    feedback_attributed_total: u64,
-    feedback_without_context_total: u64,
-    cross_model_feedback_total: u64,
-    response_signal_updates_total: u64,
-    queue: QueueWire,
-}
 
 #[derive(Debug, Serialize)]
 struct QueueWire {
@@ -71,8 +66,19 @@ impl From<(StateSnapshot, RouterLive)> for SnapshotWire {
             model_costs,
             cells,
         } = snapshot;
+        let queue = live.queue;
         Self {
-            live: LiveWire::from(live),
+            feedback_contexts_live: live.feedback_contexts_live,
+            feedback_attributed_total: live.feedback.attributed,
+            feedback_without_context_total: live.feedback.without_context,
+            cross_model_feedback_total: live.feedback.cross_model,
+            response_signal_updates_total: live.feedback.response_updates,
+            queue: QueueWire {
+                state_pending: queue.state_pending,
+                session_pending: queue.session_pending,
+                max_state_seen: queue.max_state_seen,
+                max_session_seen: queue.max_session_seen,
+            },
             router_name,
             available_models,
             weights: WeightsWire {
@@ -97,25 +103,6 @@ impl From<SnapshotCell> for CellWire {
             beta: cell.beta,
             samples: cell.samples,
             quality_mean: cell.quality_mean,
-        }
-    }
-}
-
-impl From<RouterLive> for LiveWire {
-    fn from(live: RouterLive) -> Self {
-        let queue = live.queue;
-        Self {
-            feedback_contexts_live: live.feedback_contexts_live,
-            feedback_attributed_total: live.feedback.attributed,
-            feedback_without_context_total: live.feedback.without_context,
-            cross_model_feedback_total: live.feedback.cross_model,
-            response_signal_updates_total: live.feedback.response_updates,
-            queue: QueueWire {
-                state_pending: queue.state_pending,
-                session_pending: queue.session_pending,
-                max_state_seen: queue.max_state_seen,
-                max_session_seen: queue.max_session_seen,
-            },
         }
     }
 }
