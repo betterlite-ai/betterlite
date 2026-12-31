@@ -229,6 +229,13 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
     Open,
     &[Choices(STOP)]
 )]
+#[case::indexed_stop(
+    Open,
+    &[Choices(r#"[{"index":1,"delta":{},"finish_reason":"length"}]"#)],
+    &[Some(LENGTH)],
+    Stopped("length"),
+    &[]
+)]
 #[case::mapped_stop(
     Open,
     &[Choices(r#"[{"index":0,"delta":{},"finish_reason":"end_turn"}]"#)],
