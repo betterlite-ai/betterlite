@@ -3,6 +3,7 @@ from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from threading import Thread
+from types import ModuleType
 from typing import Never, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
 
 import granian
@@ -39,9 +40,22 @@ class Listener(TypedDict):
 
 
 class ListenerCapturedError(Exception):
-    def __init__(self, listener: Listener) -> None:
+    def __init__(
+        self,
+        seconds: int,
+        tls: TlsFiles | None,
+        *,
+        concurrency: int | None = None,
+        limit: int | None = None,
+        jitter: int = 0,
+    ) -> None:
         super().__init__("reached server startup")
-        self.listener = listener
+        self.listener = Listener(
+            keep_alive_seconds=seconds,
+            limit_concurrency=concurrency,
+            max_requests=None if limit is None else RequestLimit(limit=limit, jitter=jitter),
+            tls=tls,
+        )
 
 
 class MissingLaunchError(Exception):
@@ -73,19 +87,12 @@ class UvicornArgs(TypedDict):
 
 def capture_uvicorn(**kwargs: Unpack[UvicornArgs]) -> Never:
     config = uvicorn.Config(**kwargs)
-    limit = config.limit_max_requests
-    requests = (
-        None
-        if limit is None
-        else RequestLimit(limit=limit, jitter=config.limit_max_requests_jitter)
-    )
     raise ListenerCapturedError(
-        Listener(
-            keep_alive_seconds=config.timeout_keep_alive,
-            limit_concurrency=config.limit_concurrency,
-            max_requests=requests,
-            tls=tls_files(config.ssl_certfile, config.ssl_keyfile),
-        )
+        config.timeout_keep_alive,
+        tls_files(config.ssl_certfile, config.ssl_keyfile),
+        concurrency=config.limit_concurrency,
+        limit=config.limit_max_requests,
+        jitter=config.limit_max_requests_jitter,
     )
 
 
@@ -103,18 +110,11 @@ class Application(Protocol):
 
 def capture_gunicorn(app: Application) -> Never:
     config = app.cfg
-    requests = (
-        None
-        if config.max_requests == 0
-        else RequestLimit(limit=config.max_requests, jitter=config.max_requests_jitter)
-    )
+    tls = tls_files(config.certfile, config.keyfile)
+    if config.max_requests == 0:
+        raise ListenerCapturedError(config.keepalive, tls)
     raise ListenerCapturedError(
-        Listener(
-            keep_alive_seconds=config.keepalive,
-            limit_concurrency=None,
-            max_requests=requests,
-            tls=tls_files(config.certfile, config.keyfile),
-        )
+        config.keepalive, tls, limit=config.max_requests, jitter=config.max_requests_jitter
     )
 
 
@@ -136,14 +136,7 @@ class GranianProbe:
 
     def serve(self) -> Never:
         settings = HTTP1Settings()
-        raise ListenerCapturedError(
-            Listener(
-                keep_alive_seconds=settings.header_read_timeout // 1000,
-                limit_concurrency=None,
-                max_requests=None,
-                tls=self.tls,
-            )
-        )
+        raise ListenerCapturedError(settings.header_read_timeout // 1000, self.tls)
 
 
 class FreePort(proxy_cli.ProxyInitializationHelpers):
@@ -169,9 +162,13 @@ class ForkModule(Protocol):
     reserve_process_for_forking: Callable[[str], None]
 
 
+class UvicornRun(Protocol):
+    def __call__(self, **kwargs: Unpack[UvicornArgs]) -> None: ...
+
+
 @runtime_checkable
 class UvicornModule(Protocol):
-    run: Callable[..., None]
+    run: UvicornRun
 
 
 class ApplicationClass(Protocol):
@@ -187,9 +184,13 @@ class GranianServer(Protocol):
     def serve(self) -> None: ...
 
 
+class GranianFactory(Protocol):
+    def __call__(self, **kwargs: Unpack[GranianArgs]) -> GranianServer: ...
+
+
 @runtime_checkable
 class GranianModule(Protocol):
-    Granian: Callable[..., GranianServer]
+    Granian: GranianFactory
 
 
 class Launchers(BaseModel):
@@ -202,15 +203,14 @@ class Launchers(BaseModel):
 
 
 def run(input_value: Input) -> Listener:
-    modules = Launchers.model_validate(
-        {
-            "cli": proxy_cli,
-            "guard": fork_guard,
-            "uvicorn": uvicorn,
-            "gunicorn": import_module("gunicorn.app.base"),
-            "granian": granian,
-        }
-    )
+    sources: dict[str, ModuleType] = {
+        "cli": proxy_cli,
+        "guard": fork_guard,
+        "uvicorn": uvicorn,
+        "gunicorn": import_module("gunicorn.app.base"),
+        "granian": granian,
+    }
+    modules = Launchers.model_validate(sources)
     environment = os.environ.copy()
     helpers = modules.cli.ProxyInitializationHelpers
     reaper = modules.cli.start_query_engine_reaper
