@@ -1,0 +1,256 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_models::decisions::Json;
+use betterlite_router::complexity_placement_gates::eligibility::{
+    EligibilityError, EligibilityProbe, GroupEligibility,
+};
+use betterlite_router::deployment_catalog::types::Authority;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::router_predicates::JsonMap;
+use betterlite_router::routing_plugins::error::PluginCallError;
+use betterlite_router::routing_plugins::{RoutingContext, RoutingPlugin};
+use betterlite_router::tier_definitions::model::TierSet;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::ports::CallCompaction;
+use betterlite_sdk::router_completion::types::{Deployment, RouterError};
+use indexmap::IndexMap;
+use rstest::rstest;
+
+use crate::proxy_logging::testing::proxy_logging_with_limiter;
+use crate::proxy_router::tests::router_from_config;
+use crate::routes::tests::executor_and_shared;
+use crate::routing::automatic_router_pipeline::cache_host::{
+    CacheRoutingSources, CallContext, ProxyCacheHost,
+};
+use crate::routing::cache_alternatives::config::CacheRoutingConfig;
+use crate::routing::cache_alternatives::host::CacheRoutingHost as _;
+use crate::state::ServerState;
+use crate::state::sdk_callbacks::tests::entry;
+
+// a global group, a group alias and a team model whose public name is not a group
+const MODELS: &str = "model_list:\n  - {model_name: chat, litellm_params: {model: openai/gpt-4o}}\n  - {model_name: team-internal, litellm_params: {model: openai/gpt-4o-mini}, model_info: {team_id: t1, team_public_model_name: team-only}}\nrouter_settings:\n  model_group_alias: {alias: chat}\n";
+const OPEN_KEY: &str = r#"{"api_key":"sk-open"}"#;
+const LIMITED_KEY: &str = r#"{"api_key":"sk-limited","models":["other"]}"#;
+const ADMIN: Authority<'static> = Authority {
+    team_id: None,
+    proxy_admin: true,
+};
+
+// can_serve's answer; None is a probe the router fails
+struct Probe(Option<bool>);
+
+#[async_trait]
+impl GroupEligibility for Probe {
+    async fn can_serve(&self, probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
+        self.0.ok_or_else(|| EligibilityError::Unknown {
+            model_group: probe.model_group.to_owned(),
+            message: "the probe failed".to_owned(),
+        })
+    }
+}
+
+// a compaction is pending for a request that carries the compaction key
+struct Marked;
+
+#[async_trait]
+impl CallCompaction for Marked {
+    async fn arm(
+        &self,
+        _group: &str,
+        _request: &RequestMap,
+        _messages: &Json,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError> {
+        Ok(())
+    }
+
+    fn pending(&self, request: &RequestMap) -> bool {
+        request.contains_key("compaction")
+    }
+
+    async fn compact(
+        &self,
+        _deployment: &Deployment,
+        request: RequestMap,
+    ) -> Result<RequestMap, RouterError> {
+        Ok(request)
+    }
+}
+
+struct Silent;
+
+#[async_trait]
+impl RoutingPlugin for Silent {
+    async fn run(&self, _context: &RoutingContext) -> Result<Vec<u8>, PluginCallError> {
+        Ok(Vec::new())
+    }
+}
+
+// a router the proxy does not serve; one it serves with a plugin, the v3 limiter and a key limited to another model; one with SDK request hooks
+#[derive(Clone, Copy)]
+enum Proxy {
+    Detached,
+    Serving,
+    SdkHooks,
+}
+
+impl Proxy {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Serving => LIMITED_KEY,
+            Self::Detached | Self::SdkHooks => OPEN_KEY,
+        }
+    }
+}
+
+fn caller(wire: &str) -> UserAPIKeyAuth {
+    let fields: BTreeMap<String, JsonData> = serde_json::from_str(wire).unwrap();
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+}
+
+fn loaded() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(MODELS)
+    .unwrap()
+}
+
+fn tiers() -> TierSet {
+    TierSet {
+        definitions: None,
+        pools: IndexMap::new(),
+        labels: BTreeMap::new(),
+        non_reasoning: false,
+        fallback: None,
+    }
+}
+
+async fn sources(proxy: Proxy, config: &Config) -> CacheRoutingSources {
+    let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
+    let mut router = router_from_config(config, false);
+    if matches!(proxy, Proxy::Serving) {
+        shared.proxy_logging = proxy_logging_with_limiter().unwrap().logging;
+        router.routing_plugins.push(Arc::new(Silent));
+    }
+    let state = Arc::new(ServerState::new(
+        config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    let routed = match proxy {
+        Proxy::Serving => {
+            assert!(state.shared.router.install(router));
+            state.shared.router.get().unwrap()
+        }
+        Proxy::SdkHooks => {
+            state
+                .sdk_callbacks
+                .replace("custom", Some(entry("custom")))
+                .unwrap();
+            Arc::new(router)
+        }
+        Proxy::Detached => Arc::new(router),
+    };
+    CacheRoutingSources::gather(&state, routed, &caller(proxy.key()))
+        .await
+        .unwrap()
+}
+
+// the proxy-state gates, the limiter, the compaction handle and the caller's model access, in that order
+#[rstest]
+#[case::detached(Proxy::Detached, [false, false, false, false, true, true])]
+#[case::serving(Proxy::Serving, [true, true, false, true, false, false])]
+#[case::sdk_hooks(Proxy::SdkHooks, [false, false, true, false, true, true])]
+#[tokio::test]
+async fn automatic_router_pipeline_behaviors(#[case] proxy: Proxy, #[case] expected: [bool; 6]) {
+    let config = loaded();
+    let gathered = sources(proxy, &config).await;
+    let tiers = tiers();
+    let probe = Probe(Some(true));
+    let marked: &dyn CallCompaction = &Marked;
+    let request = CallContext {
+        routing: CacheRoutingConfig {
+            tiers: &tiers,
+            features: &[],
+        },
+        authority: Authority::default(),
+        eligibility: &probe,
+        compaction: (!matches!(proxy, Proxy::Serving)).then_some(marked),
+    };
+    let host = ProxyCacheHost::new(&gathered, request);
+    let mut kwargs = JsonMap::new();
+    assert!(!host.compaction_pending(&kwargs));
+    kwargs.insert("compaction".to_owned(), Json::Bool(true));
+    let observed = [
+        host.proxy_uses_this_router(),
+        host.has_routing_plugins(),
+        host.has_request_transforms(),
+        host.capacity_limiter().is_some(),
+        host.compaction_pending(&kwargs),
+        host.can_key_call_model(&caller(proxy.key()), "chat")
+            .await
+            .is_ok(),
+    ];
+    assert_eq!(observed, expected);
+    assert!(host.clock_seconds() > 1.0e9_f64);
+}
+
+// deployments_for_request's alias, team and admin scopes, and the health probe over the same scope
+#[rstest]
+#[case::global(Authority::default(), Probe(Some(true)), "chat", &["chat"], &["chat"])]
+#[case::alias_target(Authority::default(), Probe(Some(true)), "alias", &["chat"], &["chat"])]
+#[case::admin_keeps_global(ADMIN, Probe(Some(true)), "chat", &["chat"], &["chat"])]
+#[case::team_model_hidden(Authority::default(), Probe(Some(true)), "team-only", &[], &[])]
+#[case::admin_across_teams(
+    Authority { team_id: Some(""), proxy_admin: true },
+    Probe(Some(true)),
+    "team-only",
+    &["team-internal"],
+    &["team-internal"],
+)]
+#[case::other_team_admin(
+    Authority { team_id: Some("t2"), proxy_admin: true },
+    Probe(Some(true)),
+    "team-only",
+    &[],
+    &[],
+)]
+#[case::refused_probe(Authority::default(), Probe(Some(false)), "chat", &["chat"], &[])]
+#[case::failed_probe(Authority::default(), Probe(None), "chat", &["chat"], &[])]
+#[tokio::test]
+async fn automatic_router_pipeline_boundaries(
+    #[case] authority: Authority<'static>,
+    #[case] probe: Probe,
+    #[case] model: &str,
+    #[case] found: &[&str],
+    #[case] healthy: &[&str],
+) {
+    let config = loaded();
+    let gathered = sources(Proxy::Detached, &config).await;
+    let tiers = tiers();
+    let request = CallContext {
+        routing: CacheRoutingConfig {
+            tiers: &tiers,
+            features: &[],
+        },
+        authority,
+        eligibility: &probe,
+        compaction: None,
+    };
+    let host = ProxyCacheHost::new(&gathered, request);
+    let names = |specs: Vec<DeploymentSpec>| -> Vec<String> {
+        specs.into_iter().map(|spec| spec.model_name).collect()
+    };
+    let kwargs = JsonMap::new();
+    let listed = host.deployments_for_request(model, &kwargs).unwrap();
+    assert_eq!(names(listed), found);
+    let served = host.healthy_deployments(model, None, &kwargs).await;
+    assert_eq!(names(served.unwrap()), healthy);
+}
