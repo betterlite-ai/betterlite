@@ -20,6 +20,7 @@ use betterlite_core::api::{
 use betterlite_server_mcp::mcp::{
     ops_listing::scope::Scope as _, tool_precheck::checks::KeyTeamToolAccess as _,
 };
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
@@ -45,7 +46,7 @@ use axum::{
     Json, Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode, response::Parts},
-    response::IntoResponse as _,
+    response::{IntoResponse as _, Response},
     routing::post,
 };
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -94,6 +95,7 @@ enum Scenario {
     SlowTool,
     RateLimit,
     Revoke,
+    Fingerprint,
 }
 
 #[derive(Default)]
@@ -168,6 +170,9 @@ fn upstream_routes(record: &Arc<Record>, servers: SharedRegistry) -> Router {
         } else {
             model_reply(&body, first)
         };
+        if capture.scenario == Scenario::Fingerprint && first {
+            reply = fingerprinted(reply).await;
+        }
         let remaining = if first { "17" } else { "16" };
         reply
             .headers_mut()
@@ -403,28 +408,84 @@ async fn chat_auto_executes() {
     assert_eq!(*record.actions.lock().unwrap(), CHAT_ACTIONS);
 }
 
+// The first provider event gets different root and nested fingerprints, so the client sees which one wins.
+async fn fingerprinted(reply: Response) -> Response {
+    let bytes = to_bytes(reply.into_body(), 0x0010_0000).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let (first, rest) = text.split_once("\n\n").unwrap();
+    let mut event: JsonValue = serde_json::from_str(first.strip_prefix("data: ").unwrap()).unwrap();
+    event["system_fingerprint"] = json!("fp_root");
+    event["provider_specific_fields"]["system_fingerprint"] = json!("fp_nested");
+    let body = format!("data: {event}\n\n{rest}");
+    ([("content-type", "text/event-stream")], body).into_response()
+}
+
+fn terminal_citations(_first: &JsonValue, end: &JsonValue, _events: &[JsonValue]) {
+    let nested = &end["provider_specific_fields"];
+    assert_eq!(end["citations"], json!(["source"]));
+    assert_eq!(end["citations"], nested["citations"]);
+}
+
+fn tool_citations(first: &JsonValue, _end: &JsonValue, _events: &[JsonValue]) {
+    let nested = &first["provider_specific_fields"];
+    assert_eq!(nested["citations"], json!(["first"]));
+    assert!(first.get("citations").is_none());
+    assert_eq!(first["system_fingerprint"], "fp_root");
+    assert_eq!(nested["system_fingerprint"], "fp_nested");
+}
+
+fn public_hidden_params(first: &JsonValue, end: &JsonValue, events: &[JsonValue]) {
+    assert_eq!(end["hidden_params"], json!({}));
+    assert_eq!(end["provider_specific_fields"]["hidden_params"], json!({}));
+    assert!(first.get("hidden_params").is_none());
+    let text = serde_json::to_string(events).unwrap();
+    assert!(!text.contains("_hidden_params") && !text.contains("model_id"));
+}
+
+fn provider_identity(first: &JsonValue, end: &JsonValue, _events: &[JsonValue]) {
+    assert_eq!(first["id"], "chatcmpl-model");
+    assert_eq!(first["created"], 1_700_000_000_u64);
+    assert_eq!(end["id"], "provider-id");
+    assert_eq!(end["created"], 1_700_000_001_u64);
+}
+
+type StreamCheck = fn(&JsonValue, &JsonValue, &[JsonValue]);
+
+#[rstest]
+#[case::terminal_citations(Scenario::Success, terminal_citations)]
+#[case::tool_citations(Scenario::Fingerprint, tool_citations)]
+#[case::public_hidden_params(Scenario::Success, public_hidden_params)]
+#[case::provider_identity(Scenario::Success, provider_identity)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn chat_auto_streams() {
-    let record = Arc::default();
+async fn chat_auto_streams(#[case] scenario: Scenario, #[case] check: StreamCheck) {
+    let record = Arc::new(Record {
+        actions: Mutex::default(),
+        requests: Mutex::default(),
+        scenario,
+    });
     let body = exchange("/v1/chat/completions", true, &record).await;
-    let mut events = body.lines().filter_map(|line| line.strip_prefix("data:"));
-    let frame: JsonValue = serde_json::from_str(events.next().unwrap()).unwrap();
-    assert_eq!(frame["provider_specific_fields"]["citations"][0], "first");
-    assert!(frame.get("citations").is_none());
-    assert!(frame.get("hidden_params").is_none());
-    let tools = &frame["choices"][0]["delta"]["provider_specific_fields"]["mcp_list_tools"];
+    assert!(body.trim_end().ends_with("data: [DONE]"), "{body}");
+    let events: Vec<JsonValue> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter(|event| event.trim() != "[DONE]")
+        .map(|event| serde_json::from_str(event).unwrap())
+        .collect();
+    let first = events.first().unwrap();
+    let tools = &first["choices"][0]["delta"]["provider_specific_fields"]["mcp_list_tools"];
     assert_eq!(tools[0]["function"]["name"], "alpha-echo");
-    let end: JsonValue = serde_json::from_str(events.next().unwrap()).unwrap();
+    let end = &events[1];
     let provider_fields: JsonValue = serde_json::from_str(TERMINAL_PROVIDER_FIELDS).unwrap();
     assert_eq!(end["provider_specific_fields"], provider_fields);
     let fields = &end["choices"][0]["delta"]["provider_specific_fields"];
     assert_eq!(fields["mcp_tool_calls"][0]["id"], "call_1");
     assert_eq!(fields["mcp_call_results"][0]["tool_call_id"], "call_1");
     assert!(body.contains("finished"));
-    assert_eq!(events.next_back().map(str::trim), Some("[DONE]"));
-    assert!(events.all(|event| !event.contains("mcp_list_tools")));
+    let later = serde_json::to_string(&events[2..]).unwrap();
+    assert!(!later.contains("mcp_list_tools"));
     assert_eq!(body.matches("data: [DONE]").count(), 1);
     assert_eq!(*record.actions.lock().unwrap(), CHAT_ACTIONS);
+    check(first, end, &events);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
