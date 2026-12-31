@@ -19,6 +19,7 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::{sleep, timeout};
@@ -425,6 +426,113 @@ async fn edit_during_startup_load() {
         (prior.alpha + 7.0_f64).to_bits()
     );
     assert_eq!(slot.persistence.entries.lock().unwrap().len(), 1);
+    drop(client);
+    drop(state);
+    database.close().await;
+}
+
+fn register_late_placement(state: &ServerState) -> Arc<AdaptiveEntry> {
+    let spec = DeploymentSpec::new(
+        "late".to_owned(),
+        serde_json::from_str(r#"{"model":"auto_router/complexity_router","complexity_router_config":
+            {"tiers":{"SIMPLE":"small","MEDIUM":"middle"},"adaptive":true,"deployment_affinity":false}}"#)
+            .unwrap(),
+        serde_json::from_str(r#"{"id":"db","db_model":true}"#).unwrap(),
+        JsonObject::new(),
+        String::new,
+    )
+    .unwrap();
+    let slot = state.shared.strategies.get().unwrap();
+    let admission = Admission::default();
+    let mut catalog = DeploymentCatalog::default();
+    admission.admit(slot, &catalog, &spec).unwrap();
+    catalog.push(spec);
+    admission.finalize(slot, &catalog).unwrap();
+    let published = slot.registration.published.load_full();
+    Arc::clone(&published.adaptive.entries["late"][0].strategy)
+}
+
+fn observe_late_placement(entry: &AdaptiveEntry) -> StateSnapshot {
+    let AdaptiveEntry::Complexity(strategy) = entry else {
+        panic!("expected an adaptive placement");
+    };
+    let mut placement = strategy.adaptive.as_ref().unwrap().lock().unwrap();
+    for model in ["small", "middle"] {
+        placement
+            .observe(RequestType::General, model, 1.0_f64, 0.0_f64)
+            .unwrap();
+    }
+    drop(placement);
+    entry.snapshot().unwrap()
+}
+
+#[rstest]
+#[case::partial(Some(7.0_f64))]
+#[case::empty(None)]
+#[case::zero_delta(Some(0.0_f64))]
+#[tokio::test]
+async fn late_partial_load_keeps_unmatched_observations(#[case] persisted: Option<f64>) {
+    let database = Database::start().await;
+    if let Some(alpha) = persisted {
+        database.seed("late", alpha, 0.0_f64).await;
+    }
+    let state = started(&database.settings()).await;
+    let mut client = database.pool.get().await.unwrap();
+    let transaction = client.transaction().await.unwrap();
+    transaction
+        .batch_execute(r#"LOCK TABLE "LiteLLM_AdaptiveRouterState" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .unwrap();
+    let entry = register_late_placement(&state);
+    wait_for_reader(&database.pool).await;
+    let before = observe_late_placement(&entry);
+    transaction.commit().await.unwrap();
+    drained(live(&state)).await;
+    assert_partial_merge(&before, &entry.snapshot().unwrap(), persisted);
+    drop(entry);
+    drop(client);
+    drop(state);
+    database.close().await;
+}
+
+fn assert_partial_merge(before: &StateSnapshot, after: &StateSnapshot, persisted: Option<f64>) {
+    let Some(delta) = persisted else {
+        assert_eq!(after.cells, before.cells);
+        return;
+    };
+    let unmatched =
+        |cell: &&SnapshotCell| cell.request_type != RequestType::General || cell.model != "small";
+    assert!(
+        after
+            .cells
+            .iter()
+            .filter(unmatched)
+            .eq(before.cells.iter().filter(unmatched))
+    );
+    let prior = initial_cell(&default_preferences(), RequestType::General).unwrap();
+    assert_eq!(
+        general_small(after).alpha.to_bits(),
+        (prior.alpha + delta).to_bits()
+    );
+    assert_eq!(general_small(after).beta.to_bits(), prior.beta.to_bits());
+}
+
+#[tokio::test]
+async fn late_failed_load_keeps_observations() {
+    let database = Database::start().await;
+    let state = started(&database.settings()).await;
+    let client = database.pool.get().await.unwrap();
+    client
+        .batch_execute(
+            r#"ALTER TABLE "LiteLLM_AdaptiveRouterState" RENAME TO "UnavailableAdaptiveState""#,
+        )
+        .await
+        .unwrap();
+    let entry = register_late_placement(&state);
+    let before = observe_late_placement(&entry);
+    drained(live(&state)).await;
+    assert_eq!(entry.snapshot().unwrap().cells, before.cells);
+    drop(entry);
     drop(client);
     drop(state);
     database.close().await;

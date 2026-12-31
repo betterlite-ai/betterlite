@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use betterlite_cache::write_completion::tracker::CACHE_WRITE_FLUSH_TIMEOUT;
 use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
 use betterlite_router::adaptive_persistence::lifecycle::{shutdown, start};
-use betterlite_router::adaptive_persistence::load::{cells_snapshot, load_state_from_db};
+use betterlite_router::adaptive_persistence::load::load_applied_cells;
 use betterlite_router::adaptive_persistence::service::AdaptivePersistence;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, StrategyKey};
 use tokio::time::timeout;
@@ -136,8 +136,8 @@ impl LiveStrategies {
             let adapter = Arc::new(PostgresAdaptiveStore { store });
             let installed = Arc::new(AdaptivePersistence::new(adapter, parts)?);
             // A missed initial read must leave the router able to flush subsequent observations.
-            match timeout(CACHE_WRITE_FLUSH_TIMEOUT, load_state_from_db(&installed)).await {
-                Ok(_) => strategy.adopt_cells(&cells_snapshot(&installed)),
+            match timeout(CACHE_WRITE_FLUSH_TIMEOUT, load_applied_cells(&installed)).await {
+                Ok(cells) => strategy.adopt_cells(&cells),
                 Err(error) => {
                     tracing::warn!(%error, router = %key.model_name, "adaptive state load timed out");
                 }
