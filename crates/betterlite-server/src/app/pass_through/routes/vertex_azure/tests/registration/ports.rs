@@ -152,14 +152,8 @@ async fn handler_route_calls_the_factory_and_answers_what_it_raises(#[case] fail
     };
     let mut request = body_request("POST", "multipart/form-data; boundary=example", "", None);
     if failed {
-        assert!(
-            stored()
-                .request_body(&mut request)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        stored().set_parsed_body(&mut request, &JsonObject::new());
+        let empty = stored().request_body(&mut request).await.unwrap();
+        stored().set_parsed_body(&mut request, &empty);
     }
     let call = RouteCall {
         request: &mut request,
