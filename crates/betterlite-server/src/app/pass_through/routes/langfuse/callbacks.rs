@@ -21,6 +21,7 @@ use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as 
 use betterlite_server_passthrough::langfuse_passthrough::SecretPort as _;
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use tracing::dispatcher::{Dispatch, with_default};
 
 use super::adapters::{
     CallbackError, CallbackVarsAdapter, LoggingSettings, SecretAdapter, incomplete_destination,
@@ -49,7 +50,8 @@ struct TeamSecrets<'lookup> {
 
 impl EnvironmentLookup for TeamSecrets<'_> {
     fn lookup(&self, name: &str) -> Option<String> {
-        match self.source.get_secret(name) {
+        // A bare reference may be a literal key. Both the manager and its nested errors echo it.
+        match with_default(&Dispatch::none(), || self.source.get_secret(name)) {
             Ok(value) => value,
             Err(error) => {
                 self.failure.set(Some(error));

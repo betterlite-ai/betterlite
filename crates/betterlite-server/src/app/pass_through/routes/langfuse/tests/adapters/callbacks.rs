@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::sync::Arc;
 
 use betterlite_auth::key_context::assemble::{AssembleInput, assemble};
 use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
@@ -10,14 +12,17 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
-use betterlite_server_passthrough::langfuse_passthrough::LoggingSettingsPort as _;
+use betterlite_server_passthrough::langfuse_passthrough::{
+    LoggingSettingsPort as _, SecretPort as _,
+};
 use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
 use secrecy::SecretString;
-use std::sync::Arc;
+use tracing::subscriber::with_default;
 
 use super::super::super::adapters::{CallbackError, CallbackVarsAdapter, LoggingSettings};
 use super::super::super::callbacks::variables;
@@ -200,6 +205,44 @@ fn team_secret_uses_the_configured_manager(#[case] environment: BTreeMap<String,
     let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secrets));
     let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
     assert_eq!(vars["langfuse_secret_key"], "pk-managed");
+}
+
+struct TeamVault;
+
+impl SyncSecretReader for TeamVault {
+    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
+        (name == "BLUE_KEY").then(|| SecretString::from("pk-blue"))
+    }
+}
+
+#[test]
+fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
+    let literal = "sk-lf-example-secret-that-must-stay-private";
+    let config = loaded(&format!(
+        "litellm_settings:
+  default_team_settings:
+    - team_id: blue
+      callback_vars:
+        langfuse_public_key: BLUE_KEY
+        langfuse_secret_key: {literal}"
+    ));
+    let secrets = Arc::new(secret_adapter());
+    install_manager(&secrets.secrets, Arc::new(TeamVault));
+    let adapter = CallbackVarsAdapter::from_config(&config, Arc::clone(&secrets));
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    with_default(subscriber, || {
+        let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
+        assert_eq!(vars["langfuse_public_key"], "pk-blue");
+        assert_eq!(vars["langfuse_secret_key"], literal);
+        assert_eq!(secrets.get_secret("PROBE").unwrap(), None);
+    });
+    let records = fs::read_to_string(log.path()).unwrap();
+    assert!(records.contains("key=PROBE"));
+    assert!(records.contains("Hashicorp Secret Manager for PROBE"));
+    assert!(!records.contains(literal));
 }
 
 #[test]

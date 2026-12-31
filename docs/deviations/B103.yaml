@@ -12,4 +12,7 @@ deviations:
   - what: An invalid team callback name or type, or a failed team secret lookup, rejects the request with 400 before using any proxy credentials.
     why: The callback lookup interface cannot return an error. Treating the rejection as absent settings could select the proxy's project or send an unresolved reference upstream.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1816-L1831
+  - what: Team callback lookups suppress tracing during the synchronous manager call, including any nested dispatch diagnostics.
+    why: A team value may be a bare secret reference or a literal credential. Manager misses echo the lookup name in both the diagnostic and its error, so filtering only known key prefixes could still expose a credential.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L337-L343
 kept_bugs: []
