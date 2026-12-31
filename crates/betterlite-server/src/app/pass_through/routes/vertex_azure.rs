@@ -4,6 +4,7 @@ mod caller_keys;
 mod live;
 mod loader;
 mod native;
+mod relay;
 mod rewrite;
 mod vertex_deps;
 

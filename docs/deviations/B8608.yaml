@@ -12,6 +12,9 @@ deviations:
   - what: A Milvus multipart request carries one authorized physical collection name. Other parts keep their order and repeated values.
     why: LiteLLM can replay the cached form with the original logical collection after updating its parsed body. Replacing the selected name and removing competing collection fields prevents an upstream from choosing a different collection.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L752-L755
+  - what: A nonempty Milvus custom_body keeps its payload fields and receives the physical collection selected by the authorized managed index.
+    why: LiteLLM can use the nested payload in place of the authorized body, allowing it to name a different collection after the access check.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1122-L1127
   - what: Unsupported POST media types passed to the Azure and Milvus body reader receive 415 with type invalid_request_error, param request_body and code "415".
     why: LiteLLM raises an unhandled ValueError for unsupported client input, which would otherwise return 500.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L515-L527

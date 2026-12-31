@@ -23,12 +23,13 @@ use betterlite_server_passthrough::passthrough_openai_routes::ports::{
 };
 
 use super::azure_router::AzureRouter;
-use super::rewrite::{self, RewriteFailed};
+use super::relay::ProviderRoutes;
+use super::rewrite::{self, Authorized, RewriteFailed};
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::app::pass_through::configured::answers::exception_response;
 use crate::app::pass_through::ports::vector::access::VectorAccessAdapter;
 use crate::app::pass_through::ports::vector::{VectorProviderAdapter, VectorRegistryAdapter};
-use crate::app::pass_through::routes::deps::{PassThroughState, RequestRoutes};
+use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_route_factory::EndpointCall;
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
@@ -41,9 +42,7 @@ const UNREADABLE_BODY: &str = "the request body could not be read";
 
 // B3624's /azure, /azure_ai and /milvus routes over ps; the router hop is None while no router is installed, as llm_router is
 pub(super) fn azure_router(ps: &PassThroughState) -> Router {
-    let ports = &ps.ports;
-    let sections = &ps.config.sections;
-    let keepalive = &sections.assistant_keepalive;
+    let keepalive = &ps.config.sections.assistant_keepalive;
     // ast-grep-ignore: no-long-names - the field keeps the name of LiteLLM's litellm_settings key, declared in betterlite-config
     let ping_interval_seconds = keepalive.sse_keepalive_ping_interval_seconds.clone();
     let router = ps
@@ -65,14 +64,16 @@ pub(super) fn azure_router(ps: &PassThroughState) -> Router {
         .clone();
     azure_milvus_router(AzureMilvusDeps {
         handler: Arc::new(HandlerRoute {
-            routes: Arc::<RequestRoutes>::clone(&ps.routes),
+            routes: Arc::new(ProviderRoutes {
+                routes: Arc::clone(&ps.routes),
+            }),
         }),
         router,
-        registry: Arc::<VectorRegistryAdapter>::clone(&ports.vector_registry),
-        access: Arc::<VectorAccessAdapter>::clone(&ports.vector_access),
-        provider: Arc::<VectorProviderAdapter>::clone(&ports.vector_providers),
+        registry: Arc::<VectorRegistryAdapter>::clone(&ps.ports.vector_registry),
+        access: Arc::<VectorAccessAdapter>::clone(&ps.ports.vector_access),
+        provider: Arc::<VectorProviderAdapter>::clone(&ps.ports.vector_providers),
         body: Arc::new(StoredBody {
-            settings: sections.request_body,
+            settings: ps.config.sections.request_body,
         }),
         credentials: Arc::new(SharedEndpointRouter {
             router: Arc::clone(credentials),
@@ -92,7 +93,7 @@ impl PassThroughRoutePort for HandlerRoute {
     async fn call_route(&self, params: RouteParams, call: RouteCall<'_>) -> Response {
         // The body port cannot return an error from set_parsed_body. Never send the original collection on failure.
         if call.request.extensions().get::<RewriteFailed>().is_some() {
-            return detail_response(500, "Could not encode the authorized collection");
+            return detail_response(500, "Could not apply the authorized collection");
         }
         let route = route_params(
             params.endpoint,
@@ -114,7 +115,7 @@ impl PassThroughRoutePort for HandlerRoute {
     }
 }
 
-// get_request_body and _safe_set_request_parsed_body over the bytes the pass-through handler reads next; only a POST has a body
+// Only POST contributes a body to get_request_body, including after a collection rewrite.
 pub(super) struct StoredBody {
     pub(super) settings: RequestBodySettings,
 }
@@ -192,6 +193,9 @@ impl RequestBodyPort for StoredBody {
         if request.method() != Method::POST {
             return Ok(JsonObject::new());
         }
+        if let Some(authorized) = request.extensions().get::<Authorized>() {
+            return Ok(authorized.parsed.clone());
+        }
         let content_type = request
             .headers()
             .get(CONTENT_TYPE)
@@ -228,7 +232,7 @@ impl RequestBodyPort for StoredBody {
 
     fn set_parsed_body(&self, request: &mut Request, body: &JsonObject) {
         if let Err(error) = rewrite::apply(request, body) {
-            tracing::warn!(%error, "the rewritten pass-through body could not be encoded");
+            tracing::warn!(%error, "the authorized collection could not be applied");
             request.extensions_mut().insert(RewriteFailed);
         }
     }

@@ -1,90 +1,89 @@
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::HeaderValue;
-use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, InvalidHeaderValue};
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::request_body::{JsonObject, ParsedBody, RequestBodyInput};
-use betterlite_core::api::request_form::values::{FormPart, FormParts, PartValue};
-use betterlite_http::proxy::multipart::{MultipartPart, encode};
-use betterlite_http::proxy::transport_error::TransportError;
-use uuid::Uuid;
+use betterlite_core::api::request_body::{
+    JsonObject, MediaTypeKind, ParsedBody, RequestBodyInput, classify_media_type,
+};
+use betterlite_core::api::request_form::values::{FormParts, PartValue};
 
 const COLLECTION: &str = "collectionName";
 
 #[derive(Clone, Copy)]
 pub(super) struct RewriteFailed;
 
+#[derive(Clone)]
+pub(super) struct Authorized {
+    pub(super) parsed: JsonObject,
+    pub(super) form: Option<FormParts>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RewriteError {
     #[error("missing authorized multipart collection")]
     MissingCollection,
-    #[error("invalid multipart body")]
-    Multipart(#[source] Box<TransportError>),
-    #[error("invalid content type")]
-    Header(#[from] InvalidHeaderValue),
-    #[error("invalid JSON body")]
-    Json(#[from] serde_json::Error),
 }
 
 pub(super) fn apply(request: &mut Request, body: &JsonObject) -> Result<(), RewriteError> {
-    let (media, bytes) = if let Some(form) = request.extensions_mut().remove::<FormParts>() {
-        let name = body
-            .get(COLLECTION)
-            .and_then(JsonValue::as_str)
-            .ok_or(RewriteError::MissingCollection)?;
-        let parts = authorized_parts(form, name)?;
-        let boundary = Uuid::new_v4().simple().to_string();
-        let media = format!("multipart/form-data; boundary={boundary}");
-        let bytes =
-            encode(&boundary, &parts).map_err(|error| RewriteError::Multipart(Box::new(error)))?;
-        (media, bytes)
+    let form = request
+        .extensions_mut()
+        .remove::<FormParts>()
+        .map(|parts| authorized_parts(parts, body))
+        .transpose()?;
+    // The factory still reads the client's JSON envelope for stream and query_params. Forms need no second read.
+    let content_type = request
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !matches!(classify_media_type(content_type), MediaTypeKind::Json) {
+        *request.body_mut() = Body::empty();
+    }
+    let media = if form.is_some() {
+        "multipart/form-data"
     } else {
-        ("application/json".to_owned(), serde_json::to_vec(body)?)
+        "application/json"
     };
-    let header = HeaderValue::from_str(&media)?;
     if let Some(input) = request.extensions_mut().get_mut::<RequestBodyInput>() {
-        input.body.clone_from(&bytes);
+        input.body.clear();
         input.cached_body = Some(ParsedBody::from_client_body(body.clone()));
         input.form_fields = None;
         input
             .headers
-            .insert(CONTENT_TYPE.as_str().to_owned(), media);
+            .insert(CONTENT_TYPE.as_str().to_owned(), media.to_owned());
         input.headers.remove(CONTENT_LENGTH.as_str());
     }
     request.headers_mut().remove(CONTENT_LENGTH);
-    request.headers_mut().insert(CONTENT_TYPE, header);
-    *request.body_mut() = Body::from(bytes);
+    request
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(media));
+    request.extensions_mut().insert(Authorized {
+        parsed: body.clone(),
+        form,
+    });
     Ok(())
 }
 
 // The last scalar selected the authorized index. Do not let an earlier name override it at the provider.
-fn authorized_parts(form: FormParts, name: &str) -> Result<Vec<MultipartPart>, RewriteError> {
+fn authorized_parts(form: FormParts, body: &JsonObject) -> Result<FormParts, RewriteError> {
+    let name = body
+        .get(COLLECTION)
+        .and_then(JsonValue::as_str)
+        .ok_or(RewriteError::MissingCollection)?;
     let selected = form
         .items
         .iter()
         .rposition(|part| part.name == COLLECTION)
         .ok_or(RewriteError::MissingCollection)?;
-    let mut parts = Vec::with_capacity(form.items.len());
+    let mut items = Vec::with_capacity(form.items.len());
     for (index, mut part) in form.items.into_iter().enumerate() {
         if index == selected {
             part.value = PartValue::Text(name.to_owned());
         } else if matches!(part.name.as_str(), COLLECTION | "collectionName[]") {
             continue;
         }
-        parts.push(wire_part(part));
+        items.push(part);
     }
-    Ok(parts)
-}
-
-fn wire_part(part: FormPart) -> MultipartPart {
-    let (file_name, content_type, data) = match part.value {
-        PartValue::Text(text) => (None, None, text.into_bytes()),
-        PartValue::Upload(file) => (Some(file.filename), file.content_type, file.content),
-    };
-    MultipartPart {
-        name: part.name,
-        file_name,
-        content_type,
-        data,
-    }
+    Ok(FormParts { items })
 }
