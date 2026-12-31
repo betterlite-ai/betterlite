@@ -44,7 +44,6 @@ impl<T: ConjurTransport + 'static> ManagerSecretReader for CyberArkSecretManager
     }
 }
 
-// Only callers outside Tokio use the synchronous manager contract.
 pub(crate) fn sync_read<M>(
     manager: &M,
     name: &str,
