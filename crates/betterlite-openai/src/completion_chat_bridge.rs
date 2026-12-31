@@ -183,11 +183,9 @@ fn set_stream(params: &mut Map<String, Value>, request: &ChatRequest) {
 
 // The client's text prompt rebuilt as chat messages, one per string; typed messages cannot carry the token branch
 pub fn chat_request(request: &CompletionRequest) -> Result<ChatRequest, CompletionFailure> {
-    let messages = prompt_messages(request)?;
-    let passthrough = passthrough_params(request)?;
     Ok(ChatRequest {
         model: request.model.clone(),
-        messages,
+        messages: prompt_messages(request)?,
         stream: request.stream == Some(true),
         stream_options: request.stream_options.clone(),
         temperature: request.temperature.clone(),
@@ -216,7 +214,7 @@ pub fn chat_request(request: &CompletionRequest) -> Result<ChatRequest, Completi
         content_policy_fallbacks: None,
         disable_fallbacks: None,
         retain_stream_usage: false,
-        passthrough,
+        passthrough: passthrough_params(request)?,
     })
 }
 
@@ -251,35 +249,38 @@ fn prompt_messages(request: &CompletionRequest) -> Result<Vec<ChatMessage>, Comp
 fn passthrough_params(
     request: &CompletionRequest,
 ) -> Result<IndexMap<String, Value>, CompletionFailure> {
-    let params = request.optional_params().map_err(|source| {
-        failure(
-            500,
-            Some(INTERNAL_ERROR),
-            &format!("the text request could not be read as its fields: {source}"),
-        )
+    let mut params = request.optional_params().map_err(|source| {
+        let message = format!("the text request could not be read as its fields: {source}");
+        failure(500, Some(INTERNAL_ERROR), &message)
     })?;
+    if let Some(Value::Object(raw)) = request.passthrough.get("extra_body") {
+        let mut extra = raw.clone();
+        if let Some(Value::Object(guided)) = params.remove("extra_body") {
+            extra.extend(guided);
+        }
+        params.insert("extra_body".to_owned(), Value::Object(extra));
+    }
     let mut passthrough = IndexMap::new();
-    let typed = [
+    for name in [
         "functions",
         "function_call",
         "logit_bias",
         "logprobs",
         "top_logprobs",
         "extra_body",
-    ]
-    .map(|name| (name, params.get(name)));
+    ] {
+        if let Some(value) = params.remove(name).filter(|value| !value.is_null()) {
+            passthrough.insert(name.to_owned(), value);
+        }
+    }
     // The proxy adds identity and spend to metadata, and LiteLLM leaves retention out of the chat call.
-    let standard = CHAT_STANDARD_PARAMETER_NAMES
-        .iter()
-        .copied()
-        .filter(|&name| !matches!(name, "metadata" | "prompt_cache_retention"));
-    let extras = ["best_of", "echo", "base_model"].into_iter().chain(LISTS);
-    let named = extras
-        .chain(standard)
-        .map(|name| (name, request.passthrough.get(name)));
-    for (name, found) in typed.into_iter().chain(named) {
-        if let Some(value) = found.filter(|value| !value.is_null()) {
-            passthrough.insert(String::from(name), value.clone());
+    let extras = ["best_of", "echo", "base_model"];
+    for (name, value) in &request.passthrough {
+        let key = name.as_str();
+        let supported = CHAT_STANDARD_PARAMETER_NAMES.contains(&key)
+            && !matches!(key, "metadata" | "prompt_cache_retention");
+        if !value.is_null() && (supported || extras.contains(&key) || LISTS.contains(&key)) {
+            passthrough.insert(name.clone(), value.clone());
         }
     }
     Ok(passthrough)
@@ -295,4 +296,5 @@ pub(super) fn failure(status: u16, error_type: Option<&str>, message: &str) -> C
 }
 
 pub mod answer;
+pub mod reasoning;
 mod tests;

@@ -38,6 +38,28 @@ async fn azure_metadata_stays_with_the_proxy() {
 }
 
 #[tokio::test]
+async fn azure_preserves_only_explicit_provider_metadata() {
+    let extra = format!(
+        "      metadata: {{trace: deployment}}\n      extra_body: {{metadata: {{run: example}}, model: hidden, base_model: hidden}}\n{AZURE_SETTINGS}"
+    );
+    let body = r#"{"model":"routed","prompt":"hello","metadata":{"trace":"private-trace"}}"#;
+    let (result, test) =
+        text_exchange("stepped", "azure/chat-up", &extra, body, HOSTED_CHAT_REPLY).await;
+    let seen = test.hooks.pre_call_data();
+    assert_eq!(
+        seen.first().unwrap().as_ref().unwrap()["metadata"]["trace"],
+        "private-trace"
+    );
+    let payload = sent_json(result);
+    assert_eq!(
+        payload["metadata"],
+        serde_json::from_str::<JsonValue>(r#"{"run":"example"}"#).unwrap()
+    );
+    assert_ne!(payload["model"], "hidden");
+    assert!(payload.get("base_model").is_none());
+}
+
+#[tokio::test]
 async fn azure_drops_text_extras_before_merging_the_body() {
     let extra = format!("      best_of: 2\n      echo: true\n{AZURE_SETTINGS}");
     let body = r#"{
@@ -81,6 +103,106 @@ async fn azure_base_model_selects_capabilities(
     assert_eq!(payload["verbosity"], "low");
     assert!(payload.get("base_model").is_none(), "{payload}");
     assert!(payload.get("model_info").is_none(), "{payload}");
+}
+
+#[tokio::test]
+async fn azure_maps_allowlisted_gpt5_tokens() {
+    let extra = format!(
+        "      base_model: gpt-5\n      allowed_openai_params: [max_tokens]\n{AZURE_SETTINGS}"
+    );
+    let body = r#"{"model":"routed","prompt":"hello","verbosity":"low","max_tokens":42}"#;
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["max_completion_tokens"], 42_i64);
+    assert_eq!(payload["verbosity"], "low");
+    assert!(payload.get("max_tokens").is_none());
+    assert!(payload.get("base_model").is_none());
+    assert!(payload.get("allowed_openai_params").is_none());
+}
+
+#[rstest]
+#[case::default_effort_none("gpt-5.1", "0.5")]
+#[case::default_temperature("o3-mini", "1")]
+#[tokio::test]
+async fn azure_keeps_supported_reasoning_values(#[case] base: &str, #[case] temperature: &str) {
+    let extra = format!("      base_model: {base}\n{AZURE_SETTINGS}");
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","max_tokens":7,"temperature":{temperature},"allowed_openai_params":[]}}"#
+    );
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["max_completion_tokens"], 7_i64);
+    assert_eq!(
+        payload["temperature"],
+        serde_json::from_str::<JsonValue>(temperature).unwrap()
+    );
+    assert!(payload.get("max_tokens").is_none());
+    assert!(payload.get("base_model").is_none());
+}
+
+#[rstest]
+#[case::reject(false)]
+#[case::drop(true)]
+#[tokio::test]
+async fn azure_checks_allowlisted_gpt5_temperature(#[case] drop_params: bool) {
+    let extra = format!(
+        "      base_model: gpt-5\n      allowed_openai_params: [temperature]\n{AZURE_SETTINGS}"
+    );
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","verbosity":"low","temperature":0.5,"drop_params":{drop_params}}}"#
+    );
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
+    if drop_params {
+        let payload = sent_json(result);
+        assert_eq!(payload["verbosity"], "low");
+        assert!(payload.get("temperature").is_none());
+        assert!(payload.get("drop_params").is_none());
+        assert!(payload.get("base_model").is_none());
+        assert!(payload.get("allowed_openai_params").is_none());
+    } else {
+        let Err(answer) = result else {
+            panic!("unsupported temperature reached Azure");
+        };
+        let refused: JsonValue = serde_json::from_str(&answer).unwrap();
+        let error = &refused["error"];
+        assert!(error["message"].as_str().unwrap().contains("temperature"));
+        assert_eq!(error["type"], "None");
+        assert_eq!(error.get("param"), Some(&JsonValue::Null));
+        assert_eq!(error["code"], "400");
+    }
+}
+
+#[rstest]
+#[case::caller(r#","extra_body":{"temperature":0.6}"#, "0.6", false)]
+#[case::caller_and_guided(r#","extra_body":{"temperature":0.6,"guided_choice":["old"],"echo":true},"guided_choice":["new"]"#, "0.6", true)]
+#[case::deployment_and_guided(r#","guided_choice":["new"]"#, "0.2", true)]
+#[tokio::test]
+async fn azure_merges_guided_and_text_extras_after_body_selection(
+    #[case] supplied: &str,
+    #[case] expected: &str,
+    #[case] guided: bool,
+) {
+    let extra =
+        format!("      extra_body: {{temperature: 0.2, deployment_only: true}}\n{AZURE_SETTINGS}");
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","temperature":0.8,"echo":false{supplied}}}"#
+    );
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(
+        payload["temperature"],
+        serde_json::from_str::<JsonValue>(expected).unwrap()
+    );
+    if guided {
+        assert_eq!(payload["guided_choice"][0_usize], "new");
+    }
+    assert_eq!(payload["echo"], JsonValue::Bool(false));
+    assert_eq!(payload.get("deployment_only").is_some(), expected == "0.2");
+    assert!(payload.get("extra_body").is_none());
 }
 
 #[tokio::test]

@@ -839,6 +839,22 @@ async fn groq_consumes_allowlisted_search_options() {
 }
 
 #[tokio::test]
+async fn groq_base_model_admits_search_with_empty_allowlist() {
+    let body = r#"{
+        "model":"routed","prompt":"hello","allowed_openai_params":[],
+        "base_model":"compound","web_search_options":{"search_context_size":"high"}
+    }"#;
+    let model = "groq/llama-3.1-8b-instant";
+    let (result, _test) = text_exchange("stepped", model, "", body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["model"], "llama-3.1-8b-instant");
+    assert_eq!(payload["tools"][0_usize]["type"], "browser_search");
+    assert!(payload.get("web_search_options").is_none());
+    assert!(payload.get("allowed_openai_params").is_none());
+    assert!(payload.get("base_model").is_none());
+}
+
+#[tokio::test]
 async fn nvidia_preserves_mapped_values_and_omits_unsupplied_names() {
     let model = "nvidia_nim/meta/llama3-8b-instruct";
     let extra = "      allowed_openai_params: [max_tokens, verbosity]\n";

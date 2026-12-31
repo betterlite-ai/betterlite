@@ -1,3 +1,4 @@
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::fireworks_catalog_metadata::Catalog as FireworksCatalog;
@@ -67,17 +68,20 @@ pub(super) fn optional_params(
     context: Context<'_>,
 ) -> Result<Object, OperationError> {
     let model = context.deployment.model.as_str();
-    let supported = supported(platform, model, context.catalog, &context.hosted.catalog)?;
-    let listed = standard_parameters(request, context.deployment, &supported)?;
-    let (mut optional, remaining) = mapped(
-        platform,
-        model,
-        &listed.standard,
-        &context,
-        listed.call_drop,
-    )?;
+    let names =
+        |target: &str| supported(platform, target, context.catalog, &context.hosted.catalog);
+    let mut accepted = names(model)?;
+    let hint = request
+        .passthrough
+        .get("base_model")
+        .and_then(JsonValue::as_str);
+    if let Some(base) = hint.filter(|base| !base.is_empty() && *base != model) {
+        accepted.extend(names(base)?);
+    }
+    let listed = standard_parameters(request, context.deployment, &accepted)?;
+    let (mut optional, remaining) = mapped(platform, &listed.standard, &context, listed.call_drop)?;
     let mut provider_fields = listed.provider_fields;
-    provider_fields.retain(|name, _value| name != STREAM_ABSENT);
+    provider_fields.retain(|name, _value| name != STREAM_ABSENT && name != "base_model");
     merge_provider_fields(&mut optional, provider_fields)?;
     let mut non_default = remaining.unwrap_or(listed.standard);
     for name in listed.allowed_openai_params {
@@ -133,11 +137,11 @@ pub(crate) fn supported(
 
 fn mapped(
     platform: HostedPlatform,
-    model: &str,
     standard: &OpenAiObject,
     context: &Context<'_>,
     call_drop: bool,
 ) -> Result<(Object, Option<OpenAiObject>), OperationError> {
+    let model = context.deployment.model.as_str();
     let mut optional = OpenAiObject::new();
     match platform {
         HostedPlatform::NvidiaNim => {

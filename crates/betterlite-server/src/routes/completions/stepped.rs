@@ -8,7 +8,8 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
-use betterlite_provider::provider::Provider;
+use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
+use betterlite_provider::provider::{Adapter as _, Provider};
 use indexmap::IndexMap;
 
 use crate::api::request_intake::IntakeCaller;
@@ -128,10 +129,18 @@ pub(super) fn fill(
 ) {
     deployment.request_params.text.fill(kwargs);
     if endpoint == CompletionEndpoint::Chat {
+        // Guided decoding builds a body before chat defaults run, so start with the router's effective body.
+        if kwargs.get("extra_body").is_none_or(JsonValue::is_null)
+            && let Some(extra) = &deployment.request_params.extra_body
+            && let Ok(value) = serde_json::to_value(extra)
+        {
+            kwargs.insert(String::from("extra_body"), value);
+        }
         let direct = kwargs
             .shift_remove("base_model")
             .filter(JsonValue::is_string);
-        if Provider::slug(deployment) == "azure"
+        let provider = Provider::slug(deployment);
+        if (provider == "azure" || HostedPlatform::from_slug(provider).is_some())
             && let Some(base) = direct.or_else(|| match &deployment.base_model {
                 Some(Json::Text(name)) => Some(JsonValue::from(name.clone())),
                 Some(_) | None => kwargs.get("model_info")?.get("base_model").cloned(),
