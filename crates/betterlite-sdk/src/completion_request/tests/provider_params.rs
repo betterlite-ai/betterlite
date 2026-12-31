@@ -1,5 +1,6 @@
 use betterlite_context::non_default_params::Params;
 use betterlite_core::api::responses_parameters::error::ResponsesParametersError;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -81,6 +82,24 @@ async fn provider_owned_keys_stay_out(
     let options = call_of(run(&prepared(provider, OWNED_KEYS)).await.unwrap()).options;
     assert_eq!(options.params, params(expected));
     assert_eq!(options.credentials.len(), sealed);
+}
+
+#[test]
+fn standard_names_are_not_searched_for_credentials() {
+    let schema = r#""response_format":{"type":"json_schema","json_schema":{"schema":{"properties":{"password":{"type":"string"}}}}}"#;
+    let mut options = PreparedOptionalParams {
+        params: params(&format!(
+            r#"{{"prompt_cache_key":"c",{schema},"API-KEY":"s3cr3t","max_tokens":5}}"#
+        )),
+        ..PreparedOptionalParams::default()
+    };
+    let before = options.params.clone();
+    options.seal_credentials().unwrap();
+    let mut expected = before.clone();
+    expected.insert(String::from("API-KEY"), JsonValue::Null);
+    assert_eq!(options.params, expected);
+    assert_eq!(options.credentials.len(), 1);
+    assert_eq!(options.body_params().unwrap(), before);
 }
 
 #[test]
