@@ -335,11 +335,15 @@ async fn an_unprojected_caller_reaches_the_route_checks(#[case] config: &str) {
     assert_eq!(detail(&reply), SDK_TARGET);
 }
 
+#[rstest]
+#[case::no_master_key(NO_MASTER)]
+#[case::public_route(PUBLIC_SDK)]
 #[tokio::test]
-async fn the_dev_mode_caller_is_no_proxy_admin() {
-    let state = state_for(&loaded(NO_MASTER));
+async fn an_unprojected_caller_is_no_proxy_admin(#[case] config: &str) {
+    let state = state_for(&loaded(config));
     router_environment(&state, &[("AWS_REGION_NAME", REGION)]).await;
-    let reply = call(booted(&state), "POST", TRANSCRIBE_PATH, None, "{}").await;
+    let target = Some("Transcribe.ListTranscriptionJobs");
+    let reply = call(booted(&state), "POST", TRANSCRIBE_SDK, target, "{}").await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(detail(&reply), ACCOUNT_WIDE);
 }
