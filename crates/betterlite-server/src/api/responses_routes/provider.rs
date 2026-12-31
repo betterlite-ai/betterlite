@@ -4,7 +4,13 @@ use std::sync::Arc;
 
 use super::chat::BridgedReply;
 use super::continuation::Continuation;
+use super::{
+    file_search::{self, RouteSearches},
+    mcp_calls,
+};
+use crate::shared_ports::vector_search::ServerVectorSearch;
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
@@ -12,6 +18,8 @@ use betterlite_core::api::responses_compact_http::service::{ClientSource, Shared
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::deps::ResponsesCreateDeps;
+use betterlite_core::api::responses_create::execute::has_file_search_tool;
+use betterlite_core::api::responses_create::interception::CreateInterception;
 use betterlite_core::api::responses_create_call::aresponses;
 use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateExecution};
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
@@ -19,9 +27,10 @@ use betterlite_core::api::responses_create_http::service::CreateHooks;
 use betterlite_core::api::responses_hook_policy::callbacks::{
     CallbackLists, CallbackValue, DeploymentHookDispatcher, NamedCallbackResolver, PolicyCallback,
 };
+use betterlite_core::api::responses_json::value_from_prompt;
+use betterlite_core::api::responses_mcp_dispatch::gateway_ports::GatewayFollowUp;
 use betterlite_core::api::responses_provider_selection::resolution::ModelResolver;
 use betterlite_core::api::responses_routes::configs::ResponsesConfigs;
-use betterlite_core::api::responses_routes::interception::RefusingInterception;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
@@ -51,6 +60,7 @@ mod volcengine;
 
 #[derive(Clone)]
 pub(super) struct Provider {
+    pub(super) auth: UserAPIKeyAuth,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
@@ -115,6 +125,13 @@ type RouteDeps<'call> =
     ResponsesCreateDeps<'call, Provider, RouteConfigs<'call>, Provider, Continuation, ()>;
 
 impl Provider {
+    pub(super) fn mcp_round(&self) -> Self {
+        Self {
+            bridged: BridgedReply::default(),
+            ..self.clone()
+        }
+    }
+
     pub(super) async fn invoke(
         &self,
         call: &ResponsesCreateCall,
@@ -133,7 +150,9 @@ impl Provider {
             call_id: log.state.litellm_call_id.clone(),
         };
         let policy = policy_callbacks(&self.sdk);
-        let deps = self.create_deps(&configs, &continuation, &policy);
+        let gateway = self.interception(call).await;
+        let admitted = mcp_calls::admitted(call, gateway.as_ref());
+        let deps = self.create_deps(&configs, &continuation, &policy, gateway.as_ref());
         aresponses(
             &AsyncCreateDeps {
                 resolver: self,
@@ -141,16 +160,35 @@ impl Provider {
                 prompts: None,
             },
             &CreateExecution { deps: &deps },
-            call,
+            admitted.as_ref().unwrap_or(call),
             (),
             log,
         )
         .await
     }
 
+    async fn interception(
+        &self,
+        call: &ResponsesCreateCall,
+    ) -> Box<dyn CreateInterception<()> + '_> {
+        let mut tools = call.tools.iter().flatten();
+        if tools.any(|tool| has_file_search_tool(Some(&[value_from_prompt(&tool.0)]))) {
+            let pair = (
+                GatewayFollowUp { create: self },
+                RouteSearches {
+                    server: &self.server,
+                    search: ServerVectorSearch::from_state(&self.server),
+                },
+            );
+            Box::new(file_search::interception(self, pair).await)
+        } else {
+            Box::new(mcp_calls::interception(self).await)
+        }
+    }
+
     fn route_configs(&self, copilot_native: bool) -> RouteConfigs<'_> {
         let core = ResponsesConfigs {
-            environment: &self.server.shared.environment,
+            secrets: &self.server.shared.live_secrets,
             subscription: &self.server.subscription_runtime,
             copilot_native,
             normalize: |data| {
@@ -173,6 +211,7 @@ impl Provider {
         configs: &'call RouteConfigs<'call>,
         continuation: &'call Continuation,
         policy: &'call [CallbackValue],
+        interception: &'call dyn CreateInterception<()>,
     ) -> RouteDeps<'call> {
         ResponsesCreateDeps {
             resolver: self,
@@ -193,7 +232,7 @@ impl Provider {
                 executor: continuation,
                 logging: None,
             },
-            interception: &RefusingInterception,
+            interception,
             bridge: self,
             drop_params: self
                 .server
