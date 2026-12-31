@@ -84,9 +84,9 @@ impl Errors {
                 (wrapped.message, code, None, headers)
             }
             TextCompletionFailure::Raw(SdkError::Status(mut details)) => {
-                let (_, sent) = details.response(&self.redactor);
-                *self.failure.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(TextFailure::answered(sent));
+                let (parsed, sent) = details.response(&self.redactor);
+                let failure = TextFailure::answered(&parsed, sent);
+                *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(failure);
                 let headers = ResponseHeaders::from(&details.headers);
                 let body = ErrorBody {
                     kind: details.error_type,

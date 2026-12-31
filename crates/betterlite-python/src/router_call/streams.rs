@@ -29,12 +29,12 @@ pub(in crate::router_call) struct TextFailure {
     pub(in crate::router_call) body: Option<Json>,
 }
 impl TextFailure {
-    // The SDK's body for a status error: the answer's "error" member when it has one, null too, else the answer, and none for an unparsed one.
-    pub(in crate::router_call) fn answered(sent: Json) -> Self {
+    // The SDK's body for a status error: the answer's "error" member when it has one, null too, else the answer, and none when no bytes parsed.
+    pub(in crate::router_call) fn answered(parsed: &[u8], sent: Json) -> Self {
         let error = object_field(&sent, "error").cloned();
         Self {
             cause: None,
-            body: error.or_else(|| (sent != Json::Null).then_some(sent)),
+            body: error.or_else(|| (!parsed.is_empty()).then_some(sent)),
         }
     }
 }

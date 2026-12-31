@@ -186,22 +186,18 @@ impl Route {
     }
 }
 
-// The request's entry for the deployment: a caller's own credentials make a fresh one, priced from its model_info and pricing params alone.
+// The request's entry for the deployment: a caller's own credentials make a fresh one from its model_info.
 fn registration(args: &RequestMap, provider: &str, mut prices: RequestMap) -> RequestMap {
     let info = mapping_field(args, "model_info");
     if let Some(own) = info.filter(|row| row.contains_key("original_model_id")) {
         prices.clone_from(own);
-        prices.extend(build_custom_pricing_entry(provider, args, None));
     }
     let rate = |key: &str| args.get(key).is_some_and(|value| *value != Json::Null);
-    // LiteLLM registers the call's provider over the deployment's entry only for these rates.
+    // LiteLLM registers the call's rates and provider over the entry only for these rates.
     if (rate("input_cost_per_token") && rate("output_cost_per_token"))
         || PER_SECOND.split_whitespace().any(rate)
     {
-        prices.insert(
-            "litellm_provider".to_owned(),
-            Json::Text(provider.to_owned()),
-        );
+        prices.extend(build_custom_pricing_entry(provider, args, None));
     }
     prices
 }

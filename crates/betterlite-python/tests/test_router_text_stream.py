@@ -377,10 +377,9 @@ async def check_late_usage(server: LateUsageServer) -> None:
 
 
 class OpeningErrorServer(text.TextServer):
-    def __init__(self, error: JsonValue) -> None:
+    def __init__(self, sent: JsonValue) -> None:
         super().__init__()
         self.RequestHandlerClass = OpeningErrorHandler
-        sent: dict[str, JsonValue] = {"error": error}
         OpeningErrorHandler.rejection = json.dumps(sent).encode()
 
 
@@ -438,9 +437,9 @@ async def read_opening_error(
 
 
 def opening_error(
-    error: JsonValue, status: HTTPStatus, error_type: type[APIStatusError], message: str | None,
+    sent: JsonValue, status: HTTPStatus, error_type: type[APIStatusError], message: str | None,
 ) -> APIStatusError:
-    with closing(OpeningErrorServer(error)) as server:
+    with closing(OpeningErrorServer(sent)) as server:
         router = text_router(server, {"api_key": f"sk-rejected-{status.value}"})
         return asyncio.run(read_opening_error(router, error_type, message))
 
@@ -448,14 +447,15 @@ def opening_error(
 @pytest.mark.parametrize("code", ["sse:400", "\u0000sse-json:400", 400, "400"])
 def test_text_literal_error_code(code: JsonValue) -> None:
     sent: dict[str, JsonValue] = {"message": REJECTED, "code": code}
-    error = opening_error(sent, HTTPStatus.BAD_REQUEST, BadRequestError, REJECTED)
+    error = opening_error({"error": sent}, HTTPStatus.BAD_REQUEST, BadRequestError, REJECTED)
     assert error.status_code == HTTPStatus.BAD_REQUEST
     assert json.dumps(error.code) == json.dumps(code)
     assert error.body == sent
 
 
-def test_null_error_member() -> None:
-    error = opening_error(None, HTTPStatus.INTERNAL_SERVER_ERROR, InternalServerError, None)
+@pytest.mark.parametrize("sent", [{"error": None}, None], ids=["error_member", "whole_body"])
+def test_null_error_body(sent: JsonValue) -> None:
+    error = opening_error(sent, HTTPStatus.INTERNAL_SERVER_ERROR, InternalServerError, None)
     match error:
         case InternalServerError(status_code=500, body=None, code=None, type=kind):
             assert kind == "internal_server_error"

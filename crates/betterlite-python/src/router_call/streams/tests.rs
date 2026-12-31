@@ -170,9 +170,11 @@ fn provider_bodies_reach_the_exceptions_litellm_hands_them(
 #[case::null_error_member(r#"{"error":null}"#, Some("null"))]
 #[case::whole_object(r#"{"message":"rejected"}"#, Some(r#"{"message":"rejected"}"#))]
 #[case::text(r#""rejected""#, Some(r#""rejected""#))]
-#[case::unparsed("null", None)]
+#[case::sent_null("null", Some("null"))]
+#[case::unparsed("", None)]
 fn status_errors_answer_the_sdk_body(#[case] sent: &str, #[case] body: Option<&str>) {
-    let failure = TextFailure::answered(json(sent));
+    let answer = serde_json::from_str(sent).unwrap_or(Json::Null);
+    let failure = TextFailure::answered(sent.as_bytes(), answer);
     assert_eq!(failure.body, body.map(json));
     assert_eq!(failure.cause, None);
 }
