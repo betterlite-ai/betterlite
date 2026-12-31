@@ -78,12 +78,16 @@ impl ModelInfoLookup for CatalogLookup<'_> {
 #[rustfmt::skip]
     fn bedrock_model_info( &self, model: &str, ) -> impl Future<Output = Result<ModelInfo, Self::Error>> + Send {
         let entries = self.0;
-        let entry = entries
-            .get(model)
-            .or_else(|| entries.get(&format!("bedrock/{model}")))
-            .map(Box::as_ref);
+        let found = entries
+            .get_key_value(model)
+            .or_else(|| entries.get_key_value(&format!("bedrock/{model}")));
         let empty = IndexMap::new();
-        ready(entry.map_or(Ok(ModelInfo { fields: empty }), ModelInfo::parse))
+        // LiteLLM's get_model_info names the cost-map key it matched, and the packaged fallbacks read that key.
+        ready(found.map_or(Ok(ModelInfo { fields: empty }), |(key, raw)| -> Result<ModelInfo, ModelRecordError> {
+            let mut info = ModelInfo::parse(raw)?;
+            info.fields.insert("key".to_owned(), Json::Text(key.clone()));
+            Ok(info)
+        }))
     }
 }
 
@@ -227,7 +231,7 @@ async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut 
     };
     #[rustfmt::skip]
     let mut sources = TransformSources { environment: env, catalogs, prompts: &prompts,
-        matrix: &matrix, lookup: &lookup, packaged: template.catalog };
+        matrix: &matrix, lookup: &lookup, packaged: &shared.catalogs.packaged_snapshot.catalog };
     if input.call.tag == Tag::Mantle {
         return convert(
             request::transform_request(&template, &mut sources)

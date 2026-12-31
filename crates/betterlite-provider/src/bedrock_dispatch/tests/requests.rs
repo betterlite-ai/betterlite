@@ -3,6 +3,7 @@
 use super::super::gateway::service_failure;
 use super::super::platform::live_platform_environment;
 use super::super::runtime;
+use super::super::transform::CatalogLookup;
 use super::super::{BedrockChat, BedrockChatPrepared, transform::Inputs, wire};
 use super::catalog;
 use super::execution::{deployment, prepare, signed_call};
@@ -11,10 +12,12 @@ use crate::prepared::{PreparedRequest, deployment::Deployment};
 use crate::provider::Adapter as _;
 use betterlite_anthropic::stream_state::state;
 use betterlite_bedrock::agentcore_stream;
+use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup as _;
 use betterlite_bedrock::claude_platform::error::{ChatValidationError, WorkspaceError};
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::sections::claude_platform_inputs::{PlatformValue, UnsupportedParams};
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::params::ParameterError;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
@@ -790,4 +793,26 @@ async fn moonshot_invoke_body() {
     assert!(!body.contains_key("tool_choice"));
     let expected=serde_json::from_str::<ParamValue>(r#"[{"role":"user","content":"hello"},{"role":"user","content":"Please select a tool to handle the current issue."}]"#).unwrap();
     assert_eq!(body["messages"], expected);
+}
+
+// the packaged fallbacks read the cost-map key the live lookup matched, as LiteLLM's model info names it
+#[tokio::test]
+async fn the_live_lookup_names_the_matched_cost_map_key() {
+    let map = ModelCostMap::parse(
+        br#"{"bedrock/anthropic.claude-opus-4-7":{"litellm_provider":"bedrock","mode":"chat"}}"#,
+    )
+    .unwrap();
+    let lookup = CatalogLookup(&map.entries);
+    let info = lookup
+        .bedrock_model_info("anthropic.claude-opus-4-7")
+        .await
+        .unwrap();
+    assert_eq!(
+        info.fields.get("key"),
+        Some(&Json::Text(String::from(
+            "bedrock/anthropic.claude-opus-4-7"
+        )))
+    );
+    let missing = lookup.bedrock_model_info("unknown").await.unwrap();
+    assert!(missing.fields.is_empty());
 }
