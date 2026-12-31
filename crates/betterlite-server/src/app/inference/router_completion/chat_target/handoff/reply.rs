@@ -3,6 +3,7 @@ use std::time::Duration;
 use axum::http::HeaderMap;
 use betterlite_core::operation::chat::{ChatCompletionAnswer, ChatFailure, ChatStreamAnswer};
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::stream::BodyStream;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::execution::ChatError;
@@ -15,7 +16,7 @@ use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
 use betterlite_provider::vertex_dispatch::VertexAiResult;
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 
 use crate::routes::chat::streaming::{ChatCalls, recovery};
 use crate::stream_chunks::serialize::serialize_chunk;
@@ -64,39 +65,36 @@ impl Reply {
     }
 
     pub(super) async fn streamed(self, calls: &ChatCalls) -> Result<ChatStreamAnswer, ChatFailure> {
-        let Self {
-            result,
-            headers,
-            elapsed,
-        } = self;
-        let body = if let OperationResult::Stream(stream) = result {
-            stream.body_stream()
-        } else if let OperationResult::OutputLimit { sent } = result {
-            return recovery::stream(calls, &sent, headers, elapsed).await;
-        } else if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result {
-            frame_bytes(stream)
-        } else if let OperationResult::Anthropic(AnthropicResult::Stream(frames))
-        | OperationResult::Regional(RegionalResult::Stream(frames))
-        | OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result
-        {
-            frames
-        } else if let OperationResult::VertexAi(VertexAiResult::Stream(frames)) = result {
-            frames
-                .map(|frame| {
-                    frame.map_err(|failure| {
-                        tracing::warn!(error = ?failure, "the vertex stream failed");
-                        HttpError::Timeout
-                    })
-                })
-                .boxed()
-        } else {
-            return Err(ChatFailure::Mismatched);
-        };
+        if let OperationResult::OutputLimit { sent } = self.result {
+            return recovery::stream(calls, &sent, self.headers, self.elapsed).await;
+        }
         Ok(ChatStreamAnswer {
-            body,
-            upstream_headers: headers,
-            upstream_time: elapsed,
+            body: provider_frames(self.result)?,
+            upstream_headers: self.headers,
+            upstream_time: self.elapsed,
         })
+    }
+}
+
+fn provider_frames(result: OperationResult) -> Result<BodyStream, ChatFailure> {
+    if let OperationResult::Stream(stream) = result {
+        Ok(stream.body_stream())
+    } else if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result {
+        Ok(frame_bytes(stream))
+    } else if let OperationResult::Anthropic(AnthropicResult::Stream(frames))
+    | OperationResult::Regional(RegionalResult::Stream(frames))
+    | OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result
+    {
+        Ok(frames)
+    } else if let OperationResult::VertexAi(VertexAiResult::Stream(frames)) = result {
+        Ok(frames
+            .map_err(|failure| {
+                tracing::warn!(error = ?failure, "the vertex stream failed");
+                HttpError::Timeout
+            })
+            .boxed())
+    } else {
+        Err(ChatFailure::Mismatched)
     }
 }
 
