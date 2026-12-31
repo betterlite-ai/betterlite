@@ -352,8 +352,7 @@ fn invalid_idle_integer_stops_loading() {
 }
 
 #[tokio::test]
-async fn config_url_and_secret_precedence() {
-    let no_secrets = secrets();
+async fn literal_config_url_beats_env() {
     let env_url = variables_map(&[("DATABASE_URL", "postgresql://env/db")]);
     let with_config_url = load(
         "general_settings:\n  database_url: postgresql://config/db\n",
@@ -364,10 +363,14 @@ async fn config_url_and_secret_precedence() {
         Some("postgresql://config/db")
     );
     let configured = with_config_url
-        .cli_writer_url(&env_url, &no_secrets)
+        .cli_writer_url(&env_url, &secrets())
         .await
         .unwrap();
     assert_eq!(shown(configured.as_ref()), Some("postgresql://config/db"));
+}
+
+#[tokio::test]
+async fn config_url_and_secret_precedence() {
     let reference = load(
         "general_settings:\n  database_url: os.environ/SET_URL\n",
         &[("SET_URL", "postgresql://reference/db")],
@@ -381,7 +384,7 @@ async fn config_url_and_secret_precedence() {
         ("SET_URL", "postgresql://reference/db"),
     ]);
     let resolved = reference
-        .cli_writer_url(&reference_env, &no_secrets)
+        .cli_writer_url(&reference_env, &secrets())
         .await
         .unwrap();
     assert_eq!(shown(resolved.as_ref()), Some("postgresql://reference/db"));
