@@ -37,16 +37,17 @@ impl AttemptCall {
         match self {
             Self::Routed(kind) => kind.async_flag(),
             Self::Aembedding => Some("aembedding"),
-            Self::Acompletion | Self::AtextCompletion => Some("acompletion"),
-            Self::Atranscription => Some("atranscription"),
-            // Image generation sets aimg_generation in kwargs, outside the logger's async markers.
+            Self::Acompletion | Self::AtextCompletion | Self::AadapterCompletion => {
+                Some("acompletion")
+            }
+            // Transcription pops its marker before logging and image generation uses aimg_generation.
             Self::Embedding
             | Self::ImageGeneration
             | Self::AimageGeneration
+            | Self::Atranscription
             | Self::Aspeech
             | Self::Arerank
             | Self::TextCompletion
-            | Self::AadapterCompletion
             | Self::Amoderation
             | Self::LlmPassthroughRoute => None,
         }

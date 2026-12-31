@@ -22,4 +22,11 @@ deviations:
       catalog to run get_llm_provider on, and rebuilding each provider's parameter mapping in the
       wrapper would copy the executors' logic.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6398-L6443
-kept_bugs: []
+kept_bugs:
+  - what: >-
+      An asynchronous transcription failure can reach both synchronous and asynchronous custom
+      loggers. The transcription function removes atranscription before it updates the logging state.
+    why: >-
+      An existing synchronous failure logger can rely on receiving transcription failures.
+      Adding the marker back would suppress that callback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7962

@@ -102,10 +102,13 @@ fn write_attempt(
         .state
         .lock()
         .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
-    // the @client wrapper syncs the object's stream flag with the attempt's kwargs before the call
-    if call_type.is_some()
-        && let Some(Json::Bool(stream)) = request.get("stream")
-    {
+    // ChatTarget stamps acompletion for its async leg even when provider resolution fails.
+    let sync_stream = call_type.is_some()
+        || matches!(
+            environment.litellm_params.get("acompletion"),
+            Some(Json::Bool(true))
+        );
+    if sync_stream && let Some(Json::Bool(stream)) = request.get("stream") {
         state.stream = Some(*stream);
     }
     update_environment_variables(&mut state, &environment.litellm_params, environment.update)
@@ -122,17 +125,26 @@ fn generic_attempt(
     if let Some(flag) = call_type.async_flag() {
         params.insert(flag.to_owned(), Json::Bool(true));
     }
-    // responses/main.py logs the router's litellm_metadata in place of the caller's metadata
-    if let AttemptCall::Routed(RouterCallType::Aresponses | RouterCallType::Responses) = call_type
-        && let Some(routed @ Json::Object(_)) = request.get("litellm_metadata")
-    {
-        params.insert("metadata".to_owned(), routed.clone());
-    }
     // The state merges updates, so a passthrough must overwrite both of the previous deployment's metadata buckets.
-    params.entry("metadata".to_owned()).or_insert(Json::Null);
-    params
+    let routed = params
         .entry("litellm_metadata".to_owned())
         .or_insert(Json::Null);
+    // These functions bind metadata separately for the provider. Setup already copies the router bucket when metadata is absent.
+    if let AttemptCall::Routed(
+        RouterCallType::Aresponses
+        | RouterCallType::Responses
+        | RouterCallType::AvectorStoreCreate
+        | RouterCallType::VectorStoreCreate
+        | RouterCallType::AvectorStoreUpdate
+        | RouterCallType::VectorStoreUpdate,
+    ) = call_type
+        && let Some(Json::Object(_)) = request.get("metadata")
+    {
+        let metadata = routed.clone();
+        params.insert("metadata".to_owned(), metadata);
+    } else {
+        params.entry("metadata".to_owned()).or_insert(Json::Null);
+    }
     let provider = if let Some(Json::Text(name)) = request.get("custom_llm_provider")
         && !name.is_empty()
     {
