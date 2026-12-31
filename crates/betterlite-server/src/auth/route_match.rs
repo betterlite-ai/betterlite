@@ -6,11 +6,11 @@ use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
-use crate::app::mcp::server_admin;
+use crate::app::mcp::{server_admin, user_routes};
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
-use crate::app::pass_through::routes::{aws_speech, saas_vgw};
+use crate::app::pass_through::routes::{aws_speech, saas_vgw, vertex_azure};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -110,7 +110,7 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
-    if let Some(admission) = pass_through_admission(&request) {
+    if let Some(admission) = pass_through_admission(&request, route) {
         return Box::pin(admit_pass_through(admission, request, next, route)).await;
     }
     if matched.is_none() && route.starts_with("/project/") {
@@ -131,7 +131,10 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
         return Box::pin(dispatch_intake(request, next, route, &method)).await;
     }
     let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
-        server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
+        server_admin::is_admin_write(pattern, &method)
+            || pass_through::PATHS.contains(&pattern)
+            || user_routes::SERVER_PATHS.contains(&pattern)
+            || user_routes::LIST_PATHS.contains(&pattern)
     });
     dispatch_admitted(request, next, route, &method, deadline).await
 }
@@ -141,13 +144,13 @@ enum Intake {
     WrongMethod(String),
 }
 
-fn pass_through_admission(request: &Request) -> Option<Intake> {
+fn pass_through_admission(request: &Request, route: &str) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
-        let allowed = aws_speech::methods(path)?;
+        let allowed = aws_speech::methods(path).or_else(|| vertex_azure::methods(path))?;
         return Some(if allowed.contains(&request.method().as_str()) {
             Intake::Accepted
         } else {
-            Intake::WrongMethod(allowed.join(", "))
+            Intake::WrongMethod(vertex_azure::allow_header(route, allowed))
         });
     }
     let server = request.extensions().get::<Arc<ServerState>>()?;

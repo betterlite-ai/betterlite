@@ -3,7 +3,7 @@
 mod caller_selection;
 mod compaction;
 mod logging_handle;
-mod support;
+pub(crate) mod support;
 
 use std::collections::VecDeque;
 use std::sync::Arc;

@@ -1,0 +1,27 @@
+name: mcp-oauth-protected-named-dcr-bridge
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    docs:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: true_passthrough
+      client_id: oracle-client
+      authorization_url: https://idp.example.test/authorize
+      token_url: https://idp.example.test/token
+      scopes: [read, write]
+      dcr_bridge: true
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-protected-resource/mcp/docs
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
