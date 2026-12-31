@@ -419,3 +419,10 @@ path = "fuzz_targets/mcp_update_fields.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "vertex_account"
+path = "fuzz_targets/vertex_account.rs"
+test = false
+doc = false
+bench = false

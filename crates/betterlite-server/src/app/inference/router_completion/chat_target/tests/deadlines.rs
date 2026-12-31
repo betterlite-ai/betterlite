@@ -504,12 +504,7 @@ async fn tls_override_wait_is_bounded_by_the_selected_deadline() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn user_router_overrides_share_the_blocking_initialization_permit() {
-    let upstream = answering();
-    let workspace = tempfile::tempdir().unwrap();
-    let ca = workspace.path().join("blocked-ca.pem");
-    assert!(Command::new("mkfifo").arg(&ca).status().unwrap().success());
+fn tls_sources(ca: &Path) -> (UserRouterSource, UserRouterSource) {
     let mut variables = BTreeMap::from([("SSL_VERIFY".to_owned(), "false".to_owned())]);
     let config = "model_list: [{model_name: chat, litellm_params: {model: openai/gpt-4o}}]";
     let clean = UserRouterSource {
@@ -519,6 +514,17 @@ async fn user_router_overrides_share_the_blocking_initialization_permit() {
     let blocked = UserRouterSource {
         state: state_from(config, &variables),
     };
+    (blocked, clean)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn user_router_overrides_share_the_blocking_initialization_permit() {
+    let upstream = answering();
+    let workspace = tempfile::tempdir().unwrap();
+    let ca = workspace.path().join("blocked-ca.pem");
+    assert!(Command::new("mkfifo").arg(&ca).status().unwrap().success());
+    let (blocked, clean) = tls_sources(&ca);
     let configuration: Json = serde_json::from_str(&format!(
         r#"{{"model_list":[{{"model_name":"chat","litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key","ssl_verify":false,"timeout":0.1}}}}],"num_retries":0,"disable_cooldowns":true}}"#,
         upstream.address
@@ -542,22 +548,14 @@ async fn user_router_overrides_share_the_blocking_initialization_permit() {
         first_result.err().unwrap().class.metadata().status_code,
         408
     );
-    let second_result = second
-        .calls
-        .completion
-        .acompletion(request, None, None)
-        .await;
+    let available = &second.calls.completion;
+    let second_result = available.acompletion(request, None, None).await;
     assert_eq!(
         second_result.err().unwrap().class.metadata().status_code,
         408
     );
     drop(writer);
-    second
-        .calls
-        .completion
-        .acompletion(longer, None, None)
-        .await
-        .unwrap();
+    available.acompletion(longer, None, None).await.unwrap();
     assert_bearer(upstream, "user-key");
 }
 

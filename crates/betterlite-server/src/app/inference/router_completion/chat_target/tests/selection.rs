@@ -297,20 +297,7 @@ async fn wildcard_expansion_keeps_the_startup_client() {
     assert!(Arc::ptr_eq(&calls, &chat.picker.client.calls));
 }
 
-#[tokio::test]
-async fn filtered_mock_cannot_supply_the_active_rows_settings() {
-    let upstream = answering();
-    let source = format!(
-        "model_list:
-  - model_name: chat
-    model_info: {{id: shared}}
-    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: same, mock_response: inactive, request_timeout: 0.1, ssl_verify: false}}
-  - model_name: chat
-    model_info: {{id: shared}}
-    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: same, request_timeout: 5, ssl_verify: true}}",
-        upstream.address
-    );
-    let state = state_from(&source, &BTreeMap::new());
+fn install_filtered_rows(state: &ServerState) {
     let construction = RouterConstruction {
         environment: Some("production".to_owned()),
         ptu_cost_attribution: false,
@@ -328,6 +315,23 @@ async fn filtered_mock_cannot_supply_the_active_rows_settings() {
             .router
             .install(ProxyRouter::build(parts).unwrap())
     );
+}
+
+#[tokio::test]
+async fn filtered_mock_cannot_supply_the_active_rows_settings() {
+    let upstream = answering();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: same, mock_response: inactive, request_timeout: 0.1, ssl_verify: false}}
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: same, request_timeout: 5, ssl_verify: true}}",
+        upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    install_filtered_rows(&state);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let [active] = catalog.models.as_slice() else {
         panic!("only the active row may remain")
@@ -504,11 +508,8 @@ async fn selected_mock_reports_configured_token_counts() {
     let state = state_from(source, &environment);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let AsyncAnswer::Response(body) = router
-        .acompletion(chat_request(), None, None)
-        .await
-        .unwrap()
-    else {
+    let request = chat_request();
+    let AsyncAnswer::Response(body) = router.acompletion(request, None, None).await.unwrap() else {
         panic!("expected a buffered mock");
     };
     let Json::Object(fields) = *body else {
@@ -671,26 +672,7 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity(
     assert_eq!(settings.region_name.as_deref(), Some(region));
 }
 
-#[tokio::test]
-async fn streaming_bedrock_uses_the_first_row_and_reports_the_public_id() {
-    let events =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"bedrock-stream\"}}]}\n\ndata: [DONE]\n\n";
-    let response = reply("200 OK", &[("content-type", "text/event-stream")], events);
-    let upstream = serve(response, Duration::ZERO).unwrap();
-    let source = format!(
-        "model_list:
-  - model_name: chat
-    model_info: {{id: shared}}
-    litellm_params: {{model: bedrock/chat_completions/test, aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_session_token: file-token, api_base: 'http://{}', aws_region_name: us-east-1}}
-  - model_name: other
-    model_info: {{id: shared}}
-    litellm_params: {{model: bedrock/chat_completions/test, aws_access_key_id: sibling-access, aws_secret_access_key: sibling-secret, aws_region_name: us-west-2, mock_response: unrelated}}
-router_settings: {{num_retries: 0}}",
-        upstream.address
-    );
-    let state = state_from(&source, &BTreeMap::new());
-    assert!(install_router(&state, false));
-    let router = router_completion(&state).unwrap().completion;
+async fn assert_bedrock_stream(router: &RouterCompletion) {
     let mut request = chat_request();
     request.insert("stream".to_owned(), Json::Bool(true));
     let AsyncAnswer::Stream(mut stream) = router.acompletion(request, None, None).await.unwrap()
@@ -711,6 +693,29 @@ router_settings: {{num_retries: 0}}",
             .unwrap()
             .contains("bedrock-stream")
     );
+}
+
+#[tokio::test]
+async fn streaming_bedrock_uses_the_first_row_and_reports_the_public_id() {
+    let events =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"bedrock-stream\"}}]}\n\ndata: [DONE]\n\n";
+    let response = reply("200 OK", &[("content-type", "text/event-stream")], events);
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: bedrock/chat_completions/test, aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_session_token: file-token, api_base: 'http://{}', aws_region_name: us-east-1}}
+  - model_name: other
+    model_info: {{id: shared}}
+    litellm_params: {{model: bedrock/chat_completions/test, aws_access_key_id: sibling-access, aws_secret_access_key: sibling-secret, aws_region_name: us-west-2, mock_response: unrelated}}
+router_settings: {{num_retries: 0}}",
+        upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    assert_bedrock_stream(&router).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
     let headers = sent.head.to_ascii_lowercase();
