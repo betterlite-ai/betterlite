@@ -51,11 +51,6 @@ impl HttpExchange for ReqwestExchange {
     fn send(&self, request: HttpRequest) -> ExchangeFuture<'_> {
         Box::pin(self.execute(request))
     }
-
-    // the exchange keeps no blocking client, so a Vault or CyberArk manager never owns a client thread
-    fn send_blocking(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::NoBlockingClient)
-    }
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]

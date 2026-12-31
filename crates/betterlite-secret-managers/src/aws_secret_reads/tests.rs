@@ -580,9 +580,8 @@ async fn credential_failure_reaches_the_caller() {
     assert_eq!(transport.posts.load(Ordering::Relaxed), 0);
 }
 
-// The manager's own sync read stays the async-path error and sends nothing
 #[test]
-fn the_manager_sync_read_needs_the_async_path() {
+fn the_manager_sync_read_drives_the_async_request() {
     let transport =
         FakeTransport::with_replies(vec![answer(200, br#"{"SecretString":"hunter2"}"#)]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
@@ -592,9 +591,10 @@ fn the_manager_sync_read_needs_the_async_path() {
     };
     let direct = client
         .sync_read_secret("my/secret", SecretOptions::default())
-        .unwrap_err();
-    assert!(matches!(direct, AwsReadError::SyncRead));
-    assert_eq!(transport.posts.load(Ordering::Relaxed), 0);
+        .unwrap()
+        .unwrap();
+    assert_eq!(direct.expose_secret(), "hunter2");
+    assert_eq!(transport.posts.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]

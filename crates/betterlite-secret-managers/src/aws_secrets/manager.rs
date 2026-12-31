@@ -4,6 +4,7 @@ use crate::aws::request_signing::{AwsOptionalParams, AwsTransport, CredentialRes
 use crate::aws_secret_reads::AwsReadError;
 use crate::secret_contracts::options::{DeleteOptions, SecretOptions, SecretRotation, SecretWrite};
 use crate::secret_contracts::{BaseSecretManager, RotationError, SecretFuture};
+use crate::secret_read_dispatch::manager_readers::sync_read;
 
 use super::SecretActionResponse;
 use super::{AwsSecretClient, copy_params, delete, rotate};
@@ -33,10 +34,10 @@ where
 
     fn sync_read_secret(
         &self,
-        _secret_name: &str,
-        _options: SecretOptions<'_, Self::Params>,
+        secret_name: &str,
+        options: SecretOptions<'_, Self::Params>,
     ) -> Result<Option<SecretString>, Self::Error> {
-        Err(AwsReadError::SyncRead)
+        sync_read(self, secret_name, options)
     }
 
     fn async_write_secret<'borrowed>(

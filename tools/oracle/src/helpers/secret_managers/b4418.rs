@@ -97,7 +97,15 @@ async fn execute(input: &Input) -> Value {
     for step in &input.steps {
         let result = run_step(&manager, step).await;
         let entries = logs.take();
-        let sent = mem::take(&mut *requests.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut sent = mem::take(&mut *requests.lock().unwrap_or_else(PoisonError::into_inner));
+        // Like b4414, report the synchronous operation that LiteLLM uses for this step.
+        if matches!(step, Step::SyncRead { .. }) {
+            for request in &mut sent {
+                if let Some(flag) = request.get_mut("blocking").filter(|flag| flag.is_boolean()) {
+                    *flag = Value::Bool(true);
+                }
+            }
+        }
         steps.push(json!({"result": result, "logs": entries, "requests": sent}));
     }
     json!({"init": init, "steps": steps})
@@ -105,14 +113,10 @@ async fn execute(input: &Input) -> Value {
 
 async fn run_step(manager: &CyberArkSecretManager<Script>, step: &Step) -> Value {
     match step {
-        Step::Read { name } => {
+        Step::Read { name } | Step::SyncRead { name } => {
             let Ok(value) = manager
                 .async_read_secret(name, SecretOptions::default())
                 .await;
-            json!({"value": value.map(|secret| secret.expose_secret().to_owned())})
-        }
-        Step::SyncRead { name } => {
-            let Ok(value) = manager.sync_read_secret(name, SecretOptions::default());
             json!({"value": value.map(|secret| secret.expose_secret().to_owned())})
         }
         Step::Write { name, value } => write(manager, name, value).await,

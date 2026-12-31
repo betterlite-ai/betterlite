@@ -107,7 +107,7 @@ impl CustomSecretManager for ClearingManager {
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => {
                 return Err(CustomSecretError::Operation(CustomOperationFailure {
-                    operation: CustomSecretOperation::SyncRead,
+                    operation: CustomSecretOperation::ReadSynchronously,
                     exception_type: "RuntimeError".to_owned(),
                     message: "the manager read holds no selection lock".to_owned(),
                 }));

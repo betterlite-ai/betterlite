@@ -148,10 +148,6 @@ impl VaultTransport for Arc<FakeTransport> {
     ) -> impl Future<Output = Result<VaultResponse, Refused>> + Send {
         ready(into_response(&self.answer(&request, false)))
     }
-
-    fn send_blocking(&self, request: VaultRequest) -> Result<VaultResponse, Refused> {
-        into_response(&self.answer(&request, true))
-    }
 }
 
 #[derive(Clone, Default)]

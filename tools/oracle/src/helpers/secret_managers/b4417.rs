@@ -147,11 +147,8 @@ async fn execute(input: &Input) -> HelperResult {
 async fn run_step(manager: &HashicorpSecretManager<Script>, step: &Step) -> HelperResult {
     let options = step.options()?;
     match step {
-        Step::Read { name, .. } => Ok(read_outcome(infallible(
+        Step::Read { name, .. } | Step::SyncRead { name, .. } => Ok(read_outcome(infallible(
             manager.async_read_secret(name, options).await,
-        ))),
-        Step::SyncRead { name, .. } => Ok(read_outcome(infallible(
-            manager.sync_read_secret(name, options),
         ))),
         Step::Write {
             name,

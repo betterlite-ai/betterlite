@@ -40,10 +40,6 @@ impl ConjurTransport for Arc<ScriptedConjur> {
     ) -> impl Future<Output = Result<ConjurResponse, IoError>> + Send {
         ready(Ok(self.answer(&request)))
     }
-
-    fn send_blocking(&self, request: ConjurRequest<'_>) -> Result<ConjurResponse, IoError> {
-        Ok(self.answer(&request))
-    }
 }
 
 #[tokio::test]

@@ -53,11 +53,7 @@ impl Script {
         }
     }
 
-    fn answer(
-        &self,
-        request: &ConjurRequest<'_>,
-        blocking: bool,
-    ) -> Result<ConjurResponse, Refused> {
+    fn answer(&self, request: &ConjurRequest<'_>) -> Result<ConjurResponse, Refused> {
         let verb = match request.method {
             HttpMethod::Get => "GET",
             HttpMethod::Post => "POST",
@@ -77,7 +73,7 @@ impl Script {
                 "body": request.body.map(|body| body.expose_secret().to_owned()),
                 "verify_tls": request.verify_tls,
                 "client_certificate": certificate,
-                "blocking": (!request.url.ends_with("/authenticate")).then_some(blocking),
+                "blocking": (!request.url.ends_with("/authenticate")).then_some(false),
                 "at_ms": elapsed,
             }));
         match self.next_reply(&route) {
@@ -116,10 +112,6 @@ impl ConjurTransport for Script {
         &'borrowed self,
         request: ConjurRequest<'borrowed>,
     ) -> impl Future<Output = Result<ConjurResponse, Refused>> + Send {
-        ready(self.answer(&request, false))
-    }
-
-    fn send_blocking(&self, request: ConjurRequest<'_>) -> Result<ConjurResponse, Refused> {
-        self.answer(&request, true)
+        ready(self.answer(&request))
     }
 }

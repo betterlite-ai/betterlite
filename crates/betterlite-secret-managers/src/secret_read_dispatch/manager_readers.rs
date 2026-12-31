@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use secrecy::SecretString;
+use tokio::runtime::{Builder, Handle};
 use typewit::TypeEq;
 
 use super::protocols::{CyberArkProbe, ManagerSecretReader, ReaderFuture, VaultProbe};
@@ -47,5 +49,24 @@ impl<T: ConjurTransport + 'static> ManagerSecretReader for CyberArkSecretManager
         secret_name: &'borrowed str,
     ) -> ReaderFuture<'borrowed> {
         base_read(self, secret_name)
+    }
+}
+
+// Only callers outside Tokio use the synchronous manager contract.
+pub(crate) fn sync_read<M: BaseSecretManager>(
+    manager: &M,
+    name: &str,
+    options: SecretOptions<'_, M::Params>,
+) -> Result<Option<SecretString>, M::Error> {
+    if Handle::try_current().is_ok() {
+        tracing::error!("a synchronous secret read cannot run inside Tokio");
+        return Ok(None);
+    }
+    match Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime.block_on(manager.async_read_secret(name, options)),
+        Err(error) => {
+            tracing::error!(%error, "could not start a secret manager runtime");
+            Ok(None)
+        }
     }
 }

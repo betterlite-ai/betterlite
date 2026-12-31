@@ -219,7 +219,7 @@ impl CustomSecretManager for FakeManager {
         match self.reply {
             ManagerReply::Text(text) => Ok(Some(SecretString::from(text))),
             ManagerReply::Failure => Err(CustomSecretError::Operation(CustomOperationFailure {
-                operation: CustomSecretOperation::SyncRead,
+                operation: CustomSecretOperation::ReadSynchronously,
                 exception_type: "RuntimeError".to_owned(),
                 message: "scripted failure".to_owned(),
             })),

@@ -74,7 +74,7 @@ pub enum CustomSecretError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CustomSecretOperation {
     AsyncRead,
-    SyncRead,
+    ReadSynchronously,
     AsyncWrite,
     AsyncDelete,
     AsyncRotate,

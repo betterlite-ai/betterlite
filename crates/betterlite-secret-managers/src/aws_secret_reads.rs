@@ -31,8 +31,6 @@ where
     Request(AwsRequestError<ResolverError, TransportFailure>),
     #[error(transparent)]
     Primary(PrimarySecretError),
-    #[error("AWS Secrets Manager reads need the async path, since its credential chain is async")]
-    SyncRead,
 }
 
 // Serde quotes the input it failed on, and that input is a secret

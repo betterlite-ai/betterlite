@@ -124,13 +124,15 @@ async fn vault_transport_honours_follow_redirects() {
     assert_eq!(recorder.all().len(), 3);
 }
 
-#[test]
-fn vault_transport_refuses_a_blocking_read() {
-    let (server, recorder) = serve_fixed(200, "blocking-body");
+#[tokio::test]
+async fn vault_transport_can_drop_the_client_on_the_runtime() {
+    let (server, recorder) = serve_fixed(200, "reply");
     let transport = transport();
-    let error = transport
-        .send_blocking(request(server.url("/v1/secret/data/db")))
-        .expect_err("the exchange keeps no blocking client");
-    assert!(matches!(error, HttpError::NoBlockingClient));
-    assert_eq!(recorder.all().len(), 0);
+    let response = transport
+        .send(request(server.url("/v1/secret/data/db")))
+        .await
+        .unwrap();
+    drop(transport);
+    assert_eq!(response.status, 200);
+    assert_eq!(recorder.all().len(), 1);
 }

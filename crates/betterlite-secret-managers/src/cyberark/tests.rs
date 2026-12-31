@@ -157,10 +157,6 @@ impl ConjurTransport for Arc<FakeTransport> {
     ) -> impl Future<Output = Result<ConjurResponse, FakeError>> + Send {
         ready(into_response(&self.answer(&request, false)))
     }
-
-    fn send_blocking(&self, request: ConjurRequest<'_>) -> Result<ConjurResponse, FakeError> {
-        into_response(&self.answer(&request, true))
-    }
 }
 
 pub(super) fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {

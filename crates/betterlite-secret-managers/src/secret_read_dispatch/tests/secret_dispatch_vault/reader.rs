@@ -59,10 +59,6 @@ impl VaultTransport for ScriptedVault {
     ) -> impl Future<Output = Result<VaultResponse, IoError>> + Send {
         ready(Ok(self.answer(request)))
     }
-
-    fn send_blocking(&self, request: VaultRequest) -> Result<VaultResponse, IoError> {
-        Ok(self.answer(request))
-    }
 }
 
 struct FailingVault;
@@ -75,10 +71,6 @@ impl VaultTransport for FailingVault {
         _request: VaultRequest,
     ) -> impl Future<Output = Result<VaultResponse, IoError>> + Send {
         ready(Err(IoError::other("connection refused")))
-    }
-
-    fn send_blocking(&self, _request: VaultRequest) -> Result<VaultResponse, IoError> {
-        Err(IoError::other("connection refused"))
     }
 }
 
