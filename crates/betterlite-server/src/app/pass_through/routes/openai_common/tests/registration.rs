@@ -282,13 +282,12 @@ async fn gemini_files_split_across_the_key_auth(
     }
 }
 
+#[rstest]
+#[case::openai("/openai/v1/models")]
+#[case::alias("/openai_passthrough/v1/models")]
 #[tokio::test]
-async fn openai_routes_sit_behind_the_key_auth() {
-    let request = HttpRequest::builder()
-        .uri("/openai/v1/models")
-        .body(Body::empty())
-        .unwrap();
-    let reply = send(provider_app(), request).await;
+async fn openai_routes_sit_behind_the_key_auth(#[case] path: &str) {
+    let reply = send(provider_app(), built(Method::GET, path, &[])).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 

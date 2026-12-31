@@ -345,13 +345,17 @@ async fn gemini_answers_the_key_auth_denial_for_a_malformed_body() {
     assert_eq!(raised.error.code, "400");
 }
 
+#[rstest]
+#[case::direct(Method::POST, "v1beta/models")]
+#[case::files(Method::PUT, "v1/files")]
+#[case::batches(Method::PATCH, "v1/batches")]
 #[tokio::test(start_paused = true)]
-async fn gemini_times_out_a_body_that_never_ends() {
+async fn gemini_times_out_a_body_that_never_ends(#[case] method: Method, #[case] path: &str) {
     let state = master_state("", &[]);
     let unending = pending::<Result<Bytes, io::Error>>();
     let request = HttpRequest::builder()
-        .method(Method::POST)
-        .uri(format!("/gemini/v1beta/models?key={MASTER_KEY}"))
+        .method(method)
+        .uri(format!("/gemini/{path}?key={MASTER_KEY}"))
         .header("content-type", "application/json")
         .body(Body::from_stream(unending))
         .unwrap();
