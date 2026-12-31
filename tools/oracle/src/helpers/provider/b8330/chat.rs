@@ -189,12 +189,8 @@ pub(super) fn run(runtime: &Runtime, case: &Case) -> HelperResult {
         state: &mut state,
         env: &prepost,
     };
-    let (outcome, call) = runtime.block_on(dispatched(
-        case.provider.chat_tag(),
-        &context,
-        &handler,
-        &mut log,
-    ))?;
+    let tag = case.provider.chat_tag();
+    let (outcome, call) = runtime.block_on(dispatched(tag, &context, &handler, &mut log))?;
     let (url, headers) = runtime.block_on(request_for(
         case,
         &call,

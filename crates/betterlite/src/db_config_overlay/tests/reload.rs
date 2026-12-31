@@ -574,9 +574,9 @@ async fn reload_exports_database_environment_values_before_resolving() {
     assert_eq!(env.get("DB_MASTER").map(String::as_str), Some("sk-db"));
 }
 
-// The manager read blocks, so it must run where no Tokio runtime is entered; Vault answers only over HTTP
+// The reload awaits the manager read on the runtime; Vault answers only over HTTP, so the value comes from the manager
 #[tokio::test]
-async fn reload_reads_an_uncached_vault_secret_off_the_runtime() {
+async fn a_reload_resolves_references_through_the_secret_manager() {
     let vault = MockVault::start();
     let directory = TempDir::new().unwrap();
     let path = write_config(

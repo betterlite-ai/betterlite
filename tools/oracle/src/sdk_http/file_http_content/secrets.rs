@@ -13,22 +13,25 @@ struct NoOidc;
 
 impl OidcHttp for NoOidc {
     fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-Box::pin(async move {
-        Err(OidcHttpError::Request {
-            message: String::from("the oracle makes no OIDC network call"),
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: String::from("the oracle makes no OIDC network call"),
+            })
         })
-    })
-}
+    }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token<'borrowed>(&'borrowed self, _scope: &'borrowed str) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
-Box::pin(async move {
-        Err(AzureOidcError::Provider {
-            message: String::from("the oracle has no Azure token provider"),
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move {
+            Err(AzureOidcError::Provider {
+                message: String::from("the oracle has no Azure token provider"),
+            })
         })
-    })
-}
+    }
 }
 
 impl OidcClock for NoOidc {

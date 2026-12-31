@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::future::ready;
 use std::io::Error;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -24,12 +25,11 @@ use betterlite_context::local_ttl_cache::{
 use betterlite_http::aws_sources::NativeSources;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_contracts::SecretFuture;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
     OidcTokenCache,
 };
+use betterlite_secret_managers::secret_lookup::{SecretLookup, manager::ManagerState};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
 use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
@@ -258,20 +258,15 @@ impl ManagerSecretReader for Ports {
 
 impl OidcHttp for Ports {
     fn get(&self, _: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-        Box::pin(async move {
-            Err(OidcHttpError::Request {
-                message: "the fixture has no OIDC transport".to_owned(),
-            })
-        })
+        Box::pin(ready(Err(OidcHttpError::Request {
+            message: "the fixture has no OIDC transport".to_owned(),
+        })))
     }
 }
 
 impl AzureOidcTokens for Ports {
-    fn token<'borrowed>(
-        &'borrowed self,
-        _: &'borrowed str,
-    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
-        Box::pin(async move { Ok(None) })
+    fn token(&self, _: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Ok(None)))
     }
 }
 
@@ -286,11 +281,10 @@ impl OidcClock for Ports {
 }
 
 pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
+    let reader = Ports(token.map(SecretString::from));
     SecretLookup {
         manager: Arc::new(RwLock::new(Some(Arc::new(ManagerState {
-            client: SecretManagerClient::Vault(Arc::new(Ports(
-                token.map(|value| SecretString::from(value.to_owned())),
-            ))),
+            client: SecretManagerClient::Vault(Arc::new(reader)),
             settings: Some(SecretManagerSettings::default()),
             system: Some(KeyManagementSystem::HashicorpVault),
             access_mode: SecretAccessMode::ReadOnly,

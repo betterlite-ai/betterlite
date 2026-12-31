@@ -19,6 +19,7 @@ use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::python_hooks::PythonHooks;
 use secrecy::ExposeSecret as _;
 use thiserror::Error;
+use tokio::task::{JoinError, JoinSet};
 
 use super::error::ConfigBootError;
 use super::secret_manager::custom::ConfigFile;
@@ -48,6 +49,13 @@ pub enum RawSecretManagerError {
         #[from]
         source: ConfigBootError,
     },
+    #[error("the secret manager selection task failed")]
+    SelectionTask {
+        #[from]
+        source: JoinError,
+    },
+    #[error("the secret manager selection task did not start")]
+    SelectionMissing,
 }
 
 pub struct RawSecretManager {
@@ -97,17 +105,30 @@ impl RawSecretManager {
             self.settings = Some(resolved_settings(settings, &system, env)?);
         }
         let settings = self.settings.clone().unwrap_or_default();
-        let config_file = config_file_path.map(|file_path| ConfigFile {
-            path: file_path,
-            python_hooks: self.python_hooks.as_ref(),
+        let file = config_file_path.map(Path::to_path_buf);
+        let hooks = Arc::clone(&self.python_hooks);
+        let environment = env.clone();
+        let verify = litellm_ssl_verify.cloned();
+        let mut tasks = JoinSet::new();
+        // the custom arm starts the interpreter and imports the user's module, so the selection runs on the blocking pool
+        tasks.spawn_blocking(move || {
+            let config_file = file.as_deref().map(|file_path| ConfigFile {
+                path: file_path,
+                python_hooks: hooks.as_ref(),
+            });
+            select_secret_manager(
+                Some(system.as_str()),
+                &settings,
+                config_file,
+                &environment,
+                verify.as_ref(),
+            )
         });
-        let state = select_secret_manager(
-            Some(system.as_str()),
-            &settings,
-            config_file,
-            env,
-            litellm_ssl_verify,
-        )?;
+        let selected = tasks
+            .join_next()
+            .await
+            .ok_or(RawSecretManagerError::SelectionMissing)??;
+        let state = selected?;
         Self::install_if_uninitialized(cell, state);
         Ok(())
     }

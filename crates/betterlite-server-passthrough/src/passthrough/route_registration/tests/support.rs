@@ -19,20 +19,21 @@ struct NoOidc;
 
 impl OidcHttp for NoOidc {
     fn get(&self, _: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-Box::pin(async move {
-        Err(OidcHttpError::Request {
-            message: "the test has no OIDC transport".to_owned(),
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "the test has no OIDC transport".to_owned(),
+            })
         })
-    })
-}
+    }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token<'borrowed>(&'borrowed self, _: &'borrowed str) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
-Box::pin(async move {
-        Ok(None)
-    })
-}
+    fn token<'borrowed>(
+        &'borrowed self,
+        _: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
+    }
 }
 
 impl OidcClock for NoOidc {
