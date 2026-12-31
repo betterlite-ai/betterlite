@@ -580,6 +580,7 @@ async fn transcription_honours_a_request_level_drop_flag(
 use crate::anthropic_dispatch::tests::gateway::support::{environment_secrets, live_runtime};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::xai_login::listener::PREFERRED_PORT;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
@@ -596,7 +597,8 @@ fn shared_environment(
 fn search_setup(address: SocketAddr) -> (Arc<ProxiedClient>, Deployment) {
     let (config, client, catalog) = shared_environment(BTreeMap::new());
     let secrets = environment_secrets(BTreeMap::new());
-    let runtime = live_runtime(&config, &client, catalog, secrets);
+    let store = CatalogStore::from(Arc::new(CatalogSnapshot::from(catalog)));
+    let runtime = live_runtime(&config, &client, Arc::new(store), secrets);
     let mut deployment = listed("xai/responses/grok");
     deployment.anthropic = Some(Arc::new(runtime));
     deployment.api_base = format!("http://{address}/v1");

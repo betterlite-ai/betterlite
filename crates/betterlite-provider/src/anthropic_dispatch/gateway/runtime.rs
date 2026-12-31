@@ -8,21 +8,23 @@ use betterlite_config::sections::anthropic_capability_catalog::Settings as Budge
 use betterlite_config::sections::anthropic_completion::OptionValues;
 use betterlite_config::sections::anthropic_option_primitives::OptionValues as PrimitiveOptionValues;
 use betterlite_config::types::Config;
-use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
+use betterlite_context::anthropic_catalog_lookup::{CatalogRecord, RawCatalog};
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
-use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
@@ -35,6 +37,7 @@ use betterlite_tokenizer::engine::assets::bundled;
 use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
 use secrecy::ExposeSecret as _;
+use serde::de::IgnoredAny;
 use uuid::Uuid;
 
 use super::context;
@@ -78,7 +81,8 @@ pub struct AnthropicRuntime {
     pub catalog: Arc<ModelCatalog>,
     pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
-    pub source: RawCatalog,
+    pub model_cost: Arc<CatalogStore>,
+    pub raw: Arc<CatalogDerived<RawCatalog>>,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
     pub known_model_names: BTreeSet<String>,
@@ -111,34 +115,39 @@ impl fmt::Debug for AnthropicRuntime {
 impl AnthropicRuntime {
     #[rustfmt::skip]
     pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
-        let mut resolution = context::resolution(self);
+        let loaded = context::catalogs(self);
+        let mut resolution = loaded.resolution();
         resolution.policies.mantle = mantle;
         let mut keys = ModelCostKeys::default();
-        let catalogs = context::catalogs(self);
-        let mut capabilities = context::capability_environment(self, &resolution, &mut keys);
+        let catalogs = loaded.sources();
+        let mut capabilities = loaded.capability_environment(&resolution, &mut keys);
         assemble(inputs, self, &mut capabilities, &catalogs).await
     }
 
     pub fn new(
         config: &Config,
         media_source: &dyn MediaSource,
-        catalog: Arc<ModelCatalog>,
+        model_cost: Arc<CatalogStore>,
         beta: Arc<BetaConfigLoader>,
         secrets: LiveSecrets,
     ) -> Result<Self, RuntimeError> {
         let media = media_source.media_client(config);
-        let (map, source, patterns) = bundled_catalogs()?;
+        let snapshot = model_cost.load();
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);
         Ok(Self {
-            counter: runtime_counter(config, &media.client, &catalog)?,
+            counter: runtime_counter(config, &media.client, &snapshot.catalog)?,
             bedrock: None,
             bases: AnthropicBases::new(config),
             beta,
-            catalog,
-            map,
-            patterns,
-            source,
+            catalog: Arc::clone(&snapshot.catalog),
+            map: ModelCostMap {
+                entries: snapshot.cost_map.entries.clone(),
+                vertex: snapshot.cost_map.vertex.clone(),
+            },
+            model_cost,
+            patterns: CandidatePatterns::new()?,
+            raw: Arc::default(),
             provider_catalog: Catalog::new(),
             environment: environment(config),
             known_model_names: BTreeSet::new(),
@@ -206,11 +215,24 @@ fn hf() -> HfConfigClient<NoHfConfig> {
     }
 }
 
-fn bundled_catalogs() -> Result<(ModelCostMap, RawCatalog, CandidatePatterns), RuntimeError> {
-    let bytes = (BundledCatalog::default().asset)()?;
-    let source = serde_json::from_slice(&bytes)?;
-    let patterns = CandidatePatterns::new()?;
-    Ok((ModelCostMap::parse(&bytes)?, source, patterns))
+#[must_use]
+pub fn raw_catalog(
+    derived: &CatalogDerived<RawCatalog>,
+    snapshot: &Arc<CatalogSnapshot>,
+) -> Arc<RawCatalog> {
+    derived.get(snapshot, |loaded, _previous| {
+        loaded
+            .cost_map
+            .entries
+            .iter()
+            .map(|(model, raw)| {
+                // A malformed candidate stops the lookup before a less specific name can match.
+                let record =
+                    serde_json::from_str(raw.get()).unwrap_or(CatalogRecord::Malformed(IgnoredAny));
+                (model.clone(), record)
+            })
+            .collect()
+    })
 }
 
 fn engine() -> Result<Engine, RuntimeError> {
@@ -250,12 +272,6 @@ mod tests;
 pub enum RuntimeError {
     #[error(transparent)]
     Count(#[from] CountError),
-    #[error(transparent)]
-    CostMap(#[from] ModelCostMapError),
-    #[error(transparent)]
-    Catalog(#[from] CatalogError),
-    #[error(transparent)]
-    CatalogJson(#[from] serde_json::Error),
     #[error(transparent)]
     Patterns(#[from] CatalogLookupError),
     #[error(transparent)]

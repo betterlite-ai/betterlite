@@ -7,13 +7,18 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use rstest::rstest;
 use secrecy::ExposeSecret;
 
 use super::{AnthropicBases, environment, legacy_defaults, option_defaults, request_flags};
-use crate::anthropic_dispatch::tests::gateway::support::{environment_secrets, live_runtime};
+use crate::anthropic_dispatch::native::tests::support::wire::Answer;
+use crate::anthropic_dispatch::tests::gateway::support::{
+    Harness, chat, environment_secrets, live_runtime, upstream,
+};
+use crate::operation::OperationError;
 
 fn config(lookup: &[(&str, &str)], yaml: &str) -> Config {
     let environment: BTreeMap<String, String> = lookup
@@ -116,7 +121,7 @@ fn the_runtime_debug_view_names_only_the_type() {
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
-    let catalog = Arc::new(ModelCatalog::default());
+    let catalog = Arc::new(CatalogStore::default());
     let secrets = environment_secrets(BTreeMap::new());
     let runtime = live_runtime(&config, &client, catalog, secrets);
     assert_eq!(format!("{runtime:?}"), "AnthropicRuntime { .. }");
@@ -145,5 +150,36 @@ fn the_bases_carry_the_litellm_anthropic_key() {
             .as_ref()
             .map(ExposeSecret::expose_secret),
         Some("sk-global")
+    );
+}
+
+#[tokio::test]
+async fn anthropic_runtime_follows_a_swapped_cost_map() {
+    let mut harness = Harness::start(vec![Answer {
+        status: 200,
+        content_type: "application/json",
+        body: r#"{"id":"msg_test","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}"#.to_owned(),
+    }]).await;
+    let body =
+        r#"{"model":"client","messages":[{"role":"user","content":"hello"}],"temperature":0}"#;
+    upstream(&harness, chat(body)).await.unwrap();
+    assert_eq!(harness.requests().await.len(), 1);
+    let runtime = harness.deployment.anthropic.as_ref().unwrap();
+    let next =
+        ModelCostMap::parse(br#"{"claude-3-haiku-20240307":{"supports_sampling_params":false}}"#)
+            .unwrap();
+    runtime.model_cost.store(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(next),
+        catalog: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    }));
+    let Err(OperationError::Provider { response }) = upstream(&harness, chat(body)).await else {
+        panic!("the new catalog must reject temperature zero")
+    };
+    assert_eq!(response.status, 400);
+    assert!(
+        String::from_utf8(response.body)
+            .unwrap()
+            .contains("temperature")
     );
 }

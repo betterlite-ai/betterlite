@@ -91,7 +91,8 @@ async fn run(
     deployment: &Deployment,
     request: Request,
 ) -> Result<ChatOutcome<StreamFailure, Counter>, OperationError> {
-    let resolution = context::resolution(runtime);
+    let loaded = context::catalogs(runtime);
+    let resolution = loaded.resolution();
     let mut keys = ModelCostKeys::default();
     let Mapped {
         capabilities,
@@ -99,7 +100,7 @@ async fn run(
         parameters,
         messages,
         stream,
-    } = mapped_request(runtime, &resolution, &mut keys, deployment, request).await?;
+    } = mapped_request(&loaded, &resolution, &mut keys, deployment, request).await?;
     let credentials =
         live_credentials::environment(runtime, deployment, &parameters.headers).await?;
     let fetched = files::prefetch(&runtime.fetcher, &messages).await;
@@ -135,7 +136,7 @@ struct Mapped<'call> {
 }
 
 async fn mapped_request<'call>(
-    runtime: &'call AnthropicRuntime,
+    loaded: &'call context::Catalogs<'_>,
     resolution: &'call ResolutionContext<'call>,
     keys: &'call mut ModelCostKeys,
     deployment: &'call Deployment,
@@ -147,11 +148,11 @@ async fn mapped_request<'call>(
         stream,
         supplied_headers,
     } = request;
-    let catalogs = context::catalogs(runtime);
-    let mut capabilities = context::capability_environment(runtime, resolution, keys);
+    let catalogs = loaded.sources();
+    let mut capabilities = loaded.capability_environment(resolution, keys);
     let parameters = {
         let mut sources = Sources {
-            runtime,
+            runtime: loaded.runtime,
             deployment,
             environment: &mut capabilities,
             catalogs: &catalogs,
