@@ -231,7 +231,9 @@ pub(super) async fn deny(
     failure_response: fn(&StageFailure) -> Response,
 ) -> Denied {
     let request = Request::from_parts(parts, Body::empty());
-    let context = FailureContext::of(&request, Some(bytes));
+    // a deferred parse failure hands the hooks the empty body the reader kept, so nothing decodes the bytes again
+    let body = parsed.parse_failure.is_none().then_some(bytes);
+    let context = FailureContext::of(&request, body);
     let response = context.respond(&failure, failure_response).await;
     let answered = parsed
         .parse_failure

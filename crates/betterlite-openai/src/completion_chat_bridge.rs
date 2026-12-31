@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::params::classification::CHAT_STANDARD_PARAMETER_NAMES;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
@@ -267,8 +268,9 @@ fn passthrough_params(
         "extra_body",
     ]
     .map(|name| (name, params.get(name)));
-    // the text endpoint's list leaves these out: the chat call sends the two options and applies the two lists
-    let untyped = ["best_of", "echo"].into_iter().chain(LISTS);
+    // the text endpoint's list leaves these out: the chat call sends the two options, applies the two lists and checks the standard params
+    let standard = CHAT_STANDARD_PARAMETER_NAMES.iter().copied();
+    let untyped = ["best_of", "echo"].into_iter().chain(LISTS).chain(standard);
     let named = untyped.map(|name| (name, request.passthrough.get(name)));
     for (name, found) in typed.into_iter().chain(named) {
         if let Some(value) = found.filter(|value| !value.is_null()) {

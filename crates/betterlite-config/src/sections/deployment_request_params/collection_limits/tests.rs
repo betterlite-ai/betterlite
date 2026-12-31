@@ -6,7 +6,7 @@ use std::io::Error;
 use rstest::rstest;
 
 use crate::sections::deployment_request_params::collection_limits::{
-    Collection, CollectionError, KEY_ROOM, Layout, Scan, check_collections,
+    Collection, CollectionError, KEY_ROOM, Layout, Place, Scan, check_collections,
 };
 
 // a body whose field holds count copies of item, each already JSON text
@@ -27,15 +27,20 @@ fn scope(width: usize) -> String {
     )
 }
 
-// all three collections in one body, each with its own entry count
-fn together(drops: usize, allowed: usize, scopes: usize) -> String {
+// all three collections in one body, each with its own entry count and item width
+fn together(counts: (usize, usize, usize), widths: (usize, usize, usize)) -> String {
     format!(
         r#"{{"{DROPS}":[{}],"{ALLOWED}":[{}],"{SCOPES}":[{}]}}"#,
-        vec![text(1); drops].join(","),
-        vec![text(1); allowed].join(","),
-        vec![scope(1); scopes].join(",")
+        vec![text(widths.0); counts.0].join(","),
+        vec![text(widths.1); counts.1].join(","),
+        vec![scope(widths.2); counts.2].join(",")
     )
 }
+
+const SINGLE: (usize, usize, usize) = (1, 1, 1);
+const ENTRIES: (usize, usize, usize) = (256, 256, 256);
+// each collection's own 64 KiB, a scope charging two bytes past its header value
+const FULL: (usize, usize, usize) = (0x0001_0000, 0x0001_0000, 0xFFFE);
 
 fn envelope(arguments: &str) -> String {
     format!(r#"{{"arguments":{arguments},"settings":{{}}}}"#)
@@ -108,10 +113,14 @@ fn refused(outcome: Result<(), CollectionError>) -> Option<&'static str> {
     format!(r#"{{"custom_llm_provider":{},"extra_headers":{{{}:""}}}}"#, text(70_000), text(70_000)),
     None
 )]
-#[case::all_at_their_limits(together(256, 256, 256), None)]
-#[case::drops_over_beside_the_others(together(257, 256, 256), Some(DROPS))]
-#[case::allowed_over_beside_the_others(together(256, 257, 256), Some(ALLOWED))]
-#[case::scopes_over_beside_the_others(together(256, 256, 257), Some(SCOPES))]
+#[case::all_at_their_limits(together(ENTRIES, SINGLE), None)]
+#[case::drops_over_beside_the_others(together((257, 256, 256), SINGLE), Some(DROPS))]
+#[case::allowed_over_beside_the_others(together((256, 257, 256), SINGLE), Some(ALLOWED))]
+#[case::scopes_over_beside_the_others(together((256, 256, 257), SINGLE), Some(SCOPES))]
+#[case::all_bytes_at_their_limits(together(SINGLE, FULL), None)]
+#[case::drop_bytes_over_beside_the_others(together(SINGLE, (0x0001_0001, 0x0001_0000, 0xFFFE)), Some(DROPS))]
+#[case::allowed_bytes_over_beside_the_others(together(SINGLE, (0x0001_0000, 0x0001_0001, 0xFFFE)), Some(ALLOWED))]
+#[case::scope_bytes_over_beside_the_others(together(SINGLE, (0x0001_0000, 0x0001_0000, 0xFFFF)), Some(SCOPES))]
 #[case::repeated_key(
     format!(r#"{{"{ALLOWED}":[{}],"{ALLOWED}":["x"]}}"#, vec![text(1); 256].join(",")),
     Some(ALLOWED)
@@ -162,10 +171,14 @@ fn body_collections(#[case] body: String, #[case] rejected: Option<&str>) {
 #[case::arguments_at_limit(envelope(&listed(DROPS, "\"x\"", 256)), None)]
 #[case::arguments_over(envelope(&listed(SCOPES, &scope(1), 257)), Some(SCOPES))]
 #[case::arguments_not_an_object(envelope("[1]"), None)]
-#[case::all_arguments_at_their_limits(envelope(&together(256, 256, 256)), None)]
-#[case::drops_argument_over(envelope(&together(257, 256, 256)), Some(DROPS))]
-#[case::allowed_argument_over(envelope(&together(256, 257, 256)), Some(ALLOWED))]
-#[case::scopes_argument_over(envelope(&together(256, 256, 257)), Some(SCOPES))]
+#[case::all_arguments_at_their_limits(envelope(&together(ENTRIES, SINGLE)), None)]
+#[case::drops_argument_over(envelope(&together((257, 256, 256), SINGLE)), Some(DROPS))]
+#[case::allowed_argument_over(envelope(&together((256, 257, 256), SINGLE)), Some(ALLOWED))]
+#[case::scopes_argument_over(envelope(&together((256, 256, 257), SINGLE)), Some(SCOPES))]
+#[case::all_bytes_at_their_limits(envelope(&together(SINGLE, FULL)), None)]
+#[case::drop_bytes_over_beside_the_others(envelope(&together(SINGLE, (0x0001_0001, 0x0001_0000, 0xFFFE))), Some(DROPS))]
+#[case::allowed_bytes_over_beside_the_others(envelope(&together(SINGLE, (0x0001_0000, 0x0001_0001, 0xFFFE))), Some(ALLOWED))]
+#[case::scope_bytes_over_beside_the_others(envelope(&together(SINGLE, (0x0001_0000, 0x0001_0000, 0xFFFF))), Some(SCOPES))]
 #[case::deep_settings_before_arguments(
     format!(r#"{{"settings":{},"arguments":{}}}"#, deep(), listed(DROPS, "\"x\"", 257)),
     Some(DROPS)
@@ -198,6 +211,27 @@ fn body_collections(#[case] body: String, #[case] rejected: Option<&str>) {
 fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
     let outcome = check_collections(call.as_bytes(), Layout::Envelope);
     assert_eq!(refused(outcome), rejected);
+}
+
+// the walk stops on the byte that overflows, so the rest of the request stays unread
+#[rstest]
+#[case::escaped_suffix(
+    format!(r#"{{"{DROPS}":["{}{}"]}}"#, "x".repeat(0x0001_0000), "\\u0041".repeat(1_000)),
+    DROPS,
+    5_997
+)]
+#[case::long_last_item(
+    format!(r#"{{"{ALLOWED}":[{},{}]}}"#, vec![text(1); 256].join(","), text(1_000)),
+    ALLOWED,
+    1_003
+)]
+fn walk_stops_at_the_overflow(#[case] body: String, #[case] field: &str, #[case] unread: usize) {
+    let mut scan = Scan {
+        bytes: body.as_bytes().iter(),
+        used: ((0, 0), (0, 0), (0, 0)),
+    };
+    assert_eq!(refused(scan.walk(Place::Request)), Some(field));
+    assert_eq!(scan.bytes.as_slice().len(), unread);
 }
 
 // each escape counts the UTF-8 bytes it decodes to; the text starts past its opening quote

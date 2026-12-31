@@ -1,4 +1,3 @@
-use std::mem::take;
 use std::time::Instant;
 
 use axum::http::request::Parts;
@@ -71,17 +70,18 @@ async fn routed_completion(
     caller: &IntakeCaller,
 ) -> Response {
     let include = state.include_call_id;
-    let (call_id, mut hooked) = hooks.attach(output);
+    let (call_id, hooked) = hooks.attach(output);
     let model = hooked.data.get("model").and_then(JsonValue::as_str);
     let deployment = match read_through::route(&state.state, model, caller).await {
         Ok(deployment) => deployment,
         Err(answer) => return render(&answer, Some(&call_id), include),
     };
-    hooked.data = with_text_defaults(take(&mut hooked.data), &deployment);
+    // the callbacks keep the request data, and the cache and the provider read it with the defaults merged
+    let kwargs = with_text_defaults(hooked.data.clone(), &deployment);
     let controls = CUSTOM_PROMPT_PARAMS
         .into_iter()
         .chain(TEXT_CONTROLS.split_whitespace());
-    let mut fields = provider_body(&request.data, &hooked.data, controls);
+    let mut fields = provider_body(&request.data, &kwargs, controls);
     // The request overrides the deployment default, but the global flag always enables dropping.
     let call_drop = match fields.get("drop_params") {
         None | Some(JsonValue::Null) => deployment.drop_policy.drop_params.unwrap_or(false),
@@ -110,7 +110,7 @@ async fn routed_completion(
         stepped: Some(hooked),
         exit: None,
     };
-    Box::pin(cached_call(state, parsed, &deployment, call)).await
+    Box::pin(cached_call(state, parsed, &deployment, call, &kwargs)).await
 }
 
 // router.py merges the deployment's params before the cache reads the kwargs, so its text defaults join the key

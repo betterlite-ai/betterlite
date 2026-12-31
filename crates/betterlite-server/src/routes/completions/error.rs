@@ -6,6 +6,7 @@ use betterlite_core::operation::text_completion::TextCompletionFailure;
 use betterlite_core::xai_mistral::NativeError;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
+use betterlite_openai::chat::RequestError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::text_completion_request::CompletionRequestError;
@@ -161,9 +162,20 @@ pub(super) fn chat_call_failure(
         CallError::Route(route) => {
             let error_body = Provider::error_body(deployment);
             let failure = route.failure(&calls.state.executor.redactor, error_body);
+            // text_completion() raises UnsupportedParamsError, whose type the proxy writes as the string None
+            let unsupported = matches!(
+                &route,
+                ChatError::Request {
+                    source: RequestError::Unsupported { .. }
+                }
+            );
             TextCompletionFailure {
                 status: failure.status,
-                error_type: Some(failure.error_type),
+                error_type: Some(if unsupported {
+                    String::from("None")
+                } else {
+                    failure.error_type
+                }),
                 param: failure.param,
                 message: route.to_string(),
             }

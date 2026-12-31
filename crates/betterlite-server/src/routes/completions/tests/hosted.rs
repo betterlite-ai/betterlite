@@ -1,15 +1,11 @@
-use std::collections::BTreeSet;
-
 use rstest::rstest;
 
 use super::*;
 use crate::app::inference::evals::tests::capture;
-use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::proxy_logging::testing::TestProxyLogging;
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::azure_runtime;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{
     error::FixtureError,
@@ -28,7 +24,7 @@ const HOSTED_CHAT_STREAM_WITH_USAGE: &str = concat!(
     "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
     "data: [DONE]\n\n",
 );
-const HOSTED_TEXT_REPLY: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"upstream","choices":[{"text":"answer","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+pub(super) const HOSTED_TEXT_REPLY: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"upstream","choices":[{"text":"answer","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 
 fn assert_hosted_credential(sent: &str) {
     let (headers, body) = sent.split_once("\r\n\r\n").unwrap();
@@ -131,7 +127,7 @@ async fn caller_base_model_supports_reasoning_on_a_hosted_model(#[case] hint: &s
     assert!(!body.contains("base_model"));
 }
 
-async fn exchange(
+pub(super) async fn exchange(
     app: Router,
     request: Request<Body>,
     upstream: Serving,
@@ -603,7 +599,7 @@ async fn gateway_text_scope_limits(
     }
 }
 
-const TEXT_OPENAI: &str = "text-completion-openai/gpt-3.5-turbo-instruct";
+pub(super) const TEXT_OPENAI: &str = "text-completion-openai/gpt-3.5-turbo-instruct";
 
 // the stepped app runs the proxy hooks and the bare router skips them, over the same deployment
 async fn text_exchange(
@@ -629,7 +625,7 @@ async fn text_exchange(
     (result, test)
 }
 
-fn sent_json(result: Result<Captured, String>) -> JsonValue {
+pub(super) fn sent_json(result: Result<Captured, String>) -> JsonValue {
     serde_json::from_str(&result.unwrap().body).unwrap()
 }
 
@@ -693,43 +689,6 @@ async fn deployment_allowlist(#[case] supplied: &str) {
     }
 }
 
-// a local cache on the booted gateway, and the router built again over it
-fn with_local_cache(state: &ServerState) {
-    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
-    state.shared.cache_reinit.init_cache(&params).unwrap();
-    let construction = RouterConstruction::default();
-    let installed = state
-        .shared
-        .router
-        .install_from_config(&state.config, true, construction);
-    assert!(installed.unwrap());
-}
-
-// the deployment's best_of joins the hooked data before the cache key, so a caller naming the same value hits
-#[tokio::test(flavor = "multi_thread")]
-async fn deployment_defaults_join_the_cache_key() {
-    let response = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        HOSTED_TEXT_REPLY,
-    );
-    let served = serve_http(response, Duration::ZERO).unwrap();
-    let extra = "      best_of: 2\n";
-    let (app, state, _test) = hooked_app(TEXT_OPENAI, served.address, extra).await;
-    with_local_cache(&state);
-    let plain = posted("/v1/completions", r#"{"model":"routed","prompt":"hello"}"#);
-    let first = exchange(app.clone(), plain, served).await.unwrap();
-    assert_eq!(sent_json(Ok(first))["best_of"], 2);
-    let writes = &state.shared.cache_writes.tasks;
-    writes.close();
-    writes.wait().await;
-    writes.reopen();
-    let named = r#"{"model":"routed","prompt":"hello","best_of":2}"#;
-    let second = app.oneshot(posted("/v1/completions", named)).await.unwrap();
-    assert_eq!(second.status(), StatusCode::OK);
-    assert!(second.headers().contains_key("x-litellm-cache-key"));
-}
-
 #[tokio::test]
 async fn named_text_drops() {
     let body = r#"{"model":"routed","prompt":"hello","additional_drop_params":["echo"]}"#;
@@ -742,72 +701,24 @@ async fn named_text_drops() {
     assert!(payload.get("additional_drop_params").is_none(), "{payload}");
 }
 
-// two deployments of one group differ only in best_of, so each one's answer is cached under its own key
-#[tokio::test(flavor = "multi_thread")]
-async fn deployment_defaults_split_the_cache_by_deployment() {
-    let served = ["alpha", "beta"].map(|text| {
-        let answer =
-            HOSTED_TEXT_REPLY.replace(r#""text":"answer""#, &format!(r#""text":"{text}""#));
-        let response = reply("200 OK", &[("content-type", "application/json")], &answer);
-        serve_http(response, Duration::ZERO).unwrap()
-    });
-    let [alpha, beta] = served;
-    let extra = format!(
-        "      best_of: 2\n      timeout: 5\n  - model_name: routed\n    litellm_params:\n      model: {TEXT_OPENAI}\n      api_key: sk-test\n      api_base: http://{}/v1\n      best_of: 3\n      timeout: 5\n",
-        beta.address
-    );
-    let (app, state, _test) = hooked_app(TEXT_OPENAI, alpha.address, &extra).await;
-    with_local_cache(&state);
-    // the shuffle picks a deployment at random, so repeated rounds reach both and repeat each
-    let shared: &ServerState = &state;
-    let rounds = stream::iter(0_u8..24).then(move |_round| cached_round(app.clone(), shared));
-    let answers: Vec<(String, Option<String>)> = rounds.collect().await;
-    let keys = answers.into_iter().fold(
-        BTreeMap::<String, BTreeSet<String>>::new(),
-        |mut grouped, (text, named)| {
-            grouped.entry(text).or_default().extend(named);
-            grouped
-        },
-    );
-    let (Some(first), Some(second)) = (keys.get("alpha"), keys.get("beta")) else {
-        panic!("one deployment's answer was served for both: {keys:?}");
-    };
-    assert_eq!((first.len(), second.len()), (1, 1), "{keys:?}");
-    assert_ne!(first, second);
-    let sent = [capture(alpha).await.unwrap(), capture(beta).await.unwrap()];
-    let best_of = sent.map(|request| sent_json(Ok(request))["best_of"].clone());
-    assert_eq!(best_of, [JsonValue::from(2_i64), JsonValue::from(3_i64)]);
-}
-
-// one plain request's answer text and cache key, read once the cache writes it started have landed
-async fn cached_round(app: Router, state: &ServerState) -> (String, Option<String>) {
-    let plain = posted("/v1/completions", r#"{"model":"routed","prompt":"hello"}"#);
-    let response = app.oneshot(plain).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let key = response.headers().get("x-litellm-cache-key");
-    let named = key.map(|value| value.to_str().unwrap().to_owned());
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let answer: JsonValue = serde_json::from_slice(&body).unwrap();
-    let writes = &state.shared.cache_writes.tasks;
-    writes.close();
-    writes.wait().await;
-    writes.reopen();
-    let text = answer["choices"][0]["text"].as_str().unwrap().to_owned();
-    (text, named)
-}
-
-// text_completion hands the deployment's echo to a chat model's call, where the caller's drop names still apply
+// text_completion hands the deployment's best_of and echo to a chat model's call, where the caller's echo or drop names still apply
 #[rstest]
 #[case::buffered("", HOSTED_CHAT_REPLY)]
 #[case::streamed(r#","stream":true"#, HOSTED_CHAT_STREAM)]
 #[tokio::test]
 async fn chat_bridge_named_drops(
-    #[values("", r#","additional_drop_params":["echo"]"#)] drops: &str,
+    #[values(
+        ("", Some(true)),
+        (r#","additional_drop_params":["echo"]"#, None),
+        (r#","echo":false"#, Some(false))
+    )]
+    caller: (&str, Option<bool>),
     #[case] stream: &str,
     #[case] upstream: &str,
 ) {
-    let body = format!(r#"{{"model":"routed","prompt":"hello"{stream}{drops}}}"#);
-    let extra = "      echo: true\n";
+    let (supplied, echo) = caller;
+    let body = format!(r#"{{"model":"routed","prompt":"hello"{stream}{supplied}}}"#);
+    let extra = "      best_of: 2\n      echo: true\n";
     let (result, _test) = text_exchange("stepped", "openai/gpt-4o", extra, &body, upstream).await;
     let sent = result.unwrap();
     assert!(
@@ -816,26 +727,28 @@ async fn chat_bridge_named_drops(
         sent.line
     );
     let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
-    assert_eq!(
-        payload.get("echo").is_none(),
-        !drops.is_empty(),
-        "{payload}"
-    );
+    assert_eq!(payload["best_of"], JsonValue::from(2_i64), "{payload}");
+    let expected = echo.map(JsonValue::Bool);
+    assert_eq!(payload.get("echo"), expected.as_ref(), "{payload}");
     assert!(payload.get("additional_drop_params").is_none(), "{payload}");
 }
 
 // the deployment's allowlist lets a chat model take a param its config refuses, and a caller's [] restores the check
 #[rstest]
-#[case::deployment("")]
-#[case::caller_restores_the_check(r#","allowed_openai_params":[]"#)]
+#[case::response_format("openai/gpt-4", "response_format", r#"{"type":"json_object"}"#)]
+#[case::verbosity("openai/gpt-4o", "verbosity", r#""low""#)]
 #[tokio::test]
-async fn chat_bridge_allowlist(#[case] supplied: &str) {
+async fn chat_bridge_allowlist(
+    #[values("", r#","allowed_openai_params":[]"#)] supplied: &str,
+    #[case] model: &str,
+    #[case] param: &str,
+    #[case] value: &str,
+) {
     let body = format!(
-        r#"{{"model":"routed","prompt":"hello","response_format":{{"type":"json_object"}},"drop_params":false{supplied}}}"#
+        r#"{{"model":"routed","prompt":"hello","{param}":{value},"drop_params":false{supplied}}}"#
     );
-    let extra = "      allowed_openai_params: [response_format]\n";
-    let (result, _test) =
-        text_exchange("stepped", "openai/gpt-4", extra, &body, HOSTED_CHAT_REPLY).await;
+    let extra = format!("      allowed_openai_params: [{param}]\n");
+    let (result, _test) = text_exchange("stepped", model, &extra, &body, HOSTED_CHAT_REPLY).await;
     match result {
         Ok(sent) => {
             assert!(
@@ -845,15 +758,23 @@ async fn chat_bridge_allowlist(#[case] supplied: &str) {
             );
             assert!(sent.line.starts_with("POST /v1/chat/completions "));
             let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
-            assert_eq!(payload["response_format"]["type"], "json_object");
+            let expected: JsonValue = serde_json::from_str(value).unwrap();
+            assert_eq!(payload[param], expected, "{payload}");
             assert!(payload.get("allowed_openai_params").is_none(), "{payload}");
         }
+        // exchange answers Err only for a 400 that never reached the provider
         Err(answer) => {
             assert!(
                 !supplied.is_empty(),
                 "the deployment allowlist was ignored: {answer}"
             );
-            assert!(answer.contains("response_format"), "{answer}");
+            let refused: JsonValue = serde_json::from_str(&answer).unwrap();
+            let error = &refused["error"];
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains(param), "{answer}");
+            assert_eq!(error["type"], "None", "{answer}");
+            assert_eq!(error.get("param"), Some(&JsonValue::Null), "{answer}");
+            assert_eq!(error["code"], "400", "{answer}");
         }
     }
 }

@@ -753,6 +753,38 @@ async fn text_collections_counted_before_the_body(
     }
 }
 
+// with no key the hooks get the body, unless the reader deferred a collection overflow and kept an empty one
+#[rstest]
+#[case::at_the_limit(256, StatusCode::UNAUTHORIZED, 3)]
+#[case::over_the_limit(257, StatusCode::BAD_REQUEST, 0)]
+#[tokio::test]
+async fn overflow_keeps_the_failure_body_unread(
+    #[case] count: usize,
+    #[case] status: StatusCode,
+    #[case] fields: usize,
+) {
+    let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    let hook = Arc::new(RecordingHook::default());
+    let hook_port: Arc<dyn AuthFailureHook> = Arc::<RecordingHook>::clone(&hook);
+    Arc::get_mut(&mut state)
+        .expect("the state is unshared")
+        .auth_errors
+        .hook = Mutex::new(Some(hook_port));
+    let names = vec![r#""x""#; count].join(",");
+    let text = format!(r#"{{"model":"m","prompt":"hi","allowed_openai_params":[{names}]}}"#);
+    let headers = [("content-type", "application/json")];
+    let incoming = request("POST", "/v1/completions", &headers, &text);
+    let denied = authorized(&state, Some(SecretString::from("sk-master")), incoming)
+        .await
+        .expect_err("a request without a key is denied");
+    assert_eq!(denied_status(&denied), status);
+    let seen = hook.seen.lock().expect("the hook log locks");
+    let counted: Vec<usize> = seen.iter().map(|identity| identity.body_fields).collect();
+    drop(seen);
+    assert!(!counted.is_empty(), "no failure hook ran");
+    assert!(counted.iter().all(|&read| read == fields), "{counted:?}");
+}
+
 // the trace body stays unread for the auth path, so only the method and route reach the decision
 #[tokio::test]
 async fn otlp_trace_body_is_not_read() {
