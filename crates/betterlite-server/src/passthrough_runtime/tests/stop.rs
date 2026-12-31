@@ -12,6 +12,7 @@ use betterlite_logging::worker::{
     Admission, Callback, DEFAULT_MAX_QUEUE_SIZE, DEFAULT_TIMEOUT_SUMMARY_WINDOW, LoggingWorker,
     Rejection, WorkerSettings,
 };
+use futures_util::future::join;
 use rstest::rstest;
 use tokio::time::{sleep, timeout};
 use tracing::Level;
@@ -65,7 +66,11 @@ async fn runtime_stop_runs_the_queued_jobs_and_rejects_later_ones() {
         runtime.worker.enqueue(stream_job(&direct)),
         Admission::Accepted
     );
-    runtime.stop_workers().await;
+    let other_stop = async {
+        runtime.stop_workers().await;
+        assert!(handed_ran.load(Ordering::SeqCst));
+    };
+    let ((), ()) = join(runtime.stop_workers(), other_stop).await;
     assert!(direct.load(Ordering::SeqCst));
     assert_eq!(*handed.lock().unwrap(), Some(Admission::Accepted));
     assert!(handed_ran.load(Ordering::SeqCst));
@@ -113,9 +118,47 @@ async fn runtime_stop_reports_only_successes_during_the_drain() {
     assert!(next.load(Ordering::SeqCst));
     runtime.stop_workers().await;
     drop(guard);
-    let both = log.contents();
-    assert!(both.contains("Queue is empty"));
-    assert_eq!(both.matches("Successfully flushed").count(), 1);
+    assert_eq!(log.contents(), first);
+}
+
+#[tokio::test(start_paused = true)]
+async fn runtime_stop_reports_empty_queues_only_once() {
+    let runtime = PassThroughRuntime::new(base());
+    let (log, guard) = capture_logs(Level::DEBUG);
+    runtime.stop_workers().await;
+    runtime.stop_workers().await;
+    drop(guard);
+    let output = log.contents();
+    assert_eq!(output.matches("Queue is empty").count(), 1);
+    assert!(!output.contains("Successfully flushed"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn runtime_stop_after_tracker_timeout_reports_lost_jobs_once() {
+    let server = state_for(&auth_config());
+    let runtime = shared_runtime(&server).unwrap();
+    let tracker = server.shared.audit.tasks.lock().unwrap().clone();
+    let stalled = LoggingJob {
+        future: Box::pin(pending()),
+    };
+    assert_eq!(
+        runtime.messages_worker.enqueue(stalled),
+        Admission::Accepted
+    );
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(runtime.messages_worker.stats().started, 1);
+    let (log, guard) = capture_logs(Level::INFO);
+    tracker.close();
+    timeout(Duration::from_secs(10), tracker.wait())
+        .await
+        .unwrap();
+    let drained = log.contents();
+    assert_eq!(drained.matches("Flushing 1 remaining events").count(), 1);
+    assert_eq!(drained.matches("messages=1 streams=0").count(), 1);
+    assert_eq!(drained.matches("Successfully flushed 0 events").count(), 1);
+    runtime.stop_workers().await;
+    drop(guard);
+    assert_eq!(log.contents(), drained);
 }
 
 #[tokio::test(start_paused = true)]

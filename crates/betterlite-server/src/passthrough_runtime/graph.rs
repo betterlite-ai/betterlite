@@ -42,6 +42,7 @@ use betterlite_logging::passthrough_stream_logging::types::{
 };
 use betterlite_server_passthrough::pass_through_logging::vertex_ai_live_logging::VertexAiLiveLogger;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 
 pub(super) fn assemble(
     inputs: RuntimeInputs,
@@ -82,6 +83,7 @@ pub(super) fn assemble(
         clock: inputs.clock,
         worker: inputs.worker,
         messages_worker: inputs.messages_worker,
+        workers_stopped: OnceCell::new(),
     }
 }
 

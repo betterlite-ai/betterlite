@@ -50,6 +50,7 @@ use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_tokenizer::engine::Engine;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -117,6 +118,8 @@ pub struct PassThroughRuntime {
     pub clock: Arc<dyn SuccessClock>,
     pub worker: Arc<LoggingWorker<StreamLoggingJob>>,
     pub messages_worker: Arc<LoggingWorker<LoggingJob>>,
+    // The tracker and server shutdown paths must wait for the same drain, even when it times out.
+    pub workers_stopped: OnceCell<()>,
 }
 impl PassThroughRuntime {
     #[must_use]
@@ -136,31 +139,34 @@ impl PassThroughRuntime {
         Arc::new(RequestReservationBinder { reservation })
     }
     pub async fn stop_workers(&self) {
-        let initial_messages = self.messages_worker.stats();
-        let initial_streams = self.worker.stats();
-        let pending = initial_messages
-            .pending
-            .saturating_add(initial_streams.pending);
-        if pending == 0 {
-            tracing::debug!("[LoggingWorker] atexit: Queue is empty");
-        } else {
-            tracing::info!("[LoggingWorker] atexit: Flushing {pending} remaining events...");
-        }
-        let messages = self.messages_worker.stop().await;
-        let streams = self.worker.stop().await;
-        if !messages.drained || !streams.drained {
-            tracing::warn!(
-                messages = messages.dropped.saturating_add(messages.cancelled),
-                streams = streams.dropped.saturating_add(streams.cancelled),
-                "the pass-through stream logging workers stopped before their queues drained"
-            );
-        }
-        if pending != 0 {
-            let completed = messages
-                .completed
-                .saturating_sub(initial_messages.completed)
-                .saturating_add(streams.completed.saturating_sub(initial_streams.completed));
-            tracing::info!("[LoggingWorker] atexit: Successfully flushed {completed} events!");
-        }
+        let drain = async {
+            let initial_messages = self.messages_worker.stats();
+            let initial_streams = self.worker.stats();
+            let pending = initial_messages
+                .pending
+                .saturating_add(initial_streams.pending);
+            if pending == 0 {
+                tracing::debug!("[LoggingWorker] atexit: Queue is empty");
+            } else {
+                tracing::info!("[LoggingWorker] atexit: Flushing {pending} remaining events...");
+            }
+            let messages = self.messages_worker.stop().await;
+            let streams = self.worker.stop().await;
+            if !messages.drained || !streams.drained {
+                tracing::warn!(
+                    messages = messages.dropped.saturating_add(messages.cancelled),
+                    streams = streams.dropped.saturating_add(streams.cancelled),
+                    "the pass-through stream logging workers stopped before their queues drained"
+                );
+            }
+            if pending != 0 {
+                let completed = messages
+                    .completed
+                    .saturating_sub(initial_messages.completed)
+                    .saturating_add(streams.completed.saturating_sub(initial_streams.completed));
+                tracing::info!("[LoggingWorker] atexit: Successfully flushed {completed} events!");
+            }
+        };
+        self.workers_stopped.get_or_init(|| drain).await;
     }
 }
