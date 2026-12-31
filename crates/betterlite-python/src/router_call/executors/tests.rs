@@ -267,6 +267,7 @@ fn configured_video(
 fn configured_router(settings: &str, environment: BTreeMap<String, String>) -> Assembled {
     let config = parse_with_environment(settings, environment).unwrap();
     let input = AssemblyInput {
+        pricing: Arc::default(),
         caches: RouterCaches::new(&config.config, None, Arc::new(|| 0.0_f64)).unwrap(),
         scheduler: request_scheduler(&config.config, None, Arc::new(|| 0.0_f64)).unwrap(),
         client: outbound_client(&config.environment).unwrap(),
