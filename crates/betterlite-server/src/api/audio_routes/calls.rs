@@ -9,11 +9,11 @@ use betterlite_core::api::speech_providers::operations::check_extra_headers;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http::error::HttpError;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
-use betterlite_models::{decisions::Json, model_registration::JsonObject};
-use betterlite_openai::api::{
-    audio_file_input::ProcessedAudioFile, speech_provider_contract::SpeechVoice,
-    transcription_contract::TranscriptionResponse,
-};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
+use betterlite_openai::api::speech_provider_contract::SpeechVoice;
+use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::speech::request::SpeechOptions;
 use betterlite_router::routing_timeouts::plan::{RequestTimeouts, select_timeouts};
@@ -23,7 +23,8 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub(crate) const CALL_ID_HEADER: &str = "x-litellm-call-id";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +58,7 @@ impl SpeechCallInput<'_> {
         state: Option<&'deployment ServerState>,
         deployment: &'deployment ChatDeployment,
         index: Option<usize>,
+        shared_base: bool,
     ) -> Result<SpeechRoute<'deployment>, AudioFailure> {
         // The resolved prefix includes the deployment's custom provider even for a bare model.
         let (provider, model) = match &deployment.provider {
@@ -66,14 +68,14 @@ impl SpeechCallInput<'_> {
             }
         };
         let requested = self.custom_llm_provider.as_deref();
-        let supported = |name: &str| matches!(name, "minimax" | "runwayml" | "edenai");
-        let submit = supported(provider) || requested.is_some_and(supported);
-        let switched = submit && requested.is_some_and(|name| !name.is_empty() && name != provider);
+        let switched = requested.is_some_and(|name| !name.is_empty() && name != provider);
+        let submit = switched || matches!(provider, "minimax" | "runwayml" | "edenai");
         // The resolved base and key can include defaults private to the original provider.
         let declared = state.and_then(|server| server.config.model_list.get(index?));
         let shared = declared
             .and_then(|entry| entry.litellm_params.api_base.as_deref())
-            .is_some_and(|base| !base.is_empty() && !deployment.api_base.is_empty());
+            .is_some_and(|base| !base.is_empty() && !deployment.api_base.is_empty())
+            || shared_base;
         let inherit = !switched || shared;
         let api_key = if switched {
             declared.and_then(|entry| entry.litellm_params.api_key.as_ref())

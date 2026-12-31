@@ -6,7 +6,6 @@ use crate::api::audio_routes::calls::{
 use async_trait::async_trait;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ptr;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -134,11 +133,11 @@ pub(crate) trait AudioContext: Send + Sync {
 
     fn resources(&self) -> (&ChatExecutor, Option<&ServerState>);
 
-    fn bound(&self, model: &str) -> Option<&ChatDeployment> {
+    fn bound(&self, model: &str) -> Option<(usize, &ChatDeployment)> {
         let [row] = self.resources().0.deployments.as_slice() else {
             return None;
         };
-        (row.model_group == model).then_some(row)
+        (row.model_group == model).then_some((0, row))
     }
 }
 
@@ -182,7 +181,7 @@ impl<Context: AudioContext> ProductionCalls<Context> {
         &self,
         model: &str,
     ) -> Result<(ProviderCall<'_, Context>, &ChatDeployment), AudioFailure> {
-        let Some(row) = self.executor.bound(model) else {
+        let Some((index, row)) = self.executor.bound(model) else {
             return Err(AudioFailure::Other(generic_failure(
                 format!("no model_list entry is named {model}"),
                 None,
@@ -191,11 +190,9 @@ impl<Context: AudioContext> ProductionCalls<Context> {
                 None,
             )));
         };
-        let rows = &self.executor.resources().0.deployments;
         let provider = ProviderCall {
-            index: rows
-                .iter()
-                .position(|candidate| ptr::addr_eq(candidate, row)),
+            shared_base: false,
+            index: Some(index),
             executor: self.executor.as_ref(),
             vertex_mint: &self.vertex_mint,
             cache: &self.cache,

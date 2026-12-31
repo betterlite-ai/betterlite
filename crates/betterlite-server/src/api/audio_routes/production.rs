@@ -67,6 +67,7 @@ pub(crate) struct ProviderCall<'call, Context> {
     pub(crate) cache: &'call CacheStepSlot,
     pub(crate) headers: OnceLock<ResponseHeaders>,
     pub(crate) index: Option<usize>,
+    pub(crate) shared_base: bool,
 }
 
 impl<Context: AudioContext> ProviderCall<'_, Context> {
@@ -85,7 +86,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
     ) -> Result<ServedSpeech, AudioFailure> {
         let (executor, state) = self.executor.resources();
         let index = self.index;
-        let route = call.route(state, deployment, index)?;
+        let route = call.route(state, deployment, index, self.shared_base)?;
         if route.submission.is_some() {
             let server = state.ok_or_else(|| unsupported(deployment))?;
             return speech::speech(server, call, deployment, index, &route).await;

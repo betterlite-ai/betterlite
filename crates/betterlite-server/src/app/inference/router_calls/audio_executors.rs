@@ -11,6 +11,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::provider::Provider;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::generic_attempts::ExecutorCallbacks;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -94,30 +95,17 @@ impl GenericCallExecutor for AudioExecutor {
             .state
             .upgrade()
             .ok_or_else(|| plain_error("the audio server stopped"))?;
-        let deployment = self
-            .picker
-            .pick(&request.args)
-            .map_err(|error| error.class)?;
-        if request.call_type == SPEECH
-            && let Some(Json::Object(fields)) = request.args.shift_remove(clients::OVERRIDES)
-        {
-            if text_field(&fields, "custom_llm_provider")
-                .is_some_and(|name| !name.is_empty() && name != Provider::slug(&deployment))
-            {
-                request.args.shift_remove("api_key");
-                request.args.shift_remove("extra_headers");
-            }
-            request.args.extend(fields);
-        }
+        let (deployment, shared_base) = self.resolve(&mut request)?;
         let provider = ProviderCall {
             index: startup_index(&state, &deployment, &request),
+            shared_base,
             executor: state.as_ref(),
             vertex_mint: &self.mint,
             cache: &self.cache,
             headers: OnceLock::new(),
         };
         let start = self.clock.now();
-        let reply = self.invoke(&provider, &deployment, &mut request).await?;
+        let reply = self.invoke(&provider, deployment, &mut request).await?;
         let times = CallTimes {
             start,
             end: self.clock.now(),
@@ -127,10 +115,43 @@ impl GenericCallExecutor for AudioExecutor {
 }
 
 impl AudioExecutor {
+    fn resolve(
+        &self,
+        request: &mut GenericRequest,
+    ) -> Result<(ChatDeployment, bool), GenericError> {
+        let args = &mut request.args;
+        let pick = |params: &RequestMap| self.picker.pick(params).map_err(|error| error.class);
+        let deployment = pick(args)?;
+        // The router removes caller URLs before merging the selected row's parameters.
+        let shared = text_field(args, "api_base").is_some_and(|base| !base.is_empty())
+            && !deployment.api_base.is_empty();
+        if request.call_type == SPEECH
+            && let Some(Json::Object(fields)) = args.shift_remove(clients::OVERRIDES)
+        {
+            let switch = text_field(&fields, "custom_llm_provider")
+                .filter(|name| !name.is_empty() && *name != Provider::slug(&deployment));
+            if !shared && switch.is_some() {
+                args.shift_remove("api_key");
+                args.shift_remove("extra_headers");
+            }
+            // Native adapters dispatch on the qualified deployment model, outside SpeechDispatch.
+            let native = switch
+                .filter(|name| matches!(*name, "mistral" | "vertex_ai" | "openai"))
+                .map(|name| Json::Text(format!("{name}/{}", deployment.litellm_model)));
+            args.extend(fields);
+            if let Some(model) = native {
+                args.insert("model".to_owned(), model);
+                args.insert("_betterlite_startup_index".to_owned(), Json::Null);
+                return Ok((pick(args)?, shared));
+            }
+        }
+        Ok((deployment, shared))
+    }
+
     async fn invoke(
         &self,
         provider: &ProviderCall<'_, ServerState>,
-        deployment: &ChatDeployment,
+        mut deployment: ChatDeployment,
         request: &mut GenericRequest,
     ) -> Result<Answer, GenericError> {
         let lookup =
@@ -146,7 +167,10 @@ impl AudioExecutor {
                 }
                 let mut input = speech_input(&request.args).map_err(failed)?;
                 input.api_key = input.api_key.or_else(|| media.as_ref()?.api_key.clone());
-                let served = Box::pin(provider.speech(deployment, input))
+                if input.api_key.is_some() {
+                    deployment.api_key.clone_from(&input.api_key);
+                }
+                let served = Box::pin(provider.speech(&deployment, input))
                     .await
                     .map_err(failed)?;
                 let headers = provider.headers.get().cloned();
@@ -162,7 +186,7 @@ impl AudioExecutor {
                     data: &data,
                     upload,
                 };
-                let served = Box::pin(provider.transcription(deployment, call))
+                let served = Box::pin(provider.transcription(&deployment, call))
                     .await
                     .map_err(failed)?;
                 Ok(Answer::Transcript(Box::new(served), slot))

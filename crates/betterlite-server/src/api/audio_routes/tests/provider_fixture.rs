@@ -27,12 +27,13 @@ impl AudioContext for BoundProvider {
         (&self.0.executor, Some(&self.0))
     }
 
-    fn bound(&self, model: &str) -> Option<&ChatDeployment> {
+    fn bound(&self, model: &str) -> Option<(usize, &ChatDeployment)> {
         self.0
             .executor
             .deployments
             .iter()
-            .find(|row| row.model_group == model)
+            .enumerate()
+            .find(|(_, row)| row.model_group == model)
     }
 }
 
