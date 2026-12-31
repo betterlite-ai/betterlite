@@ -2,6 +2,7 @@ use rstest::rstest;
 
 use super::*;
 use crate::app::inference::evals::tests::capture;
+use crate::proxy_logging::testing::TestProxyLogging;
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::azure_runtime;
@@ -595,5 +596,192 @@ async fn gateway_text_scope_limits(
             panic!("oversized scoped headers reached the provider")
         };
         assert!(message.contains("provider_specific_header"));
+    }
+}
+
+const TEXT_OPENAI: &str = "text-completion-openai/gpt-3.5-turbo-instruct";
+
+// the stepped app runs the proxy hooks and the bare router skips them, over the same deployment
+async fn text_exchange(
+    route: &str,
+    model: &str,
+    extra: &str,
+    body: &str,
+    upstream: &str,
+) -> (Result<Captured, String>, TestProxyLogging) {
+    let kind = if upstream.starts_with("data:") {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let response = reply("200 OK", &[("content-type", kind)], upstream);
+    let served = serve_http(response, Duration::ZERO).unwrap();
+    let (app, state, test) = hooked_app(model, served.address, extra).await;
+    let router = match route {
+        "bare" => routes(&state),
+        _ => app,
+    };
+    let result = exchange(router, posted("/v1/completions", body), served).await;
+    (result, test)
+}
+
+fn sent_json(result: Result<Captured, String>) -> JsonValue {
+    serde_json::from_str(&result.unwrap().body).unwrap()
+}
+
+#[rstest]
+#[case::deployment("", 2)]
+#[case::caller(r#","best_of":3"#, 3)]
+#[tokio::test]
+async fn deployment_best_of(
+    #[values("bare", "stepped")] route: &str,
+    #[case] supplied: &str,
+    #[case] expected: i64,
+) {
+    let body = format!(r#"{{"model":"routed","prompt":"hello"{supplied}}}"#);
+    let extra = "      best_of: 2\n";
+    let (result, _test) = text_exchange(route, TEXT_OPENAI, extra, &body, HOSTED_TEXT_REPLY).await;
+    assert_eq!(sent_json(result)["best_of"], expected);
+}
+
+#[rstest]
+#[case::deployment("", true)]
+#[case::caller(r#","echo":false"#, false)]
+#[tokio::test]
+async fn deployment_echo(#[case] supplied: &str, #[case] expected: bool) {
+    let body = format!(r#"{{"model":"routed","prompt":"hello","stream":true{supplied}}}"#);
+    let extra = "      echo: true\n";
+    let (result, _test) = text_exchange("stepped", TEXT_OPENAI, extra, &body, STREAM).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["echo"], expected);
+    assert_eq!(payload["stream"], JsonValue::Bool(true));
+}
+
+#[rstest]
+#[case::deployment("")]
+#[case::caller_restores_the_check(r#","allowed_openai_params":[]"#)]
+#[tokio::test]
+async fn deployment_allowlist(#[case] supplied: &str) {
+    let body = format!(
+        r#"{{"model":"routed","prompt":"def f(","temperature":0.5,"drop_params":false{supplied}}}"#
+    );
+    let model = "text-completion-inception/mercury-coder";
+    let extra = "      allowed_openai_params: [temperature]\n";
+    let (result, _test) = text_exchange("stepped", model, extra, &body, HOSTED_TEXT_REPLY).await;
+    match result {
+        Ok(sent) => {
+            assert!(
+                supplied.is_empty(),
+                "the caller's [] still sent {}",
+                sent.body
+            );
+            assert!(sent.line.starts_with("POST /v1/fim/completions "));
+            assert!(sent.body.contains(r#""temperature":0.5"#), "{}", sent.body);
+            assert!(!sent.body.contains("allowed_openai_params"));
+        }
+        Err(answer) => {
+            assert!(
+                !supplied.is_empty(),
+                "the deployment allowlist was ignored: {answer}"
+            );
+            assert!(answer.contains("temperature"), "{answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn named_text_drops() {
+    let body = r#"{"model":"routed","prompt":"hello","additional_drop_params":["echo"]}"#;
+    let extra = "      best_of: 2\n      echo: true\n";
+    let (result, _test) =
+        text_exchange("stepped", TEXT_OPENAI, extra, body, HOSTED_TEXT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["best_of"], 2);
+    assert!(payload.get("echo").is_none(), "{payload}");
+    assert!(payload.get("additional_drop_params").is_none(), "{payload}");
+}
+
+// count items of width bytes, or for a provider count scopes of one header closed by x-scope: end
+fn raw_collection(provider: &str, count: usize, width: usize) -> String {
+    let item = "x".repeat(width);
+    let items = if provider.is_empty() {
+        vec![format!(r#""{item}""#); count]
+    } else {
+        let scope = |value: &str| {
+            format!(
+                r#"{{"custom_llm_provider":"{provider}","extra_headers":{{"x-scope":"{value}"}}}}"#
+            )
+        };
+        let mut scopes = vec![scope(&item); count];
+        scopes.push(scope("end"));
+        scopes
+    };
+    format!("[{}]", items.join(","))
+}
+
+fn assert_refused(answer: &str, field: &str) {
+    let refused: JsonValue = serde_json::from_str(answer).unwrap();
+    let error = &refused["error"];
+    assert_eq!(
+        error["message"],
+        format!("{field} exceeds 256 entries or 64 KiB")
+    );
+    assert_eq!(error["type"], "invalid_request_error");
+    assert!(error["param"].is_null(), "{answer}");
+    assert_eq!(error["code"], "400");
+}
+
+#[rstest]
+#[case::drops_at_count("additional_drop_params", "", (256, 1), true)]
+#[case::drops_over_count("additional_drop_params", "", (257, 1), false)]
+#[case::drops_at_bytes("additional_drop_params", "", (1, 65_536), true)]
+#[case::drops_over_bytes("additional_drop_params", "", (1, 65_537), false)]
+#[case::allowed_at_count("allowed_openai_params", "", (256, 1), true)]
+#[case::allowed_over_count("allowed_openai_params", "", (257, 1), false)]
+#[case::allowed_at_bytes("allowed_openai_params", "", (1, 65_536), true)]
+#[case::allowed_over_bytes("allowed_openai_params", "", (1, 65_537), false)]
+#[case::unmatched_at_count("provider_specific_header", "fireworks_ai", (255, 1), true)]
+#[case::unmatched_over_count("provider_specific_header", "fireworks_ai", (256, 1), false)]
+#[case::unmatched_at_bytes("provider_specific_header", "fireworks_ai", (1, 65_495), true)]
+#[case::unmatched_over_bytes("provider_specific_header", "fireworks_ai", (1, 65_496), false)]
+#[case::overwrites_at_count("provider_specific_header", "text-completion-openai", (255, 1), true)]
+#[case::overwrites_over_count("provider_specific_header", "text-completion-openai", (256, 1), false)]
+#[case::overwrites_at_bytes("provider_specific_header", "text-completion-openai", (1, 65_475), true)]
+#[case::overwrites_over_bytes(
+    "provider_specific_header",
+    "text-completion-openai",
+    (1, 65_476),
+    false
+)]
+#[tokio::test]
+async fn raw_gateway_collections(
+    #[values("bare", "stepped")] route: &str,
+    #[case] field: &str,
+    #[case] provider: &str,
+    #[case] shape: (usize, usize),
+    #[case] accepted: bool,
+) {
+    let (count, width) = shape;
+    let collection = raw_collection(provider, count, width);
+    // a later field of the wrong type proves the limit is read before the typed request
+    let tail = if accepted { "" } else { r#","stream":"yes""# };
+    let body = format!(r#"{{"model":"routed","prompt":"hello","{field}":{collection}{tail}}}"#);
+    let (result, test) = text_exchange(route, TEXT_OPENAI, "", &body, HOSTED_TEXT_REPLY).await;
+    let hooked = test.hooks.pre_call_data().len();
+    match result {
+        Ok(sent) => {
+            assert!(accepted, "{field} over its limit reached the provider");
+            let headers = sent.head.to_ascii_lowercase();
+            assert_eq!(
+                headers.contains("x-scope: end"),
+                provider == "text-completion-openai"
+            );
+            assert_eq!(hooked == 0, route == "bare");
+        }
+        Err(answer) => {
+            assert!(!accepted, "{field} at its limit was refused: {answer}");
+            assert_refused(&answer, field);
+            assert_eq!(hooked, 0);
+        }
     }
 }
