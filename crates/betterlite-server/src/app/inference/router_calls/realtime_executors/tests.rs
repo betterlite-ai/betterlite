@@ -295,6 +295,7 @@ fn retry_group(limited: SocketAddr, available: SocketAddr) -> String {
 router_settings:
   num_retries: 1
   retry_after: 0
+  retry_policy: {{RateLimitErrorRetries: 0}}
   cooldown_time: 120
   allowed_fails: 0
 ",
