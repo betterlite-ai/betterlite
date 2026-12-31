@@ -77,7 +77,7 @@ async fn master_can_read_catalog(#[case] path: &str, #[case] expected: &str) {
 async fn tool_listing_sends_only_auth_and_returns_dumped_tools() {
     let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let tools = list_catalog(&auth, |call| {
-        assert!(ptr::addr_eq(call.headers.auth.unwrap(), &auth));
+        assert!(ptr::addr_eq(call.headers.auth.unwrap(), &raw const auth));
         assert!(call.names.is_none());
         assert!(call.client_ip.is_none());
         assert!(call.headers.scope.is_none());
@@ -130,7 +130,10 @@ async fn health_batches_use_live_grants_and_skip_already_checked_servers() {
     let state = state_for(&master_key_config());
     let mcp = McpState::shared(&state);
     let catalog = services(&state, &mcp);
-    let row=serde_json::from_str(r#"{"server_id":"docs","server_name":"docs","transport":"http","url":"http://127.0.0.1:9/docs"}"#).unwrap();
+    let row = serde_json::from_str(
+        r#"{"server_id":"docs","server_name":"docs","transport":"http","url":"http://127.0.0.1:9/docs"}"#,
+    )
+    .unwrap();
     catalog.add_server(&row).await.unwrap();
     let admin = master_caller().principal.source_key.0.unwrap();
     let checked = BTreeSet::new();
