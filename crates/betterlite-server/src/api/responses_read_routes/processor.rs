@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::responses_lifecycle_call::error::LifecycleFailure;
 use betterlite_core::api::responses_write_http::service::ClientSource as WriteClientSource;
 use betterlite_core::api::responses_write_http::service::SharedSession;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
@@ -92,16 +91,6 @@ pub(crate) struct ProviderFailure {
 }
 
 impl ProviderFailure {
-    pub(crate) fn from_lifecycle(failure: &LifecycleFailure) -> Self {
-        Self {
-            message: failure.message.clone(),
-            status: failure.status,
-            error_type: failure.kind.clone(),
-            param: failure.param.clone(),
-            code: failure.code.clone(),
-        }
-    }
-
     pub(crate) fn from_class(class: &ErrorClass) -> Self {
         let metadata = class.metadata();
         Self {

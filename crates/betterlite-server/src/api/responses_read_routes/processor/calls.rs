@@ -26,31 +26,42 @@ pub(crate) struct ProviderCallFailure {
 }
 
 impl ProviderCallFailure {
-    // exception_type() maps the read handler's BaseLLMException again, since LifecycleFailure keeps only the class name and the router's retry policy reads the family
+    // exception_type() maps the handler's BaseLLMException or the local ValueError again, since LifecycleFailure keeps only the class name and the router's retry policy reads the family
     pub(crate) fn from_lifecycle(
         failure: &LifecycleFailure,
         provider: &str,
         redactor: &Redactor,
     ) -> Self {
-        let LifecycleError::Read(read_error) = &failure.error else {
-            return Self::api(ProviderFailure::from_lifecycle(failure), None);
+        let raised = if let LifecycleError::Read(read_error) = &failure.error
+            && let ReadError::Provider(raised) = read_error.as_ref()
+        {
+            Some(raised)
+        } else {
+            None
         };
-        let ReadError::Provider(raised) = read_error.as_ref() else {
-            return Self::api(ProviderFailure::from_lifecycle(failure), None);
+        let exception_type = if raised.is_some() {
+            "BaseLLMException"
+        } else {
+            "ValueError"
         };
         let raw = RawException {
             model: String::new(),
             custom_llm_provider: provider.to_owned(),
-            error_str: raised.message.clone(),
-            status_code: Some(raised.status_code),
-            status_code_is_synthesized: raised.status_code_is_synthesized,
-            message: Some(raised.message.clone()),
+            error_str: raised.map_or_else(
+                || failure.error.to_string(),
+                |provider_error| provider_error.message.clone(),
+            ),
+            status_code: raised.map(|provider_error| provider_error.status_code),
+            status_code_is_synthesized: raised
+                .is_some_and(|provider_error| provider_error.status_code_is_synthesized),
+            message: raised.map(|provider_error| provider_error.message.clone()),
             body: None,
-            exception_type: String::from("BaseLLMException"),
+            exception_type: exception_type.to_owned(),
         };
         Self {
             class: dispatch(&DispatchInput::Raw(Box::new(raw)), redactor),
-            headers: Some(Box::new(ResponseHeaders::from(&raised.headers))),
+            headers: raised
+                .map(|provider_error| Box::new(ResponseHeaders::from(&provider_error.headers))),
         }
     }
 
