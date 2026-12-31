@@ -7,7 +7,9 @@ use betterlite_prompts::arguments::json::{Json, Object};
 use indexmap::IndexMap;
 use serde_json::Value;
 
+use crate::chat::deployment::ChatDeployment;
 use crate::openai_base_config::Object as Params;
+use crate::text_completion_execution::request::LISTS;
 use crate::text_completion_request::CompletionRequest;
 
 pub(super) fn merge_body(request: &CompletionRequest, params: &mut Params) {
@@ -22,16 +24,9 @@ pub(super) fn merge_body(request: &CompletionRequest, params: &mut Params) {
 }
 
 fn provider_field(name: &str) -> bool {
+    const CONTROLS: &str = "base_model model_info provider_affinity_header azure_ad_token s3_access_key_id s3_secret_access_key";
     !classification::RESERVED_PARAMETER_NAMES.contains(&name)
-        && !matches!(
-            name,
-            "base_model"
-                | "model_info"
-                | "provider_affinity_header"
-                | "azure_ad_token"
-                | "s3_access_key_id"
-                | "s3_secret_access_key"
-        )
+        && !CONTROLS.split_whitespace().any(|key| key == name)
         && !Owner::ProviderConnection
             .record()
             .fields
@@ -75,13 +70,10 @@ pub fn take_policy(optional: &mut Object) -> Result<Option<ParameterPolicy>, ser
     if !optional.contains_key("drop_params") {
         return Ok(None);
     }
-    let fields = optional
-        .extract_if(.., |name, _| {
-            matches!(
-                name.as_str(),
-                "drop_params" | "allowed_openai_params" | "additional_drop_params"
-            )
-        })
+    let fields = LISTS
+        .into_iter()
+        .chain(["drop_params"])
+        .filter_map(|name| optional.shift_remove_entry(name))
         .collect();
     serde_json::from_value(serde_json::to_value(Json::Object(fields))?)
 }
@@ -116,48 +108,58 @@ pub fn provider_fields(
         .map_err(|source| ParameterError::Encode { source })
 }
 
-pub const OPENAI_OVERRIDES: &str = "_text_openai_overrides";
-
-// The chat validator reserves typed names even inside extra_body, so only the prepared body can receive them.
-pub fn stage_openai(kwargs: &mut IndexMap<String, Value>, provider: &str, defaults: &[String]) {
-    kwargs.shift_remove(OPENAI_OVERRIDES);
-    if provider != "openai" {
-        return;
-    }
-    let Some(Value::Object(body)) = kwargs.get_mut("extra_body") else {
-        return;
+// Keep typed overrides outside chat validation until the provider has mapped the standard parameters.
+pub fn take_openai(fields: &mut IndexMap<String, Value>, drops: &[String]) -> Value {
+    let Some(Value::Object(body)) = fields.get_mut("extra_body") else {
+        return Value::Null;
     };
-    let mut overrides: Params = TYPED_PARAMETER_NAMES
+    let mut extra: Params = TYPED_PARAMETER_NAMES
         .iter()
         .filter_map(|name| body.remove_entry(*name))
         .collect();
-    let drops = kwargs
-        .get("additional_drop_params")
-        .and_then(Value::as_array);
-    let dropped = |name: &str| {
-        drops.map_or_else(
-            || defaults.iter().any(|key| key == name),
-            |keys| keys.iter().any(|key| key == name),
-        )
-    };
-    if dropped("extra_body") {
-        return;
+    if drops.iter().any(|name| name == "extra_body") {
+        return Value::Null;
     }
-    overrides.retain(|name, _| {
-        name != "stream" && !dropped(name) && !dropped(&format!("extra_body.{name}"))
+    extra.retain(|name, _| {
+        name != "stream" && !drops.contains(name) && !drops.contains(&format!("extra_body.{name}"))
     });
-    if !overrides.is_empty() {
-        kwargs.insert(OPENAI_OVERRIDES.to_owned(), Value::Object(overrides));
+    Value::Object(extra)
+}
+
+pub fn depth_flag(
+    request: &CompletionRequest,
+    deployment: &ChatDeployment,
+    supported: &[String],
+    drops: &[String],
+) -> Result<Option<bool>, ParameterError> {
+    let key = String::from("logprobs");
+    let fields = &request.passthrough;
+    let allowed = fields
+        .get("allowed_openai_params")
+        .and_then(Value::as_array);
+    if supported.contains(&key)
+        || allowed.is_some_and(|list| list.iter().any(|name| name == "logprobs"))
+    {
+        return Ok(Some(true));
     }
+    let drop = fields.get("drop_params").and_then(Value::as_bool);
+    let enabled = drop.or(deployment.drop_policy.drop_params) == Some(true);
+    if deployment.global_drop_params || enabled || drops.contains(&key) {
+        return Ok(None);
+    }
+    Err(ParameterError::Unsupported {
+        model: deployment.litellm_model.clone(),
+        names: vec![key],
+    })
 }
 
 pub fn drop_paths(
     request: &CompletionRequest,
-    defaults: &[String],
+    deployment: &ChatDeployment,
 ) -> Result<Vec<String>, serde_json::Error> {
     match request.passthrough.get("additional_drop_params") {
         Some(value) if !value.is_null() => serde_json::from_value(value.clone()),
-        Some(_) | None => Ok(defaults.to_vec()),
+        Some(_) | None => Ok(deployment.drop_policy.additional_drop_params.clone()),
     }
 }
 

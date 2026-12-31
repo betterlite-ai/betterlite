@@ -270,3 +270,53 @@ async fn openai_text_logprobs_drops(#[case] path: &str, #[case] depth: Option<i6
     assert_eq!(payload.get("logprobs"), depth.map(JsonValue::from).as_ref());
     assert!(payload.get("additional_drop_params").is_none());
 }
+
+#[rstest]
+#[case::configured("", false, Ok(Some(3)))]
+#[case::allowed_while_dropping("", true, Ok(Some(3)))]
+#[case::caller_clears(r#","allowed_openai_params":[]"#, false, Err("logprobs"))]
+#[case::unrelated(r#","allowed_openai_params":["temperature"]"#, false, Err("logprobs"))]
+#[case::unsupported_dropped(r#","allowed_openai_params":[]"#, true, Ok(None))]
+#[case::named_drop(
+    r#","allowed_openai_params":[],"additional_drop_params":["logprobs"]"#,
+    false,
+    Ok(None)
+)]
+#[tokio::test]
+async fn openai_o_series_logprobs_policy(
+    #[case] supplied: &str,
+    #[case] drop_params: bool,
+    #[case] expected: Result<Option<i64>, &str>,
+    #[values(false, true)] stream: bool,
+) {
+    let response = if stream {
+        HOSTED_CHAT_STREAM
+    } else {
+        HOSTED_CHAT_REPLY
+    };
+    let extra = "      allowed_openai_params: [logprobs]\n";
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","stream":{stream},"logprobs":3,
+        "drop_params":{drop_params}{supplied}}}"#
+    );
+    let (result, _test) = text_exchange("stepped", "openai/o3-mini", extra, &body, response).await;
+    match expected {
+        Err(name) => {
+            let Err(answer) = result else {
+                panic!("unsupported logprobs reached the provider");
+            };
+            let refused: JsonValue = serde_json::from_str(&answer).unwrap();
+            let error = &refused["error"];
+            assert!(error["message"].as_str().unwrap().contains(name));
+            assert_eq!(error["type"], "None");
+            assert_eq!(error.get("param"), Some(&JsonValue::Null));
+            assert_eq!(error["code"], "400");
+        }
+        Ok(depth) => {
+            let payload = sent_json(result);
+            assert_eq!(payload.get("logprobs"), depth.map(JsonValue::from).as_ref());
+            assert!(payload.get("allowed_openai_params").is_none());
+            assert!(payload.get("drop_params").is_none());
+        }
+    }
+}

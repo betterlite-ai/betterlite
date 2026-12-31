@@ -16,9 +16,10 @@ use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::completion_chat_bridge::{overrides, reasoning::Capabilities};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
+use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_provider::azure_dispatch;
 use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
-use betterlite_provider::operation::{ChatOperation, OperationRequest};
+use betterlite_provider::operation::{ChatOperation, OperationError, OperationRequest};
 use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
@@ -32,6 +33,7 @@ use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::provider_fields::provider_body;
 use crate::server::chat_setup::provider_call::{chat_error, posted_error};
+use crate::utility_routes::metadata::MetadataState;
 
 use super::bridge::{MISMATCHED, chat_bridge};
 use super::cached::cached_call;
@@ -156,11 +158,6 @@ pub(super) fn fill(
         let direct = kwargs
             .shift_remove("base_model")
             .filter(JsonValue::is_string);
-        overrides::stage_openai(
-            kwargs,
-            provider,
-            &deployment.drop_policy.additional_drop_params,
-        );
         if (provider == "azure" || HostedPlatform::from_slug(provider).is_some())
             && let Some(base) = direct.or_else(|| match &deployment.base_model {
                 Some(Json::Text(name)) => Some(JsonValue::from(name.clone())),
@@ -182,8 +179,8 @@ pub(super) async fn chat(
     let stream = matches!(mode, ChatCallMode::Streamed);
     let fields = &call.request.passthrough;
     let slug = Provider::slug(&call.deployment);
-    let openai = slug == "openai"
-        && (fields.contains_key(overrides::OPENAI_OVERRIDES) || call.request.logprobs.is_some());
+    let openai =
+        slug == "openai" && (fields.contains_key("extra_body") || call.request.logprobs.is_some());
     if (!openai && slug != "azure") || (!stream && executor.mock.responses.contains_key(id)) {
         return Box::pin(chat_bridge(calls, call, mode)).await;
     }
@@ -220,16 +217,15 @@ async fn prepare(
     provider: &Provider,
     deployment: &Deployment,
 ) -> Result<PreparedRequest, TextCompletionFailure> {
-    let executor = &calls.state.executor;
     let failure = |error| chat_call_failure(chat_error(error), calls, &call.deployment);
-    let chat = Box::new(ChatOperation {
+    let mut chat = Box::new(ChatOperation {
         model: deployment.model.clone(),
         request: merged_request(&call.deployment, &chat_input(call.request)?),
         control: ControlOptions::default(),
     });
     if let Provider::Azure(adapter) = provider {
         let stream = matches!(mode, ChatCallMode::Streamed);
-        let live = executor.model_cost.load();
+        let live = calls.state.executor.model_cost.load();
         let flags = Capabilities {
             catalog: &live.catalog,
             source: Some(&live.cost_map),
@@ -240,50 +236,54 @@ async fn prepare(
         let composition = adapter.call_composition(&input).await.map_err(failure)?;
         return azure_dispatch::prepared(&composition, input).map_err(failure);
     }
-    let operation = openai_operation(call, mode, chat);
+    let invalid = |error: serde_json::Error| TextCompletionFailure::internal(&error.to_string());
+    let paths = overrides::drop_paths(call.request, &call.deployment).map_err(invalid)?;
+    let extra = overrides::take_openai(&mut chat.request.passthrough, &paths);
+    let operation = openai_operation(calls, call, mode, chat, &paths).map_err(failure)?;
     let mut prepared = provider
-        .prepare(&operation, deployment, &executor.catalog)
+        .prepare(&operation, deployment, &calls.state.executor.catalog)
         .map_err(failure)?;
-    let extra = call.request.passthrough.get(overrides::OPENAI_OVERRIDES);
-    merge_openai(&mut prepared, extra.unwrap_or(&JsonValue::Null), call)?;
+    let (PreparedRequest::Chat(sent) | PreparedRequest::Stream(sent)) = &mut prepared else {
+        return Err(TextCompletionFailure::internal(MISMATCHED));
+    };
+    let fields = serde_json::from_value(extra).map_err(invalid)?;
+    let nested = [(String::from("extra_body"), fields)].into_iter().collect();
+    let mut kept = apply_nested_drop_params(nested, &paths).map_err(|error| {
+        TextCompletionFailure::new(400, Some("invalid_request_error"), error.to_string())
+    })?;
+    let body = &mut sent.http.body;
+    let kept_body = kept.remove("extra_body");
+    overrides::apply_openai(body, call.request.logprobs, kept_body).map_err(invalid)?;
     Ok(prepared)
 }
 
 fn openai_operation(
+    calls: &CompletionCalls,
     call: &TextCompletionCallInput<'_>,
     mode: &ChatCallMode,
     mut chat: Box<ChatOperation>,
-) -> OperationRequest {
+    paths: &[String],
+) -> Result<OperationRequest, OperationError> {
     let request = &mut chat.request;
     if request.passthrough.shift_remove("logprobs").is_some() {
-        request.logprobs = Some(true);
+        let state = &calls.state;
+        let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load(), None);
+        let params = ChatParams {
+            resolution: &metadata.resolution(),
+            cost_map: &metadata.cost_map,
+        };
+        let names = params
+            .supported(&chat.model, Some("openai"), None)
+            .unwrap_or_default();
+        request.logprobs = overrides::depth_flag(call.request, &call.deployment, &names, paths)
+            .map_err(|source| OperationError::Parameters { source })?;
     }
     if call.request.stream.is_none() {
         let marker = TEXT_COMPLETION_STREAM_ABSENT.to_owned();
         request.passthrough.insert(marker, JsonValue::Bool(true));
     }
-    match mode {
+    Ok(match mode {
         ChatCallMode::Buffered => OperationRequest::Chat(chat),
         ChatCallMode::Streamed => OperationRequest::Stream(chat),
-    }
-}
-
-fn merge_openai(
-    prepared: &mut PreparedRequest,
-    extra: &JsonValue,
-    call: &TextCompletionCallInput<'_>,
-) -> Result<(), TextCompletionFailure> {
-    let (PreparedRequest::Chat(chat) | PreparedRequest::Stream(chat)) = prepared else {
-        return Err(TextCompletionFailure::internal(MISMATCHED));
-    };
-    let invalid = |error: serde_json::Error| TextCompletionFailure::internal(&error.to_string());
-    let defaults = &call.deployment.drop_policy.additional_drop_params;
-    let paths = overrides::drop_paths(call.request, defaults).map_err(invalid)?;
-    let fields = serde_json::from_value(extra.clone()).map_err(invalid)?;
-    let nested = [(String::from("extra_body"), fields)].into_iter().collect();
-    let mut kept = apply_nested_drop_params(nested, &paths).map_err(|error| {
-        TextCompletionFailure::new(400, Some("invalid_request_error"), error.to_string())
-    })?;
-    let extra_body = kept.remove("extra_body");
-    overrides::apply_openai(&mut chat.http.body, call.request.logprobs, extra_body).map_err(invalid)
+    })
 }
