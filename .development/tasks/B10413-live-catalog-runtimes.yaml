@@ -166,11 +166,12 @@ out_of_scope:
   - "The store, CatalogDerived and the per-call readers: B10410. The cost lookup: B10411. Route, auth, budget and completion state: B10412."
   - "The token counter: runtime_counter (betterlite-tokenizer count/runtime.rs L24) hands one Arc<ModelCatalog> to Selector, Counter and ModelCapabilities, whose constructors have about 55 callers across 20 crates; LiteLLM's selection reads the append-only anthropic_models and cohere_models sets (utils.py _select_tokenizer_helper), so only a model a reload adds is affected. Unowned (planner notes)."
   - "Private bundled copies in other server crates, unowned (planner notes): betterlite-core api/subscription_dispatch/model_info.rs CopilotModelInfo (built at subscription_dispatch.rs L83), betterlite-server-management model_info_v1/providers.rs CatalogProviders (parsed per listing, pipeline/listing.rs L104), betterlite-server-ops fallback_management.rs (L109), policy_catalog_routes/sdk.rs (L79) and prometheus_hooks/provider.rs (L24), and betterlite-server-passthrough pass_through_logging/vertex_predict_logging.rs (L85)."
+  - "One stripped record copy per alias in the expanded cost map stays: sharing a record needs Arc<RawValue> in betterlite-models ModelCostMap and its ten MetadataEnvironment constructors, a betterlite-models change outside this task (architect, 12-31)."
 pitfalls:
   - "B10375 adds the BetaConfigLoader as AnthropicRuntime::new's fourth argument; keep it and change only the catalog argument."
   - "The Anthropic runtime, the Messages host and the cache must share one CatalogDerived<RawCatalog>, or each swap builds the same RawCatalog three times."
   - "HandlerCall derives Clone and a hand-written Debug; an Arc<CatalogSnapshot> field clones cheaply, but leave it out of the Debug output, which already hides the token."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1600
   max_new_expects: 0
