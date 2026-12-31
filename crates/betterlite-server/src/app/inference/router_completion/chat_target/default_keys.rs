@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::slice;
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings
 use betterlite_config::types::ModelDeployment;
 use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -19,7 +19,7 @@ use tokio::task::JoinSet;
 use super::super::identity::r#override;
 use super::{ChatTarget, model_info_id, row_error, row_of};
 use crate::app::inference::completion_target::targets::Attempt;
-use crate::server::chat_setup::entry::{EntrySections, RowError};
+use crate::server::chat_setup::entry::EntrySections;
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 
 mod tests;
@@ -73,13 +73,24 @@ impl ChatTarget {
                 environment: &self.rows.environment,
             };
             let prepared = self.pick_with(&request, Some(&lookup));
-            // The SDK resolves the Azure adapter and checks Responses support before calling the chat backend.
+            // Pin the provider before giving the bridge a fallback URL that could identify another adapter.
             if let Ok(picked) = &prepared
-                && matches!(Provider::slug(picked), "openai" | "azure" | "azure_ai")
                 && !picked.api_base.is_empty()
-                && matches!(request.get("api_base"), None | Some(Json::Null))
+                && let slug @ ("openai" | "azure" | "azure_ai") = Provider::slug(picked)
             {
-                request.insert("api_base".to_owned(), Json::Text(picked.api_base.clone()));
+                request.insert(
+                    "custom_llm_provider".to_owned(),
+                    Json::Text(slug.to_owned()),
+                );
+                // The SDK removes one prefix, so use the model qualified by the selected Azure adapter.
+                if let DeploymentProvider::Unsupported { model } = &picked.provider
+                    && let Some(Json::Text(name)) = request.get_mut("model")
+                {
+                    name.clone_from(model);
+                }
+                if matches!(request.get("api_base"), None | Some(Json::Null)) {
+                    request.insert("api_base".to_owned(), Json::Text(picked.api_base.clone()));
+                }
             }
             Arc::make_mut(&mut self.rows).prepared = Some(prepared);
             (self, request)
@@ -103,10 +114,11 @@ impl ChatTarget {
         let (mut row, sections) = original.clone();
         row.litellm_params.model = Some(picked.litellm_model.clone());
         if let Some(Json::Text(_)) = request.get("api_key") {
-            row.litellm_params.api_key.clone_from(&picked.api_key);
+            row.litellm_params.api_key = picked.api_key.take();
         }
         let fresh = self
-            .resolve_managed(&row, sections, environment)
+            .rows
+            .resolve_in(&row, sections, environment)
             .map_err(|error| row_error(&self.client, &row.model_name, error, true))?;
         picked.provider = fresh.provider;
         picked.api_key = fresh.api_key;
@@ -116,18 +128,6 @@ impl ChatTarget {
         picked.endpoint = fresh.endpoint;
         picked.authorization = fresh.authorization;
         Ok(())
-    }
-
-    fn resolve_managed(
-        &self,
-        row: &ModelDeployment,
-        sections: EntrySections,
-        environment: &dyn EnvironmentLookup,
-    ) -> Result<ChatDeployment, RowError> {
-        let snapshot = self.rows.model_cost.load();
-        let names = BTreeSet::new();
-        let context = self.rows.context(&snapshot, &names, environment);
-        self.rows.resolve_in(row, sections, &context)
     }
 
     pub(super) fn rebuild(
@@ -147,7 +147,7 @@ impl ChatTarget {
         }
         let result = match environment {
             Some(lookup) => EntrySections::of_row(params, &self.rows.environment)
-                .and_then(|sections| self.resolve_managed(&row, sections, lookup)),
+                .and_then(|sections| self.rows.resolve_in(&row, sections, lookup)),
             None => self.rows.resolve(&row, params),
         };
         let mut rebuilt = result

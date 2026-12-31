@@ -239,15 +239,12 @@ impl RowInputs {
         lookup(&context)
     }
 
-    pub(crate) fn context<'call, E>(
+    fn context<'call, E: ?Sized>(
         &'call self,
         snapshot: &'call Arc<CatalogSnapshot>,
         names: &'call BTreeSet<String>,
         environment: &'call E,
-    ) -> ResolutionContext<'call, E>
-    where
-        E: ?Sized,
-    {
+    ) -> ResolutionContext<'call, E> {
         ResolutionContext {
             catalog: &snapshot.catalog,
             known_model_names: names,
@@ -264,21 +261,24 @@ impl RowInputs {
         deployment: &ModelDeployment,
         litellm_params: &JsonObject,
     ) -> Result<ChatDeployment, RowError> {
-        self.with_context(|context| {
-            let sections = EntrySections::of_row(litellm_params, &self.environment)?;
-            self.resolve_in(deployment, sections, context)
-        })
+        let sections = EntrySections::of_row(litellm_params, &self.environment)?;
+        self.resolve_in(deployment, sections, &self.environment)
     }
 
-    pub(crate) fn resolve_in<C: DeploymentContext>(
+    pub(crate) fn resolve_in<E: ?Sized>(
         &self,
         deployment: &ModelDeployment,
         sections: EntrySections,
-        resolution: &C,
-    ) -> Result<ChatDeployment, RowError> {
+        environment: &E,
+    ) -> Result<ChatDeployment, RowError>
+    where
+        for<'call> ResolutionContext<'call, E>: DeploymentContext,
+    {
+        let snapshot = self.model_cost.load();
+        let names = BTreeSet::new();
         let inputs = EntryInputs {
             defaults: &self.defaults,
-            resolution,
+            resolution: &self.context(&snapshot, &names, environment),
             azure: &self.azure,
             bases: &self.bases,
             credentials: &self.credentials,
