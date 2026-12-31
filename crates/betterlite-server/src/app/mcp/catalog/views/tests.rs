@@ -76,7 +76,7 @@ async fn master_can_read_catalog(#[case] path: &str, #[case] expected: &str) {
 async fn tool_listing_sends_only_auth_and_returns_dumped_tools() {
     let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let tools = list_catalog(&auth, |call| {
-        assert!(ptr::eq(call.headers.auth.unwrap(), &auth));
+        assert!(ptr::addr_eq(call.headers.auth.unwrap(), &auth));
         assert!(call.names.is_none());
         assert!(call.client_ip.is_none());
         assert!(call.headers.scope.is_none());
@@ -101,9 +101,11 @@ async fn tool_listing_sends_only_auth_and_returns_dumped_tools() {
         tool.extra.get("title"),
         Some(&Json::Text("Search".to_owned()))
     );
-    for name in ["annotations", "_meta", "icons", "outputSchema", "execution"] {
-        assert_eq!(tool.extra.get(name), Some(&Json::Null));
-    }
+    let names = ["annotations", "_meta", "icons", "outputSchema", "execution"];
+    assert_eq!(
+        names.map(|name| tool.extra.get(name)),
+        [Some(&Json::Null); 5]
+    );
 }
 
 #[test]
