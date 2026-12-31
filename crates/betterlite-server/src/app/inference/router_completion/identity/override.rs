@@ -86,24 +86,24 @@ fn override_request<'call>(
     declared: Option<&'call str>,
     deployment: Option<&'call str>,
 ) -> Option<ResolutionRequest<'call>> {
-    let explicit = text(request, "custom_llm_provider");
-    let model = text(request, "model");
-    let expanded = model.and_then(|name| name.split_once('/').map(|(slug, _)| slug));
-    let sources = [declared, expanded, explicit];
-    let names = MODEL_SET_RENAMES.map(|(from, _)| <&str>::from(from));
-    let renaming = sources.into_iter().flatten().find(|id| names.contains(id));
-    let fixed = startup.is_some_and(|row| !wildcard(row, request));
-    let fallback = if fixed { Some(renaming?) } else { None };
+    let model = deployment.or_else(|| text(request, "model"))?;
     let custom_llm_provider =
         if deployment.is_some() || matches!(request.get("azure"), Some(Json::Bool(true))) {
             Some("azure")
         } else {
+            let explicit = text(request, "custom_llm_provider");
+            let expanded = model.split_once('/').map(|(slug, _)| slug);
+            let sources = [declared, expanded, explicit];
+            let names = MODEL_SET_RENAMES.map(|(from, _)| <&str>::from(from));
+            let renaming = sources.into_iter().flatten().find(|id| names.contains(id));
+            let fixed = startup.is_some_and(|row| !wildcard(row, request));
+            let fallback = if fixed { Some(renaming?) } else { None };
             explicit.or(renaming)?;
             // Excess captures can replace the whole backend, so only a fixed row supplies a fallback.
             explicit.or(fallback)
         };
     Some(ResolutionRequest {
-        model: deployment.or(model)?,
+        model,
         custom_llm_provider,
         api_base: text(request, "api_base"),
         api_key: None,
