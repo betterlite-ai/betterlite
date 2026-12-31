@@ -505,14 +505,12 @@ async fn images_strip_credential_headers_when_redirected_to_another_origin(
     assert_success(&response, "edited");
     let original = start.finish().unwrap()[0].head.to_lowercase();
     let redirected = target.finish().unwrap()[0].head.to_lowercase();
-    for (name, value) in [
-        ("authorization", "custom edit-auth"),
-        ("x-access-token", "edit-token"),
-        ("ocp-apim-subscription-key", "edit-key"),
-    ] {
-        assert!(original.contains(&format!("{name}: {value}")));
-        assert!(!redirected.contains(&format!("{name}:")));
-    }
+    assert!(original.contains("authorization: custom edit-auth"));
+    assert!(original.contains("x-access-token: edit-token"));
+    assert!(original.contains("ocp-apim-subscription-key: edit-key"));
+    assert!(!redirected.contains("authorization:"));
+    assert!(!redirected.contains("x-access-token:"));
+    assert!(!redirected.contains("ocp-apim-subscription-key:"));
     assert!(redirected.contains("x-trace: kept"));
 }
 

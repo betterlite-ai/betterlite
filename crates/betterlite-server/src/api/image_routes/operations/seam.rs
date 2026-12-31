@@ -62,10 +62,11 @@ impl RouteImageOperations<'_> {
         match (answer, kept) {
             (Ok(_answer), Some(Kept::Reply(reply))) => answered(reply),
             (Ok(_answer), Some(Kept::Eden(mut image))) => {
-                if let Some(Json::Object(headers)) =
-                    image.hidden_params.shift_remove("additional_headers")
-                {
-                    self.client.set_additional(headers);
+                let extra = image.hidden_params.shift_remove("additional_headers");
+                if let Some(Json::Object(headers)) = extra {
+                    let record = &self.client.record;
+                    let mut metadata = record.lock().unwrap_or_else(PoisonError::into_inner);
+                    metadata.additional = headers;
                 }
                 answered(image.reply)
             }

@@ -55,11 +55,6 @@ impl From<&ImageCalls> for RecordingClient {
 }
 
 impl RecordingClient {
-    pub(super) fn set_additional(&self, headers: AdditionalHeaders) {
-        let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
-        recorded.additional = headers;
-    }
-
     pub(super) fn mapped(&self, class: ErrorClass, message: String) -> ImageRouteFailure {
         let status = class.metadata().status_code;
         let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
