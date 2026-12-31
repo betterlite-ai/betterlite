@@ -518,6 +518,35 @@ async fn responses_denied_listing(
 }
 
 #[tokio::test]
+async fn policy_change_during_grants() {
+    use crate::auth_context::testing::caller_through_key_stage;
+    use betterlite_server_mcp::mcp::ops_gateway::backend::ScopedCall;
+    use futures_util::FutureExt as _;
+
+    let pair = ReplicaPair::open().await;
+    let state = state_over(&master_key_config(), Some(pair.stores.clone()));
+    let app = mount_public(Router::new(), &state);
+    let backend = mounted_backend(&McpState::shared(&state).backend).unwrap();
+    let mut server = reader("127.0.0.1:8000".parse().unwrap());
+    register(&state, server.clone()).await;
+    let caller = caller_through_key_stage(r#"{"user_id":"member"}"#);
+    let key = caller.principal.source_key.0.unwrap();
+    let mut pending = backend.request_scope(ScopedCall {
+        auth: Some(&key),
+        names: None,
+        client_ip: Some("203.0.113.1"),
+    });
+    // The uncached submitted-server query suspends after reading allow_all_keys.
+    assert!(pending.as_mut().now_or_never().is_none());
+    server.fields.available_on_public_internet = true;
+    server.fields.allow_all_keys = false;
+    register(&state, server).now_or_never().unwrap();
+    assert!(pending.await.unwrap().is_empty());
+    drop((backend, app, state));
+    pair.close().await;
+}
+
+#[tokio::test]
 async fn published_transport_listing() {
     let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
     let (app, _state) = responses_app(address, address, "test_srv", None).await;

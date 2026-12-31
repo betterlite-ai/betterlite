@@ -2,6 +2,7 @@ use super::Ports;
 use crate::app::mcp::identity::access::registry::union;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::access_group_servers::servers_from_access_groups;
+use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::{rest_access::error::RestAccessError, server_record::MCPServer};
 use betterlite_server_mcp::mcp::{
     ops_gateway::backend::ScopedCall,
@@ -12,6 +13,8 @@ use betterlite_server_mcp::mcp::{
         resolution::{ScopeError, reachable_servers},
     },
 };
+use futures_util::FutureExt as _;
+use std::collections::BTreeSet;
 
 pub(in crate::app::mcp) struct LiveScope<'a>(pub(in crate::app::mcp) &'a Ports);
 
@@ -26,30 +29,29 @@ impl LiveScope<'_> {
         &self,
         call: &ScopedCall<'_>,
     ) -> Result<Vec<MCPServer>, ScopeError> {
-        // The grant snapshot omits network settings. Read the live registry only after grant I/O.
-        let data = self.0.sources.snapshot().await?;
+        let registry = &self.0.mcp.core.registry;
+        // Pin the network policy with the grants, but never wait for a nested read behind a writer.
+        let (data, eligible): (_, BTreeSet<_>) = loop {
+            let live = registry.servers.read().await;
+            if let Some(snapshot) = self.0.sources.snapshot().now_or_never() {
+                let reachable = live.filtered_registry(call.client_ip);
+                break (snapshot?, reachable.into_iter().map(|(id, _)| id).collect());
+            }
+        };
         let models = data.models();
         let view = data.view(&models);
-        let ids = Box::pin(union(&view).allowed_servers(call.auth, None)).await?;
-        let registry = &self.0.mcp.core.registry;
-        let servers = {
-            let live = registry.servers.read().await;
-            reachable_servers(&live, &ids, call.client_ip)
-        };
-        let store = self.0.group_rows();
-        let rows = store.as_ref();
-        Ok(filter_servers(
-            call.names,
-            servers,
-            &registry.prefixes,
-            |group| async move {
-                servers_from_access_groups(&registry.servers, rows, &[group], false).await
-            },
-        )
-        .await)
+        let grants = union(&view);
+        let mut ids = Box::pin(grants.allowed_servers(call.auth, None)).await?;
+        ids.retain(|id| eligible.contains(id));
+        let servers = reachable_servers(grants.registry, &ids, None);
+        let rows = self.0.group_rows();
+        let selected = filter_servers(call.names, servers, &registry.prefixes, |group| async {
+            servers_from_access_groups(&registry.servers, rows.as_ref(), &[group], false).await
+        })
+        .await;
+        Ok(selected)
     }
 }
-
 impl Scope for LiveScope<'_> {
     type Error = RestAccessError;
 
