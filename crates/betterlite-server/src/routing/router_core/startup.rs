@@ -79,7 +79,8 @@ pub fn startup_services(
         )
         .with_rpm_counters(Arc::<RouterCounters<RoutingStateStore>>::clone(
             &routing.counters,
-        )))
+        ))
+        .with_strategy_state(Arc::clone(&routing.strategies)))
 }
 
 fn prompt_affinity_inputs(
