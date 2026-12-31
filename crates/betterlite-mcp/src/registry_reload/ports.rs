@@ -59,7 +59,6 @@ pub struct ServerNames {
 pub type StagedTools = IndexMap<String, ServerTools>;
 
 pub enum ToolChange {
-    RetireConfig(String),
     Configure(StagedTools, ServerNames),
     Stage(StagedTools),
     Names(ServerNames),

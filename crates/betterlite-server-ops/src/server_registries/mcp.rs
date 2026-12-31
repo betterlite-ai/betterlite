@@ -5,18 +5,19 @@ pub mod ports;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::future::poll_fn;
-use std::pin::pin;
+use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::task::Poll;
 use std::time::Duration;
 use std::vec::IntoIter;
 
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_mcp::config_loader::config::McpServerConfig;
 use betterlite_mcp::config_loader::error::ConfigError;
 use betterlite_mcp::config_loader::loader::ConfigLoader;
@@ -24,17 +25,16 @@ use betterlite_mcp::credential_contracts::byok_cache::{
     BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
     SystemClock,
 };
+use betterlite_mcp::dcr_hydration::DcrHydration;
+use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
-use betterlite_mcp::registry_reload::cleanup::{
-    ConfigOrigin, ToolRoutingCleanup as _, server_names,
-};
+use betterlite_mcp::registry_reload::cleanup::{ConfigOrigin, ToolRoutingCleanup as _};
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
 use betterlite_mcp::registry_reload::ports::{
-    LiveHydration, ServerNames, ServerRows, ServerTools, SharedToolOwners, ToolChange,
-    ToolRegistrySink as _,
+    LiveHydration, ServerRows, ServerTools, SharedToolOwners, ToolChange, ToolRegistrySink as _,
 };
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
@@ -45,10 +45,29 @@ use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use self::error::McpRegistryError;
-use self::parts::{Collaborators, McpBuilder, McpMutator, collaborators, prefix_policy, readers};
+use self::parts::{Collaborators, collaborators, prefix_policy, prepare_load, readers};
 use self::ports::{
-    HttpMetadataFetcher, InstructionsCacheCell, McpSlots, ToolListerCell, prime_accepted,
+    DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell, McpSlots,
+    RegistryToolSink, ToolListerCell,
 };
+
+type McpBuilder<'registry> =
+    ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, ConfigStdioPolicy, McpSlots>;
+type McpMutator<'registry, Rows> = RegistryMutator<
+    'registry,
+    DbCipher,
+    HttpMetadataFetcher,
+    ConfigStdioPolicy,
+    McpSlots,
+    TokioClock,
+    Rows,
+    DcrHydration<DbClientStore>,
+    ToolListerCell,
+    RegistryToolSink,
+    InstructionsCacheCell,
+    DiscoveryInvalidator,
+    SystemResolver,
+>;
 
 pub struct McpRegistryInputs<'inputs, L> {
     pub config: &'inputs Config,
@@ -77,13 +96,15 @@ pub struct McpRegistry {
 
 struct ConfigLoad<'load> {
     live: &'load McpRegistry,
-    batch: Mutex<ConfigBatch>,
+    batch: Arc<Mutex<ConfigBatch>>,
 }
 
 struct ConfigBatch {
     origins: IntoIter<Arc<ConfigOrigin>>,
-    staged: Vec<(String, ServerTools, Arc<ConfigOrigin>)>,
+    staged: Option<(String, ServerTools, Arc<ConfigOrigin>)>,
     accepted: Vec<(String, Arc<ConfigOrigin>)>,
+    sink: RegistryToolSink,
+    owners: SharedToolOwners,
 }
 
 impl McpRegistry {
@@ -94,6 +115,7 @@ impl McpRegistry {
         let discovery = DiscoverySettings::from_lookup(inputs.environment)?;
         let fetcher = HttpMetadataFetcher {
             client: Arc::clone(&inputs.http),
+            before_discovery: None,
         };
         let held = readers(inputs.config, &fetcher, &discovery, &inputs.tasks)?;
         let prefixes = prefix_policy(inputs.config);
@@ -147,14 +169,10 @@ impl McpRegistry {
         let mcp_aliases: Option<IndexMap<String, String>> =
             serde_json::from_value(aliases.cloned().unwrap_or(JsonValue::Null))
                 .map_err(|source| McpRegistryError::AliasesShape { source })?;
-        let builder = self.builder();
         let parts = &self.parts;
-        let batch = Mutex::new(ConfigBatch {
-            origins: ConfigOrigin::from_config(&config, mcp_aliases.as_ref()).into_iter(),
-            staged: Vec::new(),
-            accepted: Vec::new(),
-        });
-        let load = ConfigLoad { live: self, batch };
+        let (load, fetcher) = prepare_load(self, &config, mcp_aliases.as_ref());
+        let mut builder = self.builder();
+        builder.fetcher = &fetcher;
         let dcr = LiveHydration {
             inner: &parts.dcr,
             generations: &parts.sink,
@@ -172,16 +190,13 @@ impl McpRegistry {
             client: parts.client.as_ref(),
             id_jag_gap: parts.id_jag_gap.as_deref(),
         };
-        let result = load.drive(loader.load(&config, mcp_aliases.as_ref())).await;
-        let held = self.servers.read().await;
-        load.publish(Some(server_names(&held, &self.prefixes)), true);
-        // A failed load never primes, and a later install or a database row keeps this load from priming the ID.
-        if result.is_ok() {
-            prime_accepted(&load, &held);
+        let result = loader.load(&config, mcp_aliases.as_ref()).await;
+        // A later entry can fail validation before installing. Only a spec error discards the pending slot.
+        if !matches!(result, Err(ConfigError::OpenApi { .. })) {
+            ConfigBatch::publish(&load.batch);
         }
-        drop(held);
         result?;
-        self.snapshot_config_servers().await;
+        self.finish_config_load(&load).await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
         if self.lister.lister.initialized() {
             self.mutator(&builder, &parts.rows).initialize_tool_owners();
@@ -189,10 +204,21 @@ impl McpRegistry {
         Ok(())
     }
 
-    async fn snapshot_config_servers(&self) {
+    async fn finish_config_load(&self, load: &ConfigLoad<'_>) {
         let held = self.servers.read().await;
-        let configured = held
-            .get_registry()
+        let served = held.get_registry();
+        let batch = load.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        for (id, origin) in &batch.accepted {
+            let current = self.parts.sink.config_generation(id);
+            if current.is_some_and(|now| Arc::ptr_eq(&now, origin))
+                && let Some(server) = origin.installed(&held, id)
+                && served.iter().any(|live| ptr::addr_eq(*live, server))
+            {
+                drop(self.slots.prime_one(server));
+            }
+        }
+        drop(batch);
+        let configured = served
             .into_iter()
             .filter(|server| held.is_config_declared_server(&server.fields.server_id))
             .map(|server| (server.fields.server_id.clone(), server.clone()))
@@ -246,57 +272,21 @@ impl McpRegistry {
     }
 }
 
-impl ConfigLoad<'_> {
-    // The loader registers a fetched spec without awaiting, so a filled slot is a whole spec whenever the load suspends.
-    async fn drive<F>(&self, load: F) -> Result<(), ConfigError>
-    where
-        F: Future<Output = Result<(), ConfigError>>,
-    {
-        let mut pending = pin!(load);
-        poll_fn(|context| {
-            let polled = pending.as_mut().poll(context);
-            if polled.is_pending() {
-                self.publish(None, false);
-            }
-            if matches!(polled, Poll::Ready(Err(ConfigError::OpenApi { .. }))) {
-                // The failed spec's slot is the last one, and its ID keeps the handlers it served.
-                self.batch
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .staged
-                    .pop();
-            }
-            polled
-        })
-        .await
-    }
-
-    // An empty slot is a whole spec only once hydration starts, an install comes or the load ends.
-    fn publish(&self, names: Option<ServerNames>, finished: bool) {
-        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        let sink = &self.live.parts.sink;
-        let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut specs = IndexMap::new();
-        let ready = batch
-            .staged
-            .extract_if(.., |(_, tools, _)| finished || !tools.is_empty());
-        for (id, tools, origin) in ready {
-            // A later write of the ID owns its routes, even when its definition looks identical.
-            if latest
-                .get(&id)
-                .is_some_and(|current| Arc::ptr_eq(current, &origin))
-            {
-                specs.insert(id, tools);
-            }
-        }
-        drop(batch);
-        let Some(installed) = names else {
-            for (id, tools) in specs {
-                let staged = IndexMap::from([(id, tools)]);
-                sink.publish_tools(ToolChange::Stage(staged), &self.live.owners);
-            }
+impl ConfigBatch {
+    fn publish(batch: &Mutex<Self>) {
+        let mut ready = batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((id, tools, origin)) = ready.staged.take() else {
             return;
         };
-        sink.publish_tools(ToolChange::Configure(specs, installed), &self.live.owners);
+        let sink = &ready.sink;
+        let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        // Keep the generation guard through publication, even for an empty replacement.
+        if latest
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, &origin))
+        {
+            let specs = IndexMap::from([(id, tools)]);
+            sink.publish_tools(ToolChange::Stage(specs), &ready.owners);
+        }
     }
 }

@@ -151,9 +151,6 @@ impl Registrations {
         let mut previous = self.visible();
         let configuring = matches!(change, ToolChange::Configure(..) | ToolChange::Stage(..));
         match change {
-            ToolChange::RetireConfig(id) => {
-                self.configured.entry(id).and_modify(ServerTools::clear);
-            }
             ToolChange::Configure(specs, names) => {
                 self.configured.extend(specs);
                 self.names = names;

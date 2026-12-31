@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::filter::ServerFilter;
 use betterlite_db::mcp::table_access::store::McpTableStore;
@@ -28,8 +28,8 @@ use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTranspor
 use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::registry_reload::cleanup::{ConfigOrigin, server_names};
 use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, ToolChange,
-    ToolListError, ToolLister, ToolRegistrySink,
+    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, StagedTools,
+    ToolChange, ToolListError, ToolLister, ToolRegistrySink,
 };
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::LocalTool;
@@ -44,9 +44,11 @@ use http::StatusCode;
 use tokio::sync::OnceCell;
 use tokio::time;
 
-use super::{ConfigLoad, parts::DatabaseSlot};
+use super::{ConfigBatch, ConfigLoad};
 
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
+// startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
+pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
 type ListingResult = Result<Vec<McpTool>, ToolListError<ListingError>>;
 pub type ListedTools<'call> = Pin<Box<dyn Future<Output = ListingResult> + Send + 'call>>;
 
@@ -88,53 +90,41 @@ impl CacheInvalidator for DiscoveryInvalidator {
 
 impl ServerDefinitionCaches for ConfigLoad<'_> {
     type Revision = ConfigOrigin;
-    // Hydration asks only after every entry registered, so an empty slot left now is a spec without operations.
+
     fn revision(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
-        self.publish(None, true);
+        ConfigBatch::publish(&self.batch);
         self.live.parts.sink.config_generation(server_id)
     }
 
     fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
-        self.live.parts.invalidator.invalidate_server(server_id);
-        let mut pending = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(origin) = pending.origins.next() else {
+        ConfigBatch::publish(&self.batch);
+        let live = self.live;
+        live.parts.invalidator.invalidate_server(server_id);
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(origin) = batch.origins.next() else {
             tracing::error!("Missing MCP configuration for {server_id}");
             return;
         };
-        drop(pending);
-        let sink = &self.live.parts.sink;
+        let sink = &live.parts.sink;
         let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let id = server_id.to_owned();
-        // This write starts the ID's generation, so an older definition's handlers leave and its routes move before the fetch.
         let previous = latest.insert(id.clone(), Arc::clone(&origin));
+        let mut retired = StagedTools::new();
         if previous.is_some_and(|prior| prior != origin) {
-            sink.publish_tools(ToolChange::RetireConfig(id.clone()), &self.live.owners);
+            retired.insert(id.clone(), ServerTools::new());
         }
+        let change = ToolChange::Configure(retired, server_names(held, &live.prefixes));
+        sink.publish_tools(change, &live.owners);
         drop(latest);
-        self.publish(Some(server_names(held, &self.live.prefixes)), true);
-        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
         batch.accepted.push((id.clone(), Arc::clone(&origin)));
-        batch.staged.push((id, ServerTools::new(), origin));
-    }
-}
-
-pub(super) fn prime_accepted(load: &ConfigLoad<'_>, held: &ServerRegistry) {
-    let batch = load.batch.lock().unwrap_or_else(PoisonError::into_inner);
-    let served = held.get_registry();
-    for (id, origin) in &batch.accepted {
-        let current = load.live.parts.sink.config_generation(id);
-        if current.is_some_and(|now| Arc::ptr_eq(&now, origin))
-            && let Some(server) = origin.installed(held, id)
-            && served.iter().any(|live| ptr::addr_eq(*live, server))
-        {
-            drop(load.live.slots.prime_one(server));
-        }
+        batch.staged = Some((id, ServerTools::new(), origin));
     }
 }
 
 #[derive(Clone)]
 pub struct HttpMetadataFetcher {
     pub client: Arc<ProxiedClient>,
+    pub(super) before_discovery: Option<Arc<Mutex<ConfigBatch>>>,
 }
 
 impl MetadataFetcher for HttpMetadataFetcher {
@@ -144,6 +134,9 @@ impl MetadataFetcher for HttpMetadataFetcher {
         headers: &[(String, String)],
         timeout: Duration,
     ) -> Result<FetchedDocument, FetchError> {
+        if let Some(batch) = &self.before_discovery {
+            ConfigBatch::publish(batch);
+        }
         let mut request = self.client.client.get(url);
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
@@ -174,9 +167,10 @@ impl MetadataFetcher for HttpMetadataFetcher {
     }
 }
 
+#[derive(Clone)]
 pub struct RegistryToolSink {
     pub registrations: SharedRegistrations,
-    pub latest: Mutex<BTreeMap<String, Arc<ConfigOrigin>>>,
+    pub latest: Arc<Mutex<BTreeMap<String, Arc<ConfigOrigin>>>>,
     pub tools: Arc<ToolRegistry>,
     pub transport: Arc<ProxiedTransport>,
 }
@@ -192,7 +186,7 @@ impl OpenApiToolSink for ConfigLoad<'_> {
         let sink = &self.live.parts.sink;
         let tool = sink.prepare(name, description, input_schema, config);
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, entry, _)) = batch.staged.last_mut() {
+        if let Some((_, entry, _)) = batch.staged.as_mut() {
             entry.insert(name.to_owned(), tool);
         } else {
             tracing::error!("MCP configuration supplied an operation without a server definition");

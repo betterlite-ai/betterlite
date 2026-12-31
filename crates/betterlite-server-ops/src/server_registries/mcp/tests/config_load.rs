@@ -50,6 +50,7 @@ impl PendingDocument {
         );
         Router::new()
             .route("/", get(|| async { "ok" }))
+            .route("/tool", get(|| async { "new" }))
             .route(
                 "/.well-known/oauth-protected-resource",
                 get(move || async move { resource }),
@@ -212,6 +213,37 @@ async fn newer_spec_at_same_url_wins() {
     run_overlapping(&live, &definition, refresh).await.unwrap();
     assert_retired(&live, "docs", "read");
     assert_routes(&live, "id", "docs", "write").await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn reversed_config_invalidations() {
+    let live = startup_registry();
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let path = operation_spec(&dir, "read").await;
+    let (old, old_calls) = upstream(&mut tasks, "old").await;
+    let first = docs_config("docs", &old, &path);
+    let provider = delayed_document(&mut tasks, Document::OAuth).await;
+    let replacement = oauth_config(&provider.url, &path);
+    let reversed = async {
+        provider.started.notified().await;
+        // The second load installs first because the first is still discovering endpoints.
+        live.load_servers_from_config(&first, None).await.unwrap();
+        assert_eq!(registered_urls(&live).await, [Some(old)]);
+        assert_routes(&live, "id", "docs", "read").await;
+        provider.resume.notify_one();
+    };
+    run_overlapping(&live, &replacement, reversed)
+        .await
+        .unwrap();
+    assert_eq!(registered_urls(&live).await, [Some(provider.url)]);
+    let current = Arc::clone(&live.parts.sink.latest.lock().unwrap()["id"]);
+    let registered = snapshot(&live).await;
+    assert!(current.installed(&registered, "id").is_some());
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "new");
+    assert_eq!(old_calls.load(Ordering::SeqCst), 0);
     tasks.shutdown().await;
 }
 
@@ -716,15 +748,7 @@ async fn database_row_keeps_discovery() {
 
 #[tokio::test]
 async fn startup_fetch_keeps_database_row() {
-    let environment = BTreeMap::from([(ON_STARTUP_VARIABLE.to_owned(), "true".to_owned())]);
-    let live = McpRegistry::new(McpRegistryInputs {
-        config: &config(),
-        db: None,
-        http: client(),
-        environment: &environment,
-        tasks: TaskTracker::new(),
-    })
-    .unwrap();
+    let live = startup_registry();
     let mut tasks = JoinSet::new();
     let provider = delayed_document(&mut tasks, Document::OAuth).await;
     let servers = oauth_config(&provider.url, "");

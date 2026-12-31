@@ -1,12 +1,13 @@
 use std::pin::Pin;
-use std::sync::Mutex;
 
 use betterlite_db::mcp_stored_contracts::MCPTokenEndpointAuthMethod;
-use betterlite_mcp::registry_reload::cleanup::server_names;
+use betterlite_mcp::config_loader::ports::{OpenApiToolSink as _, ServerDefinitionCaches as _};
+use betterlite_mcp::openapi_tools::document::Operation;
+use betterlite_mcp::openapi_tools::tool::OpenApiToolConfig;
 use deadpool_postgres::Pool;
 use secrecy::ExposeSecret as _;
 
-use super::{ConfigBatch, ConfigLoad};
+use super::{ConfigBatch, ConfigLoad, parts::prepare_load};
 
 #[tokio::test]
 async fn config_publishes_each_spec() {
@@ -41,18 +42,23 @@ async fn config_publishes_each_spec() {
         second.started.notified().await;
         assert_routes(&live, "config-id", "docs", "search").await;
         assert_eq!(invoke(&live, "docs-search").await, "config");
+        assert_read_owner(&live).await;
         second.resume.notify_one();
     };
     run_overlapping(&live, &servers, paused).await.unwrap();
-    let owner = owner_id(&live, "docs-read").await;
-    assert_eq!(owner_id(&live, "read").await, owner);
-    let served = if owner == "github-id" {
-        "database"
-    } else {
-        "config"
-    };
-    assert_eq!(invoke(&live, "docs-read").await, served);
+    assert_read_owner(&live).await;
     tasks.shutdown().await;
+}
+
+async fn assert_read_owner(live: &McpRegistry) {
+    let owner = owner_id(live, "docs-read").await;
+    assert_eq!(owner_id(live, "read").await, owner);
+    let expected = match owner.as_str() {
+        "github-id" => "database",
+        "config-id" => "config",
+        _ => panic!("unexpected docs-read owner {owner}"),
+    };
+    assert_eq!(invoke(live, "docs-read").await, expected);
 }
 
 #[tokio::test]
@@ -66,36 +72,32 @@ async fn config_generation_guards_tools() {
     let (new, _) = upstream(&mut tasks, "new").await;
     let initial = docs_config("docs", &old, &path);
     live.load_servers_from_config(&initial, None).await.unwrap();
-    let before_write = snapshot(&live).await;
     let older = Arc::clone(&live.parts.sink.latest.lock().unwrap()["id"]);
     let registrations = &live.parts.sink.registrations;
     let staged = registrations.lock().unwrap().configured["id"].clone();
-    let stale_publish = |held: &ServerRegistry| {
-        let batch = ConfigBatch {
-            origins: Vec::new().into_iter(),
-            staged: vec![("id".to_owned(), staged.clone(), Arc::clone(&older))],
-            accepted: Vec::new(),
-        };
-        let load = ConfigLoad {
-            live: &live,
-            batch: Mutex::new(batch),
-        };
-        load.publish(Some(server_names(held, &live.prefixes)), true);
+    let entries = serde_json::from_value(initial).unwrap();
+    let (load, _) = prepare_load(&live, &entries, None);
+    let stale_publish = || {
+        load.batch.lock().unwrap().staged =
+            Some(("id".to_owned(), staged.clone(), Arc::clone(&older)));
+        ConfigBatch::publish(&load.batch);
     };
     let pending = delayed_document(&mut tasks, Document::OpenApi).await;
     let replacement = docs_config("docs", &new, &pending.url);
-    let racing = async {
-        pending.started.notified().await;
-        // The older load still finds its own URL installed, as it would before the replacement's write.
-        stale_publish(&before_write);
-        assert_eq!(registered_urls(&live).await, [Some(new.clone())]);
-        assert_retired(&live, "docs", "read");
-        stale_publish(&*live.servers.read().await);
-        assert!(live.tools.get_tool("docs-read").is_none());
-        assert_retired(&live, "docs", "read");
-        pending.resume.notify_one();
-    };
-    run_overlapping(&live, &replacement, racing).await.unwrap();
+    let mut installing = Box::pin(live.load_servers_from_config(&replacement, None));
+    let reading = live.servers.read().await;
+    assert!(installing.as_mut().now_or_never().is_none());
+    // Reproduce the former interval between invalidating the caches and writing the replacement.
+    live.parts.invalidator.invalidate_server("id");
+    stale_publish();
+    drop(reading);
+    until_notified(installing.as_mut(), &pending.started).await;
+    assert_eq!(registered_urls(&live).await, [Some(new)]);
+    assert_retired(&live, "docs", "read");
+    stale_publish();
+    assert_retired(&live, "docs", "read");
+    pending.resume.notify_one();
+    installing.await.unwrap();
     assert_routes(&live, "id", "docs", "read").await;
     assert_eq!(invoke(&live, "docs-read").await, "new");
     assert_eq!(old_calls.load(Ordering::SeqCst), 0);
@@ -265,15 +267,7 @@ async fn spec_live_during_dcr_lookup() {
 
 #[tokio::test]
 async fn spec_live_during_next_oauth_fetch() {
-    let environment = BTreeMap::from([(ON_STARTUP_VARIABLE.to_owned(), "true".to_owned())]);
-    let live = McpRegistry::new(McpRegistryInputs {
-        config: &config(),
-        db: None,
-        http: client(),
-        environment: &environment,
-        tasks: TaskTracker::new(),
-    })
-    .unwrap();
+    let live = startup_registry();
     let mut tasks = JoinSet::new();
     let dir = TempDir::new().unwrap();
     let (writer, _) = upstream(&mut tasks, "writer").await;
@@ -293,6 +287,49 @@ async fn spec_live_during_next_oauth_fetch() {
     };
     run_overlapping(&live, &servers, fetching).await.unwrap();
     assert_routes(&live, "writer", "archive", "write").await;
+    tasks.shutdown().await;
+}
+
+fn startup_registry() -> McpRegistry {
+    let environment = BTreeMap::from([(ON_STARTUP_VARIABLE.to_owned(), "true".to_owned())]);
+    McpRegistry::new(McpRegistryInputs {
+        config: &config(),
+        db: None,
+        http: client(),
+        environment: &environment,
+        tasks: TaskTracker::new(),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn empty_spec_before_next_oauth() {
+    let live = startup_registry();
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let (writer, calls) = upstream(&mut tasks, "writer").await;
+    let path = operation_spec(&dir, "write").await;
+    let initial = docs_config("docs", &writer, &path);
+    live.load_servers_from_config(&initial, None).await.unwrap();
+    assert_routes(&live, "id", "docs", "write").await;
+    assert_eq!(invoke(&live, "docs-write").await, "writer");
+    fs::write(&path, r#"{"paths":{}}"#).await.unwrap();
+    let provider = delayed_document(&mut tasks, Document::OAuth).await;
+    let docs = initial.get("docs").unwrap();
+    let base = &provider.url;
+    let refresh = serde_json::from_str(&format!(r#"{{
+        "docs":{docs},
+        "next":{{"server_id":"later","transport":"http","url":"{base}","auth_type":"oauth2","oauth2_flow":"authorization_code"}}
+    }}"#)).unwrap();
+    let fetching = async {
+        provider.started.notified().await;
+        assert!(!live.servers.read().await.is_config_declared_server("later"));
+        assert_retired(&live, "docs", "write");
+        provider.resume.notify_one();
+    };
+    run_overlapping(&live, &refresh, fetching).await.unwrap();
+    assert_retired(&live, "docs", "write");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     tasks.shutdown().await;
 }
 
@@ -431,57 +468,64 @@ async fn update_claims_pending_alias() {
     database.close().await.unwrap();
 }
 
-// Answers each request with the next body and holds the second one, the refresh under test, until resume fires.
-async fn sequenced_spec(tasks: &mut JoinSet<()>, bodies: [&'static str; 3]) -> PendingDocument {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let pending = PendingDocument {
-        url: format!("http://{}/spec.json", listener.local_addr().unwrap()),
-        started: Arc::new(Notify::new()),
-        resume: Arc::new(Notify::new()),
+// Deliberately step through the loader's synchronous callbacks so the reinstall lands between operations.
+fn register_refreshed(load: &ConfigLoad<'_>, docs: &str, operation: &str) {
+    let name = format!("docs-{operation}");
+    let config = OpenApiToolConfig {
+        path: "/tool".to_owned(),
+        method: "get".to_owned(),
+        operation: Operation::default(),
+        base_url: docs.to_owned(),
+        headers: BTreeMap::new(),
+        server_label: Some("docs".to_owned()),
+        relays_upstream_auth: false,
+        auth_type: None,
+        upstream_token_header: None,
     };
-    let started = Arc::clone(&pending.started);
-    let resume = Arc::clone(&pending.resume);
-    let served = Arc::new(AtomicUsize::new(0));
-    let reply = get(move || async move {
-        let index = served.fetch_add(1, Ordering::SeqCst);
-        if index == 1 {
-            started.notify_one();
-            resume.notified().await;
-        }
-        bodies.get(index).copied().unwrap_or_default().to_owned()
-    });
-    let app = Router::new().route("/spec.json", reply);
-    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    pending
+    load.register_tool(&name, operation, Object::new(), config);
+    load.set_tool_owner(operation, "docs");
+    load.set_tool_owner(&name, "docs");
+    let staged = load.batch.lock().unwrap();
+    let (_, tools, _) = staged.staged.as_ref().unwrap();
+    assert!(tools.contains_key(&name));
 }
 
 #[tokio::test]
 async fn failed_identical_load_keeps_spec() {
-    let mut live = registry(&config());
-    live.parts.spec_fetcher.validation = false;
+    let live = registry(&config());
     let mut tasks = JoinSet::new();
     let (docs, _) = upstream(&mut tasks, "docs").await;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("docs.json");
     let both =
         r#"{"paths":{"/tool":{"get":{"operationId":"read"},"post":{"operationId":"search"}}}}"#;
-    let spec = sequenced_spec(&mut tasks, [both, both, "not json"]).await;
-    let servers = docs_config("docs", &docs, &spec.url);
+    fs::write(&path, both).await.unwrap();
+    let servers = docs_config("docs", &docs, path.to_str().unwrap());
     live.load_servers_from_config(&servers, None).await.unwrap();
-    let interrupting = async {
-        spec.started.notified().await;
-        let error = live
-            .load_servers_from_config(&servers, None)
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            McpRegistryError::Config(ConfigError::OpenApi { .. })
-        ));
-        assert_routes(&live, "id", "docs", "search").await;
-        spec.resume.notify_one();
-    };
-    run_overlapping(&live, &servers, interrupting)
+    let read = live.tools.get_tool("docs-read").unwrap();
+    let search = live.tools.get_tool("docs-search").unwrap();
+    let entries = serde_json::from_value(servers.clone()).unwrap();
+    let (refresh, _) = prepare_load(&live, &entries, None);
+    refresh.invalidate(&*live.servers.write().await, "id");
+    register_refreshed(&refresh, &docs, "write");
+    assert_retired(&live, "docs", "write");
+    fs::write(&path, "not json").await.unwrap();
+    let error = live
+        .load_servers_from_config(&servers, None)
         .await
-        .unwrap();
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { .. })
+    ));
+    register_refreshed(&refresh, &docs, "delete");
+    ConfigBatch::publish(&refresh.batch);
+    assert_retired(&live, "docs", "write");
+    assert_retired(&live, "docs", "delete");
+    let retained = live.tools.get_tool("docs-read").unwrap();
+    assert!(Arc::ptr_eq(&read.handler, &retained.handler));
+    let other = live.tools.get_tool("docs-search").unwrap();
+    assert!(Arc::ptr_eq(&search.handler, &other.handler));
     assert_routes(&live, "id", "docs", "read").await;
     assert_routes(&live, "id", "docs", "search").await;
     assert_eq!(invoke(&live, "docs-read").await, "docs");

@@ -5,11 +5,11 @@ use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolic
 use betterlite_config::sso_identity_bridge::load_bridge_settings;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
-use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_mcp::config_loader::config::McpServerConfig;
 use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::DiscoverySlots;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
@@ -18,9 +18,9 @@ use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::transport::ProxiedTransport;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry::tool_owner::ToolOwners;
+use betterlite_mcp::registry_reload::WarnedIds;
+use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::registry_reload::ports::SharedToolOwners;
-use betterlite_mcp::registry_reload::{RegistryMutator, WarnedIds};
-use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
@@ -29,36 +29,17 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 // ast-grep-ignore: no-long-names
 use betterlite_server_management::sso_identity_bridge::provider::id_jag_assertion_capture_gap_at_startup as id_jag_gap;
 use betterlite_server_mcp::mcp::upstream_discovery::Lists;
+use indexmap::IndexMap;
 use tokio::sync::{OnceCell, RwLock as AsyncRwLock};
 use tokio_util::task::TaskTracker;
 
-use super::McpRegistryInputs;
 use super::error::McpRegistryError;
 use super::ports::{
-    DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell,
-    McpSlots, RegistryToolSink, ToolListerCell,
-};
-use crate::cache_settings_read::route::stored_cipher;
-
-// startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
-pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
-pub(super) type McpBuilder<'registry> =
-    ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, ConfigStdioPolicy, McpSlots>;
-pub(super) type McpMutator<'registry, Rows> = RegistryMutator<
-    'registry,
-    DbCipher,
-    HttpMetadataFetcher,
-    ConfigStdioPolicy,
-    McpSlots,
-    TokioClock,
-    Rows,
-    DcrHydration<DbClientStore>,
-    ToolListerCell,
+    DatabaseSlot, DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, McpSlots,
     RegistryToolSink,
-    InstructionsCacheCell,
-    DiscoveryInvalidator,
-    SystemResolver,
->;
+};
+use super::{ConfigBatch, ConfigLoad, McpRegistry, McpRegistryInputs};
+use crate::cache_settings_read::route::stored_cipher;
 
 // RegistryMutator and ConfigLoader borrow these, so the registry owns them and lends them per call
 pub struct Collaborators {
@@ -142,7 +123,7 @@ where
         },
         sink: RegistryToolSink {
             registrations: Arc::default(),
-            latest: Mutex::default(),
+            latest: Arc::default(),
             tools: Arc::clone(&readers.tools),
             transport: Arc::new(ProxiedTransport(Arc::clone(&inputs.http))),
         },
@@ -158,6 +139,24 @@ where
         warned_capturing: WarnedIds::default(),
         id_jag_gap: id_jag_gap(&load_bridge_settings(inputs.environment)),
     }
+}
+
+pub(super) fn prepare_load<'load>(
+    live: &'load McpRegistry,
+    config: &IndexMap<String, McpServerConfig>,
+    aliases: Option<&IndexMap<String, String>>,
+) -> (ConfigLoad<'load>, HttpMetadataFetcher) {
+    let batch = Arc::new(Mutex::new(ConfigBatch {
+        origins: ConfigOrigin::from_config(config, aliases).into_iter(),
+        staged: None,
+        accepted: Vec::new(),
+        sink: live.parts.sink.clone(),
+        owners: Arc::clone(&live.owners),
+    }));
+    // The next entry can await OAuth before installation, so its first request finishes the previous spec.
+    let mut fetcher = live.parts.fetcher.clone();
+    fetcher.before_discovery = Some(Arc::clone(&batch));
+    (ConfigLoad { live, batch }, fetcher)
 }
 
 // DcrHydration owns its cipher, so it gets its own copy of the stored cipher settings

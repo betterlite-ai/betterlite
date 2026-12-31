@@ -258,7 +258,10 @@ async fn mcp_fetcher_returns_a_non_2xx_answer_as_a_document() {
     );
     let mut server = JoinSet::new();
     server.spawn(async move { axum::serve(listener, application).await.unwrap() });
-    let fetcher = HttpMetadataFetcher { client: client() };
+    let fetcher = HttpMetadataFetcher {
+        client: client(),
+        before_discovery: None,
+    };
     let url = format!("http://{address}/.well-known/oauth-protected-resource");
     let headers = [("accept".to_owned(), "application/json".to_owned())];
     let document = fetcher
