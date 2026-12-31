@@ -22,7 +22,6 @@ use betterlite_openai::together_ai_chat::{OptionMapping, TogetherAiChatConfig};
 use betterlite_prompts::arguments::json::{Json, Object};
 use futures_executor::block_on;
 use http::HeaderMap;
-use indexmap::map::Entry;
 use thiserror::Error;
 
 use crate::operation::OperationError;
@@ -82,10 +81,8 @@ pub(super) fn optional_params(
     merge_provider_fields(&mut optional, provider_fields)?;
     // A provider can consume a parameter or rewrite its value before the allowlist is applied.
     for name in listed.allowed_openai_params {
-        if let Some(value) = listed.standard.get(&name)
-            && let Entry::Vacant(slot) = optional.entry(name)
-        {
-            slot.insert(body::convert(value)?);
+        if let Some(value) = listed.standard.remove(&name) {
+            optional.entry(name).or_insert(body::convert(value)?);
         }
     }
     body::drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
