@@ -1,0 +1,34 @@
+name: routing-router-batch-stream-list-error
+config: |
+  model_list:
+    - model_name: alpha
+      litellm_params: {model: openai/oracle-model, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: beta
+      litellm_params: {model: openai/oracle-model, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings:
+    num_retries: 0
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body:
+    model: alpha,beta
+    stream: true
+    messages: [{role: user, content: Say hello.}]
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events: &events
+      - '{"id":"chatcmpl-oracle-stream","object":"chat.completion.chunk","created":1700000000,"model":"oracle-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello!"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-oracle-stream","object":"chat.completion.chunk","created":1700000000,"model":"oracle-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events: *events
+compare:
+  headers: [content-type]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /error/message
+      why: Python's AttributeError text for a list that has no __aiter__.
