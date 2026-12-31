@@ -26,6 +26,8 @@ use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
+use secrecy::SecretString;
+
 use super::answer::{hidden_params, split_answer};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
@@ -81,9 +83,13 @@ impl ProviderCreate {
         data: &JsonObject,
         provider: &str,
         resolution: &ResolutionContext<'_>,
+        team_key: Option<SecretString>,
     ) -> Result<BatchObject, CreateError> {
-        let input =
+        let mut input =
             create_input(data, provider).map_err(|error| CreateError::Input(Box::new(error)))?;
+        if let Some(key) = team_key {
+            input.optional_params.api_key = Some(key);
+        }
         let service = BatchProviderCreate {
             settings: self.settings.clone(),
             resolution,
@@ -127,7 +133,7 @@ impl ProviderBatchCall for ProviderCreate {
     ) -> Result<BatchObject, CreateError> {
         let snapshot = self.tables.model_cost.load();
         let resolution = self.tables.context(&snapshot);
-        Box::pin(self.create(data, provider, &resolution)).await
+        Box::pin(self.create(data, provider, &resolution, None)).await
     }
 
     fn failure_status(error: &CreateError) -> u16 {

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -195,18 +196,7 @@ impl Writer {
             connected: self.database.is_some(),
         });
         self.resolve(move |secrets, environment| {
-            let [root, ..] = PATHS;
-            if (request.uri().path() == root || !edit.original.is_null())
-                && let Ok(input) = decode_body(request.body())
-            {
-                if let Some(headers) = input.headers {
-                    let values = serde_json::to_value(headers)
-                        .map_err(|_invalid| ConfigFieldError::Internal)?;
-                    check_files(&values, &environment)?;
-                } else if request.uri().path() != root {
-                    check_files(&edit.original, &environment)?;
-                }
-            }
+            check_header_files(&request, &edit.original, &environment)?;
             let staging = PassThroughWriteState {
                 settings: Arc::clone(&edit),
                 routes: Arc::default(),
@@ -240,6 +230,27 @@ impl Writer {
             .await
             .map_err(|source| ConfigFieldError::Save(ConfigStateError::Database { source }))
     }
+}
+
+fn check_header_files(
+    request: &Request<Bytes>,
+    original: &JsonValue,
+    environment: &BTreeMap<String, String>,
+) -> Result<(), ConfigFieldError> {
+    let [root, ..] = PATHS;
+    if (request.uri().path() == root || !original.is_null())
+        && let Ok(input) = decode_body(request.body())
+    {
+        if let Some(headers) = input.headers {
+            let values =
+                serde_json::to_value(headers).map_err(|_invalid| ConfigFieldError::Internal)?;
+            return check_files(&values, environment);
+        }
+        if request.uri().path() != root {
+            return check_files(original, environment);
+        }
+    }
+    Ok(())
 }
 
 pub fn routes(writer: Arc<Writer>) -> Router {
