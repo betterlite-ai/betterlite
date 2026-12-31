@@ -77,7 +77,7 @@ async fn exchange(upstream_reply: (&str, &str, &str), request: &str) -> Exchange
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nrouter_settings: {{num_retries: 0}}\n", upstream.address
     )).unwrap();
     let (state, test, seen) = recorded_state(&config);
-    super::install(&state);
+    install(&state);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let response = app
         .oneshot(
@@ -249,6 +249,7 @@ async fn responses_failure_log_background_create_logs_once_and_runs_no_failure_h
     prepared.data = serde_json::from_str(r#"{"model":"primary","input":"hi"}"#).unwrap();
     prepared.logging.litellm_call_id = CALL_ID.to_owned();
     let caller = CreateCaller {
+        address: None,
         context: None,
         client_model: None,
         counter: None,

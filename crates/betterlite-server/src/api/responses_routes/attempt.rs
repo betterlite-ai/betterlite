@@ -17,6 +17,7 @@ use super::{chat::BridgedReply, continuation, dispatch::Dispatched, handler, pro
 use super::{hooked::deployment_hooked, provider::Provider};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
+use crate::app::mcp::transport::responses::Caller;
 use crate::{routes::chat::streaming::ChatCalls, server::error::ChatCallsError};
 use crate::{sse_data_generator::types::StreamFailure, state::ServerState};
 
@@ -24,8 +25,9 @@ pub(super) mod events;
 pub(crate) mod policy;
 mod tests;
 
-// The cache write, stream setup and bridged reply cannot travel in router kwargs or client headers.
+// The MCP caller, cache write, stream setup and bridged reply cannot travel in router kwargs or client headers.
 pub(super) struct Attempts {
+    pub(super) caller: Option<Caller>,
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
     pub(super) cache: CacheStepSlot,
     pub(super) failure: Arc<FailureExit>,

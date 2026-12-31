@@ -32,7 +32,8 @@ use crate::api::responses_read_routes::error::internal;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
-use crate::app::inference::router_routing::{responses_routing, routed, user_responses};
+use crate::app::inference::router_routing::responses::{responses_routing, user_responses};
+use crate::app::inference::router_routing::routed;
 use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
@@ -43,13 +44,9 @@ use crate::state::ServerState;
 type Served = Result<(ResponsesResult, CalledRequest, Object), Box<Response>>;
 
 pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &CreateState) -> Served {
-    let Planned {
-        exit,
-        hooks,
-        failure,
-    } = planned;
-    let (call_id, mut hooked) = hooks.attach(prepared);
+    let (call_id, mut hooked) = planned.hooks.attach(prepared);
     let attempts = Arc::new(Attempts {
+        caller: planned.caller,
         chat: state.chat.clone(),
         cache: Arc::clone(&state.cache),
         logging: LoggingHandle {
@@ -57,12 +54,14 @@ pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &Crea
             correlation: Arc::default(),
             deferred: Arc::default(),
         },
-        failure: Arc::clone(&failure.exit),
+        failure: Arc::clone(&planned.failure.exit),
         state: AsyncMutex::default(),
         call_id,
     });
     let streaming = hooked.data.get("stream").and_then(JsonValue::as_bool) == Some(true);
+    let exit = planned.exit;
     exit.defer_for_guardrails(&hooked.logging, streaming).await;
+    let failure = planned.failure;
     let outcome = invoke(&mut hooked, &failure, &attempts, streaming).await?;
     let Some(kept) = attempts.state.lock().await.kept.take() else {
         return Err(Box::new(internal("missing Responses attempt")));
@@ -187,7 +186,7 @@ impl MessagesDispatch for Direct {
         let executors = &self.0.executors;
         let direct = executors.executor(CALL_TYPE).map_err(generic_failure)?;
         let outcome = direct.call(request).await.map_err(generic_failure)?;
-        routed(outcome, false).await
+        routed(outcome)
     }
 }
 

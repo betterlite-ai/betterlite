@@ -19,35 +19,77 @@ pub mod user_routes;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::{MatchedPath, Request};
+use axum::http::Method;
 use axum::middleware::from_fn_with_state;
+use axum::routing::{any, delete_service};
 use betterlite_mcp::server_record::MCPServer;
+use tower::ServiceExt as _;
 
 use self::state::McpState;
 use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    // the keyed MCP mounts merge here, over the one state this builds first
     let mcp = McpState::shared(state);
-    router
-        .merge(server_admin::routes(&state.shared, &mcp))
-        .merge(rest::router(&mcp, state))
-        .merge(toolsets::routes(state))
-        .merge(user_routes::routes(&mcp, state))
+    let keyed = [
+        server_management(state, &mcp),
+        rest::router(&mcp, state),
+        toolsets::routes(state),
+        user_routes::routes(&mcp, state),
+    ];
+    keyed.into_iter().fold(router, Router::merge)
+}
+
+fn server_management(state: &Arc<ServerState>, mcp: &Arc<McpState>) -> Router {
+    let admin = server_admin::routes(&state.shared, mcp);
+    let mut routes = catalog::review::routes(state, mcp);
+    // Axum picks a literal before looking at the method. These literals are also valid server IDs.
+    for path in [
+        "/v1/mcp/server/register",
+        "/v1/mcp/server/submissions",
+        "/v1/mcp/server/health",
+    ] {
+        routes = routes.route(path, delete_service(admin.clone()));
+    }
+    routes.merge(admin)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     let mcp = McpState::shared(state);
-    let oauth = oauth_routes::router(&mcp, state);
+    let public = layered_oauth(state, &mcp).merge(oauth_browser::router(&mcp, state));
+    let transport = transport::routes(state);
+    // Axum prefers /mcp/{*rest} over the named OAuth routes, regardless of merge order.
+    let overlap = |method: Method| {
+        let named = public.clone();
+        let stream = transport.clone();
+        any(move |mut request: Request| {
+            let _previous = request.extensions_mut().remove::<MatchedPath>();
+            let is_oauth = request.method() == method;
+            let routes = if is_oauth { named } else { stream };
+            routes.oneshot(request)
+        })
+    };
+    router
+        .route("/mcp/authorize", overlap(Method::GET))
+        .route("/mcp/token", overlap(Method::POST))
+        .route("/mcp/register", overlap(Method::POST))
+        .merge(public)
+        .merge(transport)
+        .merge(catalog::views::routes(state, &mcp))
+}
+
+fn layered_oauth(state: &Arc<ServerState>, mcp: &Arc<McpState>) -> Router {
     let serve = from_fn_with_state(mcp.oauth.flows.0.auth.form.deadline, oauth_routes::serve);
     let auth = from_fn_with_state(Arc::clone(state), oauth_routes::key_for_introspection);
-    router
-        .merge(oauth.route_layer(auth).route_layer(serve))
-        .merge(oauth_browser::router(&mcp, state))
+    oauth_routes::router(mcp, state)
+        .route_layer(auth)
+        .route_layer(serve)
 }
 
 pub async fn start(state: &Arc<ServerState>) {
     user_routes::invalidation::watch_tokens(state);
     let mcp = McpState::shared(state);
+    mcp.transport.start();
     let registry = &mcp.core.registry;
     let servers: Vec<MCPServer> = registry
         .servers
