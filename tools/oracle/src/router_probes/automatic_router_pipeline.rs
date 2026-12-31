@@ -3,6 +3,7 @@ mod fixtures;
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::routing_probe_ipc::OPERATION_DEADLINE;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
@@ -10,6 +11,7 @@ use betterlite_models::decisions::Json;
 use betterlite_prompts::message_content::Message;
 use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::error::HookError;
+use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_predicates::JsonMap;
@@ -80,6 +82,8 @@ pub struct Output(Box<Outcome>);
 struct Outcome {
     model: Option<String>,
     messages_kept: Option<bool>,
+    decision: Option<JsonMap>,
+    attributions: usize,
     status: Option<u16>,
     code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,6 +137,7 @@ async fn drive(input: &Script, random: &mut (dyn Rng + Send)) -> Result<Trace, O
         surface: input.surface,
         compaction: None,
         model_hop_armed: false,
+        on_decision: None,
         deadline: Instant::now() + OPERATION_DEADLINE,
     };
     let (outcomes, pin) = turns(&service, input, provider.cancel.as_ref(), random).await?;
@@ -197,12 +202,31 @@ async fn attempt(
         specific_deployment: false,
         request: &request,
     };
-    let future = Box::pin(service.hook(call, None, random));
+    let count = AtomicUsize::new(0);
+    let observe = || {
+        count.fetch_add(1, Ordering::Relaxed);
+    };
+    let observed = ServerHook {
+        on_decision: Some(&observe),
+        ..*service
+    };
+    let future = Box::pin(observed.hook(call, None, random));
     let result = match cancel {
         Some(token) => token.run_until_cancelled(future).await,
         None => Some(future.await),
     };
+    output(turn, kwargs, result, count.into_inner())
+}
+
+fn output(
+    turn: &Turn,
+    kwargs: JsonMap,
+    result: Option<Result<Option<PreRoutingResponse>, HookError>>,
+    attributions: usize,
+) -> Result<Output, OperationError> {
     let mut outcome = Outcome {
+        attributions,
+        decision: None,
         headers: decision_headers(&kwargs)?,
         request_kwargs: kwargs,
         status: result.as_ref().map(|_| 200),
@@ -214,6 +238,7 @@ async fn attempt(
     match result.transpose() {
         Ok(Some(Some(answer))) => {
             outcome.model = Some(answer.model);
+            outcome.decision = answer.routing_decision;
             outcome.messages_kept = Some(answer.messages == turn.messages);
         }
         Ok(Some(None) | None) => {}

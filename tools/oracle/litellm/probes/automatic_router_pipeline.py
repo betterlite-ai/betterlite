@@ -12,7 +12,7 @@ from litellm.proxy.management_endpoints.model_management_endpoints import clear_
 from litellm.router import Router
 from litellm.router_utils import add_retry_fallback_headers as headers
 from litellm.types.router import PreRoutingStrategy
-from pydantic import JsonValue, TypeAdapter
+from pydantic import BaseModel, JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
 from typing_extensions import override
 
@@ -29,7 +29,12 @@ class Turn(Strict):
     input: str | list[JsonValue] | None
 
 
+class Rejection(BaseModel):
+    code: str | None = None
+
+
 class Routed(TypedDict):
+    routing_decision: dict[str, JsonValue] | None
     model: str
     messages: list[dict[str, JsonValue]] | None
 
@@ -37,6 +42,8 @@ class Routed(TypedDict):
 class Output(Strict):
     model: str | None
     messages_kept: bool | None
+    decision: dict[str, JsonValue] | None
+    attributions: int
     status: int
     reload_completed: bool
     code: str | None = None
@@ -61,10 +68,12 @@ class AutomaticRouterPipeline(Operation):
         turn = self.turn
         kwargs = turn.request_kwargs.copy()
         status = 200
+        code = None
         try:
             response = asyncio.run(hook.async_pre_routing_hook(turn.model, kwargs, turn.messages, turn.input))
         except HTTPException as error:
             status = error.status_code
+            code = Rejection.model_validate(error, from_attributes=True).code
             response = None
         routed = TypeAdapter(Routed).validate_json(response.model_dump_json()) if response is not None else None
         additional = headers.ensure_response_additional_headers({})
@@ -74,6 +83,9 @@ class AutomaticRouterPipeline(Operation):
             model=routed["model"] if routed else None,
             messages_kept=routed["messages"] == turn.messages if routed else None,
             status=status,
+            code=code,
+            decision=routed["routing_decision"] if routed else None,
+            attributions=int(routed is not None and routed["routing_decision"] is not None),
             reload_completed=completed,
             headers=TypeAdapter(dict[str, str]).validate_python(additional),
             request_kwargs=TypeAdapter(dict[str, JsonValue]).validate_json(json.dumps(kwargs)),

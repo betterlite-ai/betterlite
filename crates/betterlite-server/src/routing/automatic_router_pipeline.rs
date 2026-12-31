@@ -58,6 +58,7 @@ pub struct ServerHook<'call> {
     pub compaction: Option<&'call dyn CallCompaction>,
     pub model_hop_armed: bool,
     pub deadline: Instant,
+    pub on_decision: Option<&'call (dyn Fn() + Sync)>,
 }
 
 struct Attempt<'call> {
@@ -116,6 +117,7 @@ impl ServerHook<'_> {
             bindings: &bindings,
             ports: &attempt,
             global_redaction: disabled,
+            on_decision: self.on_decision,
         }
         .hook(call, arm)
         .await

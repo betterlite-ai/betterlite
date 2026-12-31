@@ -49,6 +49,7 @@ where
     pub ports: &'deps dyn HookPorts<E>,
     // litellm.turn_off_message_logging, which redacts the recorded decision's prompt text
     pub global_redaction: bool,
+    pub on_decision: Option<&'deps (dyn Fn() + Sync)>,
 }
 
 impl<E> PreRouting<'_, E>
@@ -77,18 +78,27 @@ where
             .authorize(choice.marker.as_ref(), call.request_kwargs)
             .await?;
         let response = self.routed(&name, &choice, &mut call).await?;
-        let forwarded = record(
-            call.request_kwargs,
-            Some(&choice),
-            response.as_ref(),
-            self.global_redaction,
-        );
+        self.attribute(call.request_kwargs, &choice, response.as_ref());
+        Ok(response)
+    }
+
+    fn attribute(
+        &self,
+        kwargs: &mut JsonMap,
+        choice: &Choice<'_, E>,
+        response: Option<&PreRoutingResponse>,
+    ) {
+        let forwarded = record(kwargs, Some(choice), response, self.global_redaction);
+        if let Some(notify) = self.on_decision
+            && response.is_some_and(|route| route.routing_decision.is_some())
+        {
+            notify();
+        }
         if !forwarded.0.is_empty() {
             let keys = forwarded.0.into_iter().map(Json::Text).collect();
             let field = FORWARDED_PARAMS_KEY.to_owned();
-            call.request_kwargs.insert(field, Json::List(keys));
+            kwargs.insert(field, Json::List(keys));
         }
-        Ok(response)
     }
 
     async fn routed(

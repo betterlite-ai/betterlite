@@ -82,6 +82,7 @@ async fn route(
         surface,
         compaction: None,
         model_hop_armed: false,
+        on_decision: None,
         deadline: Instant::now() + Duration::from_secs(2),
     };
     let mut kwargs = JsonMap::new();
@@ -330,6 +331,7 @@ async fn routed_adaptive_event(state: &Arc<ServerState>) -> Arc<LoggerEvent> {
         surface: Surface::Chat,
         compaction: None,
         model_hop_armed: false,
+        on_decision: None,
         deadline: Instant::now() + Duration::from_secs(2),
     };
     let messages: Vec<Message> =

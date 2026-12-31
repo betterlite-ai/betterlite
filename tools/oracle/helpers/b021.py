@@ -8,7 +8,7 @@ from litellm.router import Router
 from litellm.router_utils import add_retry_fallback_headers as headers
 from litellm.types.router import PreRoutingStrategy
 from litellm.types.utils import ModelResponse
-from pydantic import JsonValue, TypeAdapter
+from pydantic import BaseModel, JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
 from typing_extensions import override
 
@@ -16,12 +16,30 @@ _KWARGS: Final = TypeAdapter(dict[str, JsonValue])
 _HEADERS: Final = TypeAdapter(dict[str, str])
 
 
-class Routed(TypedDict):
+class Rejection(BaseModel):
+    code: str | None = None
+
+
+class ObservedMetadata(dict[str, JsonValue]):
+    writes: int = 0
+
+    @override
+    def __setitem__(self, key: str, value: JsonValue, /) -> None:
+        if key == "routing_decision":
+            self.writes += 1
+        super().__setitem__(key, value)
+
+
+class Conversation(TypedDict):
     model: str
     messages: list[dict[str, JsonValue]] | None
 
 
-class Turn(Routed):
+class Routed(Conversation):
+    routing_decision: dict[str, JsonValue] | None
+
+
+class Turn(Conversation):
     request_kwargs: dict[str, JsonValue]
     input: str | list[JsonValue] | None
 
@@ -38,6 +56,8 @@ class Input(TypedDict):
 class Outcome(TypedDict):
     model: str | None
     messages_kept: bool | None
+    decision: dict[str, JsonValue] | None
+    attributions: int
     status: int | None
     code: str | None
     headers: dict[str, str]
@@ -126,8 +146,12 @@ async def attempt(
     hook: PreRoutingStrategy, turn: Turn, request_kwargs: dict[str, JsonValue]
 ) -> Outcome:
     kwargs = request_kwargs.copy()
+    name = "litellm_metadata" if "litellm_metadata" in kwargs else "metadata"
+    metadata = ObservedMetadata(_KWARGS.validate_python(kwargs[name]))
+    kwargs[name] = metadata
     outcome = Outcome(
-        model=None, messages_kept=None, status=200, code=None, headers={}, request_kwargs={}
+        model=None, messages_kept=None, status=200, code=None, headers={}, request_kwargs={},
+        decision=None, attributions=0,
     )
     try:
         response = await hook.async_pre_routing_hook(
@@ -135,13 +159,16 @@ async def attempt(
         )
     except HTTPException as error:
         outcome["status"] = error.status_code
+        outcome["code"] = Rejection.model_validate(error, from_attributes=True).code
     except asyncio.CancelledError:
         outcome["status"] = None
     else:
         if response is not None:
             routed = TypeAdapter(Routed).validate_json(response.model_dump_json())
             outcome["model"] = routed["model"]
+            outcome["decision"] = routed["routing_decision"]
             outcome["messages_kept"] = routed["messages"] == turn["messages"]
+    outcome["attributions"] = metadata.writes
     additional = headers.ensure_response_additional_headers({})
     headers.apply_quality_router_decision_headers(additional, kwargs)
     additional.update(headers.complexity_router_decision_headers(kwargs))

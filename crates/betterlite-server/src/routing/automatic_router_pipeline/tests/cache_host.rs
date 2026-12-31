@@ -314,6 +314,7 @@ async fn live_hook_routes_each_surface(#[case] surface: Surface) {
         surface,
         compaction: None,
         model_hop_armed: false,
+        on_decision: None,
         deadline: Instant::now() + Duration::from_secs(10),
     };
     let mut kwargs = serde_json::from_str(r#"{"metadata":{}}"#).unwrap();
@@ -384,6 +385,7 @@ async fn trusted_member_identity(#[case] actor: Option<&str>, #[case] status: u1
         surface: Surface::Chat,
         compaction: None,
         model_hop_armed: false,
+        on_decision: None,
         deadline: Instant::now() + Duration::from_secs(10),
     };
     let mut kwargs: JsonMap = serde_json::from_str(
@@ -573,6 +575,7 @@ async fn live_hook_compares_authenticated_cache_costs(
         surface: Surface::Messages,
         compaction: None,
         model_hop_armed: false,
+        on_decision: None,
         deadline: Instant::now() + Duration::from_secs(10),
     };
     let (mut kwargs, messages) = cache_request();
