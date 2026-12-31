@@ -42,7 +42,7 @@ use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk};
 
 pub(super) struct RelaySource {
-    pub(super) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    pub(super) upstream: BoxStream<'static, Result<Vec<u8>, StreamReadError>>,
     pub(super) parser: SseParser,
     pub(super) model: RelayModel,
     pub(super) origin: Origin,
