@@ -37,6 +37,13 @@ description: |-
   parameters and headers survive for requests within the limits.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/completions/stepped.rs"
+    - "crates/betterlite-server/src/routes/completions/cached.rs"
+    - "crates/betterlite-server/src/virtual_key_auth/intake.rs"
+    - "crates/betterlite-server/src/virtual_key_auth/tests.rs"
+    - "crates/betterlite-server/src/virtual_key_auth/tests/**"
+    - "crates/betterlite-openai/src/completion_chat_bridge.rs"
+    - "crates/betterlite-openai/src/completion_chat_bridge/**"
     - crates/betterlite-config/src/sections/deployment_request_params.rs
     - crates/betterlite-config/src/sections/deployment_request_params/**
     - crates/betterlite-server/src/routes/completions.rs
