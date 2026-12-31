@@ -441,7 +441,7 @@ async fn blocking_failure_leaves_the_route_nothing_to_log() {
     assert_eq!(updated.get("litellm_session_id"), Some(&Json::Null));
     assert_eq!(delivered.sync.lock().unwrap().len(), 1);
     assert_eq!(
-        delivered.asynchronous.lock().unwrap()[0].trace_id,
+        delivered.asynchronous.lock().unwrap()[0].payload.trace_id,
         "caller-trace"
     );
     assert_eq!(seen.call_ids(), vec![Some("state-call".to_owned())]);
@@ -649,7 +649,7 @@ async fn the_metadata_step_counts_with_the_slot_chat_calls_counter() {
 #[derive(Default)]
 pub(crate) struct Delivery {
     pub(crate) sync: Mutex<Vec<String>>,
-    pub(crate) asynchronous: Mutex<Vec<Arc<StandardLoggingPayload>>>,
+    pub(crate) asynchronous: Mutex<Vec<Arc<LoggerEvent>>>,
 }
 
 #[async_trait]
@@ -670,7 +670,7 @@ impl CallbackLogger for Delivery {
         self.asynchronous
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(Arc::clone(&event.payload));
+            .push(event);
         Ok(())
     }
 }
@@ -720,9 +720,10 @@ async fn async_failure_delivers_only_prepared_async_event() {
     assert_eq!(body.get("temperature"), Some(&temp));
     assert!(seen.sync.lock().unwrap().is_empty());
     let events = seen.asynchronous.lock().unwrap();
-    let [failed] = events.as_slice() else {
+    let [event] = events.as_slice() else {
         panic!("one asynchronous event is expected");
     };
+    let failed = &event.payload;
     assert_eq!(failed.custom_llm_provider.as_deref(), Some("openai"));
     assert_eq!(failed.trace_id, "caller-session");
     assert_eq!(failed.model_parameters.get("temperature"), Some(&temp));
@@ -956,7 +957,7 @@ async fn failure_callback_masks_the_provider_resolved_base() {
     let chat = target(&state);
     chat.call(request, Some(&handle)).await.unwrap_err();
     let events = seen.asynchronous.lock().unwrap();
-    let failed = &events[0];
+    let failed = &events[0].payload;
     assert_eq!(failed.api_base, format!("{base}*****"));
     let payload = serde_json::to_string(failed.as_ref()).unwrap();
     assert!(!payload.contains("hidden1234"));

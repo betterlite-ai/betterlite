@@ -209,7 +209,7 @@ fn stamp_masks_a_query_key_without_a_picked_deployment(#[case] call_type: Option
 #[case::text_completion("atext_completion", Some("acompletion"))]
 #[case::chat("acompletion", Some("acompletion"))]
 #[case::responses("aresponses", Some("aresponses"))]
-#[case::transcription("atranscription", Some("atranscription"))]
+#[case::transcription("atranscription", None)]
 #[case::generate_content("agenerate_content", Some("agenerate_content"))]
 #[case::generate_stream("agenerate_content_stream", Some("agenerate_content_stream"))]
 #[case::passthrough("allm_passthrough_route", Some("allm_passthrough_route"))]
@@ -219,6 +219,7 @@ fn stamp_masks_a_query_key_without_a_picked_deployment(#[case] call_type: Option
 #[case::image_generation("aimage_generation", None)]
 #[case::rerank("arerank", None)]
 #[case::file_delete("afile_delete", None)]
+#[case::translated_completion("aadapter_completion", Some("acompletion"))]
 fn stamp_marks_the_async_call_types(#[case] call_type: &str, #[case] flag: Option<&str>) {
     let (attempts, _) = recording(&state_for(&empty_config()));
     let handle = logging(0.0);
@@ -399,10 +400,10 @@ fn stamp_syncs_the_stream_flag_and_user(
 
 // responses/main.py hands the logger the router's litellm_metadata, so the failure counters read the picked deployment
 #[rstest]
-#[case::responses("aresponses", "routed")]
-#[case::blocking_responses("responses", "routed")]
-#[case::embedding("aembedding", "caller")]
-fn responses_log_the_routers_metadata(#[case] call_type: &str, #[case] group: &str) {
+#[case::responses("aresponses", "litellm_metadata")]
+#[case::blocking_responses("responses", "litellm_metadata")]
+#[case::embedding("aembedding", "metadata")]
+fn responses_log_the_routers_metadata(#[case] call_type: &str, #[case] bucket: &str) {
     let (attempts, _) = recording(&state_for(&empty_config()));
     let handle = logging(0.0);
     let sent = request(
@@ -410,12 +411,22 @@ fn responses_log_the_routers_metadata(#[case] call_type: &str, #[case] group: &s
     );
     attempts.stamp(&handle, &sent, Some(call_type)).unwrap();
     let state = handle.state.lock().unwrap();
-    let Some(Json::Object(metadata)) = state.litellm_params.get("metadata") else {
-        panic!("the attempt's metadata is not written");
-    };
-    assert_eq!(metadata.get("model_group"), Some(&text(group)));
+    assert_eq!(state.litellm_params.get("metadata"), sent.get(bucket));
     let routed = state.litellm_params.get("litellm_metadata");
     assert_eq!(routed, sent.get("litellm_metadata"));
+}
+
+#[rstest]
+#[case::create("avector_store_create")]
+#[case::update("avector_store_update")]
+#[case::responses("aresponses")]
+fn provider_metadata_alone_never_supplies_the_logged_key_alias(#[case] call_type: &str) {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let sent = request(r#"{"metadata":{"user_api_key_alias":"provider"}}"#);
+    attempts.stamp(&handle, &sent, Some(call_type)).unwrap();
+    let state = handle.state.lock().unwrap();
+    assert_eq!(state.litellm_params.get("metadata"), Some(&Json::Null));
 }
 
 #[tokio::test]
