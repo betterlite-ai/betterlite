@@ -10,17 +10,25 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::fine_tuning_create::FineTuningCreateError;
+use betterlite_error::error::retry_policy::RetryFamily;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_provider::api::fine_tuning_dispatch::error::{
+    FineTuningDispatchError, ResponseOrigin,
+};
+use betterlite_provider::api::fine_tuning_dispatch::failure::TuningFailure;
 use betterlite_sdk::call_wrapper::ports::IdSource;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use rstest::rstest;
 
 use super::executors::executors;
+use super::executors::failure::ServiceFailure;
+use super::raised::Raised;
 use super::resolved::{RouterTuning, executor, split_outcome};
 use crate::api::batch_create_route::answer::split_answer;
 use crate::api::fine_tuning_cancel::ports::{CancelError, ResolvedModelExecutor as _};
@@ -531,4 +539,108 @@ async fn router_list_preserves_provider_headers_for_retry() {
         upstream.finish().unwrap().line,
         "GET /v1/fine_tuning/jobs HTTP/1.1"
     );
+}
+
+#[tokio::test]
+async fn router_422_does_not_take_bad_request_retries() {
+    let body = r#"{"error":{"message":"invalid dataset"}}"#;
+    let first = serve(
+        reply("422 Unprocessable Entity", &JSON_HEADERS, body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let second = serve(reply("200 OK", &JSON_HEADERS, JOB), Duration::ZERO).unwrap();
+    let config = format!(
+        "{}  retry_policy:\n    BadRequestErrorRetries: 1\n",
+        group_config(first.address, second.address)
+    );
+    let tuning = executor(&installed(&config)).unwrap();
+    let Err(error) = tuning.create(&create_data(), FILE_ID).await else {
+        panic!("a rejected dataset must not be retried");
+    };
+    let (class, message, status) = failure(error);
+    assert_eq!(class, "UnprocessableEntityError");
+    assert_eq!(status, Some(422));
+    assert!(message.contains("invalid dataset"), "{message}");
+    assert_eq!(
+        first.finish().unwrap().line,
+        "POST /v1/fine_tuning/jobs HTTP/1.1"
+    );
+    assert!(matches!(second.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::bad_request("400 Bad Request", "400")]
+#[case::unprocessable("422 Unprocessable Entity", "422")]
+#[tokio::test]
+async fn router_rejection_keeps_the_training_file_param(#[case] status: &str, #[case] code: &str) {
+    let body = r#"{"error":{"message":"bad file","type":"invalid_request_error","param":"training_file","code":"invalid_file"}}"#;
+    let upstream = serve(reply(status, &JSON_HEADERS, body), Duration::ZERO).unwrap();
+    let state = installed(&group_config(upstream.address, upstream.address));
+    let tuning = executor(&state).unwrap();
+    let Err(TuningError::Proxy(error)) = tuning.create(&create_data(), FILE_ID).await else {
+        panic!("the provider rejection must reach the proxy");
+    };
+    let answer = error.to_body();
+    assert_eq!(answer.param.as_deref(), Some("training_file"));
+    assert_eq!(answer.code, code);
+    assert!(answer.message.contains("bad file"));
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/fine_tuning/jobs HTTP/1.1"
+    );
+}
+
+#[rstest]
+#[case::redirect(300)]
+#[case::bad_request(400)]
+#[case::unavailable(503)]
+fn router_vertex_http_errors_have_no_sdk_retry_family(#[case] status: u16) {
+    let dispatch = FineTuningDispatchError::Provider {
+        origin: ResponseOrigin::Vertex,
+        status,
+        body: serde_json::from_str(r#"{"error":{"message":"rejected"}}"#).unwrap(),
+        headers: BTreeMap::new(),
+    };
+    let tuning = TuningFailure::Create(FineTuningCreateError::Dispatch(dispatch));
+    let error = ServiceFailure::Tuning(tuning).generic("vertex_ai");
+    assert_eq!(RetryFamily::from(&error.class()), RetryFamily::None);
+    let (class, message, code) = failure(TuningError::from(Raised::from(error)));
+    assert_eq!(class, "APIError");
+    assert_eq!(code, Some(status));
+    assert!(message.contains("rejected"));
+}
+
+#[rstest]
+#[case::timeout(r#"{"custom_llm_provider":"openai","timeout":"invalid"}"#, "timeout")]
+#[case::url(
+    r#"{"custom_llm_provider":"openai","api_base":"bad-url","api_key":"sk-a"}"#,
+    "URL"
+)]
+#[tokio::test]
+async fn router_local_errors_have_no_provider_response(#[case] args: &str, #[case] reason: &str) {
+    let state = installed("model_list: []\n");
+    let error = list_failure(&state, args).await;
+    let (class, message, status) = failure(TuningError::from(Raised::from(error)));
+    assert_eq!(class, "Exception");
+    assert_eq!(status, None);
+    assert!(message.contains(reason), "{message}");
+}
+
+#[rstest]
+#[case::absent(r#"{"error":{"message":"bad job","param":"None"}}"#)]
+#[case::null(r#"{"error":{"message":"bad job","param":null}}"#)]
+fn router_missing_param_keeps_the_raised_class(#[case] body: &str) {
+    let dispatch = FineTuningDispatchError::Provider {
+        origin: ResponseOrigin::Sdk,
+        status: 400,
+        body: serde_json::from_str(body).unwrap(),
+        headers: BTreeMap::new(),
+    };
+    let tuning = TuningFailure::Create(FineTuningCreateError::Dispatch(dispatch));
+    let raised = Raised::from(ServiceFailure::Tuning(tuning).generic("openai"));
+    let (class, message, code) = failure(TuningError::from(raised));
+    assert_eq!(class, "BadRequestError");
+    assert_eq!(message, "bad job");
+    assert_eq!(code, Some(400));
 }

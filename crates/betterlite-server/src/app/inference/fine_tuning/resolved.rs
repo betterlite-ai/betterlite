@@ -63,6 +63,7 @@ pub(super) fn split_outcome(
             class: EXCEPTION,
             message: format!("the router answered {name} without a JSON body"),
             status: None,
+            param: None,
         });
     };
     split_answer(answer).map_err(Raised::from)
@@ -85,6 +86,7 @@ impl RouterTuning {
                 class: EXCEPTION,
                 message: error.to_string(),
                 status: None,
+                param: None,
             })?;
         let request = GenericRequest {
             call_type: String::from(name),

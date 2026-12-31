@@ -1,8 +1,11 @@
+use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
-use betterlite_error::facts::{ProviderErrorFacts, ResponseFacts};
-use betterlite_error::status::status_error_class;
+use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::openai::body::OpenaiErrorBody;
+use betterlite_error::openai::{OpenaiExceptionInput, map_openai_sdk_status};
 use betterlite_provider::api::fine_tuning_dispatch::failure::{
-    FailureView, TuningFailure, failure_view,
+    ClassResponse, FailureView, TuningFailure, failure_view,
 };
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -12,7 +15,7 @@ use crate::api::proxy_endpoint_support::CaughtException;
 
 // What a fine-tuning executor's own steps raised, before the router reads it as an exception.
 #[derive(Debug, Error)]
-pub(super) enum ServiceFailure {
+pub(crate) enum ServiceFailure {
     #[error("{message}")]
     Arguments { message: String },
     #[error("the list argument {name} is invalid: {source}")]
@@ -28,8 +31,7 @@ pub(super) enum ServiceFailure {
 }
 
 impl ServiceFailure {
-    // a provider answer becomes the class exception_type maps its status to, so the router retries a 500 and the route keeps a 404; any other failure is a bare Exception
-    pub(super) fn generic(&self, provider: &str) -> GenericError {
+    pub(crate) fn generic(&self, provider: &str) -> GenericError {
         let Self::Tuning(failure) = self else {
             return GenericError::from(plain_error(&self.to_string()));
         };
@@ -37,31 +39,54 @@ impl ServiceFailure {
             FailureView::Class(raised) => raised,
             FailureView::ValueError(message) => return GenericError::from(plain_error(&message)),
         };
-        let facts = ProviderErrorFacts {
-            status_code: raised.status,
-            status_code_is_synthesized: false,
-            message: None,
-            body: None,
-            headers: None,
-            // BadRequestError takes the real 4xx status only when its response carries a request.
-            response: ResponseFacts::base_llm_exception(raised.status),
-            litellm_response_headers: None,
-            request: None,
+        let (Some(status), Some(response)) = (raised.status, raised.response) else {
+            return GenericError::from(plain_error(&raised.message));
         };
-        let class = status_error_class(
-            &facts,
-            &raised.message,
-            provider,
-            None,
-            Some(provider.to_owned()),
-        )
-        .unwrap_or_else(|| plain_error(&raised.message));
-        let error = GenericError::from(class);
-        if let Some(response) = raised.response {
-            return error.with_response_headers(response.headers.into_iter().collect());
-        }
-        error
+        let class = provider_class(provider, status, raised.class, raised.message, &response);
+        GenericError::from(class).with_response_headers(response.headers.into_iter().collect())
     }
+}
+
+fn provider_class(
+    provider: &str,
+    status: u16,
+    name: &str,
+    message: String,
+    response: &ClassResponse,
+) -> ErrorClass {
+    let fields = response.sdk_fields();
+    let kind = fields.and_then(|data| text_of(data, "type"));
+    let param = fields.and_then(|data| text_of(data, "param"));
+    let code = fields.and_then(|data| text_of(data, "code"));
+    if name == "APIError" {
+        // Vertex's HTTPStatusError has a status but no OpenAI retry family.
+        let context = ErrorContext {
+            message,
+            provider: Some(provider.to_owned()),
+            model: None,
+            max_retries: None,
+            num_retries: None,
+            body_type: kind,
+            body_param: param,
+            body_code: code,
+        };
+        return ErrorClass::Api(Box::new(ApiDetails { status, context }));
+    }
+    map_openai_sdk_status(&OpenaiExceptionInput {
+        model: response.model.clone().unwrap_or_default(),
+        custom_llm_provider: provider.to_owned(),
+        error_str: message,
+        status_code: Some(status),
+        status_code_is_synthesized: false,
+        message: None,
+        body: Some(OpenaiErrorBody {
+            kind,
+            param,
+            code,
+            message: None,
+            error: None,
+        }),
+    })
 }
 
 // the route's builders refuse the merged arguments with the validation text pydantic would raise
