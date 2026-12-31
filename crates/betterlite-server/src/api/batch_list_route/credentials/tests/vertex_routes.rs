@@ -392,6 +392,7 @@ async fn live_batch_targets_concurrent() {
 #[tokio::test]
 async fn live_batch_provider_swap() {
     let retired = serve(page("retired-project", "841"), Duration::ZERO).unwrap();
+    let decoy = serve(page("decoy-project", "842"), Duration::ZERO).unwrap();
     let config = account(CREDENTIALS, "NAMED", "named");
     let base = format!("http://{}", retired.address);
     let fields = "vertex_project: retired-project, vertex_credentials: 'RETIRED'";
@@ -400,8 +401,13 @@ async fn live_batch_provider_swap() {
         "RETIRED",
         "retired",
     );
+    // an OpenAI startup row of another id sits first, so only an exact id and provider match may answer
+    let other = format!(
+        "  - {{model_name: other, litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-other}}, model_info: {{id: other-id}}}}\n",
+        decoy.address
+    );
     let server = boot(&Scenario {
-        config: format!("{config}{shift}"),
+        config: format!("{config}{other}{shift}"),
         env: BTreeMap::new(),
     });
     let gateway = router(Arc::clone(&server), Router::new(), Router::new());
@@ -413,4 +419,6 @@ async fn live_batch_provider_swap() {
     assert!(body.contains(r#""data":[]"#), "{body}");
     let unused = finish_upstream(retired).await;
     assert!(matches!(unused, Err(FixtureError::NoRequest)));
+    let untouched = finish_upstream(decoy).await;
+    assert!(matches!(untouched, Err(FixtureError::NoRequest)));
 }

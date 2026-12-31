@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::iter::once;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
@@ -226,15 +227,18 @@ async fn live_file_twin_id() {
         asked,
     } = mount(CONFIG);
     let router = install(&server);
-    // another group pushes the same explicit id later, so the id map now names its row
-    let mut catalog = router.catalog_snapshot();
-    let mut twin = catalog.models[catalog.id_index["1"]].clone();
+    // another group holds the same explicit id before and after it, so neither the id map nor the first id match names its row
+    let live = router.catalog_snapshot();
+    let mut twin = live.models[live.id_index["1"]].clone();
     "west".clone_into(&mut twin.model_name);
     let name = Json::Text("new".to_owned());
     twin.litellm_params
         .insert("litellm_credential_name".to_owned(), name);
-    Arc::make_mut(&mut catalog).push(twin);
-    *router.catalog.write().unwrap() = catalog;
+    let mut catalog = DeploymentCatalog::default();
+    for row in once(&twin).chain(&live.models).chain(once(&twin)) {
+        catalog.push(row.clone());
+    }
+    *router.catalog.write().unwrap() = Arc::new(catalog);
     let old = "gs://old-bucket/litellm-vertex-files/f?model=north";
     let (_, minted) = metadata(&routes, old).await;
     let signed = vec![(Some("old.json".to_owned()), Some("old-project".to_owned()))];
