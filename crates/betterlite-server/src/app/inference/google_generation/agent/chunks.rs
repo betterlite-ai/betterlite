@@ -34,6 +34,18 @@ pub(super) fn chunk(
     }
 }
 
+pub(super) const fn delta(role: Option<String>, content: Option<String>) -> Delta {
+    Delta {
+        role,
+        content,
+        refusal: None,
+        tool_calls: None,
+        function_call: None,
+        reasoning_content: None,
+        thinking_blocks: None,
+    }
+}
+
 // A2AModelResponseIterator over the SSE body: an event with text or a finish becomes one chunk, and a read or JSON-RPC error ends the stream
 pub(super) fn agent_chunks(body: BodyStream, id: String, name: &str) -> BoxStream<'static, Chunk> {
     let created = u64::try_from(Timestamp::now().as_second()).unwrap_or(0);
@@ -64,12 +76,14 @@ pub(super) fn agent_chunks(body: BodyStream, id: String, name: &str) -> BoxStrea
             .ok()
             .filter(|parsed_piece| parsed_piece.is_finished || !parsed_piece.text.is_empty());
         ready(piece.map(|kept| {
-            let delta = Delta {
-                content: Some(kept.text),
-                ..Delta::default()
-            };
             let finish = kept.is_finished.then_some(kept.finish_reason);
-            chunk(id.clone(), created, model.clone(), delta, finish)
+            chunk(
+                id.clone(),
+                created,
+                model.clone(),
+                delta(None, Some(kept.text)),
+                finish,
+            )
         }))
     })
     .boxed()

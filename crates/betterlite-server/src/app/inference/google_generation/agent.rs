@@ -15,7 +15,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_header
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::compatible_wire::header_map;
-use betterlite_openai::stream::chunk::{Chunk, Delta};
+use betterlite_openai::stream::chunk::Chunk;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
 use betterlite_provider::a2a_chat::auth::EntraResolver;
@@ -38,7 +38,7 @@ use secrecy::SecretString;
 use serde::Serialize;
 use url::Url;
 
-use self::chunks::{agent_chunks, chunk};
+use self::chunks::{agent_chunks, chunk, delta};
 use self::failure::A2aCallError;
 use crate::app::agents::services::a2a_lookup::RegistryA2aLookup;
 
@@ -189,17 +189,20 @@ struct Completed<'reply> {
 fn one_chunk(response: ChatResponse) -> CompletionOutput {
     let usage = Some(response.usage.clone());
     let first = response.choices.into_iter().next();
-    let delta = Delta {
-        role: Some("assistant".to_owned()),
-        content: first
-            .as_ref()
-            .and_then(|choice| choice.message.content.clone()),
-        ..Delta::default()
-    };
+    let content = first
+        .as_ref()
+        .and_then(|choice| choice.message.content.clone());
+    let role = Some("assistant".to_owned());
     let finish = first.and_then(|choice| choice.finish_reason);
     let piece = Chunk {
         usage,
-        ..chunk(response.id, response.created, response.model, delta, finish)
+        ..chunk(
+            response.id,
+            response.created,
+            response.model,
+            delta(role, content),
+            finish,
+        )
     };
     CompletionOutput::Stream(stream::iter([piece]).boxed())
 }
