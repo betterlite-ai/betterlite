@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use axum::response::Response;
-use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
+use betterlite_core::api::file_credentials::hints::ModelHints;
 use betterlite_core::api::file_credentials::routing::{
     ModelGrant, RoutingRequest, handle_model_based_routing,
 };
@@ -24,7 +24,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::errors;
 use super::flow::{self, Failure, Flow, Start};
-use super::ports::{FileReadFailure, FileReadState, Operation, ReadCall};
+use super::ports::{FileReadFailure, Operation, ReadCall};
 use super::request::{self, Query};
 use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
@@ -77,12 +77,7 @@ where
     Catalog: CredentialCatalog + Send + Sync + 'static,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
-    // Managed-ID errors take precedence over body parsing and provider selection.
-    validate_managed_file(flow.state, flow.principal, file_id).await?;
-    flow.absorb().await?;
-    flow.pre_call(RouteType::FileRetrieve).await?;
-
-    let hints = request::model_hints(query, &flow.parts.headers, &flow.data);
+    let hints = prepare_retrieve(flow, file_id, query).await?;
     let catalog = flow.state.catalog.as_deref();
     let private = catalog.and_then(CredentialSource::for_metadata);
     let source = private.as_ref().or(catalog);
@@ -124,24 +119,28 @@ where
         .await
 }
 
-async fn validate_managed_file<Catalog, Grants>(
-    state: &FileReadState<Catalog, Grants>,
-    principal: &Principal,
+async fn prepare_retrieve<Catalog, Grants>(
+    flow: &mut Flow<'_, Catalog, Grants>,
     file_id: &str,
-) -> Result<(), Failure>
+    query: &Query,
+) -> Result<ModelHints, Failure>
 where
     Catalog: Send + Sync,
     Grants: Send + Sync,
 {
+    // Managed-ID errors take precedence over body parsing and provider selection.
     managed::validate_managed_id(
-        state.require_managed_files,
+        flow.state.require_managed_files,
         Some(file_id),
         ResourceKind::File,
-        state.managed_files.as_deref(),
-        principal,
+        flow.state.managed_files.as_deref(),
+        flow.principal,
     )
     .await
-    .map_err(|error| Failure::Refused(errors::managed(&error)))
+    .map_err(|error| Failure::Refused(errors::managed(&error)))?;
+    flow.absorb().await?;
+    flow.pre_call(RouteType::FileRetrieve).await?;
+    Ok(request::model_hints(query, &flow.parts.headers, &flow.data))
 }
 
 async fn model_read<Catalog, Grants>(
