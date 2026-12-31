@@ -81,12 +81,11 @@ async fn plan_value(environment: &BTreeMap<String, String>, now: i64, case: &Pla
     };
     let supplied = case.file.present.then_some(&file);
     let litellm_params = fixture::params(case.api_base.as_deref(), case.api_key.as_deref());
-    upload_plan(&config, supplied, &litellm_params)
-        .await
-        .map_or_else(
-            |_| json!({"raised": true}),
-            |plan| json!({"plan": plan_view(&plan)}),
-        )
+    let result = upload_plan(&config, supplied, &litellm_params).await;
+    result.map_or_else(
+        |_| json!({"raised": true}),
+        |plan| json!({"plan": plan_view(&plan)}),
+    )
 }
 
 fn plan_view(plan: &TwoStepFileUploadConfig) -> Value {

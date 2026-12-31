@@ -71,17 +71,16 @@ async fn headers_value(
     mut headers: BTreeMap<String, String>,
 ) -> Value {
     let mut params = Object::new();
-    validate_environment(input, &mut headers, &mut params)
-        .await
-        .map_or_else(
-            |error| error_value(&error),
-            |()| {
-                json!({
-                    "headers": headers,
-                    "stored": params.get(STORED_MODEL_FIELD),
-                })
-            },
-        )
+    let validation = validate_environment(input, &mut headers, &mut params).await;
+    validation.map_or_else(
+        |error| error_value(&error),
+        |()| {
+            json!({
+                "headers": headers,
+                "stored": params.get(STORED_MODEL_FIELD),
+            })
+        },
+    )
 }
 
 async fn probe(

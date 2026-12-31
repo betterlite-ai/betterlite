@@ -112,10 +112,8 @@ fn output(result: Result<Option<SecretValue>, SecretLookupError>) -> Value {
 
 pub(crate) struct Op;
 
-impl Helper for Op {
-    type Input = Input;
-
-    fn run(input: &Self::Input) -> HelperResult {
+impl Op {
+    async fn read(input: &Input) -> Result<Option<SecretValue>, SecretLookupError> {
         let lookup = SecretLookup {
             manager: Arc::default(),
             oidc_http: Arc::new(NoOidcHttp),
@@ -124,6 +122,40 @@ impl Helper for Op {
             oidc_cache: OidcTokenCache::default(),
         };
         let fallback = input.default_value.as_ref();
+        match input.function {
+            Function::GetSecret => {
+                lookup
+                    .get_secret(
+                        &input.environment,
+                        &input.secret_name,
+                        fallback.map(DefaultValue::to_secret_value),
+                    )
+                    .await
+            }
+            Function::Str => lookup
+                .get_secret_str(
+                    &input.environment,
+                    &input.secret_name,
+                    fallback.map(DefaultValue::to_secret_value),
+                )
+                .await
+                .map(|value| value.map(SecretValue::Text)),
+            Function::Bool => lookup
+                .get_secret_bool(
+                    &input.environment,
+                    &input.secret_name,
+                    fallback.and_then(DefaultValue::as_bool),
+                )
+                .await
+                .map(|value| value.map(SecretValue::Bool)),
+        }
+    }
+}
+
+impl Helper for Op {
+    type Input = Input;
+
+    fn run(input: &Self::Input) -> HelperResult {
         let runtime = Builder::new_current_thread().build().map_err(|error| {
             Box::new(HelperError {
                 class: "RuntimeError".to_owned(),
@@ -134,35 +166,6 @@ impl Helper for Op {
                 message: error.to_string(),
             })
         })?;
-        let result = runtime.block_on(async {
-            match input.function {
-                Function::GetSecret => {
-                    lookup
-                        .get_secret(
-                            &input.environment,
-                            &input.secret_name,
-                            fallback.map(DefaultValue::to_secret_value),
-                        )
-                        .await
-                }
-                Function::Str => lookup
-                    .get_secret_str(
-                        &input.environment,
-                        &input.secret_name,
-                        fallback.map(DefaultValue::to_secret_value),
-                    )
-                    .await
-                    .map(|value| value.map(SecretValue::Text)),
-                Function::Bool => lookup
-                    .get_secret_bool(
-                        &input.environment,
-                        &input.secret_name,
-                        fallback.and_then(DefaultValue::as_bool),
-                    )
-                    .await
-                    .map(|value| value.map(SecretValue::Bool)),
-            }
-        });
-        Ok(output(result))
+        Ok(output(runtime.block_on(Self::read(input))))
     }
 }
