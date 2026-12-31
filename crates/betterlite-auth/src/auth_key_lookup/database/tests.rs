@@ -170,19 +170,23 @@ async fn writer_pinned_read_finds_the_key() {
     assert_eq!(view.token.user_id.as_deref(), Some(USER_ID));
 }
 
+async fn seed_redirect(database: &Database, old: &str, live: &str) {
+    database.execute(INSERT_KEY, &[&live, &USER_ID]).await;
+    let revoke_at = Utc::now()
+        .naive_utc()
+        .checked_add_signed(TimeDelta::try_hours(1).expect("an hour"))
+        .expect("the revocation time fits");
+    database
+        .execute(INSERT_DEPRECATED, &[&"dep-source", &old, &live, &revoke_at])
+        .await;
+}
+
 #[tokio::test]
 async fn grace_hits_survive_the_deprecated_row() {
     let database = database().await;
     let live = hash_token(LIVE_KEY);
-    database.execute(INSERT_KEY, &[&live, &USER_ID]).await;
     let old = hash_token(OLD_KEY);
-    let revoke_at = Utc::now().naive_utc() + TimeDelta::try_hours(1).expect("an hour");
-    database
-        .execute(
-            INSERT_DEPRECATED,
-            &[&"dep-source", &old.as_str(), &live.as_str(), &revoke_at],
-        )
-        .await;
+    seed_redirect(&database, &old, &live).await;
     let source = key_source(&database, cache());
     let first = source
         .read_key(&old, false, None)
@@ -204,18 +208,54 @@ async fn grace_hits_survive_the_deprecated_row() {
     assert!(missing.is_none());
 }
 
-#[tokio::test]
-async fn key_source_reads_the_replica_and_check_db_only_reads_the_writer() {
+async fn key_databases() -> (Database, Database, RoutedStores) {
     let writer = database().await;
     let reader = database().await;
-    let hashed = hash_token(LIVE_KEY);
-    writer.execute(INSERT_KEY, &[&hashed, &"writer-user"]).await;
-    reader.execute(INSERT_KEY, &[&hashed, &"reader-user"]).await;
     let stores = RoutedStores {
         writer: store_of(&writer),
         reader: store_of(&reader),
         availability: Arc::new(Availability::default()),
     };
+    (writer, reader, stores)
+}
+
+#[tokio::test]
+async fn deprecated_key_and_active_token_follow_the_same_route() {
+    let (writer, reader, stores) = key_databases().await;
+    let old = hash_token(OLD_KEY);
+    let primary = hash_token("sk-primary-live");
+    let replica = hash_token("sk-replica-live");
+    seed_redirect(&writer, &old, &primary).await;
+    seed_redirect(&reader, &old, &replica).await;
+    let source = source_over(stores.clone(), cache());
+    let routed = source.read_key(&old, false, None).await.unwrap().unwrap();
+    assert_eq!(
+        routed.token.token.unwrap().expose_secret(),
+        replica.as_str()
+    );
+    let pinned = source.read_key(&old, true, None).await.unwrap().unwrap();
+    assert_eq!(
+        pinned.token.token.unwrap().expose_secret(),
+        primary.as_str()
+    );
+    stores
+        .availability
+        .reader_unavailable
+        .store(true, Ordering::SeqCst);
+    let fresh = source_over(stores, cache());
+    let fallback = fresh.read_key(&old, false, None).await.unwrap().unwrap();
+    assert_eq!(
+        fallback.token.token.unwrap().expose_secret(),
+        primary.as_str()
+    );
+}
+
+#[tokio::test]
+async fn key_source_reads_the_replica_and_check_db_only_reads_the_writer() {
+    let (writer, reader, stores) = key_databases().await;
+    let hashed = hash_token(LIVE_KEY);
+    writer.execute(INSERT_KEY, &[&hashed, &"writer-user"]).await;
+    reader.execute(INSERT_KEY, &[&hashed, &"reader-user"]).await;
     let source = source_over(stores.clone(), cache());
     let routed = source.read_key(&hashed, false, None).await.unwrap();
     assert_eq!(
