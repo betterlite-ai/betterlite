@@ -8,7 +8,7 @@ use secrecy::SecretString;
 use super::run;
 use super::support::{Fixture, call_of, json, mapping_with};
 use crate::completion_call::request::chat_body;
-use crate::completion_request::call::PreparedOptionalParams;
+use crate::completion_request::call::{PreparedCall, PreparedOptionalParams, SealedCredential};
 use crate::completion_request::error::CompletionRequestError;
 
 fn prepared(provider: &'static str, kwargs: &str) -> Fixture {
@@ -103,15 +103,99 @@ fn standard_names_are_not_searched_for_credentials() {
     assert_eq!(options.body_params().unwrap(), before);
 }
 
-#[test]
-fn credential_without_its_place_is_an_error() {
+fn sealed_options(text: &str) -> serde_json::Result<PreparedOptionalParams> {
+    let mut options = PreparedOptionalParams {
+        params: params(text),
+        credentials: Vec::new(),
+        dropped_fields: Vec::new(),
+    };
+    options.seal_credentials()?;
+    Ok(options)
+}
+
+#[rstest]
+#[case::filled_placeholder(r#"["top_k"]"#)]
+#[case::missing_field(r#"["gone"]"#)]
+#[case::missing_item(r#"["extra_body","items","3"]"#)]
+#[case::scalar_parent(r#"["top_k","inner"]"#)]
+#[case::empty_path("[]")]
+fn credential_without_its_place_is_an_error(#[case] path: &str) {
     let options = PreparedOptionalParams {
-        params: params(r#"{"top_k":10}"#),
-        credentials: vec![SecretString::from(r#""s3cr3t""#)],
+        params: params(r#"{"top_k":10,"extra_body":{"items":[null]}}"#),
+        credentials: vec![SealedCredential {
+            path: serde_json::from_str(path).unwrap(),
+            value: SecretString::from(r#""s3cr3t""#),
+        }],
         dropped_fields: Vec::new(),
     };
     let error = options.body_params().unwrap_err();
     assert_eq!(error.to_string(), "a sealed credential lost its place");
+}
+
+#[test]
+fn reordered_credentials_return_to_their_own_fields() {
+    let text = r#"{"extra_body":{"a_token":"one","b_token":"two","items":[{"secret":"three"}]}}"#;
+    let mut options = sealed_options(text).unwrap();
+    let Some(JsonValue::Object(body)) = options.params.get_mut("extra_body") else {
+        panic!("extra_body stays an object");
+    };
+    body.reverse();
+    let restored = options.body_params().unwrap();
+    let Some(JsonValue::Object(fields)) = restored.get("extra_body") else {
+        panic!("extra_body stays an object");
+    };
+    assert_eq!(
+        fields.get("a_token"),
+        Some(&JsonValue::Text(String::from("one")))
+    );
+    assert_eq!(
+        fields.get("b_token"),
+        Some(&JsonValue::Text(String::from("two")))
+    );
+    assert_eq!(restored, params(text));
+}
+
+#[test]
+fn mcp_tool_credentials_stay_sealed_until_the_body() {
+    let tools = r#"[{"type":"mcp","server_label":"s","headers":{"Authorization":"Bearer s3cr3t"}},{"type":"function","function":{"name":"f","parameters":{"properties":{"password":{"type":"string"}}}}}]"#;
+    let shown = r#"[{"type":"mcp","server_label":"s","headers":{"Authorization":null}},{"type":"function","function":{"name":"f","parameters":{"properties":{"password":{"type":"string"}}}}}]"#;
+    let mut call = PreparedCall::default();
+    call.options.params = params(&format!(r#"{{"tools":{tools}}}"#));
+    call.options.seal_credentials().unwrap();
+    assert_eq!(
+        call.options.params,
+        params(&format!(r#"{{"tools":{shown}}}"#))
+    );
+    let printed = format!("{:?} {call:?}", call.options.params);
+    assert!(!printed.contains("s3cr3t"), "{printed}");
+    let body = json(&String::from_utf8(chat_body(&call).unwrap()).unwrap());
+    let Json::Object(fields) = &body else {
+        panic!("the chat body is an object");
+    };
+    assert_eq!(fields.get("tools"), Some(&json(tools)));
+}
+
+#[tokio::test]
+async fn watsonx_apikey_stays_sealed_until_the_body() {
+    let call = call_of(
+        run(&prepared("watsonx", r#"{"top_k":10,"apikey":"s3cr3t"}"#))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(call.options.params.get("apikey"), Some(&JsonValue::Null));
+    let printed = format!("{:?} {call:?}", call.options);
+    assert!(!printed.contains("s3cr3t"), "{printed}");
+    let body = String::from_utf8(chat_body(&call).unwrap()).unwrap();
+    assert!(body.contains(r#""apikey":"s3cr3t""#), "{body}");
+}
+
+#[rstest]
+#[case::at_the_limit(99_999, true)]
+#[case::over_the_limit(100_000, false)]
+fn credential_search_is_bounded(#[case] items: usize, #[case] accepted: bool) {
+    let list = vec!["0"; items].join(",");
+    let sealed = sealed_options(&format!(r#"{{"guided_choice":[{list}]}}"#));
+    assert_eq!(sealed.is_ok(), accepted);
 }
 
 #[rstest]

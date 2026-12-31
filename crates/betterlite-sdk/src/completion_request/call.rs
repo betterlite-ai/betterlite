@@ -23,69 +23,119 @@ pub struct PreparedTimeoutPhases {
     pub write: Option<f64>,
     pub pool: Option<f64>,
 }
+const MAX_SEARCHED_VALUES: usize = 100_000;
+#[derive(Clone, Debug)]
+pub struct SealedCredential {
+    pub path: Vec<String>,
+    pub value: SecretString,
+}
 #[derive(Clone, Debug, Default)]
 pub struct PreparedOptionalParams {
     pub params: Params,
-    // the JSON text of each provider credential in credential_slots order, while params holds null in its place
-    pub credentials: Vec<SecretString>,
+    // each provider credential's JSON text and path, while params holds null in its place
+    pub credentials: Vec<SealedCredential>,
     pub dropped_fields: Vec<String>,
 }
+struct CredentialSearch {
+    masker: SensitiveDataMasker,
+    path: Vec<String>,
+    found: Vec<(Vec<String>, JsonValue)>,
+    left: usize,
+}
 impl PreparedOptionalParams {
+    // standard names carry schemas and messages, so only provider kwargs, extra_body and MCP tools are searched
     pub fn seal_credentials(&mut self) -> serde_json::Result<()> {
-        for slot in credential_slots(&mut self.params) {
-            let value = replace(slot, JsonValue::Null);
-            self.credentials
-                .push(SecretString::from(serde_json::to_string(&value)?));
+        let mut search = CredentialSearch {
+            masker: SensitiveDataMasker::with_patterns(["apikey"], ["cost"]),
+            path: Vec::new(),
+            found: Vec::new(),
+            left: MAX_SEARCHED_VALUES,
+        };
+        for (name, value) in &mut self.params {
+            if name == "tools" {
+                let JsonValue::Array(tools) = value else {
+                    continue;
+                };
+                for (index, tool) in tools.iter_mut().enumerate() {
+                    if let JsonValue::Object(fields) = tool
+                        && matches!(fields.get("type"), Some(JsonValue::Text(kind)) if kind == "mcp")
+                    {
+                        search.path = vec![name.clone(), index.to_string()];
+                        search.value(tool)?;
+                    }
+                }
+            } else if !DEFAULT_CHAT_COMPLETION_PARAMS
+                .split_whitespace()
+                .any(|known| known == name.as_str())
+            {
+                search.path.clear();
+                search.field(name, value)?;
+            }
+        }
+        for (path, found) in search.found {
+            let value = SecretString::from(serde_json::to_string(&found)?);
+            self.credentials.push(SealedCredential { path, value });
         }
         Ok(())
     }
     pub fn body_params(&self) -> serde_json::Result<Params> {
         let mut params = self.params.clone();
-        let slots = credential_slots(&mut params);
-        if slots.len() != self.credentials.len() {
-            return Err(serde_json::Error::custom(
-                "a sealed credential lost its place",
-            ));
-        }
-        for (slot, credential) in slots.into_iter().zip(&self.credentials) {
-            *slot = serde_json::from_str(credential.expose_secret())?;
+        for credential in &self.credentials {
+            let slot = credential_slot(&mut params, &credential.path)
+                .filter(|slot| matches!(slot, JsonValue::Null))
+                .ok_or_else(|| serde_json::Error::custom("a sealed credential lost its place"))?;
+            *slot = serde_json::from_str(credential.value.expose_secret())?;
         }
         Ok(params)
     }
 }
-// the standard chat names carry schemas and messages, so only provider kwargs and extra_body are searched
-fn credential_slots(params: &mut Params) -> Vec<&mut JsonValue> {
-    let mut slots = Vec::new();
-    let mut searched = params.iter_mut().filter(|(name, _)| {
-        !DEFAULT_CHAT_COMPLETION_PARAMS
-            .split_whitespace()
-            .any(|known| known == name.as_str())
-    });
-    collect_slots(&SensitiveDataMasker::default(), &mut searched, &mut slots);
-    slots
-}
-fn collect_slots<'a>(
-    masker: &SensitiveDataMasker,
-    fields: &mut dyn Iterator<Item = (&'a String, &'a mut JsonValue)>,
-    slots: &mut Vec<&'a mut JsonValue>,
-) {
-    for (name, value) in fields {
-        if masker.is_sensitive_key(name, &[]) {
-            slots.push(value);
-            continue;
+impl CredentialSearch {
+    fn field(&mut self, name: &str, value: &mut JsonValue) -> serde_json::Result<()> {
+        self.path.push(name.to_owned());
+        if self.masker.is_sensitive_key(name, &[]) {
+            let sealed = replace(value, JsonValue::Null);
+            self.found.push((self.path.clone(), sealed));
+        } else {
+            self.value(value)?;
         }
-        match value {
-            JsonValue::Object(inner) => collect_slots(masker, &mut inner.iter_mut(), slots),
+        self.path.pop();
+        Ok(())
+    }
+    fn value(&mut self, node: &mut JsonValue) -> serde_json::Result<()> {
+        self.left = self.left.checked_sub(1).ok_or_else(|| {
+            serde_json::Error::custom("provider parameters hold too many values to search")
+        })?;
+        match node {
+            JsonValue::Object(fields) => {
+                for (name, child) in fields.iter_mut() {
+                    self.field(name, child)?;
+                }
+            }
             JsonValue::Array(items) => {
-                collect_slots(
-                    masker,
-                    &mut items.iter_mut().map(|item| (name, item)),
-                    slots,
-                );
+                for (index, item) in items.iter_mut().enumerate() {
+                    self.path.push(index.to_string());
+                    self.value(item)?;
+                    self.path.pop();
+                }
             }
             JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Text(_) => {}
         }
+        Ok(())
     }
+}
+fn credential_slot<'a>(params: &'a mut Params, path: &[String]) -> Option<&'a mut JsonValue> {
+    let (first, rest) = path.split_first()?;
+    let mut node = params.get_mut(first)?;
+    for step in rest {
+        node = match node {
+            JsonValue::Object(fields) => fields.get_mut(step)?,
+            JsonValue::Array(items) => items.get_mut(step.parse::<usize>().ok()?)?,
+            JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Text(_) => {
+                return None;
+            }
+        };
+    }
+    Some(node)
 }
 #[derive(Clone, Default)]
 pub struct PreparedCall {
