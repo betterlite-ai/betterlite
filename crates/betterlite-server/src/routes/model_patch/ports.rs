@@ -3,7 +3,6 @@ use std::sync::Arc;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::config::ConfigRepository;
-use betterlite_db::resource_repository::credential::CredentialsRepository;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -180,12 +179,7 @@ fn row_stores<'db>(
 #[cfg_attr(test, mutants::skip)]
 fn credential_stores(client: PrismaClient<'_>) -> (PostgresCredentials<'_>, PostgresRename<'_>) {
     (
-        PostgresCredentials {
-            repository: CredentialsRepository::new(
-                Some(client),
-                redis_config_change_publisher::<TableError>(None),
-            ),
-        },
+        PostgresCredentials { client },
         PostgresRename {
             grants: PostgresModelGrants {
                 client: Some(client),
