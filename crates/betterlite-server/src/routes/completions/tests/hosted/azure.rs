@@ -402,6 +402,18 @@ async fn azure_restores_only_unconsumed_temperature(
     "2024-06-01",
     Some("required")
 )]
+#[case::null_uses_deployment(
+    "      api_version: '2024-06-01'\n",
+    r#","api_version":null"#,
+    "2024-06-01",
+    Some("required")
+)]
+#[case::caller_downgrade(
+    "      api_version: '2024-06-01'\n",
+    r#","api_version":"2024-04-01-preview""#,
+    "2024-04-01-preview",
+    None
+)]
 #[case::caller(
     "      api_version: '2024-05-01-preview'\n",
     r#","api_version":"2024-07-01""#,
@@ -414,6 +426,7 @@ async fn azure_base_mapping_uses_resolved_version(
     #[case] caller: &str,
     #[case] version: &str,
     #[case] expected: Option<&str>,
+    #[values("bare", "stepped")] route: &str,
 ) {
     let global = if deployment.is_empty() {
         version
@@ -429,7 +442,7 @@ async fn azure_base_mapping_uses_resolved_version(
     }}"#
     );
     let (result, _test) =
-        text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
+        text_exchange(route, "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
     let line = &result.as_ref().unwrap().line;
     assert!(
         line.contains(&format!("/chat/completions?api-version={version} ")),
