@@ -11,8 +11,10 @@ use betterlite_streaming::streamed_response_assembly::{
 };
 use thiserror::Error;
 
-use super::{Accumulator, JsonObject, Projected, StreamRecord, reported_totals};
+use super::{Accumulator, Json, JsonObject, Projected, StreamRecord, reported_totals};
 use crate::openai_dispatch::Report;
+
+const MEDIA: [&str; 2] = ["audio", "images"];
 
 #[derive(Debug, Error)]
 pub enum ClosingError {
@@ -40,6 +42,24 @@ pub(super) fn single(projected: &mut Projected, terminal: Option<&str>, fresh: b
             choice.finish_reason = Some(map_finish_reason(received).reason.as_str().to_owned());
         }
     }
+}
+
+// LiteLLM's OpenAI media branch keeps only audio and images from a tool-free first delta without content.
+pub(super) fn media_only(projected: &mut Projected) -> bool {
+    let choices = projected.chunk.choices.first_mut();
+    let (Some(first), Some(extra)) = (choices, projected.extensions.first_mut()) else {
+        return false;
+    };
+    let tooled = first.delta.tool_calls.is_some() || first.delta.function_call.is_some();
+    let given = MEDIA
+        .iter()
+        .any(|key| extra.get(*key).is_some_and(|value| *value != Json::Null));
+    let media = given && !tooled;
+    if media && first.delta.content.as_deref().is_none_or(str::is_empty) {
+        first.delta = Delta::default();
+        extra.retain(|key, value| MEDIA.contains(&key.as_str()) && *value != Json::Null);
+    }
+    media
 }
 
 // A stream that ends before any provider chunk still closes with a fresh id and time.

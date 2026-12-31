@@ -424,6 +424,42 @@ fn prepared(before: State, include_usage: bool) -> Accumulator {
     Open,
     &[Choices(STOP), Usage]
 )]
+#[case::indexed_priced_annotations(
+    Open,
+    &[Priced(r#"[{"index":1,"delta":{"annotations":[]},"finish_reason":"length"}]"#)],
+    &[Some(r#"[{"index":1,"delta":{"annotations":[]}}]"#)],
+    Pending("length"),
+    &[Choices(LENGTH), Usage]
+)]
+#[case::earlier_reason_tools(Pending("stop"), &[Choices(TOOLS)], &[Some(TOOLS)], Pending("stop"), &[Choices(STOP)])]
+#[case::earlier_reason_priced_tools(
+    Pending("stop"),
+    &[Priced(TOOLS)],
+    &[None],
+    Pending("stop"),
+    &[Choices(STOP), Usage]
+)]
+#[case::late_priced_images(
+    Stopped("stop"),
+    &[Priced(r#"[{"index":0,"delta":{"role":"assistant","images":[]}}]"#)],
+    &[None],
+    Stopped("stop"),
+    &[Usage]
+)]
+#[case::fresh_images(
+    New,
+    &[Choices(r#"[{"index":0,"delta":{"role":"user","reasoning_content":"","images":[],"annotations":[]}}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"role":"assistant","images":[]}}]"#)],
+    Open,
+    &[Choices(STOP)]
+)]
+#[case::open_tools_with_images(
+    Open,
+    &[Choices(r#"[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t"}],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#)],
+    &[Some(r#"[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t"}],"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}}]"#)],
+    Open,
+    &[Choices(STOP)]
+)]
 fn chunk_states(
     #[case] before: State,
     #[case] provider: &[Frame<'static>],
@@ -490,24 +526,45 @@ fn configured_empty_stream_closes_with_stop() {
 #[case::annotations(
     Open,
     Tiered(r#"[{"index":0,"delta":{"annotations":[]},"finish_reason":"length"}]"#),
-    r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"annotations":[]}}],"service_tier":"priority"}"#
+    Some(r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"annotations":[]}}],"service_tier":"priority"}"#),
+    &[(Choices(LENGTH), None), (Usage, Some("priority"))]
 )]
 #[case::pending_tools(
     Open,
     Tiered(r#"[{"index":0,"delta":{"tool_calls":[]},"finish_reason":"length"}]"#),
-    r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"tool_calls":[]}}],"service_tier":"priority"}"#
+    Some(r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"tool_calls":[]}}],"service_tier":"priority"}"#),
+    &[(Choices(LENGTH), None), (Usage, Some("priority"))]
 )]
 #[case::late_tools(
     Stopped("stop"),
     Tiered(TOOLS),
-    r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[]}}]}"#
+    Some(r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[]}}]}"#),
+    &[(Usage, None)]
 )]
+#[case::open_tools(Open, Tiered(TOOLS), None, &[(Choices(STOP), None), (Usage, None)])]
 fn tiered_priced_frames(
     #[case] before: State,
     #[case] provider: Frame<'static>,
-    #[case] sent: &str,
+    #[case] sent: Option<&str>,
+    #[case] closing: &[(Frame<'static>, Option<&str>)],
 ) {
     let mut usage = prepared(before, true);
-    let frame: JsonObject = serde_json::from_str(sent).unwrap();
-    assert_eq!(send(&mut usage, provider), Some(frame));
+    let shown = sent.map(|text| serde_json::from_str::<JsonObject>(text).unwrap());
+    assert_eq!(send(&mut usage, provider), shown);
+    let counter = CollectedCounter::bundled().unwrap();
+    let frames = usage.finish(&counter).now_or_never().unwrap().unwrap();
+    let tiers: Vec<_> = frames
+        .iter()
+        .map(|frame| (outline(frame), frame.get("service_tier").cloned()))
+        .collect();
+    let served: Vec<_> = closing
+        .iter()
+        .map(|&(shape, tier)| {
+            (
+                expected(shape),
+                tier.map(|name| Json::Text(name.to_owned())),
+            )
+        })
+        .collect();
+    assert_eq!(tiers, served);
 }

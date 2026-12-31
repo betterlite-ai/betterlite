@@ -18,7 +18,7 @@ use rust_decimal::Decimal;
 use serde::{Serialize, de::Error as _};
 use uuid::Uuid;
 
-use self::closing::{ClosingError, fresh_chunk, single, usage_frame};
+use self::closing::{ClosingError, fresh_chunk, media_only, single, usage_frame};
 use super::{Json, JsonObject, Projected, StreamRecord, for_log};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, parse_body};
 use crate::openai_dispatch::{Incoming, Report, ReportedCost, ReportedUsage};
@@ -160,6 +160,7 @@ impl Accumulator {
     }
 
     fn visible(&mut self, projected: &mut Projected, reported: bool) -> Result<bool, ChunkError> {
+        let media = media_only(projected);
         let Some(first) = projected.chunk.choices.first_mut() else {
             return Ok(false);
         };
@@ -175,7 +176,7 @@ impl Accumulator {
         let (present, scored) = survey(projected)?;
         let pending = self.finish_reason.is_some();
         let found = present || (role.is_some() && !opened);
-        let listed = special && !found && !closed;
+        let listed = !found && !closed && (special || (media && !pending));
         let shaped = found || listed || (scored && !pending);
         let assistant = (!opened).then(|| String::from("assistant"));
         if let Some(opening) = projected.chunk.choices.first_mut() {
@@ -226,6 +227,8 @@ impl Accumulator {
             return Ok(Vec::new());
         };
         let mut frames = Vec::new();
+        // LiteLLM's end-of-stream terminal is a fresh response, and only its usage frame gets the served tier.
+        let served = body.service_tier.take();
         if !finished.progress.sent_last_chunk {
             let pending = finished.finish_reason.take();
             body.choices = vec![Choice {
@@ -236,6 +239,7 @@ impl Accumulator {
             }];
             frames.push(serde_json::from_slice(&serde_json::to_vec(&body)?)?);
         }
+        body.service_tier = served;
         let Some(chunks) = finished.chunks.as_deref() else {
             return Ok(frames);
         };
@@ -264,7 +268,8 @@ fn meaningful(projected: &Projected) -> Result<bool, ChunkError> {
     let mut kept = false;
     for (choice, extra) in zip(&projected.chunk.choices, &projected.extensions) {
         let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
-        kept |= choice.logprobs.is_some() || delta.values().chain(extra.values()).any(non_empty);
+        let placed = choice.index != 0 || choice.logprobs.is_some();
+        kept |= placed || delta.values().chain(extra.values()).any(non_empty);
     }
     Ok(kept)
 }

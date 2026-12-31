@@ -9,8 +9,8 @@ deviations:
   - what: A delta that carries only logprobs reaches the client while no finish reason is pending, with the opening assistant role on a fresh stream and no role later. Once a reason is pending, such a delta becomes the terminal choice and keeps its logprobs, as in LiteLLM.
     why: LiteLLM's is_chunk_non_empty ignores logprobs and drops the token scores of an otherwise empty delta. betterlite keeps sending them so no logprobs are lost.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L955-L957
-  - what: On an open stream, a delta whose tool_calls list is empty and that carries a finish reason is sent without a role, and the reason waits for the terminal frame.
-    why: LiteLLM's tool-call branch fills in role assistant for every such delta and its received-reason branch returns it unchanged, so a later frame repeats the opening role. betterlite sends the role once, as the OpenAI stream format does.
+  - what: On an open stream, a delta whose tool_calls list is empty and that carries a finish reason, or arrives while a reason from an earlier frame is pending, is sent without a role, and the reason waits for the terminal frame. With usage attached and no service_tier, such a delta is skipped once the usage is stripped.
+    why: LiteLLM's tool-call branch fills in role assistant for every such delta and its received-reason branch returns it unchanged, so a later frame repeats the opening role and that role keeps a priced frame alive after usage stripping. betterlite sends the role once, as the OpenAI stream format does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1465-L1478
 kept_bugs:
   - what: Only the first choice's finish_reason becomes the stream's reason, so a second choice that finishes in the same frame loses its reason.
