@@ -18,7 +18,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use secrecy::SecretString;
 use serde::Deserialize;
-use serde_json::value::Serializer;
+use serde_path_to_error::Segment;
 
 use super::Call;
 use super::executor::Action;
@@ -27,12 +27,12 @@ use super::reply::Failure;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::messages_call::merge_overrides;
 use crate::messages_call::steps::mock_params_disallowed;
-use crate::state::ServerState;
 
-const CREDENTIAL: &str = "litellm_credential_name";
+mod credentials;
 
 #[derive(Deserialize)]
-struct Arguments {
+pub(super) struct Arguments {
+    litellm_credential_name: Option<String>,
     vector_store_id: Option<String>,
     after: Option<String>,
     before: Option<String>,
@@ -82,73 +82,81 @@ impl Call<'_> {
     }
 }
 
-// Each attempt sees the current registry after the deployment and request values have merged.
-fn bind(
-    server: &ServerState,
-    action: Action,
-    mut arguments: JsonValue,
-) -> Result<Arguments, Failure> {
-    if !matches!(action, Action::Update)
-        && let Some(fields) = arguments.as_object_mut()
-        && let Some(value) = fields.get(CREDENTIAL).filter(|item| !item.is_null())
+impl Arguments {
+    pub(super) async fn invoke<Source>(
+        provider: &Provider<'_, Source>,
+        action: Action,
+        arguments: JsonValue,
+        logging: &Mutex<LoggingState>,
+    ) -> Result<Json, Failure>
+    where
+        Source: ClientSource<Client: WriteTransport>,
     {
-        let name = value.as_str().ok_or(Failure::RequiredString(CREDENTIAL))?;
-        let defaults = server.shared.credentials.get_credential_values(name);
-        for (field, entry) in defaults.0 {
-            if !fields.contains_key(&field) {
-                let data = serde_path_to_error::serialize(&entry.expose_json(), Serializer)?;
-                fields.insert(field, data);
+        let mut args: Self = serde_path_to_error::deserialize(arguments).map_err(|error| {
+            let field = error
+                .path()
+                .iter()
+                .find_map(|part| match part {
+                    Segment::Map { key } => Some(key.as_str()),
+                    Segment::Seq { .. } | Segment::Enum { .. } | Segment::Unknown => None,
+                })
+                .unwrap_or("request");
+            Failure::InvalidField {
+                field: field.to_owned(),
+                source: error.into_inner(),
             }
-        }
+        })?;
+        args.fill_credentials(&provider.server.shared.credentials, action)?;
+        Box::pin(args.send(provider, action, logging)).await
     }
-    serde_path_to_error::deserialize(arguments).map_err(Failure::from)
-}
 
-pub(super) async fn invoke<Source>(
-    provider: &Provider<'_, Source>,
-    action: Action,
-    arguments: JsonValue,
-    logging: &Mutex<LoggingState>,
-) -> Result<Json, Failure>
-where
-    Source: ClientSource<Client: WriteTransport>,
-{
-    let args = bind(provider.server, action, arguments)?;
-    let params = WriteParams {
-        api_key: args.api_key,
-        api_base: args.api_base,
-        ssl_verify: args.ssl_verify,
-    };
-    let transport = read::TransportRequest {
-        extra_query: None,
-        extra_headers: args.extra_headers.as_ref(),
-        extra_body: args.extra_body.as_ref(),
-        timeout: args.timeout.or(args.request_timeout),
-        custom_llm_provider: args.custom_llm_provider.as_deref(),
-        params: &params,
-        kwargs: &args.kwargs,
-    };
-    let id = args
-        .vector_store_id
-        .as_deref()
-        .ok_or(Failure::RequiredString("vector_store_id"));
-    let target = match action {
-        Action::List => Read::List(VectorStoreListRequest {
-            transport,
-            after: args.after.as_deref(),
-            before: args.before.as_deref(),
-            limit: args.limit.map(Some),
-            order: args.order.as_deref().map(Some),
-        }),
-        Action::Retrieve => Read::Retrieve(VectorStoreReadRequest {
-            transport,
-            vector_store_id: id?,
-        }),
-        Action::Update | Action::Delete => {
-            return provider.write_store(action, logging, id?, transport).await;
-        }
-    };
-    provider.read_store(logging, target).await
+    async fn send<Source>(
+        self,
+        provider: &Provider<'_, Source>,
+        operation: Action,
+        logging: &Mutex<LoggingState>,
+    ) -> Result<Json, Failure>
+    where
+        Source: ClientSource<Client: WriteTransport>,
+    {
+        let params = WriteParams {
+            api_key: self.api_key,
+            api_base: self.api_base,
+            ssl_verify: self.ssl_verify,
+        };
+        let transport = read::TransportRequest {
+            extra_query: None,
+            extra_headers: self.extra_headers.as_ref(),
+            extra_body: self.extra_body.as_ref(),
+            timeout: self.timeout.or(self.request_timeout),
+            custom_llm_provider: self.custom_llm_provider.as_deref(),
+            params: &params,
+            kwargs: &self.kwargs,
+        };
+        let id = self
+            .vector_store_id
+            .as_deref()
+            .ok_or(Failure::RequiredString("vector_store_id"));
+        let target = match operation {
+            Action::List => Read::List(VectorStoreListRequest {
+                transport,
+                after: self.after.as_deref(),
+                before: self.before.as_deref(),
+                limit: self.limit.map(Some),
+                order: self.order.as_deref().map(Some),
+            }),
+            Action::Retrieve => Read::Retrieve(VectorStoreReadRequest {
+                transport,
+                vector_store_id: id?,
+            }),
+            Action::Update | Action::Delete => {
+                return provider
+                    .write_store(operation, logging, id?, transport)
+                    .await;
+            }
+        };
+        provider.read_store(logging, target).await
+    }
 }
 
 enum Read<'call> {

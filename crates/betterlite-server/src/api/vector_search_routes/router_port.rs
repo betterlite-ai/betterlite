@@ -20,7 +20,7 @@ use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock as _};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 
@@ -198,16 +198,20 @@ pub(in crate::api) fn generic_failure(
     class: ErrorClass,
     headers: Option<&HeaderMap>,
 ) -> GenericError {
-    let error = GenericError::from(class);
-    let Some(held) = headers else {
-        return error;
-    };
-    // header_map writes every provider header as text.
-    let texts = held.iter().filter_map(|(name, value)| match value {
-        Json::Text(text) => Some((name.clone(), text.clone())),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+    // header_map writes every provider header as text
+    let response_headers = headers.map(|held| {
+        let texts = held.iter().filter_map(|(name, value)| match value {
+            Json::Text(text) => Some((name.clone(), text.clone())),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        });
+        Box::new(texts.collect::<ResponseHeaders>())
     });
-    error.with_response_headers(texts.collect::<ResponseHeaders>())
+    GenericError::Failed(Box::new(GenericFailure {
+        cause: FailureCause::Class(class),
+        failed_deployment_id: None,
+        retry_skip_deployment_id: None,
+        response_headers,
+    }))
 }
 
 // the class the route answers from: the SDK's own text on exception_type's class, and the transport deadline as the Timeout the direct call answers 408

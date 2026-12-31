@@ -29,6 +29,7 @@ use serde::Deserialize;
 use self::executor::Action;
 use self::provider::Provider;
 use self::reply::Reply;
+use self::sdk::Arguments;
 use super::anthropic_messages_routes::errors::blocked::decision_json;
 use super::responses_read_routes::error::pre_call_failure;
 use super::vector_file_routes::failure::{detail_response, internal_error};
@@ -191,8 +192,8 @@ impl Call<'_> {
                 server: &self.state.server,
                 source,
             };
-            let direct = sdk::invoke(&provider, action, JsonValue::Object(fields), &logging);
-            Reply::Direct(Box::pin(direct).await)
+            let direct = Arguments::invoke(&provider, action, JsonValue::Object(fields), &logging);
+            Reply::Direct(direct.await)
         };
         let Some(owned) = Arc::into_inner(logging) else {
             return internal_error();

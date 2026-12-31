@@ -7,7 +7,7 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::error::GenericError;
 
 use super::provider::Provider;
-use super::sdk;
+use super::sdk::Arguments;
 use crate::api::vector_search_routes::router_port::{Endpoint, Execution, NamedExecutor};
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
@@ -51,7 +51,7 @@ where
 {
     let provider = Provider { server, source };
     let log = Mutex::new(logging);
-    Box::pin(sdk::invoke(&provider, action, arguments, &log))
+    Arguments::invoke(&provider, action, arguments, &log)
         .await
         .map_err(GenericError::from)
 }

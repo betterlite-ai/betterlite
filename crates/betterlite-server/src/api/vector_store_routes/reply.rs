@@ -12,7 +12,6 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json as Field;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use serde_path_to_error::Segment;
 use thiserror::Error;
 
 use super::Call;
@@ -30,7 +29,7 @@ pub(super) enum Failure {
     InvalidField {
         field: String,
         #[source]
-        source: serde_path_to_error::Error<serde_json::Error>,
+        source: serde_json::Error,
     },
     #[error("{0} must be a string")]
     RequiredString(&'static str),
@@ -40,21 +39,6 @@ pub(super) enum Failure {
     Read(#[from] VectorStoreReadFailure),
     #[error(transparent)]
     Write(#[from] VectorStoreWriteFailure),
-}
-
-impl From<serde_path_to_error::Error<serde_json::Error>> for Failure {
-    fn from(source: serde_path_to_error::Error<serde_json::Error>) -> Self {
-        let field = source
-            .path()
-            .iter()
-            .find_map(|part| match part {
-                Segment::Map { key } => Some(key.as_str()),
-                Segment::Seq { .. } | Segment::Enum { .. } | Segment::Unknown => None,
-            })
-            .unwrap_or("request")
-            .to_owned();
-        Self::InvalidField { field, source }
-    }
 }
 
 impl From<Failure> for GenericError {
