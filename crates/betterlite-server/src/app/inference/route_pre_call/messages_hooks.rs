@@ -96,14 +96,11 @@ impl MessagesHooks for ProxyMessagesHooks {
 
     // anthropic_response awaits post_call_failure_hook and drops what it answers
     async fn post_call_failure_hook(&self, call: FailedCall<'_>) -> Result<(), HookError> {
-        let FailedCall {
-            key,
-            data,
-            exception,
-            logging,
-        } = call;
-        let error = raised(&exception)?;
-        let mut request_data = data.clone();
+        let error = raised(&call.exception)?;
+        // the logging object LiteLLM's base_llm_response_processor.data still holds, None when the call never built one
+        let logging = call.logging.map(|state| self.failure.logging(&state));
+        let key = call.key;
+        let mut request_data = call.data.clone();
         let failure_call = FailureCall {
             request_data: &mut request_data,
             error: &error,
@@ -117,7 +114,7 @@ impl MessagesHooks for ProxyMessagesHooks {
             // anthropic_endpoints passes no route, so the proxy-only failure log names IGNORE_THIS as LiteLLM's does
             route: None,
             traceback: None,
-            logging: logging.map(|state| self.failure.logging(&state)),
+            logging,
         };
         let _replacement = post_call_failure_hook(&self.logging, failure_call).await;
         Ok(())
