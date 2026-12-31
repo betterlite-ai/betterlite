@@ -257,15 +257,15 @@ async fn success_jobs_claim_only_accepted_http_and_socket_reservations(#[case] a
     stop_queue(&server).await;
 }
 
+async fn hold_socket(socket: Arc<dyn RouteSocket>) -> Response {
+    socket.accept().await.unwrap();
+    socket.send_text("open").await.unwrap();
+    let _closed = socket.receive().await;
+    Response::new(Body::empty())
+}
+
 async fn keep_open(State(ports): State<Arc<SocketPorts>>, request: Request) -> Response {
-    let route: SocketRoute = Box::new(|socket, _key| {
-        Box::pin(async move {
-            socket.accept().await.unwrap();
-            socket.send_text("open").await.unwrap();
-            let _closed = socket.receive().await;
-            Response::new(Body::empty())
-        })
-    });
+    let route: SocketRoute = Box::new(|socket, _key| Box::pin(hold_socket(socket)));
     ports.serve(request, SocketAuth::Route, route).await
 }
 

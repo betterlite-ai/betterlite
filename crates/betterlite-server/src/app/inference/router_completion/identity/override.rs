@@ -78,44 +78,45 @@ fn arguments(request: &JsonObject, slug: &str, startup: Option<&ChatDeployment>)
     args
 }
 
-impl ChatTarget {
-    // The expanded model can change the adapter even when the caller names the startup provider.
-    pub(in crate::app::inference::router_completion) fn resolution_override(
-        &self,
-        request: &JsonObject,
-        startup: Option<&ChatDeployment>,
-    ) -> Option<(String, JsonObject)> {
-        let deployment = text(request, "deployment_id");
-        let explicit = text(request, "custom_llm_provider");
-        let provider =
-            if deployment.is_some() || matches!(request.get("azure"), Some(Json::Bool(true))) {
-                "azure"
-            } else {
-                explicit?
-            };
-        if startup.is_some_and(|row| !wildcard(row, request)) {
-            return None;
-        }
-        let model = deployment.or_else(|| text(request, "model"))?;
-        let asked = ResolutionRequest {
-            model,
-            custom_llm_provider: Some(provider),
-            api_base: text(request, "api_base"),
-            api_key: None,
-        };
-        let outcome = self.rows.with_context(|context| resolve(&asked, context));
-        let found = outcome.as_ref().ok();
-        let slug = found.map_or(provider, |known| known.provider.slug());
-        let normalized = found.map_or(model, |known| known.model.as_str());
-        // Keep a qualified model intact when the adapter itself removes the prefix.
-        let qualified = model.split_once('/') == Some((slug, normalized));
-        let name = if qualified { model } else { normalized };
-        let same = startup.map_or(explicit == Some(slug), |row| reusable(row, slug, qualified));
-        if deployment.is_none() && name == model && same {
-            return None;
-        }
-        Some((name.to_owned(), arguments(request, slug, startup)))
+// The expanded model can change the adapter even when the caller names the startup provider.
+pub(in crate::app::inference::router_completion) fn resolution_override(
+    target: &ChatTarget,
+    request: &JsonObject,
+    startup: Option<&ChatDeployment>,
+) -> Option<(String, JsonObject)> {
+    let deployment = text(request, "deployment_id");
+    let explicit = text(request, "custom_llm_provider");
+    let provider = if deployment.is_some() || matches!(request.get("azure"), Some(Json::Bool(true)))
+    {
+        "azure"
+    } else {
+        explicit?
+    };
+    if startup.is_some_and(|row| !wildcard(row, request)) {
+        return None;
     }
+    let model = deployment.or_else(|| text(request, "model"))?;
+    let asked = ResolutionRequest {
+        model,
+        custom_llm_provider: Some(provider),
+        api_base: text(request, "api_base"),
+        api_key: None,
+    };
+    let outcome = target.rows.with_context(|context| resolve(&asked, context));
+    let found = outcome.as_ref().ok();
+    let slug = found.map_or(provider, |known| known.provider.slug());
+    let normalized = found.map_or(model, |known| known.model.as_str());
+    // Keep a qualified model intact when the adapter itself removes the prefix.
+    let qualified = model.split_once('/') == Some((slug, normalized));
+    let name = if qualified { model } else { normalized };
+    let same = startup.map_or_else(
+        || explicit == Some(slug),
+        |row| reusable(row, slug, qualified),
+    );
+    if deployment.is_none() && name == model && same {
+        return None;
+    }
+    Some((name.to_owned(), arguments(request, slug, startup)))
 }
 
 // The SDK sends named chat options separately. Keep the remaining kwargs literal, outside the config environment resolver.
