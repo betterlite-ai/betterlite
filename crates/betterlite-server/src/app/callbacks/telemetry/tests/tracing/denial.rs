@@ -6,11 +6,12 @@ use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
+use betterlite_auth::auth_model_patterns::denial::model_access_denied;
 use betterlite_auth::jwt_permissions::scope::check_scope_based_access;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::jwt_settings::records::ScopeMapping;
-use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_error::proxy_error_types::{ModelAccessObject, ProxyErrorTypes};
 use opentelemetry::trace::SpanKind;
 use rstest::rstest;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ const ORIGINAL: &str = "ModelAccessDeniedHTTPException";
 enum Denial {
     Typed,
     Backend,
+    ProjectedGrant,
     SearchTool,
     OtherGrant,
     OtherDetail,
@@ -48,6 +50,14 @@ impl MasterKeyResolver for Denial {
         match self {
             Self::Typed | Self::Transformed => return Err(*denied),
             Self::Backend => {}
+            Self::ProjectedGrant => {
+                let grant = model_access_denied(
+                    ModelAccessObject::Key,
+                    &["private-model".to_owned()],
+                    "tracing-chat",
+                );
+                exception.clone_from(grant.as_proxy_exception());
+            }
             Self::SearchTool | Self::OtherGrant => {
                 exception.error_type = ProxyErrorTypes::KeyModelAccessDenied.to_string();
                 if matches!(self, Self::SearchTool) {
@@ -97,6 +107,7 @@ async fn virtual_key_model_denial(#[case] callback: &str, #[case] endpoint: &str
 }
 
 #[rstest]
+#[case::projected_grant(Denial::ProjectedGrant, CHAT, StatusCode::FORBIDDEN, DENIED, "otel")]
 #[case::search_permission(Denial::SearchTool, CHAT, StatusCode::FORBIDDEN, PROXY, "otel")]
 #[case::unrelated_grant(Denial::OtherGrant, CHAT, StatusCode::FORBIDDEN, PROXY, "otel")]
 #[case::typed(Denial::Typed, CHAT, StatusCode::FORBIDDEN, DENIED, "otel")]
@@ -132,6 +143,7 @@ async fn model_scope_denial(
     }
     let _wire = request_denied(&boot, body, status).await;
     let event = match denial {
+        Denial::ProjectedGrant => DENIED,
         Denial::SearchTool
         | Denial::OtherGrant
         | Denial::OtherDetail
