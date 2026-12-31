@@ -12,8 +12,8 @@ use rstest::rstest;
 
 use super::chat::{Mode, probe};
 use super::{
-    HOOKED, Json, MESSAGE, MessagesExecuteError, PreRequestHook, Script, SdkCallbackEntry, install,
-    install_entry, json,
+    EntryHook, HOOKED, Json, MESSAGE, MessagesExecuteError, PreRequestHook, Script,
+    SdkCallbackEntry, install, install_entry, json,
 };
 use crate::app::inference::router_calls::router_calls;
 use crate::cache_settings_update::manager::CacheParams;
@@ -248,11 +248,14 @@ async fn messages_routed_gate() {
     assert_eq!(sent[1]["_agentic_loop_depth"], json("1"));
 }
 
+#[rstest]
+#[case::continuation(true)]
+#[case::plain(false)]
 #[tokio::test]
-async fn stream_routed_messages() {
+async fn stream_routed_messages(#[case] follow: bool) {
     let state = state_for(&empty_config());
     let called = deployment(false);
-    let gate = probe(&state, Mode::Messages);
+    let gate = follow.then(|| probe(&state, Mode::Messages));
     let args = ARGS.replacen(
         '{',
         r#"{"_websearch_interception_converted_stream":true,"#,
@@ -263,11 +266,19 @@ async fn stream_routed_messages() {
     };
     assert!(events.hidden_params().is_empty());
     let mut body = String::new();
-    while let Some(event) = events.next_chunk().await.unwrap() {
+    for _ in 0..15_u32 {
+        let Some(event) = events.next_chunk().await.unwrap() else {
+            break;
+        };
         body.push_str(&String::from_utf8(event).unwrap());
     }
-    assert!(body.contains("message_start") && body.contains("hooked"));
-    assert_eq!(gate.gates.load(Ordering::SeqCst), 2);
+    assert!(body.contains("message_start") && body.contains("message_stop"));
+    if let Some(callback) = gate {
+        assert!(body.contains("hooked"));
+        assert_eq!(callback.gates.load(Ordering::SeqCst), 2);
+    } else {
+        assert!(body.contains("hello"));
+    }
     events.close().await;
 }
 
@@ -320,4 +331,21 @@ async fn messages_partial_entry() {
     assert_eq!(sent[0]["system"], json(r#""keep""#));
     assert_eq!(sent[0]["stream"], Json::Bool(false));
     assert!(sent[0].contains_key("tools"));
+}
+
+#[tokio::test]
+async fn messages_search_only_entry() {
+    let state = state_for(&empty_config());
+    let hook = SdkCallbackEntry {
+        name: "search".to_owned(),
+        deployment: None,
+        agentic: None,
+        pre_request: None,
+        search: Some(Arc::new(EntryHook { refuse: false })),
+    };
+    state.sdk_callbacks.replace("search", Some(hook)).unwrap();
+    let called = deployment(false);
+    let answer = walked(&state, &called, ARGS, false).await;
+    assert!(answered_text(answer).contains("hooked"));
+    assert!(called.sent.lock().unwrap().is_empty());
 }

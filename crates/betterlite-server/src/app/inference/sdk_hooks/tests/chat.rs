@@ -6,17 +6,22 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::http::{StatusCode as Status, Uri, header::CONTENT_TYPE};
+use axum::http::{Request, StatusCode as Status, Uri, header::CONTENT_TYPE};
 use axum::{Router, body::to_bytes, routing::post};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::agentic_callback::error::AgenticHookError;
 use betterlite_context::agentic_callback::{
     AgenticCall, AgenticCallback, AgenticGate, AgenticLoopCall, AgenticOverrides,
 };
 use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap};
+use betterlite_core::api::skills::wiring::request::SKILLS_STATE_KEY;
 use betterlite_core::routes::CallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::hooks::{DeploymentHook, HookError};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use futures_util::StreamExt as _;
@@ -28,14 +33,19 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{
-    HOOKED, MESSAGE, Script, SdkHooks, answer_text, install, install_entry, json,
+    HOOKED, MESSAGE, MessagesOutcome, Script, SdkHooks, answer_text, install, install_entry, json,
     messages_dispatch, upstream,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::sdk_hooks::{selected::select, skills::SkillsDeployment};
+use crate::app::inference::success_logging::SuccessExit;
 use crate::cache_settings_update::manager::CacheParams;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
+use crate::routes::chat::{PreparedChat, Stepped};
+use crate::routes::tests::xai_failure::{hooked, step_state};
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::{Slot, list::SdkCallbackEntry};
 
@@ -43,6 +53,8 @@ const PATH: &str = "/v1/chat/completions";
 const ASK: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tools":[{"type":"function","function":{"name":"original","parameters":{"type":"object"}}}],"max_tokens":12}"#;
 const FIRST: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"first"},"finish_reason":"stop"}]}"#;
 pub(super) const NEXT: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"second","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org/cite"}}]},"finish_reason":"stop"}]}"#;
+const SKILL_STATE: &str =
+    r#"{"_litellm_code_execution_enabled":true,"_skill_files":{"example":{"README.md":"aGk="}}}"#;
 const TOOL: &str = r#"{"id":"c3","object":"chat.completion","created":3,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_skill","type":"function","function":{"name":"litellm_code_execution","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#;
 const ERROR: &str = r#"{"error":{"message":"bad tool","type":"invalid_request_error","param":"messages","code":null}}"#;
 
@@ -221,12 +233,7 @@ impl DeploymentHook for Probe {
                 modified.insert("stream".to_owned(), Json::Bool(false));
                 (marker, Json::Bool(true))
             }
-            Mode::Skills => (
-                "_litellm_skills_state",
-                json(
-                    r#"{"_litellm_code_execution_enabled":true,"_skill_files":{"example":{"README.md":"aGk="}}}"#,
-                ),
-            ),
+            Mode::Skills => (SKILLS_STATE_KEY, json(SKILL_STATE)),
             Mode::Ceiling => (depth, json("3")),
             Mode::Repeated => ("_agentic_loop_fingerprints", json(r#"["{}"]"#)),
             Mode::Skip | Mode::Follow | Mode::Messages => return Ok(Some(modified)),
@@ -405,10 +412,13 @@ async fn chat_loop_safety_errors(#[case] mode: Mode, #[case] message: &str) {
     assert_eq!(hook.successes.load(Ordering::SeqCst), 0);
 }
 
+#[rstest]
+#[case::follow(true)]
+#[case::converted(false)]
 #[tokio::test]
-async fn messages_direct_followup() {
+async fn messages_direct_followup(#[case] follow: bool) {
     let test = fixture(Status::OK).await;
-    let callback = probe(&test.state, Mode::Messages);
+    let callback = follow.then(|| probe(&test.state, Mode::Messages));
     let ask = format!(
         r#"{{"model":"anthropic/claude-3-haiku-20240307","api_base":"http://{}","api_key":"sk-test","messages":[{{"role":"user","content":"start"}}],"max_tokens":12}}"#,
         test.address
@@ -421,15 +431,24 @@ async fn messages_direct_followup() {
         user_model: None,
     };
     let steps = MessagesCallSteps::new("anthropic_messages", parts);
-    let result = steps
-        .call(serde_json::from_str(&ask).unwrap(), false, None)
-        .await;
-    assert_eq!(answer_text(result), "hooked");
+    let mut data: Object = serde_json::from_str(&ask).unwrap();
+    if !follow {
+        data.insert(
+            "_websearch_interception_converted_stream".to_owned(),
+            JsonValue::Bool(true),
+        );
+    }
+    let result = steps.call(data, false, None).await;
     drain_tasks(&test.state).await;
-    assert_eq!(callback.gates.load(Ordering::SeqCst), 2);
-    let sent = test.sent.lock().unwrap();
-    assert_eq!(sent.len(), 2);
-    assert!(sent[1].contains("patched"));
+    if let Some(gate) = callback {
+        assert_eq!(answer_text(result), "hooked");
+        assert_eq!(gate.gates.load(Ordering::SeqCst), 2);
+        let sent = test.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains("patched"));
+    } else {
+        assert!(matches!(result.unwrap(), MessagesOutcome::Stream { .. }));
+    }
 }
 
 #[tokio::test]
@@ -439,7 +458,10 @@ async fn chat_skills_followup() {
     probe(&test.state, Mode::Skills);
     let request = r#"{"model":"routed","messages":[{"role":"user","content":"skill request"}],"max_tokens":12}"#;
     let answer = test.post(PATH, request, Status::OK).await;
-    assert!(answer.contains("second"), "{answer}");
+    assert!(
+        answer.contains("second") && answer.contains("choices"),
+        "{answer}"
+    );
     let calls = test.sent.lock().unwrap();
     assert_eq!(calls.len(), 2);
     assert!(!calls[0].contains("_litellm_skills_state"));
@@ -575,4 +597,95 @@ async fn chat_removes_configured_tool() {
     let sent = provider.finish().unwrap();
     assert!(!sent.body.contains("tools"), "{}", sent.body);
     drain_tasks(&state).await;
+}
+
+fn prepared(server: &Arc<ServerState>) -> PreparedChat {
+    let (parts, ()) = Request::new(()).into_parts();
+    let step = Stepped {
+        sdk: None,
+        hooked: hooked(server, CallType::Acompletion, &step_state()),
+        exit: SuccessExit::for_server(server).unwrap(),
+        failure: Arc::new(FailureExit::for_server(server).unwrap()),
+        server: Arc::clone(server),
+        parts,
+        client_model: Some("routed".to_owned()),
+        cache: None,
+    };
+    PreparedChat {
+        request: ChatRequest::parse(ASK.as_bytes()).unwrap(),
+        has_content: true,
+        stream: None,
+        stepped: Some(step),
+    }
+}
+
+#[tokio::test]
+async fn chat_trusted_skill_state() {
+    let test = fixture(Status::OK).await;
+    let mut row = test.state.executor.deployments[0].clone();
+    let mut attempt = prepared(&test.state);
+    select(&mut attempt, &mut row).await.unwrap();
+    let step = attempt.stepped.as_mut().unwrap();
+    assert!(step.sdk.is_none());
+    let state: JsonValue = serde_json::from_str(SKILL_STATE).unwrap();
+    step.hooked.data.insert(SKILLS_STATE_KEY.to_owned(), state);
+    select(&mut attempt, &mut row).await.unwrap();
+    let active = attempt.stepped.as_ref().unwrap().sdk.as_ref().unwrap();
+    assert_eq!(active.request[SKILLS_STATE_KEY], json(SKILL_STATE));
+    assert!(!attempt.request.passthrough.contains_key(SKILLS_STATE_KEY));
+    drain_tasks(&test.state).await;
+}
+
+#[tokio::test]
+async fn stream_logging_follows_hooks() {
+    let test = fixture(Status::OK).await;
+    probe(&test.state, Mode::Stream);
+    let mut attempt = prepared(&test.state);
+    attempt.request.stream = true;
+    let mut row = test.state.executor.deployments[0].clone();
+    select(&mut attempt, &mut row).await.unwrap();
+    let step = attempt.stepped.as_ref().unwrap();
+    let sdk = step.sdk.as_ref().unwrap();
+    assert_eq!(step.hooked.logging.lock().unwrap().stream, Some(false));
+    let answer = sdk
+        .gateway
+        .settle(&sdk.request, Ok(CallOutcome::Response(json(FIRST))))
+        .await
+        .unwrap();
+    assert!(answer.is_converted_stream());
+    assert_eq!(step.hooked.logging.lock().unwrap().stream, Some(true));
+    drain_tasks(&test.state).await;
+}
+
+#[rstest]
+#[case::messages(CallType::AnthropicMessages, Status::OK)]
+#[case::chat_failure(CallType::Acompletion, Status::BAD_REQUEST)]
+#[tokio::test]
+async fn messages_skills_followup(#[case] kind: CallType, #[case] status: Status) {
+    let test = fixture(status).await;
+    let deployment = SkillsDeployment {
+        hook: test.state.shared.proxy_logging.skills_hook().unwrap(),
+    };
+    let mut request:RequestMap=serde_json::from_str(r#"{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"start"}],"max_tokens":12}"#).unwrap();
+    request.insert(SKILLS_STATE_KEY.to_owned(), json(SKILL_STATE));
+    let tool = if status == Status::OK {
+        json(
+            r#"{"id":"msg_a","role":"assistant","content":[{"type":"tool_use","id":"skill","name":"litellm_code_execution","input":{}}],"stop_reason":"tool_use"}"#,
+        )
+    } else {
+        json(TOOL)
+    };
+    let reply = deployment
+        .success_deployment_hook(&request, &tool, Some(kind))
+        .await
+        .unwrap();
+    if status == Status::OK {
+        let answer = serde_json::to_string(&reply.unwrap()).unwrap();
+        assert!(answer.contains("first"), "{answer}");
+        assert!(!answer.contains("choices"));
+    } else {
+        assert!(reply.is_none());
+    }
+    assert_eq!(test.sent.lock().unwrap().len(), 1);
+    drain_tasks(&test.state).await;
 }
