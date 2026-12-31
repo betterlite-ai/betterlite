@@ -31,7 +31,9 @@ const OPEN_STREAM: &str = concat!(
 struct Answered {
     status: StatusCode,
     headers: HeaderMap,
+    // null for a stream's frames, which text holds
     body: JsonValue,
+    text: String,
 }
 
 // a gateway whose router holds alpha and beta, both on the upstream, with no retries
@@ -59,7 +61,8 @@ async fn answered(app: Router, body: &str) -> Answered {
     Answered {
         status,
         headers,
-        body: serde_json::from_slice(&bytes).unwrap(),
+        body: serde_json::from_slice(&bytes).unwrap_or_default(),
+        text: String::from_utf8(bytes.to_vec()).unwrap(),
     }
 }
 
@@ -113,6 +116,46 @@ async fn fastest_response_answers_the_winner_with_its_header_and_group() {
     assert_eq!(got.headers["x-litellm-model-group"], "alpha");
     assert_eq!(got.body["model"], "alpha");
     assert_eq!(got.body["id"], "chatcmpl-oracle");
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn a_list_of_message_lists_answers_one_list_each_with_the_failed_model_in_its_slot() {
+    let answer = reply("200 OK", &JSON_HEADERS, ANSWER);
+    let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
+    let (app, _state) = routed_app(upstream.address, true).await;
+    let lists = r#"{"model":"alpha,nope","messages":[[{"role":"user","content":"hi"}],[{"role":"user","content":"yo"}]]}"#;
+    let got = answered(app, lists).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.text);
+    for index in 0_usize..2_usize {
+        let group = &got.body[index];
+        assert_eq!(group[0]["object"], "chat.completion", "{group}");
+        assert_eq!(group[1]["status_code"], 400_u16, "{group}");
+        assert_eq!(group[1]["model"], "nope");
+        assert!(group[1].get("response").is_none(), "{group}");
+    }
+    assert_eq!(got.body.as_array().map(Vec::len), Some(2));
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_streamed_fastest_response_answers_the_winners_frames_with_the_header() {
+    let stream = concat!(
+        r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"oracle-model","choices":[{"index":0,"delta":{"role":"assistant","content":"good"},"finish_reason":"stop"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    let sse = reply("200 OK", &[("content-type", "text/event-stream")], stream);
+    let upstream = serve(sse, Duration::ZERO).unwrap();
+    let (app, _state) = routed_app(upstream.address, true).await;
+    let options = r#","fastest_response":true,"stream":true"#;
+    let got = answered(app, &chat("nope,alpha", options)).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.text);
+    assert_eq!(
+        got.headers["x-litellm-fastest_response_batch_completion"],
+        "True"
+    );
+    assert!(got.text.contains(r#""content":"good""#), "{}", got.text);
+    assert!(got.text.ends_with("data: [DONE]\n\n"), "{}", got.text);
     upstream.finish().unwrap();
 }
 

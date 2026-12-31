@@ -175,7 +175,17 @@ async fn a_list_call_answers_in_model_order_with_a_failed_object_for_an_unknown_
     assert_eq!(fields.get("status_code"), Some(&JsonValue::from(400_u16)));
     assert_eq!(fields.get("llm_provider"), Some(&JsonValue::from("")));
     assert_eq!(fields.get("model"), Some(&JsonValue::from("nope")));
-    for name in ["litellm_debug_info", "body", "code", "request_id"] {
+    let nulls = [
+        "litellm_debug_info",
+        "max_retries",
+        "num_retries",
+        "body",
+        "code",
+        "param",
+        "type",
+        "request_id",
+    ];
+    for name in nulls {
         assert_eq!(fields.get(name), Some(&JsonValue::Null), "{name}");
     }
     for name in ["response", "request", "failed_deployment_id"] {

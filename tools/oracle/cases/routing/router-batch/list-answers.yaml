@@ -1,4 +1,4 @@
-name: routing-router-batch-list-answers
+name: router-batch-list-answers
 config: |
   model_list:
     - model_name: alpha
@@ -30,5 +30,6 @@ upstream:
     body: *answer
 compare:
   headers: [content-type]
+  headers_present: []
   upstream_headers: [authorization, content-type]
   ignore: []

@@ -1,4 +1,4 @@
-name: routing-router-batch-failed-model-element
+name: router-batch-failed-model-element
 config: |
   model_list:
     - model_name: alpha
@@ -27,6 +27,7 @@ upstream:
       usage: {prompt_tokens: 5, completion_tokens: 2, total_tokens: 7}
 compare:
   headers: [content-type]
+  headers_present: []
   upstream_headers: [authorization, content-type]
   ignore:
     - pointer: /1/message

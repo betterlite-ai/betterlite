@@ -1,4 +1,4 @@
-name: routing-router-batch-stream-list-error
+name: router-batch-stream-list-error
 config: |
   model_list:
     - model_name: alpha
@@ -28,6 +28,7 @@ upstream:
     events: *events
 compare:
   headers: [content-type]
+  headers_present: []
   upstream_headers: [authorization, content-type]
   ignore:
     - pointer: /error/message

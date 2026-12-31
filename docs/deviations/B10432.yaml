@@ -4,7 +4,7 @@ deviations:
     why: The SDK's router acompletion does not stamp the group on its answer and batch_fastest_response does not say which name won, so the deployment id is the one fact the route can read back.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7885
   - what: A comma-separated model's batch calls run without the during-call hook, where LiteLLM gathers during_call_hook with route_request for every chat request.
-    why: The hook starts before route_request decides the branch, and the batch call is decided and run in one step, so wrapping it would run the hook twice for every request that takes another branch. The hook is not in the code this task owns.
+    why: The chat route answers a guardrail refusal through the typed ChatRequest, which a list of message lists cannot parse, and the hook is not in the code this task owns, so moderation and other during-call guardrails do not run for a comma-separated model until a task wires them in.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2601-L2612
 kept_bugs:
   - what: A streaming request with a comma-separated model answers HTTP 500 with error type "None", param "None" and code "500", since LiteLLM hands the answer list to the stream generator, which fails on it before the first chunk.
