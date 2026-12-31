@@ -20,6 +20,7 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use betterlite_policy::policy_suggester::{
     DEFAULT_MODEL, NO_MATCH_EXPLANATION, SUGGEST_TEMPERATURE, SuggesterError, build_system_prompt,
     build_user_prompt, filter_tool_arguments, suggest_tool,
@@ -100,6 +101,7 @@ struct Catalog<Model> {
 pub fn production_routes(
     http: ProxiedClient,
     environment: BTreeMap<String, String>,
+    model_cost: &Arc<CatalogStore>,
 ) -> Result<Router, ParseError> {
     let settings = PolicyCatalogSettings::from_env(|name| environment.get(name).cloned());
     let fetcher =
@@ -107,7 +109,7 @@ pub fn production_routes(
     Ok(routes(
         settings,
         fetcher,
-        SdkSuggestModel::new(http, environment),
+        SdkSuggestModel::new(http, environment, model_cost),
     ))
 }
 

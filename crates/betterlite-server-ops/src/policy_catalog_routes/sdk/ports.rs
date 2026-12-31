@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use betterlite_core::api::chat_agentic_loop::{
     ChatLoopResult, LoggingHandle, fake_stream::FakeStreamPort,
 };
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::params::capabilities::{
@@ -22,7 +23,9 @@ use betterlite_models::request_pricing::register::CustomPricingRequest;
 use betterlite_models::resolution::{
     ProviderIdentity, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
-use betterlite_openai::openai_base_config::{ModelFamily, Object, model_family};
+use betterlite_openai::openai_base_config::{
+    CatalogCapabilities, ModelFamily, Object, model_family,
+};
 use betterlite_sdk::call_wrapper::ports::{IdSource, WrapperClock};
 use betterlite_sdk::completion_call::ports::{ModelFacts, Sleeper};
 use betterlite_sdk::completion_request::args::JsonObject;
@@ -38,12 +41,16 @@ use serde_json::value::RawValue;
 use tokio::time::sleep;
 use uuid::Uuid;
 
-fn capabilities(client: &SdkSuggestModel, model: &str) -> BTreeSet<OpenAiCapability> {
+fn capabilities(
+    sets: &CatalogCapabilities,
+    catalog: &ModelCatalog,
+    model: &str,
+) -> BTreeSet<OpenAiCapability> {
     let mut flags = BTreeSet::new();
-    if client.chat.capabilities.is_catalog_model(model) {
+    if sets.is_catalog_model(model) {
         flags.insert(OpenAiCapability::CatalogModel);
     }
-    let Some(entry) = client.catalog.entries.get(model) else {
+    let Some(entry) = catalog.entries.get(model) else {
         return flags;
     };
     let capabilities = &entry.fields.capabilities;
@@ -81,17 +88,19 @@ pub(super) fn listed_params(
     model: &str,
     provider: Option<&str>,
 ) -> Option<Vec<&'static str>> {
+    let snapshot = client.chat.model_cost.load();
     let identity = if let Some(name) = provider {
         name.parse::<ProviderId>().ok()?
     } else {
-        let resolved = client.resolved(model).ok()?;
+        let resolved = client.resolved(&snapshot.catalog, model).ok()?;
         let ProviderIdentity::Known(known) = resolved.provider else {
             return None;
         };
         known
     };
     let name = model.strip_prefix("openai/").unwrap_or(model);
-    let config = match model_family(name, &client.chat.capabilities) {
+    let sets = client.chat.capabilities(&snapshot);
+    let config = match model_family(name, &sets) {
         ModelFamily::Gpt | ModelFamily::Audio => OpenAiConfigTag::Gpt,
         ModelFamily::OSeries => OpenAiConfigTag::OSeries,
         ModelFamily::GptReasoning => OpenAiConfigTag::Gpt5,
@@ -103,7 +112,7 @@ pub(super) fn listed_params(
         config,
         model: ModelProjection {
             model: name,
-            capabilities: &capabilities(client, name),
+            capabilities: &capabilities(&sets, &snapshot.catalog, name),
         },
         base_model: None,
     }) {
@@ -117,6 +126,7 @@ impl ModelMetadata for SdkSuggestModel {
         &self,
         request: &ProviderLookup<'_>,
     ) -> Result<ResolvedModel, ResolutionError> {
+        let snapshot = self.chat.model_cost.load();
         resolve(
             &ResolutionRequest {
                 model: request.model,
@@ -124,7 +134,7 @@ impl ModelMetadata for SdkSuggestModel {
                 api_base: request.api_base,
                 api_key: request.api_key,
             },
-            &self.context(),
+            &self.context(&snapshot.catalog),
         )
     }
 
@@ -160,7 +170,8 @@ impl ModelMetadata for SdkSuggestModel {
 }
 impl ModelFacts for SdkSuggestModel {
     fn model_info(&self, model: &str, _provider: &str) -> Option<Object> {
-        let info = self.catalog.metadata(model)?;
+        let snapshot = self.chat.model_cost.load();
+        let info = snapshot.catalog.metadata(model)?;
         serde_json::from_value(serde_json::to_value(info).ok()?).ok()
     }
 }

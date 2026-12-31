@@ -138,9 +138,13 @@ pub fn mount(
         }),
     );
     // the catalog URL is a constant, so this only fails if that constant stops parsing
-    let catalog = production_routes(state.shared.http.clone(), state.shared.environment.clone())
-        .inspect_err(|error| tracing::error!(%error, "the policy template catalog is not mounted"))
-        .unwrap_or_default();
+    let catalog = production_routes(
+        state.shared.http.clone(),
+        state.shared.environment.clone(),
+        &state.shared.model_cost,
+    )
+    .inspect_err(|error| tracing::error!(%error, "the policy template catalog is not mounted"))
+    .unwrap_or_default();
     router
         .merge(impact_routes(attachment_impact(state, route_state)))
         .merge(preview)

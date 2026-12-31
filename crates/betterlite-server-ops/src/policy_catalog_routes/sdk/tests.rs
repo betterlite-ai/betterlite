@@ -19,6 +19,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ChatParameters, ParameterPolicy};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_policy::policy_suggester::{DEFAULT_MODEL, SUGGEST_TEMPERATURE, suggest_tool};
 use betterlite_sdk::call_setup::RequestMap;
@@ -40,7 +41,7 @@ use uuid::Uuid;
 fn model() -> SdkSuggestModel {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    SdkSuggestModel::new(client, BTreeMap::new())
+    SdkSuggestModel::new(client, BTreeMap::new(), &Arc::new(CatalogStore::bundled()))
 }
 
 #[test]
@@ -183,7 +184,11 @@ async fn sdk_acompletion_sends_the_given_arguments() {
     };
     let app = Router::new().route("/chat/completions", post(handler));
     let (url, mut server) = start(app).await;
-    let suggester = SdkSuggestModel::new(proxied_client(), environment(url));
+    let suggester = SdkSuggestModel::new(
+        proxied_client(),
+        environment(url),
+        &Arc::new(CatalogStore::bundled()),
+    );
     let arguments: RequestMap = serde_json::from_str(
         r#"{"model":"openai/gpt-suggest-upstream","messages":[{"role":"user","content":"judge this"}],"num_retries":0,"drop_params":true,"temperature":0.2}"#,
     )

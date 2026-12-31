@@ -23,6 +23,8 @@ use axum::{Json, Router, serve};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_policy::policy_suggester::{build_system_prompt, suggest_tool};
 use betterlite_policy::published_fixture::published_fixture;
 use betterlite_policy::template_catalog::{TemplateCatalogError, TemplateRecord, local_templates};
@@ -462,7 +464,11 @@ pub(super) fn environment(base: String) -> BTreeMap<String, String> {
 
 #[test]
 fn sdk_model_parameter_lookup() {
-    let model = SdkSuggestModel::new(client(), BTreeMap::new());
+    let model = SdkSuggestModel::new(
+        client(),
+        BTreeMap::new(),
+        &Arc::new(CatalogStore::bundled()),
+    );
     let params = model.supported_params("gpt-4o-mini", None).unwrap();
     assert!(params.iter().any(|name| name == "tools"));
     assert!(params.iter().any(|name| name == "user"));
@@ -488,6 +494,27 @@ fn sdk_model_parameter_lookup() {
     let reasoning = model.supported_params("openai/o3", Some("openai")).unwrap();
     assert!(reasoning.iter().any(|name| name == "tools"));
     assert!(!reasoning.iter().any(|name| name == "top_p"));
+}
+
+const CHAT_MAP: &str = r#"{"my-chat": {"litellm_provider": "openai", "mode": "chat"}}"#;
+
+#[test]
+fn policy_catalog_routes_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::default());
+    let model = SdkSuggestModel::new(client(), BTreeMap::new(), &store);
+    let unlisted = model.supported_params("my-chat", Some("openai")).unwrap();
+    assert!(!unlisted.iter().any(|name| name == "user"));
+    assert!(unlisted.iter().any(|name| name == "reasoning_effort"));
+    let parsed = ModelCatalog::parse(CHAT_MAP.as_bytes(), UnknownFields::Reject).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(parsed))));
+    let listed = model.supported_params("my-chat", Some("openai")).unwrap();
+    assert!(listed.iter().any(|name| name == "user"));
+    assert!(!listed.iter().any(|name| name == "reasoning_effort"));
+    // add_known_models only adds, so a map that drops the model keeps it in the chat set
+    store.store(Arc::default());
+    let dropped = model.supported_params("my-chat", Some("openai")).unwrap();
+    assert!(dropped.iter().any(|name| name == "user"));
+    assert!(!dropped.iter().any(|name| name == "reasoning_effort"));
 }
 
 fn sdk_request() -> SuggestModelRequest {
@@ -534,7 +561,11 @@ async fn sdk_model_forces_one_tool_and_reads_first_call() {
     };
     let app = Router::new().route("/chat/completions", post(handler));
     let (url, mut server) = start(app).await;
-    let model = SdkSuggestModel::new(client(), environment(url));
+    let model = SdkSuggestModel::new(
+        client(),
+        environment(url),
+        &Arc::new(CatalogStore::bundled()),
+    );
     let request = sdk_request();
     let answer = Box::pin(model.select_templates(&request)).await.unwrap();
     assert_eq!(answer.tool_arguments.as_deref(), Some("{}"));
@@ -553,14 +584,21 @@ async fn sdk_model_no_tools_then_provider_failure() {
         post(move || async move { Json(response) }),
     );
     let (url, mut server) = start(upstream).await;
-    let model = SdkSuggestModel::new(client(), environment(url));
+    let model = SdkSuggestModel::new(
+        client(),
+        environment(url),
+        &Arc::new(CatalogStore::bundled()),
+    );
     let request = sdk_request();
     let answer = Box::pin(model.select_templates(&request)).await.unwrap();
     assert_eq!(answer.tool_arguments, None);
     server.shutdown().await;
     let refused = RefusedPort::bind().unwrap();
-    let offline =
-        SdkSuggestModel::new(client(), environment(format!("http://{}", refused.address)));
+    let offline = SdkSuggestModel::new(
+        client(),
+        environment(format!("http://{}", refused.address)),
+        &Arc::new(CatalogStore::bundled()),
+    );
     let failure = Box::pin(offline.select_templates(&request))
         .await
         .unwrap_err();
@@ -578,12 +616,14 @@ async fn production_settings_and_model() {
         String::from("LITELLM_LOCAL_POLICY_TEMPLATES"),
         String::from(" YeS "),
     )]);
-    let app = production_routes(http.clone(), settings).unwrap();
+    let app =
+        production_routes(http.clone(), settings, &Arc::new(CatalogStore::bundled())).unwrap();
     let local = serde_json::to_vec(&local_templates().unwrap()).unwrap();
     let failure = "Failed to fetch policy templates from GitHub";
     assert_eq!(catalog(app.clone()).await, local);
     assert!(!fs::read_to_string(file.path()).unwrap().contains(failure));
-    let remote = production_routes(http, BTreeMap::new()).unwrap();
+    let remote =
+        production_routes(http, BTreeMap::new(), &Arc::new(CatalogStore::bundled())).unwrap();
     assert_eq!(catalog(remote).await, local);
     assert!(fs::read_to_string(file.path()).unwrap().contains(failure));
     let request = Request::post("/policy/templates/suggest")

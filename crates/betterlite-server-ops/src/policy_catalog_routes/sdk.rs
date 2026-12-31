@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use betterlite_config::sections::openai_credentials::Settings as Credentials;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -18,10 +18,10 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{
     ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
+use betterlite_models::source::CatalogStore;
+use betterlite_models::source::derived::CatalogDerived;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, OpenAiDefaults};
 use betterlite_openai::chat::response::ChatResponse;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
-use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_policy::policy_suggester::SUGGEST_TOOL_NAME;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_redact::error::RedactionError;
@@ -42,7 +42,6 @@ use super::{PolicySuggestModel, SuggestModelError, SuggestModelReply, SuggestMod
 
 pub struct SdkSuggestModel {
     chat: Arc<ProviderChat>,
-    catalog: Arc<ModelCatalog>,
     registry: JSONProviderRegistry,
     names: BTreeSet<String>,
     credentials: Credentials,
@@ -69,9 +68,11 @@ pub enum CompletionError {
 
 impl SdkSuggestModel {
     #[must_use]
-    pub fn new(client: ProxiedClient, environment: BTreeMap<String, String>) -> Self {
-        let catalog = BundledCatalog::default().get();
-        let models = CompletionCatalog::new(&catalog);
+    pub fn new(
+        client: ProxiedClient,
+        environment: BTreeMap<String, String>,
+        model_cost: &Arc<CatalogStore>,
+    ) -> Self {
         let composition = Arc::new(Composition::from_environment(environment));
         let configured = |name: &str| {
             composition
@@ -90,12 +91,9 @@ impl SdkSuggestModel {
             chat: Arc::new(ProviderChat {
                 client,
                 composition,
-                capabilities: CatalogCapabilities {
-                    chat_models: models.chat_models,
-                    text_models: models.text_models,
-                },
+                model_cost: Arc::clone(model_cost),
+                sets: CatalogDerived::default(),
             }),
-            catalog,
             credentials,
             registry: JSONProviderRegistry::load(),
             names: BTreeSet::new(),
@@ -105,9 +103,9 @@ impl SdkSuggestModel {
         }
     }
 
-    fn context(&self) -> ResolutionContext<'_> {
+    fn context<'call>(&'call self, catalog: &'call ModelCatalog) -> ResolutionContext<'call> {
         ResolutionContext {
-            catalog: &self.catalog,
+            catalog,
             known_model_names: &self.names,
             custom_providers: &self.names,
             environment: &self.chat.composition.environment,
@@ -117,7 +115,11 @@ impl SdkSuggestModel {
         }
     }
 
-    fn resolved(&self, model: &str) -> Result<ResolvedModel, ResolutionError> {
+    fn resolved(
+        &self,
+        catalog: &ModelCatalog,
+        model: &str,
+    ) -> Result<ResolvedModel, ResolutionError> {
         resolve(
             &ResolutionRequest {
                 model,
@@ -125,12 +127,13 @@ impl SdkSuggestModel {
                 api_base: None,
                 api_key: None,
             },
-            &self.context(),
+            &self.context(catalog),
         )
     }
 
     fn deployment(&self, model: &str) -> Result<ChatDeployment, CompletionError> {
-        let resolved = self.resolved(model)?;
+        let snapshot = self.chat.model_cost.load();
+        let resolved = self.resolved(&snapshot.catalog, model)?;
         let key = self.chat.composition.secret("OPENAI_API_KEY");
         let defaults = OpenAiDefaults {
             api_bases: vec![self.credentials.api_base.clone()],
@@ -164,11 +167,11 @@ impl SdkSuggestModel {
             &declared,
             &defaults,
             None,
-            &self.context(),
+            &self.context(&snapshot.catalog),
         )?)
     }
 
-    // litellm.acompletion(**arguments) for a public model name: the bundled catalog and the environment's credentials pick the deployment
+    // litellm.acompletion(**arguments) for a public model name: the current cost map and the environment's credentials pick the deployment
     pub async fn acompletion(&self, arguments: RequestMap) -> Result<CallOutcome, CompletionError> {
         let Some(Json::Text(model)) = arguments.get("model") else {
             return Err(CompletionError::MissingModel);
