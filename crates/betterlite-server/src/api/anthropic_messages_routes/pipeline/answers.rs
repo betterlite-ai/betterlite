@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
 
 use axum::Json as AxumJson;
 use axum::http::request::Parts;
@@ -6,6 +8,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::parked_stream::DetachedFailureHook;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -15,7 +19,9 @@ use super::failures::{RouteRequest, fail};
 use super::{AnswerInputs, CLIENT_MODEL_KEY, MessagesPipeline, ROUTE_TYPE};
 use crate::api::anthropic_messages_routes::errors::blocked::{decision_object, strip_total_tokens};
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
-use crate::api::anthropic_messages_routes::hooks::{HookError, SuccessfulCall};
+use crate::api::anthropic_messages_routes::hooks::{
+    FailedCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
+};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::response_tail;
@@ -92,6 +98,17 @@ async fn open_stream(
             JsonValue::String(model.to_owned()),
         );
     }
+    let on_failure = DetachedHook {
+        hooks: Arc::clone(&pipeline.hooks),
+        key: key.clone(),
+        data: inputs.data.clone(),
+    };
+    inputs
+        .logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .parked
+        .on_detached_failure = Some(Arc::new(on_failure));
     let call = SharedCall {
         source,
         key: key.auth,
@@ -253,4 +270,26 @@ fn response_headers(
     );
     input.version = Some(pipeline.settings.version.clone());
     custom_headers(&input, pipeline.settings.detailed_timing)
+}
+
+struct DetachedHook {
+    hooks: Arc<dyn MessagesHooks>,
+    key: MessagesKey,
+    data: JsonMap,
+}
+
+#[async_trait]
+impl DetachedFailureHook for DetachedHook {
+    async fn fire(&self, state: Arc<Mutex<LoggingState>>, message: &str) {
+        let call = FailedCall {
+            key: &self.key,
+            data: &self.data,
+            exception: FailureException::Other { message },
+            logging: Some(state),
+        };
+        match self.hooks.post_call_failure_hook(call).await {
+            Ok(()) | Err(HookError::Http { .. }) => {}
+            Err(error) => tracing::warn!(%error, "the detached messages failure hook failed"),
+        }
+    }
 }
