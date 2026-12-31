@@ -24,7 +24,6 @@ use opentelemetry::{Context, context::FutureExt as _};
 
 use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -38,11 +37,12 @@ const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
-struct RouterRouting {
-    route_type: &'static str,
-    views: RouterViews,
-    generic: Arc<RouterGeneric>,
-    table: Option<Arc<RouterCallTypes>>,
+// A route type the router's call table registers sets table: the call runs there, not on the generic dispatcher
+pub(crate) struct RouterRouting {
+    pub(crate) route_type: &'static str,
+    pub(crate) views: RouterViews,
+    pub(crate) generic: Arc<RouterGeneric>,
+    pub(crate) table: Option<Arc<RouterCallTypes>>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -57,21 +57,6 @@ pub fn router_routing(
         views: RouterViews { handle: router },
         generic,
         table: None,
-    })
-}
-
-// The same branch for a route type the router's call table registers: the call runs there, not on the generic dispatcher
-#[must_use]
-pub fn table_routing(
-    route_type: &'static str,
-    router: Arc<RouterHandle>,
-    calls: &RouterCalls,
-) -> Arc<dyn MessagesRouting> {
-    Arc::new(RouterRouting {
-        route_type,
-        views: RouterViews { handle: router },
-        generic: Arc::clone(&calls.generic),
-        table: Some(Arc::clone(&calls.call_types)),
     })
 }
 

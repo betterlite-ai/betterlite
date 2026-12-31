@@ -31,13 +31,14 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 
 use super::failure::{class_failure, generic_failure, stream_failure};
-use super::{routed, router_routing, stream_items, table_routing, take_hidden_params};
+use super::{RouterRouting, routed, router_routing, stream_items, take_hidden_params};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::proxy_router::handle::RouterHandle;
+use crate::router_views::RouterViews;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::sse_data_generator::types::FailureKind;
@@ -122,6 +123,18 @@ fn generic(state: &Arc<ServerState>) -> Arc<RouterGeneric> {
 
 fn routing_for(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
     router_routing(route_type, Arc::clone(&state.shared.router), generic(state))
+}
+
+fn table_routing(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
+    let calls = router_calls(state).unwrap();
+    Arc::new(RouterRouting {
+        route_type,
+        views: RouterViews {
+            handle: Arc::clone(&state.shared.router),
+        },
+        generic: calls.generic,
+        table: Some(calls.call_types),
+    })
 }
 
 fn upstream(status: &str, headers: &[(&str, &str)], body: &str) -> Serving {
@@ -671,8 +684,7 @@ async fn vector_file_route_uses_its_call_type(#[case] route: &'static str, #[cas
         mock.address
     );
     let state = installed(&source);
-    let calls = Arc::new(router_calls(&state).unwrap());
-    let routing = table_routing(route, Arc::clone(&state.shared.router), &calls);
+    let routing = table_routing(route, &state);
     let data = serde_json::from_str(
         r#"{"model":null,"vector_store_id":"vs_a","file_id":"f","attributes":{}}"#,
     )
@@ -716,12 +728,7 @@ async fn vector_file_fallback_keeps_the_request_log() {
         .replace("gemini/gemini-2.0-flash", "openai/text-embedding-3-small")
         .replace("gemini/gemini-1.5-flash", "openai/text-embedding-3-large");
     let state = installed(&source);
-    let calls = Arc::new(router_calls(&state).unwrap());
-    let routing = table_routing(
-        "avector_store_file_create",
-        Arc::clone(&state.shared.router),
-        &calls,
-    );
+    let routing = table_routing("avector_store_file_create", &state);
     let data =
         serde_json::from_str(r#"{"model":"primary","vector_store_id":"vs_a","file_id":"f"}"#)
             .unwrap();

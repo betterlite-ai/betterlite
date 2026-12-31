@@ -25,11 +25,13 @@ use crate::api::vector_file_routes::tests::support::context;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::app::inference::router_routing::RouterRouting;
 use crate::app::inference::router_routing::failure::generic_failure;
-use crate::app::inference::router_routing::table_routing;
 use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
 use crate::app::inference::vector_files::calls::{FileRoute, VectorFileCalls};
+use crate::messages_call::outcome::MessagesRouting as _;
 use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
+use crate::router_views::RouterViews;
 use crate::state::ServerState;
 
 fn configured(source: &str) -> Arc<ServerState> {
@@ -131,11 +133,18 @@ async fn planned_list(
     expected: MessagesRoute,
     handle: &LoggingHandle,
 ) {
-    let calls = Arc::new(router_calls(state).unwrap());
-    let routing = table_routing(LIST, Arc::clone(&state.shared.router), &calls);
+    let calls = router_calls(state).unwrap();
+    let routing = RouterRouting {
+        route_type: LIST,
+        views: RouterViews {
+            handle: Arc::clone(&state.shared.router),
+        },
+        generic: calls.generic,
+        table: Some(calls.call_types),
+    };
     let data = serde_json::from_value(serde_json::to_value(&args).unwrap()).unwrap();
     let input = route_input(LIST, &data, false, None);
-    let plan = plan_messages_route(&input, Some(routing.as_ref()));
+    let plan = plan_messages_route(&input, Some(&routing));
     assert_eq!(plan, expected);
     if plan == MessagesRoute::Direct {
         let sdk = VectorFileCalls::new(state);
