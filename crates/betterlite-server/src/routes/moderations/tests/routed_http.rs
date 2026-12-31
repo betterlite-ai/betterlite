@@ -1,7 +1,13 @@
 use std::future::ready;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::http::StatusCode;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::executors::GenericExecutors;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use tokio::net::TcpListener;
 
 use super::super::routes;
@@ -9,6 +15,8 @@ use super::{
     answer, body_text, call_id, config, error_details, exchange, header_text, installed,
     record_requests, request,
 };
+use crate::app::inference::router_calls::calls_over;
+use crate::app::inference::router_completion::{proxy_seam, router_completion};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -119,4 +127,68 @@ async fn router_moderation_for_a_cooled_group_answers_the_router_rate_limit() {
     assert_eq!(call_id(&reply), Some("caller-id"));
     assert_eq!(header_text(&reply, "retry-after"), None);
     assert!(reply.sent.is_empty());
+}
+
+// the moderation executor the call type table runs, keeping the arguments it was handed
+struct RecordedModeration {
+    seen: Arc<Mutex<Vec<RequestMap>>>,
+}
+
+#[async_trait]
+impl GenericCallExecutor for RecordedModeration {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        self.seen.lock().expect("the record").push(request.args);
+        let body = serde_json::from_str(&answer("0.5")).expect("the moderation body");
+        Ok(GenericOutcome::Json(body))
+    }
+}
+
+// router.amoderation's _update_kwargs_before_fallbacks writes metadata.model_group and a trace id even for a model outside the model_list, which the direct SDK branch never does
+#[tokio::test]
+async fn router_moderation_outside_the_model_list_carries_the_router_metadata() {
+    let state = guard_state("http://127.0.0.1:1/v1", "", "");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seam = proxy_seam(&state).expect("the seam");
+    let mut calls = calls_over(
+        &state,
+        &seam,
+        router_completion(&state).expect("the completion"),
+    )
+    .expect("the router calls");
+    let table = Arc::get_mut(&mut calls.call_types).expect("the only table handle");
+    let recorder: Arc<dyn GenericCallExecutor> = Arc::new(RecordedModeration {
+        seen: Arc::clone(&seen),
+    });
+    table.executors =
+        GenericExecutors::new(vec![("moderation".to_owned(), recorder)]).expect("one executor");
+    state.shared.router_calls.get_or_init(|| calls);
+    let reply = exchange(
+        routes(&state),
+        request(
+            "/v1/moderations",
+            r#"{"model":"omni-moderation-latest","input":"hello"}"#,
+        ),
+        ready(Vec::new()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", body_text(&reply));
+    let recorded = seen.lock().expect("the record").clone();
+    let [args] = recorded.as_slice() else {
+        panic!("the table ran the executor {} times", recorded.len());
+    };
+    let Some(Json::Object(metadata)) = args.get("metadata") else {
+        panic!("the router wrote no metadata: {args:?}");
+    };
+    assert_eq!(
+        metadata.get("model_group"),
+        Some(&Json::Text(String::from("omni-moderation-latest")))
+    );
+    assert!(
+        matches!(args.get("litellm_trace_id"), Some(Json::Text(_))),
+        "{args:?}"
+    );
+    assert_eq!(
+        args.get("model"),
+        Some(&Json::Text(String::from("omni-moderation-latest")))
+    );
 }

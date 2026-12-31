@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_codecs::response::{
     build_response_id, get_model_id_from_response_id,
@@ -22,10 +24,11 @@ use betterlite_sdk::router_container::stack::init;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use rstest::rstest;
 
-use super::{JSON_HEADERS, installed, json_request, state_from};
+use super::{JSON_HEADERS, installed, json_request};
 use crate::app::inference::router_calls::responses_read_executors::route::route_request;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::MessagesOutcome;
+use crate::routes::tests::state_in;
 
 const GET_BODY: &str = r#"{"id":"resp_read","model":"read-model","object":"response","created_at":1,"status":"completed","output":[]}"#;
 const CANCEL_BODY: &str = r#"{"id":"resp_read","model":"read-model","object":"response","created_at":2,"status":"cancelled","output":[]}"#;
@@ -39,6 +42,8 @@ const REJECTED: &str = r#"{"error":{"message":"Invalid input","type":"invalid_re
 const LIMITED: &str = r#"{"error":{"message":"Rate limit reached for requests","type":"requests","code":"rate_limit_exceeded"}}"#;
 const READ_ARGS: &str =
     r#"{"model":"read-group","response_id":"resp_read","litellm_call_id":"read-call"}"#;
+const DIRECT_ARGS: &str = r#"{"model":"openai/read-model","api_key":"caller-key","response_id":"resp_read","litellm_call_id":"read-call"}"#;
+const NEUTRAL_FAILURE: &str = r#"{"error":{"message":"upstream broke"}}"#;
 const MODERATION_ARGS: &str =
     r#"{"model":"guard","input":"hello","litellm_call_id":"moderation-call"}"#;
 
@@ -222,7 +227,11 @@ async fn read_executors_retry_policy_reads_the_read_failure_class() {
 // aget_responses maps a failure with the provider the id names: OpenRouter answers a 500 as APIError, OpenAI as InternalServerError
 #[tokio::test]
 async fn read_executors_read_failure_takes_the_provider_the_id_names() {
-    let upstream = serve(reply("500 fixture", &JSON_HEADERS, LIMITED), Duration::ZERO).unwrap();
+    let upstream = serve(
+        reply("500 fixture", &JSON_HEADERS, NEUTRAL_FAILURE),
+        Duration::ZERO,
+    )
+    .unwrap();
     let state = installed(&read_config(upstream.address));
     let calls = router_calls(&state).unwrap();
     let encoded = build_response_id(Some("openrouter"), Some("read-one"), "resp_read");
@@ -265,7 +274,7 @@ fn supplied_logging(call_id: &str) -> LoggingState {
     .unwrap()
 }
 
-// with no router installed, route_request runs the executor on the caller's logging object, so the stamped call id is its own
+// with no router installed, a caller api_key sends route_request to the executor on the caller's logging object, so the stamped call id is its own
 #[tokio::test]
 async fn read_executors_direct_read_stamps_the_supplied_logging() {
     let upstream = serve(
@@ -273,9 +282,21 @@ async fn read_executors_direct_read_stamps_the_supplied_logging() {
         Duration::ZERO,
     )
     .unwrap();
-    let state = state_from(&read_config(upstream.address));
+    let lookup = BTreeMap::from([
+        (
+            String::from("OPENAI_BASE_URL"),
+            format!("http://{}/v1", upstream.address),
+        ),
+        (String::from("OPENAI_API_KEY"), String::from("env-key")),
+    ]);
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load("model_list: []\n")
+    .unwrap();
+    let state = state_in(&config, lookup);
     let logging = Arc::new(Mutex::new(supplied_logging("supplied-call")));
-    let data = serde_json::from_str(READ_ARGS).unwrap();
+    let data = serde_json::from_str(DIRECT_ARGS).unwrap();
     let outcome = Box::pin(route_request(
         &state,
         "aget_responses",

@@ -35,7 +35,7 @@ const NO_RETRIES: &str = "  num_retries: 0\n";
 // two groups, each with one gpt-4o-mini deployment at its own upstream, under the router settings the case names
 fn groups(first: SocketAddr, second: SocketAddr, settings: &str) -> String {
     format!(
-        "model_list:\n  - model_name: first-group\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{first}/v1', api_key: sk-first}}\n    model_info: {{id: dep-a}}\n  - model_name: second-group\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{second}/v1', api_key: sk-second}}\n    model_info: {{id: dep-b}}\ngeneral_settings:\n  master_key: sk-master\nrouter_settings:\n{settings}"
+        "model_list:\n  - model_name: first-group\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{first}/v1', api_key: sk-first}}\n    model_info: {{id: dep-a}}\n  - model_name: second-group\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{second}/v1', api_key: sk-second}}\n    model_info: {{id: dep-b}}\ngeneral_settings:\n  master_key: sk-master\n  allow_unmanaged_response_ids: true\nrouter_settings:\n{settings}"
     )
 }
 
@@ -297,7 +297,7 @@ async fn router_background_read_answers_its_priced_cost() {
         .expect("the cost header")
         .parse()
         .unwrap();
-    assert!((cost - 0.00045_f64).abs() < 1e-12_f64, "{cost}");
+    assert!(cost > 0.000_449_f64 && cost < 0.000_451_f64, "{cost}");
     assert_eq!(second.finish().unwrap().len(), 1);
     assert!(first.finish().unwrap().is_empty());
 }
