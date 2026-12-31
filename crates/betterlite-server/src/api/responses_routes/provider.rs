@@ -56,7 +56,7 @@ mod volcengine;
 
 #[derive(Clone)]
 pub(super) struct Provider {
-    pub(super) caller: Option<Arc<Caller>>,
+    pub(super) caller: Option<Caller>,
     pub(super) auth: UserAPIKeyAuth,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
@@ -143,7 +143,7 @@ impl Provider {
         let gateway = mcp_calls::interception(self).await;
         let admitted = mcp_calls::admitted(call, &gateway);
         let request = admitted.as_ref().unwrap_or(call);
-        let discovery = discover(&self.server, request, self.caller.as_deref(), Uuid::new_v4)
+        let discovery = discover(&self.server, request, self.caller.as_ref(), Uuid::new_v4)
             .boxed()
             .await
             .map_err(|error| AsyncCreateError {

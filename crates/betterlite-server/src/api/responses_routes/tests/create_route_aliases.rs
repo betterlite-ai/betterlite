@@ -147,7 +147,7 @@ async fn unregistered_app_skips_listing() {
     let provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
     let _app = router(Arc::clone(&provider.server), Router::new(), Router::new());
     let caller = Caller {
-        auth: provider.auth,
+        auth: Arc::new(provider.auth),
         address: None,
     };
     let call = serde_json::from_str(

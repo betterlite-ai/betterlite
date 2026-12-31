@@ -1,3 +1,4 @@
+use std::slice;
 use std::sync::Arc;
 use std::vec::IntoIter;
 
@@ -20,17 +21,17 @@ use betterlite_core::api::responses_mcp_events::{
 };
 use betterlite_core::api::responses_mcp_selection::{
     ports::McpServerRegistry as _,
-    served::registry_serves,
+    served::{registry_serves, served_mcp_path_names},
     tools::{LITELLM_PROXY_PREFIX, McpToolConfig, proxy_path_mcp_name},
 };
 use betterlite_core::api::responses_mcp_tool_selection::should_auto_execute_tools;
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
-use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tools::schemas::{McpTool, mcp_tool_to_responses_api};
 use betterlite_openai::api::responses_event_records::event_types::{Extra, OutputItemDoneEvent};
 use betterlite_openai::api::responses_shapes::wire::{WireDecodeLimits, decode_responses_shapes};
 use percent_encoding::percent_decode_str;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -41,8 +42,9 @@ use crate::state::ServerState;
 
 mod listing;
 
+#[derive(Clone)]
 pub(crate) struct Caller {
-    pub(crate) auth: UserAPIKeyAuth,
+    pub(crate) auth: Arc<UserAPIKeyAuth>,
     pub(crate) address: Option<String>,
 }
 
@@ -58,7 +60,8 @@ pub(crate) async fn discover(
     caller: Option<&Caller>,
     generate: fn() -> Uuid,
 ) -> Result<Option<Discovery>, CreateError> {
-    let (Some(true), Some([tool])) = (call.stream, call.tools.as_deref()) else {
+    let (Some(true), Some([tool]), Some(principal)) = (call.stream, call.tools.as_deref(), caller)
+    else {
         return Ok(None);
     };
     let Ok(config) = transcode::<_, McpToolConfig>(tool) else {
@@ -70,16 +73,14 @@ pub(crate) async fn discover(
     if should_auto_execute_tools(&[transcode(tool)?]) {
         return Ok(None);
     }
-    let Some(principal) = caller else {
-        return Ok(None);
-    };
     let Some(ports) = mounted_backend(&McpState::shared(state).backend) else {
         return Ok(None);
     };
     let mut gateway = McpLlmTools::from_state(state);
+    gateway.key = Some(Arc::clone(&principal.auth));
     gateway.snapshot(&ports.mcp).await;
     let policy = &ports.mcp.core.registry.prefixes;
-    let Some(name) = registered_name(path, &gateway.registered_servers(), policy)? else {
+    let Some(name) = registered_name(path, &config, &gateway, policy).await? else {
         return Ok(None);
     };
     let listing = AppListing {
@@ -92,9 +93,10 @@ pub(crate) async fn discover(
     plan(call, transcode(tool)?, &tools, generate()).map(Some)
 }
 
-fn registered_name(
+async fn registered_name(
     path: &str,
-    servers: &[MCPServer],
+    config: &McpToolConfig,
+    gateway: &McpLlmTools<IgnoredAny>,
     policy: &PrefixPolicy,
 ) -> Result<Option<String>, CreateError> {
     let decoded = percent_decode_str(path)
@@ -103,11 +105,12 @@ fn registered_name(
             field: "tools.server_url",
             expected: "a UTF-8 server name",
         })?;
-    if registry_serves(&decoded, servers, policy) {
+    if decoded != path && registry_serves(&decoded, &gateway.registered_servers(), policy) {
         return Ok(Some(decoded.into_owned()));
     }
-    // The gateway also recognizes literal path segments. Keep those listings IP-scoped too.
-    Ok((decoded != path && registry_serves(path, servers, policy)).then(|| path.to_owned()))
+    // Keep literal server names, access groups and database toolsets on the IP-scoped path.
+    let served = served_mcp_path_names(slice::from_ref(config), gateway, gateway, policy).await;
+    Ok(served.names.into_iter().next())
 }
 
 async fn list(
@@ -125,7 +128,7 @@ async fn list(
         gateway.settings.clone(),
         ApiLimits::default(),
     );
-    let input = ResponsesMcpDiscoveryInput {
+    let mut input = ResponsesMcpDiscoveryInput {
         request: transcode(&call.kwargs)?,
         tools: vec![config.clone()],
         gateway_tools: vec![McpToolConfig {
@@ -134,6 +137,8 @@ async fn list(
         }],
         permission_context: None,
     };
+    // Discovery needs only the presence of a principal. The admitted key stays on the gateway.
+    input.request.user_api_key_auth = Some(IgnoredAny);
     let result = Box::pin(service.discover(&input))
         .await
         .map_err(|error| InterceptionError {

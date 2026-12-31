@@ -67,12 +67,10 @@ pub(super) struct CreateCaller {
 }
 
 impl CreateCaller {
-    fn mcp_caller(&self, source_key: Option<&UserAPIKeyAuth>) -> Option<Arc<Caller>> {
-        source_key.map(|auth| {
-            Arc::new(Caller {
-                auth: auth.clone(),
-                address: self.address.clone(),
-            })
+    fn mcp_caller(&self, source_key: Option<&UserAPIKeyAuth>) -> Option<Caller> {
+        source_key.map(|auth| Caller {
+            auth: Arc::new(auth.clone()),
+            address: self.address.clone(),
         })
     }
 }

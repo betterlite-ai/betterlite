@@ -1,7 +1,11 @@
-use super::{Caller, McpLlmTools, McpTool, Ports};
+use super::{Arc, Caller, IgnoredAny, McpLlmTools, McpTool, Ports, UserAPIKeyAuth};
 use crate::app::mcp::llm_tools::listing::ListingError;
 use crate::app::mcp::transport::scope::LiveScope;
 use async_trait::async_trait;
+use betterlite_auth::{
+    source_auth::with_explicit_grants_only,
+    toolset_scope::{scope_to_toolset, toolset_view},
+};
 use betterlite_core::api::{
     responses_create::error::ListingFailure,
     responses_mcp_discovery::{
@@ -9,9 +13,11 @@ use betterlite_core::api::{
         ToolsetLookupRequest,
     },
     responses_mcp_dispatch::interception::{DispatchPolicy as _, input::tag_texts},
+    responses_mcp_selection::records::{McpPermissionContext, TOOLSET_SCOPE_ID},
 };
+use betterlite_mcp::auth::object_permission_hydration::record::McpAuth;
+use betterlite_mcp::registry::permissions::PermissionExpansion as _;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_models::decisions::Json;
 use betterlite_server_mcp::mcp::{
     catalog_guard::headers::HeaderSanitizeContext,
     ops_auth::HeaderInput,
@@ -23,27 +29,55 @@ pub(super) struct AppListing<'call> {
     pub(super) ports: &'call Ports,
     pub(super) names: [String; 1],
     pub(super) caller: &'call Caller,
-    pub(super) gateway: &'call McpLlmTools<Json>,
+    pub(super) gateway: &'call McpLlmTools<IgnoredAny>,
 }
 
 impl AppListing<'_> {
+    async fn scoped_key(
+        &self,
+        permissions: Option<&McpPermissionContext>,
+    ) -> Result<Arc<UserAPIKeyAuth>, ListingFailure> {
+        let key = &self.caller.auth;
+        let scope = permissions.filter(|context| context.explicit_grants_only);
+        let row = scope.and_then(|context| context.object_permission.as_ref());
+        let Some(selected) = row.filter(|_| !toolset_view(key).opts_out_of_mcp.0) else {
+            return Ok(Arc::clone(key));
+        };
+        let own = McpAuth::from_auth(key)
+            .map_err(ListingFailure::Decode)?
+            .object_permission
+            .and_then(|direct| direct.mcp_tool_permissions);
+        let registry = self.ports.mcp.core.registry.servers.read().await;
+        let mut grants = registry.expand_tool_permissions(selected.mcp_tool_permissions.as_ref());
+        for (id, tools) in registry.expand_tool_permissions(own.as_ref()) {
+            if let Some(allowed) = grants.get_mut(&id) {
+                allowed.extend(tools);
+            }
+        }
+        let scoped = scope_to_toolset(key, TOOLSET_SCOPE_ID, &grants);
+        Ok(Arc::new(with_explicit_grants_only(scoped)))
+    }
+
     fn request<'call>(
         &'call self,
-        listing: Option<&ToolListingRequest<'call, Json>>,
+        auth: &'call UserAPIKeyAuth,
+        names: Option<&'call [String]>,
     ) -> Request<'call> {
-        let per_server = listing.and_then(|input| input.mcp_server_auth_headers);
-        let fallback = listing.and_then(|input| input.mcp_auth_header);
+        let [name] = &self.names;
         Request {
             headers: HeaderInput {
-                auth: Some(&self.caller.auth),
+                auth: Some(auth),
                 raw: &[],
-                per_server,
-                fallback,
+                per_server: None,
+                fallback: None,
                 oauth: None,
                 scope: None,
             },
             // Keep the registered name intact even if its decoded path segment contains a slash.
-            names: Some(&self.names),
+            names: name
+                .contains('/')
+                .then_some(self.names.as_slice())
+                .or(names),
             client_ip: self.caller.address.as_deref(),
             root_path: &self.ports.upstream.clients.settings.scalar_root_path,
             proxy_mode: false,
@@ -53,16 +87,17 @@ impl AppListing<'_> {
 
 #[async_trait]
 impl McpToolListing for AppListing<'_> {
-    type Auth = Json;
+    type Auth = IgnoredAny;
     type Error = ListingFailure;
 
     fn has_database(&self) -> bool {
-        self.gateway.has_database()
+        let [name] = &self.names;
+        !name.contains('/') && self.gateway.has_database()
     }
 
     async fn lookup_toolset(
         &self,
-        request: &ToolsetLookupRequest<'_, Json>,
+        request: &ToolsetLookupRequest<'_, IgnoredAny>,
     ) -> Result<ToolsetLookup, ListingFailure> {
         self.gateway
             .lookup_toolset(request)
@@ -72,7 +107,7 @@ impl McpToolListing for AppListing<'_> {
 
     async fn list_tools(
         &self,
-        input: &ToolListingRequest<'_, Json>,
+        input: &ToolListingRequest<'_, IgnoredAny>,
     ) -> Result<Vec<McpTool>, ListingFailure> {
         let raw: Vec<_> = input
             .raw_headers
@@ -80,7 +115,10 @@ impl McpToolListing for AppListing<'_> {
             .flatten()
             .map(|(key, value)| (key.clone(), SecretString::from(value.as_str())))
             .collect();
-        let mut request = self.request(Some(input));
+        let key = self.scoped_key(input.permissions).await?;
+        let mut request = self.request(&key, input.servers);
+        request.headers.per_server = input.mcp_server_auth_headers;
+        request.headers.fallback = input.mcp_auth_header;
         request.headers.raw = &raw;
         let tags = tag_texts(input.request_tags);
         let spend = SpendLog {
@@ -99,10 +137,11 @@ impl McpToolListing for AppListing<'_> {
 
     async fn allowed_servers(
         &self,
-        _input: &AllowedServersRequest<'_, Json>,
+        input: &AllowedServersRequest<'_, IgnoredAny>,
     ) -> Result<Vec<MCPServer>, ListingFailure> {
+        let key = self.scoped_key(input.permissions).await?;
         LiveScope(self.ports)
-            .servers(&self.request(None))
+            .servers(&self.request(&key, input.servers))
             .await
             .map_err(|error| {
                 McpLlmTools::listing(ListingError::Operations(OperationsError::Scope(error)))

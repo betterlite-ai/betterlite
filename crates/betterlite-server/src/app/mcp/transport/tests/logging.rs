@@ -36,7 +36,7 @@ pub(super) fn record_listings(state: &Arc<ServerState>) -> Arc<BlockingCallback>
 }
 
 impl BlockingCallback {
-    pub(super) async fn assert_one_listing(&self, state: &ServerState) {
+    pub(super) async fn assert_one_listing(&self, state: &ServerState, filter: Option<&str>) {
         drain_tasks(state).await;
         let successes = self.successes.lock().unwrap();
         let mut listings = successes
@@ -49,7 +49,7 @@ impl BlockingCallback {
         assert_eq!(spend["source"], "responses");
         assert_eq!(
             spend["requested_mcp_servers"],
-            serde_json::to_value(["test_srv"]).unwrap()
+            serde_json::to_value(filter.map(|name| [name])).unwrap()
         );
         assert_eq!(spend["allowed_server_count"], 1_u64);
     }

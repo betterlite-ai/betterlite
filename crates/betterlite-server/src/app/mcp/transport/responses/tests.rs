@@ -1,13 +1,68 @@
 #![cfg(test)]
 
-use super::AppStream;
+use super::{AppListing, AppStream, Arc, Caller, McpLlmTools, McpState, mounted_backend};
+use crate::app::mcp::{mount_public, transport::tests::register_readers};
+use crate::app::tests::master_key_config;
+use crate::auth_context::testing::master_caller;
+use crate::routes::tests::state_for;
+use axum::Router;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::responses_mcp_discovery::{AllowedServersRequest, McpToolListing as _};
 use betterlite_core::api::responses_mcp_events::event::{McpEventKind, StreamEvent};
 use betterlite_core::api::responses_stream_driver::source::{
     PayloadSource as _, PrefetchedSource, SourceFailure,
 };
+use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 use serde::Deserialize;
+use serde_json::json;
+
+#[rstest]
+#[case::grant("127.0.0.1", None, &["inventory"])]
+#[case::private("203.0.113.1", None, &[])]
+#[case::direct("127.0.0.1", Some("test_srv"), &["test_srv"])]
+#[tokio::test]
+async fn allowed_server_scope(
+    #[case] ip: &str,
+    #[case] filter: Option<&str>,
+    #[case] expected: &[&str],
+) {
+    let state = state_for(&master_key_config());
+    let _app = mount_public(Router::new(), &state);
+    let refused = RefusedPort::bind().unwrap();
+    register_readers(&state, refused.address).await;
+    let caller = Caller {
+        auth: Arc::new(master_caller().principal.source_key.0.unwrap()),
+        address: Some(ip.to_owned()),
+    };
+    let ports = mounted_backend(&McpState::shared(&state).backend).unwrap();
+    let listing = AppListing {
+        ports: &ports,
+        caller: &caller,
+        gateway: &McpLlmTools::from_state(&state),
+        names: [filter.unwrap_or("TEST_SRV").to_owned()],
+    };
+    let grants = serde_json::from_value(json!({
+        "explicit_grants_only": true,
+        "object_permission": {
+            "object_permission_id": "toolset-scope",
+            "mcp_servers": ["inventory"],
+            "mcp_tool_permissions": {"inventory": ["lookup"]}
+        }
+    }))
+    .unwrap();
+    let input = AllowedServersRequest {
+        auth: None,
+        permissions: filter.is_none().then_some(&grants),
+        servers: filter.map(|_| listing.names.as_slice()),
+    };
+    let allowed = listing.allowed_servers(&input).await.unwrap();
+    let ids: Vec<_> = allowed
+        .iter()
+        .map(|server| server.fields.server_id.as_str())
+        .collect();
+    assert_eq!(ids, expected);
+}
 
 const ADDED: &str = r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_a","type":"message","role":"assistant","status":"in_progress","content":[]}}"#;
 

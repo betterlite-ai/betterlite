@@ -2,6 +2,7 @@
 
 mod logging;
 mod moderation;
+mod toolsets;
 
 use super::responses::{Caller, discover};
 use super::{mounted_backend, ports::ProdPorts};
@@ -14,7 +15,11 @@ use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_auth::source_auth::source_identity;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_config::types::Config;
+use betterlite_http_fixture::{
+    reply::reply,
+    server::{Serving, serve},
+};
 use betterlite_mcp::allowed_union::CacheValue;
 use betterlite_mcp::config_loader::ports::InstructionsCache as _;
 use betterlite_mcp::openapi_tools::{
@@ -56,6 +61,7 @@ use rmcp::{
     },
 };
 use rstest::rstest;
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::net::SocketAddr;
@@ -273,7 +279,7 @@ async fn toolset_pins_resolved_id() {
     let pair = ReplicaPair::open().await;
     let state = state_over(&master_key_config(), Some(pair.stores.clone()));
     install(&state).await;
-    seed_toolset(&state).await;
+    seed_toolset(&state, "curated").await;
     let app = mount_public(Router::new(), &state);
     let ports = ProdPorts::new(&state, Arc::clone(&McpState::shared(&state).backend));
     let allowed = ports.toolset_server_ids("id-12").await.unwrap();
@@ -459,7 +465,7 @@ async fn discovery_uses_explicit_caller() {
     register(&state, reader(address)).await;
     let request = serde_json::from_str(DISCOVER).unwrap();
     let mut caller = Caller {
-        auth: master_caller().principal.source_key.0.unwrap(),
+        auth: Arc::new(master_caller().principal.source_key.0.unwrap()),
         address: Some("203.0.113.1".to_owned()),
     };
     logging::assert_denied_listing(&state, &request, &caller).await;
@@ -538,15 +544,7 @@ async fn responses_discovery(
     #[case] network: Option<&str>,
 ) {
     let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
-    let model = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "text/event-stream")],
-            MODEL_STREAM,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let model = serve_model();
     let (app, state) = responses_app(address, model.address, published, network).await;
     let logs = logging::record_listings(&state);
     let request = mcp_post("/responses")
@@ -563,13 +561,98 @@ async fn responses_discovery(
     );
     let frames = text(response).await;
     verify_discovery(&frames);
-    logs.assert_one_listing(&state).await;
+    logs.assert_one_listing(&state, Some("test_srv")).await;
     let capture = model.finish().unwrap();
     assert_eq!(capture.line, "POST /v1/responses HTTP/1.1");
     verify_unique_tool(&capture.body);
     assert!(capture.body.contains("function"));
     assert!(!capture.body.contains("server_url"));
     tasks.shutdown().await;
+}
+
+fn serve_model() -> Serving {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        MODEL_STREAM,
+    );
+    serve(answer, Duration::ZERO).unwrap()
+}
+
+#[rstest]
+#[case::exact_server("test_srv", "127.0.0.1:8080", Some("test_srv"))]
+#[case::encoded_slash("TEST_SRV", "127.0.0.1:8080", Some("read/TEST_SRV"))]
+#[case::toolset("TEST_SRV", "127.0.0.1:8080", None)]
+#[case::toolset_only("curated", "127.0.0.1:8080", None)]
+#[case::only_toolset_server_public("TEST_SRV", "203.0.113.1:8080", None)]
+#[tokio::test]
+async fn responses_toolset_precedence(
+    #[case] name: &str,
+    #[case] peer: &str,
+    #[case] filter: Option<&str>,
+) {
+    let pair = ReplicaPair::open().await;
+    let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
+    let model = serve_model();
+    let config = responses_config(model.address, "inventory");
+    let state = state_over(&config, Some(pair.stores.clone()));
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    register_readers(&state, address).await;
+    seed_toolset(&state, name).await;
+    let logs = logging::record_listings(&state);
+    let request = mcp_post("/responses")
+        .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+        .body(Body::from(toolset_request(filter.unwrap_or(name))))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let frames = text(response).await;
+    assert!(
+        frames.contains("response.mcp_list_tools.completed"),
+        "{frames}"
+    );
+    verify_selection(&frames, filter);
+    verify_selection(&model.finish().unwrap().body, filter);
+    logs.assert_one_listing(&state, filter).await;
+    tasks.shutdown().await;
+    drop(state);
+    pair.close().await;
+}
+
+fn toolset_request(name: &str) -> String {
+    DISCOVER
+        .replace("test%5Fsrv", &name.replace('/', "%2F"))
+        .replace(r#"["lookup"]"#, r#"["lookup","hidden"]"#)
+}
+
+fn verify_selection(payload: &str, filter: Option<&str>) {
+    assert_eq!(
+        payload.contains("inventory-lookup"),
+        filter.is_none(),
+        "{payload}"
+    );
+    assert_eq!(
+        payload.contains("test_srv-lookup"),
+        filter.is_some(),
+        "{payload}"
+    );
+    assert!(!payload.contains("inventory-hidden"), "{payload}");
+}
+
+pub(super) async fn register_readers(state: &ServerState, address: SocketAddr) {
+    let mut primary = reader(address);
+    primary.fields.access_groups = Some(vec!["read/TEST_SRV".to_owned()]);
+    let mut inventory = reader(address);
+    inventory.fields.server_id = "inventory".to_owned();
+    inventory.fields.name = "inventory".to_owned();
+    inventory.fields.tool_name_to_display_name = None;
+    let mut live = state.shared.mcp_registry.servers.write().await;
+    let settings = RegistrySettings {
+        public_mcp_servers: live.public_mcp_servers().to_vec(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *live = ServerRegistry::new(settings, vec![primary, inventory], Vec::new());
 }
 
 const MODEL_STREAM: &str = concat!(
@@ -601,17 +684,22 @@ fn verify_unique_tool(payload: &str) {
     assert!(!payload.contains("hidden"));
 }
 
+fn responses_config(model: SocketAddr, published: &str) -> Config {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    loader.load(&format!(
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{model}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-master\nlitellm_settings:\n  public_mcp_servers: [{published}]\n"
+    )).unwrap()
+}
+
 async fn responses_app(
     upstream: SocketAddr,
     model: SocketAddr,
     published: &str,
     network: Option<&str>,
 ) -> (Router, Arc<ServerState>) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }.load(&format!(
-        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{model}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-master\nlitellm_settings:\n  public_mcp_servers: [{published}]\n"
-    )).unwrap();
+    let config = responses_config(model, published);
     let state = state_for(&config);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let mut live = state.shared.mcp_registry.servers.write().await;
@@ -797,21 +885,25 @@ async fn shared_backend_lifetime() {
     );
 }
 
-async fn seed_toolset(state: &ServerState) {
+async fn seed_toolset(state: &ServerState, name: &str) {
     let cache = AuthToolsetCache {
         cache: Arc::clone(&state.shared.auth_cache),
     };
-    let toolset = serde_json::from_str(r#"{"toolset_name":"curated","toolset_id":"id-12","tools":[{"server_id":"inventory","tool_name":"read"}]}"#).unwrap();
+    let toolset = serde_json::from_value(json!({
+        "toolset_name": name, "toolset_id": "id-12",
+        "tools": [{"server_id": "inventory", "tool_name": "lookup"}]
+    }))
+    .unwrap();
     cache
         .set(
-            "toolset_name:curated",
+            &format!("toolset_name:{name}"),
             &CachedToolset::Found(toolset),
             60.0_f64,
         )
         .await;
     let permissions = CacheValue::Permissions(BTreeMap::from([(
         "inventory".to_owned(),
-        vec!["read".to_owned()],
+        vec!["lookup".to_owned()],
     )]));
     cache
         .cache

@@ -67,17 +67,6 @@ impl McpState {
         Arc::clone(held)
     }
 
-    fn chat_runtime() -> Result<GatewayRuntime, McpLoopSetupError> {
-        CollectedCounter::bundled()
-            .map(|counter| GatewayRuntime {
-                counter,
-                clock: || Utc::now().timestamp(),
-                id: Uuid::new_v4,
-            })
-            .ok_or(McpLoopSetupError::Counter)
-            .inspect_err(|error| tracing::error!(%error))
-    }
-
     fn build(state: &Arc<ServerState>) -> Self {
         let core = McpCore::build(&state.config, &state.shared);
         let instructions: Arc<dyn InstructionsCache> = Arc::<McpHealth>::clone(&core.health);
@@ -103,7 +92,14 @@ impl McpState {
             backend,
             now: Utc::now,
             id: Uuid::new_v4,
-            chat: Self::chat_runtime(),
+            chat: CollectedCounter::bundled()
+                .map(|counter| GatewayRuntime {
+                    counter,
+                    clock: || Utc::now().timestamp(),
+                    id: Uuid::new_v4,
+                })
+                .ok_or(McpLoopSetupError::Counter)
+                .inspect_err(|error| tracing::error!(%error)),
             limits: Arc::default(),
             alerts: Arc::default(),
             discovery: Mutex::default(),
