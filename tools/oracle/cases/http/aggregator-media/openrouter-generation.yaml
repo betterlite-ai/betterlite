@@ -140,6 +140,7 @@ steps:
             completion_tokens: 2586
             total_tokens: 2595
             completion_tokens_details: {image_tokens: 2580}
+    capture: [{name: default_count_image, pointer: /body/data/0/b64_json}]
     compare: *generation_compare
   - name: generation-overrides-deployment-count
     request:
@@ -148,4 +149,5 @@ steps:
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body: {model: openrouter-defaults, prompt: a lighthouse, "n": 1}
     upstream: *generation_reply
+    capture: [{name: override_count_image, pointer: /body/data/0/b64_json}]
     compare: *generation_compare

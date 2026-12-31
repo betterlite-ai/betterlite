@@ -13,6 +13,9 @@ cargo run --locked -p betterlite-oracle -- \
 
 All deployments point at the mock. Even the full chat URL and the base with
 a trailing slash should produce a single `/api/v1/chat/completions` suffix.
+The defaults deployment keeps `/gateway?route=/chat/completions` intact on
+both routes. It supplies `n: 2` unless the caller overrides it, removes
+`quality` before mapping and drops the unsupported `response_format`.
 The captures require image data or usage on each success so two matching
 error responses cannot pass.
 
@@ -22,7 +25,9 @@ error responses cannot pass.
 | Edit | The PNG and JPEG data URLs precede the text in upload order. For the rainbow, 516 of 524 input tokens belong to the images. The portrait has no text part. |
 | Auth errors | The first two calls leave the mock untouched. The next two calls each consume a 401 on separate deployments so cooldown cannot mask an upstream failure. |
 
-Charged replies expose `x-litellm-response-cost`. Edits also expose
+Charged replies expose `x-litellm-response-cost`. On both routes a
+reported usage cost takes precedence over the price in the upstream header.
+Edits compare the deployment name, group, retry and fallback counts, plus
 `llm_provider-x-litellm-response-cost` and both names for the remaining
 request count. The starry night edit reports 0.0387243 from usage even
 when the upstream header says 0.25. Omitting the usage cost makes both

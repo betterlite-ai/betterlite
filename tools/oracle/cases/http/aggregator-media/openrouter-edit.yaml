@@ -226,6 +226,7 @@ steps:
           - {name: size, text: 1792x1024}
           - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
     upstream: *edit_reply
+    capture: [{name: default_count_image, pointer: /body/data/0/b64_json}]
     compare: *edit_compare
   - name: edit-overrides-deployment-count
     request:
@@ -240,4 +241,5 @@ steps:
           - {name: "n", text: "1"}
           - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
     upstream: *edit_reply
+    capture: [{name: override_count_image, pointer: /body/data/0/b64_json}]
     compare: *edit_compare
