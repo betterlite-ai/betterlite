@@ -15,6 +15,20 @@ use super::error::EnterpriseError;
 pub async fn environment(
     source: &EnvironmentSource<'_>,
 ) -> Result<WatsonxEnvironment, EnterpriseError> {
+    let credentials = credential_environment(source).await?;
+    let locations = location_environment(source, credentials).await?;
+    Ok(WatsonxEnvironment {
+        watsonx_deployment_space_id: source.text("WATSONX_DEPLOYMENT_SPACE_ID").await?,
+        watsonx_space_id: source.text("WATSONX_SPACE_ID").await?,
+        wx_space_id: source.text("WX_SPACE_ID").await?,
+        space_id: source.text("SPACE_ID").await?,
+        ..locations
+    })
+}
+
+async fn credential_environment(
+    source: &EnvironmentSource<'_>,
+) -> Result<WatsonxEnvironment, EnterpriseError> {
     Ok(WatsonxEnvironment {
         watsonx_iam_url: source.text("WATSONX_IAM_URL").await?,
         wx_api_key: source.secret("WX_API_KEY").await?,
@@ -22,6 +36,15 @@ pub async fn environment(
         watsonx_apikey: source.secret("WATSONX_APIKEY").await?,
         watsonx_zenapikey: source.secret("WATSONX_ZENAPIKEY").await?,
         watsonx_token: source.secret("WATSONX_TOKEN").await?,
+        ..WatsonxEnvironment::default()
+    })
+}
+
+async fn location_environment(
+    source: &EnvironmentSource<'_>,
+    credentials: WatsonxEnvironment,
+) -> Result<WatsonxEnvironment, EnterpriseError> {
+    Ok(WatsonxEnvironment {
         watsonx_api_base: source.text("WATSONX_API_BASE").await?,
         watsonx_url: source.text("WATSONX_URL").await?,
         wx_url: source.text("WX_URL").await?,
@@ -32,10 +55,7 @@ pub async fn environment(
         watsonx_region: source.text("WATSONX_REGION").await?,
         wx_region: source.text("WX_REGION").await?,
         region: source.text("REGION").await?,
-        watsonx_deployment_space_id: source.text("WATSONX_DEPLOYMENT_SPACE_ID").await?,
-        watsonx_space_id: source.text("WATSONX_SPACE_ID").await?,
-        wx_space_id: source.text("WX_SPACE_ID").await?,
-        space_id: source.text("SPACE_ID").await?,
+        ..credentials
     })
 }
 
