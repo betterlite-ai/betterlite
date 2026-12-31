@@ -224,9 +224,9 @@ async fn user_config_upload_text_answers_the_builders_400() {
     assert_eq!(param.as_deref(), Some("user_config"));
     let text = Json::Text(String::from(r#"{"model_list": []}"#));
     assert_eq!(*users.configs.lock().unwrap(), [text]);
-    for port in [&router, &direct, &user] {
-        assert!(port.calls.lock().unwrap().is_empty(), "{}", port.name);
-    }
+    assert!(router.calls.lock().unwrap().is_empty());
+    assert!(direct.calls.lock().unwrap().is_empty());
+    assert!(user.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
