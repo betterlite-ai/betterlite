@@ -13,7 +13,7 @@ use tokio_util::task::TaskTracker;
 use super::{AZURE_SETTINGS, HOSTED_CHAT_REPLY, exchange, sent_json, text_exchange};
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
 use crate::routes::completions::tests::config;
-use crate::routes::tests::{executor_and_shared, snapshot_over};
+use crate::routes::tests::executor_and_shared;
 use crate::server::application;
 
 #[tokio::test]
@@ -536,6 +536,8 @@ async fn foundry_text_api_version(
 #[case::exact("azure/", "gpt-5-adapter", "azure", true)]
 #[case::bare_exact("", "gpt-5-adapter", "azure", true)]
 #[case::unicode_alias("azure/", "gpt-5-\u{e9}TuDe", "azure", true)]
+#[case::dated_provider("azure/", "gpt-5-adapter-2026-01-02", "azure", true)]
+#[case::dated_bare("", "gpt-5-adapter-2026-01-02", "azure", true)]
 #[case::mixed_provider("", "gpt-5-Adapter", "openai", false)]
 #[case::mismatched_prefix("azure/", "gpt-5-Adapter", "openai", false)]
 #[tokio::test]
@@ -550,6 +552,7 @@ async fn azure_effort_catalog_order(
         r#"{{
             "{prefix}gpt-5-adapter":{{"litellm_provider":"azure","supports_xhigh_reasoning_effort":{first},
                 "aliases":["azure/gpt-5-\u00c9tude"]}},
+            "gpt-5-adapter-2026-01-02":{{"litellm_provider":"openai","supports_xhigh_reasoning_effort":false}},
             "{prefix}gpt-5-ADAPTER":{{"litellm_provider":"{provider}","supports_xhigh_reasoning_effort":{}}}
         }}"#,
         !first
@@ -561,14 +564,7 @@ async fn azure_effort_catalog_order(
     );
     let served = serve_http(response, Duration::ZERO).unwrap();
     let (app, state, _test) = hooked_app("azure/chat-up", served.address, AZURE_SETTINGS).await;
-    let snapshot = CatalogSnapshot::bundled(
-        &mut BundledCatalog {
-            asset: || Ok(source.as_bytes().to_vec()),
-            cached: None,
-        },
-        CatalogProvenance::default(),
-    );
-    state.executor.model_cost.store(Arc::new(snapshot));
+    state.executor.model_cost.store(catalog_snapshot(&source));
     let body = format!(
         r#"{{"model":"routed","prompt":"hi","base_model":"{model}","reasoning_effort":"xhigh","drop_params":true}}"#
     );
@@ -579,8 +575,29 @@ async fn azure_effort_catalog_order(
     );
 }
 
+fn catalog_snapshot(source: &str) -> Arc<CatalogSnapshot> {
+    let snapshot = CatalogSnapshot::bundled(
+        &mut BundledCatalog {
+            asset: || Ok(source.as_bytes().to_vec()),
+            cached: None,
+        },
+        CatalogProvenance::default(),
+    );
+    Arc::new(snapshot)
+}
+
+#[rstest]
+#[case::single(r#"{"azure/gpt-5-adapter":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":true}}"#,true)]
+#[case::reverse_order(r#"{
+    "azure/gpt-5-adapter":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":true},
+    "azure/gpt-5-ADAPTER":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":false}
+}"#,false)]
+#[case::aliases(r#"{
+    "azure/a":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":true,"aliases":["azure/gpt-5-adapter"]},
+    "azure/b":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":false,"aliases":["azure/gpt-5-ADAPTER"]}
+}"#,false)]
 #[tokio::test]
-async fn azure_chat_uses_the_startup_catalog() {
+async fn azure_chat_uses_the_startup_catalog(#[case] source: &str, #[case] enabled: bool) {
     let response = reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -592,9 +609,7 @@ async fn azure_chat_uses_the_startup_catalog() {
         served.address
     ));
     let (executor, shared) = executor_and_shared(&settings, BTreeMap::new(), None);
-    executor.model_cost.store(snapshot_over(
-        r#"{"azure/gpt-5-adapter":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":true}}"#,
-    ));
+    executor.model_cost.store(catalog_snapshot(source));
     let tasks = TaskTracker::new();
     let (app, _state) = application(&settings, executor, Arc::new(shared), &tasks)
         .await
@@ -605,5 +620,8 @@ async fn azure_chat_uses_the_startup_catalog() {
         .unwrap();
     assert!(sent.line.contains("/deployments/gpt-5-Adapter/"));
     let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
-    assert_eq!(payload["reasoning_effort"], "xhigh");
+    assert_eq!(
+        payload.get("reasoning_effort"),
+        enabled.then(|| JsonValue::from("xhigh")).as_ref()
+    );
 }

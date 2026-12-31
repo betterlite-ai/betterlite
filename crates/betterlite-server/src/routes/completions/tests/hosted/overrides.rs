@@ -1,13 +1,16 @@
 use std::time::Duration;
 
+use crate::routes::tests::snapshot_over;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{reply::reply, server::serve as serve_http};
 use betterlite_openai::output_limits::OUTPUT_TOKEN_LIMIT_MARKER;
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::{
-    HOSTED_CHAT_REPLY, HOSTED_CHAT_STREAM, HOSTED_CHAT_STREAM_WITH_USAGE, sent_json, text_exchange,
+    Captured, HOSTED_CHAT_REPLY, HOSTED_CHAT_STREAM, HOSTED_CHAT_STREAM_WITH_USAGE, exchange,
+    sent_json, text_exchange,
 };
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
 
@@ -300,6 +303,101 @@ async fn openai_o_series_logprobs_policy(
         "drop_params":{drop_params}{supplied}}}"#
     );
     let (result, _test) = text_exchange("stepped", "openai/o3-mini", extra, &body, response).await;
+    check_depth(result, expected);
+}
+
+#[rstest]
+#[case::active("gpt-5.5", "", false, Err("logprobs"))]
+#[case::active_drop("gpt-5.5", "", true, Ok(None))]
+#[case::allowlisted(
+    "gpt-5.5",
+    r#","allowed_openai_params":["logprobs"]"#,
+    false,
+    Err("logprobs")
+)]
+#[case::allowlisted_drop("gpt-5.5", r#","allowed_openai_params":["logprobs"]"#, true, Ok(None))]
+#[case::explicit_none("gpt-5.5", r#","reasoning_effort":"none""#, false, Ok(Some(3)))]
+#[case::default_none("gpt-5.1", "", false, Ok(Some(3)))]
+#[case::active_effort("gpt-5.1", r#","reasoning_effort":"high""#, false, Err("logprobs"))]
+#[case::caller_hint(
+    "gpt-5",
+    r#","base_model":"gpt-5.1","allowed_openai_params":[]"#,
+    false,
+    Ok(None)
+)]
+#[case::deployment_hint("gpt-5", r#","allowed_openai_params":[]"#, false, Ok(None))]
+#[case::hint_allowlisted(
+    "gpt-5",
+    r#","allowed_openai_params":["logprobs"]"#,
+    false,
+    Ok(Some(3))
+)]
+#[tokio::test]
+async fn openai_gpt5_logprobs_policy(
+    #[case] model: &str,
+    #[case] supplied: &str,
+    #[case] drop_params: bool,
+    #[case] expected: Result<Option<i64>, &str>,
+    #[values(false, true)] stream: bool,
+) {
+    let response = if stream {
+        HOSTED_CHAT_STREAM
+    } else {
+        HOSTED_CHAT_REPLY
+    };
+    let extra = if model == "gpt-5" && !supplied.contains("base_model") {
+        "      base_model: gpt-5.1\n"
+    } else {
+        ""
+    };
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","stream":{stream},"logprobs":3,
+        "drop_params":{drop_params}{supplied}}}"#
+    );
+    let (result, _test) = text_exchange(
+        "stepped",
+        &format!("openai/{model}"),
+        extra,
+        &body,
+        response,
+    )
+    .await;
+    check_depth(result, expected);
+}
+
+#[rstest]
+#[case::rejected(false, Err("logprobs"))]
+#[case::dropped(true, Ok(None))]
+#[tokio::test]
+async fn openai_o_series_keeps_membership_after_reload(
+    #[case] drop_params: bool,
+    #[case] expected: Result<Option<i64>, &str>,
+) {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_CHAT_REPLY,
+    );
+    let served = serve_http(response, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app("openai/o3-mini", served.address, "").await;
+    let first = r#"{"model":"routed","prompt":"before","logprobs":3,"allowed_openai_params":[],"drop_params":false}"#;
+    let refused = app
+        .clone()
+        .oneshot(posted("/v1/completions", first))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    state.executor.model_cost.store(snapshot_over("{}"));
+    let body = format!(
+        r#"{{"model":"routed","prompt":"after","logprobs":3,"allowed_openai_params":[],"drop_params":{drop_params}}}"#
+    );
+    check_depth(
+        exchange(app, posted("/v1/completions", &body), served).await,
+        expected,
+    );
+}
+
+fn check_depth(result: Result<Captured, String>, expected: Result<Option<i64>, &str>) {
     match expected {
         Err(name) => {
             let Err(answer) = result else {
@@ -315,6 +413,7 @@ async fn openai_o_series_logprobs_policy(
         Ok(depth) => {
             let payload = sent_json(result);
             assert_eq!(payload.get("logprobs"), depth.map(JsonValue::from).as_ref());
+            assert!(payload.get("base_model").is_none());
             assert!(payload.get("allowed_openai_params").is_none());
             assert!(payload.get("drop_params").is_none());
         }
