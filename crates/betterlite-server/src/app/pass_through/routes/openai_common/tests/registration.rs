@@ -259,16 +259,20 @@ fn an_encoded_prefix_is_a_mounted_provider_on_an_application_template(
 
 // the native Gemini routes take the proxy key the way every keyed route does, and the other methods stay with gemini_proxy_route's own key check
 #[rstest]
-#[case::native_read(Method::GET, StatusCode::UNAUTHORIZED)]
-#[case::other_method(Method::PUT, StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::native_read(Method::GET, "files", StatusCode::UNAUTHORIZED)]
+#[case::native_batch(Method::POST, "batches", StatusCode::UNAUTHORIZED)]
+#[case::other_method(Method::PUT, "files", StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::delete_batch(Method::DELETE, "batches", StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::patch_batch(Method::PATCH, "batches", StatusCode::INTERNAL_SERVER_ERROR)]
 #[tokio::test]
 async fn gemini_files_split_across_the_key_auth(
     #[case] method: Method,
+    #[case] resource: &str,
     #[case] status: StatusCode,
 ) {
     let request = HttpRequest::builder()
         .method(method)
-        .uri(format!("/gemini/v1/files?key={MASTER_KEY}"))
+        .uri(format!("/gemini/v1/{resource}?key={MASTER_KEY}"))
         .body(Body::empty())
         .unwrap();
     let reply = send(provider_app(), request).await;
