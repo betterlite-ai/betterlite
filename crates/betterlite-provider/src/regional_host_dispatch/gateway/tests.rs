@@ -501,3 +501,47 @@ async fn sensitive_gigachat(target: &Deployment, text: &TextHeaders) {
     assert_eq!(sent.headers["authorization"], "Bearer route-token");
     assert!(sent.headers["authorization"].is_sensitive());
 }
+
+#[rstest]
+#[case::configured(br#"{"prompt":"hi"}"#, true, "x-default", "global", 1)]
+#[case::keyed(br#"{"prompt":"hi","headers":{"Authorization":"Bearer caller","authorization":"Bearer other","x-trace":"explicit"}}"#, true, "x-trace", "explicit", 1)]
+#[case::unkeyed(br#"{"prompt":"hi","headers":{"Authorization":"Bearer caller","authorization":"Bearer other","x-trace":"explicit"}}"#, false, "x-trace", "explicit", 2)]
+#[tokio::test]
+async fn edenai_authentication_and_header_fallback(
+    #[case] source: &[u8],
+    #[case] keyed: bool,
+    #[case] name: &str,
+    #[case] value: &str,
+    #[case] count: usize,
+) {
+    use crate::prepared::tests::text_headers as fixture;
+    use betterlite_context::non_default_params::Params;
+    use betterlite_openai::text_completion_request::CompletionRequest;
+    let mut runtime = regional_calls::token_runtime();
+    Arc::get_mut(&mut runtime).unwrap().keys.headers = Some(BTreeMap::from([(
+        String::from("x-default"),
+        String::from("global"),
+    )]));
+    let mut target = fixture::target("openai/gpt-4o");
+    target.regional = Some(runtime);
+    if !keyed {
+        target.api_key = None;
+    }
+    let provider = Provider::from_slug("edenai", &Arc::default()).unwrap();
+    let request = fixture::chat("openai/gpt-4o");
+    let text = CompletionRequest::parse(source).unwrap();
+    let protected = TextHeaders::prepare(&text, &Params::new(), "edenai", None).unwrap();
+    let prepared = protected
+        .scope(async { provider.prepare(&request, &target, &catalog()).unwrap() })
+        .await;
+    let PreparedRequest::Chat(plan) = prepared else {
+        panic!("expected EdenAI chat")
+    };
+    let sent = &plan.http.headers;
+    assert_eq!(sent[name], value);
+    assert_eq!(sent.contains_key("x-default"), name == "x-default");
+    assert_eq!(sent.get_all("authorization").iter().count(), count);
+    if keyed {
+        assert_eq!(sent["authorization"], "Bearer provider-key");
+    }
+}

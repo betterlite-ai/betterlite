@@ -116,11 +116,7 @@ impl TextHeaders {
         let extra = provided
             .map(|values| ScopedHeaders::default().prepare(Some(values), &Params::new(), provider))
             .transpose()?;
-        Ok(Self {
-            merged,
-            extra,
-            provider: provider.to_owned(),
-        })
+        Ok(Self { merged, extra })
     }
 
     pub(crate) fn wire_values(headers: &Protected) -> HeaderEntries {

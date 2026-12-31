@@ -207,33 +207,3 @@ async fn self_hosted_keeps_resolved_entries_in_a_text_scope() {
         })
         .await;
 }
-
-#[tokio::test]
-async fn edenai_authentication_and_header_fallback() {
-    use crate::prepared::body::headers::{HostedAuth, wire_headers};
-    use betterlite_openai::request::HeaderEntries;
-    let defaults = HeaderEntries::from([(String::from("x-default"), String::from("global"))]);
-    let deployment = target("openai/seller");
-    let keyed = HostedAuth::Keyed(deployment.api_key.as_ref());
-    let request=CompletionRequest::parse(br#"{"prompt":"hi","headers":{"Authorization":"Bearer caller","authorization":"Bearer other","x-trace":"explicit"}}"#).unwrap();
-    let headers = TextHeaders::prepare(&request, &Params::new(), "edenai", None).unwrap();
-    headers
-        .scope(async {
-            let sent = wire_headers(&keyed, &defaults, &deployment).unwrap();
-            assert_eq!(sent["x-trace"], "explicit");
-            assert!(!sent.contains_key("x-default"));
-            assert_eq!(sent["authorization"], "Bearer provider-key");
-            assert_eq!(sent.get_all("authorization").iter().count(), 1);
-            let unkeyed = wire_headers(&HostedAuth::Keyed(None), &defaults, &deployment).unwrap();
-            assert_eq!(unkeyed.get_all("authorization").iter().count(), 2);
-        })
-        .await;
-    let empty = CompletionRequest::parse(br#"{"prompt":"hi"}"#).unwrap();
-    let fallback = TextHeaders::prepare(&empty, &Params::new(), "edenai", None).unwrap();
-    fallback
-        .scope(async {
-            let sent = wire_headers(&keyed, &defaults, &deployment).unwrap();
-            assert_eq!(sent["x-default"], "global");
-        })
-        .await;
-}

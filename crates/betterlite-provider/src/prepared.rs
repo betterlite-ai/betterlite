@@ -239,5 +239,4 @@ pub(crate) mod tests;
 pub struct TextHeaders {
     pub merged: Protected,
     pub(crate) extra: Option<Protected>,
-    pub(crate) provider: String,
 }
