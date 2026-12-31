@@ -1,0 +1,6 @@
+task: B10655
+deviations:
+  - what: An older OpenAI embedding model refused for dimensions answers 400 with "betterlite does not support the dimensions request parameter yet" instead of LiteLLM's "litellm.UnsupportedParamsError: Setting dimensions is not supported for OpenAI `text-embedding-3` and later models" text.
+    why: The gateway's embedding route renders every refused parameter through one EmbeddingError variant; the status, type and refused name match LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3843-L3846
+kept_bugs: []
