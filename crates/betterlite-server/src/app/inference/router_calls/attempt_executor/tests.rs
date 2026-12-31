@@ -6,7 +6,6 @@ use async_trait::async_trait;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -73,7 +72,11 @@ fn calls_with(failure: Option<ErrorClass>) -> (RouterCalls, Arc<Inspecting>, Arc
 }
 
 fn failing_calls() -> (RouterCalls, Arc<Inspecting>, Arc<Delivery>) {
-    calls_with(Some(plain_error("embedding failed")))
+    let failure = serde_json::from_str(
+        r#"{"family":"rate_limit","context":{"message":"embedding failed","provider":"openai"},"category":"vendor_rate_limit","dimension":"requests"}"#,
+    )
+    .unwrap();
+    calls_with(Some(failure))
 }
 
 fn embedding(args: RequestMap, logging: Option<LoggingHandle>) -> GenericRequest {
@@ -131,8 +134,24 @@ async fn a_failed_attempt_stamps_its_deployment_and_logs_once() {
     // aembedding marks the object async, so the sync custom loggers are skipped
     assert_eq!(logged(&seen), (1, 0));
     let events = seen.asynchronous.lock().unwrap();
-    let information = events[0].error_information.as_ref().unwrap();
-    let message = information.error_message.clone().flatten().unwrap();
+    let failed = &events[0];
+    assert_eq!(failed.model_id.as_deref(), Some("embed-one"));
+    assert_eq!(failed.custom_llm_provider.as_deref(), Some("openai"));
+    let information = failed.error_information.as_ref().unwrap();
+    assert_eq!(
+        information.error_class.as_ref().unwrap().as_deref(),
+        Some("RateLimitError")
+    );
+    assert_eq!(
+        information.error_code.as_ref().unwrap().as_deref(),
+        Some("429")
+    );
+    let message = information
+        .error_message
+        .as_ref()
+        .unwrap()
+        .as_deref()
+        .unwrap();
     assert!(message.contains("embedding failed"), "{message}");
     let model = handle.state.lock().unwrap().model.clone();
     assert!(model.contains("text-embedding-3-small"), "{model}");
