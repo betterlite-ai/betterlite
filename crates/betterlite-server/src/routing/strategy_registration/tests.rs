@@ -802,6 +802,9 @@ const JUDGE: &str = r#"{"model":"auto_router/quality_router",
 const BANDIT: &str = r#"{"model":"auto_router/adaptive_router",
     "adaptive_router_config":{"available_models":["small"]}}"#;
 
+const PLACEMENT: &str = r#"{"model":"auto_router/complexity_router","complexity_router_config":
+    {"tiers":{"SIMPLE":"small","MEDIUM":"middle"},"adaptive":true,"deployment_affinity":false}}"#;
+
 // The owner holds the slot at start, so its malformed duplicate stays in the catalog until the owner is released.
 async fn vacant_slot(delete: bool) -> Arc<ServerState> {
     let state = with_catalog(VACANT_SLOT);
@@ -854,6 +857,7 @@ async fn quality_upsert_after_delete() {
 
 #[rstest]
 #[case::incoming_router(true, "bandit", "bandit", BANDIT)]
+#[case::incoming_placement(true, "tiered", "tiered", PLACEMENT)]
 #[case::replaced_router(false, "judge", "owner", JUDGE)]
 #[tokio::test]
 async fn admission_runs_adaptive_pass(
