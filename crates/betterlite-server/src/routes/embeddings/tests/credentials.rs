@@ -649,6 +649,8 @@ fn sdk_loader(
 }
 
 const SUPPLIED: &str = "azure_ad_token: supplied";
+const HTTP_AUTHORITY: &str = "http://login.microsoftonline.us";
+const BARE_AUTHORITY: &str = "login.microsoftonline.us";
 
 async fn sdk_route(
     base: SocketAddr,
@@ -752,16 +754,31 @@ async fn sdk_arc_uses_injected_host_and_clock() {
 }
 
 #[rstest]
-#[case::direct("ManagedIdentityCredential", SUPPLIED)]
-#[case::fallback("WorkloadIdentityCredential", "timeout: 10")]
+#[case::direct("ManagedIdentityCredential", SUPPLIED, None)]
+#[case::fallback("WorkloadIdentityCredential", "timeout: 10", None)]
+#[case::managed_http("ManagedIdentityCredential", SUPPLIED, Some(HTTP_AUTHORITY))]
+#[case::deployment_http("DeploymentIdentityCredential", SUPPLIED, Some(HTTP_AUTHORITY))]
+#[case::inferred_http("", SUPPLIED, Some(HTTP_AUTHORITY))]
 #[tokio::test]
-async fn sdk_imds_uses_injected_id_and_scheduler(#[case] credential: &str, #[case] options: &str) {
+async fn sdk_imds_uses_injected_id_and_scheduler(
+    #[case] credential: &str,
+    #[case] options: &str,
+    #[case] authority: Option<&str>,
+) {
     // Without AZURE_FEDERATED_TOKEN_FILE the workload provider fails construction.
-    let loader = sdk_loader(
+    let mut loader = sdk_loader(
         credential,
         "AZURE_POD_IDENTITY_AUTHORITY_HOST",
         "http://imds.test",
     );
+    if credential.is_empty() {
+        loader.lookup.remove("AZURE_CREDENTIAL");
+    }
+    if let Some(host) = authority {
+        loader
+            .lookup
+            .insert("AZURE_AUTHORITY_HOST".to_owned(), host.to_owned());
+    }
     let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let endpoint = Arc::new(IdentityEndpoint::default());
     let state = sdk_route(mock.address, options, loader, &endpoint).await;
@@ -801,49 +818,44 @@ async fn sdk_refresh_uses_injected_transport_and_clock(#[case] credential: &str)
 }
 
 #[rstest]
-#[case::bare(
-    "WorkloadIdentityCredential",
-    "login.microsoftonline.us",
-    true,
-    "workload-0"
-)]
+#[case::bare("WorkloadIdentityCredential", BARE_AUTHORITY, None, "workload-0")]
 #[case::chain(
     "DefaultAzureCredential",
     "login.microsoftonline.us/ ",
-    true,
+    None,
     "workload-0"
 )]
-#[case::http(
-    "WorkloadIdentityCredential",
-    "http://login.microsoftonline.us",
-    true,
-    "supplied"
-)]
-#[case::insecure_chain(
-    "DefaultAzureCredential",
-    "http://login.microsoftonline.us",
-    true,
-    "supplied"
-)]
+#[case::http("WorkloadIdentityCredential", HTTP_AUTHORITY, None, "supplied")]
+#[case::insecure_chain("DefaultAzureCredential", HTTP_AUTHORITY, None, "supplied")]
 #[case::missing_client(
     "DefaultAzureCredential",
     "https://login.microsoftonline.us",
-    false,
+    Some("AZURE_CLIENT_ID"),
+    "supplied"
+)]
+#[case::managed("ManagedIdentityCredential", HTTP_AUTHORITY, None, "supplied")]
+#[case::deployment("DeploymentIdentityCredential", HTTP_AUTHORITY, None, "supplied")]
+#[case::managed_bare("ManagedIdentityCredential", BARE_AUTHORITY, None, "workload-0")]
+#[case::deployment_bare("DeploymentIdentityCredential", BARE_AUTHORITY, None, "workload-0")]
+#[case::default_no_file(
+    "DefaultAzureCredential",
+    HTTP_AUTHORITY,
+    Some("AZURE_FEDERATED_TOKEN_FILE"),
     "supplied"
 )]
 #[tokio::test]
 async fn workload_construction_checks_authority_and_identity(
     #[case] credential: &str,
     #[case] authority: &str,
-    #[case] has_client: bool,
+    #[case] omit: Option<&str>,
     #[case] expected: &str,
 ) {
     let mut loader = sdk_loader(credential, "AZURE_FEDERATED_TOKEN_FILE", "workload-file");
     loader
         .lookup
         .insert("AZURE_AUTHORITY_HOST".to_owned(), authority.to_owned());
-    if !has_client {
-        loader.lookup.remove("AZURE_CLIENT_ID");
+    if let Some(name) = omit {
+        loader.lookup.remove(name);
     }
     let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let endpoint = Arc::new(IdentityEndpoint::default());
