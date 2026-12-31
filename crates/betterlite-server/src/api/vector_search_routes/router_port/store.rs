@@ -54,9 +54,9 @@ impl VectorStoreExecutor {
         arguments: JsonValue,
         mut logging: LoggingState,
     ) -> Result<Json, GenericError> {
-        let server = self.state.server.as_ref();
+        let server = self.server.as_ref();
         let redactor = &server.executor.redactor;
-        match self.endpoint {
+        match self.route {
             Endpoint::SearchCreate(route) => {
                 let (args, provider) = leg_arguments(arguments)?;
                 Box::pin(invoke(server, stores, route, args, &mut logging))

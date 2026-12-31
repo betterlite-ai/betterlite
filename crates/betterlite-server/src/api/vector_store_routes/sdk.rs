@@ -16,7 +16,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_path_to_error::Segment;
 
@@ -42,7 +42,7 @@ pub(super) struct Arguments {
     api_base: Option<String>,
     api_key: Option<SecretString>,
     ssl_verify: Option<bool>,
-    extra_headers: Option<BTreeMap<String, String>>,
+    extra_headers: Option<BTreeMap<String, SecretString>>,
     extra_body: Option<JsonObject>,
     timeout: Option<f64>,
     request_timeout: Option<f64>,
@@ -100,6 +100,16 @@ impl Arguments {
         })
     }
 
+    fn transport_headers(&self) -> Option<BTreeMap<String, String>> {
+        let headers = self.extra_headers.as_ref()?;
+        Some(
+            headers
+                .iter()
+                .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+                .collect(),
+        )
+    }
+
     pub(super) async fn invoke<Source>(
         mut self,
         provider: &Provider<'_, Source>,
@@ -110,6 +120,7 @@ impl Arguments {
         Source: ClientSource<Client: WriteTransport>,
     {
         self.fill_credentials(&provider.server.shared.credentials, operation)?;
+        let headers = self.transport_headers();
         let params = WriteParams {
             api_key: self.api_key,
             api_base: self.api_base,
@@ -117,7 +128,7 @@ impl Arguments {
         };
         let transport = read::TransportRequest {
             extra_query: None,
-            extra_headers: self.extra_headers.as_ref(),
+            extra_headers: headers.as_ref(),
             extra_body: self.extra_body.as_ref(),
             timeout: self.timeout.or(self.request_timeout),
             custom_llm_provider: self.custom_llm_provider.as_deref(),
@@ -127,7 +138,7 @@ impl Arguments {
         let id = self
             .vector_store_id
             .as_deref()
-            .ok_or(Failure::RequiredString("vector_store_id"));
+            .ok_or(Failure::Expected("vector_store_id", "a string"));
         let target = match operation {
             Action::List => Read::List(VectorStoreListRequest {
                 transport,

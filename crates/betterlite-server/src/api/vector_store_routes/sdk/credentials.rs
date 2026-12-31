@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::{Action, Arguments, Failure};
 use crate::credentials::registry::CredentialRegistry;
 use betterlite_config::credentials::{CredentialValue, CredentialValues};
@@ -28,22 +30,11 @@ impl Arguments {
             return Ok(());
         };
         let values = &item.credential_values;
-        if self.api_key.is_none()
-            && let Some(key) = values.0.get("api_key")
-            && !matches!(key, CredentialValue::Null)
-        {
-            let JsonData::String(text) = key.expose_json() else {
-                return Err(Failure::RequiredString("api_key"));
-            };
-            self.api_key = Some(SecretString::from(text));
-        }
+        self.fill_secrets(values)?;
         fill(&mut self.api_base, values, "api_base")?;
         fill(&mut self.custom_llm_provider, values, "custom_llm_provider")?;
         fill(&mut self.ssl_verify, values, "ssl_verify")?;
-        fill(&mut self.extra_headers, values, "extra_headers")?;
-        fill(&mut self.extra_body, values, "extra_body")?;
         fill(&mut self.timeout, values, "timeout")?;
-        fill(&mut self.request_timeout, values, "request_timeout")?;
         if matches!(action, Action::List) {
             fill(&mut self.after, values, "after")?;
             fill(&mut self.before, values, "before")?;
@@ -54,6 +45,42 @@ impl Arguments {
         }
         Ok(())
     }
+
+    fn fill_secrets(&mut self, values: &CredentialValues) -> Result<(), Failure> {
+        let supplied = |field: &str| {
+            values
+                .0
+                .get(field)
+                .filter(|value| !matches!(value, CredentialValue::Null))
+        };
+        if self.api_key.is_none()
+            && let Some(key) = supplied("api_key")
+        {
+            self.api_key = Some(secret(key, "api_key")?);
+        }
+        if self.extra_headers.is_none()
+            && let Some(value) = supplied("extra_headers")
+        {
+            let CredentialValue::Object(entries) = value else {
+                return Err(Failure::Expected("extra_headers", "a string map"));
+            };
+            let mut headers = BTreeMap::new();
+            for (name, entry) in entries {
+                headers.insert(name.clone(), secret(entry, "extra_headers")?);
+            }
+            self.extra_headers = Some(headers);
+        }
+        Ok(())
+    }
+}
+
+fn secret(value: &CredentialValue, field: &'static str) -> Result<SecretString, Failure> {
+    if matches!(value, CredentialValue::Text(_))
+        && let JsonData::String(text) = value.expose_json()
+    {
+        return Ok(SecretString::from(text));
+    }
+    Err(Failure::Expected(field, "a string"))
 }
 
 fn fill<T: DeserializeOwned>(

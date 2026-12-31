@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
@@ -7,8 +7,9 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::error::GenericError;
 
 use super::provider::Provider;
+use super::reply::router_error;
 use super::sdk::Arguments;
-use crate::api::vector_search_routes::router_port::{Endpoint, Execution, NamedExecutor};
+use crate::api::vector_search_routes::router_port::{Endpoint, NamedExecutor};
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
@@ -32,10 +33,12 @@ impl From<Action> for RouteType {
     }
 }
 
-pub(in crate::api) fn read_executors(state: &Arc<Execution>) -> [NamedExecutor; 3] {
+pub(in crate::api) fn read_executors(
+    named: impl Fn(&str, Endpoint) -> NamedExecutor,
+) -> [NamedExecutor; 3] {
     [Action::Retrieve, Action::List, Action::Delete].map(|action| {
         let name = <&str>::from(RouteType::from(action));
-        state.named(name, Endpoint::Store(action))
+        named(name, Endpoint::Store(action))
     })
 }
 
@@ -49,10 +52,10 @@ pub(in crate::api) async fn execute<Source>(
 where
     Source: ClientSource<Client: WriteTransport>,
 {
-    let args = Arguments::parse(arguments)?;
+    let args = Arguments::parse(arguments).map_err(router_error)?;
     let provider = Provider { server, source };
     let log = Mutex::new(logging);
     Box::pin(args.invoke(&provider, action, &log))
         .await
-        .map_err(GenericError::from)
+        .map_err(router_error)
 }

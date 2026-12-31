@@ -10,7 +10,7 @@ use axum::http::{Method, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::error::FixtureError::NoRequest;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
@@ -99,7 +99,7 @@ async fn assert_target(used: Serving, unused: Serving, target: &str, key: &str) 
             .lines()
             .any(|line| line.eq_ignore_ascii_case(&auth))
     );
-    assert!(matches!(finish(unused).await, Err(FixtureError::NoRequest)));
+    assert!(matches!(finish(unused).await, Err(NoRequest)));
 }
 
 #[rstest]
@@ -155,11 +155,8 @@ async fn unknown_group_stops_at_router(#[case] method: Method, #[case] path: &st
     let (_, body) = send(app, request(method, path, ""), StatusCode::BAD_REQUEST).await;
     assert_error(&body, "invalid_request_error", "400", &JsonValue::Null);
     assert!(body.to_string().contains("no-such-group"));
-    assert!(matches!(
-        finish(deployed).await,
-        Err(FixtureError::NoRequest)
-    ));
-    assert!(matches!(finish(direct).await, Err(FixtureError::NoRequest)));
+    assert!(matches!(finish(deployed).await, Err(NoRequest)));
+    assert!(matches!(finish(direct).await, Err(NoRequest)));
 }
 
 #[rstest]
@@ -298,10 +295,7 @@ async fn router_keeps_provider_error(#[case] method: Method, #[case] answer: &st
     assert_eq!(headers.get("llm_provider-retry-after").unwrap(), "7");
     assert_eq!(headers.get("x-litellm-call-id").unwrap(), "stores-call");
     finish(direct).await.unwrap();
-    assert!(matches!(
-        finish(deployed).await,
-        Err(FixtureError::NoRequest)
-    ));
+    assert!(matches!(finish(deployed).await, Err(NoRequest)));
 }
 
 #[tokio::test]
@@ -364,7 +358,7 @@ async fn delete_fallback_checks_caller(#[case] key: &str) {
     assert!(response.status().is_server_error());
     let primary_call = finish(primary).await.unwrap();
     assert!(primary_call.head.contains("Bearer sk-primary"));
-    assert!(matches!(finish(backup).await, Err(FixtureError::NoRequest)));
+    assert!(matches!(finish(backup).await, Err(NoRequest)));
 }
 
 #[tokio::test]
@@ -373,9 +367,6 @@ async fn mock_check_precedes_routing() {
     let call = request(Method::GET, "/vector_stores/gated", "");
     let (_, body) = send(app, call, StatusCode::BAD_REQUEST).await;
     assert!(body.to_string().contains("mock_delay"));
-    assert!(matches!(
-        finish(deployed).await,
-        Err(FixtureError::NoRequest)
-    ));
-    assert!(matches!(finish(direct).await, Err(FixtureError::NoRequest)));
+    assert!(matches!(finish(deployed).await, Err(NoRequest)));
+    assert!(matches!(finish(direct).await, Err(NoRequest)));
 }

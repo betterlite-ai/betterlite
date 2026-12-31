@@ -31,8 +31,8 @@ pub(super) enum Failure {
         #[source]
         source: serde_json::Error,
     },
-    #[error("{0} must be a string")]
-    RequiredString(&'static str),
+    #[error("{0} must be {1}")]
+    Expected(&'static str, &'static str),
     #[error("provider resolution is unavailable")]
     Unavailable,
     #[error(transparent)]
@@ -41,35 +41,33 @@ pub(super) enum Failure {
     Write(#[from] VectorStoreWriteFailure),
 }
 
-impl From<Failure> for GenericError {
-    fn from(error: Failure) -> Self {
-        match error {
-            Failure::RequiredString(_) | Failure::InvalidField { .. } => {
-                let details = ResponseDetails::for_provider(error.to_string(), None, "");
-                Self::from(ErrorClass::BadRequest(Box::new(details)))
-            }
-            Failure::Unavailable => Self::from(plain_error(&error.to_string())),
-            Failure::Read(read) => {
-                let headers = if let VectorStoreReadError::Read(CreateReadError::Write(
-                    WriteError::Provider(provider),
-                )) = &read.error
-                {
-                    Some(&provider.headers)
-                } else {
-                    None
-                };
-                generic_failure(read.class, headers)
-            }
-            Failure::Write(write) => {
-                let headers = if let VectorStoreWriteError::Write(WriteError::Provider(provider)) =
-                    &write.error
-                {
-                    Some(&provider.headers)
-                } else {
-                    None
-                };
-                generic_failure(write.class, headers)
-            }
+pub(super) fn router_error(failure: Failure) -> GenericError {
+    match failure {
+        Failure::Expected(..) | Failure::InvalidField { .. } => {
+            let details = ResponseDetails::for_provider(failure.to_string(), None, "");
+            GenericError::from(ErrorClass::BadRequest(Box::new(details)))
+        }
+        Failure::Unavailable => GenericError::from(plain_error(&failure.to_string())),
+        Failure::Read(error) => {
+            let headers = if let VectorStoreReadError::Read(CreateReadError::Write(
+                WriteError::Provider(provider),
+            )) = &error.error
+            {
+                Some(&provider.headers)
+            } else {
+                None
+            };
+            generic_failure(error.class, headers)
+        }
+        Failure::Write(error) => {
+            let headers = if let VectorStoreWriteError::Write(WriteError::Provider(provider)) =
+                &error.error
+            {
+                Some(&provider.headers)
+            } else {
+                None
+            };
+            generic_failure(error.class, headers)
         }
     }
 }
@@ -90,14 +88,12 @@ impl Reply {
             Self::Direct(Ok(body)) | Self::Routed(Ok(body)) => {
                 return projection::success(call.state, call.key, route, prepared, body);
             }
-            Self::Direct(Err(
-                error @ (Failure::RequiredString(_) | Failure::InvalidField { .. }),
-            )) => {
+            Self::Direct(Err(error @ (Failure::Expected(..) | Failure::InvalidField { .. }))) => {
                 return detail_response(400, &error.to_string());
             }
             Self::Direct(Err(Failure::Unavailable)) => return internal_error(),
             Self::Direct(Err(error @ (Failure::Read(_) | Failure::Write(_)))) => {
-                (GenericError::from(error), false)
+                (router_error(error), false)
             }
             Self::Routed(Err(error)) => (error, true),
         };

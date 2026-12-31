@@ -3,7 +3,7 @@
 use rstest::rstest;
 use tracing::Level;
 
-use super::{Action, Arguments};
+use super::{Action, Arguments, BTreeMap};
 use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::tests::support::capture_logs;
 
@@ -31,9 +31,10 @@ fn missing_credential_warns(#[case] removed: bool) {
 }
 
 #[rstest]
-fn unused_secrets_stay_out_of_kwargs(
-    #[values(Action::List, Action::Retrieve, Action::Delete)] action: Action,
-) {
+#[case::list(Action::List)]
+#[case::retrieve(Action::Retrieve)]
+#[case::delete(Action::Delete)]
+fn unused_secrets_stay_out_of_kwargs(#[case] action: Action) {
     let registry = CredentialRegistry::default();
     let item = r#"{"credential_name":"live","credential_info":{},"credential_values":{
         "aws_session_token":"aws-unused","azure_ad_token":"azure-unused","api_key":"sk-live",
@@ -54,4 +55,23 @@ fn unused_secrets_stay_out_of_kwargs(
     assert_eq!(args.after.as_deref(), list.then_some("vs_a"));
     assert_eq!(args.limit, list.then_some(5_i64));
     assert!(args.kwargs.keys().map(String::as_str).eq(["model"]));
+}
+
+#[rstest]
+#[case::shape(r#""sk-invalid""#)]
+#[case::value(r#"{"X-API-Key":{"token":"sk-invalid"}}"#)]
+fn malformed_header_defaults(#[case] headers: &str) {
+    let registry = CredentialRegistry::default();
+    let item = format!(
+        r#"{{"credential_name":"live","credential_info":{{}},"credential_values":{{"extra_headers":{headers}}}}}"#
+    );
+    registry.upsert_credentials(vec![serde_json::from_str(&item).unwrap()]);
+    let mut args: Arguments = serde_json::from_str(INPUT).unwrap();
+    let error = args
+        .fill_credentials(&registry, Action::Delete)
+        .unwrap_err();
+    assert!(error.to_string().contains("extra_headers"));
+    assert!(!format!("{error:?}").contains("sk-invalid"));
+    args.extra_headers = Some(BTreeMap::new());
+    args.fill_credentials(&registry, Action::Delete).unwrap();
 }

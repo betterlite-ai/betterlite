@@ -17,7 +17,7 @@ use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
-use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock as _};
+use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
@@ -87,48 +87,52 @@ pub(in crate::api) enum Endpoint {
 }
 
 struct VectorStoreExecutor {
-    state: Arc<Execution>,
-    endpoint: Endpoint,
-}
-
-pub(in crate::api) struct Execution {
     server: Arc<ServerState>,
-    // A store setup failure answers each call, so the router's other call types still build.
-    stores: Result<Stores, RegistryError>,
-    metadata: AttemptMetadata,
-    clock: SdkRuntime,
+    // a store setup failure answers each call, so the router's other call types still build
+    stores: Arc<Result<Stores, RegistryError>>,
+    route: Endpoint,
+    metadata: Arc<AttemptMetadata>,
+    clock: Arc<dyn WrapperClock>,
 }
 
+// the search executor first, then the create one
 pub(crate) fn vector_store_executors(
     state: &Arc<ServerState>,
 ) -> Result<CallExecutors, RouterCallsError> {
-    let shared = Arc::new(Execution {
-        server: Arc::clone(state),
-        metadata: router_metadata(state)?,
-        stores: Stores::new(state, routed_stores(state)),
-        clock: SdkRuntime {
-            start: Instant::now(),
-        },
+    let metadata = Arc::new(router_metadata(state)?);
+    let stores = Arc::new(Stores::new(state, routed_stores(state)));
+    let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime {
+        start: Instant::now(),
     });
+    let named = |name: &str, route| {
+        let executor: Arc<dyn GenericCallExecutor> = Arc::new(VectorStoreExecutor {
+            server: Arc::clone(state),
+            stores: Arc::clone(&stores),
+            route,
+            metadata: Arc::clone(&metadata),
+            clock: Arc::clone(&clock),
+        });
+        (String::from(name), executor)
+    };
     let mut calls = vec![
-        shared.named(SEARCH, Endpoint::SearchCreate(RouteType::VectorStoreSearch)),
-        shared.named(CREATE, Endpoint::SearchCreate(RouteType::VectorStoreCreate)),
+        named(SEARCH, Endpoint::SearchCreate(RouteType::VectorStoreSearch)),
+        named(CREATE, Endpoint::SearchCreate(RouteType::VectorStoreCreate)),
     ];
-    calls.extend(read_executors(&shared));
+    calls.extend(read_executors(named));
     Ok(calls)
 }
 
 #[async_trait]
 impl GenericCallExecutor for VectorStoreExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let state = &self.state;
-        let start = state.clock.now();
-        let stores = state
+        let start = self.clock.now();
+        let stores = self
             .stores
+            .as_ref()
             .as_ref()
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
         let kwargs = &request.args;
-        let logging = state
+        let logging = self
             .logging(&request)
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
         let arguments = serde_json::to_value(kwargs)
@@ -141,24 +145,16 @@ impl GenericCallExecutor for VectorStoreExecutor {
             request: kwargs,
             times: CallTimes {
                 start,
-                end: state.clock.now(),
+                end: self.clock.now(),
             },
             answer: None,
         };
-        update_answer(&state.metadata, &mut body, update).await;
+        update_answer(self.metadata.as_ref(), &mut body, update).await;
         Ok(GenericOutcome::Json(body))
     }
 }
 
-impl Execution {
-    pub(in crate::api) fn named(self: &Arc<Self>, name: &str, endpoint: Endpoint) -> NamedExecutor {
-        let executor = VectorStoreExecutor {
-            state: Arc::clone(self),
-            endpoint,
-        };
-        (name.to_owned(), Arc::new(executor))
-    }
-
+impl VectorStoreExecutor {
     // function_setup's logging object for kwargs that carry none, under the call id the route gave the request
     fn logging(&self, request: &GenericRequest) -> Result<LoggingState, LoggingStateError> {
         let call_id = text(&request.args, "litellm_call_id").map_or_else(
