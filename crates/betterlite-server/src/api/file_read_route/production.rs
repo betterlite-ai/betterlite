@@ -12,7 +12,6 @@ use betterlite_core::api::file_provider_read::target::{
 use betterlite_core::api::file_provider_read::{ReadContext, ReadEntry};
 use betterlite_core::api::file_read_route::ListedResponse;
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
@@ -36,7 +35,6 @@ use super::ports::{
     FileReadFailure, FileReadHooks, FileReadSdk, FileReadState, FileReply, Operation, ReadCall,
     ReadKey,
 };
-use crate::api::file_content_route::catalog::file_pins;
 use crate::api::managed_file_routes::native::{
     AdapterError, NativeFiles, SYSTEM, native_name, vertex_file,
 };
@@ -45,6 +43,7 @@ use crate::server::chat_setup::vertex_embedding::credential_parts;
 use crate::state::shared::Shared;
 use betterlite_provider::vertex_service_dispatch::files::{FileOperation, file_deployment};
 use betterlite_vertex::token_cache::CredentialCache;
+use std::collections::BTreeMap;
 
 pub(crate) mod catalog;
 
@@ -60,7 +59,7 @@ pub(crate) fn state(config: &Config, live: &Arc<Shared>, redact: Arc<Redactor>) 
         sdk: Arc::new(server_sdk(config, live)),
         catalog: Some(Arc::new(ConfigCatalog {
             config: Arc::new(config.clone()),
-            metadata: false,
+            metadata: None,
             shared: Arc::clone(live),
         })),
         grants: Arc::new(ConfigGrants {
@@ -76,14 +75,14 @@ pub(crate) fn state(config: &Config, live: &Arc<Shared>, redact: Arc<Redactor>) 
     }
 }
 
-pub(super) fn server_sdk(config: &Config, shared: &Arc<Shared>) -> ServerSdk {
+pub(super) fn server_sdk(config: &Config, shared: &Shared) -> ServerSdk {
     let (clock, executor) = credential_parts(config, &shared.client, &shared.aws_credentials);
     ServerSdk {
         reads: FileProviderRead {
             dispatch: ServerReadDispatch {
                 config: config.clone(),
-                shared: Arc::clone(shared),
                 vertex: CredentialCache::new(clock, executor),
+                environment: shared.environment.clone(),
                 files: FilesApi {
                     transport: shared.client.clone(),
                     boundaries: Uuid::new_v4,
@@ -110,14 +109,12 @@ pub(super) enum ServerReadError {
     Vertex(#[from] AdapterError),
     #[error("the {config} file call is not implemented in this build")]
     Unbuilt { config: &'static str },
-    #[error("{0}")]
-    Pins(#[from] Box<ProxyException>),
 }
 
 pub(super) struct ServerReadDispatch {
     pub(super) vertex: CredentialCache,
+    environment: BTreeMap<String, String>,
     config: Config,
-    shared: Arc<Shared>,
     files: FilesApi<ProxiedClient>,
 }
 
@@ -164,12 +161,10 @@ impl FileReadDispatch for ServerReadDispatch {
                 if read.config == FileProviderConfig::VertexAi
                     && let ReadOperation::Retrieve { file_id } = operation =>
             {
-                let mut pins = read.trusted.cloned().unwrap_or_default();
-                file_pins(&self.shared, &mut pins)?;
-                let env = &self.shared.environment;
-                let mut entry = file_deployment(&self.config, env, Some(&pins), None)
+                let env = &self.environment;
+                let mut entry = file_deployment(&self.config, env, read.trusted, None)
                     .map_err(AdapterError::from)?;
-                entry.storage.api_key = pins.values.get("api_key").cloned().or(read.api_key);
+                entry.storage.api_key = read.api_key;
                 entry.storage.headers = read.headers;
                 let metadata = FileOperation::Metadata(file_id);
                 let client = &self.files.transport;
@@ -275,7 +270,6 @@ fn dispatch_error(error: FileReadError<ServerReadError>) -> FileReadFailure {
         FileReadError::Dispatch(ServerReadError::Unbuilt { config }) => FileReadFailure::Raised(
             format!("the {config} file call is not implemented in this build"),
         ),
-        FileReadError::Dispatch(ServerReadError::Pins(error)) => FileReadFailure::Proxy(error),
     }
 }
 

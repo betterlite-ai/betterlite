@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::other_message_exception;
@@ -11,10 +11,9 @@ use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_
 use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
-use betterlite_core::api::model_credentials::{CredentialSource, VERTEX_FIELDS};
+use betterlite_core::api::model_credentials::{CredentialSource, MetadataPins, trusted_snapshot};
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
@@ -25,16 +24,29 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use subtle::ConstantTimeEq as _;
 
-use crate::api::file_content_route::catalog::{failed, selected_fields};
+use crate::api::file_content_route::catalog::{failed, file_credentials, selected_fields};
 use crate::state::shared::Shared;
 
 pub(crate) struct ConfigCatalog {
     pub(super) config: Arc<Config>,
-    pub(super) metadata: bool,
+    pub(super) metadata: Option<Mutex<Option<MetadataPins>>>,
     pub(super) shared: Arc<Shared>,
 }
 
 impl ConfigCatalog {
+    fn capture(&self, fields: &mut JsonObject, vertex: bool) {
+        // Team lookup can try several providers. Retain only the latest candidate until the route accepts one.
+        if let Some(slot) = &self.metadata {
+            let held = if vertex {
+                file_credentials(fields)
+            } else {
+                Ok(trusted_snapshot(fields))
+            };
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
+            fields.shift_remove("api_key");
+        }
+    }
+
     #[cfg_attr(test, mutants::skip)]
     fn deployment(&self, model_id: &str) -> Option<&ModelDeployment> {
         self.config
@@ -99,7 +111,6 @@ impl CredentialSource for ConfigCatalog {
         model_id: &str,
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, ProxyException> {
-        // get_credentials_for_model answers a missing router before it asks, so only a direct caller sees this
         let Some(router) = self.shared.router.get() else {
             return Ok(None);
         };
@@ -110,8 +121,8 @@ impl CredentialSource for ConfigCatalog {
         };
         let mut fields = selected_fields(&self.shared, &live).map_err(|error| *error)?;
         let provider = text(&fields, "custom_llm_provider");
+        let chosen = &live.deployment;
         if provider == Some("vertex_ai") {
-            let chosen = &live.deployment;
             let unavailable = || failed(&"Vertex deployment no longer active");
             let id = chosen.id().ok_or_else(unavailable)?;
             let active = snapshot
@@ -121,28 +132,33 @@ impl CredentialSource for ConfigCatalog {
             if !active {
                 return Err(unavailable());
             }
-            // TrustedCredentials carries text, including the typed storage settings validated at dispatch.
-            let private = self.metadata.then(|| dumps_object(&fields));
+            self.capture(&mut fields, true);
             fields.retain(|name, _| matches!(name.as_str(), "model" | "custom_llm_provider"));
             fields.insert(SLOT.to_owned(), Json::Text(id.to_owned()));
-            if let Some(settings) = private {
-                fields.insert(VERTEX_FIELDS.to_owned(), Json::Text(settings));
-            }
-            return Ok(Some(fields));
+        } else {
+            let origin = startup_transport(&self.config, chosen, provider);
+            let Some((_, values)) = origin else {
+                return Ok(None);
+            };
+            fields = values;
+            self.capture(&mut fields, false);
         }
-        let startup = startup_transport(&self.config, &live.deployment, provider);
-        Ok(startup.map(|(_, values)| values))
+        Ok(Some(fields))
+    }
+
+    fn metadata_pins(self) -> Option<MetadataPins> {
+        let slot = self.metadata?;
+        slot.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn for_metadata(&self) -> Option<Self> {
         Some(Self {
             config: Arc::clone(&self.config),
-            metadata: true,
+            metadata: Some(Mutex::new(None)),
             shared: Arc::clone(&self.shared),
         })
     }
 
-    // LiteLLM leaves llm_router None for an empty model list, and only a router installed later serves the routes
     fn installed(&self) -> bool {
         self.shared.router.get().is_some()
     }

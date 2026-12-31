@@ -15,7 +15,6 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
 use betterlite_core::api::model_credentials::CredentialSource;
-use betterlite_core::api::model_credentials::VERTEX_FIELDS;
 use betterlite_core::api::model_credentials::trusted_snapshot;
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -120,21 +119,17 @@ pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<bool, Box
     let Some(id) = pins.values.remove(SLOT) else {
         return Ok(false);
     };
-    let fields = match pins.values.remove(VERTEX_FIELDS) {
-        Some(held) => serde_json::from_str(held.expose_secret())
-            .map_err(|_error| failed(&"Invalid Vertex file credentials"))?,
-        None => vertex_fields(shared, id.expose_secret())?,
-    };
-    apply_file_fields(fields, pins)?;
+    let mut fields = vertex_fields(shared, id.expose_secret())?;
+    fields.shift_remove("model");
+    let resolved = file_credentials(&mut fields)?;
+    pins.values.retain(|name, _| name == "model");
+    pins.values.extend(resolved.values);
     Ok(true)
 }
 
-fn apply_file_fields(
-    mut fields: JsonObject,
-    pins: &mut Trusted,
-) -> Result<(), Box<ProxyException>> {
+pub(crate) fn file_credentials(fields: &mut JsonObject) -> Result<Trusted, Box<ProxyException>> {
     const LEGACY: &str = "allow_legacy_cloud_file_ids";
-    CredentialParams::project(&fields).map_err(|error| failed(&error))?;
+    CredentialParams::project(fields).map_err(|error| failed(&error))?;
     for key in [
         "extra_headers",
         "custom_endpoint",
@@ -165,10 +160,7 @@ fn apply_file_fields(
         *value = Json::Text(text);
     }
     fields.shift_remove(SLOT);
-    fields.shift_remove("model");
-    pins.values.retain(|name, _| name == "model");
-    pins.values.extend(trusted_snapshot(&fields).values);
-    Ok(())
+    Ok(trusted_snapshot(fields))
 }
 
 pub(crate) fn failed(error: &dyn Display) -> ProxyException {

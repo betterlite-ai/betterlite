@@ -11,8 +11,10 @@ use axum::routing::get;
 use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_core::api::file_credentials::hints::ModelHints;
+use betterlite_core::api::file_credentials::routing::{RoutingRequest, handle_model_based_routing};
 use betterlite_core::api::model_credentials::{
-    CredentialSource as _, VERTEX_FIELDS, prepare_data_with_credentials, trusted_snapshot,
+    CredentialSource as _, prepare_data_with_credentials, trusted_snapshot,
 };
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_http_fixture::error::FixtureError;
@@ -38,7 +40,7 @@ use tower::ServiceExt as _;
 use super::super::production::catalog::{ConfigCatalog, ConfigGrants};
 use super::super::production::{server_sdk, state};
 use super::super::{V1_FILE_PATH, serve};
-use super::support::caller;
+use super::support::{Sdk, caller};
 use crate::api::file_content_route::catalog::file_pins;
 use crate::routes::tests::executor_and_shared;
 use crate::server::chat_setup::vertex_embedding::credential_parts;
@@ -234,18 +236,18 @@ async fn live_file_private_fields() {
         .unwrap()
         .unwrap();
     let mut data = JsonObject::new();
-    let mut pins = prepare_data_with_credentials(&mut data, &credentials, None, true).unwrap();
+    let public = prepare_data_with_credentials(&mut data, &credentials, None, true).unwrap();
     assert!(!data.contains_key(SLOT));
-    assert!(!data.contains_key(VERTEX_FIELDS));
+    assert!(!data.contains_key("_vertex_file_fields"));
     assert!(!data.contains_key("vertex_credentials"));
     assert!(!data.contains_key("vertex_project"));
     assert!(!data.contains_key("gcs_bucket_name"));
     assert!(!data.contains_key("bucket_name"));
     assert!(!data.contains_key("api_key"));
-    assert_eq!(pins.values[SLOT].expose_secret(), "1");
-    assert!(file_pins(&server.shared, &mut pins).unwrap());
+    assert_eq!(public.values[SLOT].expose_secret(), "1");
+    let pins = files.metadata_pins().unwrap().unwrap();
     assert!(!pins.values.contains_key(SLOT));
-    assert!(!pins.values.contains_key(VERTEX_FIELDS));
+    assert!(!pins.values.contains_key("_vertex_file_fields"));
     assert_eq!(
         pins.values["vertex_credentials"].expose_secret(),
         "new.json"
@@ -448,12 +450,12 @@ async fn live_file_shifted_deployment() {
         .credentials_with_provider("north", None)
         .unwrap()
         .unwrap();
-    let mut pins = trusted_snapshot(&credentials);
+    assert_eq!(credentials[SLOT], Json::Text("1".to_owned()));
     // Removing the preceding deployment moves the twin into the selected row's old position.
     let mut changed = router.catalog_snapshot();
     Arc::make_mut(&mut changed).remove("before", 0).unwrap();
     *router.catalog.write().unwrap() = changed;
-    assert!(file_pins(&server.shared, &mut pins).unwrap());
+    let pins = files.metadata_pins().unwrap().unwrap();
     assert_eq!(
         pins.values["vertex_credentials"].expose_secret(),
         "old.json"
@@ -479,6 +481,13 @@ async fn live_file_openai_groups_share_id() {
     let source = format!("{CONFIG}{rows}");
     let Mounted { server, routes, .. } = mount(&source);
     install(&server, &source);
+    let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
+    let files = read.catalog.unwrap().for_metadata().unwrap();
+    let public = files
+        .credentials_with_provider("west", None)
+        .unwrap()
+        .unwrap();
+    assert!(!public.contains_key("api_key"));
     let (_, body) = metadata(&routes, "file-abc?model=west").await;
     let seen = finish(active).await.unwrap();
     assert!(seen.head.contains("Bearer sk-west"), "{body}");
@@ -496,7 +505,7 @@ async fn live_file_list_omits_metadata_credentials() {
         .unwrap()
         .unwrap();
     // Team listing copies these fields straight into hook-visible data.
-    assert!(!fields.contains_key(VERTEX_FIELDS));
+    assert!(!fields.contains_key("_vertex_file_fields"));
     assert!(!fields.contains_key("vertex_credentials"));
     assert!(!fields.contains_key("gcs_bucket_name"));
     assert!(!fields.contains_key("vertex_project"));
@@ -540,15 +549,94 @@ async fn live_file_rejects_replaced_openai_transport(#[case] field: &str, #[case
 
 #[tokio::test]
 async fn live_file_invalid_private_fields() {
-    let Mounted { server, .. } = mount(CONFIG);
-    install(&server, CONFIG);
-    let mut fields = JsonObject::new();
-    fields.insert(SLOT.to_owned(), Json::Text("1".to_owned()));
-    fields.insert(
-        VERTEX_FIELDS.to_owned(),
-        Json::Text("Bearer private".to_owned()),
+    let source = CONFIG.replace(
+        "extra_headers: 'Bearer x'",
+        "extra_headers: {Authorization: ['Bearer private']}",
     );
-    let mut pins = trusted_snapshot(&fields);
-    let error = file_pins(&server.shared, &mut pins).unwrap_err();
-    assert_eq!(error.message, "Invalid Vertex file credentials");
+    let Mounted { server, routes, .. } = mount(&source);
+    point(&install(&server, &source), "broken");
+    let (status, error) = metadata(&routes, NEW_FILE).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(error.contains("extra_headers"));
+    assert!(!error.contains("Bearer private"));
+}
+
+#[tokio::test]
+async fn live_file_routing_debug() {
+    let source = CONFIG.replace(
+        "new.json",
+        "{client_email: private-account, private_key: secret-document}, api_key: named-secret",
+    );
+    let Mounted { server, .. } = mount(&source);
+    let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
+    point(&install(&server, &source), "new");
+    let files = read.catalog.unwrap().for_metadata().unwrap();
+    let hints = ModelHints {
+        body: None,
+        query: Some("north".to_owned()),
+        header: None,
+    };
+    let request = RoutingRequest {
+        file_id: "file-abc",
+        hints: &hints,
+        check_file_id_encoding: true,
+    };
+    let routing = handle_model_based_routing(
+        Some(&files),
+        read.grants.as_ref(),
+        &request,
+        &caller().principal,
+    )
+    .await
+    .unwrap();
+    let debug = format!("{routing:?}");
+    assert!(debug.contains("vertex_ai"));
+    assert!(!debug.contains("named-secret"));
+    assert!(!debug.contains("private-account"));
+    assert!(!debug.contains("secret-document"));
+    let pins = files.metadata_pins().unwrap().unwrap();
+    assert_eq!(pins.values["api_key"].expose_secret(), "named-secret");
+    let account = pins.values["vertex_credentials"].expose_secret();
+    assert!(account.contains("private-account"));
+    assert!(account.contains("secret-document"));
+    let private = format!("{pins:?}");
+    assert!(!private.contains("named-secret"));
+    assert!(!private.contains("secret-document"));
+}
+
+#[tokio::test]
+async fn live_file_provider_pins() {
+    let source = CONFIG.replace("new-project,", "new-project, api_key: new-key,");
+    let Mounted { server, .. } = mount(&source);
+    point(&install(&server, &source), "new");
+    let mut read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
+    let sdk = Arc::new(Sdk::default());
+    let capture = Arc::clone(&sdk);
+    read.sdk = capture;
+    let routes = Router::new()
+        .route(V1_FILE_PATH, get(serve::<ConfigCatalog, ConfigGrants>))
+        .with_state(Arc::new(read));
+    metadata(&routes, "file-abc?provider=vertex_ai").await;
+    metadata(&routes, "file-abc?provider=openai").await;
+    metadata(&routes, "file-abc?provider=azure").await;
+    let calls = sdk.answers();
+    assert_eq!(calls.len(), 3);
+    let vertex = calls[0].trusted.as_ref().unwrap();
+    assert_eq!(
+        vertex.values["vertex_credentials"].expose_secret(),
+        "new.json"
+    );
+    assert_eq!(
+        calls[0].kwargs.api_key.as_ref().unwrap().expose_secret(),
+        "new-key"
+    );
+    assert!(!vertex.values.contains_key(SLOT));
+    let openai = calls[1].trusted.as_ref().unwrap();
+    assert!(!openai.values.contains_key("vertex_credentials"));
+    assert_eq!(
+        calls[1].kwargs.api_key.as_ref().unwrap().expose_secret(),
+        "sk-south"
+    );
+    assert!(calls[2].trusted.is_none());
+    assert!(calls[2].kwargs.api_key.is_none());
 }
