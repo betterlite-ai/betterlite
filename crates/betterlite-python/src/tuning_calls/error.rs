@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_config::loader::ConfigError;
 use betterlite_env::EnvError;
 use betterlite_http::error::HttpError;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{Extra, Json};
 use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
 use pyo3::PyErr;
 use pyo3::create_exception;
@@ -23,6 +23,10 @@ pub(crate) struct Failure {
     pub(crate) model: Option<String>,
     pub(crate) body: Option<Json>,
     pub(crate) headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) response_headers: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sdk_body: Option<Extra>,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -28,7 +28,7 @@ use secrecy::SecretString;
 
 use super::vertex::tuning;
 use super::{azure_create, openai_create, openai_timeout};
-use crate::api::fine_tuning_dispatch::error::FineTuningDispatchError;
+use crate::api::fine_tuning_dispatch::error::{FineTuningDispatchError, ResponseOrigin};
 use crate::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
 
 const JOB: &str = r#"{"id":"ft_a","object":"fine_tuning.job","created_at":1720000000,"model":"gpt-4o-mini","status":"queued","training_file":"file_train","organization_id":"org_a","result_files":[],"seed":3,"hyperparameters":{"n_epochs":3}}"#;
@@ -165,6 +165,7 @@ async fn dispatch_create_answers_the_provider_error() {
         .await
         .expect_err("the provider refused the create");
     let FineTuningDispatchError::Provider {
+        origin: ResponseOrigin::Sdk,
         status,
         body,
         headers,

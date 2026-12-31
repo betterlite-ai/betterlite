@@ -2,12 +2,19 @@ use std::collections::BTreeMap;
 use std::str::from_utf8;
 
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::limits::body_text::{decode_value, header_encoding};
 use betterlite_models::decisions::Json;
-use http::header::HeaderMap;
+use betterlite_openai::request::is_credential_header;
+use betterlite_redact::structured::REDACTED;
+use http::header::{HeaderMap, HeaderValue};
 
-use super::error::FineTuningDispatchError;
+use super::error::{FineTuningDispatchError, ResponseOrigin};
 
-pub(super) fn provider_error(response: &UpstreamResponse) -> FineTuningDispatchError {
+#[must_use]
+pub fn provider_error(
+    response: &UpstreamResponse,
+    origin: ResponseOrigin,
+) -> FineTuningDispatchError {
     let headers = response_headers(&response.headers);
     let body = serde_json::from_slice::<Json>(&response.body).unwrap_or_else(|_source| {
         Json::Text(
@@ -17,6 +24,7 @@ pub(super) fn provider_error(response: &UpstreamResponse) -> FineTuningDispatchE
         )
     });
     FineTuningDispatchError::Provider {
+        origin,
         status: response.status,
         body,
         headers,
@@ -24,15 +32,27 @@ pub(super) fn provider_error(response: &UpstreamResponse) -> FineTuningDispatchE
 }
 
 pub(super) fn response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
-    headers
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|text| (name.as_str().to_owned(), text.to_owned()))
-        })
-        .collect()
+    let encoding = header_encoding(headers);
+    let mut kept = BTreeMap::new();
+    for name in headers.keys() {
+        let values = headers.get_all(name);
+        let original = name
+            .as_str()
+            .strip_prefix("llm_provider-")
+            .unwrap_or(name.as_str());
+        let text = if is_credential_header(original) || values.iter().any(HeaderValue::is_sensitive)
+        {
+            REDACTED.to_owned()
+        } else {
+            values
+                .iter()
+                .map(|value| decode_value(value.as_bytes(), encoding))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        kept.insert(name.as_str().to_owned(), text);
+    }
+    kept
 }
 
 // a key-scan of the provider's error object, the shape the openai client reads

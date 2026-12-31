@@ -1,6 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ffi::CStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::resource_sdk_settings::Raw;
@@ -10,12 +14,19 @@ use betterlite_core::api::fine_tuning_read::FineTuningReadError;
 use betterlite_core::api::resource_sdk_settings::live_chains::LiveChainError;
 use betterlite_core::api::resource_sdk_settings::timeout::TimeoutError;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
-use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
+use betterlite_provider::api::fine_tuning_dispatch::error::{
+    FineTuningDispatchError, ResponseOrigin,
+};
 use betterlite_provider::api::fine_tuning_dispatch::failure::TuningFailure;
+use betterlite_provider::api::fine_tuning_dispatch::provider_error::provider_error;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use http::header::{HeaderMap, HeaderValue};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use pyo3::wrap_pymodule;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
@@ -23,6 +34,7 @@ use super::super::error::{Failure, Raised, WireError};
 use super::super::register as register_tuning;
 use super::SettingsWire;
 use super::failures::wire_failure;
+use crate::_native as native_module;
 use crate::completion::register as register_completion;
 
 fn failure_of(raised: Raised) -> Failure {
@@ -80,6 +92,7 @@ fn error_a_provider_class_becomes_the_failure_json() {
     let headers = BTreeMap::from([("retry-after".to_owned(), "1".to_owned())]);
     let failure = failure_of(wire_failure(WireError::Dispatch(
         FineTuningDispatchError::Provider {
+            origin: ResponseOrigin::Sdk,
             status: 429,
             body: body.clone(),
             headers: headers.clone(),
@@ -90,6 +103,9 @@ fn error_a_provider_class_becomes_the_failure_json() {
     assert_eq!(failure.message, "slow down");
     assert_eq!(failure.body, Some(body));
     assert_eq!(failure.headers, headers);
+    assert_eq!(failure.response_headers, Some(headers));
+    let sdk = failure.sdk_body.unwrap();
+    assert_eq!(sdk.get("type"), Some(&Json::Text("rate_limit".to_owned())));
 }
 
 #[test]
@@ -163,4 +179,96 @@ fn lookup_failure_is_an_exception(#[case] wrap: fn(LiveChainError) -> TuningFail
     assert_eq!(failure.body, None);
     assert!(failure.message.contains("AZURE_API_KEY"));
     assert!(!failure.message.contains("private-detail"));
+}
+
+const REBUILD: &CStr = c"import json
+import os
+import sys
+from unittest import TestCase
+from unittest.mock import patch
+
+with (
+    patch.dict(os.environ, {'LITELLM_MODE': 'PRODUCTION'}, clear=True),
+    patch.dict(sys.modules, {'betterlite._native': native}),
+    patch.object(sys, 'path', [source, packages, *sys.path]),
+):
+    from betterlite._completion.errors import raise_native_error
+    from betterlite.exceptions import APIError
+    check = TestCase()
+    check.assertNotIn('private-cookie', str(failure))
+    with check.assertRaises(APIError) as raised:
+        raise_native_error(failure)
+    error = raised.exception
+    check.assertEqual(error.status_code, 503)
+    check.assertEqual(error.response.status_code, 503)
+    check.assertEqual(error.response.headers['x-request-id'], 'vertex-42')
+    check.assertEqual(error.response.headers['set-cookie'], 'REDACTED')
+    check.assertEqual(json.loads(error.response.content), {'error': {'message': 'try later'}})
+    check.assertEqual(error.body, json.loads(error.response.content))
+";
+
+// Nextest may start before the oracle installs the wheel's Python dependencies.
+fn oracle_packages() -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/oracle/litellm");
+    let lock = fs::File::open(root.join("uv.lock")).unwrap();
+    lock.lock().unwrap();
+    let version = fs::read_to_string(root.join(".python-version")).unwrap();
+    let packages = root
+        .join(".venv/lib")
+        .join(format!("python{}", version.trim()))
+        .join("site-packages");
+    if packages.join("pydantic_core").is_dir() {
+        return packages;
+    }
+    #[cfg(target_os = "linux")]
+    let mut command = Command::new("setpriv");
+    #[cfg(target_os = "linux")]
+    command.args(["--pdeathsig", "KILL", "--", "uv"]);
+    #[cfg(not(target_os = "linux"))]
+    let mut command = Command::new("uv");
+    let status = command
+        .args(["sync", "--locked", "--inexact"])
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "install Python dependencies: {status}");
+    packages
+}
+
+#[test]
+fn vertex_503_rebuilds_the_python_exception_with_its_response() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "set-cookie",
+        HeaderValue::from_static("session=private-cookie"),
+    );
+    headers.insert("x-request-id", HeaderValue::from_static("vertex-42"));
+    let response = UpstreamResponse {
+        status: 503,
+        headers,
+        body: br#"{"error":{"message":"try later"}}"#.to_vec(),
+    };
+    let dispatch = provider_error(&response, ResponseOrigin::Vertex);
+    let raised = Raised::from(TuningFailure::Create(FineTuningCreateError::Dispatch(
+        dispatch,
+    )));
+    let packages = oracle_packages();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
+    Python::initialize();
+    Python::attach(|py| {
+        let globals = PyDict::new(py);
+        globals
+            .set_item("source", source.to_str().unwrap())
+            .unwrap();
+        globals
+            .set_item("packages", packages.to_str().unwrap())
+            .unwrap();
+        globals
+            .set_item("native", wrap_pymodule!(native_module)(py))
+            .unwrap();
+        globals
+            .set_item("failure", raised.into_pyerr().value(py))
+            .unwrap();
+        py.run(REBUILD, Some(&globals), None).unwrap();
+    });
 }

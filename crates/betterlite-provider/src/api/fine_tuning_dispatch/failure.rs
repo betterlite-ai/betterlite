@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use betterlite_core::api::fine_tuning_cancel_call::FineTuningCancelError;
 use betterlite_core::api::fine_tuning_create::FineTuningCreateError;
 use betterlite_core::api::fine_tuning_read::FineTuningReadError;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{Extra, Json};
 use thiserror::Error;
 
-use super::error::FineTuningDispatchError;
+use super::error::{FineTuningDispatchError, ResponseOrigin};
 use super::provider_error::error_message;
 
 const EXCEPTION: &str = "Exception";
@@ -53,9 +53,25 @@ pub struct RaisedClass {
 pub struct ClassResponse {
     pub body: Json,
     pub headers: BTreeMap<String, String>,
-    // the provider and model an unsupported-provider BadRequestError names
+    // The provider and model when the exception names them.
     pub llm_provider: Option<String>,
     pub model: Option<String>,
+}
+
+impl ClassResponse {
+    // OpenAI raises with the inner error dictionary. The Vertex HTTP error carries the whole response.
+    #[must_use]
+    pub fn sdk_fields(&self) -> Option<&Extra> {
+        let Json::Object(fields) = &self.body else {
+            return None;
+        };
+        if self.llm_provider.is_none()
+            && let Some(Json::Object(error)) = fields.get("error")
+        {
+            return Some(error);
+        }
+        Some(fields)
+    }
 }
 
 // the class the openai SDK raises for a response status; 409 and the rest fall to APIError
@@ -139,20 +155,11 @@ pub fn failure_view(failure: &TuningFailure) -> FailureView {
 pub fn dispatch_view(error: &FineTuningDispatchError) -> FailureView {
     match error {
         FineTuningDispatchError::Provider {
+            origin,
             status,
             body,
             headers,
-        } => FailureView::Class(RaisedClass {
-            class: class_for(*status),
-            message: error_message(body),
-            status: Some(*status),
-            response: Some(ClassResponse {
-                body: body.clone(),
-                headers: headers.clone(),
-                llm_provider: None,
-                model: None,
-            }),
-        }),
+        } => provider_failure(*origin, *status, body, headers),
         FineTuningDispatchError::MissingAzureBase => {
             FailureView::ValueError(AZURE_BASE_MESSAGE.to_owned())
         }
@@ -171,4 +178,32 @@ pub fn dispatch_view(error: &FineTuningDispatchError) -> FailureView {
         | FineTuningDispatchError::VertexCredentials { .. }
         | FineTuningDispatchError::VertexTuning { .. } => plain(EXCEPTION, error.to_string()),
     }
+}
+
+fn provider_failure(
+    origin: ResponseOrigin,
+    status: u16,
+    body: &Json,
+    headers: &BTreeMap<String, String>,
+) -> FailureView {
+    let (class, llm_provider) = match origin {
+        ResponseOrigin::Sdk => (class_for(status), None),
+        ResponseOrigin::Vertex => ("APIError", Some("vertex_ai".to_owned())),
+    };
+    let message = if let (ResponseOrigin::Vertex, Json::Text(text)) = (origin, body) {
+        text.clone()
+    } else {
+        error_message(body)
+    };
+    FailureView::Class(RaisedClass {
+        class,
+        message,
+        status: Some(status),
+        response: Some(ClassResponse {
+            body: body.clone(),
+            headers: headers.clone(),
+            llm_provider,
+            model: None,
+        }),
+    })
 }

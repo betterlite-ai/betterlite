@@ -9,6 +9,13 @@ use betterlite_vertex::vertex_fine_tuning::execution::TuningExecutionError;
 use http::header::InvalidHeaderValue;
 use thiserror::Error;
 
+// OpenAI and Azure raise SDK exceptions. Vertex raises the HTTP handler's status error.
+#[derive(Clone, Copy, Debug)]
+pub enum ResponseOrigin {
+    Sdk,
+    Vertex,
+}
+
 #[derive(Debug, Error)]
 pub enum FineTuningDispatchError {
     #[error("the provider answer is not JSON of the expected shape: {source}")]
@@ -39,6 +46,7 @@ pub enum FineTuningDispatchError {
     },
     #[error("the provider answered with status {status}")]
     Provider {
+        origin: ResponseOrigin,
         status: u16,
         body: Json,
         headers: BTreeMap<String, String>,

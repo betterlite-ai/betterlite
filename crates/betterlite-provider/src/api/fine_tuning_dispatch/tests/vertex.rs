@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -28,14 +29,17 @@ use betterlite_vertex::token_cache::key::CredentialKey;
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use betterlite_vertex::token_cache::state::TokenState;
 use betterlite_vertex::vertex_fine_tuning::execution::{TuningExecutionError, TuningTransport};
+use http::header::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
 use url::Url;
 
+use super::super::failure::{ClassResponse, FailureView, dispatch_view};
+use super::super::provider_error::response_headers;
 use super::dispatch::{client, request_header};
 use super::{body_of, data, field, openai_timeout};
-use crate::api::fine_tuning_dispatch::error::FineTuningDispatchError;
+use crate::api::fine_tuning_dispatch::error::{FineTuningDispatchError, ResponseOrigin};
 use crate::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
 use crate::api::fine_tuning_dispatch::vertex::{VertexTuning, adapter_size};
 
@@ -122,6 +126,9 @@ fn fixture(status: &str, body: &str) -> (Regional, Serving) {
     let headers = [
         ("content-type", "application/json"),
         ("x-request-id", "vertex-42"),
+        ("set-cookie", "session=private-cookie"),
+        ("x-debug", "one"),
+        ("x-debug", "two"),
     ];
     let upstream = serve(reply(status, &headers, body), Duration::ZERO).unwrap();
     let transport = Regional {
@@ -248,6 +255,7 @@ async fn vertex_a_falsy_adapter_size_is_not_sent() {
 #[rstest]
 #[case::bad_request("400 Bad Request", 400)]
 #[case::unavailable("503 Service Unavailable", 503)]
+#[case::redirect("300 Multiple Choices", 300)]
 #[tokio::test]
 async fn vertex_provider_error_preserves_status_body_and_headers(
     #[case] status_line: &str,
@@ -259,7 +267,9 @@ async fn vertex_provider_error_preserves_status_body_and_headers(
         .create(&transport, &vertex_call(None))
         .await
         .unwrap_err();
+    assert!(!format!("{error:?}").contains("private-cookie"));
     let FineTuningDispatchError::Provider {
+        origin: ResponseOrigin::Vertex,
         status,
         body,
         headers,
@@ -268,6 +278,11 @@ async fn vertex_provider_error_preserves_status_body_and_headers(
         panic!("a failed POST must preserve the provider response");
     };
     assert_eq!(status, expected);
+    assert_eq!(
+        headers.get("set-cookie").map(String::as_str),
+        Some("REDACTED")
+    );
+    assert_eq!(headers.get("x-debug").map(String::as_str), Some("one, two"));
     assert_eq!(body, body_of(body_text.as_bytes()));
     assert_eq!(
         headers.get("x-request-id").map(String::as_str),
@@ -278,7 +293,7 @@ async fn vertex_provider_error_preserves_status_body_and_headers(
 
 #[tokio::test]
 async fn vertex_a_failed_create_keeps_the_status_in_its_text() {
-    let (transport, upstream) = fixture("399 Unexpected", "bad dataset");
+    let (transport, upstream) = fixture("201 Created", "bad dataset");
     let error = tuning(Some("vertex-token"))
         .create(&transport, &vertex_call(None))
         .await
@@ -288,7 +303,7 @@ async fn vertex_a_failed_create_keeps_the_status_in_its_text() {
     };
     assert!(matches!(
         *source,
-        TuningExecutionError::Http { status: 399, .. }
+        TuningExecutionError::Http { status: 201, .. }
     ));
     assert_eq!(source.status_code(), 500);
     assert!(source.to_string().contains("bad dataset"));
@@ -346,4 +361,74 @@ async fn vertex_prepares_a_nonempty_base_before_posting() {
         TuningExecutionError::Target(EndpointTargetError::BaseScheme)
     ));
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[test]
+fn vertex_headers_decode_all_values_and_mask_secrets() {
+    let mut raw = HeaderMap::new();
+    raw.append("x-note", HeaderValue::from_bytes(b"caf\xc3\xa9").unwrap());
+    raw.append("x-note", HeaderValue::from_static("again"));
+    let mut secret = HeaderValue::from_static("sensitive");
+    secret.set_sensitive(true);
+    raw.insert("x-private", secret);
+    raw.insert("authorization", HeaderValue::from_static("Bearer secret"));
+    raw.insert(
+        "llm_provider-set-cookie",
+        HeaderValue::from_static("session=private-cookie"),
+    );
+    let headers = response_headers(&raw);
+    assert_eq!(
+        headers.get("llm_provider-set-cookie").map(String::as_str),
+        Some("REDACTED")
+    );
+    assert_eq!(
+        headers.get("x-note").map(String::as_str),
+        Some("caf\u{e9}, again")
+    );
+    assert_eq!(
+        headers.get("x-private").map(String::as_str),
+        Some("REDACTED")
+    );
+    assert_eq!(
+        headers.get("authorization").map(String::as_str),
+        Some("REDACTED")
+    );
+    raw.append("x-note", HeaderValue::from_bytes(b"\xff").unwrap());
+    let latin = response_headers(&raw);
+    assert_eq!(
+        latin.get("x-note").map(String::as_str),
+        Some("caf\u{c3}\u{a9}, again, \u{ff}")
+    );
+}
+
+#[test]
+fn vertex_sdk_fields_keep_flat_bodies_and_ignore_non_objects() {
+    let fields = body_of(br#"{"message":"try later"}"#);
+    let mut response = ClassResponse {
+        body: fields.clone(),
+        headers: BTreeMap::new(),
+        llm_provider: Some("vertex_ai".to_owned()),
+        model: None,
+    };
+    assert_eq!(
+        response.sdk_fields().cloned().map(Json::Object),
+        Some(fields)
+    );
+    response.body = Json::Text("try later".to_owned());
+    assert_eq!(response.sdk_fields(), None);
+}
+
+#[test]
+fn vertex_plain_text_http_error_keeps_the_message() {
+    let error = FineTuningDispatchError::Provider {
+        origin: ResponseOrigin::Vertex,
+        status: 503,
+        body: Json::Text("maintenance".to_owned()),
+        headers: BTreeMap::new(),
+    };
+    let FailureView::Class(raised) = dispatch_view(&error) else {
+        panic!("a Vertex HTTP error carries a status");
+    };
+    assert_eq!(raised.message, "maintenance");
+    assert_eq!(raised.status, Some(503));
 }

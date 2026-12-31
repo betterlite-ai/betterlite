@@ -23,7 +23,7 @@ use http::header::{HeaderMap, HeaderName, HeaderValue};
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::error::FineTuningDispatchError;
+use super::error::{FineTuningDispatchError, ResponseOrigin};
 use super::provider_error::{error_message, provider_error, response_headers};
 use super::requests::{WireCall, create_body, deadline, request_for};
 
@@ -738,7 +738,7 @@ fn request_response_headers_keep_the_text_values() {
 }
 
 #[test]
-fn request_response_headers_skip_a_non_text_value() {
+fn request_response_headers_decode_latin1() {
     let mut headers = HeaderMap::new();
     headers.insert(
         HeaderName::from_static("x-request-id"),
@@ -750,7 +750,7 @@ fn request_response_headers_skip_a_non_text_value() {
     );
     let kept = response_headers(&headers);
     assert_eq!(kept.get("x-request-id").map(String::as_str), Some("abc"));
-    assert!(!kept.contains_key("x-binary"));
+    assert_eq!(kept.get("x-binary").map(String::as_str), Some("bad\u{ff}"));
 }
 
 #[test]
@@ -820,10 +820,11 @@ fn error_provider_error_keeps_status_body_and_headers() {
         body: serde_json::to_vec(&body).expect("the body serializes"),
     };
     let FineTuningDispatchError::Provider {
+        origin: ResponseOrigin::Sdk,
         status,
         body: kept_body,
         headers: kept_headers,
-    } = provider_error(&response)
+    } = provider_error(&response, ResponseOrigin::Sdk)
     else {
         panic!("the provider error carries the answer");
     };
@@ -839,7 +840,7 @@ fn error_provider_error_keeps_status_body_and_headers() {
         Some("1")
     );
     assert_eq!(
-        provider_error(&response).to_string(),
+        provider_error(&response, ResponseOrigin::Sdk).to_string(),
         "the provider answered with status 429"
     );
 }
@@ -851,7 +852,9 @@ fn error_provider_error_keeps_a_text_body() {
         headers: HeaderMap::new(),
         body: b"oops".to_vec(),
     };
-    let FineTuningDispatchError::Provider { status, body, .. } = provider_error(&response) else {
+    let FineTuningDispatchError::Provider { status, body, .. } =
+        provider_error(&response, ResponseOrigin::Sdk)
+    else {
         panic!("the provider error carries the answer");
     };
     assert_eq!(status, 500);
@@ -866,7 +869,9 @@ fn error_provider_error_keeps_invalid_utf8_as_an_empty_text() {
         headers: HeaderMap::new(),
         body: vec![0xff],
     };
-    let FineTuningDispatchError::Provider { body, .. } = provider_error(&response) else {
+    let FineTuningDispatchError::Provider { body, .. } =
+        provider_error(&response, ResponseOrigin::Sdk)
+    else {
         panic!("the provider error carries the answer");
     };
     assert_eq!(body, Json::Text(String::new()));
