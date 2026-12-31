@@ -8,7 +8,6 @@ use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::types::Config;
 use betterlite_core::api::claude_gateway_policy::ClaudeGatewayPolicyInput;
-use betterlite_http::proxy::ProxiedClient;
 use futures_util::stream::BoxStream;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnostics;
@@ -23,6 +22,7 @@ use crate::router_views::RouterViews;
 use crate::shared_stream::call::{SharedCall, StreamAbort};
 use crate::shared_stream::generator::DEFAULT_LIMITS;
 use crate::shared_stream::sse::Emitted;
+use crate::state::ServerState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Authentication {
@@ -94,7 +94,7 @@ pub(crate) struct MessagesRouteParts {
     pub(crate) success: SuccessExit,
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) streams: Arc<dyn MessagesStreams>,
-    pub(crate) agent_client: ProxiedClient,
+    pub(crate) server: Arc<ServerState>,
     pub(crate) agents: Arc<AgentServices>,
     pub(crate) calls: MessagesCallParts,
     // LiteLLM's llm_router is None until the config or the database sync installs one, so each request asks this slot; None keeps the routing for every request
@@ -110,7 +110,7 @@ impl MessagesRouteServices {
             success: parts.success,
             pre_call: parts.pre_call,
             streams: parts.streams,
-            agent_client: parts.agent_client,
+            server: parts.server,
             agents: parts.agents,
             calls: parts.calls,
             router_slot: parts.router_slot,

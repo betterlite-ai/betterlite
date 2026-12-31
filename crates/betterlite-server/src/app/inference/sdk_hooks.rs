@@ -1,6 +1,5 @@
 pub(crate) mod chat;
-mod continuation;
-pub(crate) mod direct;
+pub(crate) mod continuation;
 mod entry;
 pub mod messages;
 pub mod responses;
@@ -33,8 +32,8 @@ pub struct SdkHooks {
 
 impl SdkHooks {
     pub fn snapshot(callbacks: &Slot, logging: &ProxyLogging) -> Result<Self, SdkCallbackError> {
-        if let Some(inherited) = direct::inherited() {
-            return Ok(inherited);
+        if continuation::prepared() {
+            return Ok(Self::default());
         }
         let list = callbacks.snapshot()?;
         let mut deployment = list.deployment_hooks();

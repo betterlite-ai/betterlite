@@ -2,14 +2,25 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::body::to_bytes;
 use axum::http::{Method, StatusCode};
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::messages_native_execute::{
+    error::MessagesExecuteError, seams::PreRequestHook,
+};
+use betterlite_core::routes::CallType;
 use betterlite_http_fixture::{
     reply::reply,
     server::{Serving, serve},
+};
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::{
+    RequestMap,
+    hooks::{DeploymentHook, HookError},
 };
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -20,6 +31,7 @@ use super::support::{
 };
 use crate::auth_context::testing::caller_through_key_stage;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
+use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 
 #[rstest]
 #[case::by_name("support", "agent-1", StatusCode::OK)]
@@ -72,7 +84,7 @@ async fn messages_agent_access(
 
 fn agent_row(address: SocketAddr) -> AgentResponse {
     let source = format!(
-        r#"{{"agent_id":"agent-1","agent_name":"support","agent_card_params":{{"url":"http://{address}/agent"}},"litellm_params":{{"api_key":"sk-registry","headers":{{"x-agent":"support"}}}}}}"#
+        r#"{{"agent_id":"agent-1","agent_name":"support","agent_card_params":{{"url":"http://{address}/agent/"}},"litellm_params":{{"api_key":"sk-registry","headers":{{"x-agent":"support"}}}}}}"#
     );
     serde_json::from_str(&source).unwrap()
 }
@@ -84,10 +96,10 @@ fn agent_server() -> Serving {
 }
 
 #[rstest]
-#[case::complete(false)]
-#[case::stream(true)]
+#[case::complete(false, r#""guide the answer""#)]
+#[case::stream(true, r#"[{"type":"text","text":"guide the answer"}]"#)]
 #[tokio::test]
-async fn messages_registry_only_agent(#[case] stream: bool) {
+async fn messages_registry_only_agent(#[case] stream: bool, #[case] system: &str) {
     let upstream = agent_server();
     let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
     state
@@ -97,7 +109,11 @@ async fn messages_registry_only_agent(#[case] stream: bool) {
         .register_agent(agent_row(upstream.address));
     let body =
         r#"{"model":"a2a/support","messages":[{"role":"user","content":"hello"}],"max_tokens":12}"#;
-    let asked = body.replacen('{', &format!(r#"{{"stream":{stream},"#), 1);
+    let asked = body.replacen(
+        '{',
+        &format!(r#"{{"stream":{stream},"system":{system},"#),
+        1,
+    );
     let answer = app.oneshot(posted("/v1/messages", &asked)).await.unwrap();
     let status = answer.status();
     let bytes = to_bytes(answer.into_body(), 1_000_000).await.unwrap();
@@ -115,7 +131,11 @@ async fn messages_registry_only_agent(#[case] stream: bool) {
     assert!(sent.body.contains("message/send"));
     assert!(sent.head.contains("Bearer sk-registry"));
     assert!(sent.head.contains("x-agent: support"));
-    assert!(sent.body.contains("user: hello"));
+    assert!(
+        sent.body.contains("system: guide the answer\\nuser: hello"),
+        "{}",
+        sent.body
+    );
     drain_tasks(&state).await;
 }
 
@@ -139,4 +159,92 @@ async fn messages_agent_http_error() {
     assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
     upstream.finish().unwrap();
     drain_tasks(&state).await;
+}
+
+struct DenyAgent;
+impl CallbackLogger for DenyAgent {
+    fn callback_name(&self) -> &str {
+        "deny_agent"
+    }
+}
+#[async_trait]
+impl DeploymentHook for DenyAgent {
+    async fn pre_call_deployment_hook(
+        &self,
+        request: &mut RequestMap,
+        call_type: Option<CallType>,
+    ) -> Result<Option<RequestMap>, HookError> {
+        assert!(matches!(call_type, Some(CallType::AnthropicMessages)));
+        assert!(request.contains_key("api_base"));
+        Err(HookError::Failed {
+            hook: "deny_agent".to_owned(),
+            message: "blocked by deployment".to_owned(),
+        })
+    }
+}
+
+struct AgentInstructions;
+#[async_trait]
+impl PreRequestHook for AgentInstructions {
+    fn callback_name(&self) -> &str {
+        "agent_instructions"
+    }
+
+    async fn pre_request(
+        &self,
+        model: &str,
+        _messages: &[Json],
+        kwargs: &mut RequestMap,
+    ) -> Result<Option<RequestMap>, MessagesExecuteError> {
+        assert_eq!(model, "a2a/support");
+        kwargs.insert(
+            "system".to_owned(),
+            Json::Text("entry instructions".to_owned()),
+        );
+        Ok(None)
+    }
+}
+
+#[rstest]
+#[case::blocked(true)]
+#[case::entra(false)]
+#[tokio::test]
+async fn messages_agent_hooks_and_auth(#[case] deny: bool) {
+    let upstream = agent_server();
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    let mut row = agent_row(upstream.address);
+    let credentials = r#"{"azure_ad_token":"fresh-token","headers":{"Authorization":"Bearer stale-token","X-Agent":"included"}}"#;
+    row.litellm_params = Some(serde_json::from_str(credentials).unwrap());
+    state.shared.agents.registry.register_agent(row);
+    let hook: Arc<dyn DeploymentHook> = Arc::new(DenyAgent);
+    let entry = SdkCallbackEntry {
+        name: "agent_instructions".to_owned(),
+        deployment: deny.then_some(hook),
+        agentic: None,
+        pre_request: Some(Arc::new(AgentInstructions)),
+        search: None,
+    };
+    state
+        .sdk_callbacks
+        .replace("agent_instructions", Some(entry))
+        .unwrap();
+    let body =
+        r#"{"model":"a2a/support","messages":[{"role":"user","content":"start"}],"max_tokens":12}"#;
+    let answer = app.oneshot(posted("/v1/messages", body)).await.unwrap();
+    let status = answer.status();
+    let bytes = to_bytes(answer.into_body(), 1_000_000).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    drain_tasks(&state).await;
+    if deny {
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert!(text.contains("blocked by deployment"), "{text}");
+        assert!(upstream.finish().is_err());
+    } else {
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let sent = upstream.finish().unwrap();
+        assert!(sent.body.contains("system: entry instructions"));
+        assert!(sent.head.contains("Bearer fresh-token"));
+        assert!(!sent.head.contains("stale-token"));
+        assert!(sent.head.contains("x-agent: included"));
+    }
 }

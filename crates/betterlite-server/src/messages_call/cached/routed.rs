@@ -1,4 +1,3 @@
-use std::convert::Infallible;
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
@@ -8,6 +7,7 @@ use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream;
 use betterlite_core::api::messages_stream_restamp::cache_stream::{
     MessagesStreamCacheError, MessagesStreamCacheWriter,
 };
+use betterlite_core::api::messages_stream_restamp::replay::CachedMessagesReplay;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -24,7 +24,7 @@ use crate::app::inference::response_cache::{CacheStepSlot, Found, cache_step};
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::sdk_hooks::routed::{pre_called, settled};
 use crate::messages_call::stream_cache::{wraps, writer};
-use crate::routes::anthropic_messages::gateway::stream_logging::replay::from_events;
+use crate::routes::anthropic_messages::gateway::stream_logging::replay::{ReplayLog, from_events};
 use crate::state::ServerState;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
@@ -179,16 +179,14 @@ fn stored(outcome: GenericOutcome, attempt: Box<CacheAttempt>) -> GenericOutcome
     }
 }
 
-// Both cached and synthesized events have already been encoded before B312 reads them.
-pub(crate) struct ReplayStream<Source> {
-    pub(crate) replay: Source,
-    pub(crate) hidden: HiddenParams,
+// the stored events as the stream B312 wraps, with the hidden params that carry the key
+struct ReplayStream {
+    replay: CachedMessagesReplay<ReplayLog>,
+    hidden: HiddenParams,
 }
 
 #[async_trait]
-impl<Source: MessagesProviderStream<Error = Infallible> + Send> GenericStream
-    for ReplayStream<Source>
-{
+impl GenericStream for ReplayStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let Ok(chunk) = self.replay.next_chunk().await;
         Ok(chunk)

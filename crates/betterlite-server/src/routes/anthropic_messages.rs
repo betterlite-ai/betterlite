@@ -63,7 +63,7 @@ fn messages_router(state: &Arc<ServerState>, success: SuccessExit) -> Router {
         user_model: None,
     };
     let parts = MessagesRouteParts {
-        agent_client: state.shared.client.clone(),
+        server: Arc::clone(state),
         agents: Arc::new(AgentServices::new(&state.config, &state.shared)),
         success,
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
