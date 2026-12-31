@@ -33,7 +33,7 @@ use crate::saml_entrypoints::error::internal_error;
 
 const UNREADABLE_BODY: &str = "the request body could not be read";
 
-// llm_router.get_model_list(), read on every call so a router the database sync installs later answers
+// llm_router.get_model_list(), read from the live router views on every call so a database sync's new deployments show
 pub struct NimModels {
     pub live: LiveModelAdapter,
 }

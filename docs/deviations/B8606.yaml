@@ -1,6 +1,9 @@
 task: B8606
 deviations:
-  - what: A GET on /deepgram/listen or /deepgram/v1/listen that is not a WebSocket upgrade answers 400 from the socket port, where LiteLLM registers only WebSocket routes on those paths and an HTTP request gets FastAPI's 404.
-    why: axum serves a WebSocket handshake through a GET route, so the path has an HTTP handler and the socket port refuses the missing upgrade with its own 400. No working client sends plain HTTP there, since LiteLLM answers it with an error too.
+  - what: A GET on /deepgram/listen or /deepgram/v1/listen that is not a WebSocket upgrade answers 400 from the socket port, and any other HTTP method there answers axum's 405, where LiteLLM registers only WebSocket routes on those paths and every HTTP request gets FastAPI's 404.
+    why: axum serves a WebSocket handshake through a GET route, so the path has an HTTP handler and the socket port refuses the missing upgrade with its own 400, while the router answers a method the path lacks with 405. No working client sends plain HTTP there, since LiteLLM answers it with an error too.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3188-L3189
+  - what: /nvidia_nim answers its 400 rejection for as long as the process runs when no router was installed at startup, where LiteLLM reads llm_router on every call and relays once a router exists.
+    why: B8640's PassThroughState builds the router hop once from the router views at startup (ps.pipeline.router_hop), and this task reads it from there. A router installed later still updates the model list a started hop reads.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2093-L2112
 kept_bugs: []

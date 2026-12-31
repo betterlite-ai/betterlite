@@ -261,19 +261,24 @@ async fn nvidia_body_reads_the_json_and_its_stream_flag(#[case] body: &str, #[ca
 }
 
 #[rstest]
-#[case::get(Method::GET, "application/json", r#"{"stream": true}"#)]
-#[case::form(Method::POST, "application/x-www-form-urlencoded", "stream=true")]
+#[case::get(Method::GET, "application/json", br#"{"stream": true}"#.as_slice())]
+#[case::form(
+    Method::POST,
+    "application/x-www-form-urlencoded",
+    b"stream=true".as_slice()
+)]
+#[case::not_utf8(Method::POST, "application/json", b"\xff\xfe".as_slice())]
 #[tokio::test]
 async fn nvidia_body_is_empty_unless_a_json_post(
     #[case] method: Method,
     #[case] content_type: &str,
-    #[case] body: &str,
+    #[case] body: &[u8],
 ) {
     let mut request = HttpRequest::builder()
         .method(method)
         .uri("/nvidia_nim/nim-ocr/v1/infer")
         .header("content-type", content_type)
-        .body(Body::from(body.to_owned()))
+        .body(Body::from(body.to_vec()))
         .unwrap();
     let object = NimBody.request_body(&mut request).await.unwrap();
     assert!(object.is_empty());
