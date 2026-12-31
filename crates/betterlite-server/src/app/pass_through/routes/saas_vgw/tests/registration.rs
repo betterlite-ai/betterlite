@@ -633,14 +633,29 @@ async fn an_escaped_prefix_misses_the_mounted_routes() {
     assert_eq!(detail(&reply), "Not Found");
 }
 
-// the SaaS merge sits beside VGW's, the config routes and the configured fallback in one app
+// These routes share one method check before key auth, but each has a different Allow header.
 #[tokio::test]
 async fn merges_beside_the_other_families() {
     let application = app(&plain());
+    let tinyfish = call(
+        application.clone(),
+        request("HEAD", "/tinyfish/v1/runs/run-1"),
+    )
+    .await;
+    assert_eq!(tinyfish.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(tinyfish.allow.as_deref(), Some(TINYFISH_LISTED));
+    let identity = call(
+        application.clone(),
+        request("HEAD", "/v1/agents/identity/providers"),
+    )
+    .await;
+    assert_eq!(identity.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(identity.allow.as_deref(), Some("GET"));
     let vllm = call(application.clone(), keyed("GET", "/vllm/v1/models")).await;
     assert_eq!(vllm.status, StatusCode::NOT_FOUND);
     assert_eq!(detail(&vllm), VLLM_BASE_MISSING);
     let vllm_head = call(application.clone(), keyed("HEAD", "/vllm/v1/models")).await;
+    assert_eq!(vllm_head.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(vllm_head.allow.as_deref(), Some(LISTED));
     let config = call(application, keyed("GET", "/config/pass_through_endpoint")).await;
     assert_eq!(config.status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -670,6 +685,7 @@ async fn native_file_and_batch_paths_stay_on_the_provider(
 #[case::fal("/fal_aix/fal-ai/flux")]
 #[case::tinyfish("/tinyfishy/v1/runs")]
 #[case::assemblyai("/us.assemblyai/v2/transcript")]
+#[case::eu_dot_is_literal("/euXassemblyai/v2/transcript")]
 #[tokio::test]
 async fn a_sibling_prefix_stays_unmatched(#[case] path: &str) {
     let reply = call(app(&plain()), keyed("GET", path)).await;
