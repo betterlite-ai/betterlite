@@ -50,6 +50,7 @@ jiff = { version = "0.2.38", default-features = false, features = ["std", "tz-sy
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
 mime_guess = { version = "2.0.5", default-features = false }
 pem = "4.0.0"
+percent-encoding = "2.3.2"
 regex.workspace = true
 rust_decimal.workspace = true
 secrecy = { workspace = true, features = ["serde"] }

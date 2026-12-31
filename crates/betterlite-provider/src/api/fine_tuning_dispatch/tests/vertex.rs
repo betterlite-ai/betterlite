@@ -485,6 +485,11 @@ fn vertex_unmodified_error_content_keeps_binary_data() {
 
 #[rstest]
 #[case::camel_case("apiKey")]
+#[case::access("accessToken")]
+#[case::bearer("bearerToken")]
+#[case::encoded_access("access%54%6F%6B%65%6E")]
+#[case::identity("idToken")]
+#[case::custom("deploymentSessionToken")]
 #[case::signature("Signature")]
 #[case::short_signature("sig")]
 #[case::encoded_signature("s%69G")]
@@ -639,6 +644,18 @@ async fn vertex_shared_transport_strips_signed_urls_from_failed_hops() {
 }
 
 #[rstest]
+#[case::identity(
+    r#"{"error":{"idToken":"private-value"}}"#,
+    r#"{"error":{"idToken":"REDACTED"}}"#
+)]
+#[case::bearer(
+    r#"{"error":{"bearerToken":"private-value"}}"#,
+    r#"{"error":{"bearerToken":"REDACTED"}}"#
+)]
+#[case::compound(
+    r#"{"nested":[{"serviceAccount\u0054\u006f\u006b\u0065\u006e":"private-value","requestId":"ok"}]}"#,
+    r#"{"nested":[{"serviceAccount\u0054\u006f\u006b\u0065\u006e":"REDACTED","requestId":"ok"}]}"#
+)]
 #[case::nested(
     r#"{"error":{"api_key":"private-value","message":"bad"}}"#,
     r#"{"error":{"api_key":"REDACTED","message":"bad"}}"#
@@ -697,17 +714,43 @@ fn vertex_plain_text_with_a_prefix_still_masks_a_quoted_key() {
     );
 }
 
-#[test]
-fn vertex_shared_error_capture_masks_signed_location_headers() {
+#[rstest]
+#[case::signature("sig")]
+#[case::access("accessToken")]
+#[case::id("idToken")]
+#[case::bearer("bearerToken")]
+#[case::encoded("bearer%54%6F%6B%65%6E")]
+fn vertex_shared_error_capture_masks_signed_location_headers(#[case] name: &str) {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        "location",
-        HeaderValue::from_static("/error?sig=private-value&next=1"),
-    );
+    let location = format!("/errors?{name}=private-value&next=1");
+    headers.insert("location", HeaderValue::try_from(location).unwrap());
+    let response = UpstreamResponse {
+        status: 503,
+        body: Vec::new(),
+        headers,
+    };
+    let error = provider_error(&response, ResponseOrigin::Vertex, WireResponse::default());
+    assert!(!format!("{error:?}").contains("private-value"));
+    let FineTuningDispatchError::Provider {
+        headers: masked, ..
+    } = error
+    else {
+        panic!("expected response headers on the provider error");
+    };
     assert_eq!(
-        response_headers(&headers).get("location").unwrap(),
-        "/error?sig=*****&next=1"
+        masked.get("location").unwrap(),
+        &format!("/errors?{name}=*****&next=1")
     );
+}
+
+#[test]
+fn vertex_masks_many_repeated_credentials_preserving_each_separator() {
+    let count = 20_000_usize;
+    let input = "\"api_key\" \t: \n \"private-value\",".repeat(count);
+    let expected = "\"api_key\" \t: \n \"REDACTED\",".repeat(count);
+    let body = format!(r#"{{{input}"keep":1}}"#);
+    let result = format!(r#"{{{expected}"keep":1}}"#);
+    assert_eq!(masked_content(body.as_bytes()), result.as_bytes());
 }
 
 #[test]

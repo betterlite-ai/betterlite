@@ -213,10 +213,11 @@ with (
     check.assertEqual(error.response.status_code, status)
     check.assertEqual(error.response.headers['x-request-id'], 'vertex-42')
     check.assertEqual(error.response.headers['set-cookie'], 'REDACTED')
+    check.assertEqual(error.response.headers['location'], '/errors?accessToken=*****&bearer%54%6F%6B%65%6E=*****&retry=1')
     check.assertIs(error.request, error.response.request)
     check.assertEqual(error.request.method, 'GET' if status == 429 else 'POST')
     content = text.replace('\"private-value\"', 'private-value').replace('private-value', '[REDACTED_API_KEY]')
-    if 'api_key' in text:
+    if 'api_key' in text or 'idToken' in text or 'bearerToken' in text:
         content = text.replace('private-value', 'REDACTED')
     if status == 503 and text.startswith('{') and 'invalid key=' in text:
         masked = {'error': {'message': 'invalid key=[REDACTED_API_KEY]&retry=1'}}
@@ -273,6 +274,12 @@ fn fail(status: u16, text: &str) -> PyResult<()> {
     let cookie = HeaderValue::from_static("session=private-cookie");
     headers.insert("set-cookie", cookie);
     headers.insert("x-request-id", HeaderValue::from_static("vertex-42"));
+    headers.insert(
+        "location",
+        HeaderValue::from_static(
+            "/errors?accessToken=private-value&bearer%54%6F%6B%65%6E=private-value&retry=1",
+        ),
+    );
     headers.insert("content-length", HeaderValue::from(text.len()));
     headers.insert("content-encoding", HeaderValue::from_static("gzip"));
     let response = UpstreamResponse {
@@ -324,6 +331,8 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
 #[case::vertex_text(503, "busy")]
 #[case::vertex_member(503, r#"{"?key=private-value":"denied"}"#)]
 #[case::vertex_repeated(503, r#"{"message":"key=private-value","message":"denied"}"#)]
+#[case::vertex_identity(503, r#"{"error":{"idToken":"private-value"}}"#)]
+#[case::vertex_bearer(503, r#"{"error":{"bearerToken":"private-value"}}"#)]
 #[case::vertex_credentials(503, r#"{"error":{"api_key":"private-value","message":"denied"}}"#)]
 #[case::vertex_duplicate_credentials(
     503,
