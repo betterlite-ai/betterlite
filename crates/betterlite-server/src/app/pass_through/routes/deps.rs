@@ -28,11 +28,10 @@ use betterlite_logging::worker::WorkerError;
 use betterlite_models::source::CatalogStore;
 use betterlite_redact::error::RedactionError;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_ops::server_registries::PassThroughState as Registries;
 use betterlite_server_passthrough::passthrough_openai_routes::socket::WebSocketRelayPort;
-use http_body::{Body as _, Frame, SizeHint};
+use http_body::{Frame, SizeHint};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
@@ -218,14 +217,15 @@ impl http_body::Body for HeldBody {
 
 impl Drop for HeldReservation {
     fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            let releaser = Arc::clone(&self.releaser);
-            let release = async move {
-                if let Err(error) = releaser.release(&handle).await {
-                    tracing::error!(%error, "releasing the pass-through budget reservation failed");
-                }
-            };
-            drop(self.tasks.spawn(release));
-        }
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        let releaser = Arc::clone(&self.releaser);
+        let release = async move {
+            if let Err(error) = releaser.release(&handle).await {
+                tracing::error!(%error, "releasing the pass-through budget reservation failed");
+            }
+        };
+        drop(self.tasks.spawn(release));
     }
 }

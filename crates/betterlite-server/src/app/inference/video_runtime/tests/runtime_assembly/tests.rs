@@ -12,6 +12,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_video::executor::VideoEntry;
 use rstest::rstest;
@@ -45,9 +46,7 @@ async fn standalone_lookup() {
     };
     let request = GenericRequest {
         call_type: VideoCallKind::Status.name().to_owned(),
-        args: [("video_id".to_owned(), Json::Text("video_1".to_owned()))]
-            .into_iter()
-            .collect(),
+        args: RequestMap::from([("video_id".to_owned(), Json::Text("video_1".to_owned()))]),
         caller: None,
         logging: None,
     };
@@ -73,7 +72,10 @@ async fn shared_router(#[case] kind: VideoCallKind, #[case] body: &str) {
     let shared = router_calls(&state).unwrap();
     assert!(Arc::ptr_eq(&runtime.generic, &shared.generic));
     assert!(runtime.view.model_names_has("cinema"));
-    assert_eq!(runtime.resolve("fixed").unwrap().as_deref(), Some("cinema"));
+    assert_eq!(
+        runtime.resolve_model_name("fixed").unwrap().as_deref(),
+        Some("cinema")
+    );
     let hooks = Arc::new(RecordingProxyHooks::default());
     install_hooks_service(
         &state.shared.proxy_logging,

@@ -53,7 +53,7 @@ pub(crate) struct Routes {
 
 impl Resolver for VideoRuntime {
     fn resolve(&self, id: &str) -> Option<String> {
-        self.resolve(id)
+        self.resolve_model_name(id)
             .inspect_err(|source| tracing::warn!(%source, "character model lookup failed"))
             .ok()
             .flatten()

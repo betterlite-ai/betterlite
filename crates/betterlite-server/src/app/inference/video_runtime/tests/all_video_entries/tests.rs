@@ -16,6 +16,7 @@ use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provi
 use betterlite_vertex::studio_veo_request::error::StudioVeoError;
 use rstest::rstest;
 use std::time::Duration;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::{CHARACTER, Deployment, JOB, boot, check_counts, config, request, upload};
@@ -161,12 +162,12 @@ async fn character_declaration(#[case] index: usize, #[case] reload: bool) {
     source.model_list.insert(1_usize.abs_diff(index), spare);
     let mut providers = vec![None; 2];
     let initial = if reload { "openai" } else { "azure" };
-    *providers.get_mut(index).unwrap() = Some(initial.to_owned());
+    providers[index] = Some(initial.to_owned());
     source.sections.provider_resolution.deployments = providers;
     let (app, state) = boot(&source).await;
     if reload {
         let declarations = &mut source.sections.provider_resolution.deployments;
-        *declarations.get_mut(index).unwrap() = Some("azure".to_owned());
+        declarations[index] = Some("azure".to_owned());
         let (_other, replacement) = boot(&source).await;
         let current = state.shared.router.get().unwrap();
         *current.catalog.write().unwrap() =
@@ -217,10 +218,9 @@ async fn retry_reuses_request(
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
-    let calls = tokio::task::spawn_blocking(move || server.finish())
-        .await
-        .unwrap()
-        .unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    let calls = tasks.join_next().await.unwrap().unwrap().unwrap();
     let [first, retried] = calls.as_slice() else {
         panic!("expected exactly two provider attempts");
     };
@@ -309,7 +309,7 @@ async fn studio_get(id: &str, suffix: &str, body: &str, status: &str) -> Respons
         .first_mut()
         .unwrap()
         .litellm_params
-        .timeout = Some(0.05);
+        .timeout = Some(0.05_f64);
     let (app, _state) = boot(&source).await;
     let response = app.oneshot(studio_lookup(id, suffix)).await.unwrap();
     let sent = captured(server).await.unwrap();
@@ -420,7 +420,7 @@ async fn studio_post(body: String, delay: Duration) -> (Response, Serving) {
             .first_mut()
             .unwrap()
             .litellm_params
-            .timeout = Some(0.05);
+            .timeout = Some(0.05_f64);
     }
     let (app, _state) = boot(&source).await;
     (app.oneshot(studio_request(body)).await.unwrap(), server)
@@ -566,13 +566,13 @@ async fn studio_missing_key(#[case] suffix: Option<&str>) {
     let row = source.model_list.first_mut().unwrap();
     row.litellm_params.api_key = None;
     let (app, _state) = boot(&source).await;
-    let input = match suffix {
-        Some(path) => {
+    let input = suffix.map_or_else(
+        || studio_request(r#"{"model":"studio","prompt":"dusk"}"#.to_owned()),
+        |path| {
             let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
             studio_lookup(&id, path)
-        }
-        None => studio_request(r#"{"model":"studio","prompt":"dusk"}"#.to_owned()),
-    };
+        },
+    );
     let response = app.oneshot(input).await.unwrap();
     let result = check_error(response, StatusCode::BAD_REQUEST, "invalid_request_error").await;
     let message = StudioVeoError::MissingApiKey.to_string();
