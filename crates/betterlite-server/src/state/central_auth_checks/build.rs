@@ -32,7 +32,7 @@ use tokio_util::task::TaskTracker;
 use self::stores::{invalidation_writer, org_lookup, permission_store};
 use super::alerts::BudgetAlerts;
 use super::budget_rows::ProxyBudget;
-use super::collaborators;
+use super::collaborators::{self, CheckCollaborators};
 use super::default_budget::DefaultBudgets;
 use super::end_users::ProductionEndUsers;
 use super::fetches::{EndUserRows, ProductionFetches};
@@ -103,7 +103,7 @@ fn central_ports(parts: &BuildParts<'_>) -> CentralPorts {
         max_end_user_budget_id: parts.max_end_user_budget_id.clone(),
     });
     let member_defaults: Arc<dyn DefaultBudgetSource> = Arc::<DefaultBudgets>::clone(&defaults);
-    let collaborators = collaborators::build(collaborator_parts(parts, member_defaults));
+    let collaborators = check_collaborators(parts, member_defaults);
     CentralPorts {
         fetches: fetches(parts),
         org: Arc::clone(&parts.org),
@@ -130,11 +130,14 @@ fn central_ports(parts: &BuildParts<'_>) -> CentralPorts {
     }
 }
 
-fn collaborator_parts<'build>(
-    parts: &BuildParts<'build>,
+fn check_collaborators(
+    parts: &BuildParts<'_>,
     defaults: Arc<dyn DefaultBudgetSource>,
-) -> collaborators::Parts<'build> {
-    collaborators::Parts {
+) -> Arc<CheckCollaborators> {
+    let memberships = parts.store.map(|stores| {
+        memberships::lookup(&parts.cache, stores, parts.deadline_seconds, parts.tasks)
+    });
+    collaborators::build(collaborators::Parts {
         state: parts.state,
         slot: parts.slot,
         stores: parts.store,
@@ -142,13 +145,11 @@ fn collaborator_parts<'build>(
         team_lookup: Arc::clone(&parts.team_lookup),
         org: Arc::clone(&parts.org),
         users: Arc::clone(&parts.users),
-        memberships: parts.store.map(|stores| {
-            memberships::lookup(&parts.cache, stores, parts.deadline_seconds, parts.tasks)
-        }),
+        memberships,
         defaults,
         deadline_seconds: parts.deadline_seconds,
         tasks: parts.tasks,
-    }
+    })
 }
 
 fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {

@@ -54,7 +54,7 @@ impl<'db> Ports<'db> {
     ) -> Self {
         let client = database.client();
         let (store, repository) = row_stores(client, &state.cipher);
-        let (credentials, rename) = credential_stores(client);
+        let cost_service = state.server.cost_service.service.as_ref().ok();
         Self {
             store,
             settings: ConfigRepository::new(Some(client), false),
@@ -66,16 +66,18 @@ impl<'db> Ports<'db> {
                 stores: database.clone(),
             },
             cache: UnwiredModelCache,
-            credentials,
-            rename,
+            credentials: PostgresCredentials { client },
+            rename: PostgresRename {
+                grants: PostgresModelGrants {
+                    client: Some(client),
+                },
+                allowlists: PostgresAllowlists {
+                    client: Some(client),
+                },
+                cache: NoRenameCache,
+            },
             catalog: CostServiceCatalog {
-                lookup: state
-                    .server
-                    .cost_service
-                    .service
-                    .as_ref()
-                    .ok()
-                    .map(|service| &service.lookup),
+                lookup: cost_service.map(|service| &service.lookup),
             },
             audit: SinkAudit {
                 sink: state.audit.clone(),
@@ -173,21 +175,5 @@ fn row_stores<'db>(
             None,
             codec(settings),
         ),
-    )
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn credential_stores(client: PrismaClient<'_>) -> (PostgresCredentials<'_>, PostgresRename<'_>) {
-    (
-        PostgresCredentials { client },
-        PostgresRename {
-            grants: PostgresModelGrants {
-                client: Some(client),
-            },
-            allowlists: PostgresAllowlists {
-                client: Some(client),
-            },
-            cache: NoRenameCache,
-        },
     )
 }

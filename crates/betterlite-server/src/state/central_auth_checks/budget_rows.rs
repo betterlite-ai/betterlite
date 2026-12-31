@@ -36,7 +36,7 @@ impl ProxyBudgetRows for ProxyBudget {
 }
 
 // B740's postgres BudgetRows over one session: without a store the read fails as B740's prisma_client None does
-pub(super) struct StoreRows<Table> {
+struct StoreRows<Table> {
     stores: Option<RoutedStores>,
     table: Table,
     adapter: AuthReadAdapter,
@@ -44,23 +44,6 @@ pub(super) struct StoreRows<Table> {
     tasks: TaskTracker,
 }
 impl<Table: Clone + Send + Sync> StoreRows<Table> {
-    #[must_use]
-    pub(super) fn new(
-        stores: Option<RoutedStores>,
-        table: Table,
-        adapter: AuthReadAdapter,
-        deadline_seconds: f64,
-        tasks: &TaskTracker,
-    ) -> Self {
-        Self {
-            stores,
-            table,
-            adapter,
-            deadline_seconds,
-            tasks: tasks.clone(),
-        }
-    }
-
     async fn opened(
         &self,
     ) -> Result<AuthReadTable<RepositoryTable<DbClient, Table>, SystemClock>, TagBudgetRowsFailure>
@@ -122,20 +105,20 @@ pub(super) fn sources(
     Arc<dyn BudgetRows<TagTable>>,
     Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>>,
 ) {
-    let tags: Arc<dyn BudgetRows<TagTable>> = Arc::new(StoreRows::new(
-        stores.clone(),
-        TagBudgetTable,
-        AuthReadAdapter::Tag,
+    let tags: Arc<dyn BudgetRows<TagTable>> = Arc::new(StoreRows {
+        stores: stores.clone(),
+        table: TagBudgetTable,
+        adapter: AuthReadAdapter::Tag,
         deadline_seconds,
-        tasks,
-    ));
-    let groups: Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>> = Arc::new(StoreRows::new(
+        tasks: tasks.clone(),
+    });
+    let groups: Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>> = Arc::new(StoreRows {
         stores,
-        ModelAccessGroupBudgetTable,
-        AuthReadAdapter::ModelAccessGroupBudget,
+        table: ModelAccessGroupBudgetTable,
+        adapter: AuthReadAdapter::ModelAccessGroupBudget,
         deadline_seconds,
-        tasks,
-    ));
+        tasks: tasks.clone(),
+    });
     (tags, groups)
 }
 fn failing(source: AuthReadError<RowError>) -> TagBudgetRowsFailure {

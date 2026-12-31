@@ -249,9 +249,8 @@ impl AvailableReads for LiveDeps {
             .session()
             .await
             .map_err(ReadError::Session)?;
-        let ids: Vec<String> = team_ids.to_vec();
         let rows = client
-            .query(TEAMS_SQL, &[&ids])
+            .query(TEAMS_SQL, &[&team_ids])
             .await
             .map_err(ReadError::Query)?;
         let mut teams = Vec::with_capacity(rows.len());
