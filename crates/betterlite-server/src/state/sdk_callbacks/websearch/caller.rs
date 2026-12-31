@@ -110,11 +110,10 @@ impl SearchToolGrants for CallerGrants {
         name: &str,
         _caller: &SearchCaller,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        let checked = self
-            .key
-            .as_ref()
-            .map_or(Ok(()), |key| can_key_call_search_tool(name, key));
-        ready(checked.map_err(SearchGrantError::Denied))
+        ready(match &self.key {
+            Some(key) => can_key_call_search_tool(name, key).map_err(SearchGrantError::Denied),
+            None => Ok(()),
+        })
     }
 
     fn load_team(
@@ -130,10 +129,13 @@ impl SearchToolGrants for CallerGrants {
         name: &str,
         team: &Self::Team,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        let allowed = search_tool_names(team.as_ref());
         ready(
-            can_object_call_search_tool(name, &allowed, SearchToolObject::Team)
-                .map_err(SearchGrantError::Denied),
+            can_object_call_search_tool(
+                name,
+                &search_tool_names(team.as_ref()),
+                SearchToolObject::Team,
+            )
+            .map_err(SearchGrantError::Denied),
         )
     }
 }

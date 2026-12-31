@@ -136,7 +136,8 @@ fn parts(source: &str) -> SearchParts {
 fn recording(searches: &Arc<RecordedSearches>) -> Arc<dyn AgenticCallback> {
     let settings = Settings {
         enabled_providers: vec!["anthropic".to_owned(), "openai".to_owned()],
-        ..Settings::default()
+        search_tool_name: None,
+        max_agentic_loops: None,
     };
     let executor: Arc<dyn SearchExecutor> = Arc::<RecordedSearches>::clone(searches);
     Arc::new(WebSearchCallback {
@@ -430,7 +431,11 @@ async fn post_response_puts_the_native_blocks_first(
     let callback = built("").agentic.unwrap();
     let plan = AgenticLoopPlan {
         metadata: map(metadata),
-        ..AgenticLoopPlan::default()
+        run_agentic_loop: false,
+        request_patch: None,
+        response_override: None,
+        terminate: false,
+        stop_reason: None,
     };
     let response = raw(r#"{"content": [{"type": "text", "text": "sunny"}]}"#);
     let answered = callback
@@ -763,7 +768,8 @@ async fn the_reload_port_swaps_the_entry_and_keeps_the_others() {
     assert!(!registration.is_registered());
     let openai_only = Settings {
         enabled_providers: vec!["openai".to_owned()],
-        ..Settings::default()
+        search_tool_name: None,
+        max_agentic_loops: None,
     };
     registration.apply(Some(&Settings::default()));
     registration.apply(Some(&openai_only));
