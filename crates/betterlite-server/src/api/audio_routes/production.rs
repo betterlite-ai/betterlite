@@ -33,9 +33,10 @@ use betterlite_openai::speech::error::SpeechError;
 use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::transcription::error::TranscriptionError;
 use betterlite_provider::compatible_providers_m_z::audio;
+use betterlite_provider::operation::OperationError;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
-use betterlite_provider::xai_mistral::audio::Audio;
+use betterlite_provider::xai_mistral::audio::{Audio, AudioError};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::SecretString;
@@ -69,6 +70,14 @@ pub(crate) struct ProviderCall<'call, Context> {
 }
 
 impl<Context: AudioContext> ProviderCall<'_, Context> {
+    fn audio_failure(&self, audio: &Audio<'_>, error: &AudioError) -> AudioFailure {
+        if let AudioError::Operation(OperationError::Provider { response }) = error {
+            self.headers
+                .get_or_init(|| ResponseHeaders::from(&response.headers));
+        }
+        AudioFailure::Other(audio.failure(error))
+    }
+
     pub(crate) async fn speech(
         &self,
         deployment: &ChatDeployment,
@@ -97,7 +106,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
                 let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
                 let reply = audio.speak(request).await;
-                reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
+                reply.map_err(|error| self.audio_failure(&audio, &error))?
             } else {
                 run_speech(self, request, deployment, index, &call).await?
             };
@@ -167,7 +176,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             let config = &state.ok_or_else(|| unsupported(deployment))?.config;
             let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
             let result = audio.transcribe(call.data, call.upload).await;
-            let reply = result.map_err(|error| AudioFailure::Other(audio.failure(&error)))?;
+            let reply = result.map_err(|error| self.audio_failure(&audio, &error))?;
             return transcription::served(reply, deployment);
         }
         let snapshot = executor.model_cost.load();
@@ -250,13 +259,15 @@ fn unsupported(deployment: &ChatDeployment) -> AudioFailure {
     AudioFailure::Other(generic_failure(reason, None, None, Some(400), None))
 }
 fn status_failure(status: StatusError) -> AudioFailure {
-    AudioFailure::Other(generic_failure(
+    let mut exception = generic_failure(
         status.message,
-        status.error_type,
-        status.param,
+        Some(status.error_type.unwrap_or_default()),
+        None,
         Some(status.status),
         status.code,
-    ))
+    );
+    exception.param = status.param;
+    AudioFailure::Other(exception)
 }
 fn speech_failure(error: SpeechError) -> AudioFailure {
     if let SpeechError::Status(status) = error {

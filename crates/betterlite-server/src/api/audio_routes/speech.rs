@@ -71,9 +71,7 @@ async fn served_speech(
         data.insert(String::from("model"), Json::Text(chosen.to_owned()));
     }
     call.pre_call(data).await?;
-    provider_call(call, data)
-        .await
-        .map_err(|failure| call.fail(failure))
+    provider_call(call, data).await
 }
 fn decode_body(call: &AudioCall<'_>, body: &Bytes) -> Result<JsonObject, Box<Failed>> {
     match decode_speech_request(body, &ApiLimits::default()) {
@@ -107,17 +105,21 @@ fn decode_body(call: &AudioCall<'_>, body: &Bytes) -> Result<JsonObject, Box<Fai
 async fn provider_call(
     call: &AudioCall<'_>,
     data: &JsonObject,
-) -> Result<(ServedSpeech, JsonMap), AudioFailure> {
-    let input = speech_input(data)?;
+) -> Result<(ServedSpeech, JsonMap), Box<Failed>> {
+    let input = speech_input(data).map_err(|error| call.fail(error))?;
     let calls = &call.state.calls;
     if let Some(server) = calls.server() {
         let reply = call.route(server, data, None).await?;
         let served = reply
             .speech
-            .ok_or_else(|| internal("missing speech response"))?;
+            .ok_or_else(|| call.fail(internal("missing speech response")))?;
         return Ok((served, reply.hidden));
     }
-    Ok((calls.speech(input).await?, JsonMap::new()))
+    let served = calls
+        .speech(input)
+        .await
+        .map_err(|error| call.fail(error))?;
+    Ok((served, JsonMap::new()))
 }
 
 pub(crate) fn speech_input(data: &JsonObject) -> Result<SpeechCallInput<'_>, AudioFailure> {

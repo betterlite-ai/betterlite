@@ -83,7 +83,13 @@ fn audio_executors_release_slot() {
     let active = slots.get("one").unwrap();
     assert!(Arc::ptr_eq(&active, &held.media));
     drop(held);
-    assert!(slots.get("one").is_none());
+    assert!(slots.is_empty());
     let next = slots.register("one", None, &fields).unwrap();
     assert!(!Arc::ptr_eq(&active, &next.media));
+}
+
+impl UploadHandoff {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.lock().unwrap().is_empty()
+    }
 }

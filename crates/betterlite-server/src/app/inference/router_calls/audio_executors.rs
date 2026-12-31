@@ -33,6 +33,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
+pub(crate) const MEDIA_KEY: &str = "_litellm_audio_key";
 pub(crate) const SPEECH: &str = "aspeech";
 pub(crate) const TRANSCRIPTION: &str = "atranscription";
 
@@ -118,9 +119,9 @@ impl AudioExecutor {
         let failed = |error| failure(error, provider.headers.get());
         match request.call_type.as_str() {
             SPEECH => {
-                let media = lookup("litellm_call_id").filter(|slot| slot.upload.is_none());
-                if let Some(voice) = media.as_ref().and_then(|slot| slot.voice.as_ref()) {
-                    request.args.insert("voice".to_owned(), voice.clone());
+                let media = lookup(MEDIA_KEY).filter(|slot| slot.upload.is_none());
+                if let Some(held) = &media {
+                    held.restore_speech(&mut request.args);
                 }
                 let input = speech_input(&request.args).map_err(failed)?;
                 let served = Box::pin(provider.speech(deployment, input))
@@ -145,7 +146,7 @@ impl AudioExecutor {
                 let served = Box::pin(provider.transcription(deployment, call))
                     .await
                     .map_err(failed)?;
-                Ok(Answer::Transcript(Box::new(served)))
+                Ok(Answer::Transcript(Box::new(served), slot))
             }
             other => Err(GenericError::UnknownCallType(other.to_owned())),
         }

@@ -3,17 +3,26 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
-use axum::http::StatusCode;
+use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve_each;
+use betterlite_http_fixture::request::Request as Captured;
+use betterlite_http_fixture::server::{Serving, serve_each};
+use futures_util::future::join;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
-use super::support::{authenticated_request, body_bytes, body_json, config_with};
+use super::provider_fixture::routed_state;
+use super::support::{
+    Part, SPEECH_BODY, authenticated_request, body_bytes, body_json, config_with, key_caller,
+    multipart, post, transcription_form,
+};
+use crate::api::audio_routes::router as audio_router;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::proxy_router::handle::RouterHandle;
@@ -64,7 +73,7 @@ fn assert_released(state: &Arc<ServerState>, response: &Response) {
     let calls = router_calls(state).unwrap();
     let id = response.headers()["x-litellm-call-id"].to_str().unwrap();
     assert_eq!(id, "auth-call");
-    assert!(calls.audio.handoff.get(id).is_none());
+    assert!(calls.audio.handoff.is_empty());
 }
 
 fn unavailable() -> Vec<u8> {
@@ -182,7 +191,7 @@ async fn router_speech_cooldown() {
     let body = body_json(response).await;
     assert_eq!(body["error"]["type"], "all_deployments_in_cooldown");
     assert_eq!(body["error"]["code"], "429");
-    assert_eq!(body["error"]["param"], JsonValue::Null);
+    assert_eq!(body["error"]["param"], "None");
 }
 
 #[tokio::test]
@@ -230,21 +239,38 @@ async fn router_upload_fallback() {
     assert_eq!(body_json(response).await["text"], "answer");
 }
 
-#[tokio::test]
-async fn router_unknown_speech_model() {
+async fn rejected_request(request: Request<Body>) -> JsonValue {
     let (state, routes) = app("http://127.0.0.1:1/v1", "num_retries: 0");
-    let mut request = authenticated_request(SPEECH, AUTH);
-    *request.body_mut() = Body::from(r#"{"model":"unlisted","input":"hello","voice":"alloy"}"#);
     let response = routes.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_released(&state, &response);
-    let body = body_json(response).await;
+    body_json(response).await
+}
+
+#[tokio::test]
+async fn router_unknown_speech_model() {
+    let mut request = authenticated_request(SPEECH, AUTH);
+    *request.body_mut() = Body::from(r#"{"model":"unlisted","input":"hello","voice":"alloy"}"#);
+    let body = rejected_request(request).await;
+    assert!(body.get("error").is_none());
     assert!(
-        body["error"]["message"]
+        body["detail"]["error"]
             .as_str()
             .unwrap()
             .contains("unlisted")
     );
+}
+
+#[tokio::test]
+async fn router_unknown_transcription_model() {
+    let mut request = authenticated_request(TRANSCRIPT, AUTH);
+    let (_, form) = transcription_form("unlisted");
+    *request.body_mut() = Body::from(form);
+    let body = rejected_request(request).await;
+    assert!(body.get("detail").is_none());
+    assert_eq!(body["error"]["code"], "400");
+    assert_eq!(body["error"]["type"], "None");
+    assert_eq!(body["error"]["param"], "None");
 }
 
 struct Registry {
@@ -325,7 +351,16 @@ async fn router_speech_specific() {
 
 #[tokio::test]
 async fn router_direct_voice_validation() {
-    let state = state_for(&config_with("general_settings: {master_key: sk-test}", &[]));
+    let config = config_with("general_settings: {master_key: sk-test}", &[]);
+    let mut state = state_for(&config);
+    let registry = Registry {
+        handle: Arc::clone(&state.shared.router),
+        config,
+    };
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .model_read_through
+        .read_through = Some(Arc::new(registry));
     let routes = router(Arc::clone(&state), Router::new(), Router::new());
     let mut request = authenticated_request(SPEECH, AUTH);
     *request.body_mut() = Body::from(
@@ -358,4 +393,296 @@ async fn router_keeps_trusted_target() {
     assert_eq!(response.headers()["x-litellm-model-id"], "spoken");
     assert_released(&state, &response);
     assert_eq!(body_bytes(response).await, b"ID3");
+}
+
+#[rstest]
+#[case::restricted(
+    "enforce_fallback_model_access: true, enforce_fallback_budget: false",
+    r#"{"token":"sk-narrow","models":["tts"]}"#
+)]
+#[case::exhausted(
+    "enforce_fallback_model_access: false, enforce_fallback_budget: true",
+    r#"{"token":"sk-spent","models":["tts","backup"],"max_budget":50.0,"spend":100.0}"#
+)]
+#[tokio::test]
+async fn router_refuses_fallback(#[case] policy: &str, #[case] fields: &str) {
+    let primary = serve_each(vec![unavailable()]).unwrap();
+    let backup = serve_each(vec![reply("200 OK", &[], "private")]).unwrap();
+    let source = format!(
+        "general_settings: {{{policy}}}
+router_settings: {{num_retries: 0, fallbacks: [{{tts: [backup]}}]}}
+model_list:
+  - model_name: tts
+    litellm_params: {{model: openai/tts-1, api_key: key, api_base: 'http://{}/v1'}}
+  - model_name: backup
+    litellm_params: {{model: openai/tts-1-hd, api_key: key, api_base: 'http://{}/v1'}}",
+        primary.address, backup.address
+    );
+    let state = routed_state(config_with(&source, &[]), None);
+    let response = post(
+        state,
+        SPEECH,
+        &JSON,
+        Some(key_caller(fields)),
+        Body::from(SPEECH_BODY),
+    )
+    .await;
+    assert_eq!(primary.finish().unwrap().len(), 1);
+    assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[rstest]
+#[case::speech(SPEECH, "tts", "openai/tts-1")]
+#[case::transcription(TRANSCRIPT, "whisper", "openai/whisper-1")]
+#[tokio::test]
+async fn router_blocked_group(#[case] path: &str, #[case] group: &str, #[case] model: &str) {
+    let source = format!(
+        "model_list:
+  - model_name: {group}
+    model_info: {{blocked: true}}
+    litellm_params: {{model: {model}, api_key: key, api_base: 'http://127.0.0.1:1/v1'}}"
+    );
+    let state = routed_state(config_with(&source, &[]), None);
+    let response = audio_router(state)
+        .oneshot(authenticated_request(path, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.headers()["x-litellm-call-id"], "auth-call");
+    let body = body_json(response).await;
+    assert_eq!(body["error"].get("type"), Some(&JsonValue::Null));
+    assert_eq!(body["error"].get("param"), Some(&JsonValue::Null));
+}
+
+#[tokio::test]
+async fn router_disabled_mock_detail() {
+    let mut request = authenticated_request(SPEECH, AUTH);
+    *request.body_mut() =
+        Body::from(r#"{"model":"tts","input":"hello","voice":"alloy","mock_timeout":true}"#);
+    let body = rejected_request(request).await;
+    let detail = body["detail"]["error"].as_str().unwrap();
+    assert!(
+        detail.starts_with("Mock testing request params are disabled on this proxy: mock_timeout.")
+    );
+    assert!(detail.contains("dangerously_allow_mock_testing_request_params"));
+}
+
+#[rstest]
+#[case::speech_server(SPEECH, "500 Internal Server Error", "internal_server_error")]
+#[case::speech_limit(SPEECH, "429 Too Many Requests", "throttling_error")]
+#[case::upload_server(TRANSCRIPT, "500 Internal Server Error", "internal_server_error")]
+#[case::upload_limit(TRANSCRIPT, "429 Too Many Requests", "throttling_error")]
+#[tokio::test]
+async fn router_retry_policy(#[case] path: &str, #[case] line: &str, #[case] expected: &str) {
+    let upstream = serve_each(vec![
+        reply(
+            line,
+            &JSON,
+            r#"{"error":{"message":"failed","type":"server_error"}}"#,
+        ),
+        reply("200 OK", &JSON, r#"{"text":"next call"}"#),
+    ])
+    .unwrap();
+    let (state, routes) = app(
+        &format!("http://{}/v1", upstream.address),
+        "num_retries: 1, disable_cooldowns: true, retry_policy: {InternalServerErrorRetries: 0, RateLimitErrorRetries: 0}",
+    );
+    let response = routes
+        .clone()
+        .oneshot(authenticated_request(path, AUTH))
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status().as_str(),
+        line.split_whitespace().next().unwrap()
+    );
+    assert_released(&state, &response);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["type"], expected);
+    assert_eq!(body["error"].get("param"), Some(&JsonValue::Null));
+    let fresh = routes
+        .oneshot(authenticated_request(path, AUTH))
+        .await
+        .unwrap();
+    assert_eq!(fresh.status(), StatusCode::OK);
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn router_overlapping_call_ids() {
+    let first = serve_each(vec![reply("200 OK", &[], "first")]).unwrap();
+    let second = serve_each(vec![reply("200 OK", &[], "second")]).unwrap();
+    let source = format!(
+        "general_settings: {{master_key: sk-test}}
+model_list:
+  - model_name: tts
+    litellm_params: {{model: openai/tts-1, api_key: key, api_base: 'http://{}/v1'}}
+  - model_name: other
+    litellm_params: {{model: openai/tts-1-hd, api_key: key, api_base: 'http://{}/v1'}}",
+        first.address, second.address
+    );
+    let state = state_for(&config_with(&source, &[]));
+    assert!(install_router(&state, false));
+    let routes = router(Arc::clone(&state), Router::new(), Router::new());
+    let mut other = authenticated_request(SPEECH, AUTH);
+    *other.body_mut() = Body::from(r#"{"model":"other","input":"second","voice":"echo"}"#);
+    let (one, two) = join(
+        routes.clone().oneshot(authenticated_request(SPEECH, AUTH)),
+        routes.oneshot(other),
+    )
+    .await;
+    let left = one.unwrap();
+    let right = two.unwrap();
+    assert_eq!(left.status(), StatusCode::OK);
+    assert_eq!(right.status(), StatusCode::OK);
+    assert_released(&state, &left);
+    assert_released(&state, &right);
+    assert_eq!(body_bytes(left).await, b"first");
+    assert_eq!(body_bytes(right).await, b"second");
+    assert!(first.finish().unwrap()[0].body.contains("alloy"));
+    assert!(second.finish().unwrap()[0].body.contains("echo"));
+}
+
+fn limited_provider() -> Serving<Vec<Captured>> {
+    serve_each(vec![reply(
+        "429 Too Many Requests",
+        &[
+            ("x-request-id", "limited"),
+            ("x-ratelimit-remaining-requests", "0"),
+            ("retry-after", "120"),
+        ],
+        r#"{"message":"slow down"}"#,
+    )])
+    .unwrap()
+}
+
+#[rstest]
+#[case::xai(TRANSCRIPT, "xai/grok-stt", ", extra_body: {diarize: true}")]
+#[case::deepgram(TRANSCRIPT, "deepgram/nova-2", "")]
+#[case::mistral(TRANSCRIPT, "mistral/voxtral-mini-latest", "")]
+#[case::voxtral(SPEECH, "mistral/voxtral-mini-tts-2603", "")]
+#[tokio::test]
+async fn router_native_cooldown(#[case] path: &str, #[case] model: &str, #[case] fields: &str) {
+    let upstream = limited_provider();
+    let group = if path == SPEECH { "tts" } else { "whisper" };
+    let source = format!(
+        "general_settings: {{master_key: sk-test}}
+router_settings: {{num_retries: 0, allowed_fails: 0, cooldown_time: 5.0}}
+model_list:
+  - model_name: {group}
+    model_info: {{id: native}}
+    litellm_params: {{model: {model}, api_key: key, api_base: 'http://{}'{fields}}}",
+        upstream.address
+    );
+    let state = state_for(&config_with(&source, &[]));
+    assert!(install_router(&state, false));
+    let routes = router(Arc::clone(&state), Router::new(), Router::new());
+    let response = routes
+        .oneshot(authenticated_request(path, AUTH))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()["llm_provider-x-request-id"], "limited");
+    assert_eq!(response.headers()["x-ratelimit-remaining-requests"], "0");
+    let runtime = state.token_limits.as_ref().unwrap();
+    let delay = runtime
+        .cooldowns
+        .local_min_cooldown(&["native".to_owned()])
+        .unwrap();
+    assert_eq!(delay.to_bits(), 120.0_f64.to_bits());
+    let sent = upstream.finish().unwrap();
+    if !fields.is_empty() {
+        assert!(sent[0].body.contains("name=\"diarize\"\r\n\r\ntrue"));
+        assert!(!sent[0].body.contains("_betterlite_"));
+    }
+}
+
+#[tokio::test]
+async fn router_measures_wav() {
+    let upstream = serve_each(vec![reply("200 OK", &JSON, r#"{"text":"one second"}"#)]).unwrap();
+    let (_state, routes) = app(&format!("http://{}/v1", upstream.address), "num_retries: 0");
+    // Mono 8-bit PCM at 1024 Hz, with 1024 samples.
+    let mut clip = b"RIFF\x24\x04\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\0\x04\0\0\0\x04\0\0\x01\0\x08\0data\0\x04\0\0".to_vec();
+    clip.extend([0_u8; 1024]);
+    let response = routes.oneshot(upload(&clip)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(price(&response), Decimal::new(1, 4));
+    let body = body_json(response).await;
+    assert_eq!(body["text"], "one second");
+    assert!(body.get("duration").is_none_or(JsonValue::is_null));
+    assert!(body.get("_hidden_params").is_none());
+    assert_eq!(upstream.finish().unwrap().len(), 1);
+}
+
+fn upload(clip: &[u8]) -> Request<Body> {
+    let (_, form) = multipart(&[
+        Part {
+            name: "file",
+            filename: Some("clip.wav"),
+            content_type: Some("audio/wav"),
+            value: clip,
+        },
+        Part {
+            name: "model",
+            filename: None,
+            content_type: None,
+            value: b"whisper",
+        },
+    ]);
+    let mut request = authenticated_request(TRANSCRIPT, AUTH);
+    *request.body_mut() = Body::from(form);
+    request
+}
+
+#[tokio::test]
+async fn router_overlapping_uploads() {
+    let answer = reply("200 OK", &JSON, r#"{"text":"received"}"#);
+    let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
+    let (state, routes) = app(&format!("http://{}/v1", upstream.address), "num_retries: 0");
+    let (left, right) = join(
+        routes.clone().oneshot(upload(b"RIFF-left")),
+        routes.oneshot(upload(b"RIFF-right")),
+    )
+    .await;
+    let first = left.unwrap();
+    let second = right.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_released(&state, &first);
+    assert_released(&state, &second);
+    let captured = upstream.finish().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert!(captured.iter().any(|sent| sent.body.contains("RIFF-left")));
+    assert!(captured.iter().any(|sent| sent.body.contains("RIFF-right")));
+}
+
+#[tokio::test]
+async fn router_xai_fallback_fields() {
+    let upstream = serve_each(vec![
+        unavailable(),
+        reply("200 OK", &JSON, r#"{"text":"fallback"}"#),
+    ])
+    .unwrap();
+    let base = upstream.address;
+    let source = format!(
+        "model_list:
+  - model_name: whisper
+    litellm_params: {{model: openai/whisper-1, api_key: key, api_base: 'http://{base}/v1'}}
+  - model_name: backup
+    litellm_params: {{model: xai/grok-stt, api_key: key, api_base: 'http://{base}/v1', extra_body: {{diarize: true, max_speakers: 2}}}}
+router_settings: {{num_retries: 0, fallbacks: [{{whisper: [backup]}}]}}"
+    );
+    let state = routed_state(config_with(&source, &[]), None);
+    let response = audio_router(state)
+        .oneshot(authenticated_request(TRANSCRIPT, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    assert!(!sent[0].body.contains("diarize"));
+    assert!(sent[1].line.starts_with("POST /v1/stt "));
+    assert!(sent[1].body.contains("name=\"diarize\"\r\n\r\ntrue"));
+    assert!(sent[1].body.contains("name=\"max_speakers\"\r\n\r\n2"));
+    assert!(sent[1].body.contains("RIFF-wav"));
 }

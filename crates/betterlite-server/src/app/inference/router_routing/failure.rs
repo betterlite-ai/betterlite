@@ -76,6 +76,25 @@ pub fn generic_failure(error: GenericError) -> MessagesCallError {
     answer
 }
 
+// Audio routes use getattr(..., "None") only for attributes that the exception lacks.
+pub(crate) fn audio_failure(error: GenericError) -> MessagesCallError {
+    let metadata = error.class().metadata();
+    let mut answer = generic_failure(error);
+    if let MessagesCallError::Call(call) = &mut answer {
+        if metadata.error_type == WireField::MISSING {
+            call.error_type = Some("None".to_owned());
+        }
+        let cooled = call
+            .error_type
+            .as_deref()
+            .is_some_and(|kind| ROUTER_RATE_LIMIT_TYPES.contains(&kind));
+        if cooled || metadata.param == WireField::MISSING {
+            call.param = Some("None".to_owned());
+        }
+    }
+    answer
+}
+
 // An event the stream could not produce ends it with its text, as LiteLLM's iterator raises it.
 #[must_use]
 pub const fn stream_failure(message: String) -> StreamFailure {

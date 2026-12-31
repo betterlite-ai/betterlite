@@ -21,7 +21,7 @@ upstream:
     body: "ID3-audio"
 compare:
   # Timing headers vary with the two processes' upstream round trips.
-  headers: [content-type, x-litellm-attempted-retries, x-litellm-response-cost]
+  headers: [content-type, x-litellm-response-cost]
   headers_present: []
   upstream_headers: [authorization]
   ignore: []

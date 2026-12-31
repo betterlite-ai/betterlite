@@ -43,7 +43,7 @@ pub(super) fn failure(
 ) -> Response {
     match failure {
         AudioFailure::Http(http) => match call_type {
-            AudioCallType::Speech => detail_response(&http, call_id),
+            AudioCallType::Speech => detail_response(&http, call_id, &http.detail),
             AudioCallType::Transcription => exception_response(
                 &with_call_id(
                     *generic_failure(http.detail.clone(), None, None, Some(http.status), None),
@@ -76,12 +76,14 @@ fn rewrapped(original: ProxyException, call_id: &str) -> ProxyException {
         provider_specific_fields: original.provider_specific_fields,
     })
 }
-fn detail_response(http: &HttpFailure, call_id: &str) -> Response {
+pub(super) fn detail_response<T: Serialize>(
+    http: &HttpFailure,
+    call_id: &str,
+    detail: T,
+) -> Response {
     let mut response = (
         StatusCode::from_u16(http.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        Json(DetailBody {
-            detail: http.detail.clone(),
-        }),
+        Json(DetailBody { detail }),
     )
         .into_response();
     insert_call_id(&mut response, call_id);

@@ -2,10 +2,16 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::message::set_class_message;
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::facts::ResponseFacts;
+use betterlite_error::parse::extract_facts;
+use betterlite_error::proxy_exception::ProxyException;
+use betterlite_error::status::status_error_class;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::audio_file_input::decoder::{AudioDecodeLimits, decode_audio_duration};
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -26,7 +32,7 @@ use crate::app::inference::google_sdk_call::converted;
 
 pub(super) enum Answer {
     Speech(ServedSpeech, Option<ResponseHeaders>, Option<Arc<Media>>),
-    Transcript(Box<ServedTranscription>),
+    Transcript(Box<ServedTranscription>, Arc<Media>),
 }
 
 impl Answer {
@@ -91,8 +97,8 @@ impl Answer {
                     extra.unwrap_or_default(),
                 )
             }
-            Self::Transcript(served) => {
-                let transcript = transcript_fields(served, &mut hidden)?;
+            Self::Transcript(served, media) => {
+                let transcript = transcript_fields(served, media, &mut hidden)?;
                 (
                     transcript,
                     &served.model_id,
@@ -108,26 +114,39 @@ impl Answer {
     }
 }
 
+const DURATION: &str = "audio_transcription_duration";
+
+fn duration(body: &JsonObject, measured: Option<&Json>, media: &Media) -> Option<Json> {
+    if matches!(body.get("duration"), Some(Json::Number(_))) {
+        return None;
+    }
+    if let Some(Json::Object(usage)) = body.get("usage") {
+        if matches!(usage.get("type"), Some(Json::Text(kind)) if kind == "tokens") {
+            return None;
+        }
+        if let Some(value @ Json::Number(_)) = usage.get("seconds") {
+            return Some(value.clone());
+        }
+    }
+    // Never adopt a provider-supplied cost, deployment id or headers from transcript extras.
+    if let Some(Json::Object(fields)) = measured
+        && let Some(value @ Json::Number(_)) = fields.get(DURATION)
+    {
+        return Some(value.clone());
+    }
+    let bytes = &media.upload.as_ref()?.file_content;
+    decode_audio_duration(bytes, &AudioDecodeLimits::default()).map(decimal_json)
+}
+
 fn transcript_fields(
     served: &ServedTranscription,
+    media: &Media,
     hidden: &mut JsonObject,
 ) -> Result<JsonObject, GenericError> {
     let mut body: JsonObject = converted(&served.response)?;
-    // Only the measured duration is trusted from the provider's hidden fields.
-    let duration = "audio_transcription_duration";
     let measured = body.shift_remove("_hidden_params");
-    let seconds = if let Some(Json::Object(previous)) = &measured {
-        previous.get(duration)
-    } else if matches!(body.get("duration"), None | Some(Json::Null))
-        && let Some(Json::Object(usage)) = body.get("usage")
-        && matches!(usage.get("type"), Some(Json::Text(kind)) if kind == "duration")
-    {
-        usage.get("seconds")
-    } else {
-        None
-    };
-    if let Some(value @ Json::Number(_)) = seconds {
-        hidden.insert(duration.to_owned(), value.clone());
+    if let Some(value) = duration(&body, measured.as_ref(), media) {
+        hidden.insert(DURATION.to_owned(), value);
     }
     if let Some(key) = &served.cache_key {
         hidden.insert("cache_key".to_owned(), Json::Text(key.clone()));
@@ -171,23 +190,50 @@ pub(super) fn failure(error: AudioFailure, headers: Option<&ResponseHeaders>) ->
             Some(ResponseHeaders::from(&http.headers)),
         ),
     };
-    let class = ErrorClass::Api(Box::new(ApiDetails {
-        status: exception.code.parse().unwrap_or(500),
-        context: ErrorContext {
-            message: exception.message,
-            model: None,
-            provider: None,
-            max_retries: None,
-            num_retries: None,
-            body_type: Some(exception.error_type),
-            body_param: exception.param,
-            body_code: exception.openai_code,
-        },
-    }));
-    let mapped = GenericError::from(class);
+    let mapped = GenericError::from(classify(*exception, received.as_ref()));
     if let Some(raw) = received {
         mapped.with_response_headers(raw)
     } else {
         mapped
     }
+}
+
+fn classify(exception: ProxyException, headers: Option<&ResponseHeaders>) -> ErrorClass {
+    let status = exception.code.parse().unwrap_or(500);
+    let mut facts = extract_facts(exception.message.as_bytes(), Some(status));
+    facts.response = ResponseFacts::base_llm_exception(Some(status));
+    // Embedded provider errors may carry a synthesized 500 with a null type.
+    facts.status_code_is_synthesized =
+        status == 500 && headers.is_none() && matches!(exception.error_type.as_str(), "" | "None");
+    let mapped = status_error_class(&facts, &exception.message, "audio", None, None);
+    let Some(mut class) = mapped.filter(|kind| !matches!(kind, ErrorClass::Api(_))) else {
+        return ErrorClass::Api(Box::new(ApiDetails {
+            status,
+            context: ErrorContext {
+                message: exception.message,
+                model: None,
+                provider: None,
+                max_retries: None,
+                num_retries: None,
+                body_type: Some(exception.error_type),
+                body_param: exception.param,
+                body_code: exception.openai_code,
+            },
+        }));
+    };
+    set_class_message(&mut class, exception.message);
+    if let ErrorClass::BadRequest(details) = &mut class {
+        details.body_type = Some(exception.error_type);
+        details.body_param = exception.param;
+        details.body_code = exception.openai_code;
+        return class;
+    }
+    if let ErrorClass::InternalServer(context) = &mut class {
+        context.body_param = exception.param;
+        return class;
+    }
+    if let ErrorClass::RateLimit(limit) = &mut class {
+        limit.context.body_param = exception.param;
+    }
+    class
 }

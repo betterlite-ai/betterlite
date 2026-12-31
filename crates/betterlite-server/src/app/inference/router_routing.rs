@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::api::audio_routes::calls::text_field;
 use crate::app::inference::router_calls::audio_executors::{SPEECH, TRANSCRIPTION};
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_logging::logging_state::LoggingState;
@@ -23,7 +24,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use self::failure::{class_failure, generic_failure, stream_failure};
+use self::failure::{audio_failure, class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
@@ -32,7 +33,6 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::ItemStream;
-use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 const A2A_PREFIX: &str = "a2a/";
@@ -43,6 +43,7 @@ struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
     calls: Calls,
+    caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
 enum Calls {
@@ -52,18 +53,21 @@ enum Calls {
 
 pub(crate) fn audio_routing(
     route_type: &'static str,
-    server: &ServerState,
+    handle: &Arc<RouterHandle>,
     single: &Arc<RouterSingleCalls>,
+    caller: Option<Arc<UserAPIKeyAuth>>,
+    replan: bool,
 ) -> Option<Arc<dyn MessagesRouting>> {
-    if server.model_read_through.read_through.is_none() {
-        server.shared.router.get()?;
+    if !replan {
+        handle.get()?;
     }
     Some(Arc::new(RouterRouting {
         route_type,
         views: RouterViews {
-            handle: Arc::clone(&server.shared.router),
+            handle: Arc::clone(handle),
         },
         calls: Calls::Audio(Arc::clone(single)),
+        caller,
     }))
 }
 
@@ -78,6 +82,7 @@ pub fn router_routing(
         route_type,
         views: RouterViews { handle: router },
         calls: Calls::Generic(generic),
+        caller: None,
     })
 }
 
@@ -167,19 +172,13 @@ impl MessagesRouting for RouterRouting {
                 correlation: Arc::default(),
                 deferred: Arc::default(),
             }),
-            caller: None,
+            caller: self.caller.clone(),
         };
         let generic = match &self.calls {
             Calls::Generic(generic) => generic,
             Calls::Audio(single) => {
-                return audio(
-                    single,
-                    self.route_type,
-                    request,
-                    specific_deployment,
-                    &scope,
-                )
-                .await;
+                let route = self.route_type;
+                return audio(single, route, request, specific_deployment, &scope).await;
             }
         };
         if specific_deployment {
@@ -232,7 +231,7 @@ async fn audio(
     let answer = single
         .async_call(&model, call, data, scope)
         .await
-        .map_err(generic_failure)?;
+        .map_err(audio_failure)?;
     let AsyncAnswer::Response(body) = answer else {
         return Err(class_failure(&plain_error(
             "unexpected audio router stream",

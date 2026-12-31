@@ -4,7 +4,6 @@ use super::calls::{
     text_field,
 };
 use super::headers::{ServedTarget, key_view, success_headers};
-use super::routing::Routed;
 use super::steps::{AudioCall, Failed};
 use super::transcription_form::{
     FILE_FIELD, check_upload_size, file_upload, form_data, parse_form, resolve_model,
@@ -116,8 +115,8 @@ async fn hooked_call(
     let calls = &call.state.calls;
     let (mut served, hidden) = if let Some(server) = calls.server() {
         call.route(server, data, Some(processed))
-            .await
-            .and_then(Routed::transcript)
+            .await?
+            .transcript()
             .map_err(|failure| call.fail(failure))?
     } else {
         let response = calls

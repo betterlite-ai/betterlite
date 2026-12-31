@@ -7,7 +7,6 @@ mod watsonx;
 #[path = "transcription/speech_providers/tests.rs"]
 mod speech_providers;
 
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -37,9 +36,11 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::{AudioFile as InputAudio, AudioTuple, TupleContent};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::transcription_http::config::{ClientRequest, ClientSource};
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use secrecy::SecretString;
 use uuid::Uuid;
 
-use self::error::{DispatchFailure, failure};
+use self::error::DispatchFailure;
 use super::super::calls::{
     AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure, text_field,
 };
@@ -47,7 +48,6 @@ use super::super::upload::NoFiles;
 use super::openai::run_transcription;
 use super::support::{Routing, call_logging};
 use crate::state::ServerState;
-use secrecy::SecretString;
 
 pub(super) async fn transcription(
     state: &ServerState,
@@ -88,7 +88,7 @@ pub(super) async fn transcription(
     let answer = service
         .transcription(&request, audio)
         .await
-        .map_err(|source| failure(&source))?;
+        .map_err(|source| error::dispatch_failure(&source, headers))?;
     served(answer, deployment)
 }
 
