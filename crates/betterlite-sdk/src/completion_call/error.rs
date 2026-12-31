@@ -103,7 +103,7 @@ pub fn into_call_error(
     let response = provider_response(error);
     // only an openai SDK error holds the answer's body and text; other families raise without them
     let sdk_response = response.filter(|_| is_openai_family(provider));
-    let answered = sdk_response.and_then(|answer| answer_body(&answer.body));
+    let answered = sdk_response.map(|answer| answer_body(&answer.body));
     let (sent, body) = answered.map_or((None, None), |(sent, body)| (Some(sent), body));
     let raw = RawException {
         model: model.to_owned(),
@@ -116,8 +116,8 @@ pub fn into_call_error(
         exception_type: String::new(),
     };
     // exception_type() classifies an openai SDK error on its message, which holds the provider's whole answer
-    let text = sdk_response.and_then(|answer| std::str::from_utf8(&answer.body).ok());
-    let class = dispatch_answered(&raw, text, redactor);
+    let text = sdk_response.map(|answer| String::from_utf8_lossy(&answer.body));
+    let class = dispatch_answered(&raw, text.as_deref(), redactor);
     let mut call_error = CallError::from(class);
     // exception_type's litellm_response_headers
     call_error.response_headers =
@@ -127,9 +127,9 @@ pub fn into_call_error(
 }
 // openai's _make_status_error body as sent, and the type, param and code openai.APIError reads off it without its message
 #[must_use]
-pub fn answer_body(bytes: &[u8]) -> Option<(Json, Option<RawExceptionBody>)> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let sent = match serde_json::from_str(text) {
+pub fn answer_body(bytes: &[u8]) -> (Json, Option<RawExceptionBody>) {
+    let text = String::from_utf8_lossy(bytes);
+    let sent = match serde_json::from_str(&text) {
         Ok(Json::Object(mut fields)) => fields
             .shift_remove("error")
             .unwrap_or_else(|| Json::Object(fields)),
@@ -143,7 +143,7 @@ pub fn answer_body(bytes: &[u8]) -> Option<(Json, Option<RawExceptionBody>)> {
         error: None,
         ..read
     });
-    Some((sent, body))
+    (sent, body)
 }
 // only a provider answer carries a status body and headers, reached directly or through the MCP loop
 fn provider_response(error: &CompletionCallError) -> Option<&UpstreamResponse> {

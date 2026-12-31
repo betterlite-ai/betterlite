@@ -272,25 +272,23 @@ fn a_provider_400_naming_a_rate_limit_classifies_on_the_answer(
 
 #[rstest]
 fn replays_the_provider_body_corpus(#[files("fuzz/corpus/provider_body/*")] path: PathBuf) {
-    let wrapped = answer_body(include_bytes!("../../fuzz/corpus/provider_body/wrapped"));
-    let param = wrapped
-        .and_then(|(_, body)| body)
-        .and_then(|body| body.param);
+    let (_, wrapped) = answer_body(include_bytes!("../../fuzz/corpus/provider_body/wrapped"));
+    let param = wrapped.and_then(|body| body.param);
     assert_eq!(param.as_deref(), Some("temperature"));
-    let not_json = answer_body(include_bytes!("../../fuzz/corpus/provider_body/not_json"));
-    assert!(not_json.is_some_and(|(_, body)| body.is_none()));
+    let (_, not_json) = answer_body(include_bytes!("../../fuzz/corpus/provider_body/not_json"));
+    assert_eq!(not_json, None);
     let bytes = fs::read(path).unwrap();
     let _answer = answer_body(&bytes);
     let array: Json = serde_json::from_str(r#"[{"error":"kept whole"}]"#).unwrap();
-    let kept = answer_body(include_bytes!("../../fuzz/corpus/provider_body/array"));
-    assert_eq!(kept.map(|(sent, _)| sent), Some(array));
+    let (kept, _) = answer_body(include_bytes!("../../fuzz/corpus/provider_body/array"));
+    assert_eq!(kept, array);
     let scalar: Json = serde_json::from_str("7").unwrap();
-    let number = answer_body(include_bytes!("../../fuzz/corpus/provider_body/scalar"));
-    assert_eq!(number.map(|(sent, _)| sent), Some(scalar));
-    let refused = answer_body(include_bytes!(
+    let (number, _) = answer_body(include_bytes!("../../fuzz/corpus/provider_body/scalar"));
+    assert_eq!(number, scalar);
+    let lossy = answer_body(include_bytes!(
         "../../fuzz/corpus/provider_body/invalid_utf8"
     ));
-    assert_eq!(refused, None);
+    assert_eq!(lossy, (Json::Text("\u{fffd}\u{fffd}down".to_owned()), None));
 }
 
 #[test]
