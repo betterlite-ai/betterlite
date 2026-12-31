@@ -25,7 +25,9 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, SyncAnswer};
+use betterlite_sdk::router_completion::types::{
+    AsyncAnswer, AttemptScope, RouterError, SyncAnswer,
+};
 use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
@@ -242,7 +244,10 @@ impl Endpoints {
         let mut outcome = match call {
             Routed::Chat(models, messages) => {
                 let single = &self.single;
-                let answers = single.abatch_completion(&models, messages, &args).await?;
+                let scope = AttemptScope::default();
+                let answers = single
+                    .abatch_completion(&models, messages, &args, &scope)
+                    .await?;
                 GenericOutcome::Json(batch_json(answers)?)
             }
             Routed::Batch(kind, model) => batch.batch_call(kind, &model, args).await?,
@@ -274,7 +279,7 @@ fn batch_json(answers: BatchAnswers) -> Result<Json, ConvertError> {
             .map(Json::List),
     }
 }
-fn item_list(items: Vec<Result<AsyncAnswer, GenericError>>) -> Result<Json, ConvertError> {
+fn item_list(items: Vec<Result<AsyncAnswer, RouterError>>) -> Result<Json, ConvertError> {
     let mut values = Vec::with_capacity(items.len());
     for item in items {
         let payload = match item {
@@ -286,7 +291,7 @@ fn item_list(items: Vec<Result<AsyncAnswer, GenericError>>) -> Result<Json, Conv
                 VALUE_ERROR,
                 String::from("a batch item cannot answer with a stream"),
             ),
-            Err(error) => NativeErrorPayload::from_generic_error(&error),
+            Err(error) => NativeErrorPayload::from_router_error(&error),
         };
         values.push(payload.error_item()?);
     }

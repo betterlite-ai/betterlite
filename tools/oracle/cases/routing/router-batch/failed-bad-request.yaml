@@ -26,7 +26,7 @@ compare:
     - pointer: /0/message
       why: The provider error text belongs to B015's exception mapping cases; this case checks the body, type, param and code a provider 400 keeps.
     - pointer: /0/body/message
-      why: B015 builds the exception's message itself and keeps the provider's text out of it, so the body carries type, param and code only.
+      why: The failed item's body carries the provider's type, param and code but not its message, a deviation docs/deviations/B10432.yaml lists.
     - pointer: /0/response
       why: vars() of httpx's Response object, a Python object docs/compatibility.md leaves out.
     - pointer: /0/request

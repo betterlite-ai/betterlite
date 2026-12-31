@@ -120,7 +120,7 @@ enum ProviderBody {
     Wrapped { error: RawExceptionBody },
     Flat(RawExceptionBody),
 }
-// the type, param and code openai.APIError reads off the body; the message stays betterlite's own, as B015 lists
+// the type, param and code openai.APIError reads off the body; the body's message stays out, so the class message stays the one dispatch builds
 fn provider_body(bytes: &[u8]) -> Option<RawExceptionBody> {
     let (ProviderBody::Wrapped { error: body } | ProviderBody::Flat(body)) =
         serde_json::from_slice(bytes).ok()?;

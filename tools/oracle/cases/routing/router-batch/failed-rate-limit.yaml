@@ -25,6 +25,8 @@ compare:
   ignore:
     - pointer: /0/message
       why: The provider error text belongs to B015's exception mapping cases; this case checks the fields a rate-limited item carries.
+    - pointer: /0/body/message
+      why: The failed item's body carries the provider's type, param and code but not its message, a deviation docs/deviations/B10432.yaml lists.
     - pointer: /0/detail
       why: RateLimitError's detail is its message, which the /0/message ignore already covers.
     - pointer: /0/response

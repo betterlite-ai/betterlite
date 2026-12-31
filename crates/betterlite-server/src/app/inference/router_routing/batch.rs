@@ -10,8 +10,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::response_retrieval::PolicyRouterView as _;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, RouterError};
 use betterlite_sdk::router_single_calls::BatchAnswers as RouterAnswers;
 
 use self::failed::failed_item;
@@ -99,7 +98,7 @@ fn stamp_group(hidden: &mut JsonMap, views: &RouterViews) {
 
 // The list keeps a failed call in its slot, as _async_completion_no_exceptions returns the exception
 async fn batch_items(
-    items: Vec<Result<AsyncAnswer, GenericError>>,
+    items: Vec<Result<AsyncAnswer, RouterError>>,
 ) -> Result<Vec<BatchAnswer>, MessagesCallError> {
     let mut answers = Vec::with_capacity(items.len());
     for item in items {

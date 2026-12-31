@@ -54,8 +54,8 @@ pub(super) async fn batch_calls(
 // final_responses[response[1]].append(response[0]), with an answer that lost its index in the first list, as LiteLLM's isinstance(response, tuple) check does.
 pub(crate) fn regroup(
     count: usize,
-    answers: Vec<(Result<AsyncAnswer, GenericError>, Option<usize>)>,
-) -> Vec<Vec<Result<AsyncAnswer, GenericError>>> {
+    answers: Vec<(Result<AsyncAnswer, RouterError>, Option<usize>)>,
+) -> Vec<Vec<Result<AsyncAnswer, RouterError>>> {
     let mut grouped = Vec::with_capacity(count);
     grouped.resize_with(count, Vec::new);
     for (answer, index) in answers {

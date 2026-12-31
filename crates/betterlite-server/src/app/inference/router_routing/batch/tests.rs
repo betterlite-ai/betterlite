@@ -19,7 +19,6 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AttemptScope, NoDeploymentFacts, RouterError, RouterStream,
 };
@@ -368,21 +367,24 @@ async fn a_provider_failure_keeps_its_class_attributes_and_logs_on_the_request(
 
 #[test]
 fn a_failed_item_names_the_deployment_and_leaves_out_the_attributes_it_never_set() {
-    let error = GenericError::Failed(Box::new(GenericFailure {
-        cause: FailureCause::Class(plain_error("boom")),
-        failed_deployment_id: Some("dep-1".to_owned()),
-        retry_skip_deployment_id: None,
-        response_headers: None,
-    }));
+    let mut error = RouterError::from(plain_error("boom"));
+    error.failed_deployment_id = Some("dep-1".to_owned());
+    error.timeout = Some(Box::new(serde_json::from_str::<Json>("6000.0").unwrap()));
     let item = failed_item(&error).unwrap();
     assert_eq!(
         item.get("failed_deployment_id"),
         Some(&JsonValue::from("dep-1"))
     );
+    assert_eq!(item.get("timeout"), Some(&JsonValue::from(6000.0_f64)));
     assert_eq!(item.get("message"), Some(&JsonValue::from("boom")));
     assert_eq!(item.get("status_code"), Some(&JsonValue::from(500_u16)));
     assert!(!item.contains_key("type"));
     assert!(!item.contains_key("param"));
+    assert!(!item.contains_key("request_id"));
+    // a call that never set them leaves both attributes out of vars()
+    let bare = failed_item(&RouterError::from(plain_error("boom"))).unwrap();
+    assert!(!bare.contains_key("timeout"), "{bare:?}");
+    assert!(!bare.contains_key("failed_deployment_id"), "{bare:?}");
 }
 
 #[test]
