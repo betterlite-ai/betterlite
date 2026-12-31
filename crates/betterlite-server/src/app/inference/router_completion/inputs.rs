@@ -19,6 +19,7 @@ use betterlite_router_ports::completion_ports::compaction::summary::RouterSummar
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::completion_ports::routing::{RoutingConfig, ToolCallViews};
 use betterlite_router_ports::completion_ports::scheduler::SchedulerConfig;
+use betterlite_router_ports::completion_ports::strategy_switch::StrategySwitch;
 use betterlite_router_ports::proxy_router::pre_call_inputs::{
     RouterParams, RouterTokenCounter, RouterTokenLimits,
 };
@@ -134,6 +135,7 @@ impl Inputs {
         });
         checks.push(rate_limits);
         Ok(RoutingConfig {
+            switch: StrategySwitch::from(Arc::clone(&runtime.strategies)),
             services: Arc::clone(&self.services),
             limits: Arc::clone(&self.limits),
             params: Arc::clone(&self.params),

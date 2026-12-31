@@ -72,11 +72,7 @@ impl AppliedSource for RouterApplied {
 pub(crate) fn server_routing(config: &Config, shared: &Shared) -> (RoutingState, Option<Runtime>) {
     let routing = RoutingState::new(config, Arc::clone(&shared.model_cost));
     let strategies = needed(config);
-    let busy = if strategies.contains(&RoutingStrategy::LeastBusy) {
-        routing.services().least_busy()
-    } else {
-        None
-    };
+    let busy = routing.services().least_busy();
     let runtime = Runtime::over(config, Arc::clone(&shared.router), &strategies, busy)
         .inspect_err(|error| tracing::warn!(%error, "the routing counter cache is unavailable"))
         .ok();
@@ -140,10 +136,8 @@ impl Runtime {
         let refunds = self.refunds.clone();
         let server = tasks.clone();
         counters.start();
-        let accounting = self.strategies.usage_v2.clone();
-        if let Some(service) = &accounting {
-            service.counters.start();
-        }
+        let strategies = Arc::clone(&self.strategies);
+        strategies.start();
         // The server closes its tracker after draining connections and waits for this final flush.
         tasks.spawn(async move {
             // Startup can fail after installation, before the server enters its normal drain.
@@ -152,7 +146,7 @@ impl Runtime {
             }
             refunds.close();
             refunds.wait().await;
-            if let Some(service) = accounting {
+            if let Some(service) = strategies.usage_v2.get() {
                 service.counters.retire().await;
             }
             counters.retire().await;

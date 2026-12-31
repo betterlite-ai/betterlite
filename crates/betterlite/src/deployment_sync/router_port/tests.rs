@@ -163,46 +163,9 @@ fn apply_ok(port: &HandleRouter, entries: &[(&str, &str)]) -> RouterRuntimeSetti
     runtime
 }
 
-fn strategy_args_error(port: &HandleRouter, strategy: &str, args: &str) -> (String, String) {
-    let quoted = format!("\"{strategy}\"");
-    let object = format!("{{{args}}}");
-    let mut runtime = RouterRuntimeSettings::default();
-    let inputs: [(&str, &str); 2] = [
-        ("routing_strategy", quoted.as_str()),
-        ("routing_strategy_args", object.as_str()),
-    ];
-    target_error(update(port, &mut runtime, &inputs))
-}
-
 fn strategy_ok(port: &HandleRouter, value: &str) {
     let runtime = apply_ok(port, &[("routing_strategy", value)]);
     assert_eq!(runtime.values.get("routing_strategy"), Some(&json(value)));
-}
-
-fn usage_error(port: &HandleRouter, args: &str) -> (String, String) {
-    strategy_args_error(port, "usage-based-routing", args)
-}
-
-#[rustfmt::skip]
-fn strategy_args_ok(port: &HandleRouter, strategy: &str, args: &str) {
-    let quoted = serde_json::to_string(strategy).unwrap();
-    let entries = [("routing_strategy", quoted.as_str()), ("routing_strategy_args", args)];
-    apply_ok(port, &entries);
-}
-
-fn latency_error(port: &HandleRouter, args: &str) -> (String, String) {
-    strategy_args_error(port, "latency-based-routing", args)
-}
-
-fn lar1_error(port: &HandleRouter, args: &str) -> (String, String) {
-    target_error(update(
-        port,
-        &mut RouterRuntimeSettings::default(),
-        &[
-            ("routing_strategy", r#""lar1""#),
-            ("routing_strategy_args", args),
-        ],
-    ))
 }
 
 fn groups_ok(port: &HandleRouter, groups: &str) -> RouterRuntimeSettings {

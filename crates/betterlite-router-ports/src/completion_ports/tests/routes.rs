@@ -22,7 +22,8 @@ use super::support::{
 };
 use crate::completion_ports::errors::{RETRY_SKIPPED, sdk_deployment};
 use crate::completion_ports::routing::{RoutingAdapter, RoutingConfig};
-use crate::completion_ports::routing_helpers::{RoutingView, routing_scope, skipped_ids};
+use crate::completion_ports::routing_helpers::{RoutingView, shadowing, skipped_ids};
+use crate::completion_ports::strategy_switch::build_groups;
 use crate::proxy_router::router::ProxyRouter;
 
 pub(super) async fn pick(
@@ -157,16 +158,11 @@ fn group_scope_names_its_shadows(#[case] model: &str, #[case] routed: Option<&st
     let snapshot = router.catalog_snapshot();
     let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
     let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
-    let (groups, shadowing) = routing_scope(
-        &router.indexes_snapshot(),
-        &snapshot,
-        &mut dispatch,
-        &aliases,
-    )
-    .unwrap();
+    let groups = build_groups(&router.indexes_snapshot().routing_groups, &mut dispatch).unwrap();
+    let shadows = shadowing(&snapshot, &aliases);
     let expected = BTreeSet::from([String::from("chat"), String::from("fast")]);
-    assert_eq!(shadowing, expected);
-    let route = groups.route(model, &shadowing);
+    assert_eq!(shadows, expected);
+    let route = groups.route(model, &shadows);
     assert_eq!(route.map(|found| found.name.as_str()), routed);
 }
 

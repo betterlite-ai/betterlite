@@ -20,6 +20,8 @@ pub struct RoutingGroupRoute {
 
 #[derive(Debug, Clone, Default)]
 pub struct RoutingGroups {
+    // Registration follows config order, even when the name index sorts differently.
+    pub selector_ids: Vec<SelectorId>,
     routes: BTreeMap<String, RoutingGroupRoute>,
     model_to_group: BTreeMap<String, String>,
 }
@@ -38,6 +40,7 @@ impl RoutingGroups {
                 return Err(StrategyDispatchError::DuplicateGroup { group: route.name });
             }
             groups.claim_models(&route)?;
+            groups.selector_ids.extend(route.selector);
             groups.routes.insert(route.name.clone(), route);
         }
         Ok(groups)

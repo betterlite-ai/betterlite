@@ -24,23 +24,23 @@ use crate::state::request_setup;
 
 impl RouteServices for RouterServices {
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
-        self.strategies.as_ref()?.least_busy.clone()
+        self.strategies.as_ref()?.least_busy.get().cloned()
     }
 
     fn latency(&self) -> Option<&LatencyObservations> {
-        self.strategies.as_ref()?.latency.as_deref()
+        self.strategies.as_ref()?.latency.get().map(AsRef::as_ref)
     }
 
     fn usage(&self) -> Option<&(dyn UsageWindows + Send + Sync)> {
-        Some(self.strategies.as_ref()?.usage.as_deref()?)
+        Some(self.strategies.as_ref()?.usage.get()?.as_ref())
     }
 
     fn usage_v2(&self) -> Option<&UsageV2> {
-        self.strategies.as_ref()?.usage_v2.as_deref()
+        self.strategies.as_ref()?.usage_v2.get().map(AsRef::as_ref)
     }
 
     fn cost(&self) -> Option<&StoredCosts> {
-        self.strategies.as_ref()?.cost.as_deref()
+        self.strategies.as_ref()?.cost.get().map(AsRef::as_ref)
     }
 
     fn tag_policy(&self) -> Option<&TagPolicy> {

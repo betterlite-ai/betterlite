@@ -122,7 +122,7 @@ pub(crate) fn state_from(source: &str, variables: &BTreeMap<String, String>) -> 
     Arc::new(server_state(source, variables))
 }
 
-fn base_state() -> Arc<ServerState> {
+pub(crate) fn base_state() -> Arc<ServerState> {
     state_from(BASE_CONFIG, &environment())
 }
 

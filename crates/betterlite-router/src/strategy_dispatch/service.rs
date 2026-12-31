@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use crate::lar1_routing::strategy::Lar1Strategy;
+use crate::lar1_routing::thresholds::Thresholds;
 use crate::strategy_dispatch::args::SelectorArgs;
 use crate::strategy_dispatch::error::StrategyDispatchError;
 use crate::strategy_dispatch::registry::SelectorRegistry;
@@ -7,10 +9,13 @@ use crate::strategy_dispatch::selector::{Selector, SelectorId, SelectorState};
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 use crate::strategy_dispatch::types::ArgsUpdate;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StrategyDispatch {
+    pub(crate) lar1: Lar1Strategy,
+    reusable: Vec<SelectorId>,
     pub(crate) strategy: RoutingStrategy,
     pub(crate) args: SelectorArgs,
+    pub(crate) explicit_args: bool,
     pub(crate) default_selector: Option<SelectorId>,
     pub(crate) selectors: Vec<Selector>,
     pub(crate) override_selectors: BTreeMap<RoutingStrategy, Option<SelectorId>>,
@@ -24,7 +29,10 @@ impl StrategyDispatch {
     ) -> Result<Self, StrategyDispatchError> {
         let mut dispatch = Self {
             strategy,
+            lar1: Lar1Strategy::default(),
+            reusable: Vec::new(),
             args: SelectorArgs::Fixed,
+            explicit_args: false,
             default_selector: None,
             selectors: Vec::new(),
             override_selectors: BTreeMap::new(),
@@ -32,6 +40,22 @@ impl StrategyDispatch {
         };
         dispatch.init(strategy, args)?;
         Ok(dispatch)
+    }
+
+    // In-flight selections own their snapshot, so only slots retired in an earlier snapshot can be reused.
+    pub fn recycle_retired(&mut self) {
+        self.reusable = self
+            .selectors
+            .iter()
+            .filter(|row| row.retired)
+            .map(|row| row.id)
+            .collect();
+    }
+
+    pub fn apply_lar1(&mut self, thresholds: Thresholds) -> Result<(), StrategyDispatchError> {
+        self.init(RoutingStrategy::Lar1, None)?;
+        self.lar1 = Lar1Strategy { thresholds };
+        Ok(())
     }
 
     pub fn init(
@@ -52,8 +76,10 @@ impl StrategyDispatch {
         for selector in retired {
             self.retire(selector);
         }
+        self.lar1 = Lar1Strategy::default();
         self.strategy = strategy;
         self.args = resolved;
+        self.explicit_args = args.is_some();
         if let Some(selector) = self.build_selector(strategy, resolved, true) {
             self.default_selector = Some(selector.id);
         }
@@ -77,6 +103,7 @@ impl StrategyDispatch {
             return ArgsUpdate::NoSelector;
         };
         self.args = resolved;
+        self.explicit_args = args.is_some();
         self.default_selector = Some(selector.id);
         self.retire(previous);
         ArgsUpdate::Rebuilt { previous, selector }
@@ -147,12 +174,19 @@ impl StrategyDispatch {
             return None;
         }
         let selector = Selector {
-            id: SelectorId(self.selectors.len()),
+            id: self
+                .reusable
+                .pop()
+                .unwrap_or(SelectorId(self.selectors.len())),
             strategy,
             args,
             retired: false,
         };
-        self.selectors.push(selector);
+        if let Some(slot) = self.selectors.get_mut(selector.id.0) {
+            *slot = selector;
+        } else {
+            self.selectors.push(selector);
+        }
         if register {
             self.registry.register(&selector);
         }

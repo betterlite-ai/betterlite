@@ -1,7 +1,7 @@
 use crate::strategy_dispatch::selector::{Selector, SelectorId};
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct SelectorRegistry {
     pub(crate) callbacks: Vec<SelectorId>,
     pub(crate) input_callbacks: Vec<SelectorId>,

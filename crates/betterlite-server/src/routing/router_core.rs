@@ -104,7 +104,7 @@ impl RouterServices {
 
     #[must_use]
     pub fn with_strategy_state(mut self, state: &Arc<StrategyState>) -> Self {
-        if let Some(windows) = &state.usage {
+        if let Some(windows) = state.usage.get() {
             self.rpm = self
                 .rpm
                 .with_windows(Arc::<RoutingValueStore>::clone(windows));

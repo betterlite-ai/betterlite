@@ -2,6 +2,7 @@ use super::RoutingAdapter;
 use super::eligibility::SyncRouteServices;
 use crate::completion_ports::errors::{EXCLUDED_IDS, RETRY_SKIPPED};
 use crate::completion_ports::routing_helpers::{self, RoutingView};
+use crate::completion_ports::strategy_switch::Active;
 use crate::proxy_router::router::ProxyRouter;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
@@ -67,19 +68,16 @@ pub(super) async fn prepared_route<'route>(
     router: &ProxyRouter,
     selection: &Selection<'route>,
     shape: RouteShape<'route>,
+    active: Active,
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
-    let indexes = router.indexes_snapshot();
     let facts = adapter.route_facts(&snapshot, selection).await;
     let (prompt_messages, prompt_kwargs) = if shape.synchronous {
         (None, None)
     } else {
         let parsed_messages = typed_messages(selection.1, selection.3)?;
-        let messages = if indexes.routing_groups.is_priority_group(selection.0) {
-            None
-        } else {
-            parsed_messages
-        };
+        let messages = parsed_messages
+            .filter(|_| !active.indexes.routing_groups.is_priority_group(selection.0));
         (messages, Some(request_kwargs(selection.3)?))
     };
     let services = shape
@@ -98,11 +96,11 @@ pub(super) async fn prepared_route<'route>(
         skipped: routing_helpers::skipped_ids(selection.3, RETRY_SKIPPED),
         prompt_messages,
         prompt_kwargs,
-        scoped: routing_helpers::scoped_weights(&indexes, selection),
+        scoped: routing_helpers::scoped_weights(&active.indexes, selection),
         shape,
         services,
     };
-    let (dispatch, resolved) = adapter.prepare_route(router, &mut inputs, &indexes, selection.3)?;
+    let (dispatch, resolved) = adapter.prepare_route(router, &mut inputs, active, selection.3)?;
     Ok((inputs, dispatch, resolved))
 }
 pub(super) fn resolved_tags(
@@ -262,4 +260,19 @@ fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
                 "the request could not be read as routing kwargs: {error}"
             ))
         })
+}
+
+impl RoutingAdapter {
+    async fn route_facts(
+        &self,
+        snapshot: &DeploymentCatalog,
+        selection: &Selection<'_>,
+    ) -> RequestFacts {
+        let mut facts = routing_helpers::facts_for(selection, selection.3);
+        if self.config.enable_pre_call_checks && !facts.compaction_pending {
+            facts.input_token_count =
+                routing_helpers::pre_call_tokens(&self.config, snapshot, selection, &facts).await;
+        }
+        facts
+    }
 }

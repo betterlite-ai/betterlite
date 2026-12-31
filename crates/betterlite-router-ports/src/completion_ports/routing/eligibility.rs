@@ -111,7 +111,8 @@ async fn healthy_deployments(
         kind,
         synchronous: false,
     };
-    let (route, _, resolved) = prepared_route(adapter, &router, &selection, shape).await?;
+    let active = adapter.config.active(&router)?;
+    let (route, _, resolved) = prepared_route(adapter, &router, &selection, shape, active).await?;
     let request = route.request();
     let context = route_context(adapter, &request, &route);
     let deployments = healthy::pool(&context, resolved)

@@ -10,17 +10,30 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::{Section, deployment_catalog, tag_routing, weighted_failover};
 use indexmap::IndexMap;
 
+mod arguments;
+
 use crate::cooldown_decisions::failure::Seconds;
+use crate::lar1_routing::thresholds::Thresholds;
 use crate::retry_policy::backoff::BackoffSettings;
 use crate::retry_policy::policy::{RetryPolicies, RetryPolicy};
 use crate::router_runtime_settings::error::{AppliedValueError, RouterSettingsError};
 use crate::routing_timeouts::plan::RouterTimeouts;
 use crate::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use crate::static_eligibility::optional::OptionalPreCallCheck;
+use crate::strategy_dispatch::args::SelectorArgs;
+use crate::strategy_dispatch::strategy::RoutingStrategy;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppliedStrategy {
+    pub strategy: RoutingStrategy,
+    pub args: SelectorArgs,
+    pub thresholds: Thresholds,
+}
 
 // The Router attributes update_settings replaces with setattr and the router reads again on its next call; None keeps the startup value
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppliedSettings {
+    pub strategy: Option<AppliedStrategy>,
     pub model_group_alias: Option<IndexMap<String, deployment_catalog::GroupAlias>>,
     pub enable_weighted_failover: Option<bool>,
     pub enable_tag_filtering: Option<bool>,
@@ -47,6 +60,30 @@ impl AppliedSettings {
     // the values RouterRuntimeSettings stored, int_setting's integers among them, each parsed the way the config section parses it
     pub fn from_values(values: &BTreeMap<String, JsonValue>) -> Result<Self, RouterSettingsError> {
         let mut applied = Self::default();
+        if let Some(value) = values.get("routing_strategy") {
+            let name = match value {
+                JsonValue::Null => RoutingStrategy::SimpleShuffle.wire_name(),
+                JsonValue::String(text) => text.as_str(),
+                JsonValue::Array(_)
+                | JsonValue::Number(_)
+                | JsonValue::Bool(_)
+                | JsonValue::Object(_) => {
+                    return Err(RouterSettingsError::Target {
+                        name: "routing_strategy".to_owned(),
+                        message: "expected a strategy name".to_owned(),
+                    });
+                }
+            };
+            let parsed =
+                RoutingStrategy::parse(name).map_err(|error| RouterSettingsError::Target {
+                    name: "routing_strategy".to_owned(),
+                    message: error.to_string(),
+                })?;
+            let args = values
+                .get("routing_strategy_args")
+                .unwrap_or(&JsonValue::Null);
+            applied.strategy = Some(AppliedStrategy::decode(parsed, args)?);
+        }
         for (key, value) in values {
             applied
                 .apply(key, value)

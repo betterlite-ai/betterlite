@@ -6,13 +6,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::UsageV2PreCall;
+use crate::app::inference::router_completion::tests::{
+    base_state, chat_request, install_router, strategy_seeded_selection::record,
+};
+use crate::routing::routing_value_store::wall_clock;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_models::decisions::Json;
+use betterlite_router::latency_observations::{LatencyObservations, settings::Settings};
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_router::router_predicates::JsonMap;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck as _, PreCallError};
 use betterlite_router::usage_v2_accounting::keys::window_keys;
+use betterlite_sdk::router_completion::{ports::Routing as _, types::Selection};
 use chrono::{DateTime, TimeDelta, Utc};
 use rstest::rstest;
+use rust_decimal::Decimal;
 
 use crate::app::inference::router_completion::tests::routing_adapter;
 use crate::app::inference::router_completion::tests::strategy_seeded_selection::configured;
@@ -112,7 +122,7 @@ async fn v2_pre_call_shared_limit() {
 async fn v2_pre_call_reservations() {
     let server = state(V2, "simple-shuffle");
     let strategies = &server.token_limits.as_ref().unwrap().strategies;
-    let service = strategies.usage_v2.as_ref().unwrap();
+    let service = strategies.usage_v2.get().unwrap();
     let check = UsageV2PreCall {
         accounting: Arc::clone(service),
         clock: || DateTime::UNIX_EPOCH,
@@ -129,4 +139,65 @@ async fn v2_pre_call_reservations() {
         Err(PreCallError::RateLimited { status: 429, .. })
     ));
     assert_eq!(service.counters.read(&keys.rpm), Some(2));
+}
+
+fn publish(server: &ServerState, strategy: &str) {
+    let router = server.shared.router.get().unwrap();
+    let values = BTreeMap::from([("routing_strategy".to_owned(), JsonValue::from(strategy))]);
+    *router.applied.write().unwrap() = Arc::new(AppliedSettings::from_values(&values).unwrap());
+}
+
+#[tokio::test]
+async fn strategy_switch_latency() {
+    let server = base_state();
+    assert!(install_router(&server, false));
+    let runtime = server.token_limits.as_ref().unwrap();
+    let adapter = routing_adapter(&server);
+    let services = &adapter.config.services;
+    assert!(services.latency().is_none());
+    let writer = LatencyObservations {
+        settings: Settings::default(),
+        store: Arc::clone(&runtime.local),
+        clock: wall_clock(),
+    };
+    record(&writer, "dep-one", Decimal::TEN);
+    record(&writer, "dep-two", Decimal::ONE);
+    let request = chat_request();
+    let messages = request.get("messages").unwrap();
+    let selection = Selection("chat", messages, None, &request, None, None);
+    let first = Json::Text("dep-one".to_owned());
+    let second = Json::Text("dep-two".to_owned());
+    publish(&server, "latency-based-routing");
+    let fast = adapter.select(&selection).await.unwrap();
+    assert_eq!(fast.model_info.get("id"), Some(&second));
+    let built = services.latency().unwrap();
+    assert!(Arc::ptr_eq(&built.store, &runtime.local));
+    publish(&server, "simple-shuffle");
+    let shuffled = adapter.select(&selection).await.unwrap();
+    assert_eq!(shuffled.model_info.get("id"), Some(&first));
+    assert!(ptr::addr_eq(built, services.latency().unwrap()));
+    publish(&server, "latency-based-routing");
+    let again = adapter.select_sync(&selection).await.unwrap();
+    assert_eq!(again.model_info.get("id"), Some(&second));
+    assert!(ptr::addr_eq(built, services.latency().unwrap()));
+}
+
+#[rstest]
+#[case::busy("least-busy", [true,false,false,false,false])]
+#[case::usage("usage-based-routing", [false,false,true,false,false])]
+#[case::v2(V2, [false,false,false,true,false])]
+#[case::cost("cost-based-routing", [false,false,false,false,true])]
+#[tokio::test]
+async fn strategy_switch_services(#[case] strategy: &str, #[case] expected: [bool; 5]) {
+    let server = base_state();
+    assert!(install_router(&server, false));
+    let adapter = routing_adapter(&server);
+    let services = adapter.config.services.as_ref();
+    assert_eq!(selectors(services), [false; 5]);
+    publish(&server, strategy);
+    let request = chat_request();
+    let messages = request.get("messages").unwrap();
+    let selection = Selection("chat", messages, None, &request, None, None);
+    adapter.select(&selection).await.unwrap();
+    assert_eq!(selectors(services), expected);
 }

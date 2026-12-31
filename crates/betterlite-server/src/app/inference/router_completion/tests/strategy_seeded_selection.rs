@@ -6,6 +6,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve_each};
 use betterlite_models::decisions::Json;
+use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::latency_observations::event::{Channel, RequestChannels, SuccessEvent};
 use betterlite_router::least_busy::identity::AttemptFacts;
 use betterlite_router::router_core::services::RouteServices as _;
@@ -113,29 +114,30 @@ async fn strategy_seeded_latency() {
         .unwrap()
         .strategies
         .latency
-        .as_ref()
+        .get()
         .unwrap();
-    let record = |id, seconds| {
-        latency
-            .record_success(&SuccessEvent {
-                call_type: Some("acompletion"),
-                channels: RequestChannels {
-                    litellm_metadata: Channel::Absent,
-                    metadata: Channel::Present(Some("chat")),
-                },
-                deployment_id: Some(id),
-                stream: false,
-                start_time: Decimal::ZERO,
-                end_time: seconds,
-                completion_start_time: None,
-                usage: None,
-            })
-            .unwrap();
-    };
-    record("dep-one", Decimal::TEN);
-    record("dep-two", Decimal::ONE);
+    record(latency, "dep-one", Decimal::TEN);
+    record(latency, "dep-two", Decimal::ONE);
     assert_pick(&completion, "dep-two").await;
-    record("dep-two", Decimal::from(30_i64));
+    record(latency, "dep-two", Decimal::from(30_i64));
     assert_pick(&completion, "dep-one").await;
     assert_requests(upstream);
+}
+
+pub(crate) fn record(latency: &LatencyObservations, id: &str, seconds: Decimal) {
+    latency
+        .record_success(&SuccessEvent {
+            call_type: Some("acompletion"),
+            channels: RequestChannels {
+                litellm_metadata: Channel::Absent,
+                metadata: Channel::Present(Some("chat")),
+            },
+            deployment_id: Some(id),
+            stream: false,
+            start_time: Decimal::ZERO,
+            end_time: seconds,
+            completion_start_time: None,
+            usage: None,
+        })
+        .unwrap();
 }

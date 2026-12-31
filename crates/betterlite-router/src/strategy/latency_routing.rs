@@ -66,6 +66,7 @@ fn snapshot(service: Option<&LatencyObservations>, group: &str) -> (ModelGroupSa
 
 fn arguments(context: &StrategyContext<'_>, service: Option<&LatencyObservations>) -> RoutingArgs {
     if let Some(observations) = service
+        && !context.dispatch.explicit_args
         && context.resolution.selector == context.dispatch.default_selector
     {
         return RoutingArgs {

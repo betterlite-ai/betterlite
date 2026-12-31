@@ -22,6 +22,7 @@ use betterlite_router_ports::call_ports::messages_attempt::MessagesConfig;
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::completion_ports::routing::RoutingConfig;
+use betterlite_router_ports::completion_ports::strategy_switch::StrategySwitch;
 use betterlite_router_ports::router_source::CallSource;
 use betterlite_sdk::router_completion::RouterSettings;
 
@@ -116,6 +117,7 @@ pub(super) fn fallbacks_config(
 pub(super) fn routing_config(wiring: &Wiring) -> RoutingConfig {
     let plans = &wiring.plans;
     RoutingConfig {
+        switch: StrategySwitch::default(),
         services: Arc::clone(&wiring.backing.services),
         limits: Arc::clone(&wiring.state.limits),
         params: Arc::clone(&wiring.state.params),

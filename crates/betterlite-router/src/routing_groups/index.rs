@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use indexmap::IndexMap;
 
 use crate::deployment_identity::spec::DeploymentSpec;
+use crate::router_predicates::JsonMap;
 use crate::routing_groups::error::RoutingGroupError;
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_groups::priority::{group_row, prioritized};
@@ -12,7 +13,7 @@ use crate::strategy_dispatch::service::StrategyDispatch;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 
 // Router._routing_groups plus the names that shadow a same-named group.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoutingGroupIndex {
     groups: IndexMap<String, RoutingGroup>,
     shadowing: BTreeSet<String>,
@@ -102,6 +103,19 @@ impl RoutingGroupIndex {
                 .iter()
                 .any(|model| model == resolved)
                 .then_some(strategy)
+        })
+    }
+
+    pub fn strategy_arguments(&self) -> impl Iterator<Item = (&str, RoutingStrategy, &JsonMap)> {
+        self.groups.values().filter_map(|group| {
+            let GroupStrategy::Routing(strategy) = group.routing_strategy else {
+                return None;
+            };
+            Some((
+                group.group_name.as_str(),
+                strategy,
+                group.routing_strategy_args.as_ref()?,
+            ))
         })
     }
 

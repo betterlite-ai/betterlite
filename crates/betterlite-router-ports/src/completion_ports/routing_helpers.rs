@@ -17,11 +17,9 @@ use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::{
     TokenLimits, TokenPayload, count_for_pre_call_checks,
 };
-use betterlite_router::strategy_dispatch::groups::RoutingGroups;
-use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-use betterlite_sdk::router_completion::types::{RouterError, Selection};
+use betterlite_sdk::router_completion::types::Selection;
 
 use super::errors::{integer, list, text};
 use super::routing::RoutingConfig;
@@ -119,20 +117,15 @@ pub(super) async fn pre_call_tokens(
     count_for_pre_call_checks(selection.0, &deployments, &payload, limits, tokens).await
 }
 
-// _replace_routing_groups over the router's index; every alias and model name shadows a same-named group
-pub(super) fn routing_scope(
-    indexes: &RouterIndexes,
+pub(super) fn shadowing(
     snapshot: &DeploymentCatalog,
-    dispatch: &mut StrategyDispatch,
     aliases: &BTreeMap<String, String>,
-) -> Result<(RoutingGroups, BTreeSet<String>), RouterError> {
-    // routing_strategy_args are not decoded per group yet, so each group selector runs on its strategy's defaults
-    let groups = indexes
-        .routing_groups
-        .dispatch_groups(dispatch, &|_group| None)
-        .map_err(|error| RouterError::from(error.to_string()))?;
-    let names = aliases.keys().chain(snapshot.name_index.keys());
-    Ok((groups, names.cloned().collect()))
+) -> BTreeSet<String> {
+    aliases
+        .keys()
+        .chain(snapshot.name_index.keys())
+        .cloned()
+        .collect()
 }
 
 // the attempted_targets the walk stamped, plus the group this hop runs, which LiteLLM records before the call

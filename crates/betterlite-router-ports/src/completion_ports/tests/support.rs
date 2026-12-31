@@ -67,6 +67,7 @@ use crate::completion_ports::reasoning::ReasoningAdapter;
 use crate::completion_ports::routing::{RoutingAdapter, RoutingConfig, ToolCallViews};
 use crate::completion_ports::scheduler::{SchedulerAdapter, SchedulerConfig};
 use crate::completion_ports::stamps::StampsAdapter;
+use crate::completion_ports::strategy_switch::StrategySwitch;
 use crate::completion_ports::streams::{StreamHelpersAdapter, StreamsAdapter};
 use crate::completion_ports::sync_bridge::ThreadBridge;
 use crate::proxy_router::parts::RouterParts;
@@ -274,6 +275,7 @@ pub(crate) fn routing_config(
     cooldown: Arc<dyn SetCooldown>,
 ) -> RoutingConfig {
     RoutingConfig {
+        switch: StrategySwitch::default(),
         services: Arc::new(Services),
         limits: Arc::new(Unlimited),
         params: Arc::new(Unknown),
