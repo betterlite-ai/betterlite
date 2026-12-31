@@ -15,7 +15,8 @@ use betterlite_secret_managers::custom_interface::CustomParams;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -191,17 +192,22 @@ struct RecordingReader {
     value: &'static str,
 }
 
-impl SyncSecretReader for RecordingReader {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        self.reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(secret_name.to_owned());
-        Some(SecretString::from(self.value))
+impl ManagerSecretReader for RecordingReader {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            self.reads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(secret_name.to_owned());
+            Some(SecretString::from(self.value))
+        })
     }
 }
 
-fn recording_manager(client: Arc<dyn SyncSecretReader>) -> ManagerState {
+fn recording_manager(client: Arc<dyn ManagerSecretReader>) -> ManagerState {
     ManagerState {
         client: SecretManagerClient::Vault(client),
         settings: Some(SecretManagerSettings {
@@ -239,7 +245,7 @@ fn staged_load_with(
     value: &'static str,
 ) -> (Option<String>, Vec<String>) {
     let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+    let client: Arc<dyn ManagerSecretReader> = Arc::new(RecordingReader {
         reads: Arc::clone(&reads),
         value,
     });
@@ -379,7 +385,7 @@ fn literal_system_errors_are_reported() {
 
 #[test]
 fn existing_client_skips_new_settings() {
-    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+    let client: Arc<dyn ManagerSecretReader> = Arc::new(RecordingReader {
         reads: Arc::new(Mutex::new(Vec::new())),
         value: "sk-manager",
     });
@@ -640,7 +646,7 @@ fn initialize_keeps_a_manager_another_holder_installed() {
     let environment = env(&[("AWS_REGION_NAME", "us-east-1")]);
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let holder = state.lookup.clone();
-    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+    let client: Arc<dyn ManagerSecretReader> = Arc::new(RecordingReader {
         reads: Arc::new(Mutex::new(Vec::new())),
         value: "sk-manager",
     });
@@ -701,7 +707,7 @@ fn environment_system_resolution_ignores_a_newer_manager() {
     let environment = env(&[("KMS", "hashicorp_vault")]);
     let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+    let client: Arc<dyn ManagerSecretReader> = Arc::new(RecordingReader {
         reads: Arc::clone(&reads),
         value: "unrelated-manager-secret",
     });
@@ -733,7 +739,7 @@ fn environment_system_resolution_uses_the_initial_snapshot() {
     let environment = env(&[("KMS", "from-environment")]);
     let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+    let client: Arc<dyn ManagerSecretReader> = Arc::new(RecordingReader {
         reads: Arc::clone(&reads),
         value: "from-snapshot",
     });

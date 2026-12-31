@@ -17,7 +17,8 @@ use betterlite_router::model_rate_limits::deployment::{ModelLimits, io_limits, m
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server_ops::deployment_checks::DeploymentCheckError;
@@ -40,16 +41,21 @@ struct RotatingSecretReader {
     reads: AtomicUsize,
 }
 
-impl SyncSecretReader for RotatingSecretReader {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
-            return None;
-        }
-        let value = match self.reads.fetch_add(1, Ordering::Relaxed) {
-            0 => "first-credential",
-            _ => "second-credential",
-        };
-        Some(SecretString::from(value))
+impl ManagerSecretReader for RotatingSecretReader {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
+                return None;
+            }
+            let value = match self.reads.fetch_add(1, Ordering::Relaxed) {
+                0 => "first-credential",
+                _ => "second-credential",
+            };
+            Some(SecretString::from(value))
+        })
     }
 }
 

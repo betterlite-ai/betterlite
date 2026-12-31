@@ -2,10 +2,11 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::DatabaseFailure as _;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::{
     secret_lookup::{SecretLookup, manager::ManagerState},
     secret_read_dispatch::{
-        SecretManagerClient, protocols::SyncSecretReader, settings::SecretManagerSettings,
+        SecretManagerClient, protocols::ManagerSecretReader, settings::SecretManagerSettings,
     },
     secret_types::{KeyManagementSystem, SecretAccessMode},
 };
@@ -73,12 +74,17 @@ fn vault_disables_probe(config: &Config) -> bool {
 
 struct DisableProbe;
 
-impl SyncSecretReader for DisableProbe {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        if secret_name == "LITELLM_MASTER_KEY" {
-            return None;
-        }
-        assert_eq!(secret_name, "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP");
-        Some(SecretString::from("true"))
+impl ManagerSecretReader for DisableProbe {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            if secret_name == "LITELLM_MASTER_KEY" {
+                return None;
+            }
+            assert_eq!(secret_name, "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP");
+            Some(SecretString::from("true"))
+        })
     }
 }
