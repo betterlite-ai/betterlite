@@ -76,35 +76,53 @@ fn card_request() -> Request<Body> {
         .unwrap()
 }
 
-struct StalledAuth;
+enum TestBackend {
+    Ready,
+    Stalled,
+    Rejected,
+}
 
-impl AppAuth for StalledAuth {
-    type Failure = Infallible;
-
-    async fn resolve(&self, params: &AgentParams) -> Result<Option<HeaderPairs>, Infallible> {
-        assert!(params.contains_key("databricks_oauth"));
-        pending().await
+impl TestBackend {
+    async fn headers(&self, source: &str) -> io::Result<HeaderPairs> {
+        match self {
+            Self::Ready => Ok(vec![("X-Backend".to_owned(), source.to_owned())]),
+            Self::Stalled => pending().await,
+            Self::Rejected => Err(io::Error::other("private backend credentials")),
+        }
     }
 }
 
-impl HopAuth for StalledAuth {
-    type Failure = Infallible;
+impl AppAuth for TestBackend {
+    type Failure = io::Error;
+
+    async fn resolve(&self, params: &AgentParams) -> io::Result<Option<HeaderPairs>> {
+        assert!(params.contains_key("databricks_oauth"));
+        self.headers("app").await.map(Some)
+    }
+}
+
+impl HopAuth for TestBackend {
+    type Failure = io::Error;
 
     async fn resolve(
         &self,
         params: &AgentParams,
-        _provider: Option<&str>,
-    ) -> Result<Option<HeaderPairs>, Infallible> {
+        provider: Option<&str>,
+    ) -> io::Result<Option<HeaderPairs>> {
         assert!(!params.contains_key("databricks_oauth"));
-        pending().await
+        let configured = params
+            .get("custom_llm_provider")
+            .and_then(AgentJson::as_str);
+        assert_eq!(provider, configured);
+        self.headers("hop").await.map(Some)
     }
 }
 
 pub(super) fn stall_auth(built: &mut A2aRouteState<ServerA2a>) {
     built.pre_call = Arc::new(SetupDeadline {
         step: Arc::clone(&built.pre_call),
-        app: StalledAuth,
-        hop: StalledAuth,
+        app: TestBackend::Stalled,
+        hop: TestBackend::Stalled,
         urls: built.push_urls.clone(),
         hooks: Arc::clone(&built.generator.hooks),
     });
@@ -139,32 +157,6 @@ async fn a_stalled_databricks_secret_lookup_keeps_the_setup_deadline() {
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
 }
 
-struct TestBackend;
-
-impl AppAuth for TestBackend {
-    type Failure = Infallible;
-
-    async fn resolve(&self, params: &AgentParams) -> Result<Option<HeaderPairs>, Infallible> {
-        assert!(params.contains_key("databricks_oauth"));
-        Ok(Some(vec![("X-Backend".to_owned(), "app".to_owned())]))
-    }
-}
-
-impl HopAuth for TestBackend {
-    type Failure = io::Error;
-
-    async fn resolve(
-        &self,
-        _params: &AgentParams,
-        provider: Option<&str>,
-    ) -> Result<Option<HeaderPairs>, io::Error> {
-        if provider.is_some() {
-            return Err(io::Error::other("private backend credentials"));
-        }
-        Ok(Some(vec![("X-Backend".to_owned(), "hop".to_owned())]))
-    }
-}
-
 #[rstest]
 #[case::app(DATABRICKS, "app")]
 #[case::hop(AGENT, "hop")]
@@ -182,8 +174,8 @@ async fn backend_headers_are_forwarded_once_per_call(
     let mut built = route_state(&state).unwrap();
     built.pre_call = Arc::new(SetupDeadline {
         step: pre_call_step(&state),
-        app: TestBackend,
-        hop: TestBackend,
+        app: TestBackend::Ready,
+        hop: TestBackend::Ready,
         hooks: Arc::clone(&built.generator.hooks),
         urls: built.push_urls.clone(),
     });
@@ -218,8 +210,8 @@ async fn backend_failure_keeps_the_rpc_id_and_skips_admission() {
     let mut built = route_state(&state).unwrap();
     built.pre_call = Arc::new(SetupDeadline {
         step: Arc::<SingleSlot>::clone(&slot),
-        app: TestBackend,
-        hop: TestBackend,
+        app: TestBackend::Ready,
+        hop: TestBackend::Rejected,
         hooks: Arc::clone(&built.generator.hooks),
         urls: built.push_urls.clone(),
     });
