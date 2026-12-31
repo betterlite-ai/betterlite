@@ -6,6 +6,7 @@ use crate::guardrails::callback_caps::traits::{
 };
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_pre_post::hooks::{ApiCallLogger, PreCallEvent};
 use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
@@ -64,17 +65,10 @@ impl ProxyCallback for Boundary {
             CallbackHooks::Generic(logger) => logger.as_ref(),
             CallbackHooks::Langfuse(logger) => logger.as_ref(),
             CallbackHooks::LangfuseContent(logger) => {
-                if current.span().is_recording()
-                    && matches!(
-                        kind,
-                        HookCallType::Known(CallType::Acompletion | CallType::AnthropicMessages)
-                    )
-                {
-                    let observation = Observation::new(
-                        data,
-                        Arc::clone(logger),
-                        kind == HookCallType::Known(CallType::AnthropicMessages),
-                    );
+                let messages = kind == HookCallType::Known(CallType::AnthropicMessages);
+                let chat = kind == HookCallType::Known(CallType::Acompletion);
+                if current.span().is_recording() && (messages || chat) {
+                    let observation = Observation::new(data, Arc::clone(logger), messages);
                     let _captured = state.observation.set(observation);
                 }
                 logger.as_ref()
@@ -88,31 +82,23 @@ impl ProxyCallback for Boundary {
 }
 
 fn log_call(logger: &dyn ApiCallLogger, data: &JsonMap) -> Result<(), serde_json::Error> {
-    let mut details = JsonMap::new();
-    for field in [
-        "litellm_call_id",
-        "model",
-        "standard_callback_dynamic_params",
-    ] {
-        if let Some(value) = data.get(field) {
-            details.insert(field.to_owned(), value.clone());
+    let details = serde_json::json!({
+        "litellm_call_id":data.get("litellm_call_id"),
+        "model":data.get("model"),
+        "standard_callback_dynamic_params":data.get("standard_callback_dynamic_params"),
+        "litellm_params":{
+            "metadata":data.get("metadata"),
+            "litellm_metadata":data.get("litellm_metadata"),
+            "litellm_session_id":data.get("litellm_session_id")
         }
-    }
-    let params: JsonMap = ["metadata", "litellm_metadata", "litellm_session_id"]
-        .into_iter()
-        .filter_map(|field| {
-            data.get(field)
-                .map(|value| (field.to_owned(), value.clone()))
-        })
-        .collect();
-    details.insert("litellm_params".to_owned(), serde_json::to_value(params)?);
+    });
     let event = PreCallEvent {
         model: data
             .get("model")
-            .and_then(|value| value.as_str())
+            .and_then(JsonValue::as_str)
             .unwrap_or_default(),
         messages: &Json::Null,
-        details: &serde_json::from_value(serde_json::to_value(details)?)?,
+        details: &serde_json::from_value(details)?,
     };
     if let Err(error) = logger.log_pre_api_call(&event) {
         tracing::debug!(%error,"OpenTelemetry pre-call hook failed");

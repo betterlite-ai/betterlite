@@ -1,20 +1,24 @@
+use super::boundary::{Boundary, Source};
+use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::state::ServerState;
-use betterlite_logging::otel::logger_runtime::types::V2Logger;
-use betterlite_logging::otel::v2_callback::registry::CALLBACK_LISTS;
+use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
+use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
+use betterlite_logging::otel::logger_runtime::{LoggerRuntime, types::V2Logger};
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::live::registered_loggers;
 use betterlite_logging::registry::sink::CallbackSink;
 use indexmap::IndexMap;
+use opentelemetry_sdk::propagation::TraceContextPropagator;
 use std::borrow::Cow;
 use std::sync::{Arc, PoisonError, Weak};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
-use betterlite_logging::otel::v2_callback::registry::V2Registry;
+use betterlite_logging::otel::v2_callback::registry::{CALLBACK_LISTS, V2Registry};
 use opentelemetry::trace::{
     Span, SpanBuilder, SpanContext, SpanKind, Status, Tracer, TracerProvider,
 };
-use opentelemetry::{Context, InstrumentationScope, KeyValue};
+use opentelemetry::{Context, InstrumentationScope, KeyValue, global};
 use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider};
 
 // global::tracer erases the SDK span type. Retain the same server span for the typed auth hooks before it is boxed.
@@ -93,12 +97,9 @@ impl Span for SharedSpan {
 }
 
 // A named callback may already cover several phases. Include the OTEL_* fallback in the same live lists.
-pub(super) fn register(state: &ServerState, selected: &V2Logger) {
-    let mut registry = state
-        .shared
-        .callbacks
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
+fn register(state: &ServerState, selected: &V2Logger) {
+    let shared = &state.shared.callbacks;
+    let mut registry = shared.write().unwrap_or_else(PoisonError::into_inner);
     for list in CALLBACK_LISTS {
         if list.phases().iter().all(|phase| {
             registered_loggers(&registry, *phase)
@@ -123,5 +124,48 @@ impl Drop for SharedSpan {
         if span.is_recording() {
             span.end();
         }
+    }
+}
+
+pub(crate) async fn stop(state: &ServerState) {
+    let Ok(runtime) = &state.callback_loggers.runtime else {
+        return;
+    };
+    let handle = &runtime.published;
+    let active = handle.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some(provider) = active else { return };
+    let timeout = Duration::from_secs(5);
+    let worker = tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(timeout));
+    match tokio::time::timeout(timeout, worker).await {
+        Ok(Ok(Ok(()))) => {}
+        outcome => tracing::warn!(?outcome, "OpenTelemetry shutdown did not finish cleanly"),
+    }
+}
+
+pub(super) fn publish(state: &ServerState, runtime: &Arc<LoggerRuntime>) {
+    let loggers = state.callback_loggers.catalog.in_memory_loggers();
+    let result = publish_global_v2_provider(runtime, &loggers, &|provider| {
+        global::set_text_map_propagator(TraceContextPropagator::new());
+        global::set_tracer_provider(Published {
+            provider: provider.clone(),
+            registry: Arc::downgrade(&runtime.registered),
+        });
+    });
+    let selected = match result {
+        Err(error) => {
+            tracing::debug!(%error,"could not publish the OpenTelemetry provider");
+            return;
+        }
+        Ok(selected) => selected,
+    };
+    register(state, &selected);
+    if let Some(hooks) = &selected.hooks {
+        add_proxy_callbacks(
+            &state.shared.proxy_logging,
+            Arc::new(Source(Arc::new(Boundary(hooks.clone())))),
+        );
+    }
+    if let Some(CallbackHooks::Generic(callback)) = &selected.hooks {
+        runtime.registered.register(callback);
     }
 }

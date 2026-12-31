@@ -107,6 +107,8 @@ impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let otel_v2_enabled = telemetry::otel_v2_enabled(&shared.environment);
+        let shutdown = CancellationToken::new();
+        let (catalog, mut runtime) = catalog(config, shared, &shutdown);
         let management = telemetry::management_transport(
             config,
             &shared.environment,
@@ -114,7 +116,7 @@ impl Slot {
             otel_v2_enabled,
         )
         .unwrap_or_else(|error| {
-            tracing::warn!(%error, "the management span transport is unavailable");
+            runtime = Err(Arc::new(error));
             None
         });
         let legacy = management
@@ -122,8 +124,6 @@ impl Slot {
             .map(|adapter| -> Arc<dyn CallbackLogger> {
                 Arc::new(LegacyOtelLogger::new(Arc::clone(&adapter.lifecycle)))
             });
-        let shutdown = CancellationToken::new();
-        let (catalog, runtime) = catalog(config, shared, &shutdown);
         Self {
             management,
             runtime,

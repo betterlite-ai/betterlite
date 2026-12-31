@@ -237,12 +237,23 @@ async fn remote_chat_span_graph(#[case] callback: &str) {
     let [llm] = children.as_slice() else {
         panic!("expected one client span, got {spans:?}")
     };
-    let auth = spans.iter().find(|span| span.name == "auth").unwrap();
+    let auth = spans
+        .iter()
+        .find(|span| span.name == "auth /v1/chat/completions")
+        .unwrap();
     let trace = server.span_context.trace_id();
     let parent = server.span_context.span_id();
     assert_eq!(auth.span_context.trace_id(), trace);
     assert_eq!(auth.parent_span_id, parent);
     assert_eq!(llm.span_context.trace_id(), trace);
+    if callback.is_empty() {
+        assert!(
+            llm.attributes
+                .iter()
+                .any(|entry| entry.key.as_str() == "litellm.api_key.hash"
+                    && entry.value.to_string() == hash_token("sk-master"))
+        );
+    }
     assert_eq!(llm.parent_span_id, parent);
     assert!(auth.end_time <= llm.start_time);
     assert!(
@@ -255,21 +266,52 @@ async fn remote_chat_span_graph(#[case] callback: &str) {
 }
 
 #[rstest]
-#[case::missing_key(false, CHAT, StatusCode::UNAUTHORIZED)]
-#[case::malformed(true, "{", StatusCode::BAD_REQUEST)]
+#[case::missing_key(false, CHAT, StatusCode::UNAUTHORIZED, "otel")]
+#[case::malformed(true, "{", StatusCode::BAD_REQUEST, "otel")]
+#[case::wrapped_missing(false, CHAT, StatusCode::UNAUTHORIZED, "langfuse_otel")]
+#[case::wrapped_malformed(true, "{", StatusCode::BAD_REQUEST, "langfuse_otel")]
 #[tokio::test]
 async fn rejected_before_provider(
     #[case] authorized: bool,
     #[case] body: &'static str,
     #[case] status: StatusCode,
+    #[case] callback: &str,
 ) {
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let boot = launch("openai/gpt-4o", "127.0.0.1:1", callback, "NO_CONTENT", true).await;
     let response = boot.request("/v1/chat/completions", body, authorized).await;
     assert_eq!(response.status(), status);
     let _body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let spans = boot.spans(ENDPOINT);
+    let spans = boot.spans(if callback == "otel" {
+        ENDPOINT
+    } else {
+        LANGFUSE
+    });
     assert!(!spans.iter().any(|span| span.span_kind == SpanKind::Client));
-    assert!(matches!(root(&spans).status, Status::Error { .. }));
+    let server = root(&spans);
+    assert!(matches!(server.status, Status::Error { .. }));
+    let class = if authorized {
+        "ProxyException"
+    } else {
+        "Exception"
+    };
+    assert!(
+        server
+            .attributes
+            .iter()
+            .any(|kv| kv.key.as_str() == "error.type" && kv.value.to_string() == class)
+    );
+    assert!(
+        server
+            .attributes
+            .iter()
+            .any(|kv| kv.key.as_str() == "litellm.provider.error.code"
+                && kv.value.to_string() == status.as_str())
+    );
+    let auth = spans
+        .iter()
+        .find(|span| span.name == "auth /v1/chat/completions")
+        .unwrap();
+    assert_eq!(matches!(auth.status, Status::Error { .. }), !authorized);
 }
 
 #[tokio::test]
@@ -415,7 +457,10 @@ async fn langfuse_chat_io(#[case] streaming: bool) {
     assert!(attribute("langfuse.observation.input").contains("greet me"));
     assert!(attribute("langfuse.observation.output").contains("hello"));
     assert_eq!(attribute("gen_ai.request.model"), "tracing-chat");
-    let auth = spans.iter().find(|span| span.name == "auth").unwrap();
+    let auth = spans
+        .iter()
+        .find(|span| span.name == "auth /v1/chat/completions")
+        .unwrap();
     assert_eq!(auth.parent_span_id, server.span_context.span_id());
 }
 
@@ -569,8 +614,13 @@ async fn cancelled_server_before_headers() {
     let id = server.span_context().span_id();
     let registered = callback.roots.get(id).unwrap();
     let context = Context::current_with_span(server);
-    let serving = pending::<Response>().with_context(context);
+    let request = Request::get("/v1/models")
+        .extension(Arc::clone(&boot.state))
+        .body(Body::empty())
+        .unwrap();
+    let serving = mount(request, |_| pending::<Response>()).with_context(context.clone());
     assert!(serving.now_or_never().is_none());
+    assert!(!context.span().is_recording());
     assert!(!registered.lock().is_recording());
     assert!(callback.roots.get(id).is_none());
     assert_eq!(boot.spans(ENDPOINT).len(), 1);
@@ -595,8 +645,69 @@ async fn shutdown_drains_batch() {
         .build();
     *lock(&runtime.published) = Some(provider.clone());
     provider.tracer("test").start("queued").end();
-    telemetry::stop(&boot.state).await;
+    telemetry::published::stop(&boot.state).await;
     assert!(lock(&runtime.published).is_none());
     assert_eq!(lock(&records.0).len(), 1);
     assert!(!provider.tracer("test").start("late").is_recording());
+}
+
+#[tokio::test]
+async fn phase_and_stream_context() {
+    use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
+    use futures_util::stream;
+    use opentelemetry::baggage::BaggageExt as _;
+    use std::convert::Infallible;
+    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let request = Request::post("/v1/messages")
+        .extension(Arc::clone(&boot.state))
+        .body(Body::empty())
+        .unwrap();
+    let tracer = global::tracer("test");
+    let server = tracer
+        .span_builder("request")
+        .with_kind(SpanKind::Server)
+        .start(&tracer);
+    let id = server.span_context().span_id();
+    let context = Context::current_with_span(server);
+    let response = mount(request, |_| async {
+        let slot = &boot.state.virtual_key_auth;
+        let scope = slot.scopes.enter();
+        tokio::task::yield_now().await;
+        tracer.start("lookup").end();
+        drop(scope);
+        assert_eq!(Context::current().span().span_context().span_id(), id);
+        slot.identity_seal
+            .seal(&build_auth(r#"{"team_id":"ops"}"#), Some("tracing-chat"));
+        tokio::task::yield_now().await;
+        tracer.start("messages child").end();
+        Response::new(Body::from_stream(stream::once(async {
+            let current = Context::current();
+            assert!(current.baggage().get("litellm.team.id").is_some());
+            global::tracer("test").start("stream child").end();
+            Ok::<_, Infallible>("hello")
+        })))
+    })
+    .with_context(context.clone())
+    .await;
+    assert!(
+        Context::current()
+            .baggage()
+            .get("litellm.team.id")
+            .is_none()
+    );
+    let _body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    context.span().end();
+    let spans = boot.spans(ENDPOINT);
+    let named = |name: &str| spans.iter().find(|span| span.name == name).unwrap();
+    let phase = named("auth /v1/messages");
+    assert_eq!(named("lookup").parent_span_id, phase.span_context.span_id());
+    assert_eq!(phase.parent_span_id, id);
+    assert!(["messages child", "stream child"].iter().all(|name| {
+        let child = named(name);
+        child.parent_span_id == id
+            && child
+                .attributes
+                .iter()
+                .any(|kv| kv.key.as_str() == "litellm.team.id" && kv.value.to_string() == "ops")
+    }));
 }

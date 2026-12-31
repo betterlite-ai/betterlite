@@ -1,17 +1,14 @@
 mod assembly;
-mod boundary;
-use self::boundary::{Boundary, Source};
-use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 pub(crate) mod auth;
-mod published;
+mod boundary;
+pub(crate) mod published;
+mod rejection;
 pub(crate) mod request;
-use self::auth::{Failures, RequestState};
-use self::published::Published;
+mod signals;
+use self::auth::RequestState;
+use self::rejection::Failures;
 use crate::state::ServerState;
-use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
-use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
-use opentelemetry::{Context, global};
-use opentelemetry_sdk::propagation::TraceContextPropagator;
+use opentelemetry::Context;
 use std::sync::PoisonError;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
@@ -35,9 +32,8 @@ use betterlite_logging::otel::config::{
 };
 use betterlite_logging::otel::legacy_exporters::error::LegacyExporterError;
 use betterlite_logging::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
-use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
-    LegacyLifecycle, LegacyLifecycleOptions,
-};
+use betterlite_logging::otel::legacy_lifecycle::lifecycle::LegacyLifecycle;
+use betterlite_logging::otel::legacy_metrics::error::LegacyMetricsError;
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
 use betterlite_logging::otel::plumbing::exporters::{ExporterFactories, HttpClients};
@@ -58,6 +54,7 @@ use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
 use betterlite_logging::registry::catalog::otel::attributes;
 use betterlite_logging::registry::catalog::{CatalogError, CatalogInputs, otel::otlp_http_clients};
 use chrono::Local;
+use futures_util::FutureExt as _;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
 
@@ -67,6 +64,8 @@ use crate::management_payload::otel_span::ManagementSpanTransport;
 pub enum TelemetryError {
     #[error(transparent)]
     Runtime(#[from] ProxyRuntimeError),
+    #[error(transparent)]
+    Metrics(#[from] LegacyMetricsError),
     #[error(transparent)]
     Clients(#[from] CatalogError),
     #[error("the management span normalizer could not be built: {0}")]
@@ -85,9 +84,8 @@ pub enum TelemetryError {
 pub struct ManagementTelemetry {
     pub(crate) lifecycle: Arc<LegacyLifecycle>,
     error_info: ErrorInformationConfig,
+    _providers: GlobalProviders,
 }
-
-type HookResult = Result<(), Infallible>;
 
 fn management_parent(explicit: Option<&LiveSpan>) -> Option<LiveSpan> {
     explicit.cloned().or_else(|| {
@@ -97,20 +95,45 @@ fn management_parent(explicit: Option<&LiveSpan>) -> Option<LiveSpan> {
     })
 }
 
+// the two span hooks as one async pair, the shape the mcp routes' ManagementSpanHooks uses
+#[async_trait]
+trait ManagementHooks: Send + Sync {
+    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
+
+    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
+}
+
+#[async_trait]
+impl ManagementHooks for ManagementTelemetry {
+    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
+        async_management_success_hook(&self.lifecycle, payload, parent);
+    }
+
+    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
+        async_management_failure_hook(&self.lifecycle, payload, parent, &self.error_info);
+    }
+}
+
 #[async_trait]
 impl ManagementSpanTransport for ManagementTelemetry {
     type Error = Infallible;
 
-    async fn success_hook(&self, call: &ManagementPayload, span: Option<&LiveSpan>) -> HookResult {
-        let parent = management_parent(span);
-        async_management_success_hook(&self.lifecycle, call, parent.as_ref());
-        Ok(())
+    async fn success_hook(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        let parent = management_parent(parent_otel_span);
+        self.success(payload, parent.as_ref()).map(Ok).await
     }
 
-    async fn failure_hook(&self, call: &ManagementPayload, span: Option<&LiveSpan>) -> HookResult {
-        let parent = management_parent(span);
-        async_management_failure_hook(&self.lifecycle, call, parent.as_ref(), &self.error_info);
-        Ok(())
+    async fn failure_hook(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        let parent = management_parent(parent_otel_span);
+        self.failure(payload, parent.as_ref()).map(Ok).await
     }
 }
 
@@ -139,10 +162,12 @@ pub fn management_transport(
         redactor: None,
         log_client_error_tracebacks: false,
     };
-    let lifecycle = Arc::new(build_lifecycle(config, environment, policy)?);
+    let providers = GlobalProviders::default();
+    let lifecycle = build_lifecycle(config, environment, policy, &providers)?;
     Ok(Some(Arc::new(ManagementTelemetry {
-        lifecycle,
+        lifecycle: Arc::new(lifecycle),
         error_info,
+        _providers: providers,
     })))
 }
 
@@ -160,17 +185,17 @@ fn build_lifecycle(
     config: &Config,
     environment: &BTreeMap<String, String>,
     policy: &Arc<ProxyPolicy>,
+    globals: &GlobalProviders,
 ) -> Result<LegacyLifecycle, TelemetryError> {
     let mut otel_config = OpenTelemetryConfig::from_env(environment);
     otel_config.normalize(environment);
     otel_config.attributes = attributes::value(config.sections.otel_settings.attributes.as_ref());
-    let globals = GlobalProviders::default();
     let proxy = ProxyRegistry::default();
     let otel_environment = LegacyOtelEnvironment {
         env: environment,
         clients: http_clients(config, environment, policy)?,
         shared_exporter: InMemorySpanExporter::default(),
-        globals: &globals,
+        globals,
         proxy: Some(&proxy),
     };
     let init = LegacyOtelInit {
@@ -181,10 +206,7 @@ fn build_lifecycle(
         max_dynamic_tracer_providers: MAX_DYNAMIC_TRACER_PROVIDERS,
     };
     let otel = init_legacy_otel(init, &otel_environment).map_err(TelemetryError::Init)?;
-    Ok(LegacyLifecycle::from_otel(
-        otel,
-        LegacyLifecycleOptions::default(),
-    ))
+    Ok(signals::lifecycle(otel, config, environment)?)
 }
 
 fn http_clients(
@@ -247,33 +269,10 @@ pub(crate) fn build(
 pub(crate) fn start(state: &ServerState) {
     let slot = &state.callback_loggers;
     let Ok(runtime) = &slot.runtime else { return };
-    if !runtime.v2_enabled {
+    if runtime.v2_enabled {
+        published::publish(state, runtime);
+    } else if slot.management.is_none() {
         return;
-    }
-    let loggers = slot.catalog.in_memory_loggers();
-    let result = publish_global_v2_provider(runtime, &loggers, &|provider| {
-        global::set_text_map_propagator(TraceContextPropagator::new());
-        global::set_tracer_provider(Published {
-            provider: provider.clone(),
-            registry: Arc::downgrade(&runtime.registered),
-        });
-    });
-    let selected = match result {
-        Err(error) => {
-            tracing::debug!(%error,"could not publish the OpenTelemetry provider");
-            return;
-        }
-        Ok(selected) => selected,
-    };
-    published::register(state, &selected);
-    if let Some(hooks) = &selected.hooks {
-        add_proxy_callbacks(
-            &state.shared.proxy_logging,
-            Arc::new(Source(Arc::new(Boundary(hooks.clone())))),
-        );
-    }
-    if let Some(CallbackHooks::Generic(callback)) = &selected.hooks {
-        runtime.registered.register(callback);
     }
     let mut hook = state
         .auth_errors
@@ -285,23 +284,5 @@ pub(crate) fn start(state: &ServerState) {
             previous,
             runtime: Arc::clone(runtime),
         }));
-    }
-}
-
-pub(crate) async fn stop(state: &ServerState) {
-    let Ok(runtime) = &state.callback_loggers.runtime else {
-        return;
-    };
-    let active = runtime
-        .published
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    let Some(provider) = active else { return };
-    let timeout = std::time::Duration::from_secs(5);
-    let worker = tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(timeout));
-    match tokio::time::timeout(timeout, worker).await {
-        Ok(Ok(Ok(()))) => {}
-        outcome => tracing::warn!(?outcome, "OpenTelemetry shutdown did not finish cleanly"),
     }
 }

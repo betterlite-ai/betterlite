@@ -1,5 +1,5 @@
-use super::super::auth::Failures;
 use super::super::management_transport;
+use super::super::rejection::Failures;
 use super::super::{auth::RequestState, published::Published};
 use super::super::{request::mount, start};
 use super::{REMOTE, TRACE};
@@ -329,4 +329,45 @@ async fn failure_preserves_rejection() {
         panic!("expected the original server span")
     };
     assert!(matches!(failed.status, Status::Error { .. }));
+}
+
+#[tokio::test]
+async fn legacy_signals_share_lifecycle() {
+    let environment = BTreeMap::from([
+        ("OTEL_EXPORTER".to_owned(), "in_memory".to_owned()),
+        (
+            "LITELLM_OTEL_INTEGRATION_ENABLE_METRICS".to_owned(),
+            "true".to_owned(),
+        ),
+        (
+            "LITELLM_OTEL_INTEGRATION_ENABLE_EVENTS".to_owned(),
+            "true".to_owned(),
+        ),
+    ]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("litellm_settings:\n  callbacks: [otel]")
+    .unwrap();
+    let state = state_in(&config, environment);
+    let slot = &state.callback_loggers;
+    let lifecycle = &slot.management.as_ref().unwrap().lifecycle;
+    assert!(lifecycle.metrics.is_some());
+    assert!(lifecycle.events.as_ref().unwrap().enable_events);
+    let logger = slot
+        .resolver()
+        .resolve("otel", &BTreeMap::new())
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&logger, &slot.existing("otel").unwrap()));
+}
+
+#[tokio::test]
+async fn legacy_filter_validation() {
+    let config=ConfigLoader{lookup:BTreeMap::new()}.load("litellm_settings:\n  callbacks: [otel]\ncallback_settings:\n  otel:\n    attributes:\n      include_list: [bad_attribute]").unwrap();
+    let state = state_in(&config, BTreeMap::new());
+    let Err(error) = &state.callback_loggers.runtime else {
+        panic!("invalid metric filter reached request serving")
+    };
+    assert!(error.to_string().contains("bad_attribute"));
 }

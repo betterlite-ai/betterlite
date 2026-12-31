@@ -3,9 +3,8 @@
 mod handoff_cleanup_scheduler_slot;
 mod handoff_roi_slot;
 
-use crate::lifespan::tests::TRACING_CONFIG;
+use crate::lifespan::tests::handoff_support::WITH_TRACING;
 use std::fs;
-use std::sync::Arc;
 
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::tests::handoff_support::{
@@ -18,19 +17,8 @@ const REFERENCE_CONFIG: &str = "general_settings:\n  master_key: sk-test\nenviro
 
 #[tokio::test]
 async fn handoff_trace_receiver() {
-    let run = start_handoff(HandoffSetup {
-        config: TRACING_CONFIG,
-        extras: &[Extra::Tracing],
-        ..PLAIN
-    })
-    .await;
-    let started = run.started();
-    let receiver = started.trace_receiver.as_ref().unwrap();
-    run.assert_trace_handoff(receiver);
-    assert!(Arc::ptr_eq(
-        receiver,
-        started.outputs().trace_receiver.as_ref().unwrap()
-    ));
+    let run = start_handoff(WITH_TRACING).await;
+    run.assert_trace_handoff();
     assert_eq!(count(&run.stop().await, "tracing_close"), 1);
 }
 

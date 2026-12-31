@@ -130,7 +130,7 @@ async fn launch(
         tracing::debug!("[LoggingWorker] atexit: No queue initialized");
     }
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
-    telemetry::stop(&state).await;
+    telemetry::published::stop(&state).await;
     served
 }
 
@@ -195,8 +195,7 @@ pub(crate) async fn application(
     let error_body = &config.sections.error_body_call_id;
     let include_call_id = error_body.include_call_id_in_error_body;
     let llm_router = router_calls(&state)?;
-    let endpoints = chat_routes_with_call_id(calls, include_call_id)?
-        .layer(from_fn(telemetry::request::authenticated));
+    let endpoints = chat_routes_with_call_id(calls, include_call_id)?;
     let embeddings = embedding_routes(executor, vertex, read_through, state.embedding_runtimes());
     memory_sso::generation::load(&state).await?;
     let routed = routes::router(Arc::clone(&state), endpoints, embeddings, &llm_router)

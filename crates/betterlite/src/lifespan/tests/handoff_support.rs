@@ -3,6 +3,7 @@ use std::fs;
 use std::ptr;
 use std::sync::Arc;
 
+use super::TRACING_CONFIG;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
@@ -14,7 +15,6 @@ use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::shared_state::shared_from_startup;
 use betterlite_server::state::ServerState;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
-use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tempfile::TempDir;
@@ -105,6 +105,12 @@ pub(crate) struct HandoffSetup<'setup> {
     pub(crate) environment: &'setup [(&'setup str, &'setup str)],
     pub(crate) extras: &'setup [Extra],
 }
+
+pub(crate) const WITH_TRACING: HandoffSetup<'static> = HandoffSetup {
+    config: TRACING_CONFIG,
+    extras: &[Extra::Tracing],
+    ..PLAIN
+};
 
 pub(crate) const PLAIN: HandoffSetup<'static> = HandoffSetup {
     config: BASE_CONFIG,
@@ -201,7 +207,13 @@ impl Handoff {
         &self.startup.as_ref().unwrap().started
     }
 
-    pub(crate) fn assert_trace_handoff(&self, receiver: &Arc<dyn TraceRuntime>) {
+    pub(crate) fn assert_trace_handoff(&self) {
+        let started = self.started();
+        let receiver = started.trace_receiver.as_ref().unwrap();
+        assert!(Arc::ptr_eq(
+            receiver,
+            started.outputs().trace_receiver.as_ref().unwrap()
+        ));
         let recorded = &self.prepared.recording.receiver;
         assert!(Arc::ptr_eq(recorded, receiver));
     }
