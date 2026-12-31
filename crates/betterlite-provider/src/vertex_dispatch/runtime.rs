@@ -12,10 +12,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Extra;
-use betterlite_models::model_capability_predicates::{
-    CapabilityPredicates as _, CapabilityRequest, NamedCapability,
-};
-use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_capability_predicates::CapabilityRequest;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
@@ -30,7 +27,6 @@ use betterlite_vertex::legacy_prediction::google::GooglePredictionClient;
 use betterlite_vertex::model_policy::capabilities::{
     CapabilityKind, CapabilityLookupError, ModelCapabilityLookup,
 };
-use futures_util::FutureExt as _;
 
 use crate::adapters::vertex_agent_stream::transport::StreamTransport;
 use crate::vertex_partner_dispatch::ProductionHandlers;
@@ -77,23 +73,11 @@ impl ModelCapabilityLookup for CatalogLookup<CatalogSnapshot> {
         model: &str,
         provider: &str,
     ) -> Result<bool, CapabilityLookupError> {
-        let tables = Runtime::new(&self.catalog);
-        let (resolution, mut keys) = (tables.resolution(), ModelCostKeys::default());
-        let mut capabilities = tables.capabilities(&mut keys, &resolution);
         let request = CapabilityRequest {
             model,
             custom_llm_provider: Some(provider),
         };
-        // Without live metadata or HF reads the lookup finishes on its first poll.
-        let answer = match kind {
-            CapabilityKind::SystemMessages => capabilities
-                .supports_factory(&request, NamedCapability::SystemMessages.key())
-                .now_or_never(),
-            CapabilityKind::ResponseSchema => capabilities
-                .supports_response_schema(&request)
-                .now_or_never(),
-        };
-        Ok(answer.unwrap_or(false))
+        Ok(Runtime::new(&self.catalog).supports(&request, kind))
     }
 }
 

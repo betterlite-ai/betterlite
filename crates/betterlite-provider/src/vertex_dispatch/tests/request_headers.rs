@@ -8,7 +8,6 @@ use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::net::TcpStream;
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -19,14 +18,12 @@ use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::{Request, read_request};
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatRequest};
 use betterlite_openai::openai_base_config::Object;
 
 use super::execution::{composed, dispatch_settings, request, resolution};
-use super::{client, model_catalog};
+use super::{client, snapshot};
 use crate::vertex_dispatch::{convert, gemini, partner};
 
 pub(super) const ANSWER: &str = r#"{"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}"#;
@@ -51,11 +48,9 @@ async fn gemini_dispatch_follows_a_swapped_cost_map() {
         body.contains_key("system_instruction")
     };
     assert!(!sends_instruction().await);
-    let catalog = model_catalog(r#"{"vertex_ai/Gemini-Live":{"supports_system_messages":true}}"#);
-    runtime
-        .capabilities
-        .catalog
-        .store(Arc::new(CatalogSnapshot::from(catalog)));
+    runtime.capabilities.catalog.store(snapshot(
+        r#"{"vertex_ai/Gemini-Live":{"supports_system_messages":true}}"#,
+    ));
     assert!(sends_instruction().await);
 }
 
@@ -77,14 +72,7 @@ async fn claude_dispatch_follows_a_swapped_cost_map() {
     };
     assert_eq!(sent_limit().await, 4096);
     let source = r#"{"claude-sonnet-4-6":{"litellm_provider":"vertex_ai","mode":"chat","max_output_tokens":733}}"#;
-    runtime
-        .capabilities
-        .catalog
-        .store(Arc::new(CatalogSnapshot {
-            catalog: model_catalog(source),
-            cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
-            provenance: CatalogProvenance::default(),
-        }));
+    runtime.capabilities.catalog.store(snapshot(source));
     assert_eq!(sent_limit().await, 733);
 }
 

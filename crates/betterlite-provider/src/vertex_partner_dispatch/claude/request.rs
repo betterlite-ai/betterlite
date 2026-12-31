@@ -24,7 +24,9 @@ use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::model_capability_predicates::CapabilityEnvironment;
+use betterlite_models::model_capability_predicates::{
+    CapabilityEnvironment, CapabilityPredicates as _, CapabilityRequest, NamedCapability,
+};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
@@ -35,7 +37,9 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
+use betterlite_vertex::model_policy::capabilities::CapabilityKind;
 use betterlite_vertex::model_policy::error::VertexAiError;
+use futures_util::FutureExt as _;
 use uuid::Uuid;
 
 use super::super::{HandlerCall, ProductionHandlers};
@@ -125,6 +129,21 @@ impl<'call> Runtime<'call> {
             provider_catalog: &self.provider_catalog,
             provider_generation: 0,
         }
+    }
+
+    // Without live metadata or HF reads the lookup finishes on its first poll.
+    pub(crate) fn supports(&self, request: &CapabilityRequest<'_>, kind: CapabilityKind) -> bool {
+        let (resolution, mut keys) = (self.resolution(), ModelCostKeys::default());
+        let mut capabilities = self.capabilities(&mut keys, &resolution);
+        let answer = match kind {
+            CapabilityKind::SystemMessages => capabilities
+                .supports_factory(request, NamedCapability::SystemMessages.key())
+                .now_or_never(),
+            CapabilityKind::ResponseSchema => capabilities
+                .supports_response_schema(request)
+                .now_or_never(),
+        };
+        answer.unwrap_or(false)
     }
 
     pub(crate) fn new(snapshot: &'call CatalogSnapshot) -> Self {
