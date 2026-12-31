@@ -44,6 +44,13 @@ pub(crate) const PATHS: [&str; 3] = [
     "/config/pass_through_endpoint/team/{team_id}",
 ];
 
+// a mounted family's route templates in the application's key auth stack, each with the methods it answers
+pub(crate) type IntakeMethods = fn(&MatchedPath) -> Option<&'static [&'static str]>;
+
+// route_match refuses another method on these templates and starts the intake deadline ahead of key auth; the family's route ends the intake once the key auth stage hands the request on
+pub(crate) const INTAKE_ROUTES: [IntakeMethods; 2] =
+    [aws_speech::methods, openai_common::native::intake_methods];
+
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let configured_routes = config::routes(state);
     let Some(ps) = pass_through_state(state).map(Arc::new) else {

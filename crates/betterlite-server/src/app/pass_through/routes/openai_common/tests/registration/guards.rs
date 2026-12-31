@@ -27,10 +27,12 @@ use super::super::{MASTER_KEY, MISSING_OPENAI_KEY, built, error_message, master_
 use super::{BAD_BASE, BAD_BASE_MESSAGE};
 use crate::app::pass_through::IntakeDone;
 use crate::app::pass_through::ports::vertex::KeyAuthAdapter;
+use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::app::pass_through::routes::openai_common::factory::keyed_copy;
 use crate::app::pass_through::routes::openai_common::guards::{
     bounded_intake, end_intake, public_identity,
 };
+use crate::app::pass_through::routes::openai_common::mount;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::router;
 
@@ -78,6 +80,7 @@ fn sent(method: Method, path: &str, headers: &[(&str, &str)], bearer: bool) -> H
 #[case::nvidia("/nvidia_nim/nim-ocr/v1/infer", true)]
 #[case::deepgram("/deepgram/listen", true)]
 #[case::files("/cohere/v1/files", true)]
+#[case::files_without_key("/cohere/v1/files", false)]
 #[case::gemini_files("/gemini/v1/files", true)]
 #[case::gemini("/gemini/v1beta/models?key=sk-openai-common-master", false)]
 #[tokio::test]
@@ -194,6 +197,9 @@ async fn a_public_route_keeps_the_request_checks(#[case] caller: &str, #[case] s
 #[case::keyed_alias("", "/openai_passthrough/v1/responses", true)]
 #[case::keyed_openai("", "/openai/v1/models", true)]
 #[case::keyed_complement("", "/openai/v1/files/file-1", true)]
+#[case::keyed_native_batch("", "/openai/v1/batches/batch-1", true)]
+#[case::keyed_native_upload("", "/cohere/v1/files", true)]
+#[case::keyed_gemini_upload("", "/gemini/v1/files", true)]
 #[tokio::test(start_paused = true)]
 async fn a_body_that_never_ends_times_out(
     #[case] settings: &str,
@@ -222,23 +228,46 @@ async fn outlives_the_intake() -> &'static str {
     "served"
 }
 
-// the deadline bounds only the intake, so a route that answers after it, once the key auth stage has handed the request on, still answers
+// the deadline bounds only the intake, so a route that answers after it, once the key auth stage has handed the request on, still answers; on a template of the intake list route_match leaves the mount's own deadline running instead of starting one the route never ends
 #[rstest]
-#[case::ended(true, StatusCode::OK)]
-#[case::still_reading(false, StatusCode::REQUEST_TIMEOUT)]
+#[case::ended("/cohere/{*endpoint}", "/cohere/v1/chat", true, StatusCode::OK)]
+#[case::still_reading(
+    "/cohere/{*endpoint}",
+    "/cohere/v1/chat",
+    false,
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::listed("/openai/v1/files", "/openai/v1/files", true, StatusCode::OK)]
 #[tokio::test(start_paused = true)]
-async fn the_key_auth_stage_ends_the_intake(#[case] ended: bool, #[case] status: StatusCode) {
+async fn the_key_auth_stage_ends_the_intake(
+    #[case] template: &str,
+    #[case] path: &str,
+    #[case] ended: bool,
+    #[case] status: StatusCode,
+) {
     let state = master_state("", &[]);
-    let mut routes = Router::new().route("/cohere/{*endpoint}", post(outlives_the_intake));
+    let mut routes = Router::new().route(template, post(outlives_the_intake));
     if ended {
         routes = routes.route_layer(from_fn(end_intake));
     }
     let app = with_key_auth(routes, &state).route_layer(from_fn(bounded_intake));
-    let reply = send(app, sent(Method::POST, "/cohere/v1/chat", &[], true)).await;
+    let reply = send(app, sent(Method::POST, path, &[], true)).await;
     assert_eq!(reply.status, status);
     if status == StatusCode::OK {
         assert_eq!(String::from_utf8(reply.body).unwrap(), "served");
     }
+}
+
+// route_match starts the deadline on the native files and batches paths ahead of the application's key auth, and the native route ends it, so a native answer that comes after 90 seconds still arrives
+#[tokio::test(start_paused = true)]
+async fn a_native_route_answers_after_the_intake_ends() {
+    let state = master_state("", &[]);
+    let ps = PassThroughState::new(&state).unwrap();
+    let application = Router::new().route("/{provider}/v1/files", post(outlives_the_intake));
+    let app = with_key_auth(mount(application, &ps), &state);
+    let reply = send(app, sent(Method::POST, "/cohere/v1/files", &[], true)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(String::from_utf8(reply.body).unwrap(), "served");
 }
 
 async fn echo_role(request: Request) -> String {

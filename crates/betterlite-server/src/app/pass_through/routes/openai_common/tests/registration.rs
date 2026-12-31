@@ -7,9 +7,11 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::Request;
+use axum::extract::{MatchedPath, Request};
+use axum::http::header::ALLOW;
 use axum::http::{HeaderMap, Method, Request as HttpRequest, StatusCode};
 use axum::response::Response;
+use axum::routing::get;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -29,18 +31,22 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
 use tempfile::NamedTempFile;
+use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 
 use super::super::deps::{caller_headers, nvidia_deps};
 use super::super::factory::{FactoryRoutes, RouteHelpers};
+use super::super::native::intake_methods;
 use super::super::nvidia::{NimBody, NimRelay, late_reply};
 use super::{
-    MASTER_KEY, MISSING_OPENAI_KEY, RecordingRoutes, error_message, loaded, master_state, send,
+    MASTER_KEY, MISSING_OPENAI_KEY, RecordingRoutes, built, error_message, loaded, master_state,
+    send,
 };
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::first_byte_sse::ProducedResponse;
 use crate::routes::tests::{router, state_for};
 
+const FIVE_METHODS: &str = "GET, POST, PUT, DELETE, PATCH";
 const BAD_BASE: &str = "not a url";
 const BAD_BASE_MESSAGE: &str = "the provider api base (redacted) is not a valid URL";
 const SECRET_BASE: &str = "https://operator:sk-base-secret@[bad/v1";
@@ -145,19 +151,64 @@ async fn provider_files_and_batches_reach_the_native_routes(
 
 // these provider relays read their endpoint as the one path parameter, so the methods the native routes lack on a files or batches path with an id of its own stay refused
 #[rstest]
-#[case::file_patch(Method::PATCH, "/anthropic/v1/files/file-1")]
-#[case::file_post(Method::POST, "/cohere/v1/files/file-1")]
-#[case::batch_put(Method::PUT, "/mistral/v1/batches/batch-1")]
-#[case::batch_post(Method::POST, "/typesafe/v1/batches/batch-1")]
+#[case::file_patch(Method::PATCH, "/anthropic/v1/files/file-1", Some("GET, DELETE"))]
+#[case::file_post(Method::POST, "/cohere/v1/files/file-1", Some("GET, DELETE"))]
+#[case::batch_put(Method::PUT, "/mistral/v1/batches/batch-1", Some("GET, POST"))]
+#[case::batch_post(Method::POST, "/typesafe/v1/batches/batch-1", None)]
 #[tokio::test]
 async fn other_methods_on_a_provider_item_path_are_refused(
     #[case] method: Method,
     #[case] path: &str,
+    #[case] allow: Option<&str>,
 ) {
-    let reply = send(provider_app(), keyed(method, path)).await;
-    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
-    let text = String::from_utf8(reply.body).unwrap();
+    let response = provider_app().oneshot(keyed(method, path)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    if let Some(methods) = allow {
+        assert_eq!(response.headers()[ALLOW], methods);
+    }
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(!text.contains(BAD_BASE_MESSAGE), "{text}");
+}
+
+async fn listed(path: MatchedPath) -> String {
+    intake_methods(&path).map_or_else(|| "none".to_owned(), |methods| methods.join(", "))
+}
+
+// only the provider files and batches templates this task mounts are in the intake list, never the application's own /{provider} routes or the relays
+#[rstest]
+#[case::native_template("/{provider}/v1/files", "/azure/v1/files", "none")]
+#[case::unknown_prefix("/azure/v1/files", "/azure/v1/files", "none")]
+#[case::relay("/openai/{*endpoint}", "/openai/v1/models", "none")]
+#[case::other_path("/cohere/v1/chat", "/cohere/v1/chat", "none")]
+#[case::bare_prefix("/cohere", "/cohere", "none")]
+#[case::files("/openai/v1/files", "/openai/v1/files", FIVE_METHODS)]
+#[case::gemini_batches("/gemini/v1/batches", "/gemini/v1/batches", FIVE_METHODS)]
+#[case::openai_batch(
+    "/openai/v1/batches/{*openai_batch}",
+    "/openai/v1/batches/b",
+    FIVE_METHODS
+)]
+#[case::nvidia_file(
+    "/nvidia_nim/v1/files/{*nvidia_nim_file}",
+    "/nvidia_nim/v1/files/f",
+    FIVE_METHODS
+)]
+#[case::file_item("/cohere/v1/files/{*cohere_file}", "/cohere/v1/files/f", "GET, DELETE")]
+#[case::batch_item(
+    "/mistral/v1/batches/{*mistral_batch}",
+    "/mistral/v1/batches/b",
+    "GET, POST"
+)]
+#[tokio::test]
+async fn the_intake_list_names_only_the_provider_files_and_batches_templates(
+    #[case] template: &str,
+    #[case] path: &str,
+    #[case] expected: &str,
+) {
+    let app = Router::new().route(template, get(listed));
+    let reply = send(app, built(Method::GET, path, &[])).await;
+    assert_eq!(String::from_utf8(reply.body).unwrap(), expected);
 }
 
 // the native Gemini routes take the proxy key the way every keyed route does, and the other methods stay with gemini_proxy_route's own key check

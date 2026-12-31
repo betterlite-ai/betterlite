@@ -25,7 +25,7 @@ use self::sockets::{openai_fallthrough, socket_router};
 use super::deps::PassThroughState;
 use crate::routes::key_auth::with_key_auth;
 
-// the native files and batches routes sit in the key auth stack mount feeds, so only the methods they serve are mounted here
+// the native files and batches routes sit in the key auth stack mount feeds, so only the methods they serve are mounted here, and route_match starts their intake deadline from pass_through::INTAKE_ROUTES
 pub fn mount(router: Router, ps: &PassThroughState) -> Router {
     let common = Arc::new(common_deps(ps));
     let fallthroughs = Fallthroughs {
@@ -35,6 +35,7 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
     let application = Arc::new(router.clone());
     let prefixes = PREFIXES.into_iter().chain(GEMINI);
     let native = provider_paths(Side::Native(&application), prefixes, &fallthroughs)
+        .route_layer(from_fn(end_intake))
         .route_layer(from_fn_with_state(
             Arc::clone(&ps.routes.server),
             public_identity,

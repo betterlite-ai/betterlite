@@ -9,7 +9,6 @@ use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
-use crate::app::pass_through::routes::aws_speech;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
@@ -134,7 +133,9 @@ enum Intake {
 
 fn pass_through_admission(request: &Request) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
-        let allowed = aws_speech::methods(path)?;
+        let allowed = pass_through::INTAKE_ROUTES
+            .iter()
+            .find_map(|methods| methods(path))?;
         return Some(if allowed.contains(&request.method().as_str()) {
             Intake::Accepted
         } else {
@@ -163,6 +164,14 @@ async fn admit_pass_through(
         return ([(ALLOW, allow)], refusal).into_response();
     }
     let method = request.method().as_str().to_owned();
+    // a mount's own intake deadline already runs, and its route ends that one
+    if request
+        .extensions()
+        .get::<pass_through::IntakeDone>()
+        .is_some()
+    {
+        return dispatch_admitted(request, next, route, &method, false).await;
+    }
     let done = Arc::new(Notify::new());
     let mark = pass_through::IntakeDone(Arc::clone(&done));
     request.extensions_mut().insert(mark);

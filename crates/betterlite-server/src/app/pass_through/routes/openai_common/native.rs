@@ -18,6 +18,10 @@ const NOT_READ_OR_DELETE: MethodFilter = MethodFilter::POST
     .or(MethodFilter::PUT)
     .or(MethodFilter::PATCH);
 
+const ROUTE_METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "PATCH"];
+const FILE_METHODS: [&str; 2] = ["GET", "DELETE"];
+const BATCH_METHODS: [&str; 2] = ["GET", "POST"];
+
 // the keyed provider prefixes this task mounts; /openai_passthrough stays ahead of the files and batches routes, as in LiteLLM's include order
 pub const PREFIXES: [&str; 8] = [
     "openai",
@@ -56,6 +60,25 @@ struct NativePath {
     item: bool,
     served: MethodFilter,
     unserved: MethodFilter,
+    // every method the path answers across both key auth stacks
+    allowed: &'static [&'static str],
+}
+
+// FastAPI refuses a method no route on the path takes before any dependency runs, and the key auth stage reads the body, so route_match checks these templates and starts the intake deadline ahead of the application's key auth
+pub fn intake_methods(path: &MatchedPath) -> Option<&'static [&'static str]> {
+    let template = path.as_str();
+    let (prefix, _rest) = template.strip_prefix('/')?.split_once('/')?;
+    if !PREFIXES
+        .into_iter()
+        .chain(GEMINI)
+        .any(|known| known == prefix)
+    {
+        return None;
+    }
+    native_paths(prefix)
+        .into_iter()
+        .find(|native| native.path == template)
+        .map(|native| native.allowed)
 }
 
 // FastAPI's files and batches routers come before the provider pass-throughs, while axum's static provider prefixes shadow their /{provider} paths, so the native side takes the methods the native routes serve; for the rest FastAPI falls through to the pass-through that owns the prefix, and since the provider relays read their endpoint as the one path parameter, only a fall-through route takes the paths with a parameter of their own
@@ -75,6 +98,7 @@ where
             item,
             served,
             unserved,
+            ..
         } in native_paths(prefix)
         {
             let handler: MethodRouter = match side {
@@ -113,30 +137,43 @@ fn fallthrough<'routes>(
 
 // the native create, upload and list handlers read the provider as the one path parameter, so the forwarded request matches the native router again
 fn native_paths(prefix: &str) -> [NativePath; 4] {
+    let relayed = matches!(prefix, "openai" | "nvidia_nim");
     [
         NativePath {
             path: format!("/{prefix}/v1/files"),
             item: false,
             served: READ_OR_WRITE,
             unserved: NOT_READ_OR_WRITE,
+            allowed: &ROUTE_METHODS,
         },
         NativePath {
             path: format!("/{prefix}/v1/files/{{*{prefix}_file}}"),
             item: true,
             served: READ_OR_DELETE,
             unserved: NOT_READ_OR_DELETE,
+            allowed: if relayed {
+                &ROUTE_METHODS
+            } else {
+                &FILE_METHODS
+            },
         },
         NativePath {
             path: format!("/{prefix}/v1/batches"),
             item: false,
             served: READ_OR_WRITE,
             unserved: NOT_READ_OR_WRITE,
+            allowed: &ROUTE_METHODS,
         },
         NativePath {
             path: format!("/{prefix}/v1/batches/{{*{prefix}_batch}}"),
             item: true,
             served: READ_OR_WRITE,
             unserved: NOT_READ_OR_WRITE,
+            allowed: if relayed {
+                &ROUTE_METHODS
+            } else {
+                &BATCH_METHODS
+            },
         },
     ]
 }
