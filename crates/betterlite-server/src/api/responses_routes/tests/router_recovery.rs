@@ -10,6 +10,7 @@ use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
@@ -451,23 +452,11 @@ async fn failed_first_frame_keeps_provider_metadata_and_code(
         "failed-call"
     );
     assert_eq!(response.headers()["x-ratelimit-remaining-requests"], "0");
-    let body = content(response).await;
-    let frames = parse_events(&body);
-    let [Json::Object(frame)] = frames.as_slice() else {
-        panic!("{body}")
-    };
-    assert_eq!(frame["type"], Json::Text("response.failed".to_owned()));
-    let Json::Object(failure) = &frame["response"] else {
-        panic!("{body}")
-    };
-    let Json::Object(error) = &failure["error"] else {
-        panic!("{body}")
-    };
-    assert_eq!(error["code"], Json::Text(code.to_owned()));
+    assert_failure_code(&content(response).await, code);
     drain_tasks(&server).await;
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
     primary.finish().unwrap();
-    assert!(backup.finish().is_err());
+    assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
@@ -514,4 +503,19 @@ async fn failed_response_usage_is_added_to_the_backup_terminal_event() {
     }
     primary.finish().unwrap();
     backup.finish().unwrap();
+}
+
+fn assert_failure_code(body: &str, code: &str) {
+    let frames = parse_events(body);
+    let [Json::Object(frame)] = frames.as_slice() else {
+        panic!("{body}")
+    };
+    assert_eq!(frame["type"], Json::Text("response.failed".to_owned()));
+    let Json::Object(failure) = &frame["response"] else {
+        panic!("{body}")
+    };
+    let Json::Object(error) = &failure["error"] else {
+        panic!("{body}")
+    };
+    assert_eq!(error["code"], Json::Text(code.to_owned()));
 }

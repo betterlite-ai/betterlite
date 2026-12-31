@@ -49,6 +49,7 @@ use crate::state::ServerState;
 mod configs;
 mod databricks;
 mod derived;
+mod transport;
 mod volcengine;
 
 #[derive(Clone)]
@@ -220,5 +221,3 @@ impl Provider {
         }
     }
 }
-
-pub(super) mod transport;
