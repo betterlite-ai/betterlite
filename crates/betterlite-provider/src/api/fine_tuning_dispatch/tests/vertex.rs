@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::future::{Future, ready};
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -631,4 +632,76 @@ async fn vertex_shared_transport_strips_signed_urls_from_failed_hops() {
     assert!(cause.is_connect());
     assert_eq!(cause.url(), None);
     upstream.finish().unwrap();
+}
+
+#[rstest]
+#[case::nested(
+    r#"{"error":{"api_key":"private-value","message":"bad"}}"#,
+    r#"{"error":{"api_key":"REDACTED","message":"bad"}}"#
+)]
+#[case::duplicate(
+    r#"{"api_key":"private-value","api_key":"private-value"}"#,
+    r#"{"api_key":"REDACTED","api_key":"REDACTED"}"#
+)]
+#[case::escaped(
+    r#"{"errors":[{"api\u005fkey" : "private-value"}]}"#,
+    r#"{"errors":[{"api\u005fkey" : "REDACTED"}]}"#
+)]
+#[case::composite(
+    r#"{"credentials":{"bearer":"private-value"},"apiKey":["private-value"],"sig":123,"retry":2}"#,
+    r#"{"credentials":"REDACTED","apiKey":"REDACTED","sig":"REDACTED","retry":2}"#
+)]
+#[case::mixed_case(
+    r#"{"Access-Token":"private-value","message":"api_key"}"#,
+    r#"{"Access-Token":"REDACTED","message":"api_key"}"#
+)]
+fn vertex_masks_sensitive_members_in_dispatch_errors(#[case] input: &str, #[case] expected: &str) {
+    let response = UpstreamResponse {
+        status: 503,
+        body: input.as_bytes().to_vec(),
+        headers: HeaderMap::new(),
+    };
+    let error = provider_error(&response, ResponseOrigin::Vertex, WireResponse::default());
+    assert!(!format!("{error:?}").contains("private-value"));
+    let FineTuningDispatchError::Provider { wire, body, .. } = error else {
+        panic!("the provider rejection must retain its response");
+    };
+    assert_eq!(wire.bytes, expected.as_bytes());
+    assert_eq!(body, body_of(expected.as_bytes()));
+}
+
+#[test]
+fn vertex_replays_the_vertex_error_content_corpus() {
+    let count = fs::read_dir("fuzz/corpus/vertex_error_content")
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .inspect(|path| {
+            let input = fs::read(path).unwrap();
+            let sanitized = masked_content(&input);
+            assert!(!String::from_utf8_lossy(&sanitized).contains("private-value"));
+        })
+        .count();
+    assert!(count >= 3_usize);
+}
+
+#[test]
+fn vertex_plain_text_with_a_prefix_still_masks_a_quoted_key() {
+    assert_eq!(
+        masked_content(br#"[busy] key="private-value"&retry=1"#),
+        b"[busy] key=[REDACTED_API_KEY]&retry=1"
+    );
+}
+
+#[test]
+fn vertex_shared_error_capture_masks_signed_location_headers() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "location",
+        HeaderValue::from_static("/error?sig=private-value&next=1"),
+    );
+    assert_eq!(
+        response_headers(&headers).get("location").unwrap(),
+        "/error?sig=*****&next=1"
+    );
 }

@@ -8,7 +8,7 @@ use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_models::decisions::Json;
 use betterlite_openai::aleph_alpha::adapter::mask_sensitive_info;
 use betterlite_openai::request::is_credential_header;
-use betterlite_redact::structured::REDACTED;
+use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use http::header::{HeaderMap, HeaderValue};
 use serde_json::Deserializer;
 use serde_json::value::RawValue;
@@ -35,14 +35,11 @@ pub fn provider_error(
     mut wire: WireResponse,
 ) -> FineTuningDispatchError {
     let mut headers = response_headers(&response.headers);
-    wire.bytes = match origin {
-        ResponseOrigin::Sdk => response.body.clone(),
-        ResponseOrigin::Vertex => {
-            headers.remove("content-encoding");
-            headers.remove("content-length");
-            masked_content(&response.body)
-        }
-    };
+    wire.bytes = masked_content(&response.body);
+    if matches!(origin, ResponseOrigin::Vertex) || wire.bytes != response.body {
+        headers.remove("content-encoding");
+        headers.remove("content-length");
+    }
     let body = serde_json::from_slice::<Json>(&wire.bytes).unwrap_or_else(|_source| {
         Json::Text(
             from_utf8(&wire.bytes)
@@ -69,6 +66,17 @@ fn mask_keys(text: &str) -> String {
 
 // Serde finds the end of each quoted token, including escapes. A map would already have lost duplicate fields.
 fn masked_json(mut rest: &str) -> Option<Vec<u8>> {
+    let classifier = SensitiveDataMasker::with_patterns(
+        [
+            "apikey",
+            "sig",
+            "signature",
+            "accesstoken",
+            "refreshtoken",
+            "clientsecret",
+        ],
+        Vec::<String>::new(),
+    );
     let mut output = Vec::with_capacity(rest.len());
     while let Some(start) = rest.find('"') {
         let (prefix, token) = rest.split_at_checked(start)?;
@@ -83,18 +91,36 @@ fn masked_json(mut rest: &str) -> Option<Vec<u8>> {
             serde_json::to_writer(&mut output, &sanitized).ok()?;
         }
         rest = tail;
+        if let Some(after_colon) = tail.trim_start().strip_prefix(':')
+            && classifier.is_sensitive_key(&decoded, &[])
+        {
+            // Skip the entire value, even if it is an object or array of credentials.
+            let value = after_colon.trim_start();
+            let mut fields = Deserializer::from_str(value).into_iter::<&RawValue>();
+            let _raw = fields.next()?.ok()?;
+            output.extend_from_slice(tail.strip_suffix(value)?.as_bytes());
+            serde_json::to_writer(&mut output, REDACTED).ok()?;
+            rest = value.get(fields.byte_offset()..)?;
+        }
     }
     output.extend_from_slice(rest.as_bytes());
     Some(output)
 }
 
-pub(super) fn masked_content(bytes: &[u8]) -> Vec<u8> {
-    if let Ok(document) = from_utf8(bytes)
-        && serde_json::from_str::<&RawValue>(document).is_ok()
-    {
-        return masked_json(document).unwrap_or_else(|| REDACTED.as_bytes().to_vec());
-    }
+#[must_use]
+pub fn masked_content(bytes: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(bytes);
+    if serde_json::from_str::<&RawValue>(&text).is_ok() {
+        return masked_json(&text).unwrap_or_else(|| REDACTED.as_bytes().to_vec());
+    }
+    let start = text
+        .trim_start()
+        .trim_start_matches('\u{feff}')
+        .trim_start();
+    // A truncated object may still contain credentials that a plain-text query masker cannot see.
+    if start.starts_with(['{', '[']) && start.contains('"') && start.contains(':') {
+        return REDACTED.as_bytes().to_vec();
+    }
     let sanitized = mask_keys(&text);
     if sanitized == text.as_ref() {
         return bytes.to_vec();
@@ -117,7 +143,7 @@ pub(super) fn response_headers(headers: &HeaderMap) -> BTreeMap<String, String> 
         } else {
             values
                 .iter()
-                .map(|value| decode_value(value.as_bytes(), encoding))
+                .map(|value| mask_keys(&decode_value(value.as_bytes(), encoding)))
                 .collect::<Vec<_>>()
                 .join(", ")
         };

@@ -216,6 +216,8 @@ with (
     check.assertIs(error.request, error.response.request)
     check.assertEqual(error.request.method, 'GET' if status == 429 else 'POST')
     content = text.replace('\"private-value\"', 'private-value').replace('private-value', '[REDACTED_API_KEY]')
+    if 'api_key' in text:
+        content = text.replace('private-value', 'REDACTED')
     if status == 503 and text.startswith('{') and 'invalid key=' in text:
         masked = {'error': {'message': 'invalid key=[REDACTED_API_KEY]&retry=1'}}
         content = json.dumps(masked, separators=(',', ':'))
@@ -322,6 +324,11 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
 #[case::vertex_text(503, "busy")]
 #[case::vertex_member(503, r#"{"?key=private-value":"denied"}"#)]
 #[case::vertex_repeated(503, r#"{"message":"key=private-value","message":"denied"}"#)]
+#[case::vertex_credentials(503, r#"{"error":{"api_key":"private-value","message":"denied"}}"#)]
+#[case::vertex_duplicate_credentials(
+    503,
+    r#"{"detail":[{"api_key":"private-value","api_key":"private-value"}]}"#
+)]
 #[case::vertex_empty(503, "")]
 #[case::vertex_quoted(503, r#"invalid key="private-value"&retry=1"#)]
 #[case::vertex_escaped(
@@ -329,6 +336,7 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
     r#"{"error":{"message":"invalid key=\"private-value\"&retry=1"}}"#
 )]
 #[case::openai_retrieve(429, "slow down")]
+#[case::openai_credentials(502, r#"{"error":"unavailable","api_key":"private-value"}"#)]
 #[case::vertex_key(503, "https://vertex.test/?key=private-value&retry=1")]
 #[case::openai_file(
     400,
