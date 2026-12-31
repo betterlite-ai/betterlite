@@ -219,9 +219,9 @@ async fn logging_copy_masks_tool_credentials(
     fixture.args.tools = sends_tools.then(|| serde_json::from_str(MCP_TOOLS).unwrap());
     let call = call_of(run(&fixture).await.unwrap());
     let expected: JsonObject = serde_json::from_str(logged).unwrap();
-    for (name, value) in &expected {
-        assert_eq!(call.non_default_params.get(name), Some(value), "{name}");
-    }
+    let mut logged_entries = call.non_default_params.clone();
+    logged_entries.retain(|name, _value| expected.contains_key(name));
+    assert_eq!(logged_entries, expected);
     assert!(!format!("{:?}", call.non_default_params).contains("sentinel"));
     let mut sent_params = params(sent);
     if sends_tools {
@@ -230,9 +230,9 @@ async fn logging_copy_masks_tool_credentials(
             serde_json::from_str(MCP_TOOLS).unwrap(),
         );
     }
-    for (name, value) in sent_params {
-        assert_eq!(call.options.params.get(&name), Some(&value), "{name}");
-    }
+    let mut provider_entries = call.options.params.clone();
+    provider_entries.retain(|name, _value| sent_params.contains_key(name));
+    assert_eq!(provider_entries, sent_params);
     let session = call.options.credentials.get("aws_session_token");
     let clear = session.map(|secret| secret.expose_secret().to_owned());
     let sent_token = (provider == "bedrock").then(|| String::from(r#""sentinel-0010""#));
@@ -263,11 +263,17 @@ fn request_debug_hides_values() {
         format!("{:?}", PreparedCompletion::Fallbacks(fallback)),
         format!("{:?}", PreparedCompletion::ModelList(model_list)),
     ];
-    for text in shown {
-        for name in ["tools", "extra_headers", "kwargs"] {
-            assert!(text.contains(name), "{name} in {text}");
-        }
-        assert!(!text.contains("sentinel"), "{text}");
-        assert!(!text.contains("Bearer"), "{text}");
-    }
+    let names = ["tools", "extra_headers", "kwargs"];
+    assert!(
+        shown
+            .iter()
+            .all(|text| names.iter().all(|name| text.contains(name))),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .all(|text| !text.contains("sentinel") && !text.contains("Bearer")),
+        "{shown:?}"
+    );
 }

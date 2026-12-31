@@ -190,7 +190,7 @@ where
         &staged.applied.input,
         &staged.api_base,
         &signed.headers,
-        &staged.data,
+        &hook::recorded_body(&staged.data, call.extra_body)?,
         log,
     )?;
     let timeout = timeout(call.timeout, &staged.applied.optional_params).map_err(|error| {

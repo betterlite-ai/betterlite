@@ -3,6 +3,7 @@ use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call as log_pr
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_input::ResponsesInput;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
+use betterlite_redact::structured::mask_credentials_in_payload;
 use indexmap::IndexMap;
 
 use crate::api::responses_hook_policy::callbacks::{
@@ -149,6 +150,28 @@ pub(super) fn pre_call(
     };
     log_pre_call(log.state, &record, log.env).map_err(CreateError::Logging)?;
     Ok(())
+}
+
+// The provider gets extra_body's keys at the top level, so the recorded copy masks each one that held a credential
+pub(super) fn recorded_body(
+    data: &Object,
+    extra_body: Option<&Object>,
+) -> Result<Object, CreateError> {
+    let mut recorded = data.clone();
+    let Some(extra) = extra_body else {
+        return Ok(recorded);
+    };
+    let encoded = serde_json::to_value(extra).map_err(CreateError::Encode)?;
+    let masked: Object = serde_json::from_value(mask_credentials_in_payload(&encoded))
+        .map_err(CreateError::Encode)?;
+    for (name, value) in masked {
+        if extra.get(&name) != Some(&value)
+            && let Some(slot) = recorded.get_mut(&name)
+        {
+            *slot = value;
+        }
+    }
+    Ok(recorded)
 }
 
 fn logged_input(input: &ResponsesInput) -> Json {
