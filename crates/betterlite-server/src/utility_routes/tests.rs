@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+#[path = "tests/router_selection.rs"]
 mod router_selection;
 
 use std::collections::BTreeMap;
@@ -30,6 +31,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use self::router_selection::routed;
 use super::TokenCountRequest;
 use super::TokenCountResponse;
 use super::UtilityRouteError;
@@ -146,7 +148,7 @@ async fn token_counter_uses_the_deployment_model_after_its_first_slash() {
     let config = config(
         "model_list:\n  - model_name: public-model\n    litellm_params:\n      model: azure/gpt-4o\n",
     );
-    let state = state_for(&config);
+    let state = routed(&config);
     let mut held = request("public-model");
     held.prompt = Some(String::from("hello world"));
     let answer = counted(&state, &held).await;
@@ -777,7 +779,7 @@ async fn token_counter_provider_error_raises_the_proxy_exception() {
         .await
         .expect("the listener binds");
     let address = listener.local_addr().expect("the listener address");
-    let state = state_for(&openai_config(address, true));
+    let state = routed(&openai_config(address, true));
     let mut held = request("gpt-4o");
     held.messages = Some(vec![message("user", "hello")]);
     let (result, served) = tokio::join!(
@@ -800,7 +802,7 @@ async fn token_counter_falls_back_to_local_counting_after_a_provider_error() {
         .await
         .expect("the listener binds");
     let address = listener.local_addr().expect("the listener address");
-    let state = state_for(&openai_config(address, false));
+    let state = routed(&openai_config(address, false));
     let mut held = request("gpt-4o");
     held.messages = Some(vec![message("user", "hello")]);
     let (result, served) = tokio::join!(
@@ -821,7 +823,7 @@ async fn token_counter_answers_the_provider_count() {
         .await
         .expect("the listener binds");
     let address = listener.local_addr().expect("the listener address");
-    let state = state_for(&openai_config(address, false));
+    let state = routed(&openai_config(address, false));
     let mut held = request("gpt-4o");
     held.messages = Some(vec![message("user", "hello")]);
     let (result, served) = tokio::join!(
@@ -870,7 +872,7 @@ async fn token_counter_answers_the_generic_internal_error_body_when_gemini_fails
         .await
         .expect("the listener binds");
     let address = listener.local_addr().expect("the listener address");
-    let state = state_for(&gemini_config(address));
+    let state = routed(&gemini_config(address));
     let mut held = request("gemini-pro");
     held.messages = Some(vec![message("user", "hello")]);
     let unauthorized = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 4\r\nConnection: close\r\n\r\nauth";
@@ -893,7 +895,7 @@ async fn token_counter_keeps_the_prefixed_model_of_a_custom_provider() {
     let config = config(
         "model_list:\n  - model_name: custom-anthropic\n    litellm_params:\n      model: anthropic/claude-3\n      custom_llm_provider: my_custom\n",
     );
-    let state = state_for(&config);
+    let state = routed(&config);
     let mut held = request("custom-anthropic");
     held.prompt = Some(String::from("hello"));
     let answer = token_counter(&state, &held, true)
@@ -909,7 +911,7 @@ async fn token_counter_keeps_the_cut_model_of_a_known_provider_without_a_counter
     let config = config(
         "model_list:\n  - model_name: known-anthropic\n    litellm_params:\n      model: anthropic/claude-3\n      custom_llm_provider: mistral\n",
     );
-    let state = state_for(&config);
+    let state = routed(&config);
     let mut held = request("known-anthropic");
     held.prompt = Some(String::from("hello"));
     let answer = token_counter(&state, &held, true)
@@ -925,7 +927,7 @@ async fn token_counter_runs_the_anthropic_fallback_for_a_registry_only_provider(
     let config = config(
         "model_list:\n  - model_name: aihubmix-anthropic\n    litellm_params:\n      model: anthropic/claude-3\n      custom_llm_provider: aihubmix\n",
     );
-    let state = state_for(&config);
+    let state = routed(&config);
     let mut held = request("aihubmix-anthropic");
     held.prompt = Some(String::from("hello"));
     let answer = token_counter(&state, &held, true)
