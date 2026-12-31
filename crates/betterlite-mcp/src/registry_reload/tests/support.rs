@@ -121,9 +121,12 @@ struct SinkState {
     rebuilds: usize,
 }
 
+type Generations = Arc<Mutex<BTreeMap<String, Arc<ConfigOrigin>>>>;
+
 #[derive(Default)]
 struct FakeSink {
     registrations: SharedRegistrations,
+    generations: Generations,
     registry: ToolRegistry,
     state: Mutex<SinkState>,
 }
@@ -227,6 +230,14 @@ impl ToolRegistrySink for FakeSink {
         entries.publish(change, &self.registry, &mut held);
         self.state.lock().unwrap().owners.clone_from(&held.mapping);
     }
+
+    fn config_generation(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
+        self.generations
+            .lock()
+            .unwrap()
+            .get(server_id)
+            .map(Arc::clone)
+    }
 }
 
 #[derive(Default)]
@@ -263,10 +274,13 @@ impl CacheInvalidator for FakeCaches {
     }
 }
 
+type RegistryEdit = fn(&mut ServerRegistry, &str);
+
 #[derive(Default)]
 struct HydratorState {
     result: bool,
-    evict_from: Option<SharedRegistry>,
+    live_edit: Option<(SharedRegistry, RegistryEdit)>,
+    renew: Option<Generations>,
     calls: Vec<String>,
 }
 
@@ -280,14 +294,20 @@ impl FakeHydrator {
         Self {
             state: Mutex::new(HydratorState {
                 result,
-                evict_from: None,
+                live_edit: None,
+                renew: None,
                 calls: Vec::new(),
             }),
         }
     }
 
-    fn evicting(self, registry: &SharedRegistry) -> Self {
-        self.state.lock().unwrap().evict_from = Some(Arc::clone(registry));
+    fn editing(self, registry: &SharedRegistry, edit: RegistryEdit) -> Self {
+        self.state.lock().unwrap().live_edit = Some((Arc::clone(registry), edit));
+        self
+    }
+
+    fn renewing(self, generations: &Generations) -> Self {
+        self.state.lock().unwrap().renew = Some(Arc::clone(generations));
         self
     }
 
@@ -301,14 +321,22 @@ impl DcrHydrator for FakeHydrator {
         let mut state = self.state.lock().unwrap();
         state.calls.push(server.fields.server_id.clone());
         let result = state.result;
-        let evict_from = state.evict_from.clone();
+        let live_edit = state.live_edit.clone();
+        let renew = state.renew.clone();
         drop(state);
-        if let Some(registry) = evict_from {
-            let mut held = registry.try_write().unwrap();
-            held.config_servers.shift_remove(&server.fields.server_id);
+        if let Some((registry, edit)) = live_edit {
+            edit(&mut registry.try_write().unwrap(), &server.fields.server_id);
+        }
+        // An install while the store is read starts a new generation of the ID.
+        if let Some(generations) = renew {
+            let renewed = Arc::new(ConfigOrigin::from_fields(&server.fields, None));
+            generations
+                .lock()
+                .unwrap()
+                .insert(server.fields.server_id.clone(), renewed);
         }
         if result {
-            server.fields.instructions = Some(String::from("hydrated"));
+            server.fields.client_id = Some(String::from("hydrated"));
         }
         ready(result)
     }
