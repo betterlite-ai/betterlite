@@ -12,6 +12,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Extra;
+use betterlite_models::reload::CatalogInput;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
@@ -36,22 +37,23 @@ use super::execution::LegacyState;
 use super::{execution, gemini, live_reads, partner, route};
 
 // The model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
-pub struct CatalogLookup {
-    pub catalog: Arc<ModelCatalog>,
+pub struct CatalogLookup<Source = ModelCatalog> {
+    pub catalog: Arc<Source>,
 }
 
-impl ModelCapabilityLookup for CatalogLookup {
+impl<Source: CatalogInput> ModelCapabilityLookup for CatalogLookup<Source> {
     fn supports(
         &self,
         kind: CapabilityKind,
         model: &str,
         provider: &str,
     ) -> Result<bool, CapabilityLookupError> {
+        let catalog = Arc::clone(&self.catalog).current_catalog();
         let qualified = format!("{provider}/{model}");
         let entry = [qualified.as_str(), model]
             .into_iter()
-            .find_map(|name| self.catalog.lookup.get(name))
-            .and_then(|canonical| self.catalog.entries.get(canonical.as_ref()))
+            .find_map(|name| catalog.lookup.get(name))
+            .and_then(|canonical| catalog.entries.get(canonical.as_ref()))
             .ok_or_else(|| CapabilityLookupError {
                 message: format!("the model catalog has no entry for {qualified}"),
             })?;
@@ -65,9 +67,8 @@ impl ModelCapabilityLookup for CatalogLookup {
 
 // Everything the vertex_ai chat composition reaches, built once at startup beside the credential state.
 pub struct VertexChatRuntime<Fetch> {
-    pub model_cost: Arc<CatalogStore>,
     pub catalog: Arc<ModelCatalog>,
-    pub capabilities: CatalogLookup,
+    pub capabilities: CatalogLookup<CatalogStore>,
     pub llm: VertexLlm,
     pub clients: Clients,
     pub transport: ProxiedClient,

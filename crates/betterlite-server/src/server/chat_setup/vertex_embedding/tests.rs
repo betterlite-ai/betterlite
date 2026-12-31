@@ -14,7 +14,8 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::C
 use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
@@ -38,7 +39,7 @@ use tokio_util::task::TaskTracker;
 use super::counter::RuntimeTextCounter;
 use super::executor::VertexCredentialExecutor;
 use super::vertex_credential_cache;
-use super::{VertexEmbeddingSetupError, vertex_embedding_calls};
+use super::{VertexEmbeddingSetupError, vertex_embedding_calls, vertex_mesh};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -188,6 +189,29 @@ fn a_config_without_a_vertex_deployment_builds_no_call() {
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let calls = vertex_embedding_calls(&config, &chat, &TaskTracker::new(), &chain(&[])).unwrap();
     assert!(calls.is_none());
+}
+
+#[test]
+fn vertex_embedding_mesh_follows_a_swapped_cost_map() {
+    let config = load_config(VERTEX);
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let mesh = vertex_mesh(&config, &chat, &TaskTracker::new(), &chain(&[])).unwrap();
+    let present = || {
+        mesh.model_cost
+            .load()
+            .catalog
+            .metadata("vertex_ai/added")
+            .is_some()
+    };
+    assert!(!present());
+    let catalog = ModelCatalog::parse(
+        br#"{"vertex_ai/added":{"mode":"embedding","litellm_provider":"vertex_ai"}}"#,
+        UnknownFields::Reject,
+    )
+    .unwrap();
+    chat.model_cost
+        .store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
+    assert!(present());
 }
 
 #[test]

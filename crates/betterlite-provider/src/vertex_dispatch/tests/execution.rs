@@ -308,10 +308,9 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     let partner = ProductionHandlers::new(credentials).unwrap();
     let snapshot = CatalogSnapshot::from(Arc::clone(&catalog));
     VertexChatRuntime {
-        model_cost: Arc::new(CatalogStore::from(Arc::new(snapshot))),
         catalog: Arc::clone(&catalog),
         capabilities: CatalogLookup {
-            catalog: Arc::clone(&catalog),
+            catalog: Arc::new(CatalogStore::from(Arc::new(snapshot))),
         },
         llm,
         clients: Clients {

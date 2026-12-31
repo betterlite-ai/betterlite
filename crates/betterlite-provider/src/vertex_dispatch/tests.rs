@@ -27,6 +27,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
@@ -820,6 +821,19 @@ fn model_catalog(source: &str) -> Arc<ModelCatalog> {
     Arc::new(
         ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).expect("the catalog parses"),
     )
+}
+
+#[test]
+fn vertex_chat_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::default());
+    let lookup = CatalogLookup {
+        catalog: Arc::clone(&store),
+    };
+    let supports = || lookup.supports(CapabilityKind::SystemMessages, "added", "vertex_ai");
+    assert!(supports().is_err());
+    let updated = model_catalog(r#"{"vertex_ai/added":{"supports_system_messages":true}}"#);
+    store.store(Arc::new(CatalogSnapshot::from(updated)));
+    assert!(supports().unwrap());
 }
 
 // the catalog is read under vertex_ai/<model> first, the key LiteLLM asks the model list for
