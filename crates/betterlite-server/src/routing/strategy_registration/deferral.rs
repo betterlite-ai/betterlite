@@ -84,14 +84,14 @@ pub(super) fn relabel(error: CatalogError, origin: &[usize]) -> CatalogError {
             else {
                 return path;
             };
-            match position
+            let Some(label) = position
                 .parse::<usize>()
                 .ok()
                 .and_then(|index| origin.get(index))
-            {
-                Some(label) => format!("model_list.{label}.{rest}"),
-                None => path,
-            }
+            else {
+                return path;
+            };
+            format!("model_list.{label}.{rest}")
         })
         .collect();
     CatalogError::Config(ConfigError::Unsupported { paths: relabeled })

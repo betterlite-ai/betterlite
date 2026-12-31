@@ -55,6 +55,8 @@ description: >-
   is B10510's case, since a startup key on the deployment wins until its attempt step lands.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/responses_routes/provider/configs/tests.rs"
+    - "crates/betterlite-core/src/compatible_providers/tests/responses.rs"
     - Cargo.lock
     - crates/betterlite-core/Cargo.toml
     - crates/betterlite-core/src/api/responses_routes/configs.rs
