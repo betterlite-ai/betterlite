@@ -7,6 +7,7 @@ use rand::Rng;
 use crate::affinity_claims::AffinityClaims;
 use crate::cache_cost_routing::CacheCostRouting;
 use crate::classifier_message_text::encrypted::encrypted_classifier_task;
+use crate::classifier_message_text::error::ClassifierTextError;
 use crate::complexity_pipeline::turn::Semantic;
 use crate::complexity_pipeline::{
     Classifier, ComplexityDecision, DefaultPool, Observations, Pipeline, PipelineError,
@@ -36,13 +37,13 @@ pub struct ComplexityPorts<'deps> {
     pub savings_baseline: Option<SavingsBaseline<'deps>>,
 }
 
-pub type ResolveItem<'call> = dyn Fn(&Json) -> Result<Vec<Json>, PipelineError> + Sync + 'call;
+pub type ResolveItem<'call, E> = dyn Fn(&Json) -> Result<Vec<Json>, E> + Sync + 'call;
 
 // one async_pre_routing_hook call: the request, what the gateway observed about it, and the placement draw
-pub struct ComplexityCall<'call> {
+pub struct ComplexityCall<'call, E> {
     pub request: SessionRequest<'call>,
     pub observations: Observations<'call>,
-    pub resolve_item: Option<&'call ResolveItem<'call>>,
+    pub resolve_item: Option<&'call ResolveItem<'call, E>>,
     pub random: &'call mut (dyn Rng + Send),
 }
 
@@ -67,11 +68,14 @@ pub const fn placement<'deps>(
 }
 
 // ComplexityRouter.async_pre_routing_hook: B366's pipeline over one registered strategy and the ports
-pub async fn decide(
+pub async fn decide<E>(
     strategy: &ComplexityStrategy,
     ports: &ComplexityPorts<'_>,
-    call: ComplexityCall<'_>,
-) -> Result<Option<ComplexityDecision>, PipelineError> {
+    call: ComplexityCall<'_, E>,
+) -> Result<Option<ComplexityDecision>, E>
+where
+    E: From<PipelineError> + From<ClassifierTextError>,
+{
     let gates = PlacementGates {
         config: strategy.gates,
         scoring: &strategy.scoring,
@@ -97,7 +101,8 @@ pub async fn decide(
         lexical: &LexicalRules::compile(
             &strategy.resolved.tiers,
             &strategy.turns.keyword_tier_rules,
-        )?,
+        )
+        .map_err(PipelineError::from)?,
         semantic: ports.semantic,
         // only a classifier that calls a model reads image parts, under that model's own vision settings
         vision: match &strategy.classifier {
@@ -113,11 +118,11 @@ pub async fn decide(
     call.run(&pipeline).await
 }
 
-impl ComplexityCall<'_> {
-    async fn run(
-        self,
-        pipeline: &Pipeline<'_>,
-    ) -> Result<Option<ComplexityDecision>, PipelineError> {
+impl<E> ComplexityCall<'_, E>
+where
+    E: From<PipelineError> + From<ClassifierTextError>,
+{
+    async fn run(self, pipeline: &Pipeline<'_>) -> Result<Option<ComplexityDecision>, E> {
         let request = self.request;
         let encrypted = if let Some(resolve) = self.resolve_item {
             let input = request
@@ -136,6 +141,7 @@ impl ComplexityCall<'_> {
         pipeline
             .classify_and_route(request, &observations, self.random)
             .await
+            .map_err(E::from)
     }
 }
 

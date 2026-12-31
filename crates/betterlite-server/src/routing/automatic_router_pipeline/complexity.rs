@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use std::sync::Arc;
+use rand::Rng;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::cache_cost_routing::{Config, Raw};
@@ -28,6 +29,7 @@ use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
+use super::messages::ClassificationError;
 use super::{
     Attempt, ServerHook, Surface, caller_request, failure, internal, messages, resources, trusted,
 };
@@ -169,7 +171,15 @@ fn cache_settings(
     Ok(configured.unwrap_or_default())
 }
 
-impl Attempt<'_> {
+impl<'call> Attempt<'call> {
+    fn take_random(&self) -> Result<&'call mut (dyn Rng + Send), ErrorClass> {
+        self.random
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or_else(|| internal("placement draw already taken"))
+    }
+
     fn observations(&self, kwargs: &JsonMap) -> Result<Observations<'_>, ErrorClass> {
         Ok(Observations {
             caller: caller_context(&caller_request(kwargs), self.privacy).map_err(internal)?,
@@ -212,13 +222,12 @@ impl Attempt<'_> {
             request_kwargs: call.request_kwargs,
         };
         let resolve = |item: &Json| messages::item(self.service, item);
-        let mut random = self.random.lock().await;
         let turn = ComplexityCall {
             request,
             observations,
             resolve_item: (self.service.surface == Surface::Responses)
-                .then_some::<&ResolveItem<'_>>(&resolve),
-            random: *random,
+                .then_some::<&ResolveItem<'_, ClassificationError>>(&resolve),
+            random: self.take_random()?,
         };
         Box::pin(decide(strategy, ports, turn))
             .await
@@ -227,9 +236,14 @@ impl Attempt<'_> {
     }
 }
 
-fn pipeline_error(error: PipelineError) -> ErrorClass {
-    if let PipelineError::Gate(ref gate) = error {
-        return failure(gate.status_code(), gate.to_string());
+fn pipeline_error(error: ClassificationError) -> ErrorClass {
+    match error {
+        ClassificationError::Pipeline(PipelineError::Gate(gate)) => {
+            failure(gate.status_code(), gate.to_string())
+        }
+        ClassificationError::Pipeline(source) => internal(source),
+        ClassificationError::Messages(_) | ClassificationError::Text(_) => {
+            failure(400, error.to_string())
+        }
     }
-    internal(error)
 }

@@ -7,9 +7,10 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::automatic_router_pipeline::HookCall;
+use betterlite_router::classifier_message_text::error::ClassifierTextError;
 use betterlite_router::complexity_pipeline::PipelineError;
 use betterlite_router::router_predicates::JsonMap;
-use serde::de::Error as _;
+use thiserror::Error;
 
 use super::{ServerHook, Surface, failure, internal};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
@@ -40,8 +41,15 @@ pub(super) async fn resolve(
         Surface::Chat => return transcode(messages).map_err(internal),
         Surface::Responses if !messages.is_empty() => return transcode(messages).map_err(internal),
         Surface::Responses => {
+            let Some(body) = call
+                .input
+                .or_else(|| kwargs.get("input"))
+                .filter(|value| !matches!(value, Json::Null))
+            else {
+                return Ok(Vec::new());
+            };
             let input = InputRequest {
-                input: call.input.or_else(|| kwargs.get("input")).cloned(),
+                input: Some(body.clone()),
                 instructions: kwargs
                     .get("instructions")
                     .and_then(as_text)
@@ -75,11 +83,24 @@ fn responses(
     responses_messages(input, false, ApiLimits::default(), &cache)
 }
 
-pub(super) fn item(service: &ServerHook<'_>, item: &Json) -> Result<Vec<Json>, PipelineError> {
+#[derive(Debug, Error)]
+pub(super) enum ClassificationError {
+    #[error(transparent)]
+    Messages(#[from] RequestMessagesError),
+    #[error(transparent)]
+    Text(#[from] ClassifierTextError),
+    #[error(transparent)]
+    Pipeline(#[from] PipelineError),
+}
+
+pub(super) fn item(
+    service: &ServerHook<'_>,
+    item: &Json,
+) -> Result<Vec<Json>, ClassificationError> {
     let input = InputRequest {
         input: Some(Json::List(vec![item.clone()])),
         instructions: None,
     };
-    let messages = responses(service, &input).map_err(serde_json::Error::custom)?;
-    Ok(transcode(&messages).map_err(serde_json::Error::custom)?)
+    let messages = responses(service, &input)?;
+    Ok(transcode(&messages).map_err(RequestMessagesError::from)?)
 }

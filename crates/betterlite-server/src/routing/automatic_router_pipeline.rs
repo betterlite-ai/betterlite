@@ -8,7 +8,7 @@ pub(super) mod resources;
 
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_limit_inputs::account::account_limits;
@@ -36,7 +36,6 @@ use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
 use betterlite_sdk::router_completion::ports::CallCompaction;
 use rand::Rng;
-use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use self::error::{failure, internal};
@@ -66,7 +65,7 @@ struct Attempt<'call> {
     live: &'call LiveStrategies,
     snapshot: Snapshot<RouterRouteEmbedder>,
     privacy: PrivacyContext,
-    random: Mutex<&'call mut (dyn Rng + Send)>,
+    random: Mutex<Option<&'call mut (dyn Rng + Send)>>,
 }
 
 fn session_bindings(live: &LiveStrategies) -> Result<Bindings<'_>, ErrorClass> {
@@ -105,7 +104,7 @@ impl ServerHook<'_> {
         );
         let attempt = Attempt {
             service: self,
-            random: Mutex::new(random),
+            random: Mutex::new(Some(random)),
             snapshot,
             live,
             privacy: PrivacyContext {

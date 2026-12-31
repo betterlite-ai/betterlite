@@ -10,8 +10,8 @@ use super::support::ROUTES;
 use crate::automatic_router_pipeline::complexity::{
     ComplexityCall, ComplexityPorts, decide, placement,
 };
-use crate::complexity_pipeline::Observations;
 use crate::complexity_pipeline::fixtures::scenario::{Scenario, claims};
+use crate::complexity_pipeline::{Observations, PipelineError};
 use crate::complexity_sessions::ports::SessionRequest;
 use crate::context_placement::ContextPlacement;
 use crate::context_placement::request::OutOfBand;
@@ -56,7 +56,7 @@ async fn automatic_router_pipeline_behaviors(
     };
     let body: Vec<Message> = from_str(r#"[{"role": "user", "content": "hello"}]"#).unwrap();
     let mut kwargs = JsonMap::new();
-    let call = ComplexityCall {
+    let call = ComplexityCall::<PipelineError> {
         request: first_turn(&body, &mut kwargs),
         observations: Observations::default(),
         resolve_item: None,

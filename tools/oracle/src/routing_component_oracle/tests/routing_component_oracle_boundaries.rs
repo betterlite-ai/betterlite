@@ -299,6 +299,7 @@ fn automatic_router_pipeline_routes_a_registered_marker() {
     let text = request_text(
         "[]",
         r#"{"automatic_router_pipeline":{
+        "reload_delay_ms":0,
         "model_list":[
           {"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","quality_router_config":{"available_models":["fast"],"default_model":"fast"}}},
           {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"litellm_routing_preferences":{"quality_tier":1}}}
@@ -310,4 +311,8 @@ fn automatic_router_pipeline_routes_a_registered_marker() {
     let answer = execute(&request);
     let wire = serde_json::to_value(&answer).unwrap();
     assert_eq!(wire["output"]["automatic_router_pipeline"]["model"], "fast");
+    assert_eq!(
+        wire["output"]["automatic_router_pipeline"]["reload_completed"],
+        true
+    );
 }

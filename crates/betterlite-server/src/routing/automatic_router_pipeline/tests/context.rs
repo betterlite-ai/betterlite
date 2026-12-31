@@ -465,11 +465,8 @@ impl RouteEmbedder for QueryFailure {
     }
 }
 
-#[tokio::test]
-async fn semantic_query_failure_keeps_messages_and_uses_default() {
-    use crate::routing::automatic_router_pipeline::semantic_response;
-    let provider = Arc::new(QueryFailure(Mutex::new(Vec::new())));
-    let router = AutoRouter::new(
+fn query_router(provider: Arc<QueryFailure>) -> AutoRouter<QueryFailure> {
+    AutoRouter::new(
         AutoRouterSettings {
             config_path: None,
             config_json: Some(r#"{"routes":[{"name":"code","utterances":["ask"]}]}"#.to_owned()),
@@ -477,28 +474,63 @@ async fn semantic_query_failure_keeps_messages_and_uses_default() {
             embedding_model: "embed".to_owned(),
             max_input_chars: None,
         },
-        Arc::clone(&provider),
+        provider,
         TaskTracker::new(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[rstest]
+#[case::query_failure(Surface::Chat, true)]
+#[case::instructions_without_input(Surface::Responses, false)]
+#[tokio::test]
+async fn semantic_query_failure_keeps_messages_and_uses_default(
+    #[case] surface: Surface,
+    #[case] conversation: bool,
+) {
+    use crate::routing::automatic_router_pipeline::semantic_response;
+    let provider = Arc::new(QueryFailure(Mutex::new(Vec::new())));
+    let router = query_router(Arc::clone(&provider));
     let state = super::installed(MODELS).await;
     let live = state.shared.router.get().unwrap();
-    let service = super::cache_host::hook(&state, &live, Surface::Chat, None);
+    let service = super::cache_host::hook(&state, &live, surface, None);
     let rows: Vec<Message> = serde_json::from_str(r#"[{"role":"user","content":"ask"}]"#).unwrap();
     let call = HookCall {
         model: "smart",
-        messages: Some(&rows),
+        messages: conversation.then_some(rows.as_slice()),
         input: None,
         request: &Request::default(),
         specific_deployment: false,
-        request_kwargs: &mut JsonMap::new(),
+        request_kwargs: &mut JsonMap::from([(
+            "instructions".to_owned(),
+            Json::Text("Be brief".to_owned()),
+        )]),
     };
-    let answer = semantic_response(&service, &router, &call, PrivacyContext::default())
+    let routed = semantic_response(&service, &router, &call, PrivacyContext::default())
         .await
-        .unwrap()
         .unwrap();
+    if !conversation {
+        assert!(routed.is_none());
+        assert!(provider.0.lock().unwrap().is_empty());
+        return;
+    }
+    let answer = routed.unwrap();
     assert_eq!(*provider.0.lock().unwrap(), ["ask"]);
     assert_eq!(answer.model, "fallback");
     assert_eq!(answer.messages, Some(rows));
     assert_eq!(answer.routing_decision, None);
+}
+
+#[tokio::test]
+async fn invalid_encrypted_item_preserves_the_resolver_error() {
+    use crate::routing::automatic_router_pipeline::messages::{ClassificationError, item};
+    use crate::routing::classifier_context::RequestMessagesError;
+    let state = super::installed(MODELS).await;
+    let live = state.shared.router.get().unwrap();
+    let service = super::cache_host::hook(&state, &live, Surface::Responses, None);
+    let error = item(&service, &Json::Bool(false)).unwrap_err();
+    assert!(matches!(
+        error,
+        ClassificationError::Messages(RequestMessagesError::ResponsesInput(_))
+    ));
 }
