@@ -192,7 +192,8 @@ fn chat_options(
     deployment: &Deployment,
     target: &str,
 ) -> Result<(Object, call::Credentials), OperationError> {
-    let base: Option<String> = body::convert(fields.params.shift_remove("base_model"))?;
+    let hint: Option<String> = body::convert(fields.params.shift_remove("base_model"))?;
+    let base = hint.filter(|name| !name.is_empty());
     let mut optional: Object = resolve::convert(&fields.params)?;
     // Text logprobs carries a depth on the wire, but the shared chat validator reads a flag.
     if let Some(depth @ JsonValue::Number(_)) = fields.params.get_mut("logprobs") {
