@@ -24,6 +24,7 @@ use betterlite_core::api::responses_poll_state::record::{PollRecord, PolledRespo
 use betterlite_core::api::responses_poll_state::store::{ResponsePollingStore, StoredPollState};
 use betterlite_core::api::responses_poll_state::{DEFAULT_TTL, get_cache_key};
 use betterlite_core::api::responses_read_routes::polling::PollingRouteStore;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::api::responses_shapes::DeleteResponseResult;
@@ -253,6 +254,7 @@ impl ResponsesProcessor for FakeProcessor {
         operation: ProviderOperation,
         data: JsonMap,
         _auth: &UserAPIKeyAuth,
+        _logging: LoggingState,
     ) -> Result<ProviderOutcome, Box<Response>> {
         self.calls
             .lock()

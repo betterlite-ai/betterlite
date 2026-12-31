@@ -138,6 +138,7 @@ pub(crate) trait ResponsesProcessor: Send + Sync {
         operation: ProviderOperation,
         data: JsonMap,
         auth: &UserAPIKeyAuth,
+        logging: LoggingState,
     ) -> Result<ProviderOutcome, Box<Response>>;
 }
 

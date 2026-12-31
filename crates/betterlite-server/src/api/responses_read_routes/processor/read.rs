@@ -1,5 +1,6 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::resource_config_selection::responses::ResponsesModelFacts;
+use betterlite_core::api::response_id_codecs::response::decode_response_id;
 use betterlite_core::api::responses_lifecycle_call::error::LifecycleFailure;
 use betterlite_core::api::responses_lifecycle_call::executor::HttpReadExecutor;
 use betterlite_core::api::responses_lifecycle_call::input::{
@@ -54,14 +55,13 @@ pub(super) async fn read(
             return Err(Box::new(ProviderCallFailure::api(failure, None)));
         }
     };
+    // aget_responses maps its failure with the provider the response id names, else the one it was given
+    let provider = text(&request.data, "response_id")
+        .and_then(|id| decode_response_id(&id).custom_llm_provider.flatten())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| provider_label(deployment));
     let lifecycle = read_lifecycle(calls, deployment);
-    run_read_call(
-        lifecycle,
-        call,
-        request.logging,
-        &provider_label(deployment),
-    )
-    .await
+    run_read_call(lifecycle, call, request.logging, &provider).await
 }
 
 async fn run_read_call(

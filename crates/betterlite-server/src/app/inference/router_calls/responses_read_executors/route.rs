@@ -5,6 +5,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 
 use crate::app::inference::google_sdk_call::converted;
@@ -21,6 +22,7 @@ pub(crate) async fn route_request(
     route_type: &'static str,
     data: JsonMap,
     is_proxy_admin: bool,
+    logging: Option<&Arc<Mutex<LoggingState>>>,
 ) -> Result<MessagesOutcome, MessagesCallError> {
     let calls =
         router_calls(state).map_err(|error| class_failure(&plain_error(&error.to_string())))?;
@@ -50,7 +52,7 @@ pub(crate) async fn route_request(
             user_model: shared.cli.user_model.clone(),
         },
     );
-    steps.call(data, is_proxy_admin, None).await
+    steps.call(data, is_proxy_admin, logging).await
 }
 
 // getattr(litellm, route_type)(**data): the direct branch runs the executor the router would have called
@@ -64,13 +66,17 @@ impl MessagesDispatch for ExecutorDispatch {
     async fn dispatch(
         &self,
         data: JsonMap,
-        _logging: Option<Arc<Mutex<LoggingState>>>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let args: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         let request = GenericRequest {
             call_type: self.call_type.to_owned(),
             args,
-            logging: None,
+            logging: logging.map(|state| LoggingHandle {
+                state,
+                correlation: Arc::default(),
+                deferred: Arc::default(),
+            }),
             caller: None,
         };
         let outcome = self.executor.call(request).await.map_err(generic_failure)?;

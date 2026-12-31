@@ -1,8 +1,11 @@
+use std::sync::{Arc, Mutex};
+
 use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 
@@ -26,12 +29,16 @@ impl ResponsesProcessor for ServerProcessor {
         operation: ProviderOperation,
         mut data: JsonMap,
         auth: &UserAPIKeyAuth,
+        logging: LoggingState,
     ) -> Result<ProviderOutcome, Box<Response>> {
         // common_processing_pre_call_logic always sets data["model"], so a read the body names no model for routes with None
         data.entry(String::from("model")).or_insert(JsonValue::Null);
         let route_type = <&'static str>::from(operation.route_type());
         let admin = auth_is_proxy_admin(auth);
-        let routed = route_request(&self.state, route_type, data.clone(), admin).await;
+        // common_processing_pre_call_logic's litellm_logging_obj rides into the call
+        let shared = Arc::new(Mutex::new(logging));
+        let routed =
+            route_request(&self.state, route_type, data.clone(), admin, Some(&shared)).await;
         match routed.and_then(|outcome| provider_outcome(operation, outcome)) {
             Ok(outcome) => Ok(outcome),
             Err(error) => {

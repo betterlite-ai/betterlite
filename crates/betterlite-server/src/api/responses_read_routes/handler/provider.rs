@@ -152,13 +152,15 @@ async fn finish_provider(
             return denial_response(error.to_string(), error.status_code(), Some(&call_id));
         }
     };
-    let header_data = routed.clone();
-    let mut provider_data = routed;
+    let mut provider_data = routed.clone();
     // add_litellm_data_to_request writes litellm_call_id into data, which the failure answer reads
     provider_data
         .entry(String::from("litellm_call_id"))
         .or_insert_with(|| JsonValue::String(call_id.clone()));
-    let outcome = match state.processor.invoke(operation, provider_data, auth).await {
+    let answered = state
+        .processor
+        .invoke(operation, provider_data, auth, output.logging);
+    let outcome = match answered.await {
         Ok(outcome) => outcome,
         Err(response) => return *response,
     };
@@ -169,7 +171,7 @@ async fn finish_provider(
         context,
         operation,
         outcome: &outcome,
-        request_data: header_data,
+        request_data: routed,
         client_model,
     })
 }
@@ -238,7 +240,6 @@ fn body_response(input: BodyResponse<'_>) -> Response {
         ..
     } = input;
     let hidden = &outcome.hidden;
-    // common_request_processing hands get_custom_headers the answer's additional_headers as keyword arguments
     let mut extra = Vec::new();
     if let Some(JsonValue::Object(additional)) = hidden.get("additional_headers") {
         extra.extend(additional.clone());

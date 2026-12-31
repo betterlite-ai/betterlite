@@ -129,7 +129,7 @@ async fn serve(
     call.prepare(state, caller, body).await?;
     let route_type = <&'static str>::from(RouteType::Moderation);
     let admin = auth_is_proxy_admin(call.key);
-    let outcome = route_request(&state.server, route_type, call.data.clone(), admin)
+    let outcome = route_request(&state.server, route_type, call.data.clone(), admin, None)
         .boxed()
         .await
         .map_err(|error| Failure::Call(routed_failure(&error)))?;

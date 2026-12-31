@@ -2,6 +2,7 @@
 
 mod handler_hooks;
 mod routed_failures;
+mod routed_http;
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};

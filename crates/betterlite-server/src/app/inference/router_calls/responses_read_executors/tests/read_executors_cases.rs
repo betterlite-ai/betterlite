@@ -1,17 +1,31 @@
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use betterlite_core::api::response_id_codecs::response::get_model_id_from_response_id;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_codecs::response::{
+    build_response_id, get_model_id_from_response_id,
+};
 use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
 use betterlite_models::decisions::Json;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_sdk::call_wrapper::ports::{IdSource as _, WrapperClock as _};
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_container::stack::init;
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use rstest::rstest;
 
-use super::{JSON_HEADERS, installed, json_request};
+use super::{JSON_HEADERS, installed, json_request, state_from};
+use crate::app::inference::router_calls::responses_read_executors::route::route_request;
 use crate::app::inference::router_calls::router_calls;
+use crate::messages_call::outcome::MessagesOutcome;
 
 const GET_BODY: &str = r#"{"id":"resp_read","model":"read-model","object":"response","created_at":1,"status":"completed","output":[]}"#;
 const CANCEL_BODY: &str = r#"{"id":"resp_read","model":"read-model","object":"response","created_at":2,"status":"cancelled","output":[]}"#;
@@ -203,4 +217,85 @@ async fn read_executors_retry_policy_reads_the_read_failure_class() {
     .unwrap();
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.len(), 2, "the rate-limited read ran again");
+}
+
+// aget_responses maps a failure with the provider the id names: OpenRouter answers a 500 as APIError, OpenAI as InternalServerError
+#[tokio::test]
+async fn read_executors_read_failure_takes_the_provider_the_id_names() {
+    let upstream = serve(reply("500 fixture", &JSON_HEADERS, LIMITED), Duration::ZERO).unwrap();
+    let state = installed(&read_config(upstream.address));
+    let calls = router_calls(&state).unwrap();
+    let encoded = build_response_id(Some("openrouter"), Some("read-one"), "resp_read");
+    let args = format!(r#"{{"response_id":"{encoded}","litellm_call_id":"read-call"}}"#);
+    let answer = Box::pin(calls.call_types.call("aget_responses", json_request(&args))).await;
+    let Err(GenericError::Failed(failure)) = answer else {
+        panic!("the read did not fail");
+    };
+    let FailureCause::Class(ErrorClass::Api(details)) = &failure.cause else {
+        panic!("the failure is no APIError: {:?}", failure.cause);
+    };
+    assert_eq!(details.status, 500);
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.line.starts_with("GET /v1/responses/resp_read"),
+        "{}",
+        sent.line
+    );
+}
+
+// the proxy's litellm_logging_obj, under a call id the arguments don't carry
+fn supplied_logging(call_id: &str) -> LoggingState {
+    let runtime = SdkRuntime {
+        start: Instant::now(),
+    };
+    let logged = init("aget_responses", Some(call_id), &runtime, &runtime);
+    let mut correlation = CorrelationContext::default();
+    let setup = CorrelationSetup {
+        context: &mut correlation,
+        settings: CorrelationSettings::default(),
+    };
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    LoggingState::new(
+        logged,
+        setup,
+        &redactor,
+        || runtime.next_call_id(),
+        || runtime.monotonic(),
+    )
+    .unwrap()
+}
+
+// with no router installed, route_request runs the executor on the caller's logging object, so the stamped call id is its own
+#[tokio::test]
+async fn read_executors_direct_read_stamps_the_supplied_logging() {
+    let upstream = serve(
+        reply("200 fixture", &JSON_HEADERS, GET_BODY),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = state_from(&read_config(upstream.address));
+    let logging = Arc::new(Mutex::new(supplied_logging("supplied-call")));
+    let data = serde_json::from_str(READ_ARGS).unwrap();
+    let outcome = Box::pin(route_request(
+        &state,
+        "aget_responses",
+        data,
+        true,
+        Some(&logging),
+    ))
+    .await
+    .unwrap();
+    let MessagesOutcome::Message { hidden, .. } = outcome else {
+        panic!("the read answered a stream");
+    };
+    assert_eq!(
+        hidden.get("litellm_call_id").and_then(JsonValue::as_str),
+        Some("supplied-call")
+    );
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.line.starts_with("GET /v1/responses/resp_read"),
+        "{}",
+        sent.line
+    );
 }
