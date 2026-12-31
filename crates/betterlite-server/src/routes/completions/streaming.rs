@@ -42,6 +42,7 @@ use crate::server::chat_setup::provider_call::{
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
 use self::frames::ChunkFrames;
 use self::pump::{FrameSource, Pump, next_frame};
+use self::system_first::system_messages_first;
 
 use super::CompletionCalls;
 use super::bridge::{MISMATCHED, converted};
@@ -184,7 +185,7 @@ pub(super) async fn streamed(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
     #[rustfmt::skip]
-    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:calls.state.config.sections.openai_chat_content.openai_system_messages_first}};
+    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:system_messages_first(&calls.state.shared.config_sync.runtime_overrides,calls.state.config.sections.openai_chat_content.openai_system_messages_first)}};
     #[rustfmt::skip]
     let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await
@@ -246,4 +247,5 @@ fn include_usage(request: &CompletionRequest) -> bool {
 pub(crate) mod chunks;
 mod frames;
 pub(crate) mod pump;
+pub(crate) mod system_first;
 mod tests;

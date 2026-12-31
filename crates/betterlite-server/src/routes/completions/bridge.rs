@@ -31,6 +31,7 @@ use super::error::chat_call_failure;
 use super::options::chat_input;
 pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
 use super::streaming::chunks::{Origin, chat_stream_answer, frames_answer};
+use super::streaming::system_first::system_messages_first;
 use super::streaming::{self, StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat};
 use crate::server::error::failure_envelope;
@@ -109,7 +110,10 @@ pub(super) async fn chat_bridge(
         azure: &calls.state.azure_runtime.composition,
         logging: call.logging,
         legacy: Some(&calls.state.shared.legacy_providers),
-        system_messages_first: content.openai_system_messages_first,
+        system_messages_first: system_messages_first(
+            &calls.state.shared.config_sync.runtime_overrides,
+            content.openai_system_messages_first,
+        ),
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
     if matches!(mode, ChatCallMode::Streamed) {
