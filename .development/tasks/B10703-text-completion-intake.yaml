@@ -37,6 +37,8 @@ description: |-
   parameters and headers survive for requests within the limits.
 scope:
   paths:
+    - "crates/betterlite-server/src/state/anthropic_runtime.rs"
+    - "crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs"
     - "crates/betterlite-python/python/betterlite/_text/text.py"
     - "crates/betterlite-openai/src/chat/deployment/tests.rs"
     - "crates/betterlite-provider/src/azure_dispatch.rs"
@@ -157,5 +159,5 @@ out_of_scope:
 pitfalls:
   - On main the options macro also builds EmbeddingDefaults. Keep text fields in RawParams and move conversion code to a submodule to stay within 300 lines.
   - A full JSON value or a vector built solely to check its length already incurs the allocation. A final 400 alone cannot prove early rejection.
-budget: {max_changed_lines: 1400, max_new_expects: 0}
+budget: {max_changed_lines: 1800, max_new_expects: 0}
 review_level: standard
