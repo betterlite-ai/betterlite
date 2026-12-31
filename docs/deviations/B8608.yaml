@@ -6,4 +6,7 @@ deviations:
   - what: When the router cannot list a model group's deployments, the Azure foreign-deployment check sees no served models and answers 400, where LiteLLM's raised lookup error answers 500.
     why: B3624's AzureRouterPort.models_served_by_group returns a plain list, so a lookup failure is logged and reads as an empty group.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L169-L172
+  - what: The /azure and /azure_ai routes use the router only when one was installed before the pass-through routes were mounted, so a router first installed later (models that come only from the database) is not consulted for model groups and the request takes the AZURE_API_BASE path until the next start.
+    why: B8640's LlmPipelinePorts builds its router hop once per server and keeps None when no router is installed then; LiteLLM imports llm_router from proxy_server on every request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2093
 kept_bugs: []
