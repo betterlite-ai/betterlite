@@ -8,8 +8,10 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use betterlite_sdk::router_generic::ports::{MessagesEntry, MessagesEntryCall};
+use rstest::rstest;
 
-use super::{MESSAGE, Script, install, json};
+use super::chat::{Mode, probe};
+use super::{MESSAGE, Script, install, install_entry, json};
 use crate::app::inference::router_calls::router_calls;
 use crate::cache_settings_update::manager::CacheParams;
 use crate::messages_call::cached::routed::CachedMessagesEntry;
@@ -201,4 +203,64 @@ async fn empty_messages_routed_input_goes_out_unchanged() {
     assert_eq!(called.sent.lock().unwrap().len(), 1);
     let tools = tools_sent(&called, 0);
     assert!(tools.contains("original"), "{tools}");
+}
+
+#[rstest]
+#[case::search(false)]
+#[case::refuse(true)]
+#[tokio::test]
+async fn messages_routed_entry(#[case] refuse: bool) {
+    let state = state_for(&empty_config());
+    install_entry(&state, refuse);
+    let called = deployment(false);
+    let result = walked(&state, &called, ARGS, false).await;
+    if refuse {
+        let Err(error) = result else {
+            panic!("expected a refusal")
+        };
+        assert!(error.to_string().contains("pre-request refused"));
+    } else {
+        assert!(answered_text(result).contains("hooked"));
+    }
+    assert!(called.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn messages_routed_gate() {
+    let state = state_for(&empty_config());
+    let gate = probe(&state, Mode::Messages);
+    let called = deployment(false);
+    let answer = walked(&state, &called, ARGS, false).await;
+    assert!(answered_text(answer).contains("hello"));
+    assert_eq!(gate.gates.load(Ordering::SeqCst), 2);
+    let sent = called.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1]["messages"],
+        json(r#"[{"role":"user","content":"patched"}]"#)
+    );
+    assert_eq!(sent[1]["max_tokens"], json("16"));
+    assert_eq!(sent[1]["_agentic_loop_depth"], json("1"));
+}
+
+#[tokio::test]
+async fn stream_routed_messages() {
+    let state = state_for(&empty_config());
+    let called = deployment(false);
+    let args = ARGS.replacen(
+        '{',
+        r#"{"_websearch_interception_converted_stream":true,"#,
+        1,
+    );
+    let Ok(GenericOutcome::Stream(mut events)) = walked(&state, &called, &args, false).await else {
+        panic!("expected a stream")
+    };
+    assert!(events.hidden_params().is_empty());
+    assert!(!events.has_buffered_provider_output());
+    assert!(events.chunks().is_none());
+    assert!(events.messages().is_none());
+    assert!(events.model().is_none());
+    let first = events.next_chunk().await.unwrap().unwrap();
+    assert!(String::from_utf8(first).unwrap().contains("message_start"));
+    events.close().await;
 }

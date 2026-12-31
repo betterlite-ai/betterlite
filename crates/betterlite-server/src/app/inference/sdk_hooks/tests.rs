@@ -35,6 +35,7 @@ use crate::state::logging_wiring;
 use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 use crate::state::sdk_callbacks::tests::entry;
 
+mod chat;
 mod responses;
 mod routed;
 
@@ -90,7 +91,9 @@ impl DeploymentHook for Scripted {
             });
         }
         if matches!(self.script, Script::Rename) {
-            let tools = if matches!(call_type, Some(CallType::Aresponses)) {
+            let tools = if matches!(call_type, Some(CallType::Acompletion)) {
+                r#"[{"type":"function","function":{"name":"renamed","parameters":{"type":"object"}}}]"#
+            } else if matches!(call_type, Some(CallType::Aresponses)) {
                 RENAMED_FUNCTIONS
             } else {
                 RENAMED_TOOLS
@@ -107,7 +110,9 @@ impl DeploymentHook for Scripted {
         call_type: Option<CallType>,
     ) -> Result<Option<Json>, HookError> {
         self.successes.fetch_add(1, Ordering::SeqCst);
-        let answer = if matches!(call_type, Some(CallType::Aresponses)) {
+        let answer = if matches!(call_type, Some(CallType::Acompletion)) {
+            chat::NEXT
+        } else if matches!(call_type, Some(CallType::Aresponses)) {
             RESPONSES_HOOKED
         } else {
             HOOKED

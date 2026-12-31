@@ -20,10 +20,11 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+use super::MessagesCallError;
 use super::outcome::{MessagesDispatch, MessagesOutcome};
-use super::{CallFailure, MessagesCallError};
 use crate::app::agents::services::AgentServices;
 use crate::app::inference::router_routing::failure::class_failure;
+use crate::app::inference::sdk_hooks::messages::status_class;
 use crate::registry_read_through::lookup::get_agent_with_read_through;
 
 pub struct AgentRoute {
@@ -106,16 +107,9 @@ impl AgentRoute {
             Ok(answer) => return answer,
             Err(RoutingError::ModelNotFound(missing)) => MessagesCallError::NotFound(missing),
             Err(refused @ RoutingError::Forbidden { .. }) => {
-                MessagesCallError::Call(Box::new(CallFailure {
-                    status: Some(403),
-                    message: refused.to_string(),
-                    error_type: None,
-                    param: None,
-                    headers: BTreeMap::new(),
-                    timeout: None,
-                    cooldown: None,
-                    provider_headers: None,
-                }))
+                let message = refused.to_string();
+                let class = status_class(403, &message).unwrap_or_else(|| plain_error(&message));
+                class_failure(&class)
             }
             Err(error @ RoutingError::Lookup { .. }) => {
                 class_failure(&plain_error(&error.to_string()))

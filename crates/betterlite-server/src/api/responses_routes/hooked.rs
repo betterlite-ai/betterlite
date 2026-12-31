@@ -51,6 +51,9 @@ pub(super) async fn call(
     let (create, request, hooked_data) =
         deployment_hooked(&provider, &prepared.data, projected_call).await?;
     let streaming = create.stream == Some(true);
+    if create.stream.is_some() {
+        prepared.logging.stream = create.stream;
+    }
     let deferring = Mutex::new(prepared.logging);
     exit.defer_for_guardrails(&deferring, streaming).await;
     let lookup = Lookup {

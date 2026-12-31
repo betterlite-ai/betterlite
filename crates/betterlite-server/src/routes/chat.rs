@@ -42,7 +42,7 @@ use crate::state::ServerState;
 
 use self::answer::completion_response;
 use self::cached::store_answer;
-use self::call_hooks::{Hooked, StepSlot, dispatch_call, request_data};
+use self::call_hooks::{CallFailure, Hooked, StepSlot, dispatch_call, request_data};
 use self::failed_call::call_failed;
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
@@ -248,6 +248,16 @@ async fn execute_chat(
     }
     let hooked = prepared.stepped.as_mut().map(|step| &mut step.hooked);
     let result = dispatch_call(&dispatch, operation, call.id, hooked).await;
+    Box::pin(finish(state, prepared, deployment, call, result)).await
+}
+
+async fn finish(
+    state: &ChatRouteState,
+    prepared: PreparedChat,
+    deployment: &ChatDeployment,
+    call: &CallContext<'_>,
+    result: Result<CallResult, CallFailure<DispatchError>>,
+) -> Response {
     match result {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
             store_answer(&prepared, &answer);
@@ -271,5 +281,6 @@ mod cached;
 mod failed_call;
 mod failure;
 mod intake;
+mod sdk;
 mod stepped;
 mod tests;

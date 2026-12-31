@@ -24,7 +24,7 @@ use betterlite_sdk::completion_request::ports::{
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::{ChatTarget, Leg, model_info_id, record_attempt, text};
+use super::{ChatTarget, Leg, LoggedTarget, model_info_id, record_attempt, text};
 use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::completion_target::targets::{
     Attempt, CallKind, DeploymentPick as _, call_target,
@@ -33,6 +33,8 @@ use crate::app::inference::router_completion::deadlines::{
     bounded_calls, ordinary_timeout, seconds,
 };
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
+use crate::app::inference::sdk_hooks::{SdkHooks, chat::GatewayContinuation};
+use betterlite_sdk::call_wrapper::error::plain_error;
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
 fn logged_proxy_request(request: &RequestMap) -> Json {
@@ -185,14 +187,41 @@ pub(super) fn apply_timeout(
     Ok(())
 }
 
+impl LoggedTarget {
+    pub(super) async fn routed(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        attempt: Attempt,
+    ) -> Result<CallOutcome, CallError> {
+        let deployment = self.picker.pick(&request)?;
+        if matches!(self.picker.leg, Leg::Blocking) {
+            return self
+                .picker
+                .dispatch(request, logging, attempt, deployment)
+                .await;
+        }
+        let hooks = SdkHooks::snapshot(&self.callbacks, &self.failure.proxy_logging)
+            .map_err(|error| plain_error(&error.to_string()))?;
+        let gateway = GatewayContinuation {
+            target: &self.picker,
+            hooks: &hooks,
+            deployment: &deployment,
+            logging,
+        };
+        let modified = gateway.pre_call(&request).await?;
+        gateway.send(modified, attempt).await
+    }
+}
+
 impl ChatTarget {
-    pub(super) async fn dispatch(
+    pub(in crate::app::inference) async fn dispatch(
         &self,
         mut request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
+        deployment: ChatDeployment,
     ) -> Result<CallOutcome, CallError> {
-        let deployment = self.pick(&request)?;
         let started = Instant::now();
         let calls = bounded_calls(self, &deployment, &request).await?;
         request.shift_remove(STARTUP_INDEX);

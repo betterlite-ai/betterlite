@@ -22,7 +22,6 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::state::ServerState;
 
-use super::cached::{Cached, cached_chat};
 use super::call_hooks::error::HookSetupError;
 use super::call_hooks::failure::{exception, exception_response};
 use super::call_hooks::{Hooked, RouteHooks};
@@ -30,7 +29,8 @@ use super::failed_call::pre_call_failed;
 use super::failure::{internal_failure, not_found_failure};
 use super::intake::{intake_failure, routed_deployment};
 use super::provider_fields::{REFUSED_KEYS, provider_body};
-use super::{CallContext, ChatRouteState, PreparedChat, Stepped, execute_chat, parsed_request};
+use super::sdk;
+use super::{CallContext, ChatRouteState, PreparedChat, Stepped, parsed_request};
 
 pub(super) struct StepRequest {
     pub(super) server: Arc<ServerState>,
@@ -187,10 +187,7 @@ async fn routed_chat(
     };
     // the client decorator reads the cache before the routed call and answers a hit without it
     let routed = prepared.routed(slot, call.started);
-    match Box::pin(cached_chat(state, routed, &deployment, call)).await {
-        Cached::Answered(response) => response,
-        Cached::Call(pending) => Box::pin(execute_chat(state, *pending, &deployment, call)).await,
-    }
+    Box::pin(sdk::attempt(state, routed, &deployment, call)).await
 }
 
 // the route's hooks and its failure exit, both ready before a stepped request's pre-call step runs

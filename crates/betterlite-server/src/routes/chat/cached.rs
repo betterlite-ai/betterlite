@@ -112,7 +112,9 @@ async fn chat_attempt(
 }
 
 // the replayed chunks as the provider's SSE frames, so the stream generator handles a hit like any provider stream
-fn replayed_frames(chunks: &[JsonObject]) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
+pub(super) fn replayed_frames(
+    chunks: &[JsonObject],
+) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
     let mut frames = Vec::with_capacity(chunks.len().saturating_add(1));
     for chunk in chunks {
         let Ok(encoded) = serde_json::to_vec(chunk) else {

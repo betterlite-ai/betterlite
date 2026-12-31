@@ -101,6 +101,7 @@ fn target(state: &ServerState) -> LoggedTarget {
     let seam = proxy_seam(state).unwrap();
     let exit = attempt_exit(state, &seam).unwrap();
     LoggedTarget {
+        callbacks: state.sdk_callbacks.clone(),
         failure: Arc::new(exit),
         picker: ChatTarget {
             client: Arc::new(Client::over_calls(state, seam.calls)),

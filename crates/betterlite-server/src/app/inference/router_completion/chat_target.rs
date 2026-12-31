@@ -32,6 +32,7 @@ use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
+use crate::state::sdk_callbacks::Slot;
 
 // acompletion's async attempt or completion's blocking one; both legs share the target's lookup and state step
 #[derive(Clone, Copy)]
@@ -49,6 +50,7 @@ pub(crate) struct ChatTarget {
 
 // Embeddings reuse the deployment picker without opening a chat failure exit.
 pub(super) struct LoggedTarget {
+    pub(super) callbacks: Slot,
     pub(super) picker: ChatTarget,
     pub(super) failure: Arc<FailureExit>,
 }
@@ -72,7 +74,7 @@ impl LoggedTarget {
             );
             record_attempt(handle, &request)?;
         }
-        let outcome = self.picker.dispatch(request, logging, attempt).await;
+        let outcome = self.routed(request, logging, attempt).await;
         if let (Some(handle), Err(error)) = (logging, &outcome) {
             let end = clock.now();
             let mut exception = exception_facts(error);
