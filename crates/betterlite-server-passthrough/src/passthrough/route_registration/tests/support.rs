@@ -85,7 +85,7 @@ pub(super) fn method_set(values: &[&str]) -> BTreeSet<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
-pub(super) fn register_with(
+pub(super) async fn register_with(
     routes: &SharedPassThroughRoutes,
     endpoints: &[PassThroughEndpoint],
     config_file_path: Option<&str>,
@@ -94,17 +94,20 @@ pub(super) fn register_with(
     let secrets = secrets();
     let environment = environment(pairs);
     initialize_pass_through_endpoints(routes, endpoints, config_file_path, &secrets, &environment)
+        .await
         .unwrap();
 }
 
-pub(super) fn registration_error(
+pub(super) async fn registration_error(
     routes: &SharedPassThroughRoutes,
     endpoints: &[PassThroughEndpoint],
     pairs: &[(&str, &str)],
 ) -> RouteRegistrationError {
     let secrets = secrets();
     let environment = environment(pairs);
-    initialize_pass_through_endpoints(routes, endpoints, None, &secrets, &environment).unwrap_err()
+    initialize_pass_through_endpoints(routes, endpoints, None, &secrets, &environment)
+        .await
+        .unwrap_err()
 }
 
 pub(super) fn registry_keys(routes: &SharedPassThroughRoutes) -> Vec<String> {

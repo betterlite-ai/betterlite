@@ -66,7 +66,9 @@ impl PassThroughInstaller for RouteInstaller {
             None,
             &self.secrets,
             &environment,
-        ) {
+        )
+        .await
+        {
             Ok(()) => Ok(()),
             Err(error) => {
                 log_registration_failure(&error);

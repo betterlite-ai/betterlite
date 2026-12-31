@@ -66,20 +66,23 @@ fn vertex_deployment(
     })
 }
 
-pub fn vertex_config_from(
+pub async fn vertex_config_from(
     config: Option<JsonObject>,
     environment: &BTreeMap<String, String>,
     lookup: &SecretLookup,
 ) -> Result<VertexPassThroughCredentials, CredentialError> {
     let Some(mut document) = config else {
         return Ok(VertexPassThroughCredentials {
-            vertex_project: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_PROJECT")?,
-            vertex_location: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_LOCATION")?,
+            vertex_project: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_PROJECT")
+                .await?,
+            vertex_location: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_LOCATION")
+                .await?,
             vertex_credentials: nonempty_secret(
                 lookup,
                 environment,
                 "DEFAULT_GOOGLE_APPLICATION_CREDENTIALS",
-            )?
+            )
+            .await?
             .map(Json::Text),
         });
     };
@@ -100,7 +103,9 @@ pub fn vertex_config_from(
         if !reference.starts_with("os.environ/") {
             continue;
         }
-        *value = nonempty_secret(lookup, environment, reference)?.map_or(Json::Null, Json::Text);
+        *value = nonempty_secret(lookup, environment, reference)
+            .await?
+            .map_or(Json::Null, Json::Text);
     }
     Ok(VertexPassThroughCredentials {
         vertex_project: json_text(document.get("vertex_project")).map(str::to_owned),
@@ -112,12 +117,12 @@ pub fn vertex_config_from(
     })
 }
 
-fn nonempty_secret(
+async fn nonempty_secret(
     lookup: &SecretLookup,
     environment: &BTreeMap<String, String>,
     name: &str,
 ) -> Result<Option<String>, CredentialError> {
-    let secret = lookup.get_secret_str(environment, name, None)?;
+    let secret = lookup.get_secret_str(environment, name, None).await?;
     Ok(secret
         .filter(|text| !text.expose_secret().is_empty())
         .map(|text| text.expose_secret().to_owned()))

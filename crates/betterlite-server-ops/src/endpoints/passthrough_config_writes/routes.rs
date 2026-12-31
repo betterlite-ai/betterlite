@@ -140,7 +140,7 @@ fn endpoint_index(
     Ok(None)
 }
 
-pub(super) fn resolve_headers<Store>(
+pub(super) async fn resolve_headers<Store>(
     state: &PassThroughWriteState<Store>,
     endpoint: &PassThroughGenericEndpoint,
 ) -> Result<Option<JsonObject>, PassthroughWriteError> {
@@ -150,6 +150,7 @@ pub(super) fn resolve_headers<Store>(
         state.environment.as_ref(),
         Some(&headers),
     )
+    .await
     .map_err(PassthroughWriteError::Registration)
 }
 
