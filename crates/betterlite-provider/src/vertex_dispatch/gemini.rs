@@ -1,8 +1,11 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::vertex_completion_dispatch::Resolution;
-use betterlite_http::{client_kind::ClientKind, proxy::ProxiedClient};
+use betterlite_http::client_kind::ClientKind;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexRejection,
 };
@@ -27,9 +30,12 @@ use uuid::Uuid;
 
 use crate::studio_dispatch::MODEL_PREFIX;
 
-use super::error::{envelope, warn_rejection};
+use super::body;
+use super::error::envelope;
 use super::execution::{read_failure, rejected};
-use super::{body, frames, options::mapped_options, runtime::VertexChatRuntime};
+use super::frames;
+use super::options::mapped_options;
+use super::runtime::VertexChatRuntime;
 
 // B1327's GeminiCall, given the composition's catalog, credentials, cache and counters
 pub(crate) async fn dispatch<Fetch>(
@@ -228,21 +234,9 @@ pub(super) fn stream_failure(error: GeminiStreamError) -> VertexChatFailure {
 fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
     match http {
         GeminiHttpError::Credentials { source } => {
-            warn_rejection(&source);
-            VertexChatFailure::Rejected {
-                status: 500,
-                kind: VertexRejection::Credentials,
-                message: source.to_string(),
-            }
+            rejected(500, VertexRejection::Credentials, &source)
         }
-        GeminiHttpError::Target { source } => {
-            warn_rejection(&source);
-            VertexChatFailure::Rejected {
-                status: 400,
-                kind: VertexRejection::Target,
-                message: source.to_string(),
-            }
-        }
+        GeminiHttpError::Target { source } => rejected(400, VertexRejection::Target, &source),
         GeminiHttpError::Flag { field } => {
             tracing::warn!(field, "the vertex dispatch rejected the call");
             VertexChatFailure::Rejected {
@@ -252,26 +246,15 @@ fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
             }
         }
         GeminiHttpError::Encode { source } => VertexChatFailure::Encode { source },
-        GeminiHttpError::Transport { source } => post_failure(source),
+        GeminiHttpError::Transport { source: post } => match post {
+            PostError::Timeout => VertexChatFailure::Timeout,
+            PostError::Send { source } => VertexChatFailure::Transport { source },
+            refused @ (PostError::Url(_)
+            | PostError::HeaderName { .. }
+            | PostError::HeaderValue { .. }) => rejected(400, VertexRejection::Refused, &refused),
+        },
         GeminiHttpError::Timeout(vertex) | GeminiHttpError::Provider(vertex) => {
             provider_failure(&vertex)
-        }
-    }
-}
-
-fn post_failure(cause: PostError) -> VertexChatFailure {
-    match cause {
-        PostError::Timeout => VertexChatFailure::Timeout,
-        PostError::Send { source } => VertexChatFailure::Transport { source },
-        refused @ (PostError::Url(_)
-        | PostError::HeaderName { .. }
-        | PostError::HeaderValue { .. }) => {
-            warn_rejection(&refused);
-            VertexChatFailure::Rejected {
-                status: 400,
-                kind: VertexRejection::Refused,
-                message: refused.to_string(),
-            }
         }
     }
 }
