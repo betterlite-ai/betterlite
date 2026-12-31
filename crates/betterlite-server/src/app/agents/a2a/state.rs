@@ -26,8 +26,8 @@ pub(crate) struct ServerA2a;
 
 impl A2aServices for ServerA2a {
     type Upstream = FramedMessages<A2aUpstream>;
-    type App = Backend<DatabricksAppAuth>;
-    type Hop = Backend<EntraHopAuth>;
+    type App = Backend;
+    type Hop = Backend;
     type Hooks = PerStreamHooks;
 }
 
@@ -38,18 +38,22 @@ pub(crate) fn route_state(
     let shared = &state.shared;
     let services = &state.jwt_team_authorization.agents;
     let runtime = Arc::new(a2a_runtime(state)?);
-    let logging = Arc::new(A2aLogging {
-        logging: Arc::clone(&shared.proxy_logging),
-    });
-    let (app_auth, hop_auth) = backend_auth(shared)?;
+    let access = Arc::clone(&services.access);
+    let logging = Arc::clone(&shared.proxy_logging);
+    let proxy = Arc::new(A2aLogging { logging });
+    let (app, hop) = backend_auth(shared)?;
     let generator = route_stream_generator(state, &runtime.counter);
+    let push_urls = push_urls(state);
+    let proxy_base_url = state.config.sections.proxy_base_url.proxy_base_url.clone();
     Ok(A2aRouteState {
         agents: Arc::new(services.access_groups.clone()),
-        access: Arc::new(A2aAccess {
-            access: Arc::clone(&services.access),
-        }),
+        access: Arc::new(A2aAccess { access }),
         pre_call: Arc::new(SetupDeadline {
             step: pre_call_step(state),
+            app,
+            hop,
+            hooks: Arc::clone(&generator.hooks),
+            urls: push_urls.clone(),
         }),
         send: Arc::new(A2aSend {
             runtime: Arc::clone(&runtime),
@@ -59,32 +63,29 @@ pub(crate) fn route_state(
             source: A2aUpstream { runtime },
             redactor: Arc::clone(&state.redactor),
         },
-        app_auth: Backend(app_auth),
-        hop_auth: Backend(hop_auth),
-        custom_urls: CustomUrls {
-            proxy_base_url: state.config.sections.proxy_base_url.proxy_base_url.clone(),
-        },
-        success: Arc::<A2aLogging>::clone(&logging),
-        failure: logging,
+        app_auth: Backend,
+        hop_auth: Backend,
+        custom_urls: CustomUrls { proxy_base_url },
+        success: Arc::<A2aLogging>::clone(&proxy),
+        failure: proxy,
         generator: Arc::new(generator),
-        push_urls: push_urls(state),
+        push_urls,
         version: env!("CARGO_PKG_VERSION").to_owned(),
         keepalive_seconds: keepalive_seconds(state),
     })
 }
 
 fn keepalive_seconds(state: &ServerState) -> Option<f64> {
-    let keepalive = &state
-        .config
-        .sections
-        .assistant_keepalive
-        // ast-grep-ignore: no-long-names - the field keeps the name of LiteLLM's litellm_settings key, declared in betterlite-config
-        .sse_keepalive_ping_interval_seconds;
+    let settings = &state.config.sections.assistant_keepalive;
+    // ast-grep-ignore: no-long-names - LiteLLM's configuration key
+    let keepalive = &settings.sse_keepalive_ping_interval_seconds;
     coerce_keepalive_interval(keepalive.as_ref()).map(|interval| interval.as_secs_f64())
 }
 
 // B141's adapters: the Databricks app OAuth token cache is the process's one, shared by every A2A call
-fn backend_auth(shared: &Shared) -> Result<(DatabricksAppAuth, EntraHopAuth), A2aStateError> {
+pub(super) fn backend_auth(
+    shared: &Shared,
+) -> Result<(DatabricksAppAuth, EntraHopAuth), A2aStateError> {
     let app_auth = DatabricksAppAuth::new(shared.http.clone(), shared.live_secrets.clone())
         .map_err(A2aStateError::BackendAuth)?;
     let hop_auth = EntraHopAuth {

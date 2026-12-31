@@ -23,8 +23,7 @@ use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use super::{
-    MASTER_KEY, Settlements, StreamBudget, drain_tasks, key, keyed_state, route_state, routes,
-    with_key_auth,
+    MASTER_KEY, Settlements, StreamBudget, drain_tasks, key, keyed_state, routes, with_key_auth,
 };
 use crate::app::agents::a2a::reservation::hold_for_stream;
 use crate::state::ServerState;
@@ -36,12 +35,11 @@ fn budget_route(
     event: Option<Result<&'static str, &'static str>>,
 ) -> Router {
     let budget = StreamBudget {
+        logging: Arc::clone(&state.shared.proxy_logging),
         settlement: Arc::<Settlements>::clone(settlements),
         releaser: Arc::<Settlements>::clone(settlements),
         tracker: state.shared.http.tracker.clone(),
     };
-    let built = route_state(state).unwrap();
-    let ports = (Arc::new(budget), Arc::clone(&built.generator.hooks));
     let handler = post(
         move |Extension(stream): Extension<StreamKey<UserAPIKeyAuth>>| async move {
             if media == MEDIA_TYPE {
@@ -58,7 +56,7 @@ fn budget_route(
     );
     let application = Router::new()
         .route(INVOKE_PATH, handler)
-        .route_layer(from_fn_with_state(ports, hold_for_stream));
+        .route_layer(from_fn_with_state(Arc::new(budget), hold_for_stream));
     with_key_auth(application, state)
 }
 

@@ -25,6 +25,7 @@ use crate::state::ServerState;
 #[must_use]
 pub fn routes(state: &Arc<ServerState>) -> Router {
     let budget = StreamBudget {
+        logging: Arc::clone(&state.shared.proxy_logging),
         settlement: state.shared.budget.settlement(),
         releaser: state.shared.budget.releaser(),
         tracker: state.shared.http.tracker.clone(),
@@ -34,10 +35,8 @@ pub fn routes(state: &Arc<ServerState>) -> Router {
 
 fn routes_with_budget(state: &Arc<ServerState>, budget: StreamBudget) -> Router {
     match route_state(state) {
-        Ok(built) => {
-            let streams = (Arc::new(budget), Arc::clone(&built.generator.hooks));
-            a2a_routes::routes(built).route_layer(from_fn_with_state(streams, hold_for_stream))
-        }
+        Ok(built) => a2a_routes::routes(built)
+            .route_layer(from_fn_with_state(Arc::new(budget), hold_for_stream)),
         Err(error) => {
             tracing::error!(%error, "cannot build the A2A agent routes");
             Router::new()
