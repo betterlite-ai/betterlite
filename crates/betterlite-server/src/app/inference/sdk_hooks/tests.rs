@@ -36,6 +36,7 @@ use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 use crate::state::sdk_callbacks::tests::entry;
 
 mod chat;
+mod direct;
 mod responses;
 mod routed;
 

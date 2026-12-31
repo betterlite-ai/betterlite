@@ -107,8 +107,7 @@ async fn messages_registry_only_agent(#[case] stream: bool, #[case] system: &str
         .agents
         .registry
         .register_agent(agent_row(upstream.address));
-    let body =
-        r#"{"model":"a2a/support","messages":[{"role":"user","content":"hello"}],"max_tokens":12}"#;
+    let body = r#"{"model":"a2a/support","messages":[{"role":"user","content":"hello"},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"calculate","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"42"}]}],"max_tokens":12}"#;
     let asked = body.replacen(
         '{',
         &format!(r#"{{"stream":{stream},"system":{system},"#),
@@ -131,6 +130,7 @@ async fn messages_registry_only_agent(#[case] stream: bool, #[case] system: &str
     assert!(sent.body.contains("message/send"));
     assert!(sent.head.contains("Bearer sk-registry"));
     assert!(sent.head.contains("x-agent: support"));
+    assert!(sent.body.contains("tool: 42"), "{}", sent.body);
     assert!(
         sent.body.contains("system: guide the answer\\nuser: hello"),
         "{}",

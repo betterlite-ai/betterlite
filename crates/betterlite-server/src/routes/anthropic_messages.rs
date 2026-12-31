@@ -104,7 +104,7 @@ fn advisor_policy(state: &ServerState) -> (AdvisorSettings, UrlValidator<SystemR
     (AdvisorSettings::from_config(&state.config), validator)
 }
 
-fn dispatch_and_routing(
+pub(crate) fn dispatch_and_routing(
     state: &Arc<ServerState>,
 ) -> (Arc<dyn MessagesDispatch>, Option<Arc<dyn MessagesRouting>>) {
     // The advisor loop calls back into these two ports, so each slot holds a weak reference.

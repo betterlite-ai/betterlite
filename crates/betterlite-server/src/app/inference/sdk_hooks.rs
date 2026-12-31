@@ -32,8 +32,8 @@ pub struct SdkHooks {
 
 impl SdkHooks {
     pub fn snapshot(callbacks: &Slot, logging: &ProxyLogging) -> Result<Self, SdkCallbackError> {
-        if continuation::prepared() {
-            return Ok(Self::default());
+        if let Some(hooks) = entry::inherited() {
+            return Ok(hooks);
         }
         let list = callbacks.snapshot()?;
         let mut deployment = list.deployment_hooks();

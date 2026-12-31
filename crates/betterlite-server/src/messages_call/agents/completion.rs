@@ -1,13 +1,20 @@
 use std::{collections::BTreeMap, sync::Arc};
 
+use crate::app::inference::sdk_hooks::continuation::streamed;
+use crate::messages_call::outcome::MessagesOutcome;
+use crate::shared_ports::secrets::azure::EntraTokens;
+use crate::state::ServerState;
 use async_trait::async_trait;
+use betterlite_azure::credentials::source::CallableTokenProvider;
+use betterlite_core::api::messages_chat_content::{
+    ChatTarget, error::ChatContentError, translate_messages,
+};
 use betterlite_core::api::messages_chat_options::system::insert_system_message;
 use betterlite_core::api::messages_chat_output::error::ChatOutputError;
 use betterlite_core::api::messages_chat_output::response::response_message;
 use betterlite_core::api::messages_fake_stream::{MessagesFakeStream, MessagesFakeStreamError};
-use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult as Answer;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
-use betterlite_foundry::chat::sources::NoSources;
+use betterlite_core::shadow_requests::surfaces::environment::NoCapabilities;
 use betterlite_foundry::credentials::agent::{
     AgentSecrets, AgentTokenRequest, get_azure_ai_agent_entra_token,
 };
@@ -27,7 +34,6 @@ use betterlite_provider::a2a_chat::{
     request::{get_complete_url, transform_request, validate_environment},
 };
 use betterlite_provider::ollama_chat::ids::RandomIds;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_tokenizer::count::error::CountError;
 use http::{HeaderMap, Method};
 use secrecy::SecretString;
@@ -37,6 +43,9 @@ use tokio::{runtime::Handle, task::JoinError};
 use url::Url;
 
 use super::AgentRoute;
+
+mod azure;
+mod tests;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum AgentError {
@@ -59,6 +68,8 @@ pub(super) enum AgentError {
     #[error("the A2A agent returned an invalid reply")]
     Reply(#[from] A2aError),
     #[error(transparent)]
+    Input(#[from] ChatContentError),
+    #[error(transparent)]
     Output(#[from] ChatOutputError),
     #[error(transparent)]
     Stream(#[from] MessagesFakeStreamError),
@@ -73,7 +84,8 @@ struct Request {
 }
 struct Authorized {
     agent: RegisteredA2aAgent,
-    secrets: Arc<SecretLookup>,
+    server: Arc<ServerState>,
+    provider: fn(EntraTokens) -> Arc<dyn CallableTokenProvider>,
     environment: BTreeMap<String, String>,
 }
 impl A2aAgentLookup for Authorized {
@@ -86,8 +98,8 @@ impl EntraResolver for Authorized {
         let request = AgentTokenRequest {
             params,
             environment: &self.environment,
-            secrets: &self.secrets,
-            sources: &NoSources,
+            secrets: &self.server.shared.live_secrets.lookup,
+            sources: self,
         };
         get_azure_ai_agent_entra_token(&request, &AgentSecrets::resolve(&request)?)
     }
@@ -119,18 +131,26 @@ pub(super) async fn complete(
     route: &AgentRoute,
     params: Option<&RegisteredA2aAgent>,
     data: Object,
-) -> Result<Answer, AgentError> {
-    let mut request: Request = transcode(&data)?;
-    insert_system_message(&mut request.messages, &transcode(&data)?);
-    let messages: Vec<Message> = transcode(&request.messages)?;
+) -> Result<MessagesOutcome, AgentError> {
+    let request: Request = transcode(&data)?;
+    let target = ChatTarget {
+        model: Some(&request.model),
+        custom_llm_provider: Some("a2a"),
+    };
+    let mut translated =
+        translate_messages(&request.messages, &target, false, &mut NoCapabilities).await?;
+    insert_system_message(&mut translated, &transcode(&data)?);
+    let messages: Vec<Message> = transcode(&translated)?;
     let (url, headers) = environment(route, params, request.model.clone()).await?;
     let reply = send(route, &request.model, &messages, url, headers).await?;
     let answer = response_message(&transcode(&reply)?, None, None)?;
-    let body = transcode(&answer)?;
     if request.stream {
-        return Ok(Answer::Stream(Box::new(MessagesFakeStream::new(&body)?)));
+        return Ok(streamed(MessagesFakeStream::new(&transcode(&answer)?)?));
     }
-    Ok(Answer::Response(body))
+    Ok(MessagesOutcome::Message {
+        body: transcode(&answer)?,
+        hidden: Object::new(),
+    })
 }
 async fn environment(
     route: &AgentRoute,
@@ -141,7 +161,8 @@ async fn environment(
     let resolver = Authorized {
         agent: params.cloned().ok_or(A2aFailure::MissingApiBase)?,
         environment: secrets.environment.lock().await.clone(),
-        secrets: Arc::clone(&secrets.lookup),
+        server: Arc::clone(&route.server),
+        provider: |tokens| Arc::new(tokens),
     };
     let settings = Handle::current()
         .spawn_blocking(move || {

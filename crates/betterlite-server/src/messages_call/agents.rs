@@ -4,7 +4,7 @@ use betterlite_provider::a2a_chat::registry::RegisteredA2aAgent;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use self::completion::AgentError;
-use crate::app::inference::sdk_hooks::continuation::{Direct, DirectResult, returned};
+use crate::app::inference::sdk_hooks::continuation::{Direct, DirectResult};
 use crate::state::ServerState;
 use betterlite_a2a::version_convert::JsonObject;
 use betterlite_auth::agent_access::allowed::is_agent_allowed;
@@ -91,15 +91,16 @@ impl MessagesDispatch for AgentBridge<'_> {
         data: JsonMap,
         _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> DirectResult {
-        let result = completion::complete(self.route, self.params.get(), data).await;
-        let answer = match result {
-            Ok(value) => value,
-            Err(error @ AgentError::Refused(code)) => {
-                return Err(refused(code, &error.to_string()));
-            }
-            Err(error) => return Err(refused(502, &error.to_string())),
-        };
-        returned(answer, JsonMap::new())
+        completion::complete(self.route, self.params.get(), data)
+            .await
+            .map_err(|error| {
+                let code = if let AgentError::Refused(status) = &error {
+                    *status
+                } else {
+                    502
+                };
+                refused(code, &error.to_string())
+            })
     }
 }
 fn refused(status: u16, message: &str) -> MessagesCallError {

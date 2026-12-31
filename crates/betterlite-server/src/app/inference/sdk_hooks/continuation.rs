@@ -1,8 +1,7 @@
+use super::entry::EntryResult;
 use async_trait::async_trait;
 use betterlite_context::agentic_loop_plan::FollowupMessage;
-use betterlite_core::api::messages_native_execute::entry::{
-    MessagesEntryResult as Answer, MessagesExecuteStream,
-};
+use betterlite_core::api::messages_fake_stream::MessagesFakeStream;
 use betterlite_core::api::messages_options::requested_optional_params;
 use betterlite_core::api::responses_agentic_execution::{
     AgenticResult, LoggingView,
@@ -24,25 +23,20 @@ use betterlite_sdk::router_call_contract::{
 };
 use bytes::Bytes;
 use futures_util::stream::{self, StreamExt as _};
-use opentelemetry::{Context, context::FutureExt as _};
 use serde_json::value::RawValue;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{SdkHooks, entry, messages, routed};
 use crate::app::inference::google_sdk_call::{converted, executors::SourceStream};
-use crate::app::inference::router_routing::failure::{
-    class_failure, generic_failure, stream_failure,
-};
+use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::shared_stream::call::SharedSource;
-use crate::sse_data_generator::types::ItemStream;
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 pub(crate) type DirectResult = Result<MessagesOutcome, MessagesCallError>;
-type LoopResult = Result<Option<Answer>, GenericError>;
+type LoopResult = Result<Option<MessagesOutcome>, GenericError>;
 enum Follow<'a> {
     Routed(&'a ServerState, &'a dyn Executor, &'a GenericRequest),
     Direct(&'a Direct<'a>),
@@ -57,8 +51,16 @@ pub(super) async fn invoke(
     executor: &dyn Executor,
     mut request: GenericRequest,
 ) -> Result<GenericOutcome, GenericError> {
-    if let Some(answer) = entry::prepare(hooks, state, &mut request.args).await? {
-        return Ok(routed_answer(answer));
+    if !(hooks.pre_request.is_empty() && hooks.search.is_empty())
+        && let EntryResult::Returned(answer) = entry::run(hooks, state, &mut request.args, None)
+            .await
+            .map_err(|error| {
+                let message = error.to_string();
+                messages::status_class(error.status(), &message)
+                    .unwrap_or_else(|| plain_error(&message))
+            })?
+    {
+        return routed_answer(answer);
     }
     let input = with_args(&request, request.args.clone());
     let sent = executor.call(input).await?;
@@ -67,7 +69,7 @@ pub(super) async fn invoke(
     };
     let port = Follow::Routed(state, executor, &request);
     let answer = Loop { port, hooks }.run(&request.args, body).await?;
-    Ok(answer.map_or(sent, routed_answer))
+    answer.map_or(Ok(sent), routed_answer)
 }
 fn with_args(source: &GenericRequest, args: RequestMap) -> GenericRequest {
     GenericRequest {
@@ -77,15 +79,14 @@ fn with_args(source: &GenericRequest, args: RequestMap) -> GenericRequest {
         caller: source.caller.clone(),
     }
 }
-fn routed_answer(answer: Answer) -> GenericOutcome {
-    match answer {
-        Answer::Response(value) => GenericOutcome::Json(value),
-        Answer::None => GenericOutcome::Json(Json::Null),
-        Answer::Stream(stream) => GenericOutcome::Stream(Box::new(SourceStream {
-            items: frames(stream),
+fn routed_answer(answer: MessagesOutcome) -> Result<GenericOutcome, GenericError> {
+    Ok(match answer {
+        MessagesOutcome::Message { body, .. } => GenericOutcome::Json(converted(body)?),
+        MessagesOutcome::Stream { source, .. } => GenericOutcome::Stream(Box::new(SourceStream {
+            items: source.items,
             hidden: HiddenParams::new(),
         })),
-    }
+    })
 }
 impl Loop<'_> {
     async fn run(&self, args: &RequestMap, body: &Json) -> LoopResult {
@@ -127,8 +128,11 @@ impl Loop<'_> {
             .await
             .map_err(|error| plain_error(&error.to_string()))?;
         Ok(match result {
-            Some(AgenticResult::Response(raw)) => Some(Answer::Response(converted(raw)?)),
-            Some(AgenticResult::Stream(events)) => Some(Answer::Stream(Box::new(events))),
+            Some(AgenticResult::Response(raw)) => Some(MessagesOutcome::Message {
+                body: converted(raw)?,
+                hidden: Object::new(),
+            }),
+            Some(AgenticResult::Stream(events)) => Some(streamed(events)),
             None => None,
         })
     }
@@ -175,15 +179,6 @@ impl ContinuationExecutor for Loop<'_> {
         Err(GenericError::from(plain_error("expected a Messages reply")))
     }
 }
-// Only the inner native dispatcher consumes this flag. Advisor subcalls run their own hooks.
-struct Prepared(AtomicBool);
-
-pub(super) fn prepared() -> bool {
-    Context::current()
-        .get::<Prepared>()
-        .is_some_and(|flag| flag.0.swap(false, Ordering::Relaxed))
-}
-
 pub(crate) struct Direct<'a> {
     pub(crate) state: &'a ServerState,
     pub(crate) dispatch: &'a dyn MessagesDispatch,
@@ -204,16 +199,15 @@ impl Direct<'_> {
         messages::settle(hooks, &request, sent).await
     }
     async fn invoke(&self, hooks: &SdkHooks, mut args: RequestMap) -> DirectResult {
-        if let Some(answer) = entry::prepare(hooks, self.state, &mut args)
-            .await
-            .map_err(generic_failure)?
-        {
-            return returned(answer, Object::new());
-        }
-        let data = converted(&args).map_err(|class| class_failure(&class))?;
-        let call = self.dispatch.dispatch(data, self.logging.clone());
-        let context = Context::current_with_value(Prepared(AtomicBool::new(true)));
-        let sent = call.with_context(context).await?;
+        let agent = text(&args, "model").is_some_and(|model| model.starts_with("a2a/"));
+        let sent = match entry::run(hooks, self.state, &mut args, (!agent).then_some(self)).await? {
+            EntryResult::Returned(outcome) => return Ok(outcome),
+            EntryResult::Native(outcome) => outcome,
+            EntryResult::Prepared => {
+                let data = converted(&args).map_err(|class| class_failure(&class))?;
+                self.dispatch.dispatch(data, self.logging.clone()).await?
+            }
+        };
         let MessagesOutcome::Message { body, hidden } = sent else {
             return Ok(sent);
         };
@@ -223,36 +217,24 @@ impl Direct<'_> {
             .run(&args, &response)
             .await
             .map_err(generic_failure)?;
-        match answer {
-            Some(value) => returned(value, hidden),
-            None => Ok(MessagesOutcome::Message { body, hidden }),
-        }
+        let Some(mut reply) = answer else {
+            return Ok(MessagesOutcome::Message { body, hidden });
+        };
+        *reply.hidden_mut() = hidden;
+        Ok(reply)
     }
 }
-pub(crate) fn returned(answer: Answer, hidden: Object) -> DirectResult {
-    match answer {
-        Answer::Response(value) => Ok(MessagesOutcome::Message {
-            body: converted(value).map_err(|class| class_failure(&class))?,
-            hidden,
-        }),
-        Answer::None => Err(class_failure(&plain_error("empty Messages result"))),
-        Answer::Stream(events) => Ok(MessagesOutcome::Stream {
-            source: SharedSource {
-                items: frames(events),
-                snapshot: None,
-                buffered: None,
-            },
-            hidden,
-        }),
+pub(crate) fn streamed(events: MessagesFakeStream) -> MessagesOutcome {
+    let items = stream::iter(events)
+        .map(|frame| Ok(StreamItem::Bytes(Bytes::from(frame))))
+        .boxed();
+    let source = SharedSource {
+        items,
+        snapshot: None,
+        buffered: None,
+    };
+    MessagesOutcome::Stream {
+        source,
+        hidden: Object::new(),
     }
-}
-fn frames(events: Box<dyn MessagesExecuteStream>) -> ItemStream {
-    stream::try_unfold(events, |mut reader| async move {
-        let frame = reader
-            .next_chunk()
-            .await
-            .map_err(|error| stream_failure(error.to_string()))?;
-        Ok(frame.map(|bytes| (StreamItem::Bytes(Bytes::from(bytes)), reader)))
-    })
-    .boxed()
 }
