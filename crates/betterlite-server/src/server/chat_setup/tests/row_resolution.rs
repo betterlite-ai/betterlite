@@ -235,7 +235,7 @@ async fn fixed_row_rechecks_the_merged_provider(
     #[case] provider: Option<&str>,
     #[case] deployment: Option<&str>,
 ) {
-    let change = provider.map(|name| ("custom_llm_provider", name));
+    let change = provider.map(|name| ("custom_llm_provider", Json::Text(name.to_owned())));
     let params = format!("model: {backend}, api_key: trusted");
     let (sent, _) = fixed_row_sent(&params, startup, reload, change).await;
     let line = sent.line;
@@ -256,32 +256,45 @@ async fn caller_overrides_a_renamed_bare_row(
     #[case] provider: &str,
     #[case] startup: &str,
 ) {
-    let params = format!("model: {model}, custom_llm_provider: {provider}, api_key: trusted");
-    let change = Some(("custom_llm_provider", "openai"));
+    let params = format!("model: {model}, custom_llm_provider: {provider}");
+    let change = Some(("custom_llm_provider", Json::Text("openai".to_owned())));
     let (sent, selected) = fixed_row_sent(&params, startup, false, change).await;
     assert_eq!(selected.as_deref(), Some("openai"));
     assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
     assert!(
         sent.head
             .to_ascii_lowercase()
-            .contains("authorization: bearer trusted")
+            .contains("authorization: bearer openai-key")
     );
     assert!(sent.body.contains(&format!(r#""model":"{model}""#)));
 }
 
+#[rstest]
+#[case::renamed("azure_ai/gpt-4o", "production")]
+#[case::prefixed_id("azure/gpt-4o", "azure_ai/gpt-4.1")]
+#[case::plain_id("azure/gpt-4o", "production")]
 #[tokio::test]
-async fn deployment_id_replaces_a_renamed_fixed_model() {
-    let change = Some(("deployment_id", "production"));
-    let (sent, selected) = fixed_row_sent(
-        "model: azure_ai/gpt-4o, api_key: trusted",
-        "azure",
-        false,
-        change,
-    )
-    .await;
+async fn deployment_id_replaces_the_fixed_model(#[case] backend: &str, #[case] id: &str) {
+    let row = format!("model: {backend}, api_key: trusted");
+    let change = Some(("deployment_id", Json::Text(id.to_owned())));
+    let (sent, selected) = fixed_row_sent(&row, "azure", false, change).await;
     assert_eq!(selected.as_deref(), Some("azure"));
-    let expected = "POST /openai/deployments/production/chat/completions";
+    let expected = format!("POST /openai/deployments/{id}/chat/completions");
+    assert!(sent.line.starts_with(&expected), "{}", sent.line);
+    assert_eq!(params(&sent.body)["model"], Json::Text(id.to_owned()));
+}
+
+#[tokio::test]
+async fn azure_flag_overrides_a_fixed_openai_row() {
+    let change = Some(("azure", Json::Bool(true)));
+    let row = "model: openai/gpt-4o, api_key: trusted";
+    let (sent, _) = fixed_row_sent(row, "openai", false, change).await;
+    let expected = "POST /openai/deployments/openai/gpt-4o/chat/completions";
     assert!(sent.line.starts_with(expected), "{}", sent.line);
+    assert_eq!(
+        params(&sent.body)["model"],
+        Json::Text("openai/gpt-4o".to_owned())
+    );
 }
 
 #[rstest]
@@ -293,7 +306,7 @@ async fn bare_row_uses_the_selected_providers_key(
     #[case] key: &str,
 ) {
     let params = "model: gpt-4o, custom_llm_provider: azure_ai";
-    let change = provider.map(|name| ("custom_llm_provider", name));
+    let change = provider.map(|name| ("custom_llm_provider", Json::Text(name.to_owned())));
     let (sent, _) = fixed_row_sent(params, "azure", false, change).await;
     let expected = "POST /openai/deployments/gpt-4o/chat/completions";
     assert!(sent.line.starts_with(expected), "{}", sent.line);
@@ -308,7 +321,7 @@ async fn fixed_row_sent(
     params: &str,
     startup: &str,
     reload: bool,
-    change: Option<(&str, &str)>,
+    change: Option<(&str, Json)>,
 ) -> (Request, Option<String>) {
     let headers = [("content-type", "application/json")];
     let upstream = serve(reply("200 OK", &headers, ANSWER), Duration::ZERO).unwrap();
@@ -319,7 +332,11 @@ model_list:
     litellm_params: {{{params}, api_base: 'http://{}'}}",
         upstream.address
     );
-    let env = BTreeMap::from([(String::from("AZURE_AI_API_KEY"), String::from("ai-key"))]);
+    let env = BTreeMap::from([
+        ("AZURE_AI_API_KEY".to_owned(), "ai-key".to_owned()),
+        ("AI21_API_KEY".to_owned(), "ai21-key".to_owned()),
+        ("OPENAI_API_KEY".to_owned(), "openai-key".to_owned()),
+    ]);
     let state = state_from(&source, &env);
     assert_eq!(Dispatch::slug(&state.executor.deployments[0]), startup);
     assert!(install_router(&state, false));
@@ -330,7 +347,7 @@ model_list:
     }
     let mut request = chat_request();
     if let Some((field, value)) = change {
-        request.insert(field.to_owned(), Json::Text(value.to_owned()));
+        request.insert(field.to_owned(), value);
     }
     let handle = logging(0.0);
     router

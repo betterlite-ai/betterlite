@@ -312,6 +312,7 @@ async fn wildcard_backend_uses_the_captured_provider() {
     assert!(azure.line.starts_with(path), "{}", azure.line);
     let (ai21, provider) = startup_sent("alias/*", "*", "alias/ai21/jamba-1.5-mini").await;
     assert_eq!(provider.as_deref(), Some("ai21_chat"));
+    assert!(ai21.head.to_ascii_lowercase().contains("bearer ai21-key"));
     assert!(ai21.body.contains(r#""model":"jamba-1.5-mini""#));
 }
 
@@ -319,6 +320,7 @@ async fn wildcard_backend_uses_the_captured_provider() {
 async fn excess_captures_replace_the_implicit_provider() {
     let (sent, provider) = startup_sent("openai/*-*", "azure_ai/*", "openai/gpt-4o").await;
     assert_eq!(provider.as_deref(), Some("openai"));
+    assert!(sent.head.to_ascii_lowercase().contains("bearer openai-key"));
     assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
     assert!(sent.body.contains(r#""model":"gpt-4o""#));
 }
@@ -327,6 +329,7 @@ async fn excess_captures_replace_the_implicit_provider() {
 async fn excess_captures_preserve_the_inferred_ai21_chat_provider() {
     let (sent, provider) = startup_sent("jamba-*-*", "ai21/*", "jamba-1.5-mini").await;
     assert_eq!(provider.as_deref(), Some("ai21_chat"));
+    assert!(sent.head.to_ascii_lowercase().contains("bearer ai21-key"));
     assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
     assert!(sent.body.contains(r#""model":"jamba-1.5-mini""#));
 }
@@ -348,10 +351,15 @@ async fn startup_sent(group: &str, row: &str, requested: &str) -> (Request, Opti
         "litellm_settings: {{api_version: '2024-06-01'}}
 model_list:
   - model_name: '{group}'
-    litellm_params: {{model: '{row}', ssl_verify: false, api_base: 'http://{}', api_key: trusted}}",
+    litellm_params: {{model: '{row}', ssl_verify: false, api_base: 'http://{}'}}",
         upstream.address
     );
-    let state = state_from(&source, &BTreeMap::new());
+    let env = BTreeMap::from([
+        ("AZURE_AI_API_KEY".to_owned(), "azure-ai-key".to_owned()),
+        ("AI21_API_KEY".to_owned(), "ai21-key".to_owned()),
+        ("OPENAI_API_KEY".to_owned(), "openai-key".to_owned()),
+    ]);
+    let state = state_from(&source, &env);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let handle = logging(0.0);
