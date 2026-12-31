@@ -129,25 +129,13 @@ fn call_request(
     deployment: &Deployment,
 ) -> Result<call::Request, OperationError> {
     match request.kind() {
-        RequestKind::Chat(chat) => live_chat_call(chat, deployment, false),
-        RequestKind::Stream(chat) => live_chat_call(chat, deployment, true),
+        RequestKind::Chat(chat) => chat_call(chat, deployment, false, None),
+        RequestKind::Stream(chat) => chat_call(chat, deployment, true, None),
         RequestKind::Embedding(embedding) => Ok(call::Request::Embedding(Box::new(
             embedding_call(embedding, deployment)?,
         ))),
         RequestKind::Other => Err(reply::unsupported()),
     }
-}
-fn live_chat_call(
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    stream: bool,
-) -> Result<call::Request, OperationError> {
-    let Some(runtime) = deployment.anthropic.as_deref() else {
-        return chat_call(chat, deployment, stream, None);
-    };
-    let snapshot = runtime.catalog_store.load();
-    let catalog = Capabilities::live(&snapshot, &runtime.catalog_keys);
-    chat_call(chat, deployment, stream, Some(catalog))
 }
 fn supported(config: &Reasoning<'_>, model: &str) -> Vec<&'static str> {
     let mut flags = &config.flags;
@@ -197,7 +185,16 @@ fn chat_options(
     overrides::validation_fields(&mut fields.params);
     let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
     let model = base.as_deref().unwrap_or(target);
-    let reasoning = flags.and_then(|catalog| Reasoning::azure(model, catalog));
+    let live = deployment
+        .anthropic
+        .as_ref()
+        .filter(|_| flags.is_none())
+        .map(|runtime| (runtime.catalog_store.load(), &runtime.catalog_keys));
+    let catalog = flags.or_else(|| {
+        live.as_ref()
+            .map(|(snapshot, keys)| Capabilities::live(snapshot, keys))
+    });
+    let reasoning = catalog.and_then(|capabilities| Reasoning::azure(model, capabilities));
     let names = reasoning.as_ref().map_or_else(
         || SUPPORTED_OPENAI_PARAMS.to_vec(),
         |config| supported(config, model),
