@@ -6,7 +6,4 @@ deviations:
   - what: The Watsonx route reads WATSONX_API_BASE, WATSONX_URL, WX_URL, WML_URL, WATSONX_TOKEN, WATSONX_ZENAPIKEY, the IAM key names and WATSONX_IAM_URL once, from the process environment at mount. LiteLLM reads each through get_secret_str on every call, so a value held in a secret manager or changed later is read there and not here.
     why: B3627's VgwRouteDeps takes one WatsonxAuth built with a fixed WatsonxEnvironment, and the mount builds its deps once; a per-request read needs that struct changed, outside this task's scope.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/common_utils.py#L225-L274
-  - what: A method none of the three routes lists, such as TRACE, answers 405 with an Allow header of GET,HEAD,POST,PUT,DELETE,PATCH. Starlette's Allow names only the five listed methods. A HEAD request answers 405 with Allow GET, POST, PUT, DELETE, PATCH, as LiteLLM's does.
-    why: axum writes the Allow header of its own method mismatch from the methods the route serves, and get() serves HEAD too; the status and the Method Not Allowed body are LiteLLM's.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L481-L484
 kept_bugs: []

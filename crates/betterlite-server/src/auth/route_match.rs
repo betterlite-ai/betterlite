@@ -9,6 +9,7 @@ use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
+use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -90,6 +91,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     if let Some(response) = search_method_error(&route, request.method())
         .or_else(|| credential_routes::method_error(&route, request.method()))
+        .or_else(|| vgw::method_error(&request))
     {
         return response;
     }
