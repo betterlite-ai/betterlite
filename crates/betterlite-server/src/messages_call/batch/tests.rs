@@ -9,9 +9,9 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
 use super::{BatchAnswer, BatchAnswers, BatchOutcome, BatchRouting, call_batch};
+use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::steps::CallStepError;
-use crate::messages_call::MessagesCallError;
 use crate::messages_call::tests::{object, text};
 
 #[derive(Default)]

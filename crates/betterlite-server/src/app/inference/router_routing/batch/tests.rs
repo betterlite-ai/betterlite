@@ -172,25 +172,21 @@ async fn a_list_call_answers_in_model_order_with_a_failed_object_for_an_unknown_
     let BatchAnswer::Failed(fields) = failed else {
         panic!("the unknown group keeps its failure in its slot");
     };
-    assert_eq!(fields.get("status_code"), Some(&JsonValue::from(400_u16)));
-    assert_eq!(fields.get("llm_provider"), Some(&JsonValue::from("")));
-    assert_eq!(fields.get("model"), Some(&JsonValue::from("nope")));
-    let nulls = [
-        "litellm_debug_info",
-        "max_retries",
-        "num_retries",
-        "body",
-        "code",
-        "param",
-        "type",
-        "request_id",
-    ];
-    for name in nulls {
-        assert_eq!(fields.get(name), Some(&JsonValue::Null), "{name}");
-    }
-    for name in ["response", "request", "failed_deployment_id"] {
-        assert!(!fields.contains_key(name), "{name}");
-    }
+    let mut attributes = fields.clone();
+    let message = attributes.remove("message");
+    assert!(
+        message
+            .as_ref()
+            .and_then(JsonValue::as_str)
+            .is_some_and(|text| text.contains("model=nope")),
+        "{message:?}"
+    );
+    // vars() of the router's BadRequestError, without httpx's response and request
+    let expected = r#"{"status_code":400,"model":"nope","llm_provider":"","litellm_debug_info":null,"max_retries":null,"num_retries":null,"body":null,"code":null,"request_id":null,"param":null,"type":null}"#;
+    assert_eq!(
+        attributes,
+        serde_json::from_str::<JsonMap>(expected).unwrap()
+    );
     assert_eq!(
         answered_message(answered).get("id"),
         Some(&JsonValue::from("chatcmpl-oracle"))
@@ -216,16 +212,17 @@ async fn a_list_of_message_lists_answers_one_list_per_message_list() {
     let BatchAnswers::Grouped(groups) = answers else {
         panic!("a list of message lists answers one list per message list");
     };
-    assert_eq!(groups.len(), 2);
-    for group in &groups {
-        let [only] = group.as_slice() else {
-            panic!("one model answers one item per list");
-        };
-        assert_eq!(
-            answered_message(only).get("object"),
-            Some(&JsonValue::from("chat.completion"))
-        );
-    }
+    let objects: Vec<Vec<Option<&JsonValue>>> = groups
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .map(|item| answered_message(item).get("object"))
+                .collect()
+        })
+        .collect();
+    let chat = JsonValue::from("chat.completion");
+    assert_eq!(objects, vec![vec![Some(&chat)], vec![Some(&chat)]]);
     assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 

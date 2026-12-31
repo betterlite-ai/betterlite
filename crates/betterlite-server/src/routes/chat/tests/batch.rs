@@ -11,7 +11,6 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
@@ -85,21 +84,24 @@ async fn a_comma_model_answers_the_json_list_of_every_model() {
     let JsonValue::Array(items) = &got.body else {
         panic!("a list answer, got {}", got.body);
     };
-    assert_eq!(items.len(), 2);
-    for item in items {
-        assert_eq!(item["model"], "oracle-model");
-        assert!(item.get("_hidden_params").is_none(), "{item}");
-        for name in ["system_fingerprint", "moderation", "service_tier"] {
-            assert_eq!(item.get(name), Some(&JsonValue::Null), "{name}");
-        }
-        assert_eq!(
-            item["usage"].get("prompt_tokens_details"),
-            Some(&JsonValue::Null)
-        );
-        let message = &item["choices"][0]["message"];
-        assert_eq!(message["content"], "Hello!");
-        assert_eq!(message.get("tool_calls"), Some(&JsonValue::Null));
-    }
+    let [first, second] = items.as_slice() else {
+        panic!("two models answer two items, got {}", items.len());
+    };
+    // both groups run the same deployment on the same answer
+    assert_eq!(first, second);
+    assert_eq!(first["model"], "oracle-model");
+    assert!(first.get("_hidden_params").is_none(), "{first}");
+    let message = &first["choices"][0]["message"];
+    assert_eq!(message["content"], "Hello!");
+    let dumped = [
+        first.get("system_fingerprint"),
+        first.get("moderation"),
+        first.get("service_tier"),
+        first["usage"].get("prompt_tokens_details"),
+        message.get("tool_calls"),
+    ];
+    let null = JsonValue::Null;
+    assert_eq!(dumped, [Some(&null); 5], "{first}");
     assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
@@ -127,14 +129,14 @@ async fn a_list_of_message_lists_answers_one_list_each_with_the_failed_model_in_
     let lists = r#"{"model":"alpha,nope","messages":[[{"role":"user","content":"hi"}],[{"role":"user","content":"yo"}]]}"#;
     let got = answered(app, lists).await;
     assert_eq!(got.status, StatusCode::OK, "{}", got.text);
-    for index in 0_usize..2_usize {
-        let group = &got.body[index];
-        assert_eq!(group[0]["object"], "chat.completion", "{group}");
-        assert_eq!(group[1]["status_code"], 400_u16, "{group}");
-        assert_eq!(group[1]["model"], "nope");
-        assert!(group[1].get("response").is_none(), "{group}");
-    }
-    assert_eq!(got.body.as_array().map(Vec::len), Some(2));
+    let Some([first, second]) = got.body.as_array().map(Vec::as_slice) else {
+        panic!("one list per message list, got {}", got.text);
+    };
+    assert_eq!(first, second);
+    assert_eq!(first[0]["object"], "chat.completion", "{first}");
+    assert_eq!(first[1]["status_code"], 400_u16, "{first}");
+    assert_eq!(first[1]["model"], "nope");
+    assert!(first[1].get("response").is_none(), "{first}");
     assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
@@ -195,12 +197,11 @@ async fn a_streamed_list_answers_the_500_and_closes_every_upstream_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (app, _state) = routed_app(listener.local_addr().unwrap(), true).await;
     let upstream = tokio::spawn(async move {
-        let mut streams = JoinSet::new();
-        for _ in 0_u8..2_u8 {
-            let (connection, _) = listener.accept().await.unwrap();
-            streams.spawn(held_stream(connection));
-        }
-        streams.join_all().await
+        let (first, _) = listener.accept().await.unwrap();
+        let held = tokio::spawn(held_stream(first));
+        let (second, _) = listener.accept().await.unwrap();
+        held_stream(second).await;
+        held.await.unwrap();
     });
     let got = answered(app, &chat("alpha,beta", r#","stream":true"#)).await;
     assert_eq!(
@@ -213,9 +214,8 @@ async fn a_streamed_list_answers_the_500_and_closes_every_upstream_stream() {
     assert_eq!(error["type"], "None");
     assert_eq!(error["param"], "None");
     assert_eq!(error["code"], "500");
-    let closed = timeout(Duration::from_secs(5), upstream)
+    timeout(Duration::from_secs(5), upstream)
         .await
         .expect("both upstream streams should close")
         .unwrap();
-    assert_eq!(closed.len(), 2);
 }

@@ -73,26 +73,36 @@ struct Answering<'call> {
 }
 
 // route_request's comma-separated model branch, after the shared steps and the api_key or api_base branch, before user_config and every later branch
-pub(super) async fn batch_chat(step: BatchStep<'_>, mut hooked: Hooked) -> Batched {
+pub(super) async fn batch_chat(step: BatchStep<'_>, hooked: Hooked) -> Batched {
     let server = &step.request.server;
     let port = batch_port(server, &hooked.logging);
     let mock = server.config.sections.mock_testing_params;
     let routing = port.as_ref().map(|batch| -> &dyn BatchRouting { batch });
-    let outcome = match Box::pin(call_batch(ROUTE_TYPE, mock, &hooked.data, routing)).await {
-        Ok(Some(outcome)) => outcome,
+    let result = Box::pin(call_batch(ROUTE_TYPE, mock, &hooked.data, routing)).await;
+    let called = match result {
+        Ok(Some(outcome)) => Ok(outcome),
         Ok(None) => return Batched::Passed(Box::new(hooked)),
-        Err(error) => {
-            let failure = LlmApiFailure::from(RouteCallError {
-                route_type: ROUTE_TYPE,
-                error,
-            });
-            return Batched::Answered(Box::new(Box::pin(failed(failure, &step, hooked)).await));
+        Err(error) => Err(LlmApiFailure::from(RouteCallError {
+            route_type: ROUTE_TYPE,
+            error,
+        })),
+    };
+    let mut kept = match stepped(&step, hooked) {
+        Ok(kept) => kept,
+        Err(response) => return Batched::Answered(response),
+    };
+    let answered = match called {
+        Ok(outcome) => Box::pin(batch_answer(&mut kept, step.call, outcome)).await,
+        Err(failure) => Err(failure),
+    };
+    let response = match answered {
+        Ok(response) => response,
+        Err(failure) => {
+            let answer = Box::pin(route_step(failure, &kept, step.call, None)).await;
+            rendered(answer, step.call.id, step.call.include_in_body)
         }
     };
-    match Box::pin(batch_answer(&step, &mut hooked, outcome)).await {
-        Ok(response) => Batched::Answered(Box::new(response)),
-        Err(failure) => Batched::Answered(Box::new(Box::pin(failed(failure, &step, hooked)).await)),
-    }
+    Batched::Answered(Box::new(response))
 }
 
 // route_request reads llm_router on every call, so the branch runs only while a router is installed
@@ -116,25 +126,31 @@ fn batch_port(
 }
 
 async fn batch_answer(
-    step: &BatchStep<'_>,
-    hooked: &mut Hooked,
+    kept: &mut Stepped,
+    call: &CallContext<'_>,
     outcome: BatchOutcome,
 ) -> Result<Response, LlmApiFailure> {
+    let Stepped {
+        hooked,
+        server,
+        parts,
+        client_model,
+        ..
+    } = kept;
     let streaming = matches!(hooked.data.get("stream"), Some(JsonValue::Bool(true)));
     let answering = Answering {
         tail: TailCall {
-            state: &step.request.server,
+            state: server,
             key: &hooked.hooks.key,
-            request: &step.request.parts,
-            call_id: Some(step.call.id),
+            request: parts,
+            call_id: Some(call.id),
             version: VERSION,
         },
-        server: &step.request.server,
+        server,
         logging: &hooked.logging,
-        // the model the client sent, before the pre-call step routed it
-        client_model: step.request.data.get("model").and_then(JsonValue::as_str),
-        call_id: step.call.id,
-        include: step.call.include_in_body,
+        client_model: client_model.as_deref(),
+        call_id: call.id,
+        include: call.include_in_body,
     };
     let data = &mut hooked.data;
     let answers = match outcome {
@@ -257,19 +273,18 @@ async fn generated(
     }))
 }
 
-// _handle_llm_api_exception over the request as the step left it, with its own state as the failure hook's logging object
-async fn failed(failure: LlmApiFailure, step: &BatchStep<'_>, hooked: Hooked) -> Response {
+// the request as the step left it, which the answers read and _handle_llm_api_exception logs on with its own state
+fn stepped(step: &BatchStep<'_>, hooked: Hooked) -> Result<Stepped, Box<Response>> {
     let server = &step.request.server;
-    let exit = match SuccessExit::for_server(server) {
-        Ok(exit) => exit,
-        Err(error) => return internal_failure(&error.to_string(), step.call, None),
-    };
-    let stepped = Stepped {
+    let exit = SuccessExit::for_server(server)
+        .map_err(|error| Box::new(internal_failure(&error.to_string(), step.call, None)))?;
+    Ok(Stepped {
         hooked,
         exit,
         failure: Arc::clone(step.failure),
         server: Arc::clone(server),
         parts: step.request.parts.clone(),
+        // the model the client sent, before the pre-call step routed it
         client_model: step
             .request
             .data
@@ -277,7 +292,5 @@ async fn failed(failure: LlmApiFailure, step: &BatchStep<'_>, hooked: Hooked) ->
             .and_then(JsonValue::as_str)
             .map(str::to_owned),
         cache: None,
-    };
-    let answer = Box::pin(route_step(failure, &stepped, step.call, None)).await;
-    rendered(answer, step.call.id, step.call.include_in_body)
+    })
 }
