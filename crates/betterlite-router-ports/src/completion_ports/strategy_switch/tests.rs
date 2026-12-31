@@ -129,10 +129,9 @@ async fn strategy_switch_reinits_the_adapter_dispatch_once_across_two_calls() {
     );
     let request = chat_request("chat");
     let messages = request.get("messages").cloned().unwrap();
-    for _call in 0_u8..2_u8 {
-        let selection = Selection("chat", &messages, None, &request, None, None);
-        adapter.select(&selection).await.unwrap();
-    }
+    let selection = Selection("chat", &messages, None, &request, None, None);
+    adapter.select(&selection).await.unwrap();
+    adapter.select(&selection).await.unwrap();
     let seen = changes(&recorded);
     assert_eq!(seen.len(), 1);
     let selector = seen[0].selector.unwrap();
