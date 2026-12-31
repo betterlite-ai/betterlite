@@ -284,8 +284,10 @@ impl AgenticCallback for Probe {
         let active = !matches!(self.mode, Mode::Skip | Mode::Stream | Mode::Skills);
         AgenticOverrides {
             should_run: active,
+            run_loop: false,
             build_plan: active,
-            ..AgenticOverrides::default()
+            post_response: false,
+            cleanup: false,
         }
     }
 

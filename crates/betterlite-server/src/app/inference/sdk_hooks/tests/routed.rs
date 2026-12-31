@@ -266,10 +266,9 @@ async fn stream_routed_messages(#[case] follow: bool) {
     };
     assert!(events.hidden_params().is_empty());
     let mut body = String::new();
-    for _ in 0..15_u32 {
-        let Some(event) = events.next_chunk().await.unwrap() else {
-            break;
-        };
+    while let Some(event) = events.next_chunk().await.unwrap() {
+        assert!(!event.is_empty());
+        assert!(!body.contains("message_stop"));
         body.push_str(&String::from_utf8(event).unwrap());
     }
     assert!(body.contains("message_start") && body.contains("message_stop"));
