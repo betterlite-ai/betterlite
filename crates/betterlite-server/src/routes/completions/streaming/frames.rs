@@ -87,20 +87,17 @@ pub(super) fn stream_error_envelope(
         .and_then(as_object);
     let read = object.map(|fields| event_failure(fields, detail, &message));
     let class = classify_stream_failure(provider, model, &message, read, redactor);
-    let policy_message = if matches!(provider, "azure" | "azure_text")
-        && matches!(class, ErrorClass::ContentPolicyViolation(_))
-    {
-        detail
-            .and_then(|fields| reported_text(fields.get("message")))
-            .filter(|text| !text.is_empty())
-    } else {
-        None
-    };
+    // get_error_message falls back to the nested message, and Azure's policy error prefers it outright
+    let azure_policy = matches!(provider, "azure" | "azure_text")
+        && matches!(class, ErrorClass::ContentPolicyViolation(_));
+    let nested_message = detail
+        .and_then(|fields| reported_text(fields.get("message")))
+        .filter(|text| !text.is_empty() && (azure_policy || message.is_empty()));
     let metadata = class.metadata();
     write_error(
         metadata.status_code,
         (metadata.error_type, metadata.param),
-        started.then_some(policy_message.as_deref().unwrap_or(&message)),
+        started.then_some(nested_message.as_deref().unwrap_or(&message)),
         redactor,
     )
 }

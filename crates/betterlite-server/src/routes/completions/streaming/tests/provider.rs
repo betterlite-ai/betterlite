@@ -208,6 +208,14 @@ async fn completion_provider_failure(
     r#"{"message":"Not allowed to access model due to tags configuration","code":400}"#,
     r#""type":null,"param":null,"code":"401""#
 )]
+#[case::nested_routing_message(
+    r#"{"code":400,"error":{"message":"No healthy deployment available"}}"#,
+    r#""type":null,"param":null,"code":"429""#
+)]
+#[case::empty_outer_message(
+    r#"{"message":"","code":400,"error":{"message":"No healthy deployment available"}}"#,
+    r#""type":null,"param":null,"code":"429""#
+)]
 #[case::credentials(
     r#"{"message":"refused","type":"sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","param":"sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","code":400}"#,
     r#""type":"REDACTED","param":"REDACTED","code":"400""#
@@ -247,6 +255,10 @@ async fn completion_error_event_fields(#[case] reported: &str, #[case] fields: &
 #[case::non_policy_routing_message(
     r#"{"message":"refused","error":{"code":"BadRequest","message":"No deployments available"}}"#,
     r#""type":null,"param":null,"code":"500""#
+)]
+#[case::non_policy_nested_routing_message(
+    r#"{"code":400,"error":{"code":"BadRequest","message":"No deployments available"}}"#,
+    r#""type":null,"param":null,"code":"429""#
 )]
 #[case::empty_policy_message(
     r#"{"message":"No deployments available","error":{"code":"content_policy_violation","message":""}}"#,
