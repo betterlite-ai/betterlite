@@ -144,40 +144,44 @@ impl OptionalParamsMapper for RouteMapper<'_> {
         model: &str,
         drop_params: bool,
     ) -> Result<Params, MapperError> {
+        let input = non_default_params;
         let optional = &optional_params;
         match self {
-            Self::OpenAi(family) => merged(non_default_params, optional, |given, mut mapped| {
+            Self::OpenAi(family) => merged(input, optional, |given, mut mapped| {
                 map_family_params(*family, model, given, &mut mapped, drop_params).map(|()| mapped)
             }),
-            Self::EdenAi => eden_params(non_default_params, optional),
-            Self::ModelScope => merged(non_default_params, optional, |given, mut mapped| {
+            Self::EdenAi => eden_params(input, optional),
+            Self::ModelScope => merged(input, optional, |given, mut mapped| {
                 modelscope::map_openai_params(given, &mut mapped, model, drop_params)
                     .map(|()| mapped)
             }),
             // DashScope answers only the entries it mapped, not the optional params merged with them
-            Self::Dashscope => merged(non_default_params, optional, |given, mapped| {
+            Self::Dashscope => merged(input, optional, |given, mapped| {
                 dashscope::map_openai_params(given, &mapped)
             }),
-            Self::FoundryFlux => merged(non_default_params, optional, |given, mapped| {
+            Self::FoundryFlux => merged(input, optional, |given, mapped| {
                 map_flux_params(given, &mapped, model, drop_params)
             }),
-            Self::Stability => merged(non_default_params, optional, |given, mapped| {
+            Self::Stability => merged(input, optional, |given, mapped| {
                 StabilityImageGenerationConfig::map_openai_params(given, mapped, model, drop_params)
             }),
-            Self::Mai => merged(non_default_params, optional, |given, mapped| {
+            Self::Mai => merged(input, optional, |given, mapped| {
                 mai::map_openai_params(given, mapped, model, drop_params)
             }),
-            Self::Runway => merged(non_default_params, optional, |given, mapped| {
+            Self::Runway => merged(input, optional, |given, mapped| {
                 runway::map_openai_params(given, mapped, model, drop_params)
             }),
-            Self::Fal(fal) => fal.map_params(non_default_params, optional, model, drop_params),
-            Self::Media(media) => {
-                media.map_openai_params(non_default_params, optional, model, drop_params)
-            }
-            Self::OpenRouter => merged(non_default_params, optional, |given, mapped| {
+            Self::Fal(fal) => fal.map_params(input, optional, model, drop_params),
+            Self::Media(media) => media.map_openai_params(input, optional, model, drop_params),
+            Self::OpenRouter => merged(input, optional, |given, mapped| {
                 openrouter_config(model).map_params(given, mapped, drop_params)
             }),
-            Self::Bedrock => bedrock_params(non_default_params, optional_params, model),
+            Self::Bedrock => match select_family(Some(model)) {
+                Family::Titan => merged(input, optional, titan::map_openai_params),
+                Family::Nova => merged(input, optional, nova::map_openai_params),
+                Family::Stability1 => merged(input, optional, stability1::map_openai_params),
+                Family::Stability3 => Ok(optional_params),
+            },
         }
     }
 }
@@ -204,15 +208,6 @@ impl FalMapper<'_> {
             };
             self.profile.map_openai_params(given, mapped, context)
         })
-    }
-}
-
-fn bedrock_params(given: &Params, optional: Params, model: &str) -> Result<Params, MapperError> {
-    match select_family(Some(model)) {
-        Family::Titan => merged(given, &optional, titan::map_openai_params),
-        Family::Nova => merged(given, &optional, nova::map_openai_params),
-        Family::Stability1 => merged(given, &optional, stability1::map_openai_params),
-        Family::Stability3 => Ok(optional),
     }
 }
 
