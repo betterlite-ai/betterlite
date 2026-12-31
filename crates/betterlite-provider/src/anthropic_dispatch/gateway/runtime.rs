@@ -17,10 +17,8 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::source::derived::CatalogDerived;
@@ -78,8 +76,6 @@ pub struct AnthropicRuntime {
     pub bedrock: Option<BedrockRuntime>,
     pub bases: AnthropicBases,
     pub beta: Arc<BetaConfigLoader>,
-    pub catalog: Arc<ModelCatalog>,
-    pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
     pub model_cost: Arc<CatalogStore>,
     pub raw: Arc<CatalogDerived<RawCatalog>>,
@@ -115,7 +111,7 @@ impl fmt::Debug for AnthropicRuntime {
 impl AnthropicRuntime {
     #[rustfmt::skip]
     pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
-        let loaded = context::catalogs(self);
+        let loaded = context::catalogs(self, Arc::clone(inputs.snapshot));
         let mut resolution = loaded.resolution();
         resolution.policies.mantle = mantle;
         let mut keys = ModelCostKeys::default();
@@ -140,11 +136,6 @@ impl AnthropicRuntime {
             bedrock: None,
             bases: AnthropicBases::new(config),
             beta,
-            catalog: Arc::clone(&snapshot.catalog),
-            map: ModelCostMap {
-                entries: snapshot.cost_map.entries.clone(),
-                vertex: snapshot.cost_map.vertex.clone(),
-            },
             model_cost,
             patterns: CandidatePatterns::new()?,
             raw: Arc::default(),

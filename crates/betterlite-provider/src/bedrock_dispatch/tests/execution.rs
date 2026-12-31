@@ -309,6 +309,7 @@ pub(super) async fn signed_call(
     };
     let (shared, runtime, index) = inputs.bedrock().unwrap();
     let request = Inputs {
+        snapshot: &inner.snapshot,
         runtime,
         index,
         chat: &inner.chat,

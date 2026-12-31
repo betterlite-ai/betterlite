@@ -91,7 +91,7 @@ async fn run(
     deployment: &Deployment,
     request: Request,
 ) -> Result<ChatOutcome<StreamFailure, Counter>, OperationError> {
-    let loaded = context::catalogs(runtime);
+    let loaded = context::catalogs(runtime, runtime.model_cost.load());
     let resolution = loaded.resolution();
     let mut keys = ModelCostKeys::default();
     let Mapped {

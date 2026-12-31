@@ -1,13 +1,13 @@
 use super::gateway::{rejected, unavailable};
 use super::runtime::{BedrockRuntime, call_values};
 use super::{BedrockChat, Call, Completion, compose, runtime_route, selection};
-use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::bedrock_dispatch_contract::{BedrockAwsSettings, BedrockPlanRequest};
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::{chat_request_fields, convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use indexmap::IndexSet;
@@ -77,7 +77,7 @@ fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, provider: BedrockC
 }
 
 #[rustfmt::skip]
-pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, index: usize, deployment: &Deployment, input: &mut Call, ) -> Result<(), OperationError> {
+pub(super) fn configure( map: &ModelCostMap, runtime: &BedrockRuntime, index: usize, deployment: &Deployment, input: &mut Call, ) -> Result<(), OperationError> {
     input.plan.request_metadata_owned = runtime.policy.is_some();
     let aws = runtime.settings.deployments.get(index).ok_or_else(unavailable)?;
     let values = call_values(runtime, aws, deployment);
@@ -91,7 +91,7 @@ pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, in
     if input.prompts.is_empty() {
         input.prompts = convert(runtime.invoke.resolve(index).custom_prompt_dict)?;
     }
-    selection::catalog_entries(&shared.map.entries, &mut input.plan)
+    selection::catalog_entries(&map.entries, &mut input.plan)
 }
 
 #[rustfmt::skip]

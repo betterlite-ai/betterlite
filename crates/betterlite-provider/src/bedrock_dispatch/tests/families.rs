@@ -91,6 +91,7 @@ async fn invoke_reply(model: &str, body: &[u8]) -> Result<Vec<u8>, OperationErro
     };
     let (shared, runtime, index) = target.bedrock()?;
     let inputs = Inputs {
+        snapshot: &inner.snapshot,
         runtime,
         index,
         chat: &inner.chat,

@@ -15,7 +15,9 @@ use betterlite_bedrock::claude_platform::error::{ChatValidationError, WorkspaceE
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::sections::claude_platform_inputs::{PlatformValue, UnsupportedParams};
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::params::ParameterError;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_openai::chat::ChatRequest;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -158,11 +160,16 @@ async fn mantle_catalog() {
     let mut inputs = deployment();
     inputs.model = "us-west-2/google.gemma-4-31b".to_owned();
     inputs.api_base.clear();
-    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
-    shared.map.entries.insert(
-        "bedrock_mantle/google.gemma-4-31b".to_owned(),
-        serde_json::from_str(r#"{"use_openai_responses_path":true}"#).unwrap(),
-    );
+    let shared = inputs.anthropic.as_ref().unwrap();
+    let map = ModelCostMap::parse(
+        br#"{"bedrock_mantle/google.gemma-4-31b":{"use_openai_responses_path":true}}"#,
+    )
+    .unwrap();
+    shared.model_cost.store(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(map),
+        catalog: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    }));
     let prepared = with_params(&inputs, r#""max_tokens":5"#, BedrockChat::Mantle, false);
     let (url, _, _) = signed_call(&inputs, prepared).await;
     assert!(url.ends_with("/openai/v1/chat/completions"));
@@ -526,6 +533,7 @@ async fn agentcore_arn_is_not_faked() {
     };
     let (shared, runtime, index) = inputs.bedrock().unwrap();
     let request = Inputs {
+        snapshot: &inner.snapshot,
         runtime,
         index,
         chat: &inner.chat,
@@ -639,6 +647,7 @@ async fn assert_unsupported(inputs: &Deployment, fields: &str, name: &str) {
     };
     let (shared, runtime, index) = inputs.bedrock().unwrap();
     let mapping = Inputs {
+        snapshot: &inner.snapshot,
         runtime,
         index,
         chat: &inner.chat,

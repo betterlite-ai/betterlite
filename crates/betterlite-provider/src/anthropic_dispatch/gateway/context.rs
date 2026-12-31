@@ -22,8 +22,7 @@ pub(super) struct Catalogs<'call> {
     source: Arc<RawCatalog>,
 }
 
-pub(super) fn catalogs(runtime: &AnthropicRuntime) -> Catalogs<'_> {
-    let snapshot = runtime.model_cost.load();
+pub(super) fn catalogs(runtime: &AnthropicRuntime, snapshot: Arc<CatalogSnapshot>) -> Catalogs<'_> {
     let source = raw_catalog(&runtime.raw, &snapshot);
     Catalogs {
         runtime,

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::super::transform::Inputs;
 use super::super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals, compose};
 use super::execution::{deployment, prepare, signed_call};
 use super::replies::bytes_answer;
@@ -11,9 +12,12 @@ use crate::provider::Adapter as _;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup as _;
 use betterlite_bedrock::model_routes::{BedrockRoute, ParamValue};
+use betterlite_config::sections::claude_platform_inputs::PlatformEnvironment;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_openai::chat::ChatRequest;
 use futures_util::TryStreamExt as _;
 use rstest::rstest;
@@ -48,17 +52,32 @@ fn key_priority(#[case] provider: BedrockChat) {
 async fn catalog_route() {
     let mut inputs = deployment();
     inputs.model = "catalog-model".to_owned();
-    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
-    let entry = serde_json::from_str(r#"{"litellm_provider":"bedrock_converse"}"#).unwrap();
-    shared
-        .map
-        .entries
-        .insert("bedrock/catalog-model".to_owned(), entry);
-    let model = shared.bedrock_model_info("catalog-model").await.unwrap();
-    assert!(model.fields.contains_key("litellm_provider"));
+    let shared = inputs.anthropic.as_ref().unwrap();
+    let map = ModelCostMap::parse(
+        br#"{"bedrock/catalog-model":{"litellm_provider":"bedrock_converse"}}"#,
+    )
+    .unwrap();
+    shared.model_cost.store(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(map),
+        catalog: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    }));
     let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepare(&inputs, false) else {
         panic!("no Bedrock result")
     };
+    shared.model_cost.store(Arc::default());
+    let (_, runtime, index) = inputs.bedrock().unwrap();
+    let request = Inputs {
+        snapshot: &inner.snapshot,
+        runtime,
+        index,
+        chat: &inner.chat,
+        call: &inner.completion,
+        deployment: &inputs,
+        platform: &PlatformEnvironment::default(),
+    };
+    let model = request.bedrock_model_info("catalog-model").await.unwrap();
+    assert!(model.fields.contains_key("litellm_provider"));
     assert_eq!(inner.completion.route, BedrockRoute::Converse);
     assert!(
         inner
