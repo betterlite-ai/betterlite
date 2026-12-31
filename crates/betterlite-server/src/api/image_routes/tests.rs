@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use super::provider::Attempt;
 use super::success::Logging;
+use super::transport::RecordingClient;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use async_trait::async_trait;
@@ -28,11 +30,19 @@ use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::request_form::values::{FormParts, PartValue};
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
+use betterlite_core::operation::image_edit::{
+    ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
+};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_core::operation::image_generation::{
+    ImageGenerationCall as GenerationPort, ImageGenerationResult,
+};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::api::image_contracts::records::ImageParams;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -835,4 +845,43 @@ fn replays_corpus() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/image_routes");
     let replayed = replay_corpus(&directory);
     assert!(replayed >= 4, "replayed {replayed} seeds");
+}
+
+// Standalone adapter tests start with ImageCalls. The gateway supplies a fresh attempt itself.
+impl ImageCalls {
+    fn attempt(&self) -> Attempt<&Self> {
+        Attempt {
+            calls: self,
+            client: RecordingClient::from(self),
+        }
+    }
+}
+
+#[async_trait]
+impl GenerationPort for ImageCalls {
+    async fn generate(
+        &self,
+        deployment: ChatDeployment,
+        prompt: &str,
+        optional_params: &ImageParams,
+    ) -> Result<ImageGenerationResult, ImageRouteFailure> {
+        self.attempt()
+            .generate(deployment, prompt, optional_params)
+            .await
+    }
+}
+
+#[async_trait]
+impl EditPort for ImageCalls {
+    async fn edit(
+        &self,
+        deployment: ChatDeployment,
+        prompt: Option<&str>,
+        files: ImageEditFiles<'_>,
+        options: &ImageParams,
+    ) -> Result<ImageEditResult, ImageRouteFailure> {
+        self.attempt()
+            .edit(deployment, prompt, files, options)
+            .await
+    }
 }

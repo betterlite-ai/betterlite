@@ -1,4 +1,4 @@
-use super::super::transport::{EditUsage, RecordingClient};
+use super::super::transport::{EditUsage, RecordingClient, Reply};
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_core::api::image_edit_call::call::ImageEditStep;
@@ -79,7 +79,7 @@ impl OpenAiEdits<'_> {
             .buffered(client.limits.body_bytes)
             .await
             .map_err(|source| upstream(500, source.to_string()))?;
-        self.client.received(&response);
+        self.client.received(&response, Reply::Http);
         if !(200..=299).contains(&response.status) {
             return Err(upstream(
                 response.status,

@@ -13,14 +13,11 @@ use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::error::message::set_class_message;
 use betterlite_logging::logging_failure::FailureReport;
-use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::call_helpers::response_metadata::RESPONSE_MS;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_router_ports::router_caches::Callbacks;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
-use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
@@ -188,13 +185,10 @@ impl ImageExecutor {
         }
         let model = &attempt.deployment.litellm_model;
         let redactor = &self.provider.calls.executor.redactor;
-        let class = if let Some(mut raw) = recorded.openai {
+        let class = if let Some(mut raw) = recorded.raw {
             raw.model.clone_from(model);
             dispatch(&DispatchInput::Raw(raw), redactor)
-        } else if let Some(class) = recorded
-            .class
-            .filter(|class| class.metadata().status_code == error.status)
-        {
+        } else if let Some(class) = recorded.class {
             class
         } else {
             let raw = provider_failure(error.status, &error.message, model, "image", "Exception");
@@ -222,18 +216,7 @@ impl ImageExecutor {
                 "the image provider returned no object",
             )));
         };
-        let mut hidden = RequestMap::new();
-        let mut extra = attempt
-            .recorded
-            .headers
-            .as_ref()
-            .map(|received| process_response_headers(HeaderSource::Upstream(&received.0)))
-            .unwrap_or_default();
-        extra.extend(attempt.recorded.additional);
-        if let Some(Json::Number(cost)) = extra.get(RESPONSE_COST_HEADER) {
-            hidden.insert("response_cost".to_owned(), Json::Number(cost.clone()));
-        }
-        hidden.insert("additional_headers".to_owned(), Json::Object(extra));
+        let mut hidden = attempt.recorded.success_metadata();
         let elapsed = times.end.signed_duration_since(times.start);
         let duration = elapsed.num_milliseconds();
         hidden.insert(RESPONSE_MS.to_owned(), Json::Number(Number::from(duration)));

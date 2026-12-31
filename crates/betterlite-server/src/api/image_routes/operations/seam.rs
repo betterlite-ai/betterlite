@@ -66,7 +66,7 @@ impl RouteImageOperations<'_> {
                 if let Some(Json::Object(headers)) = extra {
                     let record = &self.client.record;
                     let mut metadata = record.lock().unwrap_or_else(PoisonError::into_inner);
-                    metadata.additional = headers;
+                    metadata.additional.extend(headers);
                 }
                 answered(image.reply)
             }
@@ -184,6 +184,10 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
         model: Option<&str>,
         provider: &ProviderIdentity,
     ) -> Option<ImageGenerationConfigTag> {
+        let record = &self.client.record;
+        let mut metadata = record.lock().unwrap_or_else(PoisonError::into_inner);
+        provider.slug().clone_into(&mut metadata.provider);
+        drop(metadata);
         let ProviderIdentity::Known(id) = provider else {
             return None;
         };

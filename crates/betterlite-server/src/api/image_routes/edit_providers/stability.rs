@@ -235,7 +235,7 @@ impl BaseImageEditConfig for StabilityEdit<'_> {
         )?;
         let record = &self.client.record;
         let mut metadata = record.lock().unwrap_or_else(PoisonError::into_inner);
-        metadata.additional = answer.additional_headers;
+        metadata.additional.extend(answer.additional_headers);
         Ok(answer.response)
     }
 

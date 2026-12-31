@@ -1,5 +1,4 @@
 use super::provider::Attempt;
-use super::transport::RecordingClient;
 use async_trait::async_trait;
 use betterlite_core::operation::image_edit::{
     ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
@@ -13,24 +12,6 @@ use std::borrow::Borrow;
 
 use super::success::now_seconds;
 use super::{ImageCalls, edit_providers, error};
-
-#[async_trait]
-impl EditPort for ImageCalls {
-    async fn edit(
-        &self,
-        deployment: ChatDeployment,
-        prompt: Option<&str>,
-        files: ImageEditFiles<'_>,
-        options: &ImageParams,
-    ) -> Result<ImageEditResult, ImageRouteFailure> {
-        Attempt {
-            calls: self,
-            client: RecordingClient::from(self),
-        }
-        .edit(deployment, prompt, files, options)
-        .await
-    }
-}
 
 #[async_trait]
 impl<C: Borrow<ImageCalls> + Send + Sync> EditPort for Attempt<C> {

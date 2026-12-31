@@ -4,6 +4,7 @@ use crate::state::ServerState;
 use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_models::decisions::Json;
 use futures_util::FutureExt as _;
 use std::collections::BTreeMap;
 use std::mem;
@@ -31,8 +32,10 @@ use super::{
 use crate::api::image_routes::transport::RecordingClient;
 use crate::api::llm_api_exception::logged_model_id;
 use crate::app::inference::router_calls::router_calls;
+use betterlite_core::api::bfl::generation_call::submit::{SubmitRequest, SubmitTransport as _};
 use betterlite_core::api::bfl::poll::PollTransport as _;
 use http::HeaderMap;
+use indexmap::IndexMap;
 use url::Url;
 
 const HEADERS: [(&str, &str); 3] = [
@@ -409,14 +412,9 @@ async fn generation_preserves_provider_error_fields(#[case] kind: &str) {
 }
 
 fn media_edit() -> Request<Body> {
-    edit_request(
-        "/images/edits",
-        &[
-            ("model", None, "art"),
-            ("prompt", None, "paint"),
-            ("image", Some("new.gif"), "GIF89a"),
-        ],
-    )
+    let image = ("image", Some("new.gif"), "GIF89a");
+    let parts = [("model", None, "art"), ("prompt", None, "paint"), image];
+    edit_request("/images/edits", &parts)
 }
 
 fn art_generation() -> Request<Body> {
@@ -557,6 +555,7 @@ async fn images_strip_credential_headers_when_redirected_to_another_origin(
     assert!(original.contains("ocp-apim-subscription-key: edit-key"));
     assert!(!redirected.contains("authorization:"));
     assert!(!redirected.contains("x-access-token:"));
+    assert!(!redirected.contains("x-goog-api-key:"));
     assert!(!redirected.contains("ocp-apim-subscription-key:"));
     assert!(original.contains("x-vendor-id: tenant"));
     assert!(redirected.contains("x-vendor-id: tenant"));
@@ -640,16 +639,34 @@ async fn bedrock_edit_only_exposes_adapter_headers_on_success() {
 #[tokio::test]
 async fn black_forest_labs_ready_poll_keeps_raw_headers_for_failures_only() {
     let ready = r#"{"status":"Ready","result":{"sample":"https://example.com/image.png"}}"#;
-    let upstream = serve_each(vec![reply("200 OK", &HEADERS, ready)]).unwrap();
+    let submit = r#"{"polling_url":"https://api.bfl.ai/poll"}"#;
+    let upstream = serve_each(vec![
+        reply("200 OK", &HEADERS, submit),
+        reply("200 OK", &HEADERS, ready),
+    ])
+    .unwrap();
     let model = "black_forest_labs/flux-pro-1.0-fill";
     let fixture = fixture(upstream.address, Provider(model, ""));
     let client = RecordingClient::from(fixture.state.calls.as_ref());
+    let request = SubmitRequest {
+        url: Url::parse(&format!("http://{}/submit", upstream.address)).unwrap(),
+        headers: HeaderMap::new(),
+        body: Json::Object(IndexMap::new()),
+        timeout: None,
+    };
+    let submitted = client.post(request).await.unwrap();
+    assert_eq!(submitted.status, 200);
     let url = Url::parse(&format!("http://{}/poll", upstream.address)).unwrap();
     let response = client.get(url, HeaderMap::new()).await.unwrap();
     assert_eq!(response.status, 200);
     let record = mem::take(&mut *lock(&client.record));
-    assert!(record.headers.is_some());
-    let success = record.success_headers(model);
+    let raw = record.headers.as_ref().unwrap();
+    assert_eq!(raw.get("x-request-id"), Some("upstream-id"));
+    assert_eq!(raw.get("x-ratelimit-remaining-requests"), Some("7"));
+    let hidden = record.success_metadata();
+    let Json::Object(success) = &hidden["additional_headers"] else {
+        panic!("no edit headers")
+    };
     assert!(!success.contains_key("llm_provider-x-request-id"));
     assert!(!success.contains_key("x-ratelimit-remaining-requests"));
     upstream.finish().unwrap();

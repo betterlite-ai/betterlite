@@ -174,23 +174,6 @@ fn prompt_after_messages(data: &mut JsonMap) -> Result<(), ImageRouteFailure> {
 }
 
 #[async_trait]
-impl GenerationPort for ImageCalls {
-    async fn generate(
-        &self,
-        deployment: ChatDeployment,
-        prompt: &str,
-        optional_params: &IndexMap<String, Json>,
-    ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-        Attempt {
-            calls: self,
-            client: RecordingClient::from(self),
-        }
-        .generate(deployment, prompt, optional_params)
-        .await
-    }
-}
-
-#[async_trait]
 impl<C: Borrow<ImageCalls> + Send + Sync> GenerationPort for Attempt<C> {
     async fn generate(
         &self,
@@ -211,7 +194,7 @@ impl<C: Borrow<ImageCalls> + Send + Sync> GenerationPort for Attempt<C> {
                     created: now_seconds(),
                     timeout: deployment.timeout,
                 };
-                studio_image(calls, &input).await
+                studio_image(calls, &self.client, &input).await
             }
             None => {
                 operations::generate(calls, &deployment, prompt, optional_params, &self.client)
@@ -223,10 +206,11 @@ impl<C: Borrow<ImageCalls> + Send + Sync> GenerationPort for Attempt<C> {
 
 async fn studio_image(
     calls: &ImageCalls,
+    client: &RecordingClient,
     input: &media::StudioImageInput<'_>,
 ) -> Result<ImageGenerationResult, ImageRouteFailure> {
     let (reply, body) = media::image_answer(
-        &calls.executor.client,
+        client,
         &calls.executor.vertex_dispatch_settings,
         input,
         input.timeout,

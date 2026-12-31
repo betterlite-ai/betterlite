@@ -19,12 +19,17 @@ use betterlite_error::error::ErrorClass;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::call_helpers::headers::{
+    AdditionalHeaders, HeaderSource, process_response_headers,
+};
+use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::ImageParams;
+use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::request::is_credential_header;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
 use serde::Deserialize;
@@ -55,14 +60,38 @@ pub fn decode_generation_error(bytes: &[u8]) -> Option<RawExceptionBody> {
 #[derive(Default)]
 pub(crate) struct Recorded {
     pub(crate) headers: Option<ResponseHeaders>,
-    pub(crate) additional: AdditionalHeaders,
+    pub(super) additional: AdditionalHeaders,
     pub(crate) class: Option<ErrorClass>,
-    pub(crate) openai: Option<Box<RawException>>,
+    pub(super) provider: String,
+    pub(crate) raw: Option<Box<RawException>>,
+}
+
+impl Recorded {
+    pub(crate) fn success_metadata(self) -> RequestMap {
+        let mut hidden = RequestMap::new();
+        if let Some(Json::Number(cost)) = self.additional.get(RESPONSE_COST_HEADER) {
+            hidden.insert("response_cost".to_owned(), Json::Number(cost.clone()));
+        }
+        hidden.insert(
+            "additional_headers".to_owned(),
+            Json::Object(self.additional),
+        );
+        hidden
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Reply {
+    Sdk,
+    Google,
+    Http,
+    Bfl,
 }
 
 #[derive(Clone)]
 pub(crate) struct RecordingClient {
     pub(crate) inner: ProxiedClient,
+    pub(super) extra: HeaderMap,
     pub(crate) record: Arc<Mutex<Recorded>>,
 }
 
@@ -71,6 +100,7 @@ impl From<&ImageCalls> for RecordingClient {
         Self {
             inner: calls.executor.client.clone(),
             record: Arc::default(),
+            extra: HeaderMap::new(),
         }
     }
 }
@@ -83,18 +113,29 @@ impl RecordingClient {
         error::provider_failure(status, message)
     }
 
-    pub(super) fn received(&self, response: &UpstreamResponse) {
+    pub(super) fn received(&self, response: &UpstreamResponse, source: Reply) {
         let headers = ResponseHeaders::from(&response.headers);
-        let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
-        recorded.headers = Some(headers);
+        let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
+        // BFL polling and Bedrock invoke construct fresh responses. Only failures use their raw headers.
+        if !matches!(source, Reply::Bfl) {
+            record.additional = process_response_headers(HeaderSource::Upstream(&headers.0));
+        }
+        record.headers = Some(headers);
+        if matches!(source, Reply::Sdk | Reply::Google) && !(200..=299).contains(&response.status) {
+            let text = decode_replacing_invalid(&response.body);
+            let mut raw =
+                provider_failure(response.status, &text, "", &record.provider, "APIError");
+            if matches!(source, Reply::Sdk) {
+                raw.body = decode_generation_error(&response.body);
+            }
+            record.raw = Some(Box::new(raw));
+        }
     }
 }
 
 fn protect_credentials(headers: &mut HeaderMap) {
     for (name, value) in headers {
-        if is_credential_header(name.as_str()) {
-            value.set_sensitive(true);
-        }
+        value.set_sensitive(value.is_sensitive() || is_credential_header(name.as_str()));
     }
 }
 
@@ -105,14 +146,7 @@ impl ImageGenerationTransport for RecordingClient {
     ) -> Result<UpstreamResponse, TransportError> {
         protect_credentials(&mut request.headers);
         let response = self.inner.generate(request).await?;
-        self.received(&response);
-        if !(200..=299).contains(&response.status) {
-            let text = decode_replacing_invalid(&response.body);
-            let mut raw = provider_failure(response.status, &text, "", "openai", "APIError");
-            raw.body = decode_generation_error(&response.body);
-            let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
-            recorded.openai = Some(Box::new(raw));
-        }
+        self.received(&response, Reply::Sdk);
         Ok(response)
     }
 }
@@ -133,15 +167,17 @@ impl WriteTransport for RecordingClient {
     async fn send(&self, mut request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
         protect_credentials(&mut request.headers);
         let response = WriteTransport::send(&self.inner, request).await?;
-        self.received(&response);
+        self.received(&response, Reply::Http);
         Ok(response)
     }
 }
 
 impl TranscriptionTransport for RecordingClient {
-    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+    async fn send(&self, mut request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        request.headers.extend(self.extra.clone());
+        protect_credentials(&mut request.headers);
         let response = TranscriptionTransport::send(&self.inner, request).await?;
-        self.received(&response);
+        self.received(&response, Reply::Google);
         Ok(response)
     }
 }
@@ -149,7 +185,7 @@ impl TranscriptionTransport for RecordingClient {
 impl SubmitTransport for RecordingClient {
     async fn post(&self, request: SubmitRequest) -> Result<UpstreamResponse, SubmitError> {
         let response = SubmitTransport::post(&self.inner, request).await?;
-        self.received(&response);
+        self.received(&response, Reply::Bfl);
         Ok(response)
     }
 }
@@ -157,7 +193,7 @@ impl SubmitTransport for RecordingClient {
 impl PollTransport for RecordingClient {
     async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
         let response = self.inner.get(url, headers).await?;
-        self.received(&response);
+        self.received(&response, Reply::Bfl);
         Ok(response)
     }
 }
@@ -173,6 +209,7 @@ impl ClientFactory for RecordingClient {
         Self {
             inner: self.inner.async_client(timeout),
             record: Arc::clone(&self.record),
+            extra: self.extra.clone(),
         }
     }
 }

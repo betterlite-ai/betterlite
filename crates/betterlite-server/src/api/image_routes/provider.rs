@@ -4,11 +4,12 @@ use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 use betterlite_provider::vertex_media_dispatch::image_media::{VertexImages, identity_settings};
 use betterlite_vertex::credential_sources::sdk::SystemClock;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::SystemTime;
 
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::batch_create_route::text_of;
+use betterlite_core::api::image_generation_call::call::GenericParams;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::image_edit::ImageEditRequest;
@@ -16,6 +17,7 @@ use betterlite_core::operation::image_generation::{ImageGenerationRequest, Image
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::compatible_wire::header_map;
 use betterlite_sdk::call_setup::RequestMap;
 use uuid::Uuid;
 
@@ -45,7 +47,7 @@ impl ImageProvider {
         deployment: &ChatDeployment,
         args: &RequestMap,
         files: Option<&Uploads>,
-        client: RecordingClient,
+        mut client: RecordingClient,
     ) -> Result<Json, ImageRouteFailure> {
         let context = CallContext::start(CallInputs {
             now: self.now,
@@ -53,12 +55,25 @@ impl ImageProvider {
             deadline: None,
             privacy: false,
         });
-        let dispatch = self.dispatcher(&deployment.litellm_model, &client)?;
+        let model = &deployment.litellm_model;
+        let provider = model.split_once('/').map_or("", |(name, _)| name);
+        let mut options = args.clone();
+        if matches!(provider, "vertex_ai" | "vertex_ai_beta" | "gemini") {
+            let mut record = client.record.lock().unwrap_or_else(PoisonError::into_inner);
+            provider.clone_into(&mut record.provider);
+            let params = GenericParams::read(&options)
+                .map_err(|source| error::provider_failure(400, source.to_string()))?;
+            client.extra = header_map(&params.merged_headers())
+                .map_err(|source| error::provider_failure(400, source.to_string()))?;
+            options.shift_remove("headers");
+            options.shift_remove("extra_headers");
+        }
+        let dispatch = self.dispatcher(provider, &client)?;
         let calls = Arc::new(Attempt {
             calls: Arc::clone(&self.calls),
             client,
         });
-        let operation = operation(calls, deployment, args, files);
+        let operation = operation(calls, deployment, options, files);
         match dispatch.execute(operation, &context).await {
             Ok(CallResult::ImageGeneration(result)) => Ok(result.body),
             Ok(CallResult::ImageEdit(result)) => Ok(result.body),
@@ -73,10 +88,10 @@ impl ImageProvider {
     // Vertex bypasses the route's SDK adapters, so its media port needs the same attempt transport.
     fn dispatcher(
         &self,
-        model: &str,
+        provider: &str,
         client: &RecordingClient,
     ) -> Result<Arc<Dispatch>, ImageRouteFailure> {
-        if !model.starts_with("vertex_ai/") && !model.starts_with("vertex_ai_beta/") {
+        if !matches!(provider, "vertex_ai" | "vertex_ai_beta") {
             return Ok(Arc::clone(&self.dispatch));
         }
         let state = self
@@ -101,19 +116,27 @@ impl ImageProvider {
 fn operation(
     calls: Arc<Attempt<Arc<ImageCalls>>>,
     deployment: &ChatDeployment,
-    args: &RequestMap,
+    mut options: RequestMap,
     files: Option<&Uploads>,
 ) -> Operation {
     let model_id = deployment.model_id.clone();
-    let call_id = text_of(args, "litellm_call_id").unwrap_or_default();
+    let call_id = text_of(&options, "litellm_call_id").unwrap_or_default();
+    options.shift_remove("litellm_call_id");
+    let routing = ["model", "messages", "_betterlite_startup_index", "file"];
+    let transport = ["client", "api_key", "api_base", "timeout"];
+    for field in routing.into_iter().chain(transport) {
+        options.shift_remove(field);
+    }
     // Dispatch looks the id up again. Give it only the resolved row, including any per-request overrides.
     let dispatch = Arc::new(Dispatch::new(
         vec![deployment.clone()],
         Arc::new(NoRules),
         Arc::new(TracingCallLog),
     ));
-    let mut options = provider_options(args);
-    let prompt = options.shift_remove("prompt");
+    let prompt = text_of(&options, "prompt");
+    if prompt.is_some() || files.is_some() {
+        options.shift_remove("prompt");
+    }
     if let Some(uploads) = files {
         return Operation::ImageEdit(ImageEditRequest {
             call_id,
@@ -121,46 +144,20 @@ fn operation(
             dispatch,
             calls,
             options,
-            prompt: text_of(args, "prompt"),
+            prompt,
             image: (!uploads.image.is_empty()).then(|| uploads.image.clone()),
             mask: (!uploads.mask.is_empty()).then(|| uploads.mask.clone()),
         });
     }
-    let text = match options.shift_remove(RAW_PROMPT).or(prompt) {
-        Some(Json::Text(text)) => text,
-        Some(
-            other
-            @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)),
-        ) => {
-            options.insert("prompt".to_owned(), other);
-            String::new()
-        }
-        None => String::new(),
-    };
+    if let Some(raw) = options.shift_remove(RAW_PROMPT) {
+        options.insert("prompt".to_owned(), raw);
+    }
     Operation::ImageGeneration(ImageGenerationRequest {
         call_id,
         model_id,
         dispatch,
         calls,
-        prompt: text,
+        prompt: prompt.unwrap_or_default(),
         optional_params: options,
     })
-}
-
-fn provider_options(args: &RequestMap) -> RequestMap {
-    let mut options = args.clone();
-    for field in [
-        "model",
-        "messages",
-        "litellm_call_id",
-        "_betterlite_startup_index",
-        "file",
-        "client",
-        "api_key",
-        "api_base",
-        "timeout",
-    ] {
-        options.shift_remove(field);
-    }
-    options
 }
