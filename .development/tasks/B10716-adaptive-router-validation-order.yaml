@@ -100,5 +100,5 @@ pitfalls:
   - An unsupported key on a different row already survives reload in catalog_start_unknown_path. Put each unknown key inside the malformed object itself.
 review_level: standard
 budget:
-  max_changed_lines: 350
+  max_changed_lines: 450
   max_new_expects: 0

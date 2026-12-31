@@ -170,6 +170,7 @@ fn plan<'state>(
     let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let provider = Provider {
+        auth: hooks.key.clone(),
         server: Arc::clone(server),
         deployment: deployment.clone(),
         chat: state.chat.clone(),
