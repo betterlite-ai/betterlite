@@ -218,11 +218,14 @@ async fn catalog_start_ignores_unused_complexity_config(#[case] unused: &str) {
         r#"[{{"model_name":"good","model_info":{{"id":"a","db_model":true}},
           "litellm_params":{{"model":"auto_router/adaptive_router",
             "adaptive_router_config":{{"available_models":["small"]}},
-            "complexity_router_config":{unused}}}}}]"#
+            "complexity_router_config":{unused}}}}},
+          {{"model_name":"small","model_info":{{"id":"b","db_model":true}},
+           "litellm_params":{{"model":"openai/gpt-4o","complexity_router_config":{unused}}}}}]"#
     ));
     start(&state).await.unwrap();
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     assert_eq!(catalog.id_index.get("a"), Some(&0));
+    assert_eq!(catalog.id_index.get("b"), Some(&1));
     assert!(
         catalog.models[0]
             .litellm_params
