@@ -88,7 +88,7 @@ pub(super) async fn serve(
     if !request
         .uri()
         .path()
-        .starts_with("/.well-known/oauth-protected-resource/")
+        .starts_with("/.well-known/oauth-protected-resource")
     {
         return timeout(budget, next.run(request))
             .await

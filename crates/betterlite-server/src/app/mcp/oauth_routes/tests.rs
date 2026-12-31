@@ -265,14 +265,16 @@ impl UpstreamGet for SlowMetadata {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn retry_after_two_timeouts() {
+async fn slow_discovery(root_path: &str) -> Router {
     use axum::middleware::from_fn_with_state;
-    use futures_util::future::join;
 
-    let state = state_for(&configured());
+    let mut config = configured();
+    config.sections.request_root_paths.server_root_path = root_path.to_owned();
+    let state = state_for(&config);
     load_passthrough(&state, "https://upstream.test/mcp").await;
     let mcp = McpState::shared(&state);
+    let suffix =
+        super::well_known_root_suffix(&config.sections.request_root_paths.server_root_path);
     let facts = super::Discovery {
         server: state,
         settings: Arc::clone(&mcp.core.settings),
@@ -283,17 +285,26 @@ async fn retry_after_two_timeouts() {
         upstream: super::Metadata(SlowMetadata::default()),
         request: facts.clone(),
         gateway: facts,
-        well_known_suffix: String::new(),
+        well_known_suffix: suffix.to_owned(),
         clock: Instant::now,
     };
     let deadline = Duration::from_secs(60);
-    let routes = root
-        .router()
-        .route_layer(from_fn_with_state(deadline, super::serve));
+    root.router()
+        .route_layer(from_fn_with_state(deadline, super::serve))
+}
+
+#[rstest]
+#[case::bare("", DISCOVERY)]
+#[case::scalar("-edge", "/.well-known/oauth-protected-resource-edge/mcp/docs")]
+#[tokio::test(start_paused = true)]
+async fn retry_after_two_timeouts(#[case] root_path: &str, #[case] path: &str) {
+    use futures_util::future::join;
+
+    let routes = slow_discovery(root_path).await;
     let start = Instant::now();
-    let mut first = std::pin::pin!(get(&routes, DISCOVERY));
+    let mut first = std::pin::pin!(get(&routes, path));
     assert!(first.as_mut().now_or_never().is_none());
-    let (failed, retried) = join(first, get(&routes, DISCOVERY)).await;
+    let (failed, retried) = join(first, get(&routes, path)).await;
     assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(retried.status(), StatusCode::OK);
     assert_eq!(start.elapsed(), Duration::from_secs(165));
