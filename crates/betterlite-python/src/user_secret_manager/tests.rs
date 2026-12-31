@@ -79,6 +79,13 @@ class SecretClient(Recorder):
 SecretClient.__module__ = 'azure.keyvault.secrets._client'
 
 
+class AzureLike(SecretClient):
+    pass
+
+
+AzureLike.__module__ = 'user_manager_fakes'
+
+
 class KeyManagementServiceClient(Recorder):
     def decrypt(self, request):
         return Answer(self.reply('decrypt', request['name'], request['ciphertext'].decode()))
@@ -349,16 +356,25 @@ async fn user_manager_azure_class_reads_by_class(
     );
 }
 
+// the second case is docs/deviations/B10519.yaml's: LiteLLM reads os.getenv for a name hosted_keys leaves out
+#[rstest]
+#[case::every_name("{}")]
+#[case::name_left_out(r#"{"hosted_keys":["OTHER"]}"#)]
 #[tokio::test]
-async fn user_manager_azure_system_reads_any_object() {
+async fn user_manager_azure_system_reads_any_object(#[case] settings: &'static str) {
     let fixture = fixture(Manager {
-        class: "SecretClient",
+        class: "AzureLike",
         system: Some("azure_key_vault"),
+        settings: Some(settings),
         ..VAULT
     });
     assert_eq!(
         text(&fixture.secrets, NAME).await.as_deref(),
         Some(FROM_MANAGER)
+    );
+    assert_eq!(
+        calls(&fixture.client),
+        [call(&[Some("get_secret"), Some("NAME")])]
     );
 }
 

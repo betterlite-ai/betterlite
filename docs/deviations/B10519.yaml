@@ -1,0 +1,9 @@
+task: B10519
+deviations:
+  - what: 'When _key_management_system is azure_key_vault or google_kms and secret_manager_client is not the Azure SecretClient or KeyManagementServiceClient class, a name that hosted_keys leaves out is still read through the client, where LiteLLM switches the read to local and answers os.getenv.'
+    why: 'The reader picks the AzureKeyVault or GoogleKms client from the system as the task says, and B10205''s dispatch matches that client before the system it switched to local, so the class and the system look the same to it. Telling them apart needs the dispatch to know which one picked the client, and the dispatch is B10205''s.'
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/secret_manager_handler.py#L102-L112
+  - what: '_key_management_settings is declared KeyManagementSettings | None, where LiteLLM declares KeyManagementSettings.'
+    why: 'LiteLLM''s own gate reads None as the manager turned off, and a user who sets None gets the environment on both packages; the wider annotation lets that assignment type-check.'
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L384-L395
+kept_bugs: []
