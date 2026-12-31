@@ -191,6 +191,17 @@ async fn comprehend_reads_the_region_through_the_secret_lookup(
     assert_eq!(detail(&reply), answer);
 }
 
+// B1100's auth intake refuses a non-object body with 400 before the route's own shape check, where LiteLLM's auth answers 500
+#[tokio::test]
+async fn a_non_object_comprehend_body_answers_the_intake_400() {
+    let state = state_for(&loaded(MASTER));
+    live(&state, &[("AWS_REGION_NAME", "us-east-1")]).await;
+    let body = r#"["Text", "not an object"]"#;
+    let reply = call(booted(&state), "POST", OPERATION_PATH, None, body).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(!String::from_utf8_lossy(&reply.body).contains("Request body must be a JSON object"));
+}
+
 // a database environment_variables reload writes the live map after the routes are mounted
 #[tokio::test]
 async fn comprehend_reads_a_region_added_after_mount() {
