@@ -11,6 +11,7 @@ use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::jwt_settings::records::ScopeMapping;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use opentelemetry::trace::SpanKind;
 use rstest::rstest;
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -67,12 +68,16 @@ impl MasterKeyResolver for Denial {
     }
 }
 
+#[rstest]
+#[case::generic("otel", ENDPOINT)]
+#[case::fallback("", ENDPOINT)]
+#[case::wrapped("langfuse_otel", LANGFUSE)]
 #[tokio::test]
-async fn virtual_key_model_denial() {
+async fn virtual_key_model_denial(#[case] callback: &str, #[case] endpoint: &str) {
     let boot = launch(
         MODEL,
         "127.0.0.1:1",
-        "otel",
+        callback,
         "NO_CONTENT",
         Recording::WithResolver,
     )
@@ -81,9 +86,14 @@ async fn virtual_key_model_denial() {
         models: &["private-model"],
     }));
     let wire = request_denied(&boot, CHAT, StatusCode::FORBIDDEN).await;
-    assert!(wire.contains("key_model_access_denied"), "{wire}");
+    assert!(
+        wire.contains(r#""type":"key_model_access_denied""#),
+        "{wire}"
+    );
+    assert!(wire.contains(r#""param":"model""#), "{wire}");
+    assert!(wire.contains(r#""code":"403""#), "{wire}");
     assert!(!wire.contains("private-model"));
-    assert_denial(&boot, DENIED, DENIED, StatusCode::FORBIDDEN);
+    assert_denial(&boot, endpoint, DENIED, DENIED, StatusCode::FORBIDDEN);
 }
 
 #[rstest]
@@ -130,7 +140,7 @@ async fn model_scope_denial(
         Denial::Typed if callback.is_empty() => final_class,
         Denial::Typed | Denial::Transformed | Denial::Backend => ORIGINAL,
     };
-    assert_denial(&boot, final_class, event, status);
+    assert_denial(&boot, ENDPOINT, final_class, event, status);
 }
 
 async fn request_denied(boot: &Boot, body: &'static str, status: StatusCode) -> String {
@@ -146,14 +156,18 @@ async fn request_denied(boot: &Boot, body: &'static str, status: StatusCode) -> 
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-fn assert_denial(boot: &Boot, final_class: &str, event: &str, status: StatusCode) {
-    let spans = boot.spans(ENDPOINT);
+fn assert_denial(boot: &Boot, endpoint: &str, final_class: &str, event: &str, status: StatusCode) {
+    let spans = boot.spans(endpoint);
     assert!(!format!("{spans:?}").contains("private-model"));
-    assert_rejection(root(&spans), final_class, event, status);
+    assert!(!spans.iter().any(|span| span.span_kind == SpanKind::Client));
+    let server = root(&spans);
+    assert_rejection(server, final_class, event, status);
     let phase = spans
         .iter()
         .find(|span| span.name == "auth /v1/chat/completions")
         .unwrap();
+    assert_eq!(phase.parent_span_id, server.span_context.span_id());
+    assert!(phase.end_time <= server.end_time);
     assert_rejection(phase, final_class, final_class, status);
 }
 
