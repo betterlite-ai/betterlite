@@ -56,17 +56,6 @@ struct Leaf<'leaf, 'request> {
     non_default: &'leaf Object,
 }
 
-fn cohere_options(params: &Object) -> Object {
-    let mut mapped = cohere_request::map_openai_params(params, Object::new());
-    // Native options take precedence over names mapped from OpenAI, as in utils.py:5081-5087.
-    for (name, value) in params {
-        if !EXCLUDED.split_whitespace().any(|key| key == name) && !is_litellm_owned_kwarg(name) {
-            mapped.insert(name.clone(), value.clone());
-        }
-    }
-    mapped
-}
-
 fn cohere(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
     let key = leaf.common.settings.resolve_api_key(leaf.common.api_key);
     // `headers = headers or extra_headers` followed by `headers.update(extra_headers)`, and no globals
@@ -78,12 +67,18 @@ fn cohere(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
     supplied.extend(leaf.common.extra_headers.clone());
     let headers = cohere_request::validate_environment(supplied, key.as_ref());
     let endpoint = cohere_request::get_complete_url(leaf.common.api_base);
+    let mut mapped = cohere_request::map_openai_params(leaf.non_default, Object::new());
+    // Native options take precedence over names mapped from OpenAI, as in utils.py:5081-5087.
+    for (name, value) in leaf.non_default {
+        if !EXCLUDED.split_whitespace().any(|key| key == name) && !is_litellm_owned_kwarg(name) {
+            mapped.insert(name.clone(), value.clone());
+        }
+    }
     let body = cohere_request::transform_embedding_request(
         leaf.common.model,
         &leaf.request.input,
-        &cohere_options(leaf.non_default),
-    )
-    .map_err(FamilyError::from)?;
+        &mapped,
+    )?;
     // the Cohere leaf counts the input, so its tokens and token lists have no text to count
     let input = match &leaf.request.input {
         EmbeddingInput::Text(text) => vec![text.clone()],
