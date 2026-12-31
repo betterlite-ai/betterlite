@@ -209,7 +209,9 @@ impl ChatCall for ChatCalls {
 
     // main.py sends a text-completion deployment's chat request through the text endpoint
     fn endpoint(&self, deployment: &ChatDeployment) -> ChatEndpoint {
-        chat_endpoint(deployment)
+        let model_cost = &self.executor.model_cost;
+        let sets = model_cost.model_sets(&model_cost.load());
+        chat_endpoint(deployment, &sets.openai_text_completion)
     }
 
     // The text endpoint's answer in the shape the route asked for; no provider headers reach the client.
@@ -249,7 +251,10 @@ async fn bridged_send(
     call: &ChatCallInput<'_>,
     streamed: bool,
 ) -> Result<CompletionCallAnswer, ChatFailure> {
-    let model = text_endpoint_model(&call.deployment).ok_or(ChatFailure::Mismatched)?;
+    let model_cost = &calls.executor.model_cost;
+    let sets = model_cost.model_sets(&model_cost.load());
+    let model = text_endpoint_model(&call.deployment, &sets.openai_text_completion)
+        .ok_or(ChatFailure::Mismatched)?;
     let transport =
         text_request(&call.deployment, call.request, &model).map_err(completion_failure)?;
     let prepared = PreparedText::from_chat(transport).map_err(completion_failure)?;
