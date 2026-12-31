@@ -28,11 +28,13 @@ use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let mcp = McpState::shared(state);
-    router
-        .merge(server_management(state, &mcp))
-        .merge(rest::router(&mcp, state))
-        .merge(toolsets::routes(state))
-        .merge(user_routes::routes(&mcp, state))
+    let keyed = [
+        server_management(state, &mcp),
+        rest::router(&mcp, state),
+        toolsets::routes(state),
+        user_routes::routes(&mcp, state),
+    ];
+    keyed.into_iter().fold(router, Router::merge)
 }
 
 fn server_management(state: &Arc<ServerState>, mcp: &Arc<McpState>) -> Router {
