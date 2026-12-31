@@ -11,6 +11,19 @@ pub struct GeneratorInput<Response, Key> {
     pub responses_stream_errors: bool,
 }
 
+impl<Response, Key> GeneratorInput<Response, Key> {
+    #[must_use]
+    pub fn with_key<Swapped>(self, key: Swapped) -> GeneratorInput<Response, Swapped> {
+        GeneratorInput {
+            response: self.response,
+            key,
+            request_data: self.request_data,
+            request: self.request,
+            responses_stream_errors: self.responses_stream_errors,
+        }
+    }
+}
+
 pub trait AsyncDataGenerator<Key> {
     type Response;
     type Stream;

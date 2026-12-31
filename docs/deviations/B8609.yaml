@@ -1,0 +1,18 @@
+task: B8609
+deviations:
+  - what: >-
+      /fal_ai/v1/files, /fal_ai/v1/batches and the item paths under them, and the same paths under /assemblyai, /eu.assemblyai and /tinyfish, reach the provider pass-through handler when its method list takes the method. LiteLLM includes the files and batches routers before the LLM pass-through router, so its /{provider}/v1/files and /{provider}/v1/batches routes match these paths first and run the native file or batch endpoint with the prefix as the provider. A DELETE on /tinyfish/v1/files/<id> answers 405 here, where LiteLLM runs its native delete_file. When no route takes the method, the 405's Allow names the native route Starlette matched first (POST for a collection, GET for an item), as LiteLLM does.
+    why: >-
+      axum prefers the literal /fal_ai/ segment over the {provider} capture, so the native routes never see these paths. B10026 sends the same overlap back to the native router for /vllm, /gigachat and /watsonx in saas_vgw/vgw/registration.rs, whose dispatch is private to that module, and the task says to leave that module as it is. None of these paths is a real Fal, AssemblyAI or TinyFish API path. native_file_and_batch_paths_stay_on_the_provider pins the handler answers and a_native_path_names_the_first_partial_match the Allow header.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L530-L531
+  - what: >-
+      A prefix written with percent escapes, such as /tiny%66ish/v1/runs, answers 404 {"detail":"Not Found"}. Starlette matches the decoded path, so LiteLLM runs the TinyFish route and answers its 403 allowlist refusal.
+    why: >-
+      axum matches the raw path, so the request lands on the configured pass-through fallback in app/pass_through.rs, outside this task's scope. The auth stage sees the decoded path but has no route to hand it to, and a catch-all route here would take every unmatched request away from that fallback. No Fal, AssemblyAI or TinyFish client escapes the prefix it calls. an_escaped_prefix_misses_the_mounted_routes pins the 404.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3426-L3430
+  - what: >-
+      Mounted Fal, AssemblyAI and TinyFish routes start a 90-second body intake deadline before key authentication. A stalled upload returns HTTP 408. The deadline ends before forwarding.
+    why: >-
+      A client could hold a request open indefinitely by stalling the body during authentication, creating a denial-of-service risk.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L224
+kept_bugs: []

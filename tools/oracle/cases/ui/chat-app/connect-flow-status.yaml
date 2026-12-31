@@ -18,7 +18,7 @@ steps:
   - request:
       method: POST
       path: /v2/login
-      headers: {content-type: application/json}
+      headers: {host: proxy.example.test, content-type: application/json}
       body: {username: admin, password: connect-flow-password}
     compare:
       headers: [content-type]
@@ -30,7 +30,7 @@ steps:
   - request:
       method: POST
       path: /register
-      headers: {content-type: application/json}
+      headers: {host: proxy.example.test, content-type: application/json}
       body: {client_name: oracle-chat-app, redirect_uris: ["https://app.example.com/cb"]}
     captures:
       - {name: client, source: {body: {pointer: /client_id}}}
@@ -45,7 +45,7 @@ steps:
   - request:
       method: GET
       path: "/authorize/mcp-session?client_id={{capture:client:query}}&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&state=oracle-state&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&response_type=code"
-      headers: {}
+      headers: {host: proxy.example.test}
       body: null
     captures:
       - {name: flow, source: {location_query: {name: connect_flow}}}
@@ -58,7 +58,7 @@ steps:
   - request:
       method: GET
       path: "/authorize/flow?flow={{capture:flow:query}}"
-      headers: {}
+      headers: {host: proxy.example.test}
       body: null
     compare: &flow_read
       headers: [content-type, cache-control, pragma]
@@ -69,6 +69,6 @@ steps:
   - request:
       method: GET
       path: /authorize/flow?flow=oracle-unknown-flow
-      headers: {}
+      headers: {host: proxy.example.test}
       body: null
     compare: *flow_read
