@@ -7,8 +7,9 @@ config: |-
         model: openrouter/google/gemini-2.5-flash-image
         api_base: "{{upstream}}/api/v1"
         api_key: oracle-openrouter-key
-        output_cost_per_image: 0.16
-      model_info: {id: openrouter-image-id}
+        size: 1792x1024
+        quality: high
+      model_info: {id: openrouter-image-id, output_cost_per_image: 0.16}
     # a trailing slash is trimmed before /chat/completions is appended
     - model_name: openrouter-image-slash-base
       litellm_params:
@@ -267,7 +268,16 @@ steps:
     capture: [{name: override_count_image, pointer: /body/data/0/b64_json}]
     compare: *configured_headers
   - name: edit-uses-deployment-price-without-provider-cost
-    request: *edit_request
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-image}
+          - {name: prompt, text: light the sky}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
     upstream: &unpriced
       - &unpriced_image
         status: 200

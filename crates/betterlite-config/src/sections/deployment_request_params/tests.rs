@@ -41,6 +41,8 @@ fn effort(value: &str) -> DeploymentRequestParams {
         frequency_penalty: None,
         logit_bias: None,
         user: None,
+        size: None,
+        quality: None,
         response_format: None,
         seed: None,
         guardrails: None,
@@ -160,6 +162,8 @@ fn full_params() -> DeploymentRequestParams {
         frequency_penalty: Some(number("0.25")),
         logit_bias: Some(object(&[("50256", Json::Number(number("-100")))])),
         user: Some("alice".to_owned()),
+        size: None,
+        quality: None,
         response_format: Some(object(&[("type", text("json_object"))])),
         seed: Some(7),
         guardrails: None,
@@ -201,6 +205,22 @@ fn full_params() -> DeploymentRequestParams {
         ])),
         extra_body: Some(object(&[("vendor_flag", Json::Bool(true))])),
     }
+}
+
+#[test]
+fn image_defaults_from_env() {
+    let source = "
+model_list:
+  - model_name: plain
+  - model_name: image
+    litellm_params: {size: os.environ/IMAGE_SIZE, quality: os.environ/QUALITY}
+";
+    let vars = [("IMAGE_SIZE", "1024x1536"), ("QUALITY", "medium")];
+    let rows = settings(source, &vars).unwrap().deployments;
+    assert_eq!(rows[0].size, None);
+    assert_eq!(rows[0].quality, None);
+    assert_eq!(rows[1].size.as_deref(), Some("1024x1536"));
+    assert_eq!(rows[1].quality.as_deref(), Some("medium"));
 }
 
 #[test]
@@ -418,6 +438,8 @@ model_list:
             frequency_penalty: None,
             logit_bias: None,
             user: Some("alice".to_owned()),
+            size: None,
+            quality: None,
             response_format: None,
             seed: Some(-1),
             guardrails: None,
@@ -484,6 +506,8 @@ model_list:
       frequency_penalty: null
       logit_bias: null
       user: null
+      size: null
+      quality: null
       response_format: null
       seed: null
       guardrails: null
@@ -567,6 +591,8 @@ fn an_empty_string_is_kept_as_configured() {
             frequency_penalty: None,
             logit_bias: None,
             user: Some(String::new()),
+            size: None,
+            quality: None,
             response_format: None,
             seed: None,
             guardrails: None,
@@ -653,6 +679,8 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::presence_penalty("presence_penalty", "[0.5]")]
 #[case::frequency_penalty("frequency_penalty", "[0.25]")]
 #[case::user("user", "1")]
+#[case::size("size", "512")]
+#[case::quality("quality", "[high]")]
 #[case::seed("seed", "true")]
 #[case::parallel_tool_calls("parallel_tool_calls", "1")]
 #[case::logprobs("logprobs", "1")]
@@ -855,6 +883,8 @@ fn replays_the_config_yaml_corpus(
                         frequency_penalty: None,
                         logit_bias: None,
                         user: None,
+                        size: None,
+                        quality: None,
                         response_format: None,
                         seed: None,
                         guardrails: None,
@@ -893,6 +923,8 @@ fn replays_the_config_yaml_corpus(
                         frequency_penalty: None,
                         logit_bias: None,
                         user: None,
+                        size: None,
+                        quality: None,
                         response_format: None,
                         seed: None,
                         guardrails: None,

@@ -7,8 +7,9 @@ config: |-
         model: openrouter/google/gemini-2.5-flash-image
         api_base: "{{upstream}}/api/v1"
         api_key: oracle-openrouter-key
-        output_cost_per_image: 0.16
-      model_info: {id: openrouter-image-id}
+        size: 1024x1536
+        quality: medium
+      model_info: {id: openrouter-image-id, output_cost_per_image: 0.16}
     # a base that already ends in /chat/completions is used as it is
     - model_name: openrouter-image-chat-url
       litellm_params:

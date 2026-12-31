@@ -187,13 +187,7 @@ impl Incoming {
         let Some(mut loaded) = identity.loaded_params(&config.document, slot) else {
             return;
         };
-        for name in [
-            "size",
-            "quality",
-            "response_format",
-            "headers",
-            "extra_headers",
-        ] {
+        for name in ["response_format", "headers", "extra_headers"] {
             if !edit && matches!(name, "headers" | "extra_headers") {
                 continue;
             }
@@ -209,8 +203,14 @@ fn apply_policy(deployment: &ChatDeployment, options: &mut ImageParams) {
     if let Some(count) = params.choice_count {
         fill_default(options, "n", || Json::Number(Number::from(count)));
     }
-    if let Some(user) = &params.user {
-        fill_default(options, "user", || Json::Text(user.clone()));
+    for (name, value) in [
+        ("user", &params.user),
+        ("size", &params.size),
+        ("quality", &params.quality),
+    ] {
+        if let Some(text) = value {
+            fill_default(options, name, || Json::Text(text.clone()));
+        }
     }
     let policy = &deployment.drop_policy;
     if let Some(drop) = policy.drop_params {
