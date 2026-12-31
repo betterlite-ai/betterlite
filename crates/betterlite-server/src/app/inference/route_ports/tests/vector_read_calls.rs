@@ -8,9 +8,11 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use rstest::rstest;
 
-use super::{JSON_HEADERS, UNUSED_BASE, vector_server};
+use super::{JSON_HEADERS, UNUSED_BASE, live_deployment, vector_server, vector_store_router};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::router_calls;
+use crate::messages_call::plan::route_input;
+use crate::routes::tests::empty_config;
 
 const BY_ID: &str = r#"{"vector_store_id":"vs_a"}"#;
 const PAGE: &str = r#"{"limit":3,"order":"asc","after":"vs_a","before":"vs_z"}"#;
@@ -130,4 +132,46 @@ async fn vector_read_bad_arguments(#[case] name: &str, #[case] fields: &str, #[c
     };
     assert_eq!(error.class().metadata().status_code, 400);
     assert!(error.to_string().contains(key));
+}
+
+#[tokio::test]
+async fn vector_read_team_model() {
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, LIST), Duration::ZERO).unwrap();
+    let entry = format!(
+        r#"{{
+            "model_name":"private",
+            "model_info":{{"team_id":"owner","id":"owner-store"}},
+            "litellm_params":{{
+                "model":"openai/text-embedding-3-small",
+                "api_key":"sk-team","api_base":"http://{}"
+            }}
+        }}"#,
+        upstream.address
+    );
+    let state = live_deployment(&empty_config(), &entry);
+    let router = vector_store_router(&state);
+    let data =
+        serde_json::from_str(r#"{"model":null,"metadata":{"user_api_key_team_id":"owner"}}"#)
+            .unwrap();
+    let input = route_input("avector_store_list", &data, false, None);
+    let answer = router.list(data, &input).await.unwrap().unwrap();
+    assert_eq!(answer, serde_json::from_str::<Json>(LIST).unwrap());
+    assert!(upstream.finish().unwrap().head.contains("Bearer sk-team"));
+}
+
+#[tokio::test]
+async fn vector_read_blocked_group() {
+    let state = live_deployment(
+        &empty_config(),
+        r#"{
+        "model_name":"paused",
+        "model_info":{"id":"offline","blocked":true},
+        "litellm_params":{"model":"openai/text-embedding-3-small","api_base":"http://127.0.0.1:9"}
+    }"#,
+    );
+    let router = vector_store_router(&state);
+    let data = serde_json::from_str(r#"{"model":"paused","vector_store_id":"vs_a"}"#).unwrap();
+    let input = route_input("avector_store_delete", &data, false, None);
+    let error = router.delete(data, &input).await.unwrap().unwrap_err();
+    assert_eq!(error.class().metadata().status_code, 403);
 }

@@ -1,3 +1,4 @@
+pub(super) mod executor;
 pub(super) mod projection;
 mod provider;
 mod reply;
@@ -25,8 +26,8 @@ use rustls::pki_types::{PrivatePkcs8KeyDer, pem::PemObject as _};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
+use self::executor::Action;
 use self::provider::Provider;
-use self::sdk::Arguments;
 use super::anthropic_messages_routes::errors::blocked::decision_json;
 use super::responses_read_routes::error::pre_call_failure;
 use super::vector_file_routes::failure::detail_response;
@@ -69,15 +70,15 @@ impl<'path> Operation<'path> {
         key: &UserAPIKeyAuth,
         parts: &Parts,
         body: &[u8],
-    ) -> Result<(RouteType, Object), Box<Response>> {
+    ) -> Result<(Action, Object), Box<Response>> {
         let (id, route, mut data) = match self {
             Self::List => {
                 return list(&parts.uri)
-                    .map(|data| (RouteType::VectorStoreList, data))
+                    .map(|data| (Action::List, data))
                     .map_err(|error| Box::new(error.into_response()));
             }
-            Self::Retrieve(id) => (id, RouteType::VectorStoreRetrieve, Object::new()),
-            Self::Delete(id) => (id, RouteType::VectorStoreDelete, Object::new()),
+            Self::Retrieve(id) => (id, Action::Retrieve, Object::new()),
+            Self::Delete(id) => (id, Action::Delete, Object::new()),
             Self::Update(id) => {
                 let data = update(body).map_err(|error| Box::new(body_failure(&error)))?;
                 if let Some(field) = ACCOUNT_FIELDS
@@ -87,7 +88,7 @@ impl<'path> Operation<'path> {
                     return Err(Box::new(reserved_account(field)));
                 }
                 validate_destination(&data)?;
-                (id, RouteType::VectorStoreUpdate, data)
+                (id, Action::Update, data)
             }
         };
         // A body id (even null) selects the SDK target, while the path still selects the access check.
@@ -147,10 +148,11 @@ impl Call<'_> {
         Source: ClientSource<Client: WriteTransport>,
     {
         let request_data = operation.data(self.stores, self.key, self.request, body);
-        let (route_type, data) = match request_data.await {
+        let (action, data) = match request_data.await {
             Ok(pair) => pair,
             Err(response) => return *response,
         };
+        let route_type = RouteType::from(action);
         let input = PreCallInput {
             request: self.request,
             key: self.key,
@@ -164,16 +166,23 @@ impl Call<'_> {
             Ok(output) => output,
             Err(error) => return pre_call_failure(error),
         };
-        let args = match Arguments::parse(self, &prepared.data) {
+        let fields = match sdk::prepare(self, &prepared.data) {
             Ok(args) => args,
             Err(response) => return *response,
         };
+        let routed = self
+            .state
+            .route_store(action, self.key, &prepared.data, &fields);
+        if let Some(result) = Box::pin(routed).await {
+            return reply::routed(self, route_type, &prepared, result);
+        }
         let logging = Mutex::new(prepared.logging);
         let provider = Provider {
             server: &self.state.server,
             source,
         };
-        let result = Box::pin(args.invoke(&provider, operation, &logging)).await;
+        let direct = sdk::invoke(&provider, action, JsonValue::Object(fields), &logging);
+        let result = Box::pin(direct).await;
         prepared.logging = logging.into_inner().unwrap_or_else(PoisonError::into_inner);
         reply::respond(self, route_type, &prepared, result)
     }

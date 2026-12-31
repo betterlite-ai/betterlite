@@ -26,6 +26,7 @@ use crate::app::inference::user_router::UserRouterSource;
 use crate::messages_call::outcome::MessagesRouting;
 use crate::messages_call::plan::{MessagesRoute, MessagesRouteInput, plan_messages_route};
 use crate::messages_call::team_model;
+use crate::pre_call::route_type::RouteType;
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
@@ -132,14 +133,34 @@ impl VectorStoreRouter for RouterVectorStores {
         data: Object,
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
-        self.router.get()?;
-        let (calls, args) = match self.prepare(SEARCH, data, input) {
-            Ok(prepared) => prepared,
-            Err(error) => return Some(Err(error)),
-        };
-        // The table installs the embedding executor even when the SDK handles a model-less search.
-        let result = Box::pin(calls.call_types.call(SEARCH, args)).await;
-        Some(result.and_then(json_answer))
+        self.call(SEARCH, data, input).await
+    }
+
+    async fn retrieve(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>> {
+        self.call(<&str>::from(RouteType::VectorStoreRetrieve), data, input)
+            .await
+    }
+
+    async fn list(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>> {
+        self.call(<&str>::from(RouteType::VectorStoreList), data, input)
+            .await
+    }
+
+    async fn delete(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>> {
+        self.call(<&str>::from(RouteType::VectorStoreDelete), data, input)
+            .await
     }
 
     async fn create(
@@ -169,6 +190,21 @@ impl VectorStoreRouter for RouterVectorStores {
 }
 
 impl RouterVectorStores {
+    async fn call(
+        &self,
+        name: &str,
+        data: Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>> {
+        self.router.get()?;
+        let (calls, args) = match self.prepare(name, data, input) {
+            Ok(prepared) => prepared,
+            Err(error) => return Some(Err(error)),
+        };
+        let result = Box::pin(calls.call_types.call(name, args)).await;
+        Some(result.and_then(json_answer))
+    }
+
     fn prepare(
         &self,
         route: &str,

@@ -47,6 +47,8 @@ litellm_settings: {{api_base: 'http://{}/v1'}}
 vector_store_registry:
   - vector_store_name: managed
     litellm_params: {{vector_store_id: registered, custom_llm_provider: openai, api_key: sk-registered}}
+  - vector_store_name: gated
+    litellm_params: {{vector_store_id: gated, custom_llm_provider: openai, mock_delay: 1}}
   - vector_store_name: alternate
     litellm_params: {{vector_store_id: alternate, custom_llm_provider: openai, api_base: 'http://{}/registered'}}",
         deployed.address, direct.address, direct.address,
@@ -236,6 +238,7 @@ async fn delete_follows_group_fallback() {
     let backup = serve(reply("200 OK", &headers, DELETED), Duration::ZERO).unwrap();
     let source = format!(
         "general_settings: {{completion_model: vs-group}}
+litellm_settings: {{api_base: 'http://127.0.0.1:9'}}
 model_list:
   - model_name: vs-group
     litellm_params: {{model: openai/text-embedding-3-small, api_key: sk-primary, api_base: 'http://{}'}}
@@ -263,4 +266,17 @@ router_settings:
             .head
             .contains("Bearer sk-backup")
     );
+}
+
+#[tokio::test]
+async fn mock_check_precedes_routing() {
+    let (app, deployed, direct) = gateway(GROUP, None, "200 OK", STORE);
+    let call = request(Method::GET, "/vector_stores/gated", "");
+    let (_, body) = send(app, call, StatusCode::BAD_REQUEST).await;
+    assert!(body.to_string().contains("mock_delay"));
+    assert!(matches!(
+        finish(deployed).await,
+        Err(FixtureError::NoRequest)
+    ));
+    assert!(matches!(finish(direct).await, Err(FixtureError::NoRequest)));
 }
