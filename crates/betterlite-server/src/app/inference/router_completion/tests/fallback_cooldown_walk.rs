@@ -254,7 +254,7 @@ struct AttemptClock {
 }
 
 enum Preparation {
-    OpenAi,
+    Ready(&'static str),
     Azure(Arc<RecordingReader>),
     Text(Arc<AtomicBool>),
 }
@@ -262,7 +262,7 @@ enum Preparation {
 impl Preparation {
     fn finished(&self) -> bool {
         match self {
-            Self::OpenAi => true,
+            Self::Ready(_) => true,
             Self::Azure(reader) => reader
                 .reads
                 .lock()
@@ -277,11 +277,16 @@ impl Preparation {
 impl FailureClock for AttemptClock {
     fn now(&self) -> DateTime<FixedOffset> {
         let mut seconds = self.times.lock().unwrap().next().unwrap();
-        if seconds == PRIMARY_API
-            || (seconds == BACKUP_API && matches!(self.preparation, Preparation::OpenAi))
-        {
+        let expected = if seconds == PRIMARY_API {
+            Some("openai")
+        } else if let Preparation::Ready(provider) = self.preparation {
+            Some(provider)
+        } else {
+            None
+        };
+        if let Some(provider) = expected {
             let prepared = self.handle.state.try_lock().unwrap();
-            assert_eq!(prepared.custom_llm_provider.as_deref(), Some("openai"));
+            assert_eq!(prepared.custom_llm_provider.as_deref(), Some(provider));
         }
         // The 80 seconds of preparation elapse only when the actual credential lookup or prompt transform has run.
         if seconds == BACKUP_API && !self.preparation.finished() {
@@ -459,7 +464,7 @@ async fn fallback_cooldown_tls_setup_leaves_the_full_caller_timeout_for_transpor
     );
 }
 
-fn assert_deadline(handle: &LoggingHandle, header: bool, attempts: &TimedAttempts) {
+fn assert_deadline(handle: &LoggingHandle, header: bool, attempts: &TimedAttempts, backup: i64) {
     let logged = handle.state.lock().unwrap();
     assert_eq!(
         logged.litellm_params["client_side_timeout"],
@@ -467,7 +472,7 @@ fn assert_deadline(handle: &LoggingHandle, header: bool, attempts: &TimedAttempt
     );
     let limit = if header { "100.0" } else { "50.0" };
     assert_eq!(logged.litellm_params["timeout"], json(limit));
-    assert_eq!(*attempts.starts.lock().unwrap(), [PRIMARY_API, BACKUP_API]);
+    assert_eq!(*attempts.starts.lock().unwrap(), [PRIMARY_API, backup]);
 }
 
 #[rstest]
@@ -495,7 +500,7 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
         &state,
         &handle,
         &[BACKUP_API],
-        Preparation::OpenAi,
+        Preparation::Ready("openai"),
     ));
     let completion = timed_router(&state, Arc::clone(&attempts), elapsed);
     let request = intake_request(&state, header).await;
@@ -512,27 +517,35 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
     let ids = [String::from("dep-backup")];
     let cooling = runtime.cooldowns.local_cooling_ids(&ids).unwrap();
     assert_eq!(cooling.is_empty(), expected == 0);
-    assert_deadline(&handle, header.is_some(), &attempts);
+    assert_deadline(&handle, header.is_some(), &attempts, BACKUP_API);
 }
 
-#[tokio::test]
-async fn fallback_cooldown_transformed_resend_gets_its_own_timeout_window() {
+fn drop_params_state(address: SocketAddr, model: &str) -> Arc<ServerState> {
+    let params = format!("api_base: 'http://{address}/v1', api_key: backup-key");
+    let groups = groups_with_backup(address, model, &params, "backup");
+    let source = format!("{groups}  allowed_fails: 0\nlitellm_settings: {{drop_params: true}}\n");
+    cooldown_state(&source)
+}
+
+async fn repaired_timeout(
+    provider: &'static str,
+    rejection: &str,
+) -> (Arc<ServerState>, LoggingHandle, Arc<TimedAttempts>) {
     let upstream = serve_each(vec![
         reply("500 Internal Server Error", &HEADERS, SERVER_ERROR),
-        reply("422 Unprocessable Entity", &HEADERS, REJECTED),
+        reply("422 Unprocessable Entity", &HEADERS, rejection),
         reply("408 Request Timeout", &HEADERS, PROVIDER_TIMEOUT),
     ])
     .unwrap();
-    let groups = config(upstream.address);
-    let source = format!("{groups}  allowed_fails: 0\nlitellm_settings: {{drop_params: true}}\n");
-    let state = cooldown_state(&source);
+    let model = format!("{provider}/gpt-4o-mini");
+    let state = drop_params_state(upstream.address, &model);
     let handle = logging(0.0_f64);
     // The 422 takes 80 seconds and the resend takes 30, each inside the caller's 100 seconds.
     let attempts = Arc::new(timed_attempts(
         &state,
         &handle,
         &[BACKUP_START, BACKUP_API],
-        Preparation::OpenAi,
+        Preparation::Ready(provider),
     ));
     let completion = timed_router(&state, Arc::clone(&attempts), false);
     let mut request = intake_request(&state, Some("100")).await;
@@ -550,11 +563,33 @@ async fn fallback_cooldown_transformed_resend_gets_its_own_timeout_window() {
     assert_eq!(model_of(&resent), "gpt-4o-mini");
     assert_eq!(initial["temperature"], json("0.5"));
     assert!(!resent.contains_key("temperature"));
-    assert_deadline(&handle, true, &attempts);
+    (state, handle, attempts)
+}
+
+#[tokio::test]
+async fn fallback_cooldown_transformed_resend_gets_its_own_timeout_window() {
+    let (state, handle, attempts) = repaired_timeout("openai", REJECTED).await;
+    assert_deadline(&handle, true, &attempts, BACKUP_API);
     let runtime = state.token_limits.as_ref().unwrap();
     assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 1);
     let ids = [String::from("dep-backup")];
     assert_eq!(runtime.cooldowns.local_cooling_ids(&ids).unwrap(), ids);
+}
+
+#[tokio::test]
+async fn fallback_cooldown_foundry_repair_shares_the_original_timeout_window() {
+    let (state, handle, attempts) = repaired_timeout("azure_ai", FOUNDRY_REJECTED).await;
+    assert_deadline(&handle, true, &attempts, BACKUP_START);
+    let runtime = state.token_limits.as_ref().unwrap();
+    assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 0);
+    let ids = [String::from("dep-backup")];
+    assert!(
+        runtime
+            .cooldowns
+            .local_cooling_ids(&ids)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -668,14 +703,7 @@ async fn fallback_cooldown_returns_the_successful_resend(
         success,
     ])
     .unwrap();
-    let params = format!(
-        "api_base: 'http://{}/v1', api_key: backup-key",
-        upstream.address
-    );
-    let groups = groups_with_backup(upstream.address, model, &params, "backup");
-    let state = cooldown_state(&format!(
-        "{groups}litellm_settings: {{drop_params: true}}\n"
-    ));
+    let state = drop_params_state(upstream.address, model);
     let mut request = json_request(BACKUP);
     request.insert("temperature".to_owned(), json("0.5"));
     check_success(&state, stream, request).await;
@@ -745,7 +773,7 @@ async fn early_timeout_after_preparation(state: &Arc<ServerState>, preparation: 
         .err()
         .unwrap();
     assert_eq!(error.class.metadata().status_code, 500);
-    assert_deadline(&handle, true, &attempts);
+    assert_deadline(&handle, true, &attempts, BACKUP_API);
     let runtime = state.token_limits.as_ref().unwrap();
     assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 1);
     let ids = [String::from("dep-backup")];

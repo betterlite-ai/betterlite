@@ -23,7 +23,7 @@ use betterlite_provider::operation::{ChatOperation, OperationError, OperationReq
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::prepared::{PreparedRequest, Upstream};
 use betterlite_provider::provider::Provider;
-use betterlite_provider::transform_retry::{TransformOnUnprocessable, TransformRetry};
+use betterlite_provider::transform_retry::{TransformOnUnprocessable as _, TransformRetry};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::completion_call::target::CompletionTarget;
@@ -179,15 +179,11 @@ impl TimedProvider {
         prepared: &PreparedRequest,
         inputs: &Deployment,
     ) -> Result<Upstream, OperationError> {
-        let hook: &dyn TransformOnUnprocessable = if let Provider::OpenAi(openai) = provider {
-            openai
-        } else if let Provider::AzureAi(foundry) = provider {
-            foundry
-        } else {
+        let Provider::OpenAi(openai) = provider else {
             self.record_start();
             return provider.execute(client, prepared, inputs).await;
         };
-        // OpenAI and Foundry can resend once after their provider-specific request repair.
+        // Only OpenAI starts a new timeout window after repairing a rejected request.
         let transport = ClientAnswer {
             client: client.clone(),
         };
@@ -195,11 +191,10 @@ impl TimedProvider {
         let upstream = transport.answer(prepared).await?;
         if prepared.retry() != TransformRetry::DISABLED
             && let Upstream::Buffered(response) = &upstream
-            && response.status >= 400
-            && hook.should_retry(response, inputs)
+            && openai.should_retry(response, inputs)
         {
             let mut resend = prepared.clone();
-            hook.transform_request(&mut resend, response, inputs)?;
+            openai.transform_request(&mut resend, response, inputs)?;
             self.record_start();
             return transport.answer(&resend).await;
         }
