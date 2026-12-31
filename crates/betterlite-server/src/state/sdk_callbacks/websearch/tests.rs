@@ -41,7 +41,7 @@ use betterlite_websearch::search_tool_access::tool_selection::SearchToolConfig;
 use betterlite_websearch::websearch_request_hooks::WebSearchInterceptionLogger;
 use indexmap::IndexMap;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use serde_json::json;
 use serde_json::value::RawValue;
 
@@ -536,12 +536,15 @@ async fn the_caller_grants_check_the_key_and_the_team_permission(
     assert_eq!(message.as_deref(), denial);
 }
 
-#[rstest]
-#[case::no_team_row(key_kwargs("metadata", r#"["probe"]"#, ""))]
-#[case::no_key("{}".to_owned())]
 #[tokio::test]
-async fn the_caller_grants_allow_what_nothing_restricts(#[case] text: String) {
+async fn a_team_without_a_permission_row_leaves_the_tool_open() {
+    let text = key_kwargs("metadata", r#"["probe"]"#, "");
     assert_eq!(denied(&text).await, None);
+}
+
+#[tokio::test]
+async fn a_request_without_a_key_is_not_checked() {
+    assert_eq!(denied("{}").await, None);
 }
 
 // the denial's subject, as "Key not allowed", or None when the caller may use the probe tool
@@ -599,7 +602,7 @@ async fn search_request_carries_every_tool_parameter() {
         built_request
             .api_key
             .as_ref()
-            .map(|key| key.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         Some("sk-probe")
     );
     assert_eq!(
