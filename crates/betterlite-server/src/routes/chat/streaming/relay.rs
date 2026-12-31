@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::http::HeaderMap;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::operation::chat::{
-    ChatCompletionAnswer, ChatFailure, ChatResult, ChatStreamAnswer, TextCallMode,
+    ChatCompletionAnswer, ChatFailure, ChatResult, ChatStreamAnswer, TextCallMode, text_failure,
 };
 use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_models::decisions::Json;
@@ -37,7 +37,7 @@ use crate::app::inference::chat_stream::hidden_params;
 use crate::model_listing::response::model_dump_with_preserved_fields;
 use crate::routes::completions::streaming::chunks::{Event, Origin};
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
-use crate::server::error::{failure_envelope, text_failure};
+use crate::server::error::failure_envelope;
 use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk};
 
@@ -116,10 +116,7 @@ impl FrameSource<StreamReadError> for TextSource {
             pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
             return Ok(true);
         };
-        let chunk = item.map_err(|error| {
-            tracing::warn!(message = %error, "the text provider stream failed");
-            StreamReadError::Provider(Box::new(text_failure(&error)))
-        })?;
+        let chunk = item.map_err(text_failure)?;
         let framed = chat_chunk(&chunk, &self.model, self.include_usage).map_err(|error| {
             tracing::warn!(message = %error, "the text chunk could not be written");
             HttpError::Timeout

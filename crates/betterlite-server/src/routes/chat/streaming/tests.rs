@@ -1,41 +1,35 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io;
-use std::str::from_utf8;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
+use std::{io, str::from_utf8, sync::Arc};
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::types::Config;
+use betterlite_config::{loader::ConfigLoader, types::Config};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::{ChatFailure, ChatResult, ChatStreamAnswer, TextCallMode};
 use betterlite_http::error::{HttpError, StreamReadError};
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http_fixture::{reply::reply as upstream_reply, server::serve};
-use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::deployment::Provider;
-use betterlite_openai::chat::deployment::vertex::VertexChatFailure;
+use betterlite_openai::chat::deployment::vertex::{VertexChatFailure, VertexRejection};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
-use betterlite_openai::stream::SseParser;
+use betterlite_openai::chat::{ChatRequest, deployment::Provider};
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionStreamAnswer,
 };
-use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_openai::text_completion_transport::error::TextCompletionError;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
-use betterlite_provider::operation::OperationResult;
+use betterlite_openai::{stream::SseParser, text_completion_response::CompletionResponse};
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
-use betterlite_provider::vertex_dispatch::VertexAiResult;
+use betterlite_provider::{operation::OperationResult, vertex_dispatch::VertexAiResult};
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use betterlite_tokenizer::count::runtime::runtime_counter;
-use futures_util::{FutureExt as _, StreamExt as _, stream};
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
+use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
+use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -47,9 +41,9 @@ use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
 use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
 use crate::routes::completions::streaming::pump::{FrameSource as _, Pump, next_frame};
-use crate::server::chat_setup::chat_executor;
-use crate::server::error::STREAM_FAILURE_MESSAGE;
-use crate::server::shared_state::shared;
+use crate::server::{
+    chat_setup::chat_executor, error::STREAM_FAILURE_MESSAGE, shared_state::shared,
+};
 use crate::state::ServerState;
 
 fn config_for(source: &str) -> Config {
@@ -604,7 +598,6 @@ const SANITIZED: &str = "data: {\"error\":{\"message\":\"boom sk-private\",\"typ
 const LATER: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"later\"}}]}\n\ndata: [DONE]\n\n";
 const QUOTA: &[u8] = br#"{"error":{"message":"quota exceeded sk-private","code":"429"}}"#;
 
-// one Vertex frame failure as the chat relay reads it
 fn vertexed(failure: VertexChatFailure) -> Result<Vec<u8>, StreamReadError> {
     let frames = stream::iter([Err(failure)]).boxed();
     let mut relayed = relayed_stream(OperationResult::VertexAi(VertexAiResult::Stream(frames)));
@@ -618,6 +611,7 @@ fn vertexed(failure: VertexChatFailure) -> Result<Vec<u8>, StreamReadError> {
 #[case::typed_rate_limit(REASONING, vertexed(VertexChatFailure::Provider { status: 429, headers: Box::default(), body: QUOTA.to_vec() }), THROTTLED)]
 #[case::typed_bad_request(REASONING, vertexed(VertexChatFailure::Provider { status: 400, headers: Box::default(), body: QUOTA.to_vec() }), r#""type":null,"param":null,"code":"400""#)]
 #[case::first_event("", Ok(SANITIZED.as_bytes().to_vec()), r#""type":null,"param":null,"code":"500""#)]
+#[case::rejected_credential(REASONING, vertexed(VertexChatFailure::Rejected { status: 429, kind: VertexRejection::Body, message: String::from("RESOURCE_EXHAUSTED sk-private") }), THROTTLED)]
 #[tokio::test]
 async fn relay_bytes_ends_on_a_provider_failure(
     #[case] leading: &str,
@@ -631,6 +625,17 @@ async fn relay_bytes_ends_on_a_provider_failure(
     let reasoned = before.contains(r#""reasoning_content":"why""#);
     assert_eq!(reasoned, !leading.is_empty(), "{written}");
     assert_eq!(before.is_empty(), leading.is_empty(), "{written}");
+}
+
+// a Vertex read keeps its typed cause, so only a real timeout reads as the read timeout
+#[rstest]
+#[case::timeout(VertexChatFailure::Timeout, true)]
+#[case::transport(VertexChatFailure::Transport { source: TransportError::BodyTooLarge { limit: 1 } }, false)]
+fn vertex_reads_keep_their_cause(#[case] failure: VertexChatFailure, #[case] timed_out: bool) {
+    let read = vertexed(failure).unwrap_err();
+    let kept = matches!(read, StreamReadError::Connection(_));
+    let timeout = matches!(read, StreamReadError::Transport(HttpError::Timeout));
+    assert_eq!((kept, timeout), (!timed_out, timed_out), "{read:?}");
 }
 
 // a null error is not an error event: a direct Nova chunk keeps its choices and the stream its [DONE]
@@ -664,13 +669,8 @@ async fn answered_text(executor: &ChatExecutor, stream_options: &str) -> String 
     .expect("streamed answer") else {
         panic!("a text stream cannot fill a buffered answer");
     };
-    let frames: Vec<_> = streamed.body.collect().await;
-    let mut written = String::new();
-    for frame in frames {
-        let bytes = frame.expect("a frame");
-        written.push_str(from_utf8(&bytes).expect("utf8"));
-    }
-    written
+    let frames: Vec<Vec<u8>> = streamed.body.try_collect().await.expect("frames");
+    String::from_utf8(frames.concat()).expect("utf8")
 }
 
 // answered_result keeps a text stream's usage chunk only when the client's stream_options asked for usage

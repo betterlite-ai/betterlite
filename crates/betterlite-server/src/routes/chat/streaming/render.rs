@@ -1,7 +1,8 @@
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_error::dispatch::RawExceptionBody;
+use betterlite_error::envelope::WireField;
 use betterlite_foundry::model_router::is_model_router_call;
-use betterlite_http::error::{HttpError, ProviderFailure, StreamReadError};
+use betterlite_http::error::{FailureMapping, HttpError, ProviderFailure, StreamReadError};
 use betterlite_http::proxy::timed_out;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -207,6 +208,7 @@ pub(super) async fn next_batch(
     let read = match upstream.next().await {
         Some(Err(StreamReadError::Provider(failure))) => return Ok(Batch::Failed(failure)),
         Some(Err(StreamReadError::Transport(error))) => Err(timed_out(error)),
+        Some(Err(StreamReadError::Connection(error))) => Err(io::Error::other(error)),
         Some(Ok(bytes)) => Ok(Some(bytes)),
         None => Ok(None),
     };
@@ -269,17 +271,29 @@ pub(super) fn client_frame(
     usage.push(event, model, mode).map_err(io::Error::other)
 }
 
-// a Vertex refusal keeps its status and text for the error mapper; any other cause is logged and read as a broken transport
+// a Vertex refusal or rejection reaches the error mapper with its status and text, and a broken read keeps its typed cause; nothing is logged, since the text can echo a credential
 pub(super) fn vertex_failure(failure: VertexChatFailure) -> StreamReadError {
-    let VertexChatFailure::Provider { status, body, .. } = &failure else {
-        tracing::warn!(error = ?failure, "the vertex stream failed");
-        return StreamReadError::Transport(HttpError::Timeout);
+    let (status, message) = match failure {
+        VertexChatFailure::Provider { status, body, .. } => {
+            // the dispatch wrote LiteLLM's error envelope, and VertexAIError carries only its message
+            let reported: RawExceptionBody = serde_json::from_slice(&body).unwrap_or_default();
+            let text = reported.error.and_then(|detail| detail.message);
+            (status, text.unwrap_or_default())
+        }
+        VertexChatFailure::Rejected {
+            status, message, ..
+        } => (status, message),
+        VertexChatFailure::Timeout => return StreamReadError::Transport(HttpError::Timeout),
+        VertexChatFailure::Transport { source } => return StreamReadError::Connection(source),
+        VertexChatFailure::Encode { source } => (500, source.to_string()),
+        VertexChatFailure::Unsupported { operation } => (500, operation.to_owned()),
     };
-    // the dispatch wrote LiteLLM's error envelope, and VertexAIError carries only its message
-    let reported: RawExceptionBody = serde_json::from_slice(body).unwrap_or_default();
-    let message = reported
-        .error
-        .and_then(|detail| detail.message)
-        .unwrap_or_default();
-    StreamReadError::Provider(Box::new(ProviderFailure::raw(*status, message)))
+    let refused = ProviderFailure {
+        status: Some(status),
+        error_type: WireField::MISSING,
+        param: WireField::MISSING,
+        message,
+        mapping: FailureMapping::Raw,
+    };
+    StreamReadError::Provider(Box::new(refused))
 }
