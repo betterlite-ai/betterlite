@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use axum::Router;
 use betterlite_auth::auth_headers::mode::flags;
 use betterlite_config::sections::auth_headers::Settings as AuthHeaderSettings;
 use betterlite_models::decisions::Json;
@@ -17,15 +16,11 @@ use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::server::chat_setup::vertex_embedding::executor::VertexCredentialExecutor;
 use crate::vertex_passthrough_auth::router_model::VertexDeploymentLookup;
 use crate::vertex_passthrough_routes::deps::{VertexAuthParts, VertexResolution, VertexRouteDeps};
-use crate::vertex_passthrough_routes::vertex_routes_router;
 
-// B3623's discovery, aiplatform and hyphen-alias routes over B8641's adapters
-pub(super) fn vertex_router(ps: &PassThroughState) -> Router {
-    let ports = &ps.ports;
-    let lookup: Arc<dyn VertexDeploymentLookup> =
-        Arc::<PassthroughLookup>::clone(&ports.deployment_lookup);
+// get_llm_provider's inputs for the aiplatform route, read from the startup config like the rest of ps
+fn resolution(ps: &PassThroughState) -> VertexResolution {
     let custom_handlers = &ps.config.sections.proxy_custom_dispatch.custom_provider_map;
-    let resolution = VertexResolution {
+    VertexResolution {
         model_cost: Arc::clone(&ps.model_cost),
         known_model_names: BTreeSet::new(),
         custom_providers: custom_handlers
@@ -36,31 +31,32 @@ pub(super) fn vertex_router(ps: &PassThroughState) -> Router {
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::from(ps.config.as_ref()),
-    };
-    vertex_routes_router(VertexRouteDeps {
+    }
+}
+
+// B3623's routes over B8641's adapters; the auth clock and executor are the ones the Live route's token state loads through
+pub(super) fn vertex_deps(ps: &PassThroughState) -> VertexRouteDeps {
+    let ports = &ps.ports;
+    let sections = &ps.config.sections;
+    let lookup: Arc<dyn VertexDeploymentLookup> =
+        Arc::<PassthroughLookup>::clone(&ports.deployment_lookup);
+    VertexRouteDeps {
         key_auth: Arc::<KeyAuthAdapter>::clone(&ports.key_auth),
         store_access: Arc::<VectorAccessAdapter>::clone(&ports.vector_access),
         credentials: Arc::<CredentialAdapter>::clone(&ports.credentials),
         deployment_lookup: Some(lookup),
         relay: Arc::<RelayAdapter>::clone(&ports.relay),
-        resolution,
-        auth: auth_parts(ps),
-    })
-}
-
-// _prepare_vertex_auth_headers' collaborators; the clock and executor are the ones the Live route's token state loads through
-pub(super) fn auth_parts(ps: &PassThroughState) -> VertexAuthParts {
-    let sections = &ps.config.sections;
-    let live = &ps.ports.live;
-    VertexAuthParts {
-        clock: Arc::clone(&live.clock),
-        executor: Arc::<VertexCredentialExecutor>::clone(&live.executor),
-        tasks: ps.ports.allowlists.tasks.clone(),
-        master_key: ps.config.general_settings.master_key.clone(),
-        auth_mode: flags(&sections.auth_headers),
-        custom_auth_configured: sections.custom_auth.callable.is_some(),
-        litellm_key_header_name: sections.auth_headers.custom_key_header_name.clone(),
-        endpoint_headers: endpoint_headers(&sections.auth_headers),
+        resolution: resolution(ps),
+        auth: VertexAuthParts {
+            clock: Arc::clone(&ports.live.clock),
+            executor: Arc::<VertexCredentialExecutor>::clone(&ports.live.executor),
+            tasks: ports.allowlists.tasks.clone(),
+            master_key: ps.config.general_settings.master_key.clone(),
+            auth_mode: flags(&sections.auth_headers),
+            custom_auth_configured: sections.custom_auth.callable.is_some(),
+            litellm_key_header_name: sections.auth_headers.custom_key_header_name.clone(),
+            endpoint_headers: endpoint_headers(&sections.auth_headers),
+        },
     }
 }
 

@@ -17,7 +17,7 @@ use tower::ServiceExt as _;
 
 use super::live::live_deps;
 use super::mount;
-use super::vertex_deps::auth_parts;
+use super::vertex_deps::vertex_deps;
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::routes::tests::state_for;
 
@@ -85,7 +85,7 @@ async fn registration_a_plain_live_request_reaches_the_aiplatform_route(
 fn registration_live_and_http_share_the_credential_router_and_token_state() {
     let ps = configured(MASTER_KEY_CONFIG);
     let live = live_deps(&ps);
-    let http = auth_parts(&ps);
+    let http = vertex_deps(&ps).auth;
     assert!(Arc::ptr_eq(&live.credentials, &ps.ports.credentials.router));
     assert!(Arc::ptr_eq(&live.credentials, &ps.registries.credentials));
     assert!(Arc::ptr_eq(&live.tokens, &ps.ports.live.tokens));
@@ -117,7 +117,7 @@ fn registration_http_auth_parts_keep_each_configured_headers_map() {
         "litellm_user_api_key".to_owned(),
         Json::Text("x-first-key".to_owned()),
     )]);
-    let http = auth_parts(&ps);
+    let http = vertex_deps(&ps).auth;
     assert_eq!(http.endpoint_headers, vec![expected]);
     assert_eq!(
         http.master_key.as_ref().map(ExposeSecret::expose_secret),
