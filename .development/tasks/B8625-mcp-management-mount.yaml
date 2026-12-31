@@ -44,6 +44,10 @@ description: >-
   Booted case from B9695: ui/chat-app/mcp-apps-connect-mode lists GET /v1/mcp/server?connected_app_view=true in connect mode for a session caller and checks connected_app_reachable, as the /ui/chat MCPAppsPanel sends it (B9695's MCP apps paragraph). Its tools list step, GET /mcp-rest/tools/list?server_id=<id>, needs B8626's mount.
 scope:
   paths:
+    - "crates/betterlite-server-mcp/src/mcp/catalog_views.rs"
+    - "crates/betterlite-server-mcp/src/mcp/catalog_views/ports.rs"
+    - "crates/betterlite-server-mcp/src/mcp/catalog_views/discovery.rs"
+    - "crates/betterlite-server-mcp/src/mcp/submission_review.rs"
     - "crates/betterlite-server/src/app/mcp/rest/tools.rs"
     - crates/betterlite-server/src/app/mcp.rs
     - crates/betterlite-server/src/app/mcp/catalog.rs
