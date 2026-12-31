@@ -1,11 +1,10 @@
+mod default_keys;
 mod sdk;
 pub(crate) mod tests;
 
-use std::slice;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_error::error::class_message;
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
@@ -25,12 +24,10 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
-use super::identity::{STARTUP_INDEX, r#override, position};
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
-use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
 
 // acompletion's async attempt or completion's blocking one; both legs share the target's lookup and state step
@@ -41,6 +38,7 @@ pub(crate) enum Leg {
 }
 
 // Router._acompletion's litellm.acompletion: the deployment the router picked, called through the gateway's one ChatCalls
+#[derive(Clone)]
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
@@ -61,7 +59,7 @@ impl LoggedTarget {
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
         if model_info_id(&request).is_none() {
-            return self.picker.direct(request, logging, attempt).await;
+            return self.picker.invoke(request, logging, attempt).await;
         }
         let clock = &self.failure.runtime.clock;
         let start = clock.now();
@@ -72,7 +70,7 @@ impl LoggedTarget {
             );
             record_attempt(handle, &request)?;
         }
-        let outcome = self.picker.dispatch(request, logging, attempt).await;
+        let outcome = self.picker.invoke(request, logging, attempt).await;
         if let (Some(handle), Err(error)) = (logging, &outcome) {
             let end = clock.now();
             let mut exception = exception_facts(error);
@@ -163,42 +161,11 @@ impl DeploymentPick for ChatTarget {
     }
 
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
-        let wanted = model_info_id(request);
-        let startup = &self.client.calls.executor.deployments;
-        let index = if request.contains_key(STARTUP_INDEX) {
-            position(request)
-        } else {
-            wanted.and_then(|id| startup.iter().position(|row| row.model_id == id))
-        };
-        let selected = index.and_then(|slot| startup.get(slot));
-        let matching = selected.filter(|row| Some(row.model_id.as_str()) == wanted);
-        let declared = matching.and_then(|_| self.rows.declarations.get(index?)?.as_deref());
-        let change = r#override::resolution_override(self, request, matching, declared);
-        let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
-            r#override::for_attempt(found, request)?
-        } else {
-            let (model, arguments) = change.unzip();
-            let params = arguments.as_ref().unwrap_or(request);
-            let mut row = row_of(request, wanted, model);
-            // An object without an id leaves generation to ChatDeployment, even when it is empty.
-            if !matches!(request.get("model_info"), Some(Json::Object(_))) {
-                row.model_info.id = Some(self.direct_key(params, &row.litellm_params)?);
-            }
-            let mut rebuilt = self.rows.resolve(&row, params).map_err(|error| {
-                row_error(&self.client, &row.model_name, error, wanted.is_some())
-            })?;
-            if let Some(found) = matching {
-                r#override::apply_parameters(&mut rebuilt, found, request)?;
-                let mut pins = VertexPins::default();
-                pins.deployments.push(PinParams(request.clone()));
-                apply_pins(slice::from_mut(&mut rebuilt), &pins);
-            }
-            rebuilt
-        };
-        if wanted.is_some() {
-            sdk::apply_timeout(request, &mut picked)?;
+        // A chat call has already resolved its row off the runtime. Other callers only need the picker.
+        if let Some(result) = &self.rows.prepared {
+            return result.clone();
         }
-        Ok(picked)
+        self.pick_with(request, None)
     }
 }
 
