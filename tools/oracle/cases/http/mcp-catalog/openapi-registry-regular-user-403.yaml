@@ -1,0 +1,17 @@
+name: mcp-catalog-openapi-registry-regular-user-403
+config: |
+  general_settings: {master_key: sk-mcp-master}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: reader}]
+    keys: [{token: sk-mcp-reader, user_id: reader, role: internal_user}]
+steps:
+  - request:
+      method: GET
+      path: "/v1/mcp/openapi-registry"
+      headers: {authorization: Bearer sk-mcp-reader}
+      body: null
+    captures: [{name: observed, source: {body: {pointer: /detail/error}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

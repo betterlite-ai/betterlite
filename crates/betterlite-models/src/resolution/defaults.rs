@@ -1,4 +1,5 @@
 use crate::identity::provider_id::ProviderId;
+use crate::provider_defaults_a::environment::EnvironmentLookup;
 use crate::provider_defaults_a::error::ProviderDefaultsError as DefaultsAError;
 use crate::provider_defaults_a::model::{
     DefaultsProvider, ProviderDefaultsRequest as RequestA, ResolvedProvider as ResolvedA,
@@ -15,12 +16,15 @@ use super::{
 };
 
 // LiteLLM's _get_openai_compatible_provider_info: the two default tables split one if/elif chain.
-pub(super) fn resolve(
+pub(super) fn resolve<E>(
     identity: ProviderIdentity,
     model: String,
     request: &ResolutionRequest<'_>,
-    context: &ResolutionContext<'_>,
-) -> Result<ResolvedModel, ResolutionError> {
+    context: &ResolutionContext<'_, E>,
+) -> Result<ResolvedModel, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     let provider = match &identity {
         ProviderIdentity::Known(provider) => *provider,
         ProviderIdentity::Anyscale | ProviderIdentity::Custom(_) => {
