@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::sections::gateway_provider_keys::Settings as SectionSettings;
@@ -14,6 +14,7 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use chrono::DateTime;
 use secrecy::SecretString;
 
@@ -139,6 +140,7 @@ pub(super) struct Fixture {
     pub(super) litellm_params: Object,
     pub(super) class_config: Object,
     pub(super) settings: SectionSettings,
+    pub(super) secrets: LiveSecrets,
 }
 
 impl Fixture {
@@ -156,6 +158,18 @@ impl Fixture {
             litellm_params: Object::new(),
             class_config: Object::new(),
             settings: SectionSettings::default(),
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
         }
+    }
+
+    pub(super) fn set(&mut self, name: &str, value: &str) {
+        self.secrets
+            .environment
+            .try_lock()
+            .unwrap()
+            .insert(name.to_owned(), value.to_owned());
     }
 }

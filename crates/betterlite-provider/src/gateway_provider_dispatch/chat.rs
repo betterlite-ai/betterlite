@@ -1,18 +1,20 @@
+use crate::provider::credentials::Purpose;
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json as LogJson;
-use betterlite_openai::edenai_common::{EdenAiEnv, PROVIDER, require_api_key, resolve_api_base};
+use betterlite_openai::edenai_common::{PROVIDER, require_api_key, resolve_api_base};
 use betterlite_openai::vercel_ai_gateway::DEFAULT_API_BASE as VERCEL_DEFAULT_API_BASE;
 use betterlite_prompts::arguments::json::{Json, Object};
-use betterlite_prompts::message_content::Message;
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 
 use crate::agent_platform_dispatch::context::headers_or_global;
 
 use super::call::CompletionCall;
 use super::context::{
-    DispatchContext, DispatchSettings, first_nonempty, first_secret, referer_headers,
+    DispatchContext, DispatchSettings, eden_environment, first_nonempty, first_secret, read_str,
+    referer_headers,
 };
 use super::error::DispatchError;
 use super::handler::ChatCompletionHandler;
@@ -21,22 +23,16 @@ use super::logging;
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub const VERCEL_PROVIDER: &str = "vercel_ai_gateway";
 pub const OPENROUTER_DEFAULT_API_BASE: &str = "https://openrouter.ai/api/v1";
-pub(super) const OPENROUTER_REFERER: &str = "HTTP-Referer";
-pub(super) const OPENROUTER_TITLE: &str = "X-Title";
-
 // LiteLLM's dispatch arms for the gateway providers; the skip keeps the exhaustive no-op arm within clippy's line limit
 #[rustfmt::skip]
-#[must_use]
-pub fn dispatch<R>(
+pub async fn resolve(
     tag: ChatConfigTag,
     context: &DispatchContext<'_>,
-    handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
-    log: &mut LogContext<'_, '_>,
-) -> Option<Result<R, DispatchError>> where R: Serialize {
+) -> Option<Result<CompletionCall, DispatchError>> {
     match tag {
-        ChatConfigTag::EdenAiChat => Some(submit(handler, log, &edenai(context), context.messages)),
-        ChatConfigTag::Openrouter => Some(complete(context, handler, log, &Gateway::OPENROUTER)),
-        ChatConfigTag::VercelAiGateway => Some(complete(context, handler, log, &Gateway::VERCEL)),
+        ChatConfigTag::EdenAiChat => Some(edenai(context).await),
+        ChatConfigTag::Openrouter => Some(complete(context, &Chains::OPENROUTER).await),
+        ChatConfigTag::VercelAiGateway => Some(complete(context, &Chains::VERCEL).await),
         ChatConfigTag::A2a | ChatConfigTag::Ai21Chat | ChatConfigTag::AiohttpOpenAiChat | ChatConfigTag::AmazonNovaChat | ChatConfigTag::Anthropic | ChatConfigTag::AnthropicText
         | ChatConfigTag::AzureAiStudio | ChatConfigTag::AzureAnthropic | ChatConfigTag::AzureModelRouter | ChatConfigTag::AzureOpenAi | ChatConfigTag::AzureOpenAiGpt5
         | ChatConfigTag::AzureOpenAiO1 | ChatConfigTag::AzureOpenAiText | ChatConfigTag::Baseten | ChatConfigTag::Bedrock(_) | ChatConfigTag::BedrockMantleChat
@@ -64,11 +60,13 @@ pub fn dispatch<R>(
     }
 }
 
-// the names and the environment positions one arm uses, so both arms share one body
-pub(super) struct Gateway {
+pub(super) struct Chains {
     pub(super) which: Which,
-    pub(super) provider: &'static str,
-    pub(super) default_api_base: &'static str,
+    provider: &'static str,
+    default_base: &'static str,
+    base_name: &'static str,
+    key_name: &'static str,
+    alias: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -77,94 +75,97 @@ pub(super) enum Which {
     Vercel,
 }
 
-impl Gateway {
-    // _complete_openrouter: the base chain ends at OPENROUTER_API_BASE, the key chain at OR_API_KEY
+impl Chains {
     pub(super) const OPENROUTER: Self = Self {
         which: Which::Openrouter,
         provider: OPENROUTER_PROVIDER,
-        default_api_base: OPENROUTER_DEFAULT_API_BASE,
+        default_base: OPENROUTER_DEFAULT_API_BASE,
+        base_name: "OPENROUTER_API_BASE",
+        key_name: "OPENROUTER_API_KEY",
+        alias: "OR_API_KEY",
     };
 
-    // litellm.completion reaches Vercel through its openai-compatible path: no referer pair, no config merge
     pub(super) const VERCEL: Self = Self {
         which: Which::Vercel,
         provider: VERCEL_PROVIDER,
-        default_api_base: VERCEL_DEFAULT_API_BASE,
+        default_base: VERCEL_DEFAULT_API_BASE,
+        base_name: "VERCEL_AI_GATEWAY_API_BASE",
+        key_name: "VERCEL_AI_GATEWAY_API_KEY",
+        alias: "VERCEL_OIDC_TOKEN",
     };
-}
 
-// the provider variables each arm falls back to, in chain order; Vercel's chat chain stops at its gateway key
-pub(super) struct Chains<'settings> {
-    pub(super) api_base: Option<&'settings str>,
-    pub(super) first_key: Option<&'settings SecretString>,
-    pub(super) second_key: Option<&'settings SecretString>,
-    pub(super) third_key: Option<&'settings SecretString>,
-    pub(super) site_url: Option<&'settings str>,
-    pub(super) app_name: Option<&'settings str>,
-}
+    pub(super) async fn base(
+        &self,
+        passed: Option<&str>,
+        settings: DispatchSettings<'_>,
+        secrets: &LiveSecrets,
+    ) -> Result<String, DispatchError> {
+        if let Some(base) = first_nonempty([passed, settings.api_base]) {
+            return Ok(base);
+        }
+        Ok(read_str(secrets, self.base_name).await?.map_or_else(
+            || self.default_base.to_owned(),
+            |base| base.expose_secret().to_owned(),
+        ))
+    }
 
-pub(super) const fn chains(settings: DispatchSettings<'_>, which: Which) -> Chains<'_> {
-    match which {
-        Which::Openrouter => Chains {
-            api_base: settings.openrouter_api_base,
-            first_key: settings.openrouter_key,
-            second_key: settings.openrouter_api_key,
-            third_key: settings.or_api_key,
-            site_url: settings.or_site_url,
-            app_name: settings.or_app_name,
-        },
-        Which::Vercel => Chains {
-            api_base: settings.vercel_ai_gateway_api_base,
-            first_key: settings.vercel_ai_gateway_api_key,
-            second_key: None,
-            third_key: None,
-            site_url: settings.vercel_site_url,
-            app_name: settings.vercel_app_name,
-        },
+    pub(super) async fn key(
+        &self,
+        passed: Option<&SecretString>,
+        settings: DispatchSettings<'_>,
+        secrets: &LiveSecrets,
+        purpose: Purpose,
+    ) -> Result<Option<SecretString>, DispatchError> {
+        let provider_key = match self.which {
+            Which::Openrouter => settings.openrouter_key,
+            Which::Vercel => None,
+        };
+        if let Some(key) = first_secret([passed, settings.api_key, provider_key]) {
+            return Ok(Some(key));
+        }
+        if matches!((self.which, purpose), (Which::Vercel, Purpose::Chat)) {
+            return Ok(secrets.secret_text(self.key_name).await?);
+        }
+        if let Some(key) = read_str(secrets, self.key_name).await? {
+            return Ok(Some(key));
+        }
+        Ok(read_str(secrets, self.alias).await?)
     }
 }
 
-fn complete<R>(
+async fn complete(
     context: &DispatchContext<'_>,
-    handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
-    log: &mut LogContext<'_, '_>,
-    gateway: &Gateway,
-) -> Result<R, DispatchError>
-where
-    R: Serialize,
-{
-    let values = chains(context.settings, gateway.which);
+    gateway: &Chains,
+) -> Result<CompletionCall, DispatchError> {
     let mut call = CompletionCall::from_context(context);
     call.api_base = Some(
-        first_nonempty([context.api_base, context.settings.api_base, values.api_base])
-            .unwrap_or_else(|| String::from(gateway.default_api_base)),
+        gateway
+            .base(context.api_base, context.settings, context.secrets)
+            .await?,
     );
-    call.api_key = first_secret([
-        context.api_key,
-        context.settings.api_key,
-        values.first_key,
-        values.second_key,
-        values.third_key,
-    ]);
+    call.api_key = gateway
+        .key(
+            context.api_key,
+            context.settings,
+            context.secrets,
+            Purpose::Chat,
+        )
+        .await?;
     call.custom_llm_provider = String::from(gateway.provider);
     call.headers = match gateway.which {
-        Which::Openrouter => Some(referer_headers(
-            context.headers,
-            context.settings.headers,
-            (OPENROUTER_REFERER, OPENROUTER_TITLE),
-            values.site_url,
-            values.app_name,
-        )),
+        Which::Openrouter => {
+            let headers =
+                referer_headers(context.secrets, context.headers, context.settings.headers).await?;
+            merge_config(
+                &mut call.optional_params,
+                context.class_config,
+                gateway.provider,
+            )?;
+            Some(headers)
+        }
         Which::Vercel => headers_or_global(context.headers.cloned(), context.settings.headers),
     };
-    if matches!(gateway.which, Which::Openrouter) {
-        merge_config(
-            &mut call.optional_params,
-            context.class_config,
-            gateway.provider,
-        )?;
-    }
-    submit(handler, log, &call, context.messages)
+    Ok(call)
 }
 
 // extra_body is updated key by key, or set when the request has none; every other key is added only when optional_params lacks it
@@ -196,22 +197,27 @@ pub(super) fn merge_config(
     Ok(())
 }
 
-fn edenai(context: &DispatchContext<'_>) -> CompletionCall {
-    let env = EdenAiEnv::from(context.settings);
-    CompletionCall {
+async fn edenai(context: &DispatchContext<'_>) -> Result<CompletionCall, DispatchError> {
+    let env = eden_environment(
+        context.secrets,
+        context.api_key,
+        context.settings.api_key,
+        context.api_base,
+    )
+    .await?;
+    Ok(CompletionCall {
         api_base: Some(resolve_api_base(context.api_base, &env)),
         api_key: require_api_key(context.api_key, context.model, &env).ok(),
         custom_llm_provider: PROVIDER.to_owned(),
         headers: headers_or_global(context.headers.cloned(), context.settings.headers),
         ..CompletionCall::from_context(context)
-    }
+    })
 }
 
-fn submit<R>(
+pub fn dispatch<R>(
+    call: &CompletionCall,
     handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
     log: &mut LogContext<'_, '_>,
-    call: &CompletionCall,
-    messages: &[Message],
 ) -> Result<R, DispatchError>
 where
     R: Serialize,
@@ -224,6 +230,6 @@ where
     } else {
         LogJson::Null
     };
-    logging::post(log, messages, original)?;
+    logging::post(log, &call.messages, original)?;
     Ok(reply)
 }

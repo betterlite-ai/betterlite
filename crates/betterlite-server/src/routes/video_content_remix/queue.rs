@@ -25,7 +25,6 @@ use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::edenai_common::{EdenAiEnv, endpoint_url, require_api_key};
 use betterlite_openai::edenai_videos::{self, EdenAiVideoError, PlanInput};
-use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::OnceCell;
@@ -211,8 +210,12 @@ pub(super) struct Eden {
 
 impl Eden {
     pub(super) fn configured(openai: &OpenAi, config: &Config) -> Self {
-        let settings = DispatchSettings::from(&config.sections.gateway_provider_keys);
-        let mut env = EdenAiEnv::from(settings);
+        let settings = &config.sections.gateway_provider_keys;
+        let mut env = EdenAiEnv {
+            api_key: settings.edenai_api_key.clone(),
+            api_base: settings.edenai_api_base.clone(),
+            global_api_key: settings.api_key.clone(),
+        };
         let configured = &config.environment_variables;
         if let Some(key) = configured.get("EDENAI_API_KEY") {
             env.api_key.clone_from(key);
