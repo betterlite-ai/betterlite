@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use async_trait::async_trait;
+use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::{JsonValue, Section};
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::ConfigParamInvalidator;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use deadpool_postgres::{Client, Transaction};
 
 use super::error::ConfigStateError;
 use betterlite_server_management::env_value_codec::for_db::encrypt_env_for_db;
@@ -25,6 +27,15 @@ pub struct SectionWrite {
 // The write half of LiteLLM's ProxyConfig: config rows, cache invalidation and the env cipher, in memory for tests and PostgreSQL for production
 #[async_trait]
 pub trait ConfigStateDatabase: Send + Sync {
+    // In-memory stores have no PostgreSQL session.
+    async fn field_session(&self) -> Result<Option<Client>, ConfigStateError> {
+        Ok(None)
+    }
+
+    async fn invalidate_general(&self) {}
+
+    fn publish_general(&self, _row: &ConfigMap) {}
+
     fn seal_environment(
         &self,
         values: &BTreeMap<String, JsonValue>,
@@ -84,6 +95,31 @@ pub trait ConfigSectionTransaction: Send + Sync {
         section: Section,
         values: &BTreeMap<String, JsonValue>,
     ) -> impl Future<Output = Result<(), ConfigStateError>> + Send;
+}
+
+#[must_use]
+pub fn database_error(error: tokio_postgres::Error) -> ConfigStateError {
+    ConfigStateError::Database {
+        source: backend(error),
+    }
+}
+
+pub async fn locked_general(
+    client: &mut Client,
+) -> Result<(Transaction<'_>, Option<ConfigMap>), ConfigStateError> {
+    let section = Section::GeneralSettings;
+    let tx = client.transaction().await.map_err(database_error)?;
+    tx.batch_execute("SET LOCAL statement_timeout = '20s'")
+        .await
+        .map_err(database_error)?;
+    // The section lock also covers simultaneous first inserts when no row exists yet.
+    tx.lock_section(section).await?;
+    let lock = r#"SELECT 1 FROM "LiteLLM_Config" WHERE param_name = $1 FOR UPDATE"#;
+    tx.query(lock, &[&section.name()])
+        .await
+        .map_err(database_error)?;
+    let row = tx.stored_values(section).await?;
+    Ok((tx, row))
 }
 
 pub async fn merge_stored_section<Tx>(

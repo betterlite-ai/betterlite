@@ -1,17 +1,21 @@
 use crate::api::cursor_responses_compat::{CHAT_PATH, before_auth};
 use crate::api::realtime_websocket_route::{Handshake, PATHS};
 use crate::api::responses_ws_auth::live::retain_headers;
+use crate::api::vector_file_routes::failure::detail_response;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
+use crate::app::pass_through;
+use crate::app::pass_through::configured::matching::RouteMatch;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 use axum::extract::{MatchedPath, Request};
+use axum::http::header::ALLOW;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, body::Body, http::StatusCode, middleware::Next};
 pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;
@@ -20,6 +24,7 @@ use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_mcp::agent_daily_activity::request::PATH as AGENT_ACTIVITY;
 use std::sync::Arc;
+use tokio::sync::Notify;
 
 mod agents;
 #[path = "../routes/credentials/admission.rs"]
@@ -92,6 +97,11 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
+    let server = request.extensions().get::<Arc<ServerState>>();
+    let table = server.map(|state| &state.shared.config_sync.pass_through.routes);
+    if let Some(found) = table.and_then(|routes| pass_through::configured_route(routes, &request)) {
+        return Box::pin(admit_configured(found, request, next, &route)).await;
+    }
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
     }
@@ -106,9 +116,35 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
     }
-    let mcp_write =
-        matched.is_some_and(|path| server_admin::is_admin_write(path.as_str(), &method));
-    dispatch_admitted(request, next, &route, &method, mcp_write).await
+    let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
+        server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
+    });
+    dispatch_admitted(request, next, &route, &method, deadline).await
+}
+
+async fn admit_configured(
+    found: RouteMatch,
+    mut request: Request,
+    next: Next,
+    route: &str,
+) -> Response {
+    match found {
+        RouteMatch::WrongMethod { allow } => {
+            let refusal = detail_response(405, "Method Not Allowed");
+            ([(ALLOW, allow.join(", "))], refusal).into_response()
+        }
+        RouteMatch::Missing
+        | RouteMatch::Unregistered { .. }
+        | RouteMatch::UnregisteredMethod { .. }
+        | RouteMatch::Found { .. } => {
+            let method = request.method().as_str().to_owned();
+            let done = Arc::new(Notify::new());
+            let mark = pass_through::IntakeDone(Arc::clone(&done));
+            request.extensions_mut().insert(mark);
+            let serving = dispatch_admitted(request, next, route, &method, false);
+            pass_through::within_intake(serving, &done).await
+        }
+    }
 }
 
 async fn dispatch_admitted(
@@ -116,12 +152,12 @@ async fn dispatch_admitted(
     next: Next,
     route: &str,
     method: &str,
-    mcp_write: bool,
+    deadline: bool,
 ) -> Response {
     let mut admitted = mark_admitted(request);
     retain_headers(&mut admitted, route);
     match (route, method) {
-        _ if mcp_write => server_admin::with_auth_deadline(admitted, next).await,
+        _ if deadline => server_admin::with_auth_deadline(admitted, next).await,
         (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
         _ => next.run(admitted).await,

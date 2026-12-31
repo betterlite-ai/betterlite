@@ -2,6 +2,7 @@ mod chat;
 mod embed;
 mod fixtures;
 mod input;
+mod speech;
 mod wire;
 
 use betterlite_oracle_helper_api::error::HelperError;
@@ -14,6 +15,7 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         match input.op {
+            input::Operation::Speech => speech::run(input),
             input::Operation::Chat => chat::run(input),
             input::Operation::Embedding => embed::run(input),
         }
