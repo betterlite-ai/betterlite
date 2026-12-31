@@ -218,3 +218,32 @@ fn the_raw_catalog_is_reused_until_the_snapshot_changes() {
         Some(false)
     );
 }
+
+// LiteLLM's _expand_model_aliases: aliases follow the canonical entries in declared order, a literal key or an earlier claim keeps its entry
+#[test]
+fn the_expanded_map_adds_each_uncontested_alias_once_per_snapshot() {
+    let source = br#"{
+        "first":{"mode":"chat","aliases":["zeta","second","shared"]},
+        "second":{"mode":"embedding"},
+        "third":{"mode":"completion","aliases":["shared","alpha"]}
+    }"#;
+    let snapshot = Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(ModelCostMap::parse(source).unwrap()),
+        catalog: Arc::new(ModelCatalog::parse(source, UnknownFields::Warn).unwrap()),
+        provenance: CatalogProvenance::default(),
+    });
+    let catalogs = CapabilityCatalogs::from(Arc::<CatalogSnapshot>::default());
+    let expanded = catalogs.model_cost(&snapshot);
+    assert!(Arc::ptr_eq(&expanded, &catalogs.model_cost(&snapshot)));
+    let keys: Vec<&str> = expanded.map.entries.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        ["first", "second", "third", "zeta", "shared", "alpha"]
+    );
+    let entry = |name: &str| expanded.map.entries[name].get().to_owned();
+    assert_eq!(entry("second"), snapshot.cost_map.entries["second"].get());
+    assert_eq!(entry("shared"), entry("first"));
+    assert_eq!(entry("alpha"), entry("third"));
+    let raw = catalogs.current(&snapshot);
+    assert!(raw.contains_key("zeta"));
+}
