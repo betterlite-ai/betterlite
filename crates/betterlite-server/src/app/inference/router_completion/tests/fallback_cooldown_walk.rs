@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::vec::IntoIter;
@@ -22,6 +23,7 @@ use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use chrono::{DateTime, FixedOffset};
 use rcgen::generate_simple_self_signed;
 use rstest::rstest;
@@ -33,11 +35,15 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::MutexGuard;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
+use tracing::instrument::WithSubscriber as _;
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+use tracing_subscriber::registry;
 
 use super::cooldown_selection::cooldown_state;
 use super::{
-    ANSWER_JSON, AsyncAnswer, Inputs, json, json_request, model_of, object_fields, proxy_seam,
-    router_completion,
+    ANSWER_JSON, AsyncAnswer, Inputs, chunk_content, json, json_request, model_of, object_fields,
+    proxy_seam, router_completion,
 };
 use crate::api::request_intake::{self, IntakeCaller};
 use crate::app::inference::attempt_metadata::tests::logging;
@@ -62,6 +68,11 @@ fn config(address: SocketAddr) -> String {
 }
 
 fn config_with_backup(address: SocketAddr, backup: &str, target: &str) -> String {
+    let params = format!("{backup}, api_key: backup-key");
+    groups_with_backup(address, "openai/gpt-4o-mini", &params, target)
+}
+
+fn groups_with_backup(address: SocketAddr, model: &str, params: &str, target: &str) -> String {
     format!(
         "model_list:
   - model_name: primary
@@ -69,7 +80,7 @@ fn config_with_backup(address: SocketAddr, backup: &str, target: &str) -> String
     litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: primary-key}}
   - model_name: backup
     model_info: {{id: dep-backup}}
-    litellm_params: {{model: openai/gpt-4o-mini, {backup}, api_key: backup-key}}
+    litellm_params: {{model: {model}, {params}}}
 router_settings:
   num_retries: 0
   cooldown_time: 30.0
@@ -241,20 +252,53 @@ struct TimedAttempts {
 struct AttemptClock {
     times: Mutex<IntoIter<i64>>,
     handle: LoggingHandle,
+    preparation: Preparation,
+}
+
+enum Preparation {
+    OpenAi,
+    Azure(Arc<RecordingReader>),
+    Text(Arc<AtomicBool>),
+}
+
+impl Preparation {
+    fn finished(&self) -> bool {
+        match self {
+            Self::OpenAi => true,
+            Self::Azure(reader) => reader
+                .reads
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|name| name == "AZURE_OPENAI_API_KEY"),
+            Self::Text(transformed) => transformed.load(Ordering::SeqCst),
+        }
+    }
 }
 
 impl FailureClock for AttemptClock {
     fn now(&self) -> DateTime<FixedOffset> {
-        let seconds = self.times.lock().unwrap().next().unwrap();
-        if matches!(seconds, PRIMARY_API | BACKUP_API) {
+        let mut seconds = self.times.lock().unwrap().next().unwrap();
+        if seconds == PRIMARY_API
+            || (seconds == BACKUP_API && matches!(self.preparation, Preparation::OpenAi))
+        {
             let prepared = self.handle.state.try_lock().unwrap();
             assert_eq!(prepared.custom_llm_provider.as_deref(), Some("openai"));
+        }
+        // The 80 seconds of preparation elapse only when the actual credential lookup or prompt transform has run.
+        if seconds == BACKUP_API && !self.preparation.finished() {
+            seconds = BACKUP_START;
         }
         DateTime::from_timestamp(seconds, 0).unwrap().fixed_offset()
     }
 }
 
-fn timed_attempts(state: &ServerState, handle: &LoggingHandle, backup: &[i64]) -> TimedAttempts {
+fn timed_attempts(
+    state: &ServerState,
+    handle: &LoggingHandle,
+    backup: &[i64],
+    preparation: Preparation,
+) -> TimedAttempts {
     let mut times = vec![PRIMARY_START, PRIMARY_API, PRIMARY_END, BACKUP_START];
     times.extend_from_slice(backup);
     TimedAttempts {
@@ -262,6 +306,7 @@ fn timed_attempts(state: &ServerState, handle: &LoggingHandle, backup: &[i64]) -
         clock: Arc::new(AttemptClock {
             times: Mutex::new(times.into_iter()),
             handle: handle.clone(),
+            preparation,
         }),
         starts: Mutex::default(),
     }
@@ -449,7 +494,12 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
     let state = cooldown_state(&source);
     let handle = logging(0.0_f64);
     let end = if elapsed { DEADLINE } else { EARLY_TIMEOUT };
-    let attempts = Arc::new(timed_attempts(&state, &handle, &[BACKUP_API, end]));
+    let attempts = Arc::new(timed_attempts(
+        &state,
+        &handle,
+        &[BACKUP_API, end],
+        Preparation::OpenAi,
+    ));
     let completion = timed_router(&state, Arc::clone(&attempts), elapsed);
     let request = intake_request(&state, header).await;
     let error = completion
@@ -482,7 +532,12 @@ async fn fallback_cooldown_transformed_resend_gets_its_own_timeout_window() {
     let handle = logging(0.0_f64);
     // The 422 takes 80 seconds and the resend takes 30, each inside the caller's 100 seconds.
     let backup = [BACKUP_START, BACKUP_API, EARLY_TIMEOUT];
-    let attempts = Arc::new(timed_attempts(&state, &handle, &backup));
+    let attempts = Arc::new(timed_attempts(
+        &state,
+        &handle,
+        &backup,
+        Preparation::OpenAi,
+    ));
     let completion = timed_router(&state, Arc::clone(&attempts), false);
     let mut request = intake_request(&state, Some("100")).await;
     request.insert("temperature".to_owned(), json("0.5"));
@@ -537,6 +592,44 @@ async fn fallback_cooldown_preparation_failure_has_no_api_start() {
     );
 }
 
+fn first_choice(body: &Json) -> Option<&RequestMap> {
+    let Json::List(choices) = object_fields(body).get("choices")? else {
+        return None;
+    };
+    choices.first().map(object_fields)
+}
+
+async fn assert_success(result: AsyncAnswer, streamed: bool) {
+    match result {
+        AsyncAnswer::Response(body) => {
+            assert!(!streamed);
+            let choice = first_choice(&body).unwrap();
+            let message = object_fields(&choice["message"]);
+            assert_eq!(message["role"], json(r#""assistant""#));
+            assert_eq!(message["content"], json(r#""hello""#));
+            assert_eq!(choice["finish_reason"], json(r#""stop""#));
+        }
+        AsyncAnswer::Stream(mut stream) => {
+            assert!(streamed);
+            let mut content = String::new();
+            let mut reasons = Vec::new();
+            while let Some(chunk) = stream.next_chunk().await.unwrap() {
+                if let Some(part) = chunk_content(&chunk) {
+                    content.push_str(&part);
+                }
+                if let Some(Json::Text(reason)) =
+                    first_choice(&chunk).and_then(|choice| choice.get("finish_reason"))
+                {
+                    reasons.push(reason.clone());
+                }
+            }
+            stream.close().await;
+            assert_eq!(content, "hi");
+            assert_eq!(reasons, ["stop"]);
+        }
+    }
+}
+
 #[rstest]
 #[case::buffered(false)]
 #[case::streamed(true)]
@@ -570,7 +663,7 @@ async fn fallback_cooldown_returns_the_successful_resend(#[case] stream: bool) {
         .acompletion(request, Some(&handle), None)
         .await
         .unwrap();
-    assert_eq!(matches!(result, AsyncAnswer::Stream(_)), stream);
+    assert_success(result, stream).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(json_request(&sent[0].body)["temperature"], json("0.5"));
     assert!(!json_request(&sent[1].body).contains_key("temperature"));
@@ -611,4 +704,132 @@ async fn fallback_cooldown_limits_422_resends_to_the_drop_params_policy(
         .unwrap();
     let sent = upstream.finish().unwrap();
     assert_eq!(model_of(&json_request(&sent[allowed].body)), "gpt-4o");
+}
+
+const TEXT_MODEL: &str = "text-completion-openai/gpt-3.5-turbo-instruct";
+
+struct PromptReady(Arc<AtomicBool>);
+
+impl<Inner: Subscriber> Layer<Inner> for PromptReady {
+    fn on_event(&self, event: &Event<'_>, _context: Context<'_, Inner>) {
+        let metadata = event.metadata();
+        if metadata.target() == "betterlite_openai::text_completion_execution::log"
+            && metadata.fields().field("messages").is_some()
+        {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+async fn early_timeout_after_preparation(state: &Arc<ServerState>, preparation: Preparation) {
+    let handle = logging(0.0_f64);
+    let attempts = Arc::new(timed_attempts(
+        state,
+        &handle,
+        &[BACKUP_API, EARLY_TIMEOUT],
+        preparation,
+    ));
+    let completion = timed_router(state, Arc::clone(&attempts), false);
+    let request = intake_request(state, Some("100")).await;
+    let error = completion
+        .acompletion(request, Some(&handle), None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.class.metadata().status_code, 500);
+    assert_deadline(&handle, true, &attempts);
+    let runtime = state.token_limits.as_ref().unwrap();
+    assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 1);
+    let ids = [String::from("dep-backup")];
+    assert_eq!(runtime.cooldowns.local_cooling_ids(&ids).unwrap(), ids);
+}
+
+#[tokio::test]
+async fn fallback_cooldown_azure_credential_lookup_precedes_the_timeout_window() {
+    let upstream = serve_each(vec![
+        reply("500 Internal Server Error", &HEADERS, SERVER_ERROR),
+        reply("408 Request Timeout", &HEADERS, PROVIDER_TIMEOUT),
+    ])
+    .unwrap();
+    let params = format!("api_base: 'http://{}'", upstream.address);
+    let groups = groups_with_backup(upstream.address, "azure/gpt-4o", &params, "backup");
+    let mut state = cooldown_state(&format!("{groups}  allowed_fails: 0\n"));
+    let reader = Arc::new(RecordingReader::default());
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert("AZURE_OPENAI_API_KEY".to_owned(), "loaded-key".to_owned());
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let runtime = &mut Arc::get_mut(&mut state).unwrap().azure_runtime;
+    Arc::make_mut(&mut runtime.composition).live_secrets = Some(secrets);
+    early_timeout_after_preparation(&state, Preparation::Azure(reader)).await;
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent[1]
+            .line
+            .starts_with("POST /openai/deployments/gpt-4o/chat/completions")
+    );
+    assert!(
+        sent[1]
+            .head
+            .to_ascii_lowercase()
+            .contains("api-key: loaded-key")
+    );
+}
+
+fn text_state(address: SocketAddr) -> Arc<ServerState> {
+    let params = format!("api_base: 'http://{address}/v1', api_key: backup-key");
+    let groups = groups_with_backup(address, TEXT_MODEL, &params, "backup");
+    cooldown_state(&format!("{groups}  allowed_fails: 0\n"))
+}
+
+#[tokio::test]
+async fn fallback_cooldown_text_prompt_conversion_precedes_the_timeout_window() {
+    let upstream = serve_each(vec![
+        reply("500 Internal Server Error", &HEADERS, SERVER_ERROR),
+        reply("408 Request Timeout", &HEADERS, PROVIDER_TIMEOUT),
+    ])
+    .unwrap();
+    let state = text_state(upstream.address);
+    let prepared = Arc::new(AtomicBool::new(false));
+    let subscriber = registry().with(PromptReady(Arc::clone(&prepared)));
+    early_timeout_after_preparation(&state, Preparation::Text(prepared))
+        .with_subscriber(subscriber)
+        .await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent[1].line, "POST /v1/completions HTTP/1.1");
+    assert_eq!(json_request(&sent[1].body)["prompt"], json(r#""hi""#));
+}
+
+#[rstest]
+#[case::buffered(false)]
+#[case::streamed(true)]
+#[tokio::test]
+async fn fallback_cooldown_keeps_the_text_bridge_answer(#[case] stream: bool) {
+    let answer = if stream {
+        let events = concat!(
+            r#"data: {"id":"cmpl-1","object":"text_completion","created":7,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","logprobs":null,"finish_reason":"stop"}]}"#,
+            "\n\ndata: [DONE]\n\n"
+        );
+        reply("200 OK", &[("content-type", "text/event-stream")], events)
+    } else {
+        let body = r#"{"id":"cmpl-1","object":"text_completion","created":7,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hello","finish_reason":"stop","logprobs":null}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+        reply("200 OK", &HEADERS, body)
+    };
+    let upstream = serve_each(vec![answer]).unwrap();
+    let state = text_state(upstream.address);
+    let completion = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0_f64);
+    handle.state.lock().unwrap().stream = Some(stream);
+    let mut request = json_request(BACKUP);
+    request.insert("stream".to_owned(), Json::Bool(stream));
+    let result = completion
+        .acompletion(request, Some(&handle), None)
+        .await
+        .unwrap();
+    assert_success(result, stream).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent[0].line, "POST /v1/completions HTTP/1.1");
+    assert_eq!(json_request(&sent[0].body)["stream"], Json::Bool(stream));
 }
