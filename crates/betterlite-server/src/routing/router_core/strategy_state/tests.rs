@@ -6,7 +6,6 @@ use std::sync::{Arc, PoisonError};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_router::latency_observations::event::{Channel, RequestChannels, SuccessEvent};
-use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router_ports::completion_ports::routing::RoutingAdapter;
 use betterlite_sdk::router_completion::ports::Routing as _;

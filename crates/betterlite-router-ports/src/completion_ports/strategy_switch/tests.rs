@@ -52,8 +52,23 @@ fn switching() -> (RoutingConfig, Arc<Recorded>) {
 }
 
 fn applied(router: &ProxyRouter, strategy: RoutingStrategy, args: Option<SelectorArgs>) {
-    let mut settings = AppliedSettings::default();
-    settings.strategy = Some(AppliedStrategy { strategy, args });
+    let settings = AppliedSettings {
+        model_group_alias: None,
+        enable_weighted_failover: None,
+        enable_tag_filtering: None,
+        tag_routing_prefix: None,
+        allowed_fails: None,
+        cooldown_time: None,
+        num_retries: None,
+        timeout: None,
+        retry_after: None,
+        retry_policy: None,
+        model_group_retry_policy: None,
+        fallbacks: None,
+        context_window_fallbacks: None,
+        optional_pre_call_checks: None,
+        strategy: Some(AppliedStrategy { strategy, args }),
+    };
     *router
         .applied
         .write()

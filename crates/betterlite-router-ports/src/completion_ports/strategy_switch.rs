@@ -23,27 +23,31 @@ pub(crate) struct Settled {
     pub(crate) args: Option<SelectorArgs>,
 }
 
+impl From<AppliedStrategy> for Settled {
+    fn from(update: AppliedStrategy) -> Self {
+        Self {
+            strategy: update.strategy,
+            args: update.args,
+        }
+    }
+}
+
 // update_settings over the dispatch the services keep: a change applies once, under the lock, and the seam hears it after
 pub(crate) fn settle(config: &RoutingConfig, router: &ProxyRouter) -> Result<Settled, RouterError> {
     let applied = router.applied_settings().strategy;
     let Some(switch) = config.services.strategy_switch() else {
         // a router that keeps no dispatch builds one per call from the applied value, else from startup's
-        return Ok(applied.map_or(
-            Settled {
-                strategy: config.strategy,
-                args: None,
-            },
-            |update| Settled {
-                strategy: update.strategy,
-                args: update.args,
-            },
-        ));
+        let boot = Settled {
+            strategy: config.strategy,
+            args: None,
+        };
+        return Ok(applied.map_or(boot, Settled::from));
     };
     let failed = |error: StrategyDispatchError| RouterError::from(error.to_string());
     let indexes = router.indexes_snapshot();
     let mut held = switch.kept.lock().unwrap_or_else(PoisonError::into_inner);
     let mut kept = match held.take() {
-        Some(kept) => kept,
+        Some(stored) => stored,
         None => KeptDispatch {
             strategy: config.strategy,
             applied: None,
@@ -78,16 +82,19 @@ fn apply(
         && kept.applied != applied
     {
         let previous = kept.applied.replace(update);
-        if update.strategy != kept.strategy {
-            changed = init(kept, update);
-            rebuild_groups |= changed;
+        changed = if update.strategy != kept.strategy {
+            let initialized = init(kept, update);
+            rebuild_groups |= initialized;
+            initialized
         } else if previous.and_then(|before| before.args) != update.args {
-            changed = rebuilt_args(&mut kept.dispatch, update);
-        }
+            rebuilt_args(&mut kept.dispatch, update)
+        } else {
+            false
+        };
     }
     if rebuild_groups {
-        let previous = take(&mut kept.group_selectors);
-        kept.dispatch.unregister(&previous)?;
+        let retired = take(&mut kept.group_selectors);
+        kept.dispatch.unregister(&retired)?;
         kept.group_selectors = groups.register_group_selectors(&mut kept.dispatch)?;
         kept.groups = groups.clone();
         changed = true;
