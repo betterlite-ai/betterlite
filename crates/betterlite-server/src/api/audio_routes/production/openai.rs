@@ -19,8 +19,7 @@ use betterlite_openai::speech::call::{SpeechCall, audio_speech};
 use betterlite_openai::speech::client::SpeechConnection;
 use betterlite_openai::speech::logging::{SpeechLogRecord, SpeechLogger};
 use betterlite_openai::speech::request::SpeechRequest;
-use betterlite_openai::speech::result::SpeechResponse;
-use betterlite_openai::speech::result::SpeechTransport;
+use betterlite_openai::speech::result::{SpeechResponse, SpeechTransport};
 use betterlite_openai::transcription::call::{
     TranscriptionCall, TranscriptionRequest, audio_transcriptions, finish_transcription,
 };
@@ -250,7 +249,6 @@ impl TranscriptionLogger for SilentTranscriptionLogger {
     fn post_call(&mut self, _record: TranscriptionPostCall<'_>) {}
 }
 
-// The SDK's status error drops the upstream headers, so retain them before it decodes the body.
 pub(super) struct Observed<'call, T>(
     pub(super) &'call T,
     pub(super) &'call OnceLock<ResponseHeaders>,
@@ -264,15 +262,10 @@ impl<T> Observed<'_, T> {
     }
 }
 
-// A later Runway poll or download supersedes the submission, and any response may fail decoding.
 impl<T> Drop for Observed<'_, T> {
     fn drop(&mut self) {
-        if let Some(last) = self
-            .2
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        let latest = self.2.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if let Some(last) = latest.take() {
             self.1.get_or_init(|| last);
         }
     }
