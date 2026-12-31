@@ -54,6 +54,7 @@ pub(crate) fn attach(operation: &mut OperationRequest, headers: TextHeaders) {
         panic!("expected chat")
     };
     chat.request.text_headers = Some(Arc::new(headers));
+    private(&chat.request);
 }
 
 pub(crate) fn supply(operation: &mut OperationRequest) {
@@ -63,6 +64,7 @@ pub(crate) fn supply(operation: &mut OperationRequest) {
 
 pub(crate) fn attach_chat(chat: &mut ChatRequest) {
     chat.text_headers = Some(Arc::new(for_chat(chat)));
+    private(chat);
 }
 
 fn from_text(slug: &str) -> TextHeaders {
@@ -104,10 +106,6 @@ pub(crate) async fn prepare(
         text_models: BTreeSet::new(),
     };
     let mut attached = request.clone();
-    let (RequestKind::Chat(chat) | RequestKind::Stream(chat)) = request.kind() else {
-        panic!("expected chat")
-    };
-    private(&chat.request);
     attach(&mut attached, from_text(slug));
     let prepared = provider.prepare_with_secrets(&attached, &mut target, &catalog);
     prepared.await.unwrap()
