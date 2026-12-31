@@ -173,8 +173,9 @@ impl SearchShortCircuit for EntryHook {
 
     async fn try_short_circuit_search(
         &self,
-        _request: &SearchRequest<'_>,
+        request: &SearchRequest<'_>,
     ) -> Result<Option<Json>, MessagesExecuteError> {
+        assert_eq!(request.tools.unwrap().len(), 1);
         Ok(Some(json(HOOKED)))
     }
 }

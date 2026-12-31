@@ -129,8 +129,7 @@ async fn chat_deployment_hooks(
 async fn messages_http_search() {
     let test = fixture(Status::OK).await;
     install_entry(&test.state, false);
-    let ask =
-        r#"{"model":"messages","max_tokens":12,"messages":[{"role":"user","content":"start"}]}"#;
+    let ask = r#"{"model":"messages","max_tokens":12,"tools":[{"name":"search","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"start"}]}"#;
     let reply = test.post("/v1/messages", ask, Status::OK).await;
     assert!(reply.contains("hooked"), "{reply}");
     assert!(test.sent.lock().unwrap().is_empty());
