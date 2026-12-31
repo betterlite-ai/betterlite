@@ -14,6 +14,7 @@ use betterlite_server_passthrough::passthrough_common_routes::router::{
     CommonRoutesDeps, common_routes_router,
 };
 use betterlite_server_passthrough::passthrough_deepgram_ws::{ModelAuth, ModelSocketAuth as _};
+use betterlite_server_passthrough::passthrough_nvidia_relay::nvidia_nim_router;
 use betterlite_server_passthrough::passthrough_openai_routes::DISABLED_WS_CLOSE_REASON;
 use betterlite_server_passthrough::passthrough_openai_routes::router::OpenAiRouterDeps;
 use betterlite_server_passthrough::passthrough_openai_routes::socket::{
@@ -24,9 +25,9 @@ use betterlite_server_passthrough::passthrough_openai_routes::testing::{
 };
 use rstest::rstest;
 
-use super::super::deps::{common_deps, openai_deps};
+use super::super::deps::{common_deps, nvidia_deps, openai_deps};
 use super::super::factory::FactoryRoutes;
-use super::super::native::{Fallthroughs, GEMINI, KEYED, Side, provider_paths};
+use super::super::keyed_routes;
 use super::super::sockets::{ServedKey, SocketRoutes, openai_fallthrough, socket_router};
 use super::{RecordingRoutes, built, error_message, master_state, send};
 use crate::app::pass_through::routes::deps::PassThroughState;
@@ -274,26 +275,15 @@ fn echo_router() -> Router {
         .route("/{provider}/v1/batches/{*batch_id}", any(native_echo))
 }
 
-// the echo router stands in for the application's router on LiteLLM's files and batches paths, so its answer names the template and parameters it matched; the rest is what mount and mount_public merge, without the key auth and with the /openai socket route standing in for the /openai relay
+// the echo router stands in for the application's router on LiteLLM's files and batches paths, so its answer names the template and parameters it matched; the rest is what mount merges, without the key auth and with the /openai socket route standing in for the /openai relay
 fn native_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> Router {
     let sockets = shared_routes(serve, recorded);
-    let openai = openai_fallthrough(Arc::clone(&sockets));
-    let relays = common_routes_router(Arc::clone(&sockets.common)).merge(openai.clone());
-    let fallthroughs = Fallthroughs {
-        openai: Arc::new(openai),
-        nvidia: Arc::new(Router::new()),
-    };
-    let native = Arc::new(echo_router());
-    let relay_set = Arc::new(relays.clone());
-    let providers = KEYED.into_iter().chain(GEMINI);
-    provider_paths(Side::Native(&native), providers, &fallthroughs)
-        .merge(provider_paths(
-            Side::Relay(&relay_set),
-            KEYED,
-            &fallthroughs,
-        ))
-        .merge(relays)
-        .merge(socket_router(sockets))
+    let ps = PassThroughState::new(&master_state("", &[])).unwrap();
+    let nvidia = Arc::new(nvidia_deps(&ps));
+    let relays = common_routes_router(Arc::clone(&sockets.common))
+        .merge(openai_fallthrough(Arc::clone(&sockets)))
+        .merge(nvidia_nim_router(Arc::clone(&nvidia)));
+    keyed_routes(&Arc::new(echo_router()), relays, sockets, nvidia)
 }
 
 #[rstest]
@@ -407,6 +397,9 @@ async fn native_file_and_batch_methods_reach_the_native_router(
     "deployments/m-1/v1/files",
     Some("openai")
 )]
+#[case::escaped_put(Method::PUT, "/openai/v1/%66iles", "v1/files", Some("openai"))]
+#[case::escaped_empty_item(Method::GET, "/openai/v1/%66iles/", "v1/files/", Some("openai"))]
+#[case::escaped_other(Method::GET, "/openai/v1/%6Dodels", "v1/models", Some("openai"))]
 #[tokio::test]
 async fn other_methods_on_the_native_paths_reach_the_pass_through(
     #[case] method: Method,
@@ -423,6 +416,41 @@ async fn other_methods_on_the_native_paths_reach_the_pass_through(
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].endpoint, endpoint);
     assert_eq!(calls[0].custom_llm_provider.as_deref(), provider);
+}
+
+// Starlette matches the decoded path, so a fixed segment spelled with percent escapes still reaches the native router, query included
+#[rstest]
+#[case::files(Method::GET, "/openai/v1/%66iles", "/{provider}/v1/files ")]
+#[case::batches(Method::POST, "/anthropic/v1/%62atches", "/{provider}/v1/batches ")]
+#[case::item(
+    Method::DELETE,
+    "/cohere/v1/%66iles/file-1",
+    "/{provider}/v1/files/{*rest} "
+)]
+#[case::query(
+    Method::GET,
+    "/mistral/v1/%62atches?limit=2",
+    "/{provider}/v1/batches "
+)]
+#[case::nvidia_item(
+    Method::GET,
+    "/nvidia_nim/v1/%62atches/batch-1",
+    "/{provider}/v1/batches/{*batch_id} "
+)]
+#[tokio::test]
+async fn an_escaped_fixed_segment_reaches_the_native_router(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] template: &str,
+) {
+    let serve = recording(path, "");
+    let recorded = Arc::new(RecordingRoutes::default());
+    let request = sent(method, path, &[], Some(user_key()));
+    let reply = send(native_app(&serve, &recorded), request).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let text = String::from_utf8(reply.body).unwrap();
+    assert!(text.starts_with(template), "{text}");
+    assert!(recorded.calls.lock().unwrap().is_empty());
 }
 
 // LiteLLM's HTTP files and batches routes never match a WebSocket scope, so an upgrade reaches the /openai/{endpoint} socket route with its key

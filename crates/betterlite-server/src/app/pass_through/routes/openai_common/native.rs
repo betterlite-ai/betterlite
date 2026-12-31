@@ -18,12 +18,13 @@ const NOT_READ_OR_DELETE: MethodFilter = MethodFilter::POST
     .or(MethodFilter::PUT)
     .or(MethodFilter::PATCH);
 
-const ROUTE_METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "PATCH"];
+pub(super) const ROUTE_METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "PATCH"];
 const FILE_METHODS: [&str; 2] = ["GET", "DELETE"];
 const BATCH_METHODS: [&str; 2] = ["GET", "POST"];
 
 // the application's own files and batches routes, which a provider prefix written encoded reaches since axum matches the raw path
 const APPLICATION_PATHS: [&str; 2] = ["/{provider}/v1/files", "/{provider}/v1/batches"];
+const RESOURCES: [&str; 2] = ["v1/files", "v1/batches"];
 
 #[derive(Clone, Copy)]
 pub enum Provider {
@@ -133,6 +134,24 @@ pub(crate) fn is_encoded_prefix(template: &str, route: &str) -> bool {
         .iter()
         .any(|path| template.starts_with(path))
         && mounted(route).is_some()
+}
+
+// a decoded path that names a mounted provider's files or batches list or one item of it
+pub(super) fn is_native_route(route: &str) -> bool {
+    let Some((_prefix, rest)) = route
+        .strip_prefix('/')
+        .and_then(|path| path.split_once('/'))
+    else {
+        return false;
+    };
+    mounted(route).is_some()
+        && RESOURCES.iter().any(|resource| {
+            rest == *resource
+                || rest
+                    .strip_prefix(resource)
+                    .and_then(|tail| tail.strip_prefix('/'))
+                    .is_some_and(|item| !item.is_empty())
+        })
 }
 
 // the mounted provider whose prefix a path or template starts with
@@ -247,7 +266,7 @@ async fn native_first(State(routes): State<Arc<Fallthrough>>, request: Request) 
 }
 
 // the target router matches the path again and sets the template the handlers and auth stages read
-async fn forward(State(target): State<Arc<Router>>, mut request: Request) -> Response {
+pub(super) async fn forward(State(target): State<Arc<Router>>, mut request: Request) -> Response {
     request.extensions_mut().remove::<MatchedPath>();
     let Ok(response) = Router::clone(&target).oneshot(request).await;
     response

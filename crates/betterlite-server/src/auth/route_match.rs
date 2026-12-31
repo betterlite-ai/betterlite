@@ -10,6 +10,7 @@ use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
 use crate::app::pass_through::routes::openai_common::native::is_encoded_prefix;
+use crate::app::pass_through::routes::openai_common::sockets::shares_intake;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
@@ -142,6 +143,9 @@ enum Intake {
 
 fn pass_through_admission(request: &Request) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
+        if shares_intake(path.as_str(), request.method()) {
+            return Some(Intake::Accepted);
+        }
         let allowed = pass_through::INTAKE_ROUTES
             .iter()
             .find_map(|methods| methods(path))?;

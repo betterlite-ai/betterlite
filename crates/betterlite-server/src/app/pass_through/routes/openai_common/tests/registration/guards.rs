@@ -1,26 +1,32 @@
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::header::{ALLOW, AUTHORIZATION};
 use axum::http::{HeaderValue, Method, Request as HttpRequest, StatusCode};
 use axum::middleware::{from_fn, from_fn_with_state};
-use axum::routing::{any, post};
+use axum::response::Response;
+use axum::routing::{any, get, post};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_server_passthrough::passthrough_common_routes::ports::KeyAuthPort as _;
+use betterlite_server_passthrough::passthrough_openai_routes::socket::{
+    RouteSocket, SocketAuth, SocketRoute, SocketServePort as _,
+};
 use futures_util::FutureExt as _;
 use futures_util::stream::pending;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
+use tokio::net::TcpListener as AsyncListener;
 use tokio::sync::Notify;
-use tokio::time::sleep;
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
 
 use super::super::{MASTER_KEY, MISSING_OPENAI_KEY, built, error_message, master_state, send};
@@ -33,6 +39,8 @@ use crate::app::pass_through::routes::openai_common::guards::{
     bounded_intake, end_intake, public_identity,
 };
 use crate::app::pass_through::routes::openai_common::mount;
+use crate::app::pass_through::routes::sockets::SocketPorts;
+use crate::app::pass_through::sockets::tests::support::RawClient;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::router;
 
@@ -41,6 +49,7 @@ const PUBLIC_FILES: &str = "  public_routes:\n    - /openai/v1/files\n";
 const ALLOWED_IPS: &str = "  allowed_ips: [10.0.0.1]\n  use_x_forwarded_for: true\n";
 const CUSTOM_HEADER: &str = "  litellm_key_header_name: x-litellm-api-key\n";
 const AUTHORIZATION_HEADER: &str = "  litellm_key_header_name: Authorization\n";
+const FIVE: &str = "GET, POST, PUT, DELETE, PATCH";
 const UPGRADE: [(&str, &str); 2] = [("connection", "upgrade"), ("upgrade", "websocket")];
 
 #[derive(Deserialize)]
@@ -73,18 +82,24 @@ fn sent(method: Method, path: &str, headers: &[(&str, &str)], bearer: bool) -> H
 
 // every upstream points at a listener nobody accepts on, so a handler that ran would leave a connection behind
 #[rstest]
-#[case::openai("/openai/v1/models", true)]
-#[case::alias("/openai_passthrough/v1/models", true)]
-#[case::native_complement("/openai/v1/responses", true)]
-#[case::cohere("/cohere/v1/chat", true)]
-#[case::nvidia("/nvidia_nim/nim-ocr/v1/infer", true)]
-#[case::deepgram("/deepgram/listen", true)]
-#[case::files("/cohere/v1/files", true)]
-#[case::files_without_key("/cohere/v1/files", false)]
-#[case::gemini_files("/gemini/v1/files", true)]
-#[case::gemini("/gemini/v1beta/models?key=sk-openai-common-master", false)]
+#[case::openai("/openai/v1/models", true, FIVE)]
+#[case::alias("/openai_passthrough/v1/models", true, FIVE)]
+#[case::native_complement("/openai/v1/responses", true, FIVE)]
+#[case::cohere("/cohere/v1/chat", true, FIVE)]
+#[case::nvidia("/nvidia_nim/nim-ocr/v1/infer", true, FIVE)]
+#[case::deepgram("/deepgram/listen", true, "GET")]
+#[case::deepgram_without_key("/deepgram/v1/listen", false, "GET")]
+#[case::relay_without_key("/cohere/v1/chat", false, FIVE)]
+#[case::files("/cohere/v1/files", true, FIVE)]
+#[case::files_without_key("/cohere/v1/files", false, FIVE)]
+#[case::gemini_files("/gemini/v1/files", true, FIVE)]
+#[case::gemini("/gemini/v1beta/models?key=sk-openai-common-master", false, FIVE)]
 #[tokio::test]
-async fn head_is_refused_before_any_handler_runs(#[case] path: &str, #[case] keyed_auth: bool) {
+async fn head_is_refused_before_any_handler_runs(
+    #[case] path: &str,
+    #[case] keyed_auth: bool,
+    #[case] allow: &str,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -103,10 +118,7 @@ async fn head_is_refused_before_any_handler_runs(#[case] path: &str, #[case] key
     let app = router(state, Router::new(), Router::new());
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(
-        response.headers().get(ALLOW).unwrap(),
-        "GET, POST, PUT, DELETE, PATCH"
-    );
+    assert_eq!(response.headers().get(ALLOW).unwrap(), allow);
     // axum strips the body of an answer to HEAD
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(body.is_empty());
@@ -138,6 +150,8 @@ async fn an_upgrade_on_the_native_responses_path_reaches_the_socket_port() {
 #[case::batch_create(Method::POST, "/openai/v1/batches")]
 #[case::batch_read(Method::GET, "/openai/v1/batches/batch-1")]
 #[case::file_delete(Method::DELETE, "/openai/v1/files/file-1")]
+#[case::escaped_list(Method::GET, "/openai/v1/%66iles")]
+#[case::escaped_cancel(Method::POST, "/openai/v1/%62atches/batch-1/cancel")]
 #[tokio::test]
 async fn native_methods_keep_their_native_handlers(#[case] method: Method, #[case] path: &str) {
     let app = router(master_state("", &[]), Router::new(), Router::new());
@@ -456,4 +470,55 @@ fn a_configured_authorization_header_stays_as_sent(
     let found = keyed.headers().get(AUTHORIZATION);
     assert_eq!(found.map(|value| value.to_str().unwrap()), kept);
     assert!(found.is_none_or(HeaderValue::is_sensitive));
+}
+
+async fn hold_session(socket: Arc<dyn RouteSocket>) -> Response {
+    socket.accept().await.unwrap();
+    socket.send_text("held").await.unwrap();
+    let _closed = socket.receive().await;
+    Response::new(Body::empty())
+}
+
+async fn held(State(ports): State<Arc<SocketPorts>>, request: Request) -> Response {
+    let route: SocketRoute = Box::new(|socket, _key| Box::pin(hold_session(socket)));
+    ports.serve(request, SocketAuth::Route, route).await
+}
+
+async fn listening(app: Router, serving: &mut JoinSet<()>) -> SocketAddr {
+    let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    serving.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}
+
+// every socket of the mounted family takes its session from the one socket port of the PassThroughState mount reads, so a held session leaves no room for an upgrade on the alias or a files path until it ends, and then the files upgrade reaches the WebSocket route
+#[tokio::test]
+async fn the_files_upgrade_and_the_alias_share_one_socket_capacity() {
+    let state = master_state("  max_in_flight_requests_per_worker: 1\n", &[]);
+    let ps = PassThroughState::new(&state).unwrap();
+    let mut serving = JoinSet::new();
+    let holder = Router::new()
+        .route("/held", get(held))
+        .with_state(Arc::clone(&ps.sockets));
+    let held_at = listening(holder, &mut serving).await;
+    let mounted = listening(
+        with_key_auth(mount(Router::new(), &ps), &state),
+        &mut serving,
+    )
+    .await;
+    let bearer = format!("Bearer {MASTER_KEY}");
+    let key = [("authorization", bearer.as_str())];
+    let (mut session, first) = RawClient::upgrade(held_at, "/held", &[]).await;
+    assert_eq!(first.status, 101);
+    assert_eq!(session.read_data().await.1, b"held");
+    let (_files, refused) = RawClient::upgrade(mounted, "/openai/v1/files", &key).await;
+    assert_eq!(refused.status, 503);
+    let alias_path = "/openai_passthrough/v1/realtime";
+    let (_alias, alias) = RawClient::upgrade(mounted, alias_path, &key).await;
+    assert_eq!(alias.status, 503);
+    drop(session);
+    let freed = timeout(Duration::from_secs(3), ps.sockets.capacity.acquire()).await;
+    drop(freed.unwrap().unwrap());
+    let (_next, served) = RawClient::upgrade(mounted, "/openai/v1/batches/batch-1", &key).await;
+    assert_eq!(served.status, 101);
 }

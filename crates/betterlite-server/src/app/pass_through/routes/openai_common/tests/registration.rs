@@ -36,12 +36,14 @@ use tracing::subscriber::set_default;
 
 use super::super::deps::{caller_headers, nvidia_deps};
 use super::super::factory::{FactoryRoutes, RouteHelpers};
-use super::super::native::{intake_methods, is_encoded_prefix};
+use super::super::native::is_encoded_prefix;
 use super::super::nvidia::{NimBody, NimRelay, late_reply};
+use super::super::sockets::shares_intake;
 use super::{
     MASTER_KEY, MISSING_OPENAI_KEY, RecordingRoutes, built, error_message, loaded, master_state,
     send,
 };
+use crate::app::pass_through::INTAKE_ROUTES;
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::first_byte_sse::ProducedResponse;
 use crate::routes::tests::{router, state_for};
@@ -171,11 +173,21 @@ async fn other_methods_on_a_provider_item_path_are_refused(
     assert!(!text.contains(BAD_BASE_MESSAGE), "{text}");
 }
 
-// only the provider files and batches templates this task mounts are in the intake list, never the application's own /{provider} routes or the relays
+// the intake list names the provider files and batches templates and the relay and listen templates this task mounts, never the application's own /{provider} routes, a template it shares with the application or the unkeyed Gemini relay
 #[rstest]
 #[case::native_template("/{provider}/v1/files", "/azure/v1/files", "none")]
 #[case::unknown_prefix("/azure/v1/files", "/azure/v1/files", "none")]
-#[case::relay("/openai/{*endpoint}", "/openai/v1/models", "none")]
+#[case::relay("/openai/{*endpoint}", "/openai/v1/models", FIVE_METHODS)]
+#[case::alias(
+    "/openai_passthrough/{*endpoint}",
+    "/openai_passthrough/v1/models",
+    FIVE_METHODS
+)]
+#[case::nvidia_relay("/nvidia_nim/{*endpoint}", "/nvidia_nim/g/v1/infer", FIVE_METHODS)]
+#[case::listen("/deepgram/listen", "/deepgram/listen", "GET")]
+#[case::v1_listen("/deepgram/v1/listen", "/deepgram/v1/listen", "GET")]
+#[case::gemini_relay("/gemini/{*endpoint}", "/gemini/v1beta/models", "none")]
+#[case::shared("/openai/v1/responses", "/openai/v1/responses", "none")]
 #[case::other_path("/cohere/v1/chat", "/cohere/v1/chat", "none")]
 #[case::bare_prefix("/cohere", "/cohere", "none")]
 #[case::files("/openai/v1/files", "/openai/v1/files", FIVE_METHODS)]
@@ -197,17 +209,34 @@ async fn other_methods_on_a_provider_item_path_are_refused(
     "GET, POST"
 )]
 #[tokio::test]
-async fn the_intake_list_names_only_the_provider_files_and_batches_templates(
+async fn the_intake_list_names_the_mounted_templates_and_their_methods(
     #[case] template: &str,
     #[case] path: &str,
     #[case] expected: &str,
 ) {
     let listed = get(|matched: MatchedPath| async move {
-        intake_methods(&matched).map_or_else(|| "none".to_owned(), |methods| methods.join(", "))
+        let found = INTAKE_ROUTES.iter().find_map(|methods| methods(&matched));
+        found.map_or_else(|| "none".to_owned(), |methods| methods.join(", "))
     });
     let app = Router::new().route(template, listed);
     let reply = send(app, built(Method::GET, path, &[])).await;
     assert_eq!(String::from_utf8(reply.body).unwrap(), expected);
+}
+
+// on a native /openai template the application also serves, only the methods the socket router takes start the intake deadline
+#[rstest]
+#[case::socket_read("/openai/v1/responses", Method::GET, true)]
+#[case::native_create("/openai/v1/responses", Method::POST, false)]
+#[case::head("/openai/v1/responses", Method::HEAD, false)]
+#[case::deployment_put("/openai/deployments/{model}/{*rest}", Method::PUT, true)]
+#[case::realtime_get("/openai/v1/realtime", Method::GET, false)]
+#[case::relay("/openai/{*endpoint}", Method::GET, false)]
+fn only_the_socket_methods_of_a_shared_template_start_the_intake(
+    #[case] template: &str,
+    #[case] method: Method,
+    #[case] shared: bool,
+) {
+    assert_eq!(shares_intake(template, &method), shared);
 }
 
 // only a mounted provider's decoded prefix on the application's own files and batches templates is a native route no route of this family fronts
@@ -333,6 +362,7 @@ async fn deepgram_paths_reach_the_socket_port(#[case] path: &str) {
 #[case::put(Method::PUT, "/gemini/v1beta/models".to_owned(), Some(MASTER_KEY))]
 #[case::delete(Method::DELETE, format!("/gemini/v1beta/models?key={MASTER_KEY}"), None)]
 #[case::patch(Method::PATCH, "/gemini/v1beta/models".to_owned(), Some(MASTER_KEY))]
+#[case::escaped_files(Method::GET, format!("/gemini/v1/%66iles?key={MASTER_KEY}"), None)]
 #[tokio::test]
 async fn gemini_authenticates_its_own_key(
     #[case] method: Method,

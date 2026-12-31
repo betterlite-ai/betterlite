@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::extract::{RawPathParams, Request, State};
+use axum::extract::{MatchedPath, RawPathParams, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use axum::routing::{MethodFilter, any, get, on};
@@ -23,6 +23,7 @@ use betterlite_server_passthrough::passthrough_openai_routes::websocket::{
 };
 use percent_encoding::percent_decode_str;
 
+use super::native::ROUTE_METHODS;
 use crate::error_body::json_error;
 
 const MISSING_AUTHENTICATION: &str = "the request was not authenticated";
@@ -58,6 +59,42 @@ const NATIVE_PATHS: [(&str, MethodFilter); 14] = [
     ("/openai/deployments/{model}/embeddings", BUT_POST),
     ("/openai/deployments/{model}/{*rest}", BUT_POST),
 ];
+
+const RELAY_PATHS: [&str; 9] = [
+    "/cohere/{*endpoint}",
+    "/mistral/{*endpoint}",
+    "/typesafe/{*endpoint}",
+    "/openrouter/{*endpoint}",
+    "/anthropic/{*endpoint}",
+    "/cursor/{*endpoint}",
+    "/openai_passthrough/{*endpoint}",
+    "/openai/{*endpoint}",
+    "/nvidia_nim/{*endpoint}",
+];
+const LISTEN_PATHS: [&str; 2] = ["/deepgram/listen", "/deepgram/v1/listen"];
+const LISTEN_METHODS: [&str; 1] = ["GET"];
+
+// the relays take the five methods and the Deepgram paths only the socket GET, so route_match refuses another method and starts the intake deadline ahead of the application's key auth
+pub(crate) fn relay_methods(path: &MatchedPath) -> Option<&'static [&'static str]> {
+    let template = path.as_str();
+    if RELAY_PATHS.contains(&template) {
+        return Some(&ROUTE_METHODS);
+    }
+    if LISTEN_PATHS.contains(&template) {
+        return Some(&LISTEN_METHODS);
+    }
+    None
+}
+
+// the application's own handlers take the other methods of these templates, so only the methods this router serves start the intake deadline there
+pub(crate) fn shares_intake(template: &str, method: &Method) -> bool {
+    let Ok(asked) = MethodFilter::try_from(method.clone()) else {
+        return false;
+    };
+    NATIVE_PATHS
+        .iter()
+        .any(|(path, methods)| *path == template && methods.or(asked) == *methods)
+}
 
 pub struct SocketRoutes {
     pub common: Arc<CommonRoutesDeps>,
