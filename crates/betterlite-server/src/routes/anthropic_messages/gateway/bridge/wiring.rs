@@ -85,12 +85,12 @@ impl GatewayParts {
                         failure: Arc::clone(&failure),
                         registry: Arc::default(),
                         limits,
+                        next_id: Uuid::new_v4,
                     }),
                     success,
                     failure,
                     loggers: state.callback_loggers.resolver(),
                     redactor: Arc::clone(&state.redactor),
-                    next_id: Uuid::new_v4,
                 });
             }
             Ok(polyfill)

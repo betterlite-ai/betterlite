@@ -20,6 +20,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use tokio::sync::OnceCell;
+use uuid::Uuid;
 
 use super::super::GatewayParts;
 use super::super::host::GatewayHost;
@@ -32,6 +33,7 @@ pub(in super::super) struct StreamServices {
     pub(in super::super) failure: Arc<FailureExit>,
     pub(in super::super) registry: Arc<StreamRegistry>,
     pub(in super::super) limits: Result<RelayLimits, RelayConfigError>,
+    pub(in super::super) next_id: fn() -> Uuid,
 }
 
 impl NativeRequest {
@@ -120,7 +122,7 @@ pub(in super::super) fn host_stream(
     let source = Upstream {
         inner,
         status: log.as_ref().map_or_else(Arc::default, |logging| {
-            Arc::clone(&logging.seams.failure.status)
+            Arc::clone(&logging.seams.failure_status)
         }),
         first: log.as_ref().map(|logging| Arc::clone(&logging.seams)),
     };

@@ -68,7 +68,7 @@ pub(in super::super) fn start(
         data: &mut data,
         route_type: RouteType::Completion,
         start_time: logging.success.handler.clock.now(),
-        call_id: &(logging.next_id)().to_string(),
+        call_id: &(logging.streams.next_id)().to_string(),
         loggers: logging.loggers.as_ref(),
         redactor: &logging.redactor,
     };

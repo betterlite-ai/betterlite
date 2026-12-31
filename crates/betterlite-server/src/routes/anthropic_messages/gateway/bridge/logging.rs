@@ -16,7 +16,6 @@ use betterlite_redact::secret::Redactor;
 use betterlite_router_ports::call_ports::messages_call::CONTEXT_CLASS;
 use chrono::{DateTime, FixedOffset};
 use tokio::sync::OnceCell;
-use uuid::Uuid;
 
 use super::super::host::{self, GatewayHost};
 use super::super::port::stream::StreamServices;
@@ -33,7 +32,6 @@ pub(in super::super) struct BridgeLogging {
     pub(in super::super) failure: Arc<FailureExit>,
     pub(super) loggers: Arc<dyn LoggerResolver>,
     pub(super) redactor: Arc<Redactor>,
-    pub(super) next_id: fn() -> Uuid,
 }
 
 impl BridgeLogging {

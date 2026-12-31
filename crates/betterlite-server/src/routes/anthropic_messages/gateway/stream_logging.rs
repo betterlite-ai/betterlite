@@ -30,6 +30,7 @@ use betterlite_logging::passthrough_stream_logging::types::{
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
+use tokio::sync::OnceCell;
 
 use super::host::logging_state;
 use super::port::NativeRequest;
@@ -44,7 +45,7 @@ mod tests;
 
 // One native stream's seams: the request's own state reaches the log only when the logging work runs.
 pub(super) struct GatewayStreamSeams {
-    pub(super) failure: failure::Pending,
+    pub(super) failure_status: Arc<OnceCell<u16>>,
     runtime: Arc<PassThroughRuntime>,
     state: Arc<Mutex<LoggingState>>,
     redactor: Arc<Redactor>,
@@ -113,7 +114,6 @@ impl StreamSeams for GatewayStreamSeams {
             router.route_streaming_logging_to_handler(input).await;
             Ok(())
         };
-        // Enqueue synchronously on drop so shutdown cannot close the worker before it sees the job.
         Ok(Box::pin(self.runtime.tasks.track_future(work)))
     }
 
@@ -193,7 +193,7 @@ fn stream_port(
     };
     let assembled = Arc::new(AtomicBool::new(false));
     let seams = Arc::new(GatewayStreamSeams {
-        failure: failure::Pending::default(),
+        failure_status: Arc::default(),
         runtime: Arc::clone(runtime),
         state,
         redactor,
@@ -249,7 +249,7 @@ impl StreamLog {
     pub(super) fn relay(self) -> HttpRelay<GatewayStreamSeams, StreamFailureLog> {
         let failure = StreamFailureLog {
             seams: Arc::clone(&self.seams),
-            exit: Arc::clone(&self.services.failure),
+            services: Arc::clone(&self.services),
             superseded: Arc::clone(&self.superseded),
         };
         let count = self

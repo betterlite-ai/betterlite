@@ -30,6 +30,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
+use tokio::sync::{Notify, OnceCell};
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
@@ -528,6 +529,7 @@ pub(crate) struct FakeHooks {
     pub(crate) reject_success: AtomicBool,
     pub(crate) override_body: Mutex<Option<JsonMap>>,
     pub(crate) response_headers: Mutex<Option<HeaderMap>>,
+    pub(crate) wait_for_headers: OnceCell<Arc<Notify>>,
     pub(crate) failures: Mutex<Vec<JsonMap>>,
     // the litellm_call_id of the state each failure hook got, None for one that got no state
     pub(crate) failure_states: Mutex<Vec<Option<String>>>,
@@ -546,6 +548,7 @@ impl FakeHooks {
             reject_success: AtomicBool::new(false),
             override_body: Mutex::new(None),
             response_headers: Mutex::new(None),
+            wait_for_headers: OnceCell::new(),
             failures: Mutex::new(Vec::new()),
             failure_states: Mutex::new(Vec::new()),
             headers_body: Mutex::new(None),
@@ -628,6 +631,9 @@ impl MessagesHooks for FakeHooks {
         _request_headers: &HeaderMap,
     ) -> Result<Option<HeaderMap>, HookError> {
         record(&self.events, format!("headers:{}", body.is_some()));
+        if let Some(ready) = self.wait_for_headers.get() {
+            ready.notified().await;
+        }
         *self
             .headers_body
             .lock()

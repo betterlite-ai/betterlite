@@ -13,6 +13,7 @@ use betterlite_http::error::HttpError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::worker::DEFAULT_EVENT_TIMEOUT;
 use betterlite_router_ports::call_ports::MessagesDispatcher;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_generic::ports::MessagesLog;
@@ -20,12 +21,14 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::time::{advance, pause, timeout};
 use tower::ServiceExt as _;
 
 use super::super::GatewayRouterMessages;
 use super::super::bridge::logging::message_exception;
 use super::super::port::stream::host_stream;
 use super::bridge_log::{fixture, streamed, summary_fixture};
+use super::pending::register_pending;
 use super::{
     COMPLETION, GatewayMessagesDispatch, answer_of, answering, anthropic_config, anthropic_request,
     chat_config, clock, error_of, no_interceptors, object, openai_request, text_of,
@@ -337,6 +340,43 @@ fn broken_stream() -> Serving {
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 8192\r\nconnection: close\r\n\r\n{CUT_STREAM}"
     );
     serve(cut.into_bytes(), Duration::ZERO).unwrap()
+}
+
+#[tokio::test]
+async fn gateway_failure_log_immediate_failure_during_response_headers() {
+    let upstream = broken_stream();
+    let base = format!("http://{}", upstream.address);
+    let mut route = harness(DispatchReply::Message {
+        body: message_body("unused"),
+        hidden: hidden(),
+    });
+    let logger = register_pending(&route.server, false);
+    route
+        .hooks
+        .wait_for_headers
+        .set(Arc::clone(&logger.entered))
+        .unwrap();
+    let runtime = shared_runtime(&route.server).unwrap();
+    let dispatch = GatewayMessagesDispatch::new(&route.server, no_interceptors(), clock());
+    let services = Arc::get_mut(&mut route.services).unwrap();
+    Arc::get_mut(&mut services.pipeline).unwrap().calls.dispatch = Arc::new(dispatch);
+    let data = anthropic_request(&base, r#","stream":true"#);
+    let incoming = request(Method::POST, MESSAGES_PATH, Some(&data), true);
+    // The header hook returns only once the logger is awaiting release on this same reactor.
+    let response = timeout(Duration::from_secs(5), route.router().oneshot(incoming))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    pause();
+    drop(response);
+    advance(DEFAULT_EVENT_TIMEOUT.saturating_add(Duration::from_secs(1))).await;
+    runtime.worker.flush().await;
+    assert_eq!(runtime.worker.stats().timed_out, 1);
+    upstream.finish().unwrap();
+    drain_tasks(&route.server).await;
+    runtime.stop_workers().await;
+    assert_eq!(route.hooks.failure_states(), vec![Some(CALL_ID.to_owned())]);
 }
 
 #[rstest]

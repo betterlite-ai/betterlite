@@ -55,6 +55,7 @@ mod failure_log;
 mod json_tail;
 mod live_keys;
 mod logging;
+pub(super) mod pending;
 mod stream_cost_tests;
 mod vertex;
 mod wrapper;
