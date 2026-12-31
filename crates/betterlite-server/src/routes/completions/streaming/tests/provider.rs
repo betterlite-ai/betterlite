@@ -5,31 +5,39 @@ use std::time::Duration;
 
 use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::chat::streaming::relay::streamed_result;
-use crate::routes::completions::bridge::native_stream;
+use crate::routes::completions::tests::state;
+use crate::routes::completions::{CompletionCalls, completion_state};
 use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_core::message_utilities::response_streams::text_completion::TextCompletionStreamWrapper;
 use betterlite_core::operation::chat::ChatResult;
+use betterlite_core::operation::text_completion::{
+    TextCompletionCall as _, TextCompletionCallInput,
+};
 use betterlite_core::operation::text_stream::{
     TextStreamAnswer, TextStreamFailure, TextStreamResult,
 };
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::{FailureMapping, HttpError, ProviderFailure, StreamReadError};
+use betterlite_http::proxy::timed_out;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::stream::{SseError, SseParser};
 use betterlite_openai::text_completion_execution::CompletionStreamAnswer;
+use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_openai::text_completion_transport::sdk::SdkError;
 use betterlite_openai::text_completion_transport::stream::{PumpError, text_completion_error};
 use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use http::HeaderMap;
 use rstest::rstest;
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tracing::Level;
 
 use super::{
-    CHAT_REQUEST, TEXT_REQUEST, chat_setup, deployment, provider_answer, provider_reply, rendered,
-    text_field,
+    CHAT_REQUEST, TEXT_REQUEST, chat_setup, deployment, provider_answer, provider_reply,
+    read_request, rendered, text_field,
 };
 use crate::routes::completions::streaming::chunks::{
     ChatChunks, ChunkUsage, Origin, frames_answer,
@@ -361,34 +369,67 @@ async fn native_text_transport_failure(#[case] late: bool) {
     let bytes = result.body.next().await.unwrap().unwrap();
     assert!(String::from_utf8(bytes).unwrap().contains("good"));
     let chat_error = result.body.next().await.unwrap().unwrap_err();
-    assert_transport(&chat_error, late);
+    assert!(matches!(
+        (chat_error, late),
+        (StreamReadError::Transport(HttpError::Timeout), true)
+            | (
+                StreamReadError::Transport(HttpError::TooLarge { limit: 47 }),
+                false
+            )
+    ));
     assert!(result.body.next().await.is_none());
 
-    let executor = Arc::new(chat_setup(SocketAddr::from(([127_u8, 0, 0, 1], 9_u16))));
-    let text = native_read(late).await;
-    let origin = Origin::from(&deployment());
-    let mut native = native_stream(text, String::from("text-model"), origin, executor);
+    let (mut native, socket) = timeout(Duration::from_secs(10), native_connection())
+        .await
+        .unwrap();
     let first = native.body.next().await.unwrap().unwrap();
     assert!(serde_json::to_string(&first).unwrap().contains("good"));
-    let TextStreamFailure::Read(read) = native.body.next().await.unwrap().unwrap_err() else {
+    if !late {
+        drop(socket);
+    }
+    let failure = native.body.next().await.unwrap().unwrap_err();
+    let TextStreamFailure::Read(StreamReadError::Transport(cause)) = failure else {
         panic!("the native read lost its cause");
     };
-    assert_transport(&read, late);
+    assert!(matches!(
+        (timed_out(cause), late),
+        (HttpError::Request(_), false) | (HttpError::Timeout, true)
+    ));
     assert!(native.body.next().await.is_none());
 }
 
-fn assert_transport(read: &StreamReadError, late: bool) {
-    assert_eq!(
-        matches!(read, StreamReadError::Transport(HttpError::Timeout)),
-        late
-    );
-    assert_eq!(
-        matches!(
-            read,
-            StreamReadError::Transport(HttpError::TooLarge { limit: 47 })
-        ),
-        !late
-    );
+// Advertise both chunks but send only the first. The test can close the socket or leave the read pending.
+async fn native_connection() -> (TextStreamAnswer, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let route = completion_state(&state(&format!("http://{address}/v1")));
+    let calls = CompletionCalls {
+        state: route.state,
+        execution: route.execution,
+        counter: route.counter,
+        anthropic: route.anthropic,
+        exits: None,
+    };
+    let request = CompletionRequest::parse(
+        br#"{"model":"text-model","prompt":"hi","stream":true,"timeout":2}"#,
+    )
+    .unwrap();
+    let input = TextCompletionCallInput {
+        deployment: calls.state.executor.deployments[0].clone(),
+        request: &request,
+        logging: None,
+    };
+    let upstream = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _request = read_request(&mut socket).await;
+        let body = format!("{NATIVE_FIRST}{NATIVE_LAST}");
+        let reply = provider_reply("200 OK", "text/event-stream", &body);
+        let partial = reply.strip_suffix(NATIVE_LAST).unwrap();
+        socket.write_all(partial.as_bytes()).await.unwrap();
+        socket
+    };
+    let (answer, socket) = tokio::join!(calls.stream(input), upstream);
+    (answer.unwrap(), socket)
 }
 
 async fn native_read(late: bool) -> CompletionStreamAnswer {

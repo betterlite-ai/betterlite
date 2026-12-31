@@ -67,7 +67,7 @@ fn config(source: &str) -> Config {
     .expect("config")
 }
 
-fn state(base: &str) -> Arc<ServerState> {
+pub(super) fn state(base: &str) -> Arc<ServerState> {
     let source = format!(
         "model_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: '{base}', api_key: oracle-key}}\n"
     );

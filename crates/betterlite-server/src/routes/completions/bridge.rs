@@ -10,12 +10,12 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamFailure};
 use betterlite_http::error::StreamReadError;
 use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_openai::chat::{ChatRequest, execution::ChatExecutor, response::ChatResponse};
+use betterlite_openai::chat::{ChatRequest, response::ChatResponse};
 use betterlite_openai::completion_chat_bridge::answer::text_completion_response;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
-    CompletionAnswer, CompletionCallAnswer, CompletionSend, CompletionStreamAnswer,
-    failure::CompletionFailure, log::TracingCompletionLog,
+    CompletionAnswer, CompletionCallAnswer, CompletionSend, failure::CompletionFailure,
+    log::TracingCompletionLog,
 };
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_provider::anthropic_dispatch::{AnthropicResult, gateway::reply::AnthropicReply};
@@ -218,23 +218,12 @@ pub(super) async fn text_stream(
     calls: &CompletionCalls,
     call: &TextCompletionCallInput<'_>,
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
-    match text_send(calls, call, true).await? {
-        CompletionCallAnswer::Streamed(answer) => {
-            let named = call.request.model.clone().unwrap_or_default();
-            let origin = Origin::from(&call.deployment);
-            let executor = Arc::clone(&calls.state.executor);
-            Ok(native_stream(answer, named, origin, executor))
-        }
-        CompletionCallAnswer::Buffered(_) => Err(TextCompletionFailure::internal(MISMATCHED)),
-    }
-}
-
-pub(super) fn native_stream(
-    answer: CompletionStreamAnswer,
-    named: String,
-    origin: Origin,
-    executor: Arc<ChatExecutor>,
-) -> TextStreamAnswer {
+    let CompletionCallAnswer::Streamed(answer) = text_send(calls, call, true).await? else {
+        return Err(TextCompletionFailure::internal(MISMATCHED));
+    };
+    let named = call.request.model.clone().unwrap_or_default();
+    let origin = Origin::from(&call.deployment);
+    let executor = Arc::clone(&calls.state.executor);
     let mut sent = false;
     let body = answer
         .stream
@@ -253,11 +242,11 @@ pub(super) fn native_stream(
             Ok(converted)
         })
         .boxed();
-    TextStreamAnswer {
+    Ok(TextStreamAnswer {
         body,
         upstream_headers: answer.upstream_headers,
         upstream_time: answer.upstream_time,
-    }
+    })
 }
 
 async fn text_send(
@@ -266,8 +255,12 @@ async fn text_send(
     streamed: bool,
 ) -> Result<CompletionCallAnswer, TextCompletionFailure> {
     let execution = &calls.execution;
-    let settings = &calls.state.config.sections.compatible_provider_settings;
-    let agent_hosts = &settings.agent_hosts;
+    let agent_hosts = &calls
+        .state
+        .config
+        .sections
+        .compatible_provider_settings
+        .agent_hosts;
     let transport = execution.text_transport(&call.deployment, call.request, streamed, agent_hosts);
     let built = transport.await.map_err(bridge_failure)?;
     let mut logger = TracingCompletionLog;
