@@ -8,7 +8,16 @@ pub(crate) mod selected;
 pub mod skills;
 mod tests;
 
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_completion::chat_target::ChatTarget;
+use betterlite_models::decisions::Json;
+use betterlite_openai::chat::{ChatRequest, deployment::ChatDeployment};
+use betterlite_provider::provider::Provider;
+use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
+use betterlite_sdk::call_wrapper::{error::CallError, state::LoggingHandle};
+use opentelemetry::Context;
 use std::sync::Arc;
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::messages_native_execute::seams::{PreRequestHook, SearchShortCircuit};
@@ -32,7 +41,9 @@ pub struct SdkHooks {
 
 impl SdkHooks {
     pub fn snapshot(callbacks: &Slot, logging: &ProxyLogging) -> Result<Self, SdkCallbackError> {
-        if let Ok(Some(hooks)) = entry::ENTRY.try_with(|slot| slot.take()) {
+        if let Some(slot) = Context::current().get::<Mutex<Option<Self>>>()
+            && let Some(hooks) = slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+        {
             return Ok(hooks);
         }
         let list = callbacks.snapshot()?;

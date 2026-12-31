@@ -193,17 +193,15 @@ impl LoggedTarget {
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let deployment = self.picker.pick(&request)?;
-        if matches!(self.picker.leg, Leg::Blocking) {
-            return self
-                .picker
-                .dispatch(request, logging, attempt, deployment)
-                .await;
+        let picker = &self.picker;
+        let deployment = picker.pick(&request)?;
+        if matches!(picker.leg, Leg::Blocking) {
+            return picker.dispatch(request, logging, attempt, deployment).await;
         }
         let hooks = SdkHooks::snapshot(&self.callbacks, &self.failure.proxy_logging)
             .map_err(|error| plain_error(&error.to_string()))?;
         let gateway = GatewayContinuation {
-            target: self.picker.clone(),
+            target: picker.clone(),
             hooks,
             deployment,
             logging: logging.cloned(),

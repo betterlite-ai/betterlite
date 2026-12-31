@@ -89,9 +89,6 @@ async fn hit_response(
             Err(error) => internal_failure(&error.to_string(), call, Some(deployment)),
         },
         AnswerShape::Chunks(chunks) => {
-            if let Some(sdk) = prepared.stepped.as_ref().and_then(|step| step.sdk.as_ref()) {
-                sdk.gateway.sync_stream(true);
-            }
             let replayed = ChatStreamAnswer {
                 body: replayed_frames(&chunks),
                 upstream_headers: HeaderMap::new(),
@@ -115,13 +112,12 @@ async fn chat_attempt(
 ) -> Option<Box<CacheAttempt>> {
     let stepped = prepared.stepped.as_ref()?;
     let step = cache_step(&state.cache, &stepped.server).await?;
+    let original = &stepped.hooked.data;
+    let data = stepped.sdk.as_ref().map_or(original, |sdk| &sdk.cache_data);
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::Acompletion,
         target: CallTarget::Routed(deployment),
-        data: stepped
-            .sdk
-            .as_ref()
-            .map_or(&stepped.hooked.data, |sdk| &sdk.cache_data),
+        data,
         logging: Some(Arc::clone(&stepped.hooked.logging)),
     })
 }
@@ -178,9 +174,8 @@ fn replay_shape(
         custom_llm_provider: None,
         elapsed: Duration::ZERO,
     };
-    if let AnswerShape::Body(body) = &shape
-        && stream_replay_requested(&replay)
-    {
+    if let (AnswerShape::Body(body), true) = (&shape, stream_replay_requested(&replay)) {
+        sdk.gateway.sync_stream(true);
         let cached = transcode(body)?;
         let answer = GatewayReplay.stream_wrapper(&cached, true, replay.model, "")?;
         return Ok(answer.shape);

@@ -1,5 +1,16 @@
-use std::sync::Arc;
-
+use super::chat::{GatewayContinuation, apply_model, model_info};
+use super::{
+    Arc, CallError, CallOutcome, ChatDeployment, ChatRequest, ChatTarget, Json, LoggingHandle,
+    Provider, RequestMap, SdkHooks,
+};
+use crate::app::inference::chat_stream::DeploymentSlot;
+use crate::app::inference::completion_target::Client;
+use crate::app::inference::router_completion::chat_target::Leg;
+use crate::routes::chat::provider_fields::provider_body;
+use crate::routes::chat::{PreparedChat, Stepped, cached::replayed_frames};
+use crate::server::chat_setup::entry::RowInputs;
+use crate::server::error::ChatCallsError;
+use crate::state::sdk_callbacks::error::SdkCallbackError;
 use betterlite_cache::replay::ReplayError;
 use betterlite_core::api::response_chat_dispatch::{
     error::BridgeStreamError, input::StreamStamps, port::TypedChunkStream as _, stream::MockStream,
@@ -7,28 +18,10 @@ use betterlite_core::api::response_chat_dispatch::{
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::skills::wiring::request::SKILLS_STATE_KEY as SKILLS;
 use betterlite_core::operation::chat::{ChatCompletionAnswer, ChatResult, ChatStreamAnswer};
-use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::{ChatDeployment, request_params::merged_request};
-use betterlite_openai::chat::{ChatRequest, RequestError};
+use betterlite_openai::chat::RequestError;
+use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_provider::provider::Provider;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_wrapper::error::CallError;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
-
-use super::SdkHooks;
-use super::chat::{GatewayContinuation, apply_model, model_info};
-use crate::app::inference::chat_stream::DeploymentSlot;
-use crate::app::inference::completion_target::Client;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
-use crate::routes::chat::{
-    PreparedChat, Stepped, cached::replayed_frames, provider_fields::provider_body,
-};
-use crate::server::chat_setup::entry::RowInputs;
-use crate::server::error::ChatCallsError;
-use crate::state::sdk_callbacks::error::SdkCallbackError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AdapterError {
@@ -47,13 +40,11 @@ pub(crate) enum AdapterError {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
-
 pub(crate) struct Selected {
     pub(crate) gateway: GatewayContinuation,
     pub(crate) request: RequestMap,
     pub(crate) cache_data: Object,
 }
-
 pub(crate) async fn select(
     prepared: &mut PreparedChat,
     row: &mut ChatDeployment,
@@ -117,23 +108,21 @@ fn continuation(
         rows: Arc::new(rows),
         leg: Leg::Async,
     };
-    let logging = LoggingHandle {
+    let logging = Some(LoggingHandle {
         state: Arc::clone(&step.hooked.logging),
         correlation: Arc::default(),
         deferred: Arc::default(),
-    };
+    });
     Ok(GatewayContinuation {
         target,
         hooks,
         deployment,
-        logging: Some(logging),
+        logging,
     })
 }
+type Settled = Result<ChatResult, AdapterError>;
 impl Selected {
-    pub(crate) async fn answer(
-        &self,
-        mut answer: ChatCompletionAnswer,
-    ) -> Result<ChatResult, AdapterError> {
+    pub(crate) async fn answer(&self, mut answer: ChatCompletionAnswer) -> Settled {
         let body = CallOutcome::Response(serde_json::from_slice(&answer.body)?);
         let sent = self.gateway.settle(&self.request, Ok(body)).await?;
         let response = match sent {

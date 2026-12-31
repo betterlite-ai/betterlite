@@ -11,10 +11,11 @@ use std::sync::Arc;
 use crate::app::inference::chat_stream::guardrail_headers;
 use crate::app::inference::success_logging::chat_reply;
 
+use super::Stepped;
 use super::failed_call::hook_failed;
 use super::failure::internal_failure;
 use super::headers::success_headers;
-use super::{CallContext, PreparedChat, Stepped};
+use super::{CallContext, PreparedChat};
 
 mod router_logging;
 mod usage;
@@ -65,15 +66,13 @@ pub(super) async fn completion_response(
     }
 }
 
-fn client_body(mut body: JsonValue, stepped: &Stepped) -> JsonValue {
-    if let (Some(sdk), JsonValue::Object(fields)) = (&stepped.sdk, &mut body) {
+fn client_body(mut body: JsonValue, step: &Stepped) -> JsonValue {
+    if let (Some(sdk), JsonValue::Object(fields)) = (&step.sdk, &mut body) {
         let hidden = fields.remove("_hidden_params").unwrap_or(JsonValue::Null);
-        override_model(
-            fields,
-            hidden.as_object().unwrap_or(&Object::new()),
-            &sdk.cache_data,
-            stepped.client_model.as_deref(),
-        );
+        let empty = Object::new();
+        let meta = hidden.as_object().unwrap_or(&empty);
+        let model = step.client_model.as_deref();
+        override_model(fields, meta, &sdk.cache_data, model);
     }
     body
 }
