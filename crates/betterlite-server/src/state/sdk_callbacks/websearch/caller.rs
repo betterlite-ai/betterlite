@@ -49,8 +49,9 @@ struct TeamPermission {
     team_object_permission: Option<LiteLLMObjectPermissionTable>,
 }
 
+// a request without a key gets an empty one: no object_permission, so check_key lets every tool through
 pub struct CallerGrants {
-    key: Option<UserAPIKeyAuth>,
+    key: UserAPIKeyAuth,
     team_permission: Option<LiteLLMObjectPermissionTable>,
 }
 
@@ -80,7 +81,7 @@ pub fn caller(kwargs: &JsonMap) -> Result<Caller, CallbackError> {
     let Some(raw) = found else {
         return Ok(Caller {
             grants: CallerGrants {
-                key: None,
+                key: UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))?,
                 team_permission: None,
             },
             metadata: CallerMetadata { source: None },
@@ -92,7 +93,7 @@ pub fn caller(kwargs: &JsonMap) -> Result<Caller, CallbackError> {
     let source = KeySearchMetadata::new(&key)?;
     Ok(Caller {
         grants: CallerGrants {
-            key: Some(key),
+            key,
             team_permission: team.team_object_permission,
         },
         metadata: CallerMetadata {
@@ -110,10 +111,7 @@ impl SearchToolGrants for CallerGrants {
         name: &str,
         _caller: &SearchCaller,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        ready(match &self.key {
-            Some(key) => can_key_call_search_tool(name, key).map_err(SearchGrantError::Denied),
-            None => Ok(()),
-        })
+        ready(can_key_call_search_tool(name, &self.key).map_err(SearchGrantError::Denied))
     }
 
     fn load_team(
@@ -129,14 +127,9 @@ impl SearchToolGrants for CallerGrants {
         name: &str,
         team: &Self::Team,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        ready(
-            can_object_call_search_tool(
-                name,
-                &search_tool_names(team.as_ref()),
-                SearchToolObject::Team,
-            )
-            .map_err(SearchGrantError::Denied),
-        )
+        let allowed = search_tool_names(team.as_ref());
+        let checked = can_object_call_search_tool(name, &allowed, SearchToolObject::Team);
+        ready(checked.map_err(SearchGrantError::Denied))
     }
 }
 
