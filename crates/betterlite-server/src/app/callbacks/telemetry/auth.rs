@@ -39,7 +39,7 @@ use crate::virtual_key_auth::ports::{AuthScopes, IdentitySeal};
 #[derive(Default)]
 pub(super) struct RequestState {
     pub(super) legacy: OnceCell<LiveSpan>,
-    pub(super) observation: OnceCell<Observation>,
+    pub(super) observation: OnceCell<Arc<Observation>>,
     pub(super) headers: BTreeMap<&'static str, String>,
     pub(super) route: String,
     pub(super) phase: OnceCell<Weak<PhaseSpan>>,

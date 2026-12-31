@@ -277,9 +277,6 @@ pub(crate) fn start(state: &ServerState) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     if let Some(previous) = hook.take() {
-        *hook = Some(Arc::new(Failures {
-            previous,
-            runtime: Arc::clone(runtime),
-        }));
+        *hook = Some(Arc::new(Failures { previous }));
     }
 }

@@ -320,16 +320,8 @@ impl AuthFailureHook for Refusal {
 
 #[tokio::test]
 async fn failure_preserves_rejection() {
-    let env = BTreeMap::from([("LITELLM_OTEL_V2".to_owned(), "true".to_owned())]);
-    let config = ConfigLoader {
-        lookup: env.clone(),
-    }
-    .load("")
-    .unwrap();
-    let state = state_in(&config, env);
     let adapter = Failures {
         previous: Arc::new(Refusal),
-        runtime: Arc::clone(state.callback_loggers.runtime.as_ref().unwrap()),
     };
     let sink = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()

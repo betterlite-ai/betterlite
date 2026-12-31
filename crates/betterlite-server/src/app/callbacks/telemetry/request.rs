@@ -79,7 +79,7 @@ where
     .await;
     pending.0 = None;
     let live = active.sealed.get().cloned().unwrap_or(context);
-    observe(response, active, live)
+    observe(response, &active, live)
 }
 
 fn controls(headers: &HeaderMap) -> BTreeMap<&'static str, String> {
@@ -93,7 +93,7 @@ fn controls(headers: &HeaderMap) -> BTreeMap<&'static str, String> {
     .collect()
 }
 
-fn observe(response: Response, state: Arc<RequestState>, live: Context) -> Response {
+fn observe(response: Response, state: &RequestState, live: Context) -> Response {
     let code = response.status().as_u16();
     set_response_status_code(state.legacy.get(), Some(i64::from(code)));
     if let Some(failure) = state.rejection.get() {
@@ -107,14 +107,15 @@ fn observe(response: Response, state: Arc<RequestState>, live: Context) -> Respo
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|kind| kind.starts_with("text/event-stream"));
-    let capture = response.status().is_success() && state.observation.get().is_some();
+    let observation = state.observation.get().map(Arc::clone);
+    let capture = response.status().is_success() && observation.is_some();
     response.map(|body| {
         Body::new(Observed {
             body,
-            state,
             live,
             streaming,
             capture: Capture(capture.then(Vec::new)),
+            observation,
         })
     })
 }
@@ -214,7 +215,7 @@ impl Capture {
 // The observation copy is bounded independently of the relay.
 struct Observed {
     body: Body,
-    state: Arc<RequestState>,
+    observation: Option<Arc<Observation>>,
     live: Context,
     streaming: bool,
     capture: Capture,
@@ -238,7 +239,7 @@ impl HttpBody for Observed {
         }
         if (matches!(frame, Poll::Ready(None)) || this.body.is_end_stream())
             && let Some(bytes) = this.capture.0.take()
-            && let Some(observation) = this.state.observation.get()
+            && let Some(observation) = &this.observation
         {
             observation.complete(bytes, this.streaming);
         }

@@ -65,9 +65,8 @@ impl ProxyCallback for Boundary {
             && Context::current().span().is_recording()
             && state.observation.get().is_none()
         {
-            let _saved = state
-                .observation
-                .set(Observation::new(data, Arc::clone(logger), false));
+            let input = Observation::new(data, Arc::clone(logger), false);
+            let _saved = state.observation.set(Arc::new(input));
         }
         Ok(BTreeMap::new())
     }
@@ -90,7 +89,7 @@ impl ProxyCallback for Boundary {
                 let chat = kind == HookCallType::Known(CallType::Acompletion);
                 if Context::current().span().is_recording() && (messages || chat) {
                     let observation = Observation::new(data, Arc::clone(logger), messages);
-                    let _captured = state.observation.set(observation);
+                    let _captured = state.observation.set(Arc::new(observation));
                 }
                 logger.as_ref()
             }
