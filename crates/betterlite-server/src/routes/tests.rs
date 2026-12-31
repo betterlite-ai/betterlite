@@ -5,7 +5,7 @@ use crate::app::inference::router_calls::router_calls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
-use crate::server::shared_state::tests::shared_for;
+use crate::server::shared_state::tests::{DatabaseFixture, shared_for};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::shared::Shared;
@@ -67,8 +67,10 @@ pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
 
 #[must_use]
 pub(crate) fn auth_state(config: &Config) -> Arc<ServerState> {
-    ServingDatabase::configured(config, None)
-        .map_or_else(|| state_for(config), |database| database.state(config))
+    ServingDatabase::configured(config, None).map_or_else(
+        || state_for(config),
+        |database| state_over(config, database),
+    )
 }
 
 // routes::router over the RouterCalls application() builds from the same state once at startup
@@ -79,24 +81,25 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
 
 // a server whose startup handed over routed stores, as a lifespan with a read replica does; the writer is the database the audit rows and every shared store reach
 #[must_use]
-pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Arc<ServerState> {
-    assembled(config, routed_db, BTreeMap::new(), None)
+pub(crate) fn state_over<Database: DatabaseFixture>(
+    config: &Config,
+    database: Database,
+) -> Arc<ServerState> {
+    assembled(config, database, BTreeMap::new())
 }
 
 // a server whose process environment holds these variables, which the callback builders read at startup
 #[must_use]
 pub(crate) fn state_in(config: &Config, environment: BTreeMap<String, String>) -> Arc<ServerState> {
-    assembled(config, None, environment, None)
+    assembled(config, None, environment)
 }
 
-fn assembled(
+fn assembled<Database: DatabaseFixture>(
     config: &Config,
-    routed_db: Option<RoutedStores>,
+    database: Database,
     environment: BTreeMap<String, String>,
-    reconnect: Option<Arc<ServingReconnect>>,
 ) -> Arc<ServerState> {
-    let (executor, mut shared) = executor_and_shared(config, environment, routed_db);
-    shared.db_reconnect = reconnect;
+    let (executor, shared) = executor_and_shared(config, environment, database);
     Arc::new(ServerState::new(
         config,
         Arc::new(executor),
@@ -106,10 +109,10 @@ fn assembled(
 
 // the executor and the in-memory Shared state_over builds over the process environment and routed stores, so a test can set a Shared field before the state exists
 #[must_use]
-pub(crate) fn executor_and_shared(
+pub(crate) fn executor_and_shared<Database: DatabaseFixture>(
     config: &Config,
     environment: BTreeMap<String, String>,
-    routed_db: Option<RoutedStores>,
+    database: Database,
 ) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared_for(
@@ -117,7 +120,7 @@ pub(crate) fn executor_and_shared(
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
-        routed_db,
+        database,
     )
     .unwrap();
     (executor, values)
@@ -154,14 +157,13 @@ impl ServingDatabase {
             reconnect: Arc::new(reconnect),
         }
     }
+}
 
-    pub(crate) fn state(self, config: &Config) -> Arc<ServerState> {
-        assembled(
-            config,
-            Some(self.stores),
-            BTreeMap::new(),
-            Some(self.reconnect),
-        )
+impl DatabaseFixture for ServingDatabase {
+    fn install(self, startup: &mut StartupOutputs) {
+        startup.db = Some(Arc::clone(&self.stores.writer));
+        startup.routed_db = Some(self.stores);
+        startup.db_reconnect = Some(self.reconnect);
     }
 }
 
@@ -181,7 +183,7 @@ async fn serving_fixture_uses_the_injected_writer_without_a_master_key() {
     );
     let writer = Arc::clone(&database.stores.writer);
     let reconnect = Arc::clone(&database.reconnect);
-    let state = database.state(&config);
+    let state = state_over(&config, database);
     assert!(Arc::ptr_eq(state.shared.db.as_ref().unwrap(), &writer));
     assert!(Arc::ptr_eq(
         state.shared.db_reconnect.as_ref().unwrap(),
@@ -197,6 +199,33 @@ async fn serving_fixture_uses_the_injected_writer_without_a_master_key() {
     drop(session);
     drop(state);
     catalog.close().await;
+}
+
+#[tokio::test]
+async fn serving_fixture_installs_the_same_writer_and_reconnect_in_startup_outputs() {
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/unused"));
+    let database = ServingDatabase::configured(&config, None).unwrap();
+    let writer = Arc::clone(&database.stores.writer);
+    let reconnect = Arc::clone(&database.reconnect);
+    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let mut startup = StartupOutputs::in_memory(&executor.model_cost).unwrap();
+    database.install(&mut startup);
+    assert!(Arc::ptr_eq(startup.db.as_ref().unwrap(), &writer));
+    assert!(Arc::ptr_eq(
+        &startup.routed_db.as_ref().unwrap().writer,
+        &writer
+    ));
+    let shared = shared_from_startup(&config, &executor, startup, &TaskTracker::new(), false)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        shared.db_reconnect.as_ref().unwrap(),
+        &reconnect
+    ));
+    let state = Arc::new(ServerState::new(&config, Arc::new(executor), shared));
+    assert!(Slot::install(&state).await.is_some());
 }
 
 #[tokio::test]
@@ -268,8 +297,9 @@ impl CatalogDatabase {
     }
 
     pub(crate) fn state(&self, config: &Config) -> Arc<ServerState> {
-        ServingDatabase::new(config, Arc::clone(&self.pool), &self.fixture.options.url)
-            .state(config)
+        let database =
+            ServingDatabase::new(config, Arc::clone(&self.pool), &self.fixture.options.url);
+        state_over(config, database)
     }
 
     pub(crate) fn url(&self) -> &str {

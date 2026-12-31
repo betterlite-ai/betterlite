@@ -935,7 +935,7 @@ fn replica_keys(pair: &ReplicaPair) -> InstalledKeys {
     let mut serving = ServingDatabase::configured(&settings, None).unwrap();
     serving.stores.reader = Arc::clone(&pair.stores.reader);
     InstalledKeys {
-        state: serving.state(&settings),
+        state: state_over(&settings, serving),
     }
 }
 
