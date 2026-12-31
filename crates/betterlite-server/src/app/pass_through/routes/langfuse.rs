@@ -1,5 +1,6 @@
 pub mod adapters;
 mod callbacks;
+mod intake;
 
 mod tests;
 
@@ -7,9 +8,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::middleware::from_fn_with_state;
 use betterlite_http::user_url::validate::{Resolve, SystemResolver};
 use betterlite_server_passthrough::langfuse_passthrough::LangfuseDeps;
 use betterlite_server_passthrough::langfuse_passthrough::route::langfuse_router;
+use tokio::sync::Semaphore;
 
 use self::adapters::{CallbackVarsAdapter, KeyAuthAdapter, SecretAdapter, UrlGuardAdapter};
 use super::deps::PassThroughState;
@@ -22,7 +25,12 @@ pub fn mount_public(router: Router, ps: &PassThroughState) -> Router {
         Arc::<vertex::KeyAuthAdapter>::clone(&ps.ports.key_auth),
         SystemResolver,
     );
-    router.merge(langfuse_router(deps))
+    let workers = intake::Workers {
+        tasks: ps.ports.allowlists.tasks.clone(),
+        slots: Arc::new(Semaphore::new(32)),
+    };
+    let routes = langfuse_router(deps).route_layer(from_fn_with_state(workers, intake::run));
+    router.merge(routes)
 }
 
 fn dependencies<R: Resolve + 'static>(

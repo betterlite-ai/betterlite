@@ -1,4 +1,5 @@
-use std::sync::{Arc, OnceLock};
+use std::cell::Cell;
+use std::sync::Arc;
 
 use betterlite_config::types::Config;
 use betterlite_core::api::request_principal_metadata::team_callbacks::DefaultTeamSettings;
@@ -43,7 +44,7 @@ impl CallbackVarsDecryption for &Decryption {
 
 struct TeamSecrets<'lookup> {
     source: &'lookup SecretAdapter,
-    failure: OnceLock<SecretLookupError>,
+    failure: Cell<Option<SecretLookupError>>,
 }
 
 impl EnvironmentLookup for TeamSecrets<'_> {
@@ -51,7 +52,7 @@ impl EnvironmentLookup for TeamSecrets<'_> {
         match self.source.get_secret(name) {
             Ok(value) => value,
             Err(error) => {
-                self.failure.get_or_init(|| error);
+                self.failure.set(Some(error));
                 None
             }
         }
@@ -75,7 +76,7 @@ impl LoggingSettings for Setup {
             decryption: &self.decryption,
             environment: TeamSecrets {
                 source: &self.secrets,
-                failure: OnceLock::new(),
+                failure: Cell::new(None),
             },
         };
         let found = options.dynamic_logging_settings(principal, &mut Vec::new());

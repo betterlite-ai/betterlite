@@ -24,6 +24,7 @@ use betterlite_server_passthrough::langfuse_passthrough::{
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::intake::Phases;
 use crate::app::pass_through::ports::vertex::RelayAdapter;
 use crate::passthrough_route_factory::EndpointCall;
 use crate::passthrough_saas_routes::forward::route_params;
@@ -41,16 +42,24 @@ impl KeyAuthPort for KeyAuthAdapter {
         request: &mut Request,
     ) -> Result<UserAPIKeyAuth, ProxyException> {
         let key = SecretString::from(bearer_key);
-        self.auth
+        let principal = self
+            .auth
             .authenticate(&key, request)
             .await
-            .map_err(|failure| as_proxy_exception(&failure).exception().clone())
+            .map_err(|failure| as_proxy_exception(&failure).exception().clone())?;
+        if let Some(phases) = request.extensions().get::<Arc<Phases>>() {
+            phases.credentials.pause().await;
+        }
+        Ok(principal)
     }
 }
 
 #[async_trait]
 impl LangfuseRelay for RelayAdapter {
     async fn relay(&self, call: LangfuseRelayCall<'_>) -> Result<Response, Box<ProxyException>> {
+        if let Some(phases) = call.request.extensions().get::<Arc<Phases>>() {
+            phases.relay.pause().await;
+        }
         let mut params = route_params(
             call.endpoint.to_owned(),
             call.target.to_owned(),

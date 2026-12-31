@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::Response;
@@ -12,8 +14,10 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_server_passthrough::langfuse_passthrough::{LangfuseRelay as _, LangfuseRelayCall};
+use futures_util::stream;
 use indexmap::IndexMap;
 use rstest::rstest;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::super::super::mount_public;
@@ -108,4 +112,25 @@ async fn public_mount_reaches_the_basic_decoder(#[case] method: Method) {
 
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unfinished_upload_times_out_during_explicit_authentication() {
+    let config = loaded("general_settings: {master_key: sk-langfuse-master}");
+    let ps = PassThroughState::new(&state_for(&config)).unwrap();
+    let app = mount_public(Router::new(), &ps);
+    let mut request = sdk_request();
+    *request.method_mut() = Method::POST;
+    *request.body_mut() = Body::from_stream(stream::pending::<Result<Bytes, Infallible>>());
+    let response = timeout(Duration::from_secs(31), app.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert!(
+        str::from_utf8(&bytes)
+            .unwrap()
+            .contains("request timed out")
+    );
 }

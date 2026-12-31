@@ -6,4 +6,10 @@ deviations:
   - what: A rejection by the dynamic callback resolver, such as an unknown variable in legacy team callback settings, receives the handler's 400 for incomplete dynamic credentials. LiteLLM lets the validation exception produce a 500.
     why: The logging port can only supply callback variables or indicate their absence. An incomplete dynamic destination stops the handler before a failed tenant lookup can select the proxy's own project and keys.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1022
+  - what: An incomplete upload or key check receives a 408 after 30 seconds. Credential resolution and dynamic host validation have a separate four-second deadline and return 504 on timeout. A full pool of 32 credential workers or a closed tracker returns 503.
+    why: Public routes bypass the normal intake deadline. B8292 reads credentials synchronously, so the server bounds those reads independently and prevents a late result from starting a relay.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L176-L215
+  - what: An invalid team callback name or type, or a failed team secret lookup, rejects the request with 400 before using any proxy credentials.
+    why: The callback lookup interface cannot return an error. Treating the rejection as absent settings could select the proxy's project or send an unresolved reference upstream.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1816-L1831
 kept_bugs: []

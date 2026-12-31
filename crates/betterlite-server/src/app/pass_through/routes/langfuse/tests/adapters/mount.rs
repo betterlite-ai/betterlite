@@ -1,27 +1,51 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, ThreadId};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::Router;
 use axum::extract::Request;
 use axum::http::StatusCode;
+use axum::middleware::from_fn_with_state;
 use axum::response::Response;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_server_passthrough::langfuse_passthrough::route::langfuse_router;
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::sync::{Notify, Semaphore};
+use tokio::task::yield_now;
+use tokio::time::{advance, timeout};
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::super::super::dependencies;
+use super::super::super::intake::{Workers, run};
 use super::super::{FixedResolver, PRIVATE_ADDRESS, loaded};
-use super::sdk_request;
+use super::{install_manager, sdk_request};
 use crate::app::pass_through::ports::vertex::RelayAdapter;
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::routes::tests::state_in;
 use crate::vertex_passthrough_routes::deps::VertexKeyAuth;
+
+fn mounted(ps: &PassThroughState, auth: Arc<Auth>, tasks: TaskTracker) -> Router {
+    let resolver = FixedResolver {
+        address: PRIVATE_ADDRESS,
+    };
+    let workers = Workers {
+        slots: Arc::new(Semaphore::new(1)),
+        tasks,
+    };
+    langfuse_router(dependencies(ps, auth, resolver)).route_layer(from_fn_with_state(workers, run))
+}
 
 struct Auth(&'static str);
 
@@ -157,10 +181,7 @@ async fn mounted_policy_controls_dynamic_hosts(
 ) {
     let ps = state(extra, target, host);
     let auth = Arc::new(Auth(principal));
-    let resolver = FixedResolver {
-        address: PRIVATE_ADDRESS,
-    };
-    let app = langfuse_router(dependencies(&ps, auth, resolver));
+    let app = mounted(&ps, auth, TaskTracker::new());
     let reply = app.oneshot(sdk_request()).await.unwrap();
     assert_eq!(reply.status(), status);
 }
@@ -178,15 +199,14 @@ async fn mounted_policy_controls_dynamic_hosts(
 #[case::unknown("unexpected: 5", StatusCode::BAD_REQUEST)]
 #[case::bad_version("langfuse_prompt_version: 0.5", StatusCode::BAD_REQUEST)]
 #[case::bad_list("litellm_disabled_callbacks: [3]", StatusCode::BAD_REQUEST)]
+#[case::bad_boolean("langfuse_environment: false", StatusCode::BAD_REQUEST)]
+#[case::bad_object("langfuse_environment: {}", StatusCode::BAD_REQUEST)]
 #[tokio::test]
 async fn typed_team_variables_keep_credentials(#[case] fields: &str, #[case] status: StatusCode) {
     let extra = format!("        {fields}\n  user_url_validation: false");
     let ps = state(&extra, HOST_TARGET, None);
     let auth = Arc::new(Auth(TEAM));
-    let resolver = FixedResolver {
-        address: PRIVATE_ADDRESS,
-    };
-    let app = langfuse_router(dependencies(&ps, auth, resolver));
+    let app = mounted(&ps, auth, TaskTracker::new());
     assert_eq!(app.oneshot(sdk_request()).await.unwrap().status(), status);
 }
 
@@ -195,12 +215,90 @@ async fn unknown_number_cannot_select_proxy_credentials() {
     let extra = "    - team_id: red\n      callback_vars: {unknown_number: 1}";
     let ps = state(extra, PROXY_TARGET, None);
     let auth = Arc::new(Auth(r#"{"team_id":"red"}"#));
-    let resolver = FixedResolver {
-        address: PRIVATE_ADDRESS,
-    };
-    let app = langfuse_router(dependencies(&ps, auth, resolver));
+    let app = mounted(&ps, auth, TaskTracker::new());
     assert_eq!(
         app.oneshot(sdk_request()).await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
+}
+
+struct CountCalls(Arc<AtomicUsize>);
+
+#[async_trait]
+impl PassThroughRoutes for CountCalls {
+    async fn call_route(
+        &self,
+        _params: PassThroughRouteParams,
+        call: EndpointCall<'_>,
+    ) -> Result<Response, Box<ProxyException>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(call.response)
+    }
+}
+
+struct SlowManager {
+    runtime_thread: ThreadId,
+    started: Arc<Notify>,
+    resume: Mutex<Receiver<()>>,
+}
+
+impl SyncSecretReader for SlowManager {
+    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
+        assert_ne!(thread::current().id(), self.runtime_thread);
+        if name == "LANGFUSE_PUBLIC_KEY" {
+            self.started.notify_one();
+            self.resume
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            return Some(SecretString::from("pk-env"));
+        }
+        Some(SecretString::from("sk-env"))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_out_manager_keeps_its_slot_until_the_read_finishes() {
+    let mut ps = state("", PROXY_TARGET, None);
+    let forwards = Arc::new(AtomicUsize::new(0));
+    ps.ports.relay = Arc::new(RelayAdapter {
+        routes: Arc::new(CountCalls(Arc::clone(&forwards))),
+    });
+    let started = Arc::new(Notify::new());
+    let (release, resume) = sync_channel(1);
+    let manager = SlowManager {
+        runtime_thread: thread::current().id(),
+        started: Arc::clone(&started),
+        resume: Mutex::new(resume),
+    };
+    install_manager(&ps.secrets, Arc::new(manager));
+    let tasks = TaskTracker::new();
+    let app = mounted(&ps, Arc::new(Auth("{}")), tasks.clone());
+    let mut pending = Box::pin(app.clone().oneshot(sdk_request()));
+    assert!(pending.as_mut().now_or_never().is_none());
+    timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    yield_now().await;
+    advance(Duration::from_secs(3)).await;
+    assert!(pending.as_mut().now_or_never().is_none());
+    advance(Duration::from_secs(2)).await;
+    assert_eq!(pending.await.unwrap().status(), StatusCode::GATEWAY_TIMEOUT);
+    let busy = app.oneshot(sdk_request()).await.unwrap();
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    release.send(()).unwrap();
+    tasks.close();
+    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+    assert_eq!(forwards.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn closing_the_tracker_refuses_new_credential_reads() {
+    let ps = state("", PROXY_TARGET, None);
+    let tasks = TaskTracker::new();
+    tasks.close();
+    let app = mounted(&ps, Arc::new(Auth("{}")), tasks);
+    let reply = app.oneshot(sdk_request()).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
