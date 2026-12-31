@@ -28,20 +28,15 @@ fn normalize_entry(entry: &mut JsonObject) -> Result<(), TieredPricingError> {
     let mut priced = Vec::new();
     for (name, value) in entry.iter_mut() {
         match (name.as_str(), value) {
-            ("tiered_pricing", Json::List(tiers)) => {
-                priced.extend(tiers.iter_mut().filter_map(|tier| {
-                    if let Json::Object(fields) = tier {
-                        Some(fields)
-                    } else {
-                        None
-                    }
-                }))
-            }
-            ("off_peak_pricing", Json::Object(schedule)) => priced.push(schedule),
+            ("tiered_pricing", Json::List(tiers)) => priced.extend(tiers.iter_mut()),
+            ("off_peak_pricing", schedule @ Json::Object(_)) => priced.push(schedule),
             _ => {}
         }
     }
-    for fields in priced {
+    for item in priced {
+        let Json::Object(fields) = item else {
+            continue;
+        };
         for (field, rate) in fields {
             if field.contains("cost")
                 && let Json::Text(text) = rate

@@ -1,6 +1,5 @@
 use std::error::Error as _;
 use std::sync::{Mutex, PoisonError};
-use tokio::runtime::Builder;
 
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::vercel_ai_gateway::models_error::ModelsError as VercelModelsError;
@@ -10,7 +9,7 @@ use crate::gateway_provider_dispatch::models::{
     ModelsCatalog, ModelsError, ModelsRequest, ModelsResponse, ModelsTransport, get_models, resolve,
 };
 
-use super::support::Fixture;
+use super::support::{Fixture, runtime};
 
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{message}")]
@@ -77,8 +76,7 @@ fn listing(
     base: Option<&str>,
     fixture: &Fixture,
 ) -> Result<Vec<String>, ModelsError<TransportFailure>> {
-    let runtime = Builder::new_current_thread().build().unwrap();
-    let request = runtime.block_on(resolve(catalog, base, &fixture.secrets))?;
+    let request = runtime().block_on(resolve(catalog, base, &fixture.secrets))?;
     get_models(transport, catalog, &request)
 }
 
@@ -135,7 +133,7 @@ fn the_url_appends_models_to_the_resolved_base_without_trimming() {
 
 #[test]
 fn the_url_falls_from_the_passed_base_to_the_environment_to_the_default() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     fixture.set("VERCEL_AI_GATEWAY_API_BASE", "http://env");
     let transport = Transport::replying(200, r#"{"data":[]}"#);
     listing(&transport, ModelsCatalog::Vercel, None, &fixture).expect("the listing answers");
@@ -158,7 +156,7 @@ fn the_url_falls_from_the_passed_base_to_the_environment_to_the_default() {
 #[test]
 fn a_configured_key_changes_nothing_in_the_request() {
     let fixture = Fixture::new();
-    let mut keyed = Fixture::new();
+    let keyed = Fixture::new();
     keyed.set("VERCEL_AI_GATEWAY_API_KEY", "sk-vercel");
     keyed.set("VERCEL_OIDC_TOKEN", "oidc");
     let plain_transport = Transport::replying(200, r#"{"data":[]}"#);
@@ -220,7 +218,7 @@ fn a_transport_failure_names_the_underlying_message() {
 
 #[test]
 fn edenai_models_uses_public_listing_and_prefixes_ids() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     fixture.set("EDENAI_API_BASE", "https://eden/v3");
     fixture.set("EDENAI_API_KEY", "unused");
     let transport = Transport::replying(200, r#"{"data":[{"id":"openai/gpt-4o"}]}"#);
