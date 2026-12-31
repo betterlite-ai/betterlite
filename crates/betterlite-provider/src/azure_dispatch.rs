@@ -1,3 +1,4 @@
+use crate::api::chat_params::ChatParams;
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind,
@@ -8,13 +9,15 @@ use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::transform_retry::{TransformOnUnprocessable, send_with_retry};
 use betterlite_azure::azure_chat_base_policy::SUPPORTED_OPENAI_PARAMS;
-use betterlite_context::chat_config_selection::azure::is_o_series_model;
+use betterlite_context::owned_parameter_names::owned_names;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::params::classification;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::embedding::EmbeddingRequest;
-use betterlite_openai::openai_base_config::{
-    CatalogCapabilities, Headers, ModelFamily, azure_model_family,
-};
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
 use error::AzureProviderError;
@@ -116,22 +119,30 @@ fn call_request(
         RequestKind::Other => Err(reply::unsupported()),
     }
 }
-// Azure's reasoning deployments accept additional OpenAI options even with an empty caller allowlist.
-fn supported(model: &str) -> Vec<&'static str> {
-    let mut names = SUPPORTED_OPENAI_PARAMS.to_vec();
-    let gpt = azure_model_family(model) == ModelFamily::GptReasoning;
-    if gpt {
-        names.push("verbosity");
-    }
-    if gpt || is_o_series_model(model) {
-        names.extend([
-            "reasoning_effort",
-            "service_tier",
-            "safety_identifier",
-            "prompt_cache_retention",
-        ]);
-    }
-    names
+// The gateway carries its model catalog and raw capability entries together on the shared runtime.
+fn supported(deployment: &Deployment, model: &str, base: Option<&str>) -> Vec<&'static str> {
+    let Some(runtime) = &deployment.anthropic else {
+        return SUPPORTED_OPENAI_PARAMS.to_vec();
+    };
+    let resolution = ResolutionContext {
+        catalog: &runtime.catalog,
+        known_model_names: &runtime.known_model_names,
+        custom_providers: &runtime.custom_providers,
+        environment: &runtime.environment,
+        registry: JSONProviderRegistry::load(),
+        policies: ProviderPolicies::default(),
+        globals: runtime.credentials.clone(),
+    };
+    let lookup = ChatParams {
+        resolution: &resolution,
+        cost_map: &runtime.map,
+    };
+    let names = lookup
+        .supported(model, Some("azure"), base)
+        .unwrap_or_default();
+    let mut standard = classification::CHAT_STANDARD_PARAMETER_NAMES.to_vec();
+    standard.retain(|name| names.iter().any(|key| key == *name));
+    standard
 }
 
 fn chat_call(
@@ -141,20 +152,21 @@ fn chat_call(
 ) -> Result<call::ChatCall, OperationError> {
     let mut fields = body::chat_request_fields(&chat.request)?;
     let messages: Vec<Message> = resolve::convert(&fields.messages)?;
+    let base: Option<String> = body::convert(fields.params.shift_remove("base_model"))?;
     let mut optional: Object = resolve::convert(&fields.params)?;
     // Text logprobs carries a depth on the wire, but the shared chat validator reads a flag.
     if let Some(depth @ JsonValue::Number(_)) = fields.params.get_mut("logprobs") {
         *depth = JsonValue::Bool(true);
     }
     let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
-    let names = supported(&chat.model);
+    let names = supported(deployment, &chat.model, base.as_deref());
+    fields.params.shift_remove("extra_body");
     let mapping = body::listed_parameters(&fields.params, &names, &chat.model, deployment)?;
     optional.retain(|name, _| !mapping.dropped_fields.contains(name));
-    if let Some(Json::Object(extra)) = optional.get_mut("extra_body") {
-        extra.retain(|name, _| mapping.provider_fields.contains_key(name));
-    }
+    merge_extras(&mut optional, &policy.additional_drop_params);
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
-    let credentials = credentials(&mut optional, deployment)?;
+    let mut credentials = credentials(&mut optional, deployment)?;
+    credentials.base_model = base;
     Ok(call::ChatCall {
         model: chat.model.clone(),
         client_model: chat.request.model.clone(),
@@ -165,6 +177,25 @@ fn chat_call(
         supplied: None,
         openai_system_messages_first: deployment.openai_system_messages_first,
     })
+}
+fn merge_extras(optional: &mut Object, drops: &[String]) {
+    let text = ["best_of", "echo"].map(|name| optional.shift_remove_entry(name));
+    if drops.iter().any(|name| name == "extra_body") {
+        optional.shift_remove("extra_body");
+        return;
+    }
+    let body = optional
+        .entry("extra_body".to_owned())
+        .or_insert_with(|| Json::Object(Object::new()));
+    if let Json::Object(extra) = body {
+        extra.extend(text.into_iter().flatten());
+        let controls = owned_names();
+        extra.retain(|name, _| {
+            !classification::RESERVED_PARAMETER_NAMES.contains(&name.as_str())
+                && !controls.contains(name)
+                && !drops.contains(name)
+        });
+    }
 }
 fn embedding_call(
     embedding: &EmbeddingOperation,

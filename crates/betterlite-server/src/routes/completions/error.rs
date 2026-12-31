@@ -161,21 +161,17 @@ pub(super) fn chat_call_failure(
     match error {
         CallError::Route(route) => {
             let error_body = Provider::error_body(deployment);
-            let failure = route.failure(&calls.state.executor.redactor, error_body);
+            let mut failure = route.failure(&calls.state.executor.redactor, error_body);
             // text_completion() raises UnsupportedParamsError, whose type the proxy writes as the string None
-            let unsupported = matches!(
-                &route,
-                ChatError::Request {
-                    source: RequestError::Unsupported { .. }
-                }
-            );
+            if let ChatError::Request {
+                source: RequestError::Unsupported { .. },
+            } = &route
+            {
+                failure.error_type = String::from("None");
+            }
             TextCompletionFailure {
                 status: failure.status,
-                error_type: Some(if unsupported {
-                    String::from("None")
-                } else {
-                    failure.error_type
-                }),
+                error_type: Some(failure.error_type),
                 param: failure.param,
                 message: route.to_string(),
             }
