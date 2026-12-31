@@ -340,6 +340,31 @@ fn the_installed_call_names_no_deployment_labels_or_caller_headers() {
 }
 
 #[rstest]
+#[case::first_deployment(MODEL_ID, "projects/pinned-project/locations/europe-west4")]
+#[case::second_deployment("deployment-2", "projects/other-project/locations/us-central1")]
+#[tokio::test]
+async fn each_deployment_id_posts_with_its_own_pins(#[case] model_id: &str, #[case] path: &str) {
+    let wire = Wire::answering(200, TEXT_ANSWER);
+    let mut caller = calls(&wire, PINNED);
+    let other = r#"{"vertex_project": "other-project", "vertex_location": "us-central1", "api_base": "https://other.example"}"#;
+    caller.pinned.insert(
+        "deployment-2".to_owned(),
+        pin(&params(other)).expect("pins"),
+    );
+    let mut chosen = deployment("vertex_ai/text-embedding-005");
+    model_id.clone_into(&mut chosen.model_id);
+    let parsed = EmbeddingRequest::parse(TEXT_REQUEST.as_bytes()).expect("an embeddings request");
+    caller
+        .embed(EmbeddingCallInput {
+            deployment: chosen,
+            request: &parsed,
+        })
+        .await
+        .expect("an embedding");
+    assert!(wire.only_request().url.contains(path));
+}
+
+#[rstest]
 #[case::text(
     "vertex_ai/text-embedding-005",
     TEXT_REQUEST,

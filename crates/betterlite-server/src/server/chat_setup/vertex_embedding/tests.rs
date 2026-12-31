@@ -198,6 +198,54 @@ fn a_vertex_deployment_builds_the_call() {
     assert!(calls.is_some());
 }
 
+const TWO_PROJECTS: &str = "model_list:\n  - model_name: embed\n    litellm_params:\n      model: vertex_ai/text-embedding-004\n      vertex_project: project-a\n      vertex_location: europe-west4\n  - model_name: embed\n    litellm_params:\n      model: vertex_ai/text-embedding-004\n      vertex_project: project-b\n      vertex_location: us-central1\n";
+const TWO_IDS: &str = "model_list:\n  - model_name: embed\n    litellm_params:\n      model: vertex_ai/text-embedding-004\n      vertex_project: project-a\n    model_info:\n      id: first\n  - model_name: embed\n    litellm_params:\n      model: vertex_ai/text-embedding-004\n      vertex_project: project-b\n    model_info:\n      id: second\n";
+
+fn pinned_projects(yaml: &str) -> Vec<(String, Option<String>, Option<String>)> {
+    let config = load_config(yaml);
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    chat.deployments
+        .iter()
+        .map(|deployment| {
+            (
+                deployment.model_id.clone(),
+                deployment.vertex_project.clone(),
+                deployment.vertex_location.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn two_vertex_rows_without_ids_each_keep_their_own_pins() {
+    let rows = pinned_projects(TWO_PROJECTS);
+    let [
+        (first_id, first_project, first_location),
+        (second_id, second_project, second_location),
+    ] = rows.as_slice()
+    else {
+        panic!("both deployments start");
+    };
+    // LiteLLM's generate_model_id hashes each row's litellm_params, so the pins never meet under one id
+    assert_ne!(first_id, second_id);
+    assert_eq!(first_project.as_deref(), Some("project-a"));
+    assert_eq!(first_location.as_deref(), Some("europe-west4"));
+    assert_eq!(second_project.as_deref(), Some("project-b"));
+    assert_eq!(second_location.as_deref(), Some("us-central1"));
+}
+
+#[test]
+fn an_explicit_id_still_selects_its_original_pins() {
+    let rows = pinned_projects(TWO_IDS);
+    assert_eq!(
+        rows,
+        [
+            ("first".to_owned(), Some("project-a".to_owned()), None),
+            ("second".to_owned(), Some("project-b".to_owned()), None),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn vertex_credential_cache_uses_the_server_executor() {
     let config = load_config(VERTEX);
