@@ -15,6 +15,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_plugins::error::PluginCallError;
 use betterlite_router::routing_plugins::{RoutingContext, RoutingPlugin};
+use betterlite_router::routing_value_store::Clock;
 use betterlite_router::tier_definitions::model::TierSet;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::CallCompaction;
@@ -159,7 +160,8 @@ async fn sources(proxy: Proxy, config: &Config) -> CacheRoutingSources {
         }
         Proxy::Detached => Arc::new(router),
     };
-    CacheRoutingSources::gather(&state, routed, &caller(proxy.key()))
+    let clock: Clock = Arc::new(|| 1_700.5_f64);
+    CacheRoutingSources::gather(&state, routed, &caller(proxy.key()), clock)
         .await
         .unwrap()
 }
@@ -200,7 +202,7 @@ async fn automatic_router_pipeline_behaviors(#[case] proxy: Proxy, #[case] expec
             .is_ok(),
     ];
     assert_eq!(observed, expected);
-    assert!(host.clock_seconds() > 1.0e9_f64);
+    assert!((host.clock_seconds() - 1_700.5_f64).abs() < f64::EPSILON);
 }
 
 // deployments_for_request's alias, team and admin scopes, and the health probe over the same scope

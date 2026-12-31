@@ -46,7 +46,6 @@ use crate::routing::automatic_router_pipeline::error::CacheHostError;
 use crate::routing::automatic_router_pipeline::transforms::request_transforms;
 use crate::routing::cache_alternatives::config::CacheRoutingConfig;
 use crate::routing::cache_alternatives::host::{CacheRoutingHost, CapacityLimiter};
-use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 use crate::state::entity_model_access::content::production_rule;
 use crate::virtual_key_auth::ports::Clock as BillingClock;
@@ -70,11 +69,12 @@ pub struct CacheRoutingSources {
 }
 
 impl CacheRoutingSources {
-    // the router the hook runs on, the internal usage cache, the v3 limiter and the caller's access rule
+    // the router the hook runs on, the internal usage cache, the v3 limiter, the caller's access rule and the routing clock
     pub async fn gather(
         state: &Arc<ServerState>,
         router: Arc<ProxyRouter>,
         caller: &UserAPIKeyAuth,
+        clock: Clock,
     ) -> Result<Self, CacheHostError> {
         let (shared, sections) = (&state.shared, &state.config.sections);
         let logging = &shared.proxy_logging;
@@ -112,7 +112,7 @@ impl CacheRoutingSources {
             rule,
             max_recurse_depth: state.auth_model_patterns.max_recurse_depth,
             billing: Arc::clone(&state.virtual_key_auth.clock),
-            clock: wall_clock(),
+            clock,
             router,
         })
     }
