@@ -248,6 +248,10 @@ async fn follow_up_refusal(
     r#"{"message":"refused","type":"sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","param":"sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","code":400}"#,
     r#""type":"REDACTED","param":"REDACTED","code":"400""#
 )]
+#[case::nested_routing_message(
+    r#"{"code":400,"error":{"message":"No deployments available"}}"#,
+    r#""type":null,"param":null,"code":"429""#
+)]
 #[tokio::test]
 async fn chat_error_event_fields(#[case] reported: &str, #[case] fields: &str) {
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;

@@ -79,25 +79,31 @@ pub(super) fn stream_error_envelope(
     redactor: &Redactor,
     started: bool,
 ) -> ErrorResponse {
-    let message = reported_message(reported);
+    let outer = reported_message(reported);
     // A first-frame error keeps its message-only classification and plain status code.
     let object = as_object(reported).filter(|_| started);
     let detail = object
         .and_then(|fields| fields.get("error"))
         .and_then(as_object);
+    let nested = detail
+        .and_then(|fields| reported_text(fields.get("message")))
+        .filter(|text| !text.is_empty());
+    // get_error_message falls back to the nested message when the outer one is empty
+    let message = match &nested {
+        Some(text) if outer.is_empty() => text.clone(),
+        Some(_) | None => outer,
+    };
     let read = object.map(|fields| event_failure(fields, detail, &message));
     let class = classify_stream_failure(provider, model, &message, read, redactor);
-    // get_error_message falls back to the nested message, and Azure's policy error prefers it outright
+    // Azure's content policy error prefers the nested message outright
     let azure_policy = matches!(provider, "azure" | "azure_text")
         && matches!(class, ErrorClass::ContentPolicyViolation(_));
-    let nested_message = detail
-        .and_then(|fields| reported_text(fields.get("message")))
-        .filter(|text| !text.is_empty() && (azure_policy || message.is_empty()));
+    let routing = nested.filter(|_| azure_policy).unwrap_or(message);
     let metadata = class.metadata();
     write_error(
         metadata.status_code,
         (metadata.error_type, metadata.param),
-        started.then_some(nested_message.as_deref().unwrap_or(&message)),
+        started.then_some(routing.as_str()),
         redactor,
     )
 }
