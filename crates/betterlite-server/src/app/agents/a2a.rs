@@ -35,8 +35,10 @@ pub fn routes(state: &Arc<ServerState>) -> Router {
 
 fn routes_with_budget(state: &Arc<ServerState>, budget: StreamBudget) -> Router {
     match route_state(state) {
-        Ok(built) => a2a_routes::routes(built)
-            .route_layer(from_fn_with_state(Arc::new(budget), hold_for_stream)),
+        Ok(built) => {
+            let ports = (Arc::new(budget), Arc::clone(&built.generator.hooks));
+            a2a_routes::routes(built).route_layer(from_fn_with_state(ports, hold_for_stream))
+        }
         Err(error) => {
             tracing::error!(%error, "cannot build the A2A agent routes");
             Router::new()

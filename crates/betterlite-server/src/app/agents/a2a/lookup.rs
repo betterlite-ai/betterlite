@@ -5,11 +5,9 @@ use betterlite_auth::agent_access::allowed::is_agent_allowed;
 use betterlite_auth::agent_access::error::AgentAccessError;
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_redis::request_batch::lock;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{AgentFinder, AgentGate};
-use opentelemetry::Context;
 
-use super::setup::Setup;
+use super::setup::record_protocol;
 use crate::app::agents::services::ServerAccess;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
 use crate::registry_read_through::Resync;
@@ -24,11 +22,7 @@ where
     async fn agent(&self, agent_id: &str) -> Option<AgentResponse> {
         get_agent_with_read_through(self, self.read_through.as_ref(), agent_id)
             .await
-            .inspect(|agent| {
-                if let Some(setup) = Context::current().get::<Setup>() {
-                    *lock(&setup.agent) = Some(agent.clone());
-                }
-            })
+            .inspect(record_protocol)
     }
 }
 

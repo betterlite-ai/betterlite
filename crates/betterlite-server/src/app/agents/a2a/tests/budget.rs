@@ -23,7 +23,8 @@ use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use super::{
-    MASTER_KEY, Settlements, StreamBudget, drain_tasks, key, keyed_state, routes, with_key_auth,
+    MASTER_KEY, Settlements, StreamBudget, drain_tasks, key, keyed_state, route_state, routes,
+    with_key_auth,
 };
 use crate::app::agents::a2a::reservation::hold_for_stream;
 use crate::state::ServerState;
@@ -54,9 +55,14 @@ fn budget_route(
             ([("content-type", media)], body)
         },
     );
+    let built = route_state(state).unwrap();
+    let hooks = Arc::clone(&built.generator.hooks);
     let application = Router::new()
         .route(INVOKE_PATH, handler)
-        .route_layer(from_fn_with_state(Arc::new(budget), hold_for_stream));
+        .route_layer(from_fn_with_state(
+            (Arc::new(budget), hooks),
+            hold_for_stream,
+        ));
     with_key_auth(application, state)
 }
 

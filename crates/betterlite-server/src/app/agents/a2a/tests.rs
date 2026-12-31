@@ -39,11 +39,11 @@ use betterlite_proxy::agent_endpoints::a2a_stream::ports::{StreamOpen, UpstreamA
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
 use betterlite_server_mcp::agent_endpoints::a2a_routes;
-use betterlite_server_mcp::agent_endpoints::a2a_routes::A2aRouteState;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{
     AgentFinder, AgentGate as _, AgentSend, FailureHook as _, PortFailure, SendRequest,
     SuccessHook as _,
 };
+use betterlite_server_mcp::agent_endpoints::a2a_routes::{A2aRouteState, A2aServices};
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
@@ -62,11 +62,11 @@ mod streaming;
 
 use super::hooks::{A2aLogging, hook_failure};
 use super::lookup::A2aAccess;
-use super::reservation::StreamBudget;
-use super::reservation::hold_for_stream;
+use super::reservation::{StreamBudget, hold_for_stream};
 use super::runtime::a2a_runtime;
 use super::send::{A2aSend, EntryError, port_failure};
-use super::state::{ServerA2a, route_state};
+use super::setup::Setup;
+use super::state::route_state;
 use super::stream::{raised, stream_call};
 use super::{routes, routes_with_budget};
 use crate::app::agents::a2a_ports::error::{A2aCompletionError, A2aProviderError};
@@ -74,6 +74,7 @@ use crate::app::agents::mount;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
 use crate::app::agents::services::tests::{Groups, access_reads};
 use crate::app::inference::chat_stream::tests::logging_state;
+use crate::app::inference::shared_stream_ports::PerStreamHooks;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
@@ -89,6 +90,7 @@ use crate::sse_data_generator::types::{
 };
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
+use opentelemetry::Context;
 
 const AGENT: &str = r#"{"agent_id":"agent-1","agent_name":"helper","agent_card_params":{"name":"helper","url":"http://agent.test/a2a"}}"#;
 const MANAGED: &str = r#"{"agent_id":"agent-2","agent_name":"managed","agent_card_params":{},"identity_managed":true}"#;
@@ -370,7 +372,10 @@ async fn a_slow_send_keeps_the_agent_reply(#[case] seconds: u64) {
     assert_eq!(answer["result"]["kind"], "message");
 }
 
-fn mounted_state(state: &Arc<ServerState>, built: A2aRouteState<ServerA2a>) -> Router {
+fn mounted_state<P: A2aServices<Hooks = PerStreamHooks>>(
+    state: &Arc<ServerState>,
+    built: A2aRouteState<P>,
+) -> Router {
     let settlements = Arc::new(Settlements::default());
     let budget = StreamBudget {
         logging: Arc::clone(&state.shared.proxy_logging),
@@ -378,8 +383,8 @@ fn mounted_state(state: &Arc<ServerState>, built: A2aRouteState<ServerA2a>) -> R
         releaser: settlements,
         tracker: state.shared.http.tracker.clone(),
     };
-    let mounted = a2a_routes::routes(built)
-        .route_layer(from_fn_with_state(Arc::new(budget), hold_for_stream));
+    let ports = (Arc::new(budget), Arc::clone(&built.generator.hooks));
+    let mounted = a2a_routes::routes(built).route_layer(from_fn_with_state(ports, hold_for_stream));
     with_key_auth(mounted, state)
 }
 
@@ -400,12 +405,13 @@ async fn a_stalled_setup_answers_408_at_the_intake_deadline(#[case] backend: boo
     let state = keyed_state();
     state.shared.agents.registry.register_agent(agent(AGENT));
     let mut built = route_state(&state).unwrap();
-    if backend {
-        setup::stall_auth(&mut built);
+    let application = if backend {
+        let stalled = setup::with_backend(built, setup::TestBackend::Stalled);
+        mounted_state(&state, stalled)
     } else {
         built.agents = Arc::new(StalledAgents);
-    }
-    let application = mounted_state(&state, built);
+        mounted_state(&state, built)
+    };
     let response = timeout(Duration::from_secs(91), application.oneshot(send_request()))
         .await
         .unwrap()
@@ -529,8 +535,13 @@ async fn send_logs_the_parked_reply_once_after_the_hook() {
             .unwrap();
     send.runtime.park_reply(&mut logging, &reply);
     assert!(seen.logged().is_empty());
-    send.enqueue_deferred(&mut logging);
-    send.enqueue_deferred(&mut logging);
+    let setup = Arc::new(Setup::default());
+    {
+        let _scope = Context::current_with_value(Arc::clone(&setup)).attach();
+        send.enqueue_deferred(&mut logging);
+        send.enqueue_deferred(&mut logging);
+    }
+    assert!(setup.deferred.initialized());
     drain_tasks(&state).await;
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);

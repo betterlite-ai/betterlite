@@ -17,8 +17,10 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateE
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use opentelemetry::Context;
 
 use super::runtime::A2aRuntime;
+use super::setup::Setup;
 use crate::app::inference::success_logging::FullReply;
 use crate::app::inference::success_logging::dispatch::{SuccessEntry, spawn_success_dispatch};
 
@@ -51,7 +53,12 @@ impl A2aRuntime {
                 .unwrap_or_else(|| self.success.handler.clock.now()),
         };
         match self.take_logging(logging) {
-            Ok(state) => self.success.log_full_reply(&state, reply),
+            Ok(state) => {
+                self.success.log_full_reply(&state, reply);
+                if let Some(setup) = Context::current().get::<Arc<Setup>>() {
+                    let _queued = setup.deferred.set(());
+                }
+            }
             Err(error) => tracing::warn!(%error, "the agent success log was not queued"),
         }
     }

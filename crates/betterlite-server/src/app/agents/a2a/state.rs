@@ -26,8 +26,8 @@ pub(crate) struct ServerA2a;
 
 impl A2aServices for ServerA2a {
     type Upstream = FramedMessages<A2aUpstream>;
-    type App = Backend;
-    type Hop = Backend;
+    type App = Backend<DatabricksAppAuth>;
+    type Hop = Backend<EntraHopAuth>;
     type Hooks = PerStreamHooks;
 }
 
@@ -50,10 +50,6 @@ pub(crate) fn route_state(
         access: Arc::new(A2aAccess { access }),
         pre_call: Arc::new(SetupDeadline {
             step: pre_call_step(state),
-            app,
-            hop,
-            hooks: Arc::clone(&generator.hooks),
-            urls: push_urls.clone(),
         }),
         send: Arc::new(A2aSend {
             runtime: Arc::clone(&runtime),
@@ -63,8 +59,8 @@ pub(crate) fn route_state(
             source: A2aUpstream { runtime },
             redactor: Arc::clone(&state.redactor),
         },
-        app_auth: Backend,
-        hop_auth: Backend,
+        app_auth: Backend(app),
+        hop_auth: Backend(hop),
         custom_urls: CustomUrls { proxy_base_url },
         success: Arc::<A2aLogging>::clone(&proxy),
         failure: proxy,
@@ -83,9 +79,7 @@ fn keepalive_seconds(state: &ServerState) -> Option<f64> {
 }
 
 // B141's adapters: the Databricks app OAuth token cache is the process's one, shared by every A2A call
-pub(super) fn backend_auth(
-    shared: &Shared,
-) -> Result<(DatabricksAppAuth, EntraHopAuth), A2aStateError> {
+fn backend_auth(shared: &Shared) -> Result<(DatabricksAppAuth, EntraHopAuth), A2aStateError> {
     let app_auth = DatabricksAppAuth::new(shared.http.clone(), shared.live_secrets.clone())
         .map_err(A2aStateError::BackendAuth)?;
     let hop_auth = EntraHopAuth {
