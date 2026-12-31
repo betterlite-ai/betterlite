@@ -1,0 +1,314 @@
+#![cfg(test)]
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderValue, Method, Request, StatusCode, header};
+use axum::response::Response;
+use betterlite_config::types::Config;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_mcp::gateway_dcr::contracts::TOKEN_EXCHANGE_GRANT_TYPE;
+use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use rstest::rstest;
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
+use tower::ServiceExt as _;
+use url::Url;
+
+use crate::app::mcp::mount_public;
+use crate::app::mcp::oauth_flows::request::take_router;
+use crate::app::mcp::state::McpState;
+use crate::routes::tests::{empty_config, router, state_for, state_over};
+use crate::shared_ports::tests::support::AgentDatabase;
+
+const MASTER: &str = "sk-browser-master";
+const SESSION: &str = "/v1/mcp/server/oauth/session";
+const AUTHORIZE: &str = "/v1/mcp/server/oauth/docs/authorize";
+const TOKEN: &str = "/v1/mcp/server/oauth/docs/token";
+const REGISTER: &str = "/v1/mcp/server/oauth/docs/register";
+const FORM: &str = "application/x-www-form-urlencoded";
+const CLI: &str = "/.well-known/litellm-cli-auth";
+const DRAFT: &str = r#"{
+    "server_id":"docs","server_name":"docs","transport":"http",
+    "url":"https://docs.example.test/mcp","auth_type":"oauth2",
+    "authorization_url":"https://idp.example.test/authorize",
+    "token_url":"https://idp.example.test/token",
+    "credentials":{"client_id":"docs-client"}
+}"#;
+
+pub(super) fn config() -> Config {
+    let mut settings = empty_config();
+    settings.general_settings.master_key = Some(SecretString::from(MASTER));
+    settings.general_settings.cipher.signing_key = Some(SecretString::from("browser-salt"));
+    settings
+}
+
+#[derive(Serialize)]
+struct Login {
+    login_method: &'static str,
+    user_id: &'static str,
+    key: &'static str,
+    exp: i64,
+}
+
+pub(super) fn login() -> HeaderValue {
+    let claims = Login {
+        login_method: "sso",
+        user_id: "amy",
+        key: MASTER,
+        exp: 4_102_444_800,
+    };
+    let signing = EncodingKey::from_secret(MASTER.as_bytes());
+    let token = encode(&Header::new(Algorithm::HS256), &claims, &signing).unwrap();
+    HeaderValue::from_str(&format!("token={token}")).unwrap()
+}
+
+#[rstest]
+#[case::root(Method::GET, "/authorize", StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::named(Method::GET, "/docs/authorize", StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::aggregate(
+    Method::GET,
+    "/authorize/mcp-session",
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[case::describe(Method::GET, "/authorize/flow?flow=missing", StatusCode::BAD_REQUEST)]
+#[case::complete(Method::POST, "/authorize/complete", StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::callback(Method::GET, "/callback", StatusCode::BAD_REQUEST)]
+#[case::register(Method::POST, "/register", StatusCode::OK)]
+#[case::register_named(Method::POST, "/docs/register", StatusCode::OK)]
+#[case::contract(Method::GET, CLI, StatusCode::OK)]
+#[case::session(Method::POST, SESSION, StatusCode::UNAUTHORIZED)]
+#[case::manage_authorize(Method::GET, AUTHORIZE, StatusCode::UNAUTHORIZED)]
+#[case::manage_token(Method::POST, TOKEN, StatusCode::UNAUTHORIZED)]
+#[case::manage_register(Method::POST, REGISTER, StatusCode::UNAUTHORIZED)]
+#[tokio::test]
+async fn public_mount_answers_each_path_with_its_own_auth_policy(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] expected: StatusCode,
+) {
+    let state = state_for(&config());
+    let app = mount_public(Router::new(), &state);
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, "gateway.test")
+        .header(header::CONTENT_TYPE, FORM)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected);
+}
+
+#[tokio::test]
+async fn browser_and_root_merge_with_one_server_parameter() {
+    let state = state_for(&config());
+    let mcp = McpState::shared(&state);
+    let root = take_router(&mcp.oauth).unwrap();
+    let app = root.merge(super::router(&mcp, &state));
+    let token = Request::post("/docs/token")
+        .header(header::CONTENT_TYPE, FORM)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(token).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let register = Request::post("/docs/register")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let reply = app.oneshot(register).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    let bytes = to_bytes(reply.into_body(), 4096).await.unwrap();
+    let client: Client = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(client.client_id, "docs");
+}
+
+#[derive(Deserialize)]
+struct Client {
+    client_id: String,
+}
+
+#[rstest]
+#[case::authorize(Method::GET, AUTHORIZE, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::token(Method::POST, TOKEN, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::register(Method::POST, REGISTER, StatusCode::UNAUTHORIZED)]
+#[case::session(Method::POST, SESSION, StatusCode::UNAUTHORIZED)]
+#[tokio::test]
+async fn only_browser_navigation_accepts_the_cookie_in_place_of_a_key(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] expected: StatusCode,
+) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::COOKIE, login())
+        .header(header::CONTENT_TYPE, FORM)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected);
+}
+
+#[derive(Deserialize)]
+struct Denial {
+    error: AuthError,
+}
+
+#[derive(Deserialize)]
+struct AuthError {
+    #[serde(rename = "type")]
+    kind: String,
+    code: String,
+    param: String,
+}
+
+#[tokio::test]
+async fn provider_header_alone_returns_the_builders_auth_error() {
+    let state = state_for(&config());
+    let request = Request::get(AUTHORIZE)
+        .header("api-key", MASTER)
+        .header("x-api-key", MASTER)
+        .header("x-goog-api-key", MASTER)
+        .header("ocp-apim-subscription-key", MASTER)
+        .body(Body::empty())
+        .unwrap();
+    let response = mount_public(Router::new(), &state)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let denial: Denial = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(denial.error.kind, "auth_error");
+    assert_eq!(denial.error.code, "401");
+    assert_eq!(denial.error.param, "None");
+}
+
+#[tokio::test]
+async fn a_key_created_session_is_visible_to_cookie_authorization() {
+    let state = state_for(&config());
+    let app = mount_public(Router::new(), &state);
+    let create = Request::post(SESSION)
+        .header(header::AUTHORIZATION, format!("Bearer {MASTER}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(DRAFT))
+        .unwrap();
+    let created = app.clone().oneshot(create).await.unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let mcp = McpState::shared(&state);
+    let cached = mcp
+        .tokens
+        .sessions
+        .get_cached_temporary_server("docs")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.fields.server_name.as_deref(), Some("docs"));
+    let request = Request::get(format!("{AUTHORIZE}?redirect_uri=http://localhost/cb"))
+        .header(header::HOST, "gateway.test")
+        .header(header::COOKIE, login())
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    let target = location(&response);
+    assert_eq!(target.host_str(), Some("idp.example.test"));
+    assert!(
+        target
+            .query_pairs()
+            .any(|(key, value)| key == "client_id" && value == "docs-client")
+    );
+}
+
+fn location(response: &Response) -> Url {
+    let header = response.headers().get(header::LOCATION).unwrap();
+    Url::parse(header.to_str().unwrap()).unwrap()
+}
+
+#[derive(Deserialize)]
+struct Registration {
+    grant_types: Vec<String>,
+    redirect_uris: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Contract {
+    issuer: String,
+    grant_types_supported: Vec<String>,
+}
+
+#[tokio::test]
+async fn native_registration_and_discovery_advertise_the_same_exchange_grant() {
+    let db = AgentDatabase::start().await;
+    let stores = RoutedStores::writer_only(Arc::new(db.store()));
+    let mut settings = config();
+    settings.sections.auth_backend_dispatch.enable_jwt_auth.0 = true;
+    settings.sections.mcp_redirect_trust.native_redirect_uris = "myapp://host/oauth/*".to_owned();
+    let state = state_over(&settings, Some(stores));
+    let app = mount_public(Router::new(), &state);
+    let request = Request::post("/register")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"redirect_uris":["myapp://host/oauth/callback"]}"#,
+        ))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let registered: Registration = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(registered.redirect_uris, ["myapp://host/oauth/callback"]);
+    assert!(
+        registered
+            .grant_types
+            .iter()
+            .any(|grant| grant == TOKEN_EXCHANGE_GRANT_TYPE)
+    );
+    let discovery = Request::get(CLI)
+        .header(header::HOST, "gateway.test")
+        .body(Body::empty())
+        .unwrap();
+    let document = app.oneshot(discovery).await.unwrap();
+    let payload = to_bytes(document.into_body(), 8192).await.unwrap();
+    let contract: Contract = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(contract.issuer, "http://gateway.test");
+    assert_eq!(contract.grant_types_supported, registered.grant_types);
+    drop(state);
+    db.close().await;
+}
+
+#[rstest]
+#[case::trusted("10.2.3.4:80", "https://public.test")]
+#[case::untrusted("192.0.2.3:80", "http://gateway.test")]
+#[tokio::test]
+async fn discovery_honors_only_configured_ingress(#[case] peer: &str, #[case] expected: &str) {
+    let mut settings = config();
+    let network = &mut settings.sections.trusted_network;
+    network.use_x_forwarded_for = true;
+    network.mcp_trusted_proxy_ranges = Some(vec!["10.0.0.0/8".to_owned()]);
+    let state = state_for(&settings);
+    let request = Request::get(CLI)
+        .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+        .header(header::HOST, "gateway.test")
+        .header("x-forwarded-host", "public.test")
+        .header("x-forwarded-proto", "https")
+        .body(Body::empty())
+        .unwrap();
+    let reply = mount_public(Router::new(), &state)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
+    let bytes = to_bytes(reply.into_body(), 8192).await.unwrap();
+    let contract: Contract = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(contract.issuer, expected);
+    assert_eq!(
+        contract.grant_types_supported,
+        ["authorization_code", "refresh_token"]
+    );
+}
