@@ -21,7 +21,7 @@ use self::deps::{common_deps, nvidia_deps, openai_deps, socket_routes};
 use self::guards::{bounded_intake, end_intake, public_identity, refuse_head};
 use self::native::{Fallthroughs, GEMINI, KEYED, Side, provider_paths};
 use self::nvidia::nvidia_fallthrough;
-use self::sockets::{SocketRoutes, openai_fallthrough, socket_router};
+use self::sockets::{SocketRoutes, openai_fallthrough, socket_router, upgrade_first};
 use super::deps::PassThroughState;
 
 // every keyed route sits in the application's key auth stack, so its sockets share the one socket port of ps, and route_match starts their intake deadline from pass_through::INTAKE_ROUTES
@@ -33,6 +33,13 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
         .merge(openai_router(openai_deps(ps, &common)))
         .merge(nvidia_nim_router(Arc::clone(&nvidia)));
     let application = Arc::new(router.clone());
+    let upgrades = Arc::new(openai_fallthrough(Arc::clone(&sockets)));
+    // route_layer panics on a router without routes
+    let native = if router.has_routes() {
+        router.route_layer(from_fn_with_state(upgrades, upgrade_first))
+    } else {
+        router
+    };
     let keyed = keyed_routes(&application, relays, sockets, nvidia)
         .route_layer(from_fn(end_intake))
         .route_layer(from_fn_with_state(
@@ -40,7 +47,7 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
             public_identity,
         ))
         .route_layer(from_fn(refuse_head));
-    router.merge(keyed)
+    native.merge(keyed)
 }
 
 // FastAPI's files and batches routers come before the provider pass-throughs, and axum takes one handler per path and method, so the /openai_passthrough GET, the methods native /openai paths lack and the Deepgram sockets come from socket_router

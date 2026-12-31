@@ -107,14 +107,12 @@ async fn dispatch_configured(
     table: SharedPassThroughRoutes,
 ) -> Response {
     if read_body {
-        let read = timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await;
+        request = match read_within_intake(request).await {
+            Ok(read) => read,
+            Err(refusal) => return refusal,
+        };
         if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
             done.notify_one();
-        }
-        match read {
-            Ok(Ok(body)) => *request.body_mut() = Body::from(body),
-            Ok(Err(failure)) => return exception_response(&failure),
-            Err(_elapsed) => return intake_timeout(),
         }
     }
     let (routes, held) = match ps.routes.bound(request.extensions()) {
@@ -124,6 +122,44 @@ async fn dispatch_configured(
     let (handler, parts) = factory_parts(routes);
     let dispatch = ConfiguredDispatch::new(handler, parts, table);
     held.attach(configured_fallback(State(dispatch), request).await)
+}
+
+// a route that ends no intake deadline gets its whole body within it, so the key auth stage that reads the body next never waits on a client that stops sending
+pub(crate) async fn read_within_intake(mut request: Request) -> Result<Request, Response> {
+    match timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await {
+        Ok(Ok(body)) => {
+            *request.body_mut() = Body::from(body);
+            Ok(request)
+        }
+        Ok(Err(failure)) => Err(exception_response(&failure)),
+        Err(_elapsed) => Err(intake_timeout()),
+    }
+}
+
+// uvicorn hands Starlette the decoded path while axum matches the raw one, so an escape of an unreserved character (RFC 3986 section 2.3) is written plain; a reserved one such as / or % stays as sent, and a path with a malformed escape stays whole, so no new escape forms
+pub fn decode_unreserved(path: &str) -> String {
+    let mut pieces = path.split('%');
+    let mut plain = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let hex = piece
+            .get(..2)
+            .filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit()));
+        let (Some(digits), Some(rest)) = (hex, piece.get(2..)) else {
+            return path.to_owned();
+        };
+        let unreserved = u8::from_str_radix(digits, 16)
+            .ok()
+            .filter(|octet| octet.is_ascii_alphanumeric() || b"-._~".contains(octet));
+        match unreserved {
+            Some(octet) => plain.push(char::from(octet)),
+            None => {
+                plain.push('%');
+                plain.push_str(digits);
+            }
+        }
+        plain.push_str(rest);
+    }
+    plain
 }
 
 fn intake_timeout() -> Response {

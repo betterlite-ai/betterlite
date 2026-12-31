@@ -134,6 +134,7 @@ mod video_edit;
 
 use crate::app;
 use crate::app::inference::router_calls::RouterCalls;
+use crate::app::pass_through::decode_unreserved;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::compliance_checks::router as compliance_router;
 use crate::cost_estimate_route::router as cost_estimate_router;
@@ -356,7 +357,7 @@ pub(crate) fn guarded(stacked: Router, config: &Config, shared: &Shared) -> Rout
         .layer(middleware::map_request(unreserved_path))
 }
 
-// uvicorn hands Starlette the decoded path while axum matches the raw one, so an escaped unreserved character (RFC 3986 section 2.3) is written plain before any route or auth stack is picked
+// the path is written plain before any route or auth stack is picked
 async fn unreserved_path(mut request: Request) -> Request {
     let path = request.uri().path();
     if !path.contains('%') {
@@ -376,27 +377,4 @@ async fn unreserved_path(mut request: Request) -> Request {
         *request.uri_mut() = uri;
     }
     request
-}
-
-// an escape of a reserved character such as / or of % itself stays as sent, so a path parameter keeps its own segments
-pub(crate) fn decode_unreserved(path: &str) -> String {
-    let mut pieces = path.split('%');
-    let mut plain = pieces.next().unwrap_or_default().to_owned();
-    for piece in pieces {
-        let decoded = piece
-            .get(..2)
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-            .filter(|octet| octet.is_ascii_alphanumeric() || b"-._~".contains(octet));
-        match (decoded, piece.get(2..)) {
-            (Some(octet), Some(rest)) => {
-                plain.push(char::from(octet));
-                plain.push_str(rest);
-            }
-            (None, _) | (Some(_), None) => {
-                plain.push('%');
-                plain.push_str(piece);
-            }
-        }
-    }
-    plain
 }

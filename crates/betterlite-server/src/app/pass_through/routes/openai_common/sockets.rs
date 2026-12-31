@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::extract::{MatchedPath, RawPathParams, Request, State};
 use axum::http::{Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::{MethodFilter, any, get, on};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -23,7 +24,7 @@ use betterlite_server_passthrough::passthrough_openai_routes::websocket::{
 };
 use percent_encoding::percent_decode_str;
 
-use super::native::ROUTE_METHODS;
+use super::native::{ROUTE_METHODS, forward};
 use crate::error_body::json_error;
 
 const MISSING_AUTHENTICATION: &str = "the request was not authenticated";
@@ -71,6 +72,11 @@ const RELAY_PATHS: [&str; 9] = [
     "/openai/{*endpoint}",
     "/nvidia_nim/{*endpoint}",
 ];
+// the application answers GET on these, and only an upgrade belongs to the OpenAI WebSocket route
+const READ_ITEMS: [&str; 2] = [
+    "/openai/v1/responses/{response_id}",
+    "/openai/v1/responses/{response_id}/input_items",
+];
 const LISTEN_PATHS: [&str; 2] = ["/deepgram/listen", "/deepgram/v1/listen"];
 const LISTEN_METHODS: [&str; 1] = ["GET"];
 
@@ -94,6 +100,31 @@ pub(crate) fn shares_intake(template: &str, method: &Method) -> bool {
     NATIVE_PATHS
         .iter()
         .any(|(path, methods)| *path == template && methods.or(asked) == *methods)
+}
+
+// route_match asks after the shared methods took their own deadline: the application's handler of a native template, or of a generic provider template whose provider segment still holds an escape after the path was written plain, ends no intake deadline, so the body is read within one ahead of key auth
+pub(crate) fn native_intake(template: &str, path: &str) -> bool {
+    let provider = path.split('/').nth(1).unwrap_or_default();
+    NATIVE_PATHS
+        .iter()
+        .any(|(native, _methods)| *native == template)
+        || (template.starts_with("/{provider}/") && provider.contains('%'))
+}
+
+// LiteLLM's HTTP routes never match a WebSocket scope, so an upgrade on a response item goes to the OpenAI WebSocket route, while /openai/v1/realtime keeps its own
+pub(super) async fn upgrade_first(
+    State(openai): State<Arc<Router>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let item = request
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|path| READ_ITEMS.contains(&path.as_str()));
+    if item && request.method() == Method::GET && is_websocket_upgrade(&request) {
+        return forward(State(openai), request).await;
+    }
+    next.run(request).await
 }
 
 pub struct SocketRoutes {

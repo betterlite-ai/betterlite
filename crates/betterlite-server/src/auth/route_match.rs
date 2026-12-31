@@ -10,7 +10,7 @@ use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
 use crate::app::pass_through::routes::openai_common::native::ROUTE_METHODS;
-use crate::app::pass_through::routes::openai_common::sockets::shares_intake;
+use crate::app::pass_through::routes::openai_common::sockets::{native_intake, shares_intake};
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
@@ -92,7 +92,7 @@ fn method_error(route: &str, request: &Request) -> Option<Response> {
         .or_else(|| vgw::method_error(route, request))
 }
 
-pub(crate) async fn stage(request: Request, next: Next) -> Response {
+pub(crate) async fn stage(mut request: Request, next: Next) -> Response {
     let Some(route) = decoded_route_path(request.uri().path()) else {
         return RouteMatchError::Unrecognized.into_response();
     };
@@ -103,13 +103,21 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return response;
     }
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
-    let matched = request.extensions().get::<MatchedPath>();
-    if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
+    let template = request.extensions().get::<MatchedPath>();
+    if let Some(endpoint) = template.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
     if let Some(admission) = pass_through_admission(&request) {
         return Box::pin(admit_pass_through(admission, request, next, &route)).await;
     }
+    let raw = request.uri().path();
+    if template.is_some_and(|native| native_intake(native.as_str(), raw)) {
+        request = match pass_through::read_within_intake(request).await {
+            Ok(read) => read,
+            Err(refusal) => return refusal,
+        };
+    }
+    let matched = request.extensions().get::<MatchedPath>();
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
     }

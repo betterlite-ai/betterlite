@@ -230,7 +230,7 @@ async fn native_first(State(routes): State<Arc<Fallthrough>>, request: Request) 
 }
 
 // the target router matches the path again and sets the template the handlers and auth stages read
-async fn forward(State(target): State<Arc<Router>>, mut request: Request) -> Response {
+pub(super) async fn forward(State(target): State<Arc<Router>>, mut request: Request) -> Response {
     request.extensions_mut().remove::<MatchedPath>();
     let Ok(response) = Router::clone(&target).oneshot(request).await;
     response

@@ -1,7 +1,8 @@
 mod guards;
 
 use std::collections::BTreeMap;
-use std::fs::read_to_string;
+use std::fs::{read, read_to_string};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ use betterlite_server_passthrough::passthrough_openai_routes::ports::{
     PassThroughRoutePort, RouteCall, RouteParams,
 };
 use indexmap::IndexMap;
+use percent_encoding::percent_decode_str;
 use rstest::rstest;
 use serde::Deserialize;
 use tempfile::NamedTempFile;
@@ -37,15 +39,14 @@ use tracing::subscriber::set_default;
 use super::super::deps::{caller_headers, nvidia_deps};
 use super::super::factory::{FactoryRoutes, RouteHelpers};
 use super::super::nvidia::{NimBody, NimRelay, late_reply};
-use super::super::sockets::shares_intake;
+use super::super::sockets::{native_intake, shares_intake};
 use super::{
     MASTER_KEY, MISSING_OPENAI_KEY, RecordingRoutes, built, error_message, loaded, master_state,
     send, served,
 };
-use crate::app::pass_through::INTAKE_ROUTES;
 use crate::app::pass_through::routes::deps::PassThroughState;
+use crate::app::pass_through::{INTAKE_ROUTES, decode_unreserved};
 use crate::first_byte_sse::ProducedResponse;
-use crate::routes::decode_unreserved;
 use crate::routes::tests::{router, state_for};
 
 const FIVE_METHODS: &str = "GET, POST, PUT, DELETE, PATCH";
@@ -261,6 +262,25 @@ fn only_the_socket_methods_of_a_shared_template_start_the_intake(
     assert_eq!(shares_intake(template, &method), shared);
 }
 
+#[rstest]
+#[case::native_template("/openai/v1/responses", "/openai/v1/responses", true)]
+#[case::native_item(
+    "/openai/v1/responses/{response_id}",
+    "/openai/v1/responses/r%2F1",
+    true
+)]
+#[case::escaped_provider("/{provider}/v1/files", "/openai%2Fcustom/v1/files", true)]
+#[case::plain_provider("/{provider}/v1/files", "/cohere/v1/files", false)]
+#[case::escape_past_provider("/{provider}/v1/files/{*rest}", "/cohere/v1/files/a%2Fb", false)]
+#[case::other_template("/v1/{*rest}", "/v1%2Fx/files", false)]
+fn the_application_handler_of_a_native_or_escaped_provider_template_reads_within_the_intake(
+    #[case] template: &str,
+    #[case] path: &str,
+    #[case] bounded: bool,
+) {
+    assert_eq!(native_intake(template, path), bounded);
+}
+
 // the native Gemini routes take the proxy key the way every keyed route does, and the other methods stay with gemini_proxy_route's own key check
 #[rstest]
 #[case::native_read(Method::GET, "files", StatusCode::UNAUTHORIZED)]
@@ -398,6 +418,12 @@ async fn an_escaped_path_answers_as_its_decoded_form(
 #[case::percent_stays("/files/100%25", "/files/100%25")]
 #[case::space_stays("/files/a%20b", "/files/a%20b")]
 #[case::short_escape("/files/a%4", "/files/a%4")]
+#[case::short_then_escape("/a%4%31", "/a%4%31")]
+#[case::malformed_after_letter("/%6Fpenai/%zz", "/%6Fpenai/%zz")]
+#[case::adjacent("/%6F%70enai", "/openai")]
+#[case::escaped_percent_then_hex("/a%2541", "/a%2541")]
+#[case::upper_bound("/%7E%7F", "/~%7F")]
+#[case::lower_bound("/%2D%2C", "/-%2C")]
 #[case::bare_percent("/files/a%", "/files/a%")]
 #[case::not_hex("/files/%zz", "/files/%zz")]
 #[case::signed_hex("/files/%+6", "/files/%+6")]
@@ -405,6 +431,22 @@ async fn an_escaped_path_answers_as_its_decoded_form(
 #[case::plain("/openai/v1/files", "/openai/v1/files")]
 fn only_escaped_unreserved_characters_are_written_plain(#[case] path: &str, #[case] plain: &str) {
     assert_eq!(decode_unreserved(path), plain);
+}
+
+// a seed named kept- keeps its path whole; every other seed holds an unreserved escape to write plain, and no seed changes the octets its path decodes to
+#[rstest]
+fn replays_the_unreserved_path_corpus(#[files("fuzz/corpus/unreserved_path/*")] seed: PathBuf) {
+    let path = String::from_utf8(read(&seed).unwrap()).unwrap();
+    let plain = decode_unreserved(&path);
+    let name = seed.file_name().unwrap().to_str().unwrap();
+    assert_eq!(plain == path, name.starts_with("kept-"), "{name}");
+    assert!(plain.len() <= path.len(), "{name}");
+    let decoded: Vec<u8> = percent_decode_str(&plain).collect();
+    assert_eq!(
+        decoded,
+        percent_decode_str(&path).collect::<Vec<u8>>(),
+        "{name}"
+    );
 }
 
 // the socket port refuses a request that is not an upgrade, so only a mounted route answers 400
@@ -425,7 +467,7 @@ async fn deepgram_paths_reach_the_socket_port(#[case] path: &str) {
 #[case::put(Method::PUT, "/gemini/v1beta/models".to_owned(), Some(MASTER_KEY))]
 #[case::delete(Method::DELETE, format!("/gemini/v1beta/models?key={MASTER_KEY}"), None)]
 #[case::patch(Method::PATCH, "/gemini/v1beta/models".to_owned(), Some(MASTER_KEY))]
-#[case::escaped_files(Method::GET, format!("/gemini/v1/%66iles?key={MASTER_KEY}"), None)]
+#[case::escaped_endpoint(Method::GET, format!("/gemini/v1beta/%6Dodels?key={MASTER_KEY}"), None)]
 #[tokio::test]
 async fn gemini_authenticates_its_own_key(
     #[case] method: Method,

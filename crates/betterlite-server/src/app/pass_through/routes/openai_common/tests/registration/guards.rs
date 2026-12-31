@@ -10,7 +10,7 @@ use axum::extract::Request;
 use axum::http::header::{ALLOW, AUTHORIZATION};
 use axum::http::{HeaderValue, Method, Request as HttpRequest, StatusCode};
 use axum::middleware::{from_fn, from_fn_with_state};
-use axum::routing::{any, post};
+use axum::routing::{any, get, post};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_server_passthrough::passthrough_common_routes::ports::KeyAuthPort as _;
@@ -45,6 +45,7 @@ use crate::passthrough::route_registration::{
 use crate::routes::guarded;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::router;
+use crate::state::ServerState;
 
 const PUBLIC_MODELS: &str = "  public_routes:\n    - /openai_passthrough/v1/models\n";
 const PUBLIC_FILES: &str = "  public_routes:\n    - /openai/v1/files\n";
@@ -241,6 +242,8 @@ async fn a_public_route_keeps_the_request_checks(#[case] caller: &str, #[case] s
 #[case::keyed_escaped_segment("", "/openai/v1/%62atches", true)]
 #[case::keyed_escaped_gemini("", "/gemini/v1/%66iles", true)]
 #[case::keyed_shared_template("", "/openai/v1/responses/resp-1", true)]
+#[case::keyed_escaped_provider("", "/openai%2Fcustom/v1/files", true)]
+#[case::keyed_escaped_native("", "/openai/v1/%72esponses", true)]
 #[tokio::test(start_paused = true)]
 async fn a_body_that_never_ends_times_out(
     #[case] settings: &str,
@@ -299,21 +302,59 @@ async fn the_key_auth_stage_ends_the_intake(
     }
 }
 
-// route_match starts the deadline on the native files and batches paths ahead of the application's key auth, and the native route ends it, so a native answer that comes after 90 seconds still arrives
+fn native_application(state: &Arc<ServerState>, application: Router) -> Router {
+    let ps = PassThroughState::new(state).unwrap();
+    guarded(
+        with_key_auth(mount(application, &ps), state),
+        &state.config,
+        &state.shared,
+    )
+}
+
+// route_match starts the deadline on the native files and batches paths ahead of the application's key auth, or reads the whole body within it for a handler of the application, so a native answer that comes after 90 seconds still arrives
 #[rstest]
 #[case::fronted("/cohere/v1/files")]
 #[case::gemini("/gemini/v1/batches")]
+#[case::escaped_provider("/openai%2Fcustom/v1/files")]
+#[case::escaped_native("/openai/v1/%72esponses")]
 #[tokio::test(start_paused = true)]
 async fn a_native_route_answers_after_the_intake_ends(#[case] path: &str) {
     let state = master_state("", &[]);
-    let ps = PassThroughState::new(&state).unwrap();
     let application = Router::new()
         .route("/{provider}/v1/files", post(outlives_the_intake))
-        .route("/{provider}/v1/batches", post(outlives_the_intake));
-    let app = with_key_auth(mount(application, &ps), &state);
+        .route("/{provider}/v1/batches", post(outlives_the_intake))
+        .route("/openai/v1/responses", post(outlives_the_intake));
+    let app = native_application(&state, application);
     let reply = send(app, sent(Method::POST, path, &[], true)).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(String::from_utf8(reply.body).unwrap(), "served");
+}
+
+// the application's handler of a native template, or of a provider template an escaped separator reached, ends no intake deadline, so route_match reads the body within one ahead of key auth
+#[rstest]
+#[case::escaped_provider("/{provider}/v1/files", "/openai%2Fcustom/v1/files")]
+#[case::escaped_native("/openai/v1/responses", "/openai/v1/%72esponses")]
+#[case::native("/openai/v1/responses", "/openai/v1/responses")]
+#[tokio::test(start_paused = true)]
+async fn an_application_handler_gets_its_body_within_the_intake(
+    #[case] template: &str,
+    #[case] path: &str,
+) {
+    let state = master_state("", &[]);
+    let application = Router::new().route(template, post(outlives_the_intake));
+    let app = native_application(&state, application);
+    let unending = pending::<Result<Bytes, io::Error>>();
+    let mut request = HttpRequest::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header("content-type", "application/json")
+        .body(Body::from_stream(unending))
+        .unwrap();
+    let value = HeaderValue::try_from(format!("Bearer {MASTER_KEY}")).unwrap();
+    request.headers_mut().insert(AUTHORIZATION, value);
+    let reply = send(app, request).await;
+    assert_eq!(reply.status, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(error_message(&reply), "request timed out");
 }
 
 async fn echo_role(request: Request) -> String {
@@ -533,6 +574,58 @@ async fn the_files_upgrade_and_the_alias_share_one_socket_capacity() {
     assert_eq!(escaped.status, 503);
     drop(session);
     let (_next, accepted) = RawClient::upgrade(mounted, escaped_path, &key).await;
+    assert_eq!(accepted.status, 101);
+}
+
+async fn answered_over_http() -> &'static str {
+    "over http"
+}
+
+// LiteLLM's HTTP routes never match a WebSocket scope, so an upgrade on a response item the application answers over HTTP takes a session of the one socket port like every OpenAI upgrade, however its path is spelled, while its other requests and the realtime upgrade stay with the application
+#[tokio::test]
+async fn an_upgrade_on_a_response_item_takes_a_socket_session() {
+    let state = master_state("  max_in_flight_requests_per_worker: 1\n", &[]);
+    let ps = PassThroughState::new(&state).unwrap();
+    let answered = get(answered_over_http).delete(answered_over_http);
+    let application = Router::new()
+        .route("/openai/v1/responses/{response_id}", answered.clone())
+        .route("/openai/v1/responses/{response_id}/input_items", answered)
+        .route("/openai/v1/realtime", get(answered_over_http));
+    let app = guarded(
+        with_key_auth(mount(application, &ps), &state),
+        &state.config,
+        &state.shared,
+    );
+    let item = "/openai/v1/%72esponses/resp-1";
+    let plain: &[(&str, &str)] = &[];
+    for (method, path, headers) in [
+        (Method::GET, item, plain),
+        (Method::DELETE, item, UPGRADE.as_slice()),
+        (Method::GET, "/openai/v1/realtime", UPGRADE.as_slice()),
+    ] {
+        let reply = send(app.clone(), sent(method, path, headers, true)).await;
+        assert_eq!(
+            String::from_utf8(reply.body).unwrap(),
+            "over http",
+            "{path}"
+        );
+    }
+    let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
+    let mounted = listener.local_addr().unwrap();
+    let mut serving = JoinSet::new();
+    serving.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let bearer = format!("Bearer {MASTER_KEY}");
+    let key = [("authorization", bearer.as_str())];
+    let session = Arc::clone(&ps.sockets.capacity)
+        .try_acquire_owned()
+        .unwrap();
+    let (_item, refused) = RawClient::upgrade(mounted, item, &key).await;
+    assert_eq!(refused.status, 503);
+    let listing = "/openai/v1/responses/resp-1/input_items";
+    let (_listing, listed) = RawClient::upgrade(mounted, listing, &key).await;
+    assert_eq!(listed.status, 503);
+    drop(session);
+    let (_next, accepted) = RawClient::upgrade(mounted, item, &key).await;
     assert_eq!(accepted.status, 101);
 }
 
