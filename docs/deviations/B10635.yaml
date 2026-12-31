@@ -3,4 +3,10 @@ deviations:
   - what: A failed database replacement restores the previous deployment's adaptive registration, including an adaptive complexity placement.
     why: The rollback adds the previous deployment without the deferred adaptive pass in LiteLLM. Leaving its strategy missing would stop routing for a deployment that the catalog still serves.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10002-L10007
+  - what: First database construction drops invalid deferred adaptive deployments and serves the surviving catalog.
+    why: LiteLLM finalizes after its per-deployment error handler, so one invalid adaptive router can prevent the initial catalog from being served. Catalog startup keeps the other valid deployments available.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9606-L9609
+  - what: Live deletion and replacement flush a retired adaptive router's pending state and session observations before loading a replacement.
+    why: LiteLLM removes the entry before the periodic flusher can visit it. Draining the retired service preserves pending observations. See https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9324-L9327
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4482-L4496
 kept_bugs: []
