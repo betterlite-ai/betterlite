@@ -56,12 +56,10 @@ async fn messages_cache_before_hook() {
         r#"{{"model":"anthropic/claude-sonnet-4-5","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"http://{}","api_key":"sk-upstream"}}"#,
         provider.address
     );
-    let call = Direct {
-        state: &state,
-        dispatch: dispatch.as_ref(),
-        logging: None,
-    };
-    let answer = call.call(serde_json::from_str(&body).unwrap()).await;
+    let call = Direct::Native(dispatch.as_ref(), None);
+    let answer = call
+        .call(&state, serde_json::from_str(&body).unwrap())
+        .await;
     assert_eq!(answer_text(answer), "hello");
     let sent = provider.finish().unwrap();
     assert!(sent.body.contains("cache_control"));
@@ -77,12 +75,8 @@ async fn messages_direct_advisor() {
     let (dispatch, _routing) = dispatch_and_routing(&state);
     let seen = observe(&state);
     let data=serde_json::from_str(r#"{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"mock_response":"accepted","tools":[{"type":"advisor_20260301","model":"openai/gpt-4o"}]}"#).unwrap();
-    let call = Direct {
-        state: &state,
-        dispatch: dispatch.as_ref(),
-        logging: None,
-    };
-    let result = call.call(data).await;
+    let call = Direct::Native(dispatch.as_ref(), None);
+    let result = call.call(&state, data).await;
     assert_eq!(answer_text(result), "accepted");
     assert!(!seen.0.lock().unwrap().is_empty());
 }

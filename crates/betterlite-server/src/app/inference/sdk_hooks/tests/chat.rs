@@ -498,11 +498,7 @@ async fn messages_direct_followup(#[case] follow: bool) {
         test.address
     );
     let port = messages_dispatch(&test.state);
-    let steps = Direct {
-        state: &test.state,
-        dispatch: &port,
-        logging: None,
-    };
+    let steps = Direct::Native(&port, None);
     let mut data: Object = serde_json::from_str(&ask).unwrap();
     if !follow {
         data.insert(
@@ -510,7 +506,7 @@ async fn messages_direct_followup(#[case] follow: bool) {
             JsonValue::Bool(true),
         );
     }
-    let result = steps.call(data).await;
+    let result = steps.call(&test.state, data).await;
     drain_tasks(&test.state).await;
     if let Some(gate) = callback {
         assert_eq!(answer_text(result), "hooked");

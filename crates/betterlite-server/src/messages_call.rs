@@ -122,31 +122,24 @@ impl MessagesCallSteps {
         plan: MessagesRoute,
         logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let dispatch = |payload| async move {
-            let Some(route) = &self.agents else {
-                return self.dispatch.dispatch(payload, logging.cloned()).await;
-            };
-            let state = &route.server;
-            let dispatch = self.dispatch.as_ref();
-            let port = Direct {
-                state,
-                dispatch,
-                logging: logging.cloned(),
-            };
-            port.call(payload).await
-        };
+        let direct = matches!(plan, MessagesRoute::Direct)
+            || matches!(plan, MessagesRoute::Router { .. }) && input.skips_model_routing.0;
+        if direct && let Some(route) = &self.agents {
+            let port = Direct::Native(self.dispatch.as_ref(), logging);
+            return port.call(&route.server, data).await;
+        }
         match plan {
             MessagesRoute::Router {
                 specific_deployment,
             } => {
                 // router.py L7157-L7173: the Router's agent methods only default the provider and call the SDK function
                 if input.skips_model_routing.0 {
-                    return dispatch(data).await;
+                    return self.dispatch.dispatch(data, logging.cloned()).await;
                 }
                 let routing = self.routing.as_deref().ok_or_else(routing_missing)?;
                 call_router(routing, data, input, specific_deployment, logging).await
             }
-            MessagesRoute::Direct => dispatch(data).await,
+            MessagesRoute::Direct => self.dispatch.dispatch(data, logging.cloned()).await,
             MessagesRoute::A2aAgent => self.call_a2a(data, input).await,
             MessagesRoute::UserConfig => Err(MessagesCallError::UserConfig),
             MessagesRoute::Blocked => Err(MessagesCallError::Blocked),

@@ -1,3 +1,12 @@
+use super::entry::{self, EntryResult};
+use super::{Json, RequestMap as Args, SdkHooks, converted, messages, routed};
+use crate::app::inference::google_sdk_call::executors::SourceStream;
+use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
+use crate::messages_call::{MessagesCallError, agents::AgentBridge};
+use crate::shared_stream::call::SharedSource;
+use crate::state::ServerState;
+use crate::stream_chunks::StreamItem;
 use async_trait::async_trait;
 use betterlite_core::api::messages_fake_stream::MessagesFakeStream;
 use betterlite_core::api::messages_options::requested_optional_params;
@@ -8,36 +17,24 @@ use betterlite_core::api::responses_agentic_execution::executor::{
 use betterlite_core::api::responses_agentic_execution::{AgenticResult, LoggingView};
 use betterlite_core::api::responses_hook_policy::safety::ApiSurface;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::model_catalog_lookup::fields::text;
-use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{
-    GenericCallExecutor as Executor, GenericOutcome, GenericRequest,
+    GenericCallExecutor as Executor, GenericOutcome, GenericRequest, error::GenericError,
 };
 use bytes::Bytes;
 use futures_util::stream::{self, StreamExt as _};
 use serde_json::value::RawValue;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::entry::{self, EntryResult};
-use super::{SdkHooks, messages, routed};
-use crate::app::inference::google_sdk_call::{converted, executors::SourceStream};
-use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
-use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
-use crate::shared_stream::call::SharedSource;
-use crate::state::ServerState;
-use crate::stream_chunks::StreamItem;
-
 pub(crate) type DirectResult = Result<MessagesOutcome, MessagesCallError>;
 type Reply = Result<Box<RawValue>, GenericError>;
 type LoopResult = Result<Option<MessagesOutcome>, GenericError>;
 enum Follow<'a> {
     Routed(&'a ServerState, &'a dyn Executor, &'a GenericRequest),
-    Direct(&'a Direct<'a>),
+    Direct(&'a ServerState, &'a Direct<'a>),
 }
 struct Loop<'a> {
     port: Follow<'a>,
@@ -69,7 +66,7 @@ pub(super) async fn invoke(
     let answer = Loop { port, hooks }.run(&request.args, body).await?;
     answer.map_or(Ok(sent), routed_answer)
 }
-fn with_args(source: &GenericRequest, args: RequestMap) -> GenericRequest {
+fn with_args(source: &GenericRequest, args: Args) -> GenericRequest {
     GenericRequest {
         args,
         call_type: source.call_type.clone(),
@@ -87,7 +84,7 @@ fn routed_answer(answer: MessagesOutcome) -> Result<GenericOutcome, GenericError
     })
 }
 impl Loop<'_> {
-    async fn run(&self, args: &RequestMap, body: &Json) -> LoopResult {
+    async fn run(&self, args: &Args, body: &Json) -> LoopResult {
         let marker = args.get("_websearch_interception_converted_stream");
         let log = LoggingView {
             call_id: text(args, "litellm_call_id"),
@@ -104,10 +101,12 @@ impl Loop<'_> {
         kwargs.retain(|key, _| !named.contains(&key.as_str()));
         let options = requested_optional_params(args, None)
             .map_err(|error| plain_error(&error.to_string()))?;
+        let raw: Box<RawValue> = converted(body)?;
+        let messages: Vec<_> = converted(args.get("messages"))?;
         let call = CompletionCall {
-            response: &converted::<_, Box<RawValue>>(body)?,
+            response: &raw,
             model,
-            messages: &converted::<_, Vec<_>>(args.get("messages"))?,
+            messages: &messages,
             optional_params: &converted(options)?,
             logging: Some(log),
             stream: matches!(args.get("stream"), Some(Json::Bool(true))),
@@ -144,8 +143,8 @@ impl ContinuationExecutor for Loop<'_> {
         args.insert("max_tokens".to_owned(), converted(call.max_tokens)?);
         args.insert("stream".to_owned(), Json::Bool(call.stream));
         match &self.port {
-            Follow::Direct(port) => {
-                let next = port.attempt(self.hooks, converted(args)?);
+            Follow::Direct(state, port) => {
+                let next = port.attempt(state, self.hooks, converted(args)?);
                 let sent = next.await.map_err(|e| plain_error(&e.to_string()))?;
                 if let MessagesOutcome::Message { body, .. } = sent {
                     return Ok(converted(body)?);
@@ -163,42 +162,40 @@ impl ContinuationExecutor for Loop<'_> {
         Err(GenericError::from(plain_error("expected a Messages reply")))
     }
 }
-pub(crate) struct Direct<'a> {
-    pub(crate) state: &'a ServerState,
-    pub(crate) dispatch: &'a dyn MessagesDispatch,
-    pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
+type Log = Arc<Mutex<LoggingState>>;
+pub(crate) enum Direct<'a> {
+    Native(&'a dyn MessagesDispatch, Option<&'a Log>),
+    Agent(&'a AgentBridge<'a>),
 }
 impl Direct<'_> {
-    pub(crate) async fn call(&self, data: Object) -> DirectResult {
-        let hooks = SdkHooks::snapshot(&self.state.sdk_callbacks, &self.state.shared.proxy_logging)
+    pub(crate) async fn call(&self, state: &ServerState, data: Object) -> DirectResult {
+        let hooks = SdkHooks::snapshot(&state.sdk_callbacks, &state.shared.proxy_logging)
             .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
-        self.attempt(&hooks, data).await
+        self.attempt(state, &hooks, data).await
     }
-    async fn attempt(&self, hooks: &SdkHooks, data: Object) -> DirectResult {
+    async fn attempt(&self, state: &ServerState, hooks: &SdkHooks, data: Object) -> DirectResult {
         let request = messages::pre_call(hooks, data).await?;
-        if let (Some(log), Some(Json::Bool(stream))) = (&self.logging, request.get("stream")) {
+        let stream_flag = request.get("stream");
+        if let (Self::Native(_, Some(log)), Some(Json::Bool(stream))) = (self, stream_flag) {
             log.lock().unwrap_or_else(PoisonError::into_inner).stream = Some(*stream);
         }
-        let sent = self.invoke(hooks, request.clone()).await;
+        let sent = self.send(state, hooks, request.clone()).await;
         messages::settle(hooks, &request, sent).await
     }
-    async fn invoke(&self, hooks: &SdkHooks, mut args: RequestMap) -> DirectResult {
-        let agent = text(&args, "model").is_some_and(|model| model.starts_with("a2a/"));
-        let sent = match entry::run(hooks, self.state, &mut args, (!agent).then_some(self)).await? {
+    async fn send(&self, state: &ServerState, hooks: &SdkHooks, mut args: Args) -> DirectResult {
+        let sent = match entry::run(hooks, state, &mut args, Some(self)).await? {
             EntryResult::Returned(outcome) => return Ok(outcome),
-            EntryResult::Native(outcome) => outcome,
-            EntryResult::Prepared => {
-                let data = converted(&args).map_err(|class| class_failure(&class))?;
-                self.dispatch.dispatch(data, self.logging.clone()).await?
-            }
+            EntryResult::Sent(outcome) => match self {
+                Self::Native(..) => outcome,
+                Self::Agent(agent) => agent.send(&args).await?,
+            },
         };
         let MessagesOutcome::Message { body, hidden } = sent else {
             return Ok(sent);
         };
         let response = converted(&body).map_err(|class| class_failure(&class))?;
-        let port = Follow::Direct(self);
-        let follow = Loop { port, hooks };
-        let result = follow.run(&args, &response).await;
+        let port = Follow::Direct(state, self);
+        let result = Loop { port, hooks }.run(&args, &response).await;
         if let Some(mut reply) = result.map_err(generic_failure)? {
             *reply.hidden_mut() = hidden;
             return Ok(reply);
@@ -207,9 +204,8 @@ impl Direct<'_> {
     }
 }
 pub(crate) fn streamed(events: MessagesFakeStream) -> MessagesOutcome {
-    let items = stream::iter(events)
-        .map(|frame| Ok(StreamItem::Bytes(Bytes::from(frame))))
-        .boxed();
+    let frames = events.map(|frame| Ok(StreamItem::Bytes(Bytes::from(frame))));
+    let items = stream::iter(frames).boxed();
     let source = SharedSource {
         items,
         snapshot: None,

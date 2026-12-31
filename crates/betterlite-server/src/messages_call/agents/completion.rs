@@ -1,10 +1,11 @@
 use super::{
-    AgentRoute, Arc, JsonMap, RegisteredA2aAgent, ResponseRewriteError, ServerState, async_trait,
-    transcode,
+    AgentBridge, AgentRoute, Arc, JsonMap, RegisteredA2aAgent, RequestMap, ResponseRewriteError,
+    ServerState, transcode,
 };
 use crate::app::inference::sdk_hooks::continuation::streamed;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::shared_ports::secrets::azure::EntraTokens;
+use async_trait::async_trait;
 use betterlite_azure::credentials::source::CallableTokenProvider;
 use betterlite_core::api::messages_chat_content::{
     ChatTarget, error::ChatContentError, translate_messages,
@@ -39,7 +40,6 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use tokio::{runtime::Handle, task::JoinError};
 use url::Url;
-
 mod azure;
 mod tests;
 #[derive(Debug, thiserror::Error)]
@@ -69,7 +69,6 @@ pub(super) enum AgentError {
     #[error(transparent)]
     Stream(#[from] MessagesFakeStreamError),
 }
-
 #[derive(Deserialize)]
 struct Request {
     model: String,
@@ -123,21 +122,20 @@ impl TokenCounter for AgentRoute {
     }
 }
 pub(super) async fn complete(
-    route: &AgentRoute,
-    params: Option<&RegisteredA2aAgent>,
-    data: JsonMap,
+    bridge: &AgentBridge<'_>,
+    data: &RequestMap,
 ) -> Result<MessagesOutcome, AgentError> {
-    let request: Request = transcode(&data)?;
+    let request: Request = transcode(data)?;
     let target = ChatTarget {
         model: Some(&request.model),
         custom_llm_provider: Some("a2a"),
     };
     let mut translated =
         translate_messages(&request.messages, &target, false, &mut NoCapabilities).await?;
-    insert_system_message(&mut translated, &transcode(&data)?);
+    insert_system_message(&mut translated, &transcode(data)?);
     let messages: Vec<Message> = transcode(&translated)?;
-    let (url, headers) = environment(route, params, request.model.clone()).await?;
-    let reply = send(route, &request.model, &messages, url, headers).await?;
+    let (url, headers) = environment(bridge, request.model.clone()).await?;
+    let reply = send(bridge.route, &request.model, &messages, url, headers).await?;
     let answer = response_message(&transcode(&reply)?, None, None)?;
     if request.stream {
         return Ok(streamed(MessagesFakeStream::new(&transcode(&answer)?)?));
@@ -147,28 +145,27 @@ pub(super) async fn complete(
     Ok(MessagesOutcome::Message { body, hidden })
 }
 async fn environment(
-    route: &AgentRoute,
-    params: Option<&RegisteredA2aAgent>,
+    bridge: &AgentBridge<'_>,
     name: String,
 ) -> Result<(Url, HeaderMap), AgentError> {
-    let secrets = &route.server.shared.live_secrets;
+    let server = &bridge.route.server;
+    let entry = bridge.params.get().ok_or(A2aFailure::MissingApiBase)?;
     let resolver = Authorized {
-        agent: params.cloned().ok_or(A2aFailure::MissingApiBase)?,
-        environment: secrets.environment.lock().await.clone(),
-        server: Arc::clone(&route.server),
+        agent: entry.clone(),
+        environment: server.shared.live_secrets.environment.lock().await.clone(),
+        server: Arc::clone(server),
         provider: |tokens| Arc::new(tokens),
     };
-    let settings = Handle::current()
-        .spawn_blocking(move || {
-            let input = RegistryInput {
-                agent_name: &name,
-                api_base: None,
-                api_key: None,
-                headers: None,
-            };
-            resolve_agent_config(&input, &mut Options::new(), Some(&resolver), &resolver)
-        })
-        .await??;
+    let resolve = move || {
+        let input = RegistryInput {
+            agent_name: &name,
+            api_base: None,
+            api_key: None,
+            headers: None,
+        };
+        resolve_agent_config(&input, &mut Options::new(), Some(&resolver), &resolver)
+    };
+    let settings = Handle::current().spawn_blocking(resolve).await??;
     let url = Url::parse(&get_complete_url(settings.api_base.as_deref())?)?;
     let saved = settings.headers.unwrap_or_default();
     let headers = validate_environment(&saved, settings.api_key.as_ref());
@@ -183,16 +180,15 @@ async fn send(
 ) -> Result<A2aReply, AgentError> {
     let body = transform_request(messages, &Options::new(), &RandomIds)?;
     let client = &route.server.shared.client;
-    let upstream = client
-        .send_buffered(OutboundRequest {
-            method: Method::POST,
-            url,
-            query: Vec::new(),
-            headers,
-            body: RequestBody::Json(serde_json::to_vec(&body)?),
-            deadline: client.limits.read_timeout,
-        })
-        .await?;
+    let request = OutboundRequest {
+        method: Method::POST,
+        url,
+        query: Vec::new(),
+        headers,
+        body: RequestBody::Json(serde_json::to_vec(&body)?),
+        deadline: client.limits.read_timeout,
+    };
+    let upstream = client.send_buffered(request).await?;
     if !(200..300).contains(&upstream.status) {
         return Err(AgentError::Refused(upstream.status));
     }

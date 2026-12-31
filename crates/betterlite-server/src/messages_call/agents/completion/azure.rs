@@ -14,10 +14,8 @@ type Source<'a> = Result<Token<'a>, SourceFailure>;
 impl SecretResolver for Authorized {
     fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
         let secrets = &self.server.shared.live_secrets.lookup;
-        secrets
-            .get_secret_str(&self.environment, reference, None)
-            .ok()
-            .flatten()
+        let result = secrets.get_secret_str(&self.environment, reference, None);
+        result.ok().flatten()
     }
 }
 impl Authorized {
