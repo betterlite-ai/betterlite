@@ -1,3 +1,5 @@
+mod tests;
+
 use std::sync::{Arc, PoisonError};
 
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
@@ -46,14 +48,9 @@ impl Answer {
         times: CallTimes,
     ) -> Result<GenericOutcome, GenericError> {
         let (mut body, mut hidden) = self.fields()?;
-        let elapsed = times
-            .end
-            .signed_duration_since(times.start)
-            .num_milliseconds();
-        hidden.insert(
-            "_response_ms".to_owned(),
-            Json::Number(Number::from(elapsed)),
-        );
+        let elapsed = times.end.signed_duration_since(times.start);
+        let millis = Number::from(elapsed.num_milliseconds());
+        hidden.insert("_response_ms".to_owned(), Json::Number(millis));
         body.insert("_hidden_params".to_owned(), Json::Object(hidden));
         let mut result = Json::Object(body);
         let update = MetadataUpdate {
@@ -111,39 +108,23 @@ impl Answer {
 
 const DURATION: &str = "audio_transcription_duration";
 
-fn duration(body: &JsonObject, measured: Option<&Json>, media: &Media) -> Option<Json> {
-    if matches!(body.get("duration"), Some(Json::Number(_))) {
-        return None;
-    }
-    let usage = body.get("usage");
-    if let Some(Json::Object(fields)) = usage
-        && text_field(fields, "type") == Some("tokens")
-    {
-        return None;
-    }
-    let bytes = &media.upload.as_ref()?.file_content;
-    if let Some(seconds) = decode_audio_duration(bytes, &AudioDecodeLimits::default()) {
-        return Some(decimal_json(seconds));
-    }
-    // Never adopt a provider-supplied cost, deployment id or headers from transcript extras.
-    for (source, name) in [(measured, DURATION), (usage, "seconds")] {
-        if let Some(Json::Object(fields)) = source
-            && let Some(value @ Json::Number(_)) = fields.get(name)
-        {
-            return Some(value.clone());
-        }
-    }
-    None
-}
-
 fn transcript_fields(
     served: &ServedTranscription,
     media: &Media,
     hidden: &mut JsonObject,
 ) -> Result<JsonObject, GenericError> {
     let mut body: JsonObject = converted(&served.response)?;
-    let measured = body.shift_remove("_hidden_params");
-    if let Some(value) = duration(&body, measured.as_ref(), media) {
+    let existing = body.shift_remove("_hidden_params");
+    // The pricing service chooses token billing only when the usage includes positive counts.
+    if !matches!(body.get("duration"), Some(Json::Number(_)))
+        && let Some(file) = &media.upload
+        && let Some(seconds) =
+            decode_audio_duration(&file.file_content, &AudioDecodeLimits::default())
+    {
+        hidden.insert(DURATION.to_owned(), decimal_json(seconds));
+    } else if let Some(Json::Object(mut fields)) = existing
+        && let Some(value @ Json::Number(_)) = fields.shift_remove(DURATION)
+    {
         hidden.insert(DURATION.to_owned(), value);
     }
     if let Some(key) = &served.cache_key {
