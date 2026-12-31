@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use super::bridge::logging::Attempt;
 use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::port::NativeRequest;
 use super::{GatewayParts, bridge, projection, render};
@@ -33,12 +34,14 @@ use serde::Serialize;
 struct GatewayCall<'call> {
     parts: &'call GatewayParts,
     native: NativeRequest,
+    attempt: Option<&'call Attempt<'call>>,
 }
 
 // the hooks one call's entry runs: the route's interceptors and the deployment callbacks' pre-request and search hooks
 pub(super) struct EntryHooks<'hooks> {
     pub(super) interceptors: &'hooks [Arc<dyn MessagesInterceptor>],
     pub(super) sdk: &'hooks SdkHooks,
+    pub(super) attempt: Option<&'hooks Attempt<'hooks>>,
 }
 
 pub(super) async fn dispatch_with(
@@ -73,6 +76,7 @@ pub(super) async fn dispatch_with(
     };
     let call = GatewayCall {
         parts,
+        attempt: hooks.attempt,
         native: NativeRequest::new(parts, Arc::clone(host), logging, Arc::default()),
     };
     let dispatch_result = dispatch_outcome(&call, mcp, &context, &continuation.dispatch).await?;
@@ -159,7 +163,7 @@ async fn outcome_entry(
         MessagesNativeCallResult::Native(result) => Ok(*result),
         MessagesNativeCallResult::Chat(chat) => {
             let logging = call.native.logging.clone();
-            bridge::chat_entry(call.parts, &call.native.host, *chat, logging).await
+            bridge::chat_entry(call.parts, &call.native.host, *chat, logging, call.attempt).await
         }
         MessagesNativeCallResult::Responses(_) => {
             let error = DispatchError::NotBuilt {

@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use self::failure::chat_failure;
-use self::logging::{ChatLog, HandlerState};
+use self::logging::{Attempt, ChatLog, HandlerState, TimedChat};
 use super::chat::{ChatCallContext, GatewayChatCompletion};
 use super::chunk_source::GatewayChunkSource;
 use super::context::Editor;
@@ -48,6 +48,7 @@ pub(super) async fn chat_entry(
     host: &GatewayHost,
     call: MessagesForwardCall,
     logging: Option<Arc<Mutex<LoggingState>>>,
+    attempt: Option<&Attempt<'_>>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let (shared_chat, editor) = ports(parts)?;
     let services = editor.completion.logging;
@@ -63,8 +64,13 @@ pub(super) async fn chat_entry(
             }),
         }),
     };
-    let outcome = run_chat(parts, host, &call, &chat, &editor).await;
-    if let Some(log) = chat.context.and_then(|context| context.logging) {
+    let timed = TimedChat {
+        chat,
+        attempt,
+        provider: &call.custom_llm_provider,
+    };
+    let outcome = run_chat(parts, host, &call, &timed, &editor).await;
+    if let Some(log) = timed.chat.context.and_then(|context| context.logging) {
         log.finish();
     }
     outcome
@@ -74,12 +80,13 @@ async fn run_chat(
     parts: &GatewayParts,
     host: &GatewayHost,
     call: &MessagesForwardCall,
-    chat: &GatewayChatCompletion,
+    chat: &TimedChat<'_>,
     editor: &Editor<'_>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let failure = failure_context(parts, call);
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
     let mut borrowed = chat
+        .chat
         .context
         .as_ref()
         .and_then(|context| context.logging.as_ref())
@@ -115,7 +122,7 @@ async fn run_chat(
 async fn dispatch_chat(
     host: &GatewayHost,
     message_call: &mut MessagesChatCall<'_>,
-    deps: &MessagesChatDeps<'_, GatewayChatCompletion, Editor<'_>>,
+    deps: &MessagesChatDeps<'_, TimedChat<'_>, Editor<'_>>,
     context: &FailureContext<'_>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let mut keys = ModelCostKeys::default();

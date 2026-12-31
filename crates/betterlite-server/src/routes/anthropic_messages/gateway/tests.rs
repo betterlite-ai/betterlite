@@ -57,6 +57,7 @@ mod live_keys;
 mod logging;
 mod stream_cost_tests;
 mod vertex;
+mod wrapper;
 mod xai_failure;
 
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
@@ -456,6 +457,7 @@ async fn the_mcp_outcome_answers_the_not_built_failure() {
             service::EntryHooks {
                 interceptors: &[],
                 sdk: &hooks,
+                attempt: None,
             },
             &ExpandingMcp,
             data,

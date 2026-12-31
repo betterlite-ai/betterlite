@@ -5,6 +5,7 @@ use betterlite_core::api::summary_execution::completion::{SummaryCall, SummaryCa
 use betterlite_core::api::summary_execution::extract::{
     CompletionAnswer, CompletionChoice, ExtractionError, extract_usage,
 };
+use betterlite_logging::logging_failure::FailureTiming;
 use betterlite_logging::logging_metadata::params::metadata_from_litellm_params;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
@@ -178,9 +179,13 @@ pub(in super::super) async fn log_failure(
 ) {
     match started {
         Ok(state) => {
+            let timing = FailureTiming {
+                start_time: state.start_time,
+                end_time: logging.success.handler.clock.now(),
+            };
             let exception = call_exception(&failure.message, None, &[]);
             logging
-                .log_failure(&Arc::new(Mutex::new(state)), exception)
+                .log_failure(&Arc::new(Mutex::new(state)), exception, timing)
                 .await;
         }
         Err(error) => tracing::warn!(%error, "the failed compaction summary could not be logged"),

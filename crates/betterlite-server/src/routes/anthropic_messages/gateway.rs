@@ -59,7 +59,6 @@ mod service;
 mod standins;
 pub(crate) mod stream_logging;
 mod tests;
-use bridge::logging::message_exception;
 pub(crate) use chat::GatewayChatCompletion;
 pub(crate) use selector::{GatewayMessagesConfig, gateway_selector};
 
@@ -113,27 +112,32 @@ impl MessagesDispatch for GatewayMessagesDispatch {
         data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
-            .map_err(|error| render::plain(error.to_string()))?;
-        let request = pre_call(&hooks, data).await?;
-        let hooked = converted(&request).map_err(|class| class_failure(&class))?;
-        let entry = service::EntryHooks {
-            interceptors: self.interceptors.as_ref(),
-            sdk: &hooks,
-        };
-        let sent = service::dispatch_with(
-            &self.parts,
-            entry,
-            &policies::GatewayMcp,
-            hooked,
-            logging.clone(),
-        )
-        .await;
-        if let (Err(error), Some(state), Some(log)) = (&sent, logging, self.parts.bridge_logging())
-        {
-            log.log_failure(&state, message_exception(error)).await;
+        let mut attempt = self.parts.attempt(logging.as_ref());
+        let result = async {
+            let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
+                .map_err(|error| render::plain(error.to_string()))?;
+            let request = pre_call(&hooks, data).await?;
+            let hooked = converted(&request).map_err(|class| class_failure(&class))?;
+            let entry = service::EntryHooks {
+                interceptors: self.interceptors.as_ref(),
+                sdk: &hooks,
+                attempt: attempt.as_ref(),
+            };
+            let sent =
+                service::dispatch_with(&self.parts, entry, &policies::GatewayMcp, hooked, logging)
+                    .await;
+            if sent.is_err()
+                && let Some(record) = &mut attempt
+            {
+                record.failed_at = Some((record.log.clock)());
+            }
+            settle(&hooks, &request, sent).await
         }
-        settle(&hooks, &request, sent).await
+        .await;
+        if let (Err(error), Some(record)) = (&result, attempt) {
+            record.report(error).await;
+        }
+        result
     }
 }
 fn call_settings(config: &Config) -> CallSettings {
@@ -178,6 +182,7 @@ impl GatewayRouterMessages {
             log.map(|binding| Arc::clone(&binding.logging.state)),
             log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
         );
+        let attempt = self.parts.attempt(native.logging.as_ref());
         let result = match native
             .dispatch(&self.parts, &policies::GatewayMcp, &input)
             .await
@@ -185,16 +190,32 @@ impl GatewayRouterMessages {
             Ok(answer) => answer,
             Err(error) => {
                 let failed = context.dispatch(&error);
-                if let (Some(state), Some(wiring)) = (&native.logging, self.parts.bridge_logging())
-                {
-                    let exception = message_exception(&render::failure(failed.clone()));
-                    wiring.log_failure(state, exception).await;
+                if let Some(record) = attempt {
+                    record.report(&render::failure(failed.clone())).await;
                 }
                 return Err(failed);
             }
         };
         Ok(RouterDispatch {
             result,
+            source: Arc::new(StreamFacts { model }),
+        })
+    }
+
+    async fn chat_with(
+        &self,
+        call: MessagesForwardCall,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesCallAnswer, MessagesFailure> {
+        let model = call.model.clone();
+        let attempt = self.parts.attempt(logging.as_ref());
+        let reply =
+            bridge::chat_entry(&self.parts, &self.host, call, logging, attempt.as_ref()).await;
+        if let (Err(error), Some(record)) = (&reply, attempt) {
+            record.report(error).await;
+        }
+        Ok(MessagesCallAnswer {
+            answer: reply.map_err(chat_failure)?,
             source: Arc::new(StreamFacts { model }),
         })
     }
@@ -254,25 +275,6 @@ impl MessagesDispatcher for GatewayRouterMessages {
     }
 }
 
-impl GatewayRouterMessages {
-    async fn chat_with(
-        &self,
-        call: MessagesForwardCall,
-        logging: Option<Arc<Mutex<LoggingState>>>,
-    ) -> Result<MessagesCallAnswer, MessagesFailure> {
-        let model = call.model.clone();
-        let reply = bridge::chat_entry(&self.parts, &self.host, call, logging.clone()).await;
-        if let (Err(error), Some(state), Some(log)) = (&reply, logging, self.parts.bridge_logging())
-        {
-            log.log_failure(&state, message_exception(error)).await;
-        }
-        Ok(MessagesCallAnswer {
-            answer: reply.map_err(chat_failure)?,
-            source: Arc::new(StreamFacts { model }),
-        })
-    }
-}
-
 // the chat bridge fails with OpenAI wire types, and the router's failure table reads LiteLLM class names
 pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
     // the polyfill's own error keeps LiteLLM's class name, so the router hands it back for the route's context branch
@@ -280,7 +282,6 @@ pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
         return MessagesFailure::with_status(context.status, CONTEXT_CLASS, context.message);
     }
     let status = error.status();
-    // the class a provider error that names none gets; a status below 400 maps to no class, so it stays an APIError
     let fallback = status_class(status, "").map_or("APIError", |class| class_name(&class));
     let MessagesCallError::Call(failure) = error else {
         return MessagesFailure::with_status(status, fallback, error.to_string());

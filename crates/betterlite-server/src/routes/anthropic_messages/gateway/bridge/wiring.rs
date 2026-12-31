@@ -63,7 +63,7 @@ fn summary_target(
 }
 
 impl GatewayParts {
-    fn wire<Server>(mut self, server: &Server, rows: &Config) -> Self
+    fn wire<Server>(mut self, server: &Server, rows: &Config, clock: host::Clock) -> Self
     where
         Server: GatewayServer,
     {
@@ -83,6 +83,7 @@ impl GatewayParts {
                 let limits =
                     RelayLimits::from_settings(&state.config.sections.messages_native_stream);
                 polyfill.logging = Some(BridgeLogging {
+                    clock,
                     streams: Arc::new(StreamServices {
                         failure: Arc::clone(&failure),
                         registry: Arc::default(),
@@ -135,10 +136,15 @@ impl GatewayMessagesDispatch {
             executor: Arc::clone(&state.executor),
             calls: state.chat_calls(),
         };
-        let built =
-            parts::gateway_parts(state, rows, clock, vertex_google, vertex_credential_clock);
+        let built = parts::gateway_parts(
+            state,
+            rows,
+            Arc::clone(&clock),
+            vertex_google,
+            vertex_credential_clock,
+        );
         Self {
-            parts: Arc::new(built.wire(server, &state.config)),
+            parts: Arc::new(built.wire(server, &state.config, clock)),
             interceptors,
             callbacks: state.sdk_callbacks.clone(),
             logging: Arc::clone(&state.shared.proxy_logging),
@@ -162,8 +168,14 @@ impl GatewayRouterMessages {
             executor: Arc::clone(&seam.calls.executor),
             calls: Ok(Arc::clone(&seam.calls)),
         };
-        let built = parts::gateway_parts(state, rows, clock, google, Arc::new(SystemClock));
-        let parts = Arc::new(built.wire(state, seam.config));
+        let built = parts::gateway_parts(
+            state,
+            rows,
+            Arc::clone(&clock),
+            google,
+            Arc::new(SystemClock),
+        );
+        let parts = Arc::new(built.wire(state, seam.config, clock));
         let host = parts.host.clone()?;
         Ok(Self { parts, host })
     }

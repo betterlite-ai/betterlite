@@ -1,13 +1,20 @@
 use std::mem;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::super::GatewayParts;
+use super::super::chat::{GatewayChatCompletion, GatewayChatError};
+use super::super::chunk_source::GatewayChunkSource;
+use async_trait::async_trait;
+use betterlite_core::api::messages_chat_call::records::CompletionArguments;
+use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
+use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
-use betterlite_logging::logging_failure::FailureReport;
+use betterlite_logging::logging_failure::{FailureReport, FailureTiming};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_redact::secret::Redactor;
 use betterlite_router_ports::call_ports::messages_call::CONTEXT_CLASS;
+use chrono::{DateTime, FixedOffset};
 use uuid::Uuid;
 
 use super::super::host::{self, GatewayHost};
@@ -18,6 +25,7 @@ use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::messages_call::MessagesCallError;
 
 pub(in super::super) struct BridgeLogging {
+    pub(in super::super) clock: host::Clock,
     pub(in super::super) streams: Arc<StreamServices>,
     pub(in super::super) success: SuccessExit,
     // the wrapper's except branch: a failed call logs on the request's state, a failed summary on its own
@@ -33,12 +41,13 @@ impl BridgeLogging {
         &self,
         state: &Arc<Mutex<LoggingState>>,
         exception: ExceptionFacts,
+        timing: FailureTiming,
     ) {
         let report = FailureReport {
             exception: Arc::new(exception),
             traceback: String::new(),
-            start_time: None,
-            end_time: Some(self.success.handler.clock.now()),
+            start_time: Some(timing.start_time),
+            end_time: Some(timing.end_time),
         };
         self.failure.log_call(state, report).await;
     }
@@ -129,5 +138,91 @@ impl GatewayParts {
             .as_ref()
             .ok()
             .and_then(|polyfill| polyfill.logging.as_ref())
+    }
+}
+
+pub(in super::super) struct Attempt<'call> {
+    pub(in super::super) log: &'call BridgeLogging,
+    state: Arc<Mutex<LoggingState>>,
+    started: DateTime<FixedOffset>,
+    inner: OnceLock<(DateTime<FixedOffset>, String)>,
+    pub(in super::super) failed_at: Option<DateTime<FixedOffset>>,
+}
+
+impl GatewayParts {
+    pub(in super::super) fn attempt(
+        &self,
+        state: Option<&Arc<Mutex<LoggingState>>>,
+    ) -> Option<Attempt<'_>> {
+        let log = self.bridge_logging()?;
+        let shared = Arc::clone(state?);
+        Some(Attempt {
+            log,
+            state: shared,
+            started: (log.clock)(),
+            inner: OnceLock::new(),
+            failed_at: None,
+        })
+    }
+}
+
+impl Attempt<'_> {
+    pub(in super::super) async fn report(&self, error: &MessagesCallError) {
+        let end_time = self.failed_at.unwrap_or_else(|| (self.log.clock)());
+        let mut exception = message_exception(error);
+        let start_time = if let Some((started, provider)) = self.inner.get() {
+            exception.llm_provider = Some(provider.clone());
+            *started
+        } else {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            exception
+                .llm_provider
+                .clone_from(&state.custom_llm_provider);
+            self.started
+        };
+        if exception.class_name == "RateLimitError" {
+            exception.category = Some("vendor_rate_limit".to_owned());
+        }
+        let timing = FailureTiming {
+            start_time,
+            end_time,
+        };
+        self.log.log_failure(&self.state, exception, timing).await;
+    }
+}
+
+// Context preparation can run a separate summary before the inner completion starts.
+pub(super) struct TimedChat<'call> {
+    pub(super) chat: GatewayChatCompletion,
+    pub(super) attempt: Option<&'call Attempt<'call>>,
+    pub(super) provider: &'call str,
+}
+
+impl TimedChat<'_> {
+    fn begin(&self) {
+        if let Some(attempt) = self.attempt {
+            attempt
+                .inner
+                .get_or_init(|| ((attempt.log.clock)(), self.provider.to_owned()));
+        }
+    }
+}
+
+#[async_trait]
+impl ChatCompletion for TimedChat<'_> {
+    type Source = GatewayChunkSource;
+    type Error = GatewayChatError;
+
+    async fn complete(
+        &self,
+        arguments: &CompletionArguments,
+    ) -> Result<ResponseRecord, Self::Error> {
+        self.begin();
+        self.chat.complete(arguments).await
+    }
+
+    async fn stream(&self, arguments: &CompletionArguments) -> Result<Self::Source, Self::Error> {
+        self.begin();
+        self.chat.stream(arguments).await
     }
 }
