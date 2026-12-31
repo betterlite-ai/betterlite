@@ -78,6 +78,11 @@ fn token_only_deployment() -> Deployment {
 
 fn row_options() -> RowOptions {
     RowOptions {
+        allowed_openai_params: None,
+        default_headers: Some(support::headers(&[
+            ("x-default", "default"),
+            ("x-row", "default"),
+        ])),
         dimensions: None,
         encoding_format: None,
         user: None,
@@ -115,15 +120,13 @@ async fn deployed_embedding(body: &str, row: RowOptions) -> (PreparedChat, Strin
 }
 
 fn sent_header<'chat>(chat: &'chat PreparedChat, name: &str) -> Option<&'chat str> {
-    chat.http
-        .headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
+    let value = chat.http.headers.get(name)?;
+    value.to_str().ok()
 }
 
 #[tokio::test]
 async fn a_token_only_deployment_sends_its_token_version_and_both_header_maps() {
-    let body = r#"{"input":"a","default_headers":{"x-default":"1"}}"#;
+    let body = r#"{"input":"a","default_headers":{"authorization":"Bearer hidden-token"}}"#;
     let (chat, printed) = deployed_embedding(body, row_options()).await;
     assert_eq!(
         chat.http.url.as_str(),
@@ -137,7 +140,8 @@ async fn a_token_only_deployment_sends_its_token_version_and_both_header_maps() 
     assert_eq!(sent_header(&chat, "x-row"), Some("base"));
     assert_eq!(sent_header(&chat, "x-deployment"), Some("1"));
     assert_eq!(sent_header(&chat, "x-api-key"), Some("row-secret"));
-    assert_eq!(sent_header(&chat, "x-default"), None);
+    assert_eq!(sent_header(&chat, "x-default"), Some("default"));
+    assert!(!printed.contains("hidden-token"), "{printed}");
     let sent = support::parse(&chat.http.body);
     assert_eq!(support::at(&sent, "default_headers"), None);
     assert_eq!(support::at(&sent, "extra_headers"), None);

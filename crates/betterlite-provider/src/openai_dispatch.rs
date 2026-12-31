@@ -272,7 +272,8 @@ fn embedding_request(
     embedding: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
-    let headers = passthrough_headers(&embedding.request.passthrough).map_err(supplied_error)?;
+    let headers = passthrough_headers(&embedding.request.passthrough, None, [None, None])
+        .map_err(supplied_error)?;
     let body = EmbeddingBody {
         model: &embedding.model,
         request: &embedding.request,
@@ -283,7 +284,7 @@ fn embedding_request(
             .get("encoding_format")
             .and_then(|value| value.as_str()),
         configured_format: None,
-        headers: headers.as_ref(),
+        headers: Some(&headers),
         client_model: embedding.request.model.clone(),
     };
     embedding_prepared(deployment, body)

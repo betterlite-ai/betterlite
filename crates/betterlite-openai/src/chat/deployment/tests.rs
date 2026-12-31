@@ -532,32 +532,39 @@ fn merged_request_carries_the_deployment_oauth_flag(
     assert_eq!(written, expected);
 }
 
+fn renamed(
+    catalog: &ModelCatalog,
+    entry: &str,
+    custom: Option<&str>,
+    policies: &ProviderPolicies,
+) -> (String, String) {
+    let names = BTreeSet::new();
+    let environment = BTreeMap::new();
+    let context = ResolutionContext {
+        catalog,
+        known_model_names: &names,
+        custom_providers: &names,
+        environment: &environment,
+        registry: JSONProviderRegistry::default(),
+        policies: policies.clone(),
+        globals: GlobalCredentials::default(),
+    };
+    let defaults = OpenAiDefaults::default();
+    let resolved =
+        ChatDeployment::resolve_with(&deployment(entry), &defaults, custom, &context).unwrap();
+    let Provider::Unsupported { model } = resolved.provider else {
+        panic!("{entry} has no OpenAI identity");
+    };
+    (model, resolved.api_base)
+}
+
 // main.py dispatches on the renamed provider, so the stored model carries the slug get_llm_provider returned
 #[test]
 fn model_set_renames() {
     let catalog = BundledCatalog::default().get();
     let mut sets = ModelSets::default();
     sets.add_known_models(&catalog);
-    let names = BTreeSet::new();
-    let environment = BTreeMap::new();
-    let observe = |entry: &str, custom: Option<&str>, policies: &ProviderPolicies| {
-        let context = ResolutionContext {
-            catalog: &catalog,
-            known_model_names: &names,
-            custom_providers: &names,
-            environment: &environment,
-            registry: JSONProviderRegistry::default(),
-            policies: policies.clone(),
-            globals: GlobalCredentials::default(),
-        };
-        let defaults = OpenAiDefaults::default();
-        let resolved =
-            ChatDeployment::resolve_with(&deployment(entry), &defaults, custom, &context).unwrap();
-        let Provider::Unsupported { model } = resolved.provider else {
-            panic!("{entry} has no OpenAI identity");
-        };
-        (model, resolved.api_base)
-    };
+    let observe = |entry, custom, policies| renamed(&catalog, entry, custom, policies);
     let filled = ProviderPolicies::from(Arc::new(sets));
     let empty = ProviderPolicies::default();
     let base = "https://res.openai.azure.com/";

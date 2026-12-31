@@ -53,9 +53,17 @@ pub struct RowOptions {
     pub encoding_format: Option<String>,
     #[serde(skip)]
     pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_openai_params: Option<Vec<String>>,
+    #[serde(skip_serializing)]
+    pub default_headers: Option<Headers>,
+    #[serde(skip_serializing)]
     pub headers: Option<Headers>,
+    #[serde(skip_serializing)]
     pub extra_headers: Option<Headers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub api_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub extra_body: Option<Json>,
     #[serde(skip)]
     pub azure_ad_token: Option<SecretString>,
@@ -65,17 +73,16 @@ pub struct RowOptions {
 #[derive(Default)]
 pub struct Transport {
     pub token: Option<SecretString>,
-    pub headers: Option<Headers>,
-    pub extra_headers: Option<Headers>,
+    pub headers: Headers,
 }
 
 impl Transport {
     // main.py hands the OpenAI SDK the headers with extra_headers merged over them, which replace the SDK's own
-    pub fn apply(&self, mut prepared: PreparedRequest) -> Result<PreparedRequest, OperationError> {
+    pub fn apply(self, mut prepared: PreparedRequest) -> Result<PreparedRequest, OperationError> {
         if let PreparedRequest::Embedding(chat) = &mut prepared {
-            let mut merged = self.headers.clone().unwrap_or_default();
-            merged.extend(self.extra_headers.clone().unwrap_or_default());
-            insert_headers(&mut chat.http.headers, Some(&merged))?;
+            insert_headers(&mut chat.http.headers, Some(&self.headers))?;
+        } else if let PreparedRequest::HostedPlatform(hosted) = &mut prepared {
+            insert_headers(&mut hosted.chat.http.headers, Some(&self.headers))?;
         }
         Ok(prepared)
     }
@@ -85,39 +92,29 @@ pub fn merged_request(
     request: &EmbeddingRequest,
     row: RowOptions,
 ) -> Result<(EmbeddingRequest, Transport), OperationError> {
-    let spread = serde_json::to_value(&row).map_err(|source| OperationError::Encode { source })?;
     let mut merged = request.clone();
-    let token = merged.passthrough.shift_remove("azure_ad_token");
-    let given: Option<String> = token.map(convert).transpose()?.flatten();
     fill_typed(&mut merged, &row)?;
-    for (name, value) in spread.as_object().into_iter().flatten() {
-        // a null in the call takes the row's value, as an absent one does
-        let unset = merged
-            .passthrough
-            .get(name)
-            .cloned()
-            .unwrap_or_default()
-            .is_null();
-        if unset && !value.is_null() {
-            merged.passthrough.insert(name.clone(), value.clone());
+    let spread: IndexMap<String, _> = convert(&row)?;
+    let fields = &mut merged.passthrough;
+    for (name, value) in spread {
+        if fields.get(&name).is_none_or(|current| current.is_null()) {
+            fields.insert(name, value);
         }
     }
-    // the chat route's count and byte caps hold for the two maps together
-    passthrough_headers(&merged.passthrough).map_err(supplied_error)?;
-    let mut maps = [None, None];
-    for (map, name) in maps.iter_mut().zip(["headers", "extra_headers"]) {
-        let single: IndexMap<String, _> = merged
-            .passthrough
-            .shift_remove_entry(name)
-            .into_iter()
-            .collect();
-        *map = passthrough_headers(&single).map_err(supplied_error)?;
+    let token = fields.shift_remove("azure_ad_token");
+    let given: Option<String> = token.map(convert).transpose()?.flatten();
+    let headers = passthrough_headers(
+        fields,
+        row.default_headers,
+        [row.headers, row.extra_headers],
+    )
+    .map_err(supplied_error)?;
+    for key in ["headers", "extra_headers", "default_headers"] {
+        fields.shift_remove(key);
     }
-    let [headers, extra_headers] = maps;
     let transport = Transport {
         token: given.map(SecretString::from).or(row.azure_ad_token),
         headers,
-        extra_headers,
     };
     Ok((merged, transport))
 }
@@ -240,7 +237,7 @@ fn configured_format(
 fn sent_request(
     request: &EmbeddingRequest,
     provider: &str,
-    mut returned: Params,
+    returned: Params,
 ) -> Result<EmbeddingRequest, OperationError> {
     let transport: &[&str] = if provider == "azure" {
         &AZURE_TRANSPORT

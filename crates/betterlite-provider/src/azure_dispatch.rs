@@ -95,8 +95,10 @@ pub async fn prepare_with_deployment(
     if let call::Request::Embedding(embedding) = &mut call {
         let given = &mut embedding.credentials;
         given.azure_ad_token = given.azure_ad_token.take().or(transport.token);
-        given.headers = given.headers.take().or(transport.headers);
-        given.extra_headers = given.extra_headers.take().or(transport.extra_headers);
+        given
+            .headers
+            .get_or_insert_default()
+            .extend(transport.headers);
     }
     let composition = azure.call_composition(&call).await?;
     let mut sent = prepared(&composition, call)?;

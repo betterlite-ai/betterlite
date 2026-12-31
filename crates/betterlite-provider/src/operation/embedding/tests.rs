@@ -9,7 +9,6 @@ use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
 use betterlite_openai::openai_base_config::Headers;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
-use serde_json::json;
 use url::Url;
 
 use super::{RowOptions, checked_request, merged_request};
@@ -143,7 +142,7 @@ fn provider_kwargs_and_the_header_maps_stay_while_null_and_litellm_kwargs_leave(
     let sent = checked_request(&given, "openai", &deployment(NEWER)).unwrap();
     assert_eq!(
         sent.passthrough.get("extra_body"),
-        Some(&json!({"custom": 1}))
+        Some(&serde_json::from_str(r#"{"custom":1}"#).unwrap())
     );
     assert!(sent.passthrough.contains_key("headers"));
     assert!(sent.passthrough.contains_key("extra_headers"));
@@ -173,8 +172,10 @@ fn extra_body_stays_whole_without_its_model_or_foreign_provider_kwargs(#[case] p
         r#"{"input":"a","dimensions":8,"vertex_project":"p","aws_region_name":"r","custom":true,"extra_body":{"model":"other","api_base":"https://elsewhere.test","nested":{"deep":1}}}"#,
     );
     let sent = checked_request(&given, provider, &deployment(NEWER)).unwrap();
-    let expected =
-        json!({"api_base": "https://elsewhere.test", "nested": {"deep": 1}, "custom": true});
+    let expected = serde_json::from_str(
+        r#"{"api_base":"https://elsewhere.test","nested":{"deep":1},"custom":true}"#,
+    )
+    .unwrap();
     assert_eq!(sent.passthrough.get("extra_body"), Some(&expected));
     assert_eq!(sent.passthrough.len(), 1);
     assert_eq!(sent.dimensions, Some(8));
@@ -183,6 +184,8 @@ fn extra_body_stays_whole_without_its_model_or_foreign_provider_kwargs(#[case] p
 
 fn row() -> RowOptions {
     RowOptions {
+        default_headers: None,
+        allowed_openai_params: None,
         dimensions: Some(8),
         encoding_format: Some(String::from("base64")),
         user: Some(String::from("row-user")),
@@ -197,24 +200,6 @@ fn row() -> RowOptions {
     }
 }
 
-// a row with no options, built field by field so each test sets only the one it checks
-fn bare() -> RowOptions {
-    RowOptions {
-        dimensions: None,
-        encoding_format: None,
-        user: None,
-        headers: None,
-        extra_headers: None,
-        api_version: None,
-        extra_body: None,
-        azure_ad_token: None,
-    }
-}
-
-fn header_map(name: &str, value: &str) -> Option<Headers> {
-    Some(Headers::from([(name.to_owned(), value.to_owned())]))
-}
-
 #[test]
 fn the_row_fills_what_the_call_left_out() {
     let (merged, transport) =
@@ -224,15 +209,23 @@ fn the_row_fills_what_the_call_left_out() {
     assert_eq!(merged.user.as_deref(), Some("row-user"));
     assert_eq!(
         merged.passthrough.get("extra_body"),
-        Some(&json!({"custom": 1}))
+        Some(&serde_json::from_str(r#"{"custom":1}"#).unwrap())
     );
     assert!(!merged.passthrough.contains_key("headers"));
     assert!(!merged.passthrough.contains_key("extra_headers"));
-    assert_eq!(transport.headers, header_map("x-row", "1"));
-    assert_eq!(transport.extra_headers, header_map("x-extra", "1"));
     assert_eq!(
-        merged.passthrough.get("api_version"),
-        Some(&json!("2024-02-01"))
+        transport.headers,
+        Headers::from([
+            (String::from("x-row"), String::from("1")),
+            (String::from("x-extra"), String::from("1"))
+        ])
+    );
+    assert_eq!(
+        merged
+            .passthrough
+            .get("api_version")
+            .and_then(|value| value.as_str()),
+        Some("2024-02-01")
     );
     assert_eq!(
         transport.token.as_ref().map(ExposeSecret::expose_secret),
@@ -244,21 +237,28 @@ fn the_row_fills_what_the_call_left_out() {
 #[test]
 fn no_request_debug_text_carries_a_deployment_or_caller_credential() {
     let mut options = row();
-    options.extra_headers = header_map("x-api-key", "row-secret");
-    let body = r#"{"input":"a","headers":{"authorization":"Bearer caller-secret"}}"#;
+    options.extra_headers = Some(Headers::from([(
+        String::from("x-api-key"),
+        String::from("row-secret"),
+    )]));
+    let body = r#"{"input":"a","headers":{"authorization":"Bearer caller-secret"},"default_headers":{"authorization":"Bearer default-secret"}}"#;
     let (merged, transport) = merged_request(&request(body), options).unwrap();
     let checked = checked_request(&merged, "openai", &deployment(NEWER)).unwrap();
     let printed = format!("{merged:?} {checked:?}");
+    assert!(!printed.contains("default-secret"), "{printed}");
+    assert!(!merged.passthrough.contains_key("default_headers"));
     assert!(!printed.contains("row-secret"), "{printed}");
     assert!(!printed.contains("caller-secret"), "{printed}");
     assert!(!printed.contains("row-token"), "{printed}");
     assert_eq!(
         transport.headers,
-        header_map("authorization", "Bearer caller-secret")
-    );
-    assert_eq!(
-        transport.extra_headers,
-        header_map("x-api-key", "row-secret")
+        Headers::from([
+            (
+                String::from("authorization"),
+                String::from("Bearer caller-secret")
+            ),
+            (String::from("x-api-key"), String::from("row-secret"))
+        ])
     );
 }
 
@@ -272,8 +272,7 @@ fn header_maps_over_the_chat_caps_together_are_refused(#[case] count: usize, #[c
         .map(|index| format!(r#""x-{index}":"{value}""#))
         .collect();
     let body = format!(r#"{{"input":"a","headers":{{{}}}}}"#, entries.join(","));
-    let mut options = bare();
-    options.extra_headers = header_map("x-row", "1");
+    let options = serde_json::from_str(r#"{"extra_headers":{"x-row":"1"}}"#).unwrap();
     let Err(OperationError::Parameters {
         source: ParameterError::Encode { .. },
     }) = merged_request(&request(&body), options)
@@ -284,14 +283,13 @@ fn header_maps_over_the_chat_caps_together_are_refused(#[case] count: usize, #[c
 
 #[test]
 fn header_maps_inside_the_caps_are_kept() {
-    let entries: Vec<String> = (0..1023)
+    let entries: Vec<String> = (0..1023_usize)
         .map(|index| format!(r#""x-{index}":"v""#))
         .collect();
     let body = format!(r#"{{"input":"a","headers":{{{}}}}}"#, entries.join(","));
-    let mut options = bare();
-    options.extra_headers = header_map("x-row", "1");
+    let options = serde_json::from_str(r#"{"extra_headers":{"x-row":"1"}}"#).unwrap();
     let (_merged, transport) = merged_request(&request(&body), options).unwrap();
-    assert_eq!(transport.headers.unwrap_or_default().len(), 1023);
+    assert_eq!(transport.headers.len(), 1024);
 }
 
 #[test]
@@ -302,14 +300,22 @@ fn the_calls_own_values_win_and_its_token_leaves_the_request() {
     assert_eq!(merged.user.as_deref(), Some("call-user"));
     assert_eq!(
         merged.passthrough.get("extra_body"),
-        Some(&json!({"other": 2}))
+        Some(&serde_json::from_str(r#"{"other":2}"#).unwrap())
     );
     assert_eq!(merged.encoding_format, Some(EncodingFormat::Float));
-    assert_eq!(transport.extra_headers, header_map("x-call", "2"));
-    assert_eq!(transport.headers, header_map("x-row", "1"));
     assert_eq!(
-        merged.passthrough.get("api_version"),
-        Some(&json!("2025-01-01"))
+        transport.headers,
+        Headers::from([
+            (String::from("x-call"), String::from("2")),
+            (String::from("x-row"), String::from("1"))
+        ])
+    );
+    assert_eq!(
+        merged
+            .passthrough
+            .get("api_version")
+            .and_then(|value| value.as_str()),
+        Some("2025-01-01")
     );
     assert!(!merged.passthrough.contains_key("azure_ad_token"));
     assert!(!format!("{merged:?}").contains("call-token"));
@@ -329,13 +335,15 @@ fn a_row_format_outside_float_and_base64_travels_as_text(
     #[case] provider: &str,
     #[case] kept: bool,
 ) {
-    let mut options = bare();
-    options.encoding_format = Some(format.to_owned());
+    let options = serde_json::from_str(&format!(r#"{{"encoding_format":"{format}"}}"#)).unwrap();
     let (merged, transport) = merged_request(&request(r#"{"input":"a"}"#), options).unwrap();
     assert_eq!(merged.encoding_format, None);
     assert_eq!(
-        merged.passthrough.get("encoding_format"),
-        Some(&json!(format))
+        merged
+            .passthrough
+            .get("encoding_format")
+            .and_then(|value| value.as_str()),
+        Some(format)
     );
     assert!(transport.token.is_none());
     let sent = checked_request(&merged, provider, &deployment(NEWER)).unwrap();
@@ -346,8 +354,7 @@ fn a_row_format_outside_float_and_base64_travels_as_text(
 #[case::the_call_names_a_format(r#"{"input":"a","encoding_format":"float"}"#, "none")]
 #[case::the_row_names_a_typed_one(r#"{"input":"a"}"#, "base64")]
 fn no_format_text_is_carried_beside_a_typed_format(#[case] body: &str, #[case] format: &str) {
-    let mut options = bare();
-    options.encoding_format = Some(format.to_owned());
+    let options = serde_json::from_str(&format!(r#"{{"encoding_format":"{format}"}}"#)).unwrap();
     let (merged, _) = merged_request(&request(body), options).unwrap();
     assert!(merged.encoding_format.is_some());
     assert!(!merged.passthrough.contains_key("encoding_format"));
@@ -356,10 +363,9 @@ fn no_format_text_is_carried_beside_a_typed_format(#[case] body: &str, #[case] f
 // the config reads dimensions as a signed 64-bit integer, so a value the request cannot hold fails the call by name
 #[rstest]
 #[case::negative(-1)]
-#[case::past_u32(4_294_967_296)]
+#[case::past_u32(0x0001_0000_0000)]
 fn row_dimensions_outside_u32_fail_by_name(#[case] value: i64) {
-    let mut options = bare();
-    options.dimensions = Some(value);
+    let options = serde_json::from_str(&format!(r#"{{"dimensions":{value}}}"#)).unwrap();
     let Err(OperationError::Parameters {
         source: ParameterError::Encode { source },
     }) = merged_request(&request(r#"{"input":"a"}"#), options)
@@ -372,16 +378,15 @@ fn row_dimensions_outside_u32_fail_by_name(#[case] value: i64) {
 // router.py spreads the call over the row first, so a row value the call replaced is never read
 #[test]
 fn a_calls_dimensions_replace_an_out_of_range_row_value() {
-    let mut options = bare();
-    options.dimensions = Some(-1);
+    let options = serde_json::from_str(r#"{"dimensions":-1}"#).unwrap();
     let (merged, _) = merged_request(&request(r#"{"input":"a","dimensions":8}"#), options).unwrap();
     assert_eq!(merged.dimensions, Some(8));
 }
 
 #[test]
 fn row_dimensions_at_the_u32_bounds_are_kept() {
-    let mut options = bare();
-    options.dimensions = Some(4_294_967_295);
+    let options =
+        serde_json::from_str(&format!(r#"{{"dimensions":{}}}"#, i64::from(u32::MAX))).unwrap();
     let (merged, _) = merged_request(&request(r#"{"input":"a"}"#), options).unwrap();
     assert_eq!(merged.dimensions, Some(u32::MAX));
 }
@@ -392,4 +397,17 @@ fn a_token_that_is_not_text_is_refused() {
     let Err(_refused) = merged_request(&given, RowOptions::default()) else {
         panic!("a token that is not text is refused");
     };
+}
+
+#[test]
+fn the_row_allowlist_yields_to_an_explicit_empty_call_list() {
+    let mut options = row();
+    options.allowed_openai_params = Some(vec![String::from("dimensions")]);
+    let (merged, _) = merged_request(&request(r#"{"input":"a"}"#), options.clone()).unwrap();
+    let sent = checked_request(&merged, "openai", &deployment(OLDER)).unwrap();
+    assert_eq!(sent.dimensions, Some(8));
+    assert!(!sent.passthrough.contains_key("allowed_openai_params"));
+    let empty = request(r#"{"input":"a","allowed_openai_params":[]}"#);
+    let (overridden, _) = merged_request(&empty, options).unwrap();
+    checked_request(&overridden, "openai", &deployment(OLDER)).unwrap_err();
 }

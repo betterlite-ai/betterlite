@@ -75,10 +75,9 @@ pub struct EmbeddingOperation {
 
 // an adapter outside the parameter check still finds the caller's header maps in the passthrough, so Debug names only its keys
 impl fmt::Debug for EmbeddingOperation {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let names: Vec<&String> = self.request.passthrough.keys().collect();
-        formatter
-            .debug_struct("EmbeddingOperation")
+        f.debug_struct("EmbeddingOperation")
             .field("model", &self.model)
             .field("passthrough", &names)
             .finish_non_exhaustive()

@@ -170,17 +170,21 @@ impl ChatRequest {
     }
 }
 
-// An embedding body carries the same two maps, so it reads them through the chat request's own merge and limits.
+// A call replaces each map independently before extra_headers wins over headers and the client defaults.
 pub fn passthrough_headers(
     passthrough: &IndexMap<String, Value>,
-) -> Result<Option<Headers>, serde_json::Error> {
-    let mut carrier: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#)?;
-    for name in ["headers", "extra_headers"] {
-        if let Some(value) = passthrough.get(name) {
-            carrier.passthrough.insert(name.to_owned(), value.clone());
+    defaults: Option<Headers>,
+    maps: [Option<Headers>; 2],
+) -> Result<Headers, serde_json::Error> {
+    let mut merged: HeaderEntries = defaults.unwrap_or_default().into_iter().collect();
+    for (name, fallback) in ["headers", "extra_headers"].into_iter().zip(maps) {
+        match passthrough.get(name) {
+            None | Some(Value::Null) => merged.extend(fallback.unwrap_or_default()),
+            Some(value) => merged.extend(HeaderEntries::deserialize(value)?),
         }
     }
-    carrier.supplied_headers()
+    validate_supplied(&merged)?;
+    Ok(merged.into_iter().collect())
 }
 
 #[must_use]

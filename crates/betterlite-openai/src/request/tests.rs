@@ -459,7 +459,7 @@ fn an_embedding_passthrough_merges_both_maps_and_the_extra_map_wins() {
     let passthrough = embedding_passthrough(
         r#"{"headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","x-extra":"2"},"custom":3}"#,
     );
-    let headers = super::passthrough_headers(&passthrough).unwrap().unwrap();
+    let headers = super::passthrough_headers(&passthrough, None, [None, None]).unwrap();
     assert_eq!(headers.get("x-shared").map(String::as_str), Some("extra"));
     assert_eq!(headers.get("x-base").map(String::as_str), Some("1"));
     assert_eq!(headers.get("x-extra").map(String::as_str), Some("2"));
@@ -471,7 +471,11 @@ fn an_embedding_passthrough_merges_both_maps_and_the_extra_map_wins() {
 #[case::both_null(r#"{"headers":null,"extra_headers":null}"#)]
 fn an_embedding_passthrough_without_maps_has_no_headers(#[case] body: &str) {
     let passthrough = embedding_passthrough(body);
-    assert_eq!(super::passthrough_headers(&passthrough).unwrap(), None);
+    assert!(
+        super::passthrough_headers(&passthrough, None, [None, None])
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[rstest]
@@ -479,7 +483,7 @@ fn an_embedding_passthrough_without_maps_has_no_headers(#[case] body: &str) {
 #[case::not_a_map(r#"{"headers":"x"}"#)]
 fn an_embedding_passthrough_refuses_malformed_maps(#[case] body: &str) {
     let passthrough = embedding_passthrough(body);
-    super::passthrough_headers(&passthrough).unwrap_err();
+    super::passthrough_headers(&passthrough, None, [None, None]).unwrap_err();
 }
 
 #[test]
@@ -492,5 +496,5 @@ fn an_embedding_passthrough_keeps_the_chat_size_limit() {
         String::from("extra_headers"),
         serde_json::to_value(entries).unwrap(),
     );
-    super::passthrough_headers(&passthrough).unwrap_err();
+    super::passthrough_headers(&passthrough, None, [None, None]).unwrap_err();
 }

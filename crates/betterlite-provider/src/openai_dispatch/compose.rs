@@ -197,18 +197,7 @@ pub(crate) fn embedding_prepared(
     for name in NEVER_SENT {
         fields.shift_remove(name);
     }
-    // the explicit argument wins, then the body's value, then the configured default; a none sentinel drops the field
-    let requested = present_text(body.explicit_format)
-        .map(str::to_owned)
-        .or_else(|| {
-            body.request
-                .encoding_format
-                .map(encoding_text)
-                .map(str::to_owned)
-        })
-        .or_else(|| body.configured_format.map(str::to_owned))
-        .filter(|format| format.trim().to_lowercase() != NONE_FORMAT);
-    match requested {
+    match requested_encoding_format(&body) {
         Some(format) => {
             fields.insert(String::from("encoding_format"), JsonValue::Text(format));
         }
@@ -239,6 +228,14 @@ pub(crate) fn embedding_prepared(
         retry: TransformRetry::DISABLED,
         client_model: body.client_model,
     })))
+}
+
+fn requested_encoding_format(body: &EmbeddingBody<'_>) -> Option<String> {
+    present_text(body.explicit_format)
+        .or_else(|| body.request.encoding_format.map(encoding_text))
+        .or(body.configured_format)
+        .filter(|format| !format.trim().eq_ignore_ascii_case(NONE_FORMAT))
+        .map(str::to_owned)
 }
 
 const fn encoding_text(format: EncodingFormat) -> &'static str {
