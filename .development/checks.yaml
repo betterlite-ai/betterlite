@@ -154,6 +154,13 @@ base:
             if ((${#flags[@]} == 0)); then echo "the change edits only oracle cases"; exit 0; fi
           fi
         fi
+        # a pull request skips betterlite-server, whose build takes over an hour there; the queue and main push lint it (Max, 12-31: CI in minutes, force merge)
+        if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+          kept=()
+          for ((i = 0; i < ${#flags[@]}; i += 2)); do [[ ${flags[i + 1]} == betterlite-server ]] || kept+=("${flags[i]}" "${flags[i + 1]}"); done
+          flags=("${kept[@]}")
+          if ((${#flags[@]} == 0)); then echo "the change edits only betterlite-server, which the queue and main push lint"; exit 0; fi
+        fi
         if [[ -n ${GATE_LINT_ROOT:-} ]]; then exec bash .development/flow/lint-lane.sh "${flags[@]}"; fi
         if [[ -d target/lint-cache && ${GITHUB_ACTIONS} == true ]]; then bash .github/scripts/lint-cache.sh restore "${flags[@]}" || exit 1; fi
         cargo clippy --keep-going --all-targets --locked "${flags[@]}" -- -D warnings

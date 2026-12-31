@@ -3,6 +3,7 @@ use self::sdk::Session;
 use crate::api::response_tail::logging_view;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::vector_management_read::caller::CallerView;
+use crate::app::inference::user_router::video::video_ports;
 use crate::app::inference::video_runtime::deployment::selected;
 use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError, VideoSession};
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
@@ -232,17 +233,14 @@ impl Call<'_> {
         mut args: VideoCallArgs,
         logging: LoggingState,
     ) -> Result<VideoReply, DispatchError> {
-        args.fields.insert(
-            "litellm_logging_obj".to_owned(),
-            JsonValue::String(logging.litellm_call_id.clone()),
-        );
+        let id = JsonValue::String(logging.litellm_call_id.clone());
+        args.fields.insert("litellm_logging_obj".to_owned(), id);
         let session = Arc::new(Session {
             server: Arc::clone(&self.routes.server),
             logging: Arc::new(Mutex::new(logging)),
             deployment: None,
             filename: args.uploads.first().map(|file| file.filename.clone()),
         });
-        let team = team_id(self.key);
         let routing = self.source.map(|runtime| {
             let sdk = VideoSession::Edits(Arc::<Session>::clone(&session));
             Routing {
@@ -254,8 +252,9 @@ impl Call<'_> {
             args,
             direct: session,
             routing,
+            users: video_ports(&self.routes.server, self.key),
             user_model: None,
-            team: team.map(str::to_owned),
+            team: team_id(self.key).map(str::to_owned),
             admin: auth_is_proxy_admin(self.key),
         };
         let context = CallContext::start(CallInputs {

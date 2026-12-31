@@ -36,6 +36,7 @@ use crate::api::video_content_remix_routes::tests::{
 use crate::api::video_content_remix_routes::{Resolver, Routes, Startup};
 use crate::app::callbacks::start;
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::user_router::video::video_ports;
 use crate::app::tests::started_state;
 use crate::guardrails::pre_call_hook::record_evaluations;
 use crate::management_effects::wrapper::default_management_auth;
@@ -295,11 +296,12 @@ fn recording_app(recorder: &Arc<Recorder>) -> Router {
         ready: OnceCell::new(),
         build: Box::new(move |state| {
             let calls = Arc::clone(&direct);
+            let server_state = Arc::clone(state);
             Routes {
                 server: Arc::clone(state),
                 step: pre_call_step(state),
                 resolve: Arc::clone(&resolve),
-                bind: Arc::new(move |output, _| {
+                bind: Arc::new(move |output, key| {
                     Ok(VideoContentRequest {
                         fields: output.data,
                         uploads: Vec::new(),
@@ -307,6 +309,7 @@ fn recording_app(recorder: &Arc<Recorder>) -> Router {
                         user_model: Some("user".to_owned()),
                         direct: Arc::<Recorder>::clone(&calls),
                         router: None,
+                        users: video_ports(&server_state, key),
                         team_id: None,
                         admin_without_team: false,
                     })
