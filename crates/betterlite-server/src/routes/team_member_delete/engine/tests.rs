@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::routes::tests::state_for;
+use crate::routes::tests::auth_state;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
@@ -10,7 +10,7 @@ use super::build;
 
 #[test]
 fn member_delete_route_audits_through_the_shared_pipeline() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     let engine = build(&state);
     let audit = engine
         .audit
@@ -24,7 +24,7 @@ fn member_delete_route_audits_through_the_shared_pipeline() {
 
 #[tokio::test]
 async fn member_delete_route_evicts_through_the_slot_invalidation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let shared = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.invalidation))

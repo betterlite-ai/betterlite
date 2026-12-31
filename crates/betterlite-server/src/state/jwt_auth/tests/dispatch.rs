@@ -2,7 +2,7 @@
 
 use super::super::dispatch::complete;
 use crate::budget_services::tests::support::seed_spend;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{auth_state, empty_config, state_for};
 use crate::state::jwt_provisioning::build::build;
 use betterlite_auth::auth_backend_dispatch::ports::{ModelRequest, Ports, RequestContext};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -256,7 +256,7 @@ async fn production_jwt_projects_reuse_the_central_cache() {
     let mut config = empty_config();
     config.sections.database_urls.config_url =
         Some(SecretString::from("postgresql://localhost:1/test"));
-    let state = state_for(&config);
+    let state = auth_state(&config);
     let built = build(&state).unwrap();
     let project = serde_json::from_str(
         r#"{"project_id":"project","models":["gpt-4"],"created_by":"user","updated_by":"user"}"#,
@@ -316,7 +316,7 @@ async fn database_backed_jwt_without_agent_claims_reaches_the_team_stage() {
     config.sections.jwt_settings.teams.team_id_jwt_field = None;
     config.sections.jwt_settings.claims.user_id_jwt_field = None;
     config.sections.database_urls.config_url = Some(SecretString::from(DATABASE_URL));
-    let state = state_for(&config);
+    let state = auth_state(&config);
     state.jwt_auth.install(&state).await.unwrap();
     assert!(state.auth_backend_dispatch.ports().agents.is_some());
     let request = RequestContext {
