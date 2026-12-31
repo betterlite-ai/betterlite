@@ -528,7 +528,7 @@ async fn endpoint_text_stream_empty(#[case] body: &str, #[values(true, false)] s
 
 #[tokio::test]
 async fn endpoint_text_stream_close() {
-    use betterlite_sdk::router_completion::types::{AttemptScope, RouterStream as _};
+    use betterlite_sdk::router_completion::types::{AttemptScope, RouterStream};
     use betterlite_sdk::router_single_calls::AsyncCall;
     Python::initialize();
     let port = RefusedPort::bind().unwrap();
@@ -548,10 +548,10 @@ async fn endpoint_text_stream_close() {
     );
     let scope = AttemptScope::default();
     let answer = endpoints.single.async_call("g", call, args, &scope).await;
-    let AsyncAnswer::Stream(source) = answer.unwrap() else {
+    let AsyncAnswer::Stream(mut source) = answer.unwrap() else {
         panic!("missing text iterator")
     };
-    let mut live = super::Live(source, endpoints.redactor);
+    let live: &mut dyn RouterStream = source.as_mut();
     assert_text_fallback(&live.hidden_params());
     live.close().await;
     assert_eq!(live.next_chunk().await.unwrap(), None);

@@ -1,0 +1,21 @@
+task: B10714
+deviations:
+  - what: A Router reads litellm.cost_discount_config and litellm.cost_margin_config once, when it is built, so a change to either map after that leaves the routed text stream prices of that Router as they were. LiteLLM reads both module maps again on every cost calculation.
+    why: The router's shared cost engine is built with its deployments, and building a new engine for every priced chunk would repeat the whole catalog setup per stream. A caller sets both maps before it builds the Router, as the proxy config does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1876-L1899
+  - what: A cost_discount_config or cost_margin_config value that is not a provider adjustment map stops the Router from being built with an error that names the setting. LiteLLM accepts any map and reads its values only when a cost is computed.
+    why: The maps are read when the Router is built, and a wrong type is an error that names the field, as docs/compatibility.md says.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1193-L1207
+  - what: The provider body a routed chat-backed text stream puts on its exception, and on a fallback's original_exception, is scrubbed first. A value under a sensitive key (api_key, apikey, session_token, access_key and the masker's other key patterns) becomes "REDACTED" whatever it holds, and every other text value runs through the secret redactor. The exception message is read from that scrubbed body too. LiteLLM hands the SSE error object to the exception exactly as the provider sent it.
+    why: The body reaches callers and logs, and a provider can echo a key or token in its error object. The status error body of a text transport is scrubbed with the same key patterns before it is parsed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L307-L316
+  - what: When a routed text stream fails to open and the provider's error body is not JSON, the exception keeps the type, param and code betterlite mapped instead of carrying the raw text as its body. LiteLLM's body is then the response text, so code, param and type are None.
+    why: The text transport keeps only a parsed body after redaction, and the raw text of an unparsed body is not kept, so there is no redacted text to pass on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L423-L431
+  - what: When a set_model_list after a routed text stream opened registers the selected deployment again with a rate equal to the one it had at open, a request override of that rate still prices the final charge. LiteLLM's register_model writes the registered value over the request's own registration even when it did not change.
+    why: The stream reads the router's merged cost map at open and at the charge, and a field written again with the same value looks the same as a field left alone. Every rate the new registration does change replaces the request's value, as in LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3413-L3423
+  - what: When a caller's own api_key gives a routed text stream a fresh deployment id, that id's price entry holds the deployment's model_info, which carries its mirrored token, character, cache and tier rates, plus the call's pricing params when both token rates or a per-second rate are set. LiteLLM's registration also copies the deployment's other litellm_params pricing fields (service tier token rates, per-image and per-pixel prices, threshold rates) and the backend model's built-in cache, service tier, tiered output and off-peak base rates into it.
+    why: The fresh deployment is built per request and never registered with the router, and the call reaches the stream with the deployment's pricing params already merged into the request's, so the stream can't tell them apart. The deployment's own registration still carries those rates.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10032-L10067
+kept_bugs: []
