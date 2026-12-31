@@ -1,19 +1,25 @@
 #![cfg(test)]
 
+mod guards;
 mod registration;
 mod shared_path;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_error::proxy_exception::ProxyException;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
+use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
+use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::routes::tests::state_in;
 use crate::state::ServerState;
 
@@ -29,8 +35,11 @@ fn loaded(yaml: &str) -> Config {
     .unwrap()
 }
 
-fn master_state(environment: &[(&str, &str)]) -> Arc<ServerState> {
-    let config = loaded(&format!("general_settings:\n  master_key: {MASTER_KEY}\n"));
+// settings are further general_settings lines, each indented by two spaces
+fn master_state(settings: &str, environment: &[(&str, &str)]) -> Arc<ServerState> {
+    let config = loaded(&format!(
+        "general_settings:\n  master_key: {MASTER_KEY}\n{settings}"
+    ));
     let variables = environment
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
@@ -66,4 +75,26 @@ async fn send(router: Router, request: Request<Body>) -> Reply {
 fn error_message(reply: &Reply) -> String {
     let parsed: ErrorBody = serde_json::from_slice(&reply.body).unwrap();
     parsed.error.message
+}
+
+// stands in for the route factory: it records each call's parameters and answers 200 or the configured exception
+#[derive(Default)]
+struct RecordingRoutes {
+    failure: Option<ProxyException>,
+    calls: Mutex<Vec<PassThroughRouteParams>>,
+}
+
+#[async_trait]
+impl PassThroughRoutes for RecordingRoutes {
+    async fn call_route(
+        &self,
+        params: PassThroughRouteParams,
+        _call: EndpointCall<'_>,
+    ) -> Result<Response, Box<ProxyException>> {
+        self.calls.lock().unwrap().push(params);
+        match &self.failure {
+            Some(exception) => Err(Box::new(exception.clone())),
+            None => Ok(Response::new(Body::empty())),
+        }
+    }
 }

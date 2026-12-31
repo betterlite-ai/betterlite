@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::extract::{Path, Request, State};
-use axum::http::StatusCode;
+use axum::extract::{RawPathParams, Request, State};
+use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{MethodFilter, get, on};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::source::CatalogStore;
 use betterlite_server_passthrough::passthrough_common_routes::alias::openai_alias_route;
@@ -21,10 +21,43 @@ use betterlite_server_passthrough::passthrough_openai_routes::socket::{
 use betterlite_server_passthrough::passthrough_openai_routes::websocket::{
     OpenAiWebSocketDeps, openai_websocket_route,
 };
+use percent_encoding::percent_decode_str;
 
 use crate::error_body::json_error;
 
 const MISSING_AUTHENTICATION: &str = "the request was not authenticated";
+
+const BUT_POST: MethodFilter = MethodFilter::GET
+    .or(MethodFilter::PUT)
+    .or(MethodFilter::DELETE)
+    .or(MethodFilter::PATCH);
+const BUT_GET: MethodFilter = MethodFilter::POST
+    .or(MethodFilter::PUT)
+    .or(MethodFilter::DELETE)
+    .or(MethodFilter::PATCH);
+const BUT_READS: MethodFilter = MethodFilter::POST
+    .or(MethodFilter::PUT)
+    .or(MethodFilter::PATCH);
+// GET and DELETE on these names reach LiteLLM's /v1/responses/{response_id} routes, and here the native static path answers them
+const WRITES: MethodFilter = MethodFilter::PUT.or(MethodFilter::PATCH);
+
+// FastAPI tries the native /openai routes before /openai/{endpoint:path} and falls through on a method mismatch, while axum picks the path first, so each native path takes the methods its handler lacks
+const NATIVE_PATHS: [(&str, MethodFilter); 14] = [
+    ("/openai/v1/responses", BUT_POST),
+    ("/openai/v1/responses/{response_id}", BUT_READS),
+    ("/openai/v1/responses/{response_id}/input_items", BUT_GET),
+    ("/openai/v1/responses/{response_id}/cancel", BUT_POST),
+    ("/openai/v1/responses/compact", WRITES),
+    ("/openai/v1/responses/input_tokens", WRITES),
+    ("/openai/v1/realtime", BUT_GET),
+    ("/openai/v1/realtime/calls", BUT_POST),
+    ("/openai/v1/realtime/client_secrets", BUT_POST),
+    ("/openai/v1/realtime/transcription_sessions", BUT_POST),
+    ("/openai/deployments/{model}/chat/completions", BUT_POST),
+    ("/openai/deployments/{model}/completions", BUT_POST),
+    ("/openai/deployments/{model}/embeddings", BUT_POST),
+    ("/openai/deployments/{model}/{*rest}", BUT_POST),
+];
 
 pub struct SocketRoutes {
     pub common: Arc<CommonRoutesDeps>,
@@ -34,22 +67,32 @@ pub struct SocketRoutes {
 
 // Starlette tells a WebSocket scope from an HTTP one on /openai_passthrough; axum's one GET handler reads the upgrade headers
 pub fn socket_router(deps: Arc<SocketRoutes>) -> Router {
-    Router::new()
-        .route("/openai_passthrough/{*endpoint}", get(openai_passthrough))
+    let mut router = Router::new()
+        .route("/openai_passthrough/{*endpoint}", get(openai_endpoint))
         .route("/deepgram/listen", get(deepgram_listen))
-        .route("/deepgram/v1/listen", get(deepgram_listen))
-        .with_state(deps)
+        .route("/deepgram/v1/listen", get(deepgram_listen));
+    for (path, methods) in NATIVE_PATHS {
+        router = router.route(path, on(methods, openai_endpoint));
+    }
+    router.with_state(deps)
 }
 
-async fn openai_passthrough(
+// RawPathParams refuses a path parameter that is not UTF-8 as axum's Path does, so the decoded tail is the endpoint FastAPI reads
+async fn openai_endpoint(
     State(deps): State<Arc<SocketRoutes>>,
-    Path(endpoint): Path<String>,
+    _params: RawPathParams,
     request: Request,
 ) -> Response {
+    let path = request.uri().path();
+    let tail = path
+        .strip_prefix("/openai_passthrough/")
+        .or_else(|| path.strip_prefix("/openai/"))
+        .unwrap_or_default();
+    let endpoint = percent_decode_str(tail).decode_utf8_lossy().into_owned();
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return unauthenticated();
     };
-    if !is_websocket_upgrade(&request) {
+    if request.method() != Method::GET || !is_websocket_upgrade(&request) {
         return openai_alias_route(&deps.common, &endpoint, request, &key).await;
     }
     let sockets = Arc::clone(&deps.openai.sockets);

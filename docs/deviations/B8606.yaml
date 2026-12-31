@@ -1,9 +1,18 @@
 task: B8606
 deviations:
-  - what: A GET on /deepgram/listen or /deepgram/v1/listen that is not a WebSocket upgrade answers 400 from the socket port, and any other HTTP method there answers axum's 405, where LiteLLM registers only WebSocket routes on those paths and every HTTP request gets FastAPI's 404.
+  - what: A GET on /deepgram/listen or /deepgram/v1/listen that is not a WebSocket upgrade answers 400 from the socket port, and a HEAD or any other HTTP method there answers 405, where LiteLLM registers only WebSocket routes on those paths and every HTTP request gets FastAPI's 404.
     why: axum serves a WebSocket handshake through a GET route, so the path has an HTTP handler and the socket port refuses the missing upgrade with its own 400, while the router answers a method the path lacks with 405. No working client sends plain HTTP there, since LiteLLM answers it with an error too.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3188-L3189
   - what: /nvidia_nim answers its 400 rejection for as long as the process runs when no router was installed at startup, where LiteLLM reads llm_router on every call and relays once a router exists.
     why: B8640's PassThroughState builds the router hop once from the router views at startup (ps.pipeline.router_hop), and this task reads it from there. A router installed later still updates the model list a started hop reads.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2093-L2112
+  - what: A provider api base that is not a valid URL answers "the provider api base (redacted) is not a valid URL", and the log names only the URL parse failure, where LiteLLM's httpx.URL raises InvalidURL with the configured value in its message.
+    why: An operator's api base can carry a credential in its userinfo or query, and repeating it to the caller or into the log leaks it. No working setup relies on an invalid base.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L340
+  - what: A HEAD without a valid key on the mounted routes behind the key auth answers the key auth's 401, and with a key it answers 405, where FastAPI answers 405 before any dependency runs.
+    why: The key auth stage wraps every route the application mounts and runs before the method check of this task's guard, which only refuses the HEAD that axum would otherwise serve through the GET handler.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2924
+  - what: GET and DELETE on /openai/v1/responses/compact and /openai/v1/responses/input_tokens answer 405, where FastAPI reaches the earlier /openai/v1/responses/{response_id} routes with "compact" or "input_tokens" as the id.
+    why: axum prefers the static native path over the {response_id} parameter and cannot fall back to the parameter route on a method mismatch, so only PUT and PATCH there reach the pass-through. Asking for a response named compact is not something a working client does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L678
 kept_bugs: []

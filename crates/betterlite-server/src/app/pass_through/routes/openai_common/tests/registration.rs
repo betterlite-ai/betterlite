@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
+use std::fs::read_to_string;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
@@ -26,19 +26,22 @@ use betterlite_server_passthrough::passthrough_openai_routes::ports::{
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
+use tempfile::NamedTempFile;
+use tracing::subscriber::set_default;
 
 use super::super::deps::{caller_headers, nvidia_deps};
 use super::super::factory::{FactoryRoutes, RouteHelpers};
 use super::super::nvidia::{NimBody, NimRelay, late_reply};
-use super::{MASTER_KEY, MISSING_OPENAI_KEY, error_message, loaded, master_state, send};
+use super::{
+    MASTER_KEY, MISSING_OPENAI_KEY, RecordingRoutes, error_message, loaded, master_state, send,
+};
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::first_byte_sse::ProducedResponse;
-use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
-use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::routes::tests::{router, state_for};
 
 const BAD_BASE: &str = "not a url";
-const BAD_BASE_MESSAGE: &str = "the provider api base not a url is not a valid URL";
+const BAD_BASE_MESSAGE: &str = "the provider api base (redacted) is not a valid URL";
+const SECRET_BASE: &str = "https://operator:sk-base-secret@[bad/v1";
 const NIM_REJECTION: &str = "no NVIDIA NIM model group in the path; call /nvidia_nim/{model_group}/v1/infer with a model group from your `model_list` whose deployments all use `nvidia_nim/` models";
 
 #[derive(Deserialize)]
@@ -53,16 +56,19 @@ struct RejectionText {
 
 // every provider base is unusable, so a route that answers proves it was reached without calling out
 fn provider_app() -> Router {
-    let state = master_state(&[
-        ("COHERE_API_BASE", BAD_BASE),
-        ("MISTRAL_API_BASE", BAD_BASE),
-        ("TYPESAFE_API_BASE", BAD_BASE),
-        ("OPENROUTER_API_BASE", BAD_BASE),
-        ("ANTHROPIC_API_BASE", BAD_BASE),
-        ("CURSOR_API_BASE", BAD_BASE),
-        ("CURSOR_API_KEY", "cursor-upstream"),
-        ("GEMINI_API_BASE", BAD_BASE),
-    ]);
+    let state = master_state(
+        "",
+        &[
+            ("COHERE_API_BASE", BAD_BASE),
+            ("MISTRAL_API_BASE", BAD_BASE),
+            ("TYPESAFE_API_BASE", BAD_BASE),
+            ("OPENROUTER_API_BASE", BAD_BASE),
+            ("ANTHROPIC_API_BASE", BAD_BASE),
+            ("CURSOR_API_BASE", BAD_BASE),
+            ("CURSOR_API_KEY", "cursor-upstream"),
+            ("GEMINI_API_BASE", BAD_BASE),
+        ],
+    );
     router(state, Router::new(), Router::new())
 }
 
@@ -98,7 +104,7 @@ async fn provider_routes_answer_through_the_merged_app(#[case] method: Method, #
 #[case::openai_get(Method::GET, "/openai/v1/models")]
 #[case::openai_post(Method::POST, "/openai/v1/chat/completions")]
 #[case::openai_put(Method::PUT, "/openai/v1/files")]
-#[case::openai_delete(Method::DELETE, "/openai/v1/files/file-1")]
+#[case::openai_delete(Method::DELETE, "/openai/v1/assistants/a-1")]
 #[case::openai_patch(Method::PATCH, "/openai/v1/assistants/a-1")]
 #[case::alias_get(Method::GET, "/openai_passthrough/v1/models")]
 #[case::alias_post(Method::POST, "/openai_passthrough/v1/responses")]
@@ -371,27 +377,6 @@ async fn nvidia_relay_answers_through_the_router_hop(
     assert!(sent.line.starts_with("POST /v1/infer"), "{}", sent.line);
 }
 
-#[derive(Default)]
-struct RecordingRoutes {
-    failure: Option<ProxyException>,
-    calls: Mutex<Vec<PassThroughRouteParams>>,
-}
-
-#[async_trait]
-impl PassThroughRoutes for RecordingRoutes {
-    async fn call_route(
-        &self,
-        params: PassThroughRouteParams,
-        _call: EndpointCall<'_>,
-    ) -> Result<Response, Box<ProxyException>> {
-        self.calls.lock().unwrap().push(params);
-        match &self.failure {
-            Some(exception) => Err(Box::new(exception.clone())),
-            None => Ok(Response::new(Body::empty())),
-        }
-    }
-}
-
 fn gemini_params() -> QueryRouteParams {
     let mut query_params = IndexMap::new();
     query_params.insert("key".to_owned(), "gemini-upstream".to_owned());
@@ -473,7 +458,38 @@ fn route_helpers_join_the_provider_target() {
         .unwrap();
     assert_eq!(joined, "https://api.cohere.com/base/v1/chat");
     let refused = RouteHelpers.target_url(BAD_BASE, "/v1/chat").unwrap_err();
-    assert!(matches!(refused, TargetUrlError::InvalidBase { base } if base == BAD_BASE));
+    assert!(matches!(refused, TargetUrlError::InvalidBase { base } if base == "(redacted)"));
+}
+
+// the base's userinfo carries a credential, so neither the answer nor the log repeats any of it
+#[test]
+fn route_helpers_redact_a_credential_bearing_base() {
+    let log = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    let guard = set_default(subscriber);
+    let refused = RouteHelpers
+        .target_url(SECRET_BASE, "/v1/chat")
+        .unwrap_err();
+    drop(guard);
+    assert_eq!(refused.to_string(), BAD_BASE_MESSAGE);
+    let written = read_to_string(log.path()).unwrap();
+    assert!(written.contains("invalid IPv6 address"), "{written}");
+    assert!(!written.contains("sk-base-secret"), "{written}");
+    assert!(!written.contains("operator"), "{written}");
+}
+
+#[test]
+fn route_helpers_name_an_unusable_endpoint() {
+    let refused = RouteHelpers
+        .target_url("https://api.cohere.com", "v1/\u{7}chat")
+        .unwrap_err();
+    assert!(
+        matches!(refused, TargetUrlError::InvalidEndpoint { endpoint } if endpoint == "v1/\u{7}chat")
+    );
 }
 
 #[rstest]
