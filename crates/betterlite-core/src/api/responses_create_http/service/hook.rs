@@ -162,10 +162,10 @@ pub(super) fn recorded_body(
         let Some(slot) = recorded.get_mut(name) else {
             continue;
         };
-        let field = Object::from([(name.clone(), slot.clone())]);
-        let encoded = serde_json::to_value(&field).map_err(CreateError::Encode)?;
-        let masked: PromptJson = serde_json::from_value(mask_credentials_in_payload(&encoded))
-            .map_err(CreateError::Encode)?;
+        let encoded =
+            serde_json::to_value(IndexMap::from([(name, &*slot)])).map_err(CreateError::Encode)?;
+        // decoding through text keeps an integer past u64 that the untagged enum refuses from a value
+        let masked: PromptJson = round_trip(&mask_credentials_in_payload(&encoded))?;
         // past its work budget the masker answers REDACTED for the whole field instead of an object
         let shown = match masked {
             PromptJson::Object(mut fields) => fields.shift_remove(name),

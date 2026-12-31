@@ -50,3 +50,24 @@ fn recorded_body_masks_tool_credentials(
     assert!(!shown.contains("sentinel"), "{shown}");
     assert_eq!(look(&run, &Look::Leaks("sentinel")), "clean");
 }
+
+#[test]
+fn extra_body_integer_past_u64_stays_in_the_recorded_body() {
+    let body = r#"{"model":"gpt-4o","extra_body":{"trace_id":18446744073709551616,"auth_token":"sentinel-0006"}}"#;
+    let call = format!(
+        r#"{{"input":"hi","additional_args":{{"api_base":"https://api.example.test/v1","headers":{{}},"complete_input_dict":{body}}}}}"#
+    );
+    let run = run_pre("", &call, &[]);
+    let shown = look(
+        &run,
+        &Look::Detail(&["additional_args", "complete_input_dict"]),
+    );
+    assert!(
+        shown.contains(r#""trace_id": 18446744073709551616"#),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(r#""auth_token": "sent*****0006""#),
+        "{shown}"
+    );
+}

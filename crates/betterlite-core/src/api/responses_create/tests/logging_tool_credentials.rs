@@ -12,7 +12,7 @@ use betterlite_redact::structured::REDACTED;
 
 use super::builders::{body_json, call, field, json, object, prompt_json, run_create, text, tools};
 use super::support::{
-    Configs, Harness, NoInterception, Nothing, OK_RESPONSE, RecordingBridge, Rig, Seams,
+    Configs, Harness, NoInterception, Nothing, OK_RESPONSE, RecordingBridge, Rig, Seams, Source,
     TestConfig, environment,
 };
 use crate::api::responses_compact_http::error::ConfigFailure;
@@ -24,8 +24,6 @@ use crate::api::responses_create_http::config::{
     CreateConfig, CreateParams, CreateSignRequest, CreateTransformRequest, ExtraBodyRequest,
     Headers, Signed,
 };
-use crate::api::responses_create_http::service::CreateHooks;
-use crate::api::responses_hook_policy::callbacks::CallbackLists;
 use crate::api::responses_parameters::error::ResponsesParametersError;
 use crate::api::responses_parameters::provider::ResponsesParamProvider;
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
@@ -116,6 +114,31 @@ async fn oversized_extra_body_field_is_redacted_in_the_record() {
     );
     let body = object(&body_json(&rig.wire.requests()[0]));
     assert_eq!(text(&body, "notes"), notes);
+}
+
+#[tokio::test]
+async fn extra_body_integer_past_u64_reaches_the_record_and_the_provider() {
+    let rig = Rig::new();
+    rig.wire.queue(200, OK_RESPONSE);
+    let gateway = NoInterception;
+    let bridge = RecordingBridge::new(&rig.events);
+    let nothing = Nothing;
+    let seams = Seams::new(&rig, &nothing, &gateway, &bridge);
+    let mut request = call("openai/gpt-4o");
+    request.extra_body = Some(object(&prompt_json(r#"{"trace_id":18446744073709551616}"#)));
+    let mut harness = raw_logging_harness();
+    run_create(&seams.deps(), &request, &mut harness)
+        .await
+        .expect("an integer past u64 in extra_body still reaches the provider");
+    assert_eq!(
+        recorded(&harness, "trace_id"),
+        Some(&json("18446744073709551616"))
+    );
+    let body = object(&body_json(&rig.wire.requests()[0]));
+    assert_eq!(
+        field(&body, "trace_id"),
+        &prompt_json("18446744073709551616")
+    );
 }
 
 struct SailConfig {
@@ -233,6 +256,28 @@ impl CreateConfigFactory for SailConfigs<'_> {
     }
 }
 
+fn sail_deps<'seams>(
+    seams: &Seams<'seams>,
+    configs: &'seams SailConfigs<'seams>,
+) -> ResponsesCreateDeps<'seams, Source, SailConfigs<'seams>, Nothing, Nothing, ()> {
+    let base = seams.deps();
+    ResponsesCreateDeps {
+        resolver: base.resolver,
+        lookup: base.lookup,
+        configs,
+        source: base.source,
+        supplied: None,
+        environment: base.environment,
+        prompts: base.prompts,
+        file_mapping: base.file_mapping,
+        hooks: base.hooks,
+        interception: base.interception,
+        bridge: base.bridge,
+        drop_params: base.drop_params,
+        reasoning_auto_summary: base.reasoning_auto_summary,
+    }
+}
+
 #[tokio::test]
 async fn sail_recorded_body_keeps_merged_metadata() {
     let rig = Rig::new();
@@ -240,33 +285,11 @@ async fn sail_recorded_body_keeps_merged_metadata() {
     let gateway = NoInterception;
     let bridge = RecordingBridge::new(&rig.events);
     let nothing = Nothing;
+    let seams = Seams::new(&rig, &nothing, &gateway, &bridge);
     let configs = SailConfigs {
         inner: &rig.configs,
     };
-    let deps = ResponsesCreateDeps {
-        resolver: &rig.resolver,
-        lookup: &rig.lookup,
-        configs: &configs,
-        source: &rig.source,
-        supplied: None,
-        environment: &rig.variables,
-        prompts: None,
-        file_mapping: None,
-        hooks: CreateHooks {
-            callbacks: CallbackLists {
-                global: &[],
-                dynamic: &[],
-            },
-            resolver: &nothing,
-            dispatcher: &nothing,
-            executor: &nothing,
-            logging: None,
-        },
-        interception: &gateway,
-        bridge: &bridge,
-        drop_params: false,
-        reasoning_auto_summary: false,
-    };
+    let deps = sail_deps(&seams, &configs);
     let mut request = call("openai/gpt-4o");
     // Sail's parameter map turns service_tier flex into this request metadata before transform_extra_body merges it
     request.metadata = Some(json(r#"{"completion_window":"flex"}"#));

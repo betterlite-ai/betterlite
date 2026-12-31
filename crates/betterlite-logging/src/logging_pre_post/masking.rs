@@ -204,7 +204,10 @@ pub fn masked_headers(
 // serde_json sorts the keys of what the payload masker returns, so an entry with no credential keeps its own order
 fn mask_entry(entry: &mut Json) -> Result<(), serde_json::Error> {
     let encoded = serde_json::to_value(&*entry)?;
-    let masked: Json = serde_json::from_value(mask_credentials_in_payload(&encoded))?;
+    // decoding through text keeps an integer past u64 that the untagged enum refuses from a value
+    let masked: Json = serde_json::from_str(&serde_json::to_string(
+        &mask_credentials_in_payload(&encoded),
+    )?)?;
     if masked != *entry {
         *entry = masked;
     }
