@@ -149,6 +149,9 @@ fn assert_surviving_strategy(state: &ServerState) {
     r#","custom_dimensions":[{"name":"domain","weight":0.0,"keywords":["domain"]}]"#
 )]
 #[case::missing_base_threshold(r#","capability_classifier_config":{}"#)]
+#[case::classifier_and_penalty(
+    r#","capability_classifier_config":{},"tier_distance_penalty":-1.0"#
+)]
 #[tokio::test]
 async fn catalog_start_isolates_malformed_complexity(#[case] settings: &str) {
     let state = with_catalog(&format!(
@@ -217,6 +220,49 @@ async fn catalog_start_rechecks_unsupported_paths_after_deserialization(
     assert_eq!(catalog.id_index.get("b"), Some(&1));
     assert_eq!(catalog.id_index.get("c"), Some(&2));
     assert!(state.shared.strategies.get().is_none());
+}
+
+async fn assert_compaction_error(state: &Arc<ServerState>, index: usize) {
+    let router = state.shared.router.get().unwrap();
+    let original = router.catalog_snapshot();
+    let ServerError::SharedState(SharedStateError::StrategyConfig(source)) =
+        start(state).await.unwrap_err()
+    else {
+        panic!("expected the loader error");
+    };
+    let CatalogError::Config(ConfigError::Unsupported { paths }) = *source else {
+        panic!("expected an unsupported compaction key");
+    };
+    assert_eq!(
+        paths,
+        [format!(
+            "model_list.{index}.litellm_params.complexity_router_config.context_compaction.colour"
+        )]
+    );
+    assert!(Arc::ptr_eq(&original, &router.catalog_snapshot()));
+    assert!(state.shared.strategies.get().is_none());
+}
+
+#[rstest]
+#[case::classifier(r#","capability_classifier_config":{}"#)]
+#[case::penalty(r#","tier_distance_penalty":-1.0"#)]
+#[tokio::test]
+async fn catalog_start_checks_compaction_sibling(#[case] invalid: &str) {
+    let settings = format!(r#"{invalid},"context_compaction":{{"colour":"red"}}"#);
+    assert_compaction_error(&with_complexity_catalog(true, "", &settings), 1).await;
+}
+
+#[tokio::test]
+async fn catalog_start_checks_compaction_after_conversion_failure() {
+    let state = with_catalog(
+        r#"[{"model_name":"classifier","model_info":{"id":"a","db_model":true},
+            "litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"capability_classifier_config":{}}}},
+            {"model_name":"penalty","model_info":{"id":"b","db_model":true},
+            "litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tier_distance_penalty":-1.0}}},
+            {"model_name":"compaction","model_info":{"id":"c","db_model":true},
+            "litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"context_compaction":{"colour":"red"}}}}]"#,
+    );
+    assert_compaction_error(&state, 2).await;
 }
 
 #[rstest]

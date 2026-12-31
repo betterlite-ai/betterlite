@@ -7,6 +7,7 @@ use betterlite_config::sections::adaptive_classification::{Deployment, Settings}
 use betterlite_config::sections::custom_dimensions::LoadError;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::adaptive_classification::config::{
     AdaptiveRouterConfig, AdaptiveRouterPreferences,
 };
@@ -17,7 +18,6 @@ use betterlite_router::strategy_registration::declarations::{
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registry};
-use betterlite_router::strategy_router_kind::StrategyRouterKind;
 
 use super::catalog::{
     COMPLEXITY_CONFIG, CatalogError, adaptive_error, catalog_config, strategy_model,
@@ -81,55 +81,86 @@ where
     Ok(Prepared { declared, failures })
 }
 
-pub(super) fn malformed_complexity_row(
+pub(super) fn config_failures(
     specs: &[DeploymentSpec],
-) -> Result<Option<(usize, &DeploymentSpec)>, CatalogError> {
+    original: CatalogError,
+) -> Result<BTreeMap<usize, CatalogError>, CatalogError> {
     let mut probe = specs.to_vec();
-    let mut first = None;
-    for (index, (spec, edited)) in specs.iter().zip(&mut probe).enumerate() {
-        if spec.model_info.get("db_model") == Some(&Json::Bool(true))
-            && matches!(
-                strategy_model(spec),
-                Some((_, StrategyRouterKind::Complexity))
-            )
-            && matches!(
-                Deferred::default().load(&[spec]),
-                Err(CatalogError::Config(ConfigError::Yaml { .. }))
-            )
+    let mut failures = BTreeMap::new();
+    let mut result = Err(original);
+    while let Err(error) = result {
+        if let Some(index) = isolate_conversion(&mut probe, &error) {
+            failures.entry(index).or_insert(error);
+        } else if failures.is_empty()
+            && matches!(error, CatalogError::Config(ConfigError::Yaml { .. }))
         {
-            first.get_or_insert((index, spec));
-            edited.litellm_params.shift_remove(COMPLEXITY_CONFIG);
+            failures.extend(probe.iter_mut().enumerate().filter_map(isolate_yaml));
+            if failures.is_empty() {
+                return Err(error);
+            }
+        } else {
+            return Err(error);
         }
+        // Later conversions can still report unsupported keys. Keep every row at its original index.
+        result = Deferred::default().load(&probe.iter().collect::<Vec<_>>());
     }
-    // Keep the row positions and metadata while the loader checks the rest of the catalog.
-    if first.is_some()
-        && let Err(error) = Deferred::default().load(&probe.iter().collect::<Vec<_>>())
-        && indexed_config_path(&error).is_none()
-    {
-        return Err(error);
-    }
-    Ok(first)
+    Ok(failures)
 }
 
-// These conversions run after the loader checks the document's unsupported paths.
-pub(super) fn indexed_config_path(error: &CatalogError) -> Option<&str> {
-    match error {
-        CatalogError::Config(
-            ConfigError::InvalidScalar { path, .. }
-            | ConfigError::InvalidFloat { path, .. }
-            | ConfigError::InvalidInteger { path, .. }
-            | ConfigError::MissingEnvironment { path, .. }
-            | ConfigError::CustomDimensions(LoadError::Dimension { path, .. }),
-        ) => Some(path),
-        CatalogError::Worker(_)
-        | CatalogError::Registration(_)
-        | CatalogError::Config(
-            ConfigError::Environment { .. }
-            | ConfigError::LoadThread { .. }
-            | ConfigError::Unsupported { .. }
-            | ConfigError::Yaml { .. },
-        ) => None,
+fn isolate_yaml((index, row): (usize, &mut DeploymentSpec)) -> Option<(usize, CatalogError)> {
+    let malformed = |spec: &DeploymentSpec| {
+        Deferred::default()
+            .load(&[spec])
+            .err()
+            .filter(|error| matches!(error, CatalogError::Config(ConfigError::Yaml { .. })))
+    };
+    if row.model_info.get("db_model") != Some(&Json::Bool(true))
+        || !row.litellm_params.contains_key(COMPLEXITY_CONFIG)
+    {
+        return None;
     }
+    let error = malformed(row)?;
+    let mut probe = row.clone();
+    let config = row.litellm_params.get_mut(COMPLEXITY_CONFIG)?;
+    if let Json::Object(fields) = config {
+        fields.retain(|name, value| {
+            let single = JsonObject::from([(name.clone(), value.clone())]);
+            let params = &mut probe.litellm_params;
+            params.insert(COMPLEXITY_CONFIG.to_owned(), Json::Object(single));
+            malformed(&probe).is_none()
+        });
+    } else {
+        *config = Json::Null;
+    }
+    Some((index, error))
+}
+
+fn isolate_conversion(rows: &mut [DeploymentSpec], error: &CatalogError) -> Option<usize> {
+    let CatalogError::Config(
+        ConfigError::InvalidScalar { path, .. }
+        | ConfigError::InvalidFloat { path, .. }
+        | ConfigError::InvalidInteger { path, .. }
+        | ConfigError::MissingEnvironment { path, .. }
+        | ConfigError::CustomDimensions(LoadError::Dimension { path, .. }),
+    ) = error
+    else {
+        return None;
+    };
+    let mut keys = path.strip_prefix("model_list.")?.split('.');
+    let index = keys.next()?.parse::<usize>().ok()?;
+    let row = rows.get_mut(index)?;
+    match (keys.next()?, keys.next()?) {
+        ("litellm_params", COMPLEXITY_CONFIG) => {
+            let Json::Object(config) = row.litellm_params.get_mut(COMPLEXITY_CONFIG)? else {
+                return None;
+            };
+            config.shift_remove(keys.next()?)
+        }
+        ("litellm_params", key) => row.litellm_params.shift_remove(key),
+        ("model_info", key) => row.model_info.shift_remove(key),
+        _other => None,
+    }?;
+    Some(index)
 }
 
 impl Deferred {

@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
-use betterlite_config::loader::ConfigError;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -13,7 +12,7 @@ use betterlite_router::strategy_registration::declarations::{
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 
-use super::adaptive::{indexed_config_path, malformed_complexity_row, prepare};
+use super::adaptive::{config_failures, prepare};
 use super::catalog::{CatalogError, strategy_model};
 use super::pending_classifier::pending_classifier;
 
@@ -21,62 +20,41 @@ type Row<'row> = Option<(usize, &'row DeploymentSpec)>;
 type Failure<'row> = (Row<'row>, CatalogError);
 type Rejected = BTreeMap<usize, String>;
 
-pub(super) fn register<E>(
-    registration: &StrategyRegistration<E>,
+pub(super) fn register<Embedder: RouteEmbedder + 'static>(
+    registration: &StrategyRegistration<Embedder>,
     config: &Config,
     catalog: Option<&DeploymentCatalog>,
-) -> Result<Rejected, CatalogError>
-where
-    E: RouteEmbedder + 'static,
-{
+) -> Result<Rejected, CatalogError> {
     let Some(installed) = catalog else {
-        return register_configured(registration, &declarations(config)?, None);
+        return register_configured(registration, &declarations(config)?, &[]);
     };
     let models = &installed.models;
     if !models.iter().any(|spec| strategy_model(spec).is_some()) {
         return Ok(Rejected::new());
     }
     let current = registration.published.load_full();
-    match prepare(models, &current.adaptive) {
+    let failures = match prepare(models, &current.adaptive) {
         Ok(prepared) if prepared.failures.is_empty() => {
-            register_configured(registration, &prepared.declared, catalog)
+            return register_configured(registration, &prepared.declared, models);
         }
-        Ok(prepared) => rejected_rows(
-            prepared
-                .failures
-                .into_iter()
-                .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
-                .collect(),
-        ),
-        Err(error) => {
-            let row = if matches!(error, CatalogError::Config(ConfigError::Yaml { .. })) {
-                malformed_complexity_row(models)?
-            } else {
-                failed_config_row(models, &error)
-            };
-            Ok(Rejected::from([rejected_row(row, error)?]))
-        }
-    }
+        Ok(prepared) => prepared.failures,
+        Err(error) => config_failures(models, error)?,
+    };
+    rejected_rows(
+        failures
+            .into_iter()
+            .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
+            .collect(),
+    )
 }
 
-fn failed_config_row<'row>(models: &'row [DeploymentSpec], error: &CatalogError) -> Row<'row> {
-    let path = indexed_config_path(error)?;
-    let (row, _) = path.strip_prefix("model_list.")?.split_once('.')?;
-    let index = row.parse::<usize>().ok()?;
-    models.get(index).map(|spec| (index, spec))
-}
-
-fn register_configured<E>(
-    registration: &StrategyRegistration<E>,
+fn register_configured<Embedder: RouteEmbedder + 'static>(
+    registration: &StrategyRegistration<Embedder>,
     declared: &Declarations,
-    catalog: Option<&DeploymentCatalog>,
-) -> Result<Rejected, CatalogError>
-where
-    E: RouteEmbedder + 'static,
-{
-    let mut rows = catalog
-        .into_iter()
-        .flat_map(|value| &value.models)
+    models: &[DeploymentSpec],
+) -> Result<Rejected, CatalogError> {
+    let mut rows = models
+        .iter()
         .enumerate()
         .filter(|(_, spec)| strategy_model(spec).is_some());
     // Dedicated entries take precedence over complexity companions.
@@ -89,6 +67,7 @@ where
     if !duplicates.is_empty() {
         return rejected_rows(duplicates);
     }
+    let facts = &declared.facts;
     let retry = !registration.published.load().semantic.entries.is_empty();
     let mut failures = Vec::new();
     for (deployment, row) in dedicated.into_iter().chain(others) {
@@ -96,18 +75,16 @@ where
             continue;
         }
         let result = if matches!(deployment.marker, Marker::Adaptive(_)) {
-            registration.finalize_adaptive(slice::from_ref(deployment), &declared.facts)
+            registration.finalize_adaptive(slice::from_ref(deployment), facts)
         } else {
-            registration
-                .upsert(None, deployment, &declared.facts)
-                .map(drop)
+            registration.upsert(None, deployment, facts).map(drop)
         };
         if let Err(error) = result {
             failures.push((row, CatalogError::from(error)));
         }
     }
     if failures.is_empty() {
-        registration.finalize_adaptive(&declared.markers, &declared.facts)?;
+        registration.finalize_adaptive(&declared.markers, facts)?;
     }
     rejected_rows(failures)
 }
@@ -163,22 +140,16 @@ fn rejected_rows(failures: Vec<Failure<'_>>) -> Result<Rejected, CatalogError> {
         )
     });
     let relevant = if other.is_empty() { quality } else { other };
-    relevant
-        .into_iter()
-        .map(|(row, error)| rejected_row(row, error))
-        .collect()
-}
-
-fn rejected_row(row: Row<'_>, error: CatalogError) -> Result<(usize, String), CatalogError> {
-    let Some((index, id)) = row
-        .filter(|(_, spec)| {
-            spec.model_info.get("db_model") == Some(&Json::Bool(true))
-                && strategy_model(spec).is_some()
-        })
-        .and_then(|(index, spec)| spec.id().map(|id| (index, id)))
-    else {
-        return Err(error);
-    };
-    tracing::warn!(%error, id, "dropping invalid database router");
-    Ok((index, id.to_owned()))
+    let mut rejected = Rejected::new();
+    for (row, error) in relevant {
+        let Some((index, id)) = row.and_then(|(index, spec)| {
+            let database = spec.model_info.get("db_model") == Some(&Json::Bool(true));
+            (database && strategy_model(spec).is_some()).then_some((index, spec.id()?))
+        }) else {
+            return Err(error);
+        };
+        tracing::warn!(%error, id, "dropping invalid database router");
+        rejected.insert(index, id.to_owned());
+    }
+    Ok(rejected)
 }
