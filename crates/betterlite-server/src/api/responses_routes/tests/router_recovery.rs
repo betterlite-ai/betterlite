@@ -1,0 +1,283 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use axum::response::Response;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::Config;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json;
+use rstest::rstest;
+use tower::ServiceExt as _;
+
+use super::failure_log::recorded_state;
+use super::{
+    JSON_TYPE, RESPONSE, TEXT_DELTA, answer_for, bare_state, estimate_stream, install,
+    parse_events, routed_server, router_config, state_for,
+};
+use crate::app::inference::failure_logging::tests::CALL_ID;
+use crate::proxy_router::handle::RouterHandle;
+use crate::route_read_through::ModelReadThrough;
+use crate::routes::chat::call_hooks::tests::drain_tasks;
+use crate::routes::tests::router;
+use crate::state::ServerState;
+
+struct LateRouter {
+    router: Arc<RouterHandle>,
+    config: Config,
+}
+
+#[async_trait]
+impl ModelReadThrough for LateRouter {
+    async fn attempt_model(&self, model: &str) -> bool {
+        assert_eq!(model, "primary");
+        self.router
+            .install_from_config(&self.config, false, RouterConstruction::default())
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn read_through_installs_the_first_router_for_this_request() {
+    let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings: {master_key: sk-test-master}")
+    .unwrap();
+    let mut server = bare_state(&config);
+    assert!(server.shared.router.get().is_none());
+    let late = LateRouter {
+        router: Arc::clone(&server.shared.router),
+        config: router_config(upstream.address, None, "num_retries: 0"),
+    };
+    Arc::get_mut(&mut server)
+        .unwrap()
+        .model_read_through
+        .read_through = Some(Arc::new(late));
+    let response = answer_for(router(server, Router::new(), Router::new()), "primary").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "primary-id");
+    assert!(
+        upstream
+            .finish()
+            .unwrap()
+            .head
+            .contains("Bearer sk-primary")
+    );
+}
+
+#[rstest]
+#[case::window(
+    "context_window_fallbacks",
+    "This model's maximum context length is 4096 tokens."
+)]
+#[case::policy(
+    "content_policy_fallbacks",
+    "invalid_request_error: content_policy_violation"
+)]
+#[tokio::test]
+async fn provider_bad_request_uses_only_the_matching_chain(
+    #[case] chain: &str,
+    #[case] message: &str,
+) {
+    let body = format!(r#"{{"error":{{"message":"{message}"}}}}"#);
+    let primary = serve(reply("400 Bad Request", &JSON_TYPE, &body), Duration::ZERO).unwrap();
+    let backup = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let config = router_config(
+        primary.address,
+        Some(backup.address),
+        &format!("num_retries: 0, {chain}: [{{primary: [backup]}}]"),
+    );
+    let response = answer_for(
+        router(state_for(&config), Router::new(), Router::new()),
+        "primary",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+    primary.finish().unwrap();
+    assert!(backup.finish().unwrap().head.contains("Bearer sk-backup"));
+}
+
+#[tokio::test]
+async fn retry_after_sets_the_deployment_cooldown() {
+    let headers = [JSON_TYPE[0], ("retry-after", "75")];
+    let upstream = serve(
+        reply(
+            "429 Too Many Requests",
+            &headers,
+            r#"{"error":{"message":"slow down"}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = router_config(
+        upstream.address,
+        None,
+        "num_retries: 0, allowed_fails: 0, cooldown_time: 5",
+    );
+    let server = state_for(&config);
+    let response = answer_for(
+        router(Arc::clone(&server), Router::new(), Router::new()),
+        "primary",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    upstream.finish().unwrap();
+    drain_tasks(&server).await;
+    let cooldowns = &server.token_limits.as_ref().unwrap().cooldowns;
+    let ids = ["primary-id".to_owned()];
+    assert_eq!(cooldowns.local_cooling_ids(&ids).unwrap(), ids);
+    assert_eq!(
+        cooldowns.local_min_cooldown(&ids).unwrap().to_bits(),
+        75.0_f64.to_bits()
+    );
+}
+
+const SSE: (&str, &str) = ("content-type", "text/event-stream");
+
+async fn streamed(server: Arc<ServerState>) -> Response {
+    let request = Request::post("/v1/responses")
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .header("x-litellm-call-id", CALL_ID)
+        .body(Body::from(
+            r#"{"model":"primary","input":"hello","stream":true}"#,
+        ))
+        .unwrap();
+    let response = router(server, Router::new(), Router::new())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response
+}
+
+async fn content(response: Response) -> String {
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn stream_preserves_provider_headers_and_unset_event_fields() {
+    let headers = [
+        SSE,
+        ("x-request-id", "live-call"),
+        ("x-ratelimit-remaining-requests", "14"),
+    ];
+    let item = r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_a","type":"message","role":"assistant","status":"completed","content":[]}}"#;
+    let events = estimate_stream("response.completed", Some(item), RESPONSE);
+    let upstream = serve(reply("200 OK", &headers, &events), Duration::ZERO).unwrap();
+    let response = streamed(routed_server(upstream.address, None)).await;
+    assert_eq!(response.headers()["llm_provider-x-request-id"], "live-call");
+    assert_eq!(response.headers()["x-ratelimit-remaining-requests"], "14");
+    let events_out = parse_events(&content(response).await);
+    let Json::Object(done) = &events_out[1] else {
+        panic!("expected output item")
+    };
+    assert_eq!(
+        done["type"],
+        Json::Text("response.output_item.done".to_owned())
+    );
+    assert!(!done.contains_key("sequence_number"));
+    upstream.finish().unwrap();
+}
+
+const LIMIT: &str = r#"{"type":"error","code":"rate_limit_exceeded","message":"slow down","param":null,"sequence_number":2}"#;
+const FAILED: &str = r#"{"type":"response.failed","sequence_number":2,"response":{"id":"resp_b","object":"response","status":"failed","error":{"code":"server_error","message":"overloaded"},"model":"gpt-4o","output":[]}}"#;
+const CUT: &str = r#"{"type":"response.created","response":{"id":"discarded"}}"#;
+
+#[rstest]
+#[case::early_limit("", LIMIT)]
+#[case::late_limit(TEXT_DELTA, LIMIT)]
+#[case::server("", FAILED)]
+#[case::early_end("", CUT)]
+#[tokio::test]
+async fn stream_recovers_and_logs_the_failed_attempt_once(
+    #[case] prefix: &str,
+    #[case] failure: &str,
+) {
+    let before = if prefix.is_empty() {
+        String::new()
+    } else {
+        format!("data: {prefix}\n\n")
+    };
+    let data = format!("{before}data: {failure}\n\ndata: [DONE]\n\n");
+    let primary = serve(reply("200 OK", &[SSE], &data), Duration::ZERO).unwrap();
+    let events = estimate_stream("response.completed", None, RESPONSE);
+    let backup = serve(reply("200 OK", &[SSE], &events), Duration::ZERO).unwrap();
+    let config = router_config(
+        primary.address,
+        Some(backup.address),
+        "num_retries: 0, fallbacks: [{primary: [backup]}]",
+    );
+    let (server, test, seen) = recorded_state(&config);
+    install(&server);
+    let response = streamed(Arc::clone(&server)).await;
+    if prefix.is_empty() {
+        assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
+        assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+    }
+    let body = content(response).await;
+    assert!(body.contains("response.completed"), "{body}");
+    assert!(!body.contains("rate_limit_exceeded"));
+    assert!(!body.contains("response.failed"));
+    assert!(!body.contains("discarded"));
+    assert_eq!(
+        body.contains("response.output_text.delta"),
+        !prefix.is_empty()
+    );
+    primary.finish().unwrap();
+    assert!(backup.finish().unwrap().head.contains("Bearer sk-backup"));
+    drain_tasks(&server).await;
+    assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+    assert_eq!(test.hooks.calls().failures, 0);
+}
+
+#[tokio::test]
+async fn stream_forwards_a_complete_backup_response() {
+    let primary = serve(reply("200 OK", &[SSE], "data: [DONE]\n\n"), Duration::ZERO).unwrap();
+    let backup = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let config = router_config(
+        primary.address,
+        Some(backup.address),
+        "num_retries: 0, fallbacks: [{primary: [{model: backup, stream: false}]}]",
+    );
+    let response = streamed(state_for(&config)).await;
+    assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+    assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
+    let body = content(response).await;
+    assert!(body.contains("response.completed"), "{body}");
+    assert!(body.contains("hello"));
+    primary.finish().unwrap();
+    let request = backup.finish().unwrap();
+    assert!(request.head.contains("Bearer sk-backup"));
+    assert!(!request.body.contains(r#""stream":true"#));
+}
+
+#[tokio::test]
+async fn response_backed_rejection_keeps_the_422_envelope() {
+    let upstream = serve(
+        reply("422 Unprocessable Entity", &JSON_TYPE, "unprocessable"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = router_config(upstream.address, None, "num_retries: 0");
+    let response = answer_for(
+        router(state_for(&config), Router::new(), Router::new()),
+        "primary",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let actual = serde_json::from_str::<Json>(&content(response).await).unwrap();
+    let expected=serde_json::from_str::<Json>(r#"{"error":{"message":"OpenAIException - unprocessable","type":"invalid_request_error","param":null,"code":"422"}}"#).unwrap();
+    assert_eq!(actual, expected);
+    upstream.finish().unwrap();
+}

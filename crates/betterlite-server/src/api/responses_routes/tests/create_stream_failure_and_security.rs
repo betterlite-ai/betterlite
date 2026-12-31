@@ -479,7 +479,7 @@ fn assert_synthetic_terminal(events: &[Json]) {
     );
 }
 
-fn header_output() -> PreCallOutput {
+pub(super) fn header_output() -> PreCallOutput {
     use betterlite_logging::logging_state::correlation::{
         CorrelationContext, CorrelationSettings, CorrelationSetup,
     };

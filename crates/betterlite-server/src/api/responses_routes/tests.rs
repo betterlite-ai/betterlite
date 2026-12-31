@@ -7,6 +7,7 @@ mod create_stream_failure_and_security;
 mod failure_log;
 mod failure_reporter;
 mod polling_admission_and_owner;
+mod router_recovery;
 mod session_history;
 mod subscription;
 mod success_log;
@@ -48,7 +49,7 @@ use tower::ServiceExt as _;
 use crate::auth_context::testing::{caller_through_key_stage, master_caller};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::tests::router;
-use crate::routes::tests::state_for as bare_state;
+use crate::routes::tests::{state_for as bare_state, state_in};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 
@@ -693,18 +694,21 @@ const FAILURE: &str = r#"{"error":{"message":"try again","type":"server_error"}}
 const JSON_TYPE: [(&str, &str); 1] = [("content-type", "application/json")];
 
 fn routed_server(primary: SocketAddr, backup: Option<SocketAddr>) -> Arc<ServerState> {
-    let secondary = backup.map_or_else(String::new,|address|format!(
-        "  - model_name: backup\n    model_info: {{id: backup-id}}\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: http://{address}/v1, api_key: sk-backup}}\n"
-    ));
     let settings = if backup.is_some() {
         "num_retries: 0, fallbacks: [{primary: [backup]}]"
     } else {
         "num_retries: 1"
     };
-    let config = ConfigLoader {lookup:BTreeMap::<String,String>::new()}.load(&format!(
-        "general_settings: {{master_key: sk-test-master}}\nmodel_list:\n  - model_name: primary\n    model_info: {{id: primary-id}}\n    litellm_params: {{model: openai/gpt-4o, api_base: http://{primary}/v1, api_key: sk-primary}}\n{secondary}router_settings: {{retry_after: 0, {settings}}}\n"
-    )).unwrap();
-    state_for(&config)
+    state_for(&router_config(primary, backup, settings))
+}
+
+fn router_config(primary: SocketAddr, backup: Option<SocketAddr>, settings: &str) -> Config {
+    let secondary = backup.map_or_else(String::new,|address|format!(
+        "  - model_name: backup\n    model_info: {{id: backup-id}}\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: http://{address}/v1, api_key: sk-backup}}\n"
+    ));
+    ConfigLoader {lookup:BTreeMap::<String,String>::new()}.load(&format!(
+        "general_settings: {{master_key: sk-test-master, allow_client_side_credentials: true}}\nmodel_list:\n  - model_name: primary\n    model_info: {{id: primary-id}}\n    litellm_params: {{model: openai/gpt-4o, api_base: http://{primary}/v1, api_key: sk-primary}}\n{secondary}router_settings: {{retry_after: 0, {settings}}}\n"
+    )).unwrap()
 }
 
 #[tokio::test]
@@ -781,6 +785,7 @@ async fn router_create_preserves_provider_failure_headers() {
         "failed-call"
     );
     assert_eq!(response.headers()["x-ratelimit-remaining-requests"], "3");
+    assert_eq!(response.headers()["x-litellm-model-id"], "primary-id");
     upstream.finish().unwrap();
 }
 
@@ -818,6 +823,9 @@ async fn router_create_stream_reaches_the_client(#[case] early: bool) {
             .unwrap()
             .starts_with("text/event-stream")
     );
+    if early {
+        assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
+    }
     let id = if early { "backup-id" } else { "primary-id" };
     assert_eq!(response.headers()["x-litellm-model-id"], id);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
@@ -924,13 +932,14 @@ async fn router_create_direct_uses_supplied_credentials_without_a_router() {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("general_settings: {master_key: sk-test-master}")
+    .load("general_settings: {master_key: sk-test-master, allow_client_side_credentials: true}")
     .unwrap();
-    let app = router(bare_state(&config), Router::new(), Router::new());
-    let body = format!(
-        r#"{{"model":"openai/gpt-4o","input":"hello","api_key":"sk-direct","api_base":"http://{}/v1"}}"#,
-        upstream.address
-    );
+    let env = BTreeMap::from([(
+        "OPENAI_BASE_URL".to_owned(),
+        format!("http://{}/v1", upstream.address),
+    )]);
+    let app = router(state_in(&config, env), Router::new(), Router::new());
+    let body = r#"{"model":"openai/gpt-4o","input":"hello","api_key":"sk-direct"}"#;
     let request = Request::post("/v1/responses")
         .header("authorization", "Bearer sk-test-master")
         .header("content-type", "application/json")
