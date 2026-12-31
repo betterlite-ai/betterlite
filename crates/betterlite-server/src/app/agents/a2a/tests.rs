@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::middleware::{Next, from_fn};
 use axum::response::Response;
@@ -24,7 +24,8 @@ use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::agents::json::AgentJson;
-use betterlite_core::agents::provider::a2a::JsonRpcId;
+use betterlite_core::agents::provider::a2a::{JsonRpcId, LiteLLMSendMessageResponse};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -32,8 +33,9 @@ use betterlite_proxy::agent_endpoints::a2a_stream::error::StreamError;
 use betterlite_proxy::agent_endpoints::a2a_stream::ports::{StreamOpen, UpstreamAgentStream as _};
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
+use betterlite_server_mcp::agent_endpoints::a2a_routes;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{
-    AgentFinder as _, AgentGate as _, AgentSend as _, FailureHook as _, PortFailure, SendRequest,
+    AgentFinder as _, AgentGate as _, AgentSend, FailureHook as _, PortFailure, SendRequest,
     SuccessHook as _,
 };
 use futures_util::StreamExt as _;
@@ -200,6 +202,31 @@ async fn mounted_routes_refuse_a_request_without_a_key(#[case] method: &str, #[c
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+#[rstest]
+#[case::card("GET", "/a2a/agent-1/.well-known/agent-card.json")]
+#[case::legacy_card("GET", "/a2a/agent-1/.well-known/agent.json")]
+#[case::invoke("POST", "/a2a/agent-1")]
+#[case::send("POST", "/a2a/agent-1/message/send")]
+#[case::v1_send("POST", "/v1/a2a/agent-1/message/send")]
+#[tokio::test(start_paused = true)]
+async fn key_auth_times_out_an_incomplete_upload(#[case] method: &str, #[case] path: &str) {
+    let state = keyed_state();
+    let application = with_key_auth(routes(&state), &state);
+    let partial =
+        stream::iter([Ok::<_, Infallible>(Bytes::from_static(b"{"))]).chain(stream::pending());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", format!("Bearer {MASTER_KEY}"))
+        .body(Body::from_stream(partial))
+        .unwrap();
+    let response = timeout(Duration::from_secs(31), application.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+}
+
 fn key() -> UserAPIKeyAuth {
     let fields = r#"{"api_key":"hashed-key-1","user_id":"user-1"}"#;
     UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(fields).unwrap())).unwrap()
@@ -264,7 +291,7 @@ fn send_failures_answer_bad_request_only_for_a_bad_request_error(
 #[case::http(ProxyHookError::Http { status: 403, detail: "denied".to_owned() }, r#"Http { status: 403, detail: String("denied") }"#)]
 #[case::guardrail(
     ProxyHookError::GuardrailRaised { message: "blocked".to_owned(), guardrail_name: None, status: 400, blocked_content: true },
-    r#"Http { status: 400, detail: String("blocked") }"#
+    r#"Failed { message: "blocked" }"#
 )]
 #[case::rejected(
     ProxyHookError::RejectedRequest { message: "rejected".to_owned(), model: "m".to_owned() },
@@ -278,6 +305,59 @@ fn success_hook_failures_keep_the_route_answer(
     #[case] expected: &str,
 ) {
     assert_eq!(format!("{:?}", hook_failure(error)), expected);
+}
+
+struct AnsweringAgent;
+
+#[async_trait]
+impl AgentSend for AnsweringAgent {
+    async fn send(
+        &self,
+        _request: SendRequest,
+        _logging: &mut LoggingState,
+    ) -> Result<LiteLLMSendMessageResponse, PortFailure> {
+        Ok(
+            serde_json::from_str(r#"{"jsonrpc":"2.0","id":"reply","result":{"kind":"message"}}"#)
+                .unwrap(),
+        )
+    }
+
+    fn enqueue_deferred(&self, _logging: &mut LoggingState) {}
+}
+
+#[tokio::test]
+async fn a_post_call_guardrail_runs_the_failure_hook_and_keeps_the_request_id() {
+    let state = keyed_state();
+    state.shared.agents.registry.register_agent(agent(AGENT));
+    let mut built = route_state(&state).unwrap();
+    built.send = Arc::new(AnsweringAgent);
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    hooks.set_success(Err(ProxyHookError::GuardrailRaised {
+        message: "blocked".to_owned(),
+        guardrail_name: None,
+        status: 400,
+        blocked_content: true,
+    }));
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&hooks),
+    );
+    let request = Request::post("/a2a/helper/message/send")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {MASTER_KEY}"))
+        .body(Body::from(format!(
+            r#"{{"jsonrpc":"2.0","id":"original","method":"message/send","params":{PARAMS}}}"#
+        )))
+        .unwrap();
+    let application = with_key_auth(a2a_routes::routes(built), &state);
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let answer: AgentJson = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["id"], "original");
+    assert_eq!(answer["error"]["code"], -32_603_i64);
+    assert_eq!(hooks.calls().successes, 1);
+    assert_eq!(hooks.calls().failures, 1);
 }
 
 #[test]
