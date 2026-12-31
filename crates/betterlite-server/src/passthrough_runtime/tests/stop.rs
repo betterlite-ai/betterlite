@@ -14,11 +14,14 @@ use betterlite_logging::worker::{
 };
 use rstest::rstest;
 use tempfile::NamedTempFile;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tracing::subscriber::set_default;
 
 use super::super::{PassThroughRuntime, RuntimeInputs};
 use super::base;
+use crate::api::anthropic_messages_routes::tests::support::auth_config;
+use crate::app::pass_through;
+use crate::routes::tests::state_for;
 
 fn stream_job(ran: &Arc<AtomicBool>) -> StreamLoggingJob {
     let flag = Arc::clone(ran);
@@ -71,6 +74,33 @@ async fn runtime_stop_runs_the_queued_jobs_and_rejects_later_ones() {
     assert!(!late.load(Ordering::SeqCst));
 }
 
+#[tokio::test(start_paused = true)]
+async fn runtime_stop_on_background_close_drains_messages_before_streams() {
+    let server = state_for(&auth_config());
+    pass_through::start(&server).await;
+    let runtime = server.shared.pass_through_logging.get().unwrap();
+    let tracker = server.shared.audit.tasks.lock().unwrap().clone();
+    let ran = Arc::new(AtomicBool::new(false));
+    let handoff = stream_job(&ran);
+    let streams = Arc::clone(&runtime.worker);
+    let queued = runtime.messages_worker.enqueue(LoggingJob {
+        future: Box::pin(async move {
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(streams.enqueue(handoff), Admission::Accepted);
+            Ok(())
+        }),
+    });
+    assert_eq!(queued, Admission::Accepted);
+    tracker.close();
+    timeout(Duration::from_secs(10), tracker.wait())
+        .await
+        .unwrap();
+    assert!(ran.load(Ordering::SeqCst));
+    let closed = Admission::Rejected(Rejection::Closed);
+    assert_eq!(runtime.messages_worker.enqueue(messages_job(&ran)), closed);
+    assert_eq!(runtime.worker.enqueue(stream_job(&ran)), closed);
+}
+
 fn short_drain<Job>() -> Arc<LoggingWorker<Job>>
 where
     Job: Callback,
@@ -85,14 +115,19 @@ where
     Arc::new(LoggingWorker::start(settings).unwrap())
 }
 
+enum Stalled {
+    Neither,
+    Messages,
+    Streams,
+}
+
 #[rstest]
-#[case::both_drain(false, false, false)]
-#[case::messages_hang(true, false, true)]
-#[case::streams_hang(false, true, true)]
+#[case::both_drain(Stalled::Neither, false)]
+#[case::messages_hang(Stalled::Messages, true)]
+#[case::streams_hang(Stalled::Streams, true)]
 #[tokio::test(start_paused = true)]
 async fn runtime_stop_warns_when_a_queue_does_not_drain(
-    #[case] messages_hang: bool,
-    #[case] streams_hang: bool,
+    #[case] stalled: Stalled,
     #[case] warned: bool,
 ) {
     let log = NamedTempFile::new().unwrap();
@@ -107,24 +142,24 @@ async fn runtime_stop_warns_when_a_queue_does_not_drain(
         messages_worker: short_drain(),
         ..base()
     });
-    if messages_hang {
-        let hanging = LoggingJob {
-            future: Box::pin(async {
-                pending::<()>().await;
-                Ok::<(), ReportedFailure>(())
-            }),
-        };
-        assert_eq!(
-            runtime.messages_worker.enqueue(hanging),
-            Admission::Accepted
-        );
-    }
-    if streams_hang {
-        let hanging = StreamLoggingJob {
-            kind: StreamJobKind::Success,
-            work: Box::pin(pending()),
-        };
-        assert_eq!(runtime.worker.enqueue(hanging), Admission::Accepted);
+    match stalled {
+        Stalled::Neither => {}
+        Stalled::Messages => {
+            let hanging = LoggingJob {
+                future: Box::pin(pending()),
+            };
+            assert_eq!(
+                runtime.messages_worker.enqueue(hanging),
+                Admission::Accepted
+            );
+        }
+        Stalled::Streams => {
+            let hanging = StreamLoggingJob {
+                kind: StreamJobKind::Success,
+                work: Box::pin(pending()),
+            };
+            assert_eq!(runtime.worker.enqueue(hanging), Admission::Accepted);
+        }
     }
     sleep(Duration::from_millis(10)).await;
     runtime.stop_workers().await;

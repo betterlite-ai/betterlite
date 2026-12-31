@@ -13,7 +13,7 @@ use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamLoggingJob;
-use betterlite_logging::worker::{Callback, LoggingWorker, WorkerSettings};
+use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -99,8 +99,6 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
         return Ok(Arc::clone(kept));
     }
     let parts = built(state)?;
-    let worker = Arc::clone(&parts.worker);
-    let messages_worker = Arc::clone(&parts.messages_worker);
     let inputs = runtime_inputs(&state.shared, &state.config.sections, parts);
     let assembled = Arc::new(PassThroughRuntime::new(inputs));
     let stored = slot.get_or_init(|| Arc::clone(&assembled));
@@ -111,19 +109,15 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
     };
     let tasks = state.shared.audit.tasks.lock();
     let background = tasks.unwrap_or_else(PoisonError::into_inner).clone();
-    stop_worker(&background, worker, Weak::clone(&owner));
-    stop_worker(&background, messages_worker, owner);
+    stop_on_close(&background, assembled, owner);
     Ok(Arc::clone(stored))
 }
 
-pub fn stop_worker<Owner, Job>(
+pub fn stop_on_close<Owner: Send + Sync + 'static>(
     tracker: &TaskTracker,
-    worker: Arc<LoggingWorker<Job>>,
+    runtime: Arc<PassThroughRuntime>,
     owner: Weak<Owner>,
-) where
-    Owner: Send + Sync + 'static,
-    Job: Callback,
-{
+) {
     let Ok(handle) = Handle::try_current() else {
         return;
     };
@@ -132,13 +126,7 @@ pub fn stop_worker<Owner, Job>(
         while owner.strong_count() > 0 && !closing.is_closed() {
             sleep(CLOSE_POLL).await;
         }
-        let report = worker.stop().await;
-        if !report.drained {
-            tracing::warn!(
-                pending = report.dropped,
-                "the pass-through stream logging worker stopped before its queue drained"
-            );
-        }
+        runtime.stop_workers().await;
     };
     let _task = tracker.spawn_on(waiter, &handle);
 }

@@ -40,9 +40,12 @@ mod deps {
 
         use super::server_state;
         use crate::app::pass_through::routes::deps::PassThroughState;
-        use crate::app::pass_through::routes::deps::runtime::shared_runtime;
-        use crate::app::pass_through::routes::deps::runtime::{stop_worker, worker_settings};
+        use crate::app::pass_through::routes::deps::runtime::{
+            shared_runtime, stop_on_close, worker_settings,
+        };
         use crate::budget_services::BudgetReleaser;
+        use crate::passthrough_runtime::tests::base;
+        use crate::passthrough_runtime::{PassThroughRuntime, RuntimeInputs};
 
         #[derive(Default)]
         struct Releases(AtomicUsize);
@@ -78,10 +81,6 @@ mod deps {
             handle.0.lock().unwrap().callback_bound = false;
         }
 
-        fn worker() -> Arc<LoggingWorker<StreamLoggingJob>> {
-            Arc::new(LoggingWorker::start(WorkerSettings::default()).unwrap())
-        }
-
         // Background::drain waits for this tracker with no cap before the outbound drain and pipeline.stop
         #[tokio::test]
         async fn the_runtime_worker_drains_when_the_background_tracker_closes() {
@@ -106,27 +105,31 @@ mod deps {
         #[tokio::test(start_paused = true)]
         async fn a_kept_worker_waits_for_the_close_or_the_end_of_its_server() {
             let tracker = TaskTracker::new();
-            let (kept, lost, orphan) = (worker(), worker(), worker());
+            let runtime = || Arc::new(PassThroughRuntime::new(base()));
+            let (kept, lost, orphan) = (runtime(), runtime(), runtime());
             let (owner, leaving) = (Arc::new(()), Arc::new(()));
-            stop_worker(&tracker, Arc::clone(&kept), Arc::downgrade(&owner));
-            stop_worker(&tracker, Arc::clone(&lost), Weak::<()>::new());
-            stop_worker(&tracker, Arc::clone(&orphan), Arc::downgrade(&leaving));
+            stop_on_close(&tracker, Arc::clone(&kept), Arc::downgrade(&owner));
+            stop_on_close(&tracker, Arc::clone(&lost), Weak::<()>::new());
+            stop_on_close(&tracker, Arc::clone(&orphan), Arc::downgrade(&leaving));
             sleep(Duration::from_secs(1)).await;
             let ran = Arc::new(AtomicBool::new(false));
-            assert!(matches!(kept.submit(job(&ran)), Admission::Accepted));
-            assert!(matches!(orphan.submit(job(&ran)), Admission::Accepted));
-            let refused = lost.submit(job(&ran));
+            assert!(matches!(kept.worker.submit(job(&ran)), Admission::Accepted));
+            assert!(matches!(
+                orphan.worker.submit(job(&ran)),
+                Admission::Accepted
+            ));
+            let refused = lost.worker.submit(job(&ran));
             assert!(matches!(refused, Admission::Rejected(Rejection::Closed)));
             drop(leaving);
             sleep(Duration::from_secs(1)).await;
-            let ended = orphan.submit(job(&ran));
+            let ended = orphan.worker.submit(job(&ran));
             assert!(matches!(ended, Admission::Rejected(Rejection::Closed)));
-            assert!(matches!(kept.submit(job(&ran)), Admission::Accepted));
+            assert!(matches!(kept.worker.submit(job(&ran)), Admission::Accepted));
             tracker.close();
             timeout(Duration::from_secs(5), tracker.wait())
                 .await
                 .unwrap();
-            let closed = kept.submit(job(&ran));
+            let closed = kept.worker.submit(job(&ran));
             assert!(matches!(closed, Admission::Rejected(Rejection::Closed)));
         }
 
@@ -172,19 +175,28 @@ mod deps {
                 shutdown_drain: Duration::from_secs(10),
                 timeout_summary_window: DEFAULT_TIMEOUT_SUMMARY_WINDOW,
             };
-            let stopping = Arc::new(LoggingWorker::start(settings).unwrap());
+            let stopping = Arc::new(PassThroughRuntime::new(RuntimeInputs {
+                worker: Arc::new(LoggingWorker::start(settings).unwrap()),
+                ..base()
+            }));
             let ran = Arc::new(AtomicBool::new(false));
-            assert!(matches!(stopping.submit(work(&ran)), Admission::Accepted));
+            assert!(matches!(
+                stopping.worker.submit(work(&ran)),
+                Admission::Accepted
+            ));
             sleep(Duration::from_millis(10)).await;
             let tracker = TaskTracker::new();
-            stop_worker(&tracker, stopping, Weak::<()>::new());
+            stop_on_close(&tracker, stopping, Weak::<()>::new());
             tracker.close();
             timeout(Duration::from_secs(20), tracker.wait())
                 .await
                 .unwrap();
             drop(guard);
             let written = read_to_string(log.path()).unwrap();
-            assert_eq!(written.contains("stopped before its queue drained"), warned);
+            assert_eq!(
+                written.contains("stopped before their queues drained"),
+                warned
+            );
             assert_eq!(ran.load(Ordering::SeqCst), !warned);
         }
 

@@ -148,7 +148,6 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 // /v1/messages streams log through the shared runtime, so it exists before the first pass-through request
-#[cfg_attr(test, mutants::skip)]
 pub fn start(state: &Arc<ServerState>) -> Ready<()> {
     if let Err(error) = shared_runtime(state) {
         tracing::error!(%error, "the pass-through logging runtime cannot be built, so no stream is logged");

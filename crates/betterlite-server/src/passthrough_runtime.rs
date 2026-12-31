@@ -5,7 +5,7 @@ mod live;
 pub mod media;
 pub mod rates;
 pub mod streams;
-mod tests;
+pub(crate) mod tests;
 use self::assembly::AssemblyCallRegistry;
 use self::cost::B068Costs;
 use self::rates::{CatalogSpeechRates, SharedPrices};
