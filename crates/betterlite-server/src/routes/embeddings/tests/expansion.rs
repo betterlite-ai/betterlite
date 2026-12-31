@@ -218,8 +218,9 @@ async fn assert_bedrock_line(backend: &str, model: &str, line: &str) {
 async fn rejects_bedrock_model_id(#[case] saved: &str, #[case] supplied: Option<&str>) {
     let backend = format!("'bedrock/amazon.titan-embed-text-*', model_id: '{saved}'");
     let (router, upstream) = bedrock(&backend);
-    let body = json!({"model":"emb-v2:0","input":"hello","model_id":supplied});
-    assert_no_request(router, &body.to_string(), upstream).await;
+    let id = serde_json::to_string(&supplied).unwrap();
+    let body = format!(r#"{{"model":"emb-v2:0","input":"hello","model_id":{id}}}"#);
+    assert_no_request(router, &body, upstream).await;
 }
 
 #[tokio::test]
