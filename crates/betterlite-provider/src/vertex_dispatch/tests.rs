@@ -893,11 +893,12 @@ async fn text_headers() {
     execution::text_agent().await;
     request_headers::text_partner().await;
     let (base, server) = request_headers::recorded(request_headers::ANSWER);
-    let call = execution::request("gemini-2.5-flash", false);
+    let mut call = execution::request("gemini-2.5-flash", false);
+    fixture::attach_chat(&mut call.request);
     let resolution = request_headers::call_resolution(&call, Route::Gemini, base);
     let settings = execution::dispatch_settings();
     let sent = gemini::dispatch(&runtime, &call, &resolution, &transport, &settings);
-    fixture::for_chat(&call.request).scope(sent).await.unwrap();
+    sent.await.unwrap();
     let captured = server.finish().unwrap();
     fixture::clean(captured.body.as_bytes());
     assert!(captured.head.contains("x-trace: visible"));

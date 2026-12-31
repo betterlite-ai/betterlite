@@ -92,7 +92,7 @@ impl PrepareWithSecrets for Provider {
         };
         Box::pin(async move {
             let composition = azure.call_composition(&call).await?;
-            prepared(&composition, call)
+            prepared(&composition, call, request)
         })
     }
 }

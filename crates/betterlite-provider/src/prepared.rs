@@ -1,4 +1,3 @@
-use betterlite_openai::text_completion_execution::http::headers::Headers as Protected;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -234,9 +233,3 @@ pub(crate) mod body;
 pub mod deployment;
 
 pub(crate) mod tests;
-
-// The selected provider can keep the protected values while it waits for credentials.
-pub struct TextHeaders {
-    pub merged: Protected,
-    pub(crate) extra: Option<Protected>,
-}

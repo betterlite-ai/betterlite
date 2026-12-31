@@ -108,7 +108,7 @@ fn native_request(
         client_model: operation.request.model.clone(),
         stream: prepare.stream,
         api_base: resolved.api_base,
-        headers: chat_headers(resolved.headers),
+        headers: chat_headers(operation.request.text_headers.as_deref(), resolved.headers),
         optional_params: resolved.optional_params,
         messages,
         timeout: prepare.deployment.timeout,

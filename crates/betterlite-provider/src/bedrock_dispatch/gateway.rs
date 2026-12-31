@@ -9,7 +9,7 @@ use crate::operation::{
     ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind, success,
 };
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, TextHeaders, Upstream};
+use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use betterlite_bedrock::agentcore_stream::transport::StreamHead;
 use betterlite_bedrock::converse_call::prepare::CallPlan;
@@ -20,6 +20,7 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
@@ -185,7 +186,8 @@ impl Adapter for BedrockChat {
         if *self == Self::Nova {
             return nova::prepare(chat, deployment, &completion);
         }
-        let text_headers = TextHeaders::current().filter(|text| !text.merged.is_empty());
+        let attached = chat.request.text_headers.as_ref();
+        let text_headers = attached.filter(|text| !text.merged.is_empty()).map(Arc::clone);
         if text_headers.is_none() {
             environment::validate(&mut completion, runtime, index, deployment)?;
         }

@@ -40,7 +40,7 @@ use crate::anthropic_dispatch::native::{ClientHandle, Counter, Reply};
 use crate::operation::OperationError;
 use crate::prepared::body::{chat_request_fields, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, TextHeaders, Upstream};
+use crate::prepared::{PreparedRequest, Upstream};
 
 // The request's messages and remaining fields, taken apart once so no held borrow ties the walk to them.
 pub(crate) struct Request {
@@ -70,7 +70,7 @@ pub(crate) async fn execute(
     let entries = chat_request
         .supplied_header_entries()
         .map_err(supplied_error)?;
-    let protected = if let Some(text) = TextHeaders::current() {
+    let protected = if let Some(text) = &chat_request.text_headers {
         text.merged.clone()
     } else {
         entries

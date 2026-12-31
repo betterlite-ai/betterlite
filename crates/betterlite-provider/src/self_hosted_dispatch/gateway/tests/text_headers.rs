@@ -15,14 +15,11 @@ use crate::self_hosted_dispatch::{SelfHosted, SelfHostedPrepared, native::Native
 async fn hosted_vllm() {
     let runtime = server_runtime(NO_SETTINGS, &[]);
     let built = deployment("http://host:8000/v1", Some("sk-own"), Some(&runtime));
-    let operation = chat(Some("g"), false);
-    let prepared = fixture::supplied(&operation)
-        .scope(async {
-            Provider::SelfHosted(SelfHosted::HostedVllm)
-                .prepare(&operation, &built, &catalog())
-                .unwrap()
-        })
-        .await;
+    let mut operation = chat(Some("g"), false);
+    fixture::supply(&mut operation);
+    let prepared = Provider::SelfHosted(SelfHosted::HostedVllm)
+        .prepare(&operation, &built, &catalog())
+        .unwrap();
     let sent = http_of(&prepared);
     fixture::wire(&sent.headers, &sent.body);
 }
@@ -45,16 +42,15 @@ async fn ollama_delayed_send(
     let base = format!("http://{}", listener.local_addr().unwrap());
     let built = deployment(&base, Some("sk-own"), Some(&runtime));
     let provider = Provider::SelfHosted(member);
-    let operation = chat(Some("g"), stream);
+    let mut operation = chat(Some("g"), stream);
     let mut supplied = fixture::supplied(&operation);
     let extras: Headers = serde_json::from_str(
         r#"{"X-Mcp-Auth":"mcp-sentinel","x-scope":"first","X-Scope":"second"}"#,
     )
     .unwrap();
     supplied.merged.extend(extras);
-    let prepared = supplied
-        .scope(async { provider.prepare(&operation, &built, &catalog()).unwrap() })
-        .await;
+    fixture::attach(&mut operation, supplied);
+    let prepared = provider.prepare(&operation, &built, &catalog()).unwrap();
     assert_private(&prepared);
     let mut serving = JoinSet::new();
     serving.spawn(serve_reply(listener, "application/json", reply));

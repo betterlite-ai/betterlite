@@ -5,10 +5,11 @@ use super::{DispatchedInput, TEXT_COMPLETION_STREAM_ABSENT, dispatched, minimax_
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::headers::CallerHeaders as _;
 use crate::prepared::body::headers::supplied_error;
-use crate::prepared::{PreparedRequest, TextHeaders, body, deployment::Deployment};
+use crate::prepared::{PreparedRequest, body, deployment::Deployment};
 use crate::regional_host_dispatch::logging::convert;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::message_content::Message;
+use std::sync::Arc;
 
 pub(super) fn gateway_chat(
     regional: Regional,
@@ -35,7 +36,10 @@ pub(super) fn gateway_chat(
     };
     let mut call = dispatched(regional, &input, deployment, named)?;
     let prepared = if delayed {
-        let text_headers = TextHeaders::current().filter(|text| !text.merged.is_empty());
+        let attached = operation.request.text_headers.as_ref();
+        let text_headers = attached
+            .filter(|text| !text.merged.is_empty())
+            .map(Arc::clone);
         if text_headers.is_some() {
             // Explicit caller headers take the place of the configured fallback.
             call.headers = None;

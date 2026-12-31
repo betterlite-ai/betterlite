@@ -1,5 +1,4 @@
 use super::{Deployment, OperationError, failed};
-use crate::prepared::TextHeaders;
 use crate::provider::subscription::provider_error;
 use betterlite_config::sections::{
     Section as _, codestral_credentials, mistral_credentials, xai_identity,
@@ -103,9 +102,9 @@ pub(super) fn headers(
     deployment: &Deployment,
     chat: &ChatOperation,
 ) -> Result<HeaderMap, OperationError> {
-    let mut headers = if let Some(text) = TextHeaders::current() {
+    let mut headers = if let Some(text) = &chat.request.text_headers {
         let mut wire = HeaderMap::new();
-        body_headers::insert_sources(&mut wire, text.sources())?;
+        body_headers::insert_sources(&mut wire, body_headers::text_sources(text))?;
         wire
     } else {
         header_map(&supplied_headers(chat)?).map_err(|error| failed(error.to_string()))?

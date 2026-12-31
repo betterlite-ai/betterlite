@@ -26,7 +26,7 @@ use super::{HandlerCall, VertexPartnerResult};
 
 impl HandlerCall {
     pub(super) fn wire_headers(&self) -> HeaderEntries {
-        use crate::prepared::TextHeaders;
+        use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
         let mut entries = TextHeaders::wire_values(&self.text_headers);
         entries.extend(self.headers.clone());
         entries

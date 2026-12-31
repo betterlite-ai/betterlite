@@ -4366,7 +4366,6 @@ dependencies = [
  "jsonwebtoken",
  "mime_guess",
  "mutants",
- "opentelemetry",
  "pem",
  "regex",
  "rstest",

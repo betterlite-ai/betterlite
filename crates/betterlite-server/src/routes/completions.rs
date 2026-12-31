@@ -25,7 +25,6 @@ use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
-use betterlite_provider::provider::Provider as Adapter;
 use betterlite_tokenizer::count::Counter;
 use tokio::sync::OnceCell;
 
@@ -162,10 +161,7 @@ impl TextCompletionCall for CompletionCalls {
             Provider::OpenAi { .. } => None,
         };
         let Some(model) = codestral else {
-            let provider = Adapter::slug(&call.deployment);
-            let globals = &self.state.config.sections.azure_provider_globals.globals;
-            let headers = options::text_headers(call.request, provider, globals.headers.as_ref())?;
-            let bridged = headers.scope(chat_bridge(self, &call, mode)).await?;
+            let bridged = chat_bridge(self, &call, mode).await?;
             return Ok(recorded_chat(bridged, self.exits.as_ref()));
         };
         let prompts = &self.anthropic()?.prompt_factory;

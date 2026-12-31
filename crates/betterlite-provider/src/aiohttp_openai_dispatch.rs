@@ -6,6 +6,7 @@ use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::chat::{FunctionCall, ToolCall, choice_finish_reason};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::request::is_credential_header;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
@@ -18,7 +19,6 @@ use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
     success,
 };
-use crate::prepared::TextHeaders;
 use crate::prepared::body::{authorization_value, chat_fields, encode, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
@@ -228,7 +228,7 @@ fn apply_legacy(
             "litellm.http2 is enabled but aiohttp_openai/ always uses aiohttp, which has no HTTP/2 client; this request stays on HTTP/1.1"
         );
     }
-    let extra = if let Some(text) = TextHeaders::current() {
+    let extra = if let Some(text) = &chat.request.text_headers {
         text.extra.as_ref().map(TextHeaders::public_values)
     } else if legacy.is_some() {
         let mut caller = chat.request.extra_headers().map_err(supplied_error)?;

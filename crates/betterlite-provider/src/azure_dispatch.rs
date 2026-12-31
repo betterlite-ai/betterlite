@@ -2,9 +2,8 @@ use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind,
 };
-use crate::prepared::TextHeaders;
 use crate::prepared::body::chat_request_fields;
-use crate::prepared::body::headers::insert_sources;
+use crate::prepared::body::headers::{insert_sources, text_sources};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -65,7 +64,11 @@ impl Adapter for Azure {
         if self.composition.0.live_secrets.is_some() {
             return Err(OperationError::from(AzureProviderError::UnreadEnvironment));
         }
-        prepared(&self.composition.0, call_request(request, deployment)?)
+        prepared(
+            &self.composition.0,
+            call_request(request, deployment)?,
+            request,
+        )
     }
     async fn execute(
         &self,
@@ -87,9 +90,14 @@ impl TransformOnUnprocessable for Azure {}
 fn prepared(
     composition: &call::Composition,
     request: call::Request,
+    operation: &OperationRequest,
 ) -> Result<PreparedRequest, OperationError> {
+    let text = match operation.kind() {
+        RequestKind::Chat(chat) | RequestKind::Stream(chat) => chat.request.text_headers.as_deref(),
+        RequestKind::Embedding(_) | RequestKind::Other => None,
+    };
     if matches!(&request, call::Request::Chat(_))
-        && let Some(headers) = TextHeaders::current()
+        && let Some(headers) = text
         && !headers.merged.is_empty()
     {
         // Azure falls back to global headers only in the absence of caller headers.
@@ -99,7 +107,7 @@ fn prepared(
         for name in headers.merged.keys() {
             HeaderName::try_from(name.as_str()).map_err(AzureProviderError::HeaderName)?;
         }
-        insert_sources(&mut plan.http.headers, headers.sources())?;
+        insert_sources(&mut plan.http.headers, text_sources(headers))?;
         return Ok(compose::prepared_request(plan));
     }
     compose::prepare(composition, request)

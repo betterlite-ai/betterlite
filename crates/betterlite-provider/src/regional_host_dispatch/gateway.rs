@@ -19,10 +19,11 @@ use crate::hosted_platform_dispatch::call::{CompletionCall, EmbeddingCall};
 use crate::hosted_platform_dispatch::handler::HandlerError;
 use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedChat, PreparedRequest, TextHeaders, Upstream};
+use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::credentials;
 use crate::regional_host_dispatch::error::DispatchError;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 
 pub mod decode;
 pub mod execute;

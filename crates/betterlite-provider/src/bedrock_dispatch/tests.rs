@@ -440,19 +440,16 @@ async fn text_headers() {
     use crate::prepared::PreparedRequest;
     use betterlite_openai::text_completion_execution::http::headers::HeaderSecret;
     let inputs = execution::deployment();
-    let operation = fixture::chat(&inputs.model);
+    let mut operation = fixture::chat(&inputs.model);
     let mut supplied = fixture::supplied(&operation);
     supplied.merged.insert(
         String::from("x-amz-meta-trace"),
         HeaderSecret(SecretString::from("signed-trace")),
     );
-    let prepared = supplied
-        .scope(async {
-            BedrockChat::Runtime
-                .prepare(&operation, &inputs, &catalog())
-                .unwrap()
-        })
-        .await;
+    fixture::attach(&mut operation, supplied);
+    let prepared = BedrockChat::Runtime
+        .prepare(&operation, &inputs, &catalog())
+        .unwrap();
     let PreparedRequest::BedrockChat(retained) = &prepared else {
         panic!("expected Bedrock")
     };

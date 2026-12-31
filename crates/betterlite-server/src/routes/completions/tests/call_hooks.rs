@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::routes::completions::options::text_headers;
 use axum::body::to_bytes;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
@@ -516,11 +515,12 @@ fn bridge_keeps_intake_fields() {
         r#"{"model":"routed","prompt":"hi","ttl":"45","drop_params":false,"api_version":"v1","extra_headers":{"x-client":"yes","Cookie":"credential-sentinel"},"private":"ignored"}"#,
     )
     .unwrap();
-    let chat = chat_input(&request).unwrap();
+    let chat = chat_input(&request, "openai", None).unwrap();
     assert_eq!(chat.passthrough["ttl"], "45");
     assert_eq!(chat.passthrough["drop_params"], JsonValue::Bool(false));
     assert_eq!(chat.passthrough["api_version"], "v1");
-    let protected = text_headers(&request, "openai", None).unwrap();
+    let protected = chat.text_headers.as_deref().unwrap();
+    assert_eq!(protected.merged.len(), 2);
     assert_eq!(protected.merged["x-client"].0.expose_secret(), "yes");
     assert_eq!(
         protected.merged["Cookie"].0.expose_secret(),

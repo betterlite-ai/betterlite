@@ -5,6 +5,7 @@ use betterlite_foundry::chat::error::ChatError;
 use betterlite_foundry::chat::{FoundryChatOptions, PreparedChat as LeafPreparedChat};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_prompts::message_content::Message;
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
 use http::{HeaderMap, Method};
@@ -17,8 +18,9 @@ use super::super::credentials::{Globals, headers_or_global, resolve_key};
 use super::super::route::{self, Route};
 use super::{Call, EXTRA_HEADERS_FIELD};
 use crate::operation::OperationError;
-use crate::prepared::body::{chat_request_fields, headers::insert_sources};
-use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, TextHeaders};
+use crate::prepared::body::chat_request_fields;
+use crate::prepared::body::headers::{insert_sources, text_sources};
+use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::transform_retry::TransformRetry;
 
 const API_VERSION_FIELD: &str = "api_version";
@@ -230,7 +232,7 @@ fn assembled(
     let http = PreparedHttp {
         method: Method::POST,
         url,
-        headers: header_map(&leaf.headers, extra)?,
+        headers: header_map(&leaf.headers, extra, call.request.text_headers.as_deref())?,
         body,
         deadline: call.deployment.timeout,
         body_limit: None,
@@ -243,10 +245,14 @@ fn assembled(
     })
 }
 
-fn header_map(headers: &Headers, extra: Option<&Headers>) -> Result<HeaderMap, PrepareError> {
+fn header_map(
+    headers: &Headers,
+    extra: Option<&Headers>,
+    text: Option<&TextHeaders>,
+) -> Result<HeaderMap, PrepareError> {
     let mut map = HeaderMap::new();
-    if let Some(text) = TextHeaders::current() {
-        insert_sources(&mut map, text.sources())?;
+    if let Some(protected) = text {
+        insert_sources(&mut map, text_sources(protected))?;
     }
     for (name, value) in headers.iter().chain(extra.into_iter().flatten()) {
         let header_name =

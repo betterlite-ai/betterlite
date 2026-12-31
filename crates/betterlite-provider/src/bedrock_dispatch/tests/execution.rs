@@ -598,11 +598,10 @@ pub(super) async fn release_buffered_converse_plan() {
     let mut inputs = deployment();
     inputs.api_base = format!("http://{}", serving.address);
     inputs.model = "converse/test".to_owned();
-    let operation = fixture::chat(&inputs.model);
+    let mut operation = fixture::chat(&inputs.model);
+    fixture::supply(&mut operation);
     let adapter = BedrockChat::Runtime;
-    let prepared = fixture::supplied(&operation)
-        .scope(async { adapter.prepare(&operation, &inputs, &catalog()).unwrap() })
-        .await;
+    let prepared = adapter.prepare(&operation, &inputs, &catalog()).unwrap();
     let (_, runtime, _) = inputs.bedrock().unwrap();
     let upstream = adapter
         .execute(&runtime.remote.client, &prepared, &inputs)

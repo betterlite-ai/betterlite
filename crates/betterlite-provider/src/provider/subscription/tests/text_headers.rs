@@ -14,13 +14,11 @@ async fn text_headers() {
     let (serving, base) = server(REPLY_BODY);
     copilot_key(root.path(), "copilot-key", &base);
     let target = subscriber(root.path(), "https://chatgpt.example", false);
-    let operation = chat_operation("gpt-4o", CHAT, false);
+    let mut operation = chat_operation("gpt-4o", CHAT, false);
+    fixture::supply(&mut operation);
     let member = Subscription::GithubCopilot;
     let prepared = prepared_chat(member, &operation, &target);
-    fixture::supplied(&operation)
-        .scope(execute(member, &prepared, &target))
-        .await
-        .unwrap();
+    execute(member, &prepared, &target).await.unwrap();
     let SubscriptionOperation::Chat(retained) = &subscription_prepared(&prepared).operation else {
         panic!("expected chat")
     };

@@ -99,7 +99,9 @@ pub(super) async fn chat_bridge(
     // startup already refused a configuration whose regional runtime could not load
     let loaded = calls.state.regional_runtime.runtime.as_ref();
     let regional = loaded.map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
-    let mut chat = chat_input(call.request)?;
+    let globals = &calls.state.config.sections.azure_provider_globals.globals;
+    let provider = Provider::slug(&call.deployment);
+    let mut chat = chat_input(call.request, provider, globals.headers.as_ref())?;
     let control = ControlOptions::default();
     let content = &calls.state.config.sections.openai_chat_content;
     let runtimes = Runtimes {

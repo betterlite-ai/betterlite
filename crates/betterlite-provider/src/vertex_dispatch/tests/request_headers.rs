@@ -446,10 +446,12 @@ pub(super) async fn text_partner() {
     let runtime = composed();
     let transport = client();
     let (base, server) = recorded(CHAT);
-    let call = request("meta/llama-3.3-70b-instruct-maas", false);
+    let mut call = request("meta/llama-3.3-70b-instruct-maas", false);
+    fixture::attach_chat(&mut call.request);
     let mapped = call_resolution(&call, Route::Partner, base);
-    let sent = partner::dispatch(&runtime, &call, mapped, &transport);
-    fixture::for_chat(&call.request).scope(sent).await.unwrap();
+    partner::dispatch(&runtime, &call, mapped, &transport)
+        .await
+        .unwrap();
     let captured = server.finish().unwrap();
     fixture::clean(captured.body.as_bytes());
     assert_eq!(header_values(&captured.head, "x-trace"), ["visible"]);

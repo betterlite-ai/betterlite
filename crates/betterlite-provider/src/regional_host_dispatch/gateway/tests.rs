@@ -28,12 +28,13 @@ use url::Url;
 
 use crate::azure_dispatch::call::Composition;
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
+use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, TextHeaders};
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gigachat::{
     GigachatFilesSettings, GigachatTokenBearer, chat_config,
 };
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 
 use super::Regional;
 use super::decode::client_reply;
@@ -370,10 +371,10 @@ fn a_minimax_choice_keeps_the_empty_provider_specific_fields() {
 #[tokio::test]
 async fn text_headers() {
     gigachat_headers().await;
-    dashscope_headers().await;
+    dashscope_headers();
 }
 
-async fn dashscope_headers() {
+fn dashscope_headers() {
     use crate::prepared::tests::text_headers as fixture;
 
     use super::{Call, RegionalRequest};
@@ -392,14 +393,11 @@ async fn dashscope_headers() {
         .unwrap(),
     ));
     target.model_id = Some(String::from("dep-regional"));
-    let operation = chat();
-    let prepared = fixture::supplied(&operation)
-        .scope(async {
-            Provider::Regional(Regional::Dashscope)
-                .prepare(&operation, &target, &catalog())
-                .unwrap()
-        })
-        .await;
+    let mut operation = chat();
+    fixture::supply(&mut operation);
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(&operation, &target, &catalog())
+        .unwrap();
     let PreparedRequest::Regional(plan) = prepared else {
         panic!("expected regional call")
     };
@@ -421,16 +419,13 @@ async fn gigachat_headers() {
     let runtime = regional_calls::token_runtime();
     let (listener, base) = regional_calls::loopback().await;
     let target = regional_calls::regional_entry("GigaChat-2", &base, runtime);
-    let operation = regional_calls::chat_request(regional_calls::CHAT, false);
+    let mut operation = regional_calls::chat_request(regional_calls::CHAT, false);
     let text = CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{"x-trace":"visible","CoOkIe":"credential-sentinel","X-McP-AuTh":"mcp-secret","authorization":"untrusted"}}"#).unwrap();
     let headers = TextHeaders::prepare(&text, &Params::new(), "gigachat", None).unwrap();
-    let prepared = headers
-        .scope(async {
-            Provider::Regional(Regional::Gigachat)
-                .prepare(&operation, &target, &catalog())
-                .unwrap()
-        })
-        .await;
+    fixture::attach(&mut operation, headers);
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&operation, &target, &catalog())
+        .unwrap();
     let PreparedRequest::Regional(plan) = &prepared else {
         panic!("expected regional call")
     };
@@ -528,12 +523,11 @@ async fn edenai_authentication_and_header_fallback(
         target.api_key = None;
     }
     let provider = Provider::from_slug("edenai", &Arc::default()).unwrap();
-    let request = fixture::chat("openai/gpt-4o");
+    let mut request = fixture::chat("openai/gpt-4o");
     let text = CompletionRequest::parse(source).unwrap();
     let protected = TextHeaders::prepare(&text, &Params::new(), "edenai", None).unwrap();
-    let prepared = protected
-        .scope(async { provider.prepare(&request, &target, &catalog()).unwrap() })
-        .await;
+    fixture::attach(&mut request, protected);
+    let prepared = provider.prepare(&request, &target, &catalog()).unwrap();
     let PreparedRequest::Chat(plan) = prepared else {
         panic!("expected EdenAI chat")
     };

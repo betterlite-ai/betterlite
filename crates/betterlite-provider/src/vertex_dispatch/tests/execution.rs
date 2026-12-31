@@ -912,12 +912,11 @@ pub(super) async fn text_agent() {
     let reply = br#"{"content":{"parts":[{"text":"hello"}]}}"#.to_vec();
     let transport = Arc::new(FakeTransport::new(200, vec![Ok(reply)]));
     let runtime = composed();
-    let call = request("agent_engine/1234567890", false);
+    let mut call = request("agent_engine/1234567890", false);
+    fixture::attach_chat(&mut call.request);
     let resolved = resolution(Route::AgentEngine, false);
     let shared: Arc<FakeTransport> = Arc::clone(&transport);
-    let pending = agent_with(&runtime, &call, &resolved, shared);
-    fixture::for_chat(&call.request)
-        .scope(pending)
+    agent_with(&runtime, &call, &resolved, shared)
         .await
         .unwrap();
     let sent = transport.seen();

@@ -2,7 +2,7 @@
 
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use crate::operation::{ChatOperation, OperationRequest, RequestKind};
-use crate::prepared::TextHeaders;
+use crate::prepared::body::headers::CallerHeaders as _;
 use crate::prepared::{PreparedRequest, deployment::Deployment};
 use crate::provider::Provider;
 use betterlite_context::non_default_params::Params;
@@ -10,6 +10,7 @@ use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use http::HeaderMap;
 use indexmap::IndexMap;
@@ -46,6 +47,22 @@ pub(crate) fn supplied(operation: &OperationRequest) -> TextHeaders {
 pub(crate) fn for_chat(chat: &ChatRequest) -> TextHeaders {
     private(chat);
     from_text("openai")
+}
+
+pub(crate) fn attach(operation: &mut OperationRequest, headers: TextHeaders) {
+    let (OperationRequest::Chat(chat) | OperationRequest::Stream(chat)) = operation else {
+        panic!("expected chat")
+    };
+    chat.request.text_headers = Some(Arc::new(headers));
+}
+
+pub(crate) fn supply(operation: &mut OperationRequest) {
+    let headers = supplied(operation);
+    attach(operation, headers);
+}
+
+pub(crate) fn attach_chat(chat: &mut ChatRequest) {
+    chat.text_headers = Some(Arc::new(for_chat(chat)));
 }
 
 fn from_text(slug: &str) -> TextHeaders {
@@ -86,14 +103,14 @@ pub(crate) async fn prepare(
         chat_models: BTreeSet::new(),
         text_models: BTreeSet::new(),
     };
+    let mut attached = request.clone();
     let (RequestKind::Chat(chat) | RequestKind::Stream(chat)) = request.kind() else {
         panic!("expected chat")
     };
     private(&chat.request);
-    from_text(slug)
-        .scope(provider.prepare_with_secrets(request, &mut target, &catalog))
-        .await
-        .unwrap()
+    attach(&mut attached, from_text(slug));
+    let prepared = provider.prepare_with_secrets(&attached, &mut target, &catalog);
+    prepared.await.unwrap()
 }
 
 #[tokio::test]
@@ -131,79 +148,64 @@ fn text_header_byte_budget(#[case] size: usize, #[case] accepted: bool) {
     }
 }
 
-#[tokio::test]
-async fn headers_live_only_for_the_polled_attempt() {
-    use crate::prepared::body::headers::CallerHeaders as _;
-    use opentelemetry::{Context, context::FutureExt as _};
+#[test]
+fn headers_belong_to_their_own_request() {
     let text=CompletionRequest::parse(br#"{"prompt":"hi","provider_specific_header":{"custom_llm_provider":"mistral","extra_headers":{"x-scope":"yes"}}}"#).unwrap();
-    let request = ChatRequest::parse(br#"{"messages":[],"headers":{"x-direct":"ok"}}"#).unwrap();
-    let first = TextHeaders::prepare(&text, &Params::new(), "mistral", None).unwrap();
-    let second = TextHeaders::prepare(&text, &Params::new(), "openai", None).unwrap();
-    let (saved, retained) = first
-        .scope(async {
-            assert_eq!(request.caller_entries().unwrap()["x-scope"], "yes");
-            second
-                .scope(async {
-                    tokio::task::yield_now().await;
-                    assert!(request.caller_headers().unwrap().is_none());
-                })
-                .await;
-            assert_eq!(request.caller_headers().unwrap().unwrap()["x-scope"], "yes");
-            (Context::current(), TextHeaders::current().unwrap())
-        })
-        .await;
-    assert!(retained.merged.contains_key("x-scope"));
-    assert_eq!(request.caller_entries().unwrap()["x-direct"], "ok");
-    async {
-        assert!(TextHeaders::current().is_none());
-        assert_eq!(request.caller_headers().unwrap().unwrap()["x-direct"], "ok");
-    }
-    .with_context(saved)
-    .await;
+    let direct = ChatRequest::parse(br#"{"messages":[],"headers":{"x-direct":"ok"}}"#).unwrap();
+    let mut mistral = direct.clone();
+    mistral.text_headers = Some(Arc::new(
+        TextHeaders::prepare(&text, &Params::new(), "mistral", None).unwrap(),
+    ));
+    let mut openai = direct.clone();
+    openai.text_headers = Some(Arc::new(
+        TextHeaders::prepare(&text, &Params::new(), "openai", None).unwrap(),
+    ));
+    let entries = mistral.caller_entries().unwrap();
+    assert_eq!(entries["x-scope"], "yes");
+    assert!(!entries.contains_key("x-direct"));
+    assert!(openai.caller_headers().unwrap().is_none());
+    assert!(openai.caller_entries().unwrap().is_empty());
+    assert_eq!(direct.caller_entries().unwrap()["x-direct"], "ok");
+    assert_eq!(direct.caller_headers().unwrap().unwrap()["x-direct"], "ok");
+    assert_eq!(mistral.caller_headers().unwrap().unwrap()["x-scope"], "yes");
+    assert!(!serde_json::to_string(&mistral).unwrap().contains("x-scope"));
+    assert_ne!(mistral, openai);
 }
 
-#[tokio::test]
-async fn explicit_empty_extra_overrides_absence() {
-    use crate::prepared::body::headers::CallerHeaders as _;
-    let request = ChatRequest::parse(br#"{"messages":[]}"#).unwrap();
+#[test]
+fn explicit_empty_extra_overrides_absence() {
+    let mut request =
+        ChatRequest::parse(br#"{"messages":[],"headers":{"x-direct":"ok"}}"#).unwrap();
     let text = CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{}}"#).unwrap();
     let headers = TextHeaders::prepare(&text, &Params::new(), "openai", None).unwrap();
-    headers
-        .scope(async {
-            assert!(request.caller_headers().unwrap().unwrap().is_empty());
-        })
-        .await;
+    request.text_headers = Some(Arc::new(headers));
+    assert!(request.caller_headers().unwrap().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn malformed_values_fail_at_header_construction() {
+#[test]
+fn malformed_values_fail_at_header_construction() {
     use crate::operation::OperationError;
     use crate::prepared::body::headers::openai_headers;
-    let request = ChatRequest::parse(br#"{"messages":[]}"#).unwrap();
+    let mut request = ChatRequest::parse(br#"{"messages":[]}"#).unwrap();
     let text =
         CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{"Cookie":"bad\nvalue"}}"#)
             .unwrap();
     let headers = TextHeaders::prepare(&text, &Params::new(), "openai", None).unwrap();
-    let error = headers
-        .scope(async { openai_headers(&target("gpt-4"), Some(&request)).unwrap_err() })
-        .await;
+    request.text_headers = Some(Arc::new(headers));
+    let error = openai_headers(&target("gpt-4"), Some(&request)).unwrap_err();
     let OperationError::InvalidHeader { name, .. } = error else {
         panic!("expected header error")
     };
     assert_eq!(name, "Cookie");
 }
 
-#[tokio::test]
-async fn self_hosted_keeps_resolved_entries_in_a_text_scope() {
+#[test]
+fn self_hosted_keeps_resolved_entries() {
     use crate::prepared::body::headers::{HostedAuth, wire_headers};
     use betterlite_openai::request::HeaderEntries;
     let resolved = HeaderEntries::from([(String::from("x-trace"), String::from("resolved"))]);
     let deployment = target("hosted_vllm/model");
-    from_text("hosted_vllm")
-        .scope(async {
-            let sent = wire_headers(&HostedAuth::Raw, &resolved, &deployment).unwrap();
-            assert_eq!(sent["x-trace"], "resolved");
-            assert!(!sent.contains_key("cookie"));
-        })
-        .await;
+    let sent = wire_headers(&HostedAuth::Raw, &resolved, &deployment).unwrap();
+    assert_eq!(sent["x-trace"], "resolved");
+    assert!(!sent.contains_key("cookie"));
 }

@@ -1,6 +1,5 @@
 use super::{ChatOperation, OperationError, convert};
 use crate::anthropic_dispatch::gateway::logging::{TracingSink, env};
-use crate::prepared::TextHeaders;
 use betterlite_logging::logging_pre_post::{
     args::AdditionalArgs,
     post_call::{PostCall, post_call},
@@ -8,6 +7,7 @@ use betterlite_logging::logging_pre_post::{
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::request::is_credential_header;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -28,7 +28,7 @@ impl fmt::Debug for Failure {
 
 impl Failure {
     pub(super) fn new(chat: &ChatOperation) -> Result<Self, OperationError> {
-        let supplied = if let Some(text) = TextHeaders::current() {
+        let supplied = if let Some(text) = &chat.request.text_headers {
             TextHeaders::public_values(&text.merged)
         } else {
             let mut caller = super::target::supplied_headers(chat)?;

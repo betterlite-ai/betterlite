@@ -157,12 +157,9 @@ async fn text_headers() {
     use crate::prepared::PreparedRequest;
     use gateway::support;
     let mut harness = support::Harness::start(vec![gateway::buffered()]).await;
-    let request = support::chat(&gateway::chat_body(""));
-    let headers = fixture::supplied(&request);
-    let (prepared, _response) = headers
-        .scope(support::upstream(&harness, request))
-        .await
-        .unwrap();
+    let mut request = support::chat(&gateway::chat_body(""));
+    fixture::supply(&mut request);
+    let (prepared, _response) = support::upstream(&harness, request).await.unwrap();
     let PreparedRequest::Anthropic(retained) = prepared else {
         panic!("expected Anthropic")
     };

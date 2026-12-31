@@ -1,5 +1,5 @@
-use crate::prepared::TextHeaders;
-use crate::prepared::body::headers::{OrderedHeaders, sources::generated_sources};
+use crate::prepared::body::headers::{OrderedHeaders, sources::generated_sources, text_sources};
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Error as IoError;
@@ -61,10 +61,11 @@ pub struct ChatCall {
     pub(super) request: ChatRequest,
 }
 
-pub(super) fn chat_headers(resolved: Option<BTreeMap<String, String>>) -> OrderedHeaders<'static> {
-    let mut headers = TextHeaders::current()
-        .map(|text| text.sources())
-        .unwrap_or_default();
+pub(super) fn chat_headers(
+    text: Option<&TextHeaders>,
+    resolved: Option<BTreeMap<String, String>>,
+) -> OrderedHeaders<'static> {
+    let mut headers = text.map(text_sources).unwrap_or_default();
     for (name, value) in generated_sources(resolved.unwrap_or_default()) {
         headers.entry(name).or_insert(value);
     }

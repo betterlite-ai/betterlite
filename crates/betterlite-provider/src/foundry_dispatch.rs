@@ -6,13 +6,14 @@ use betterlite_config::sections::foundry_credentials::{API_BASE_VAR, API_KEY_VAR
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 
 use crate::azure_dispatch::call::{AdapterComposition, Composition};
 use crate::operation::{
     ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
 };
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, TextHeaders, Upstream};
+use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::transform_retry::send_with_retry;
 
@@ -89,7 +90,8 @@ fn prepare_chat(
 ) -> Result<PreparedRequest, OperationError> {
     let environment_api_base = composition.environment.lookup(API_BASE_VAR);
     let environment_api_key = composition.secret(API_KEY_VAR);
-    let public = TextHeaders::current().map(|text| TextHeaders::public_values(&text.merged));
+    let text = operation.request.text_headers.as_deref();
+    let public = text.map(|headers| TextHeaders::public_values(&headers.merged));
     let call = chat::Call {
         model: &operation.model,
         request: &operation.request,

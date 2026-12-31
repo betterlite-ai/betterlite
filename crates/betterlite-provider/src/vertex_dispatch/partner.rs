@@ -1,4 +1,3 @@
-use crate::prepared::TextHeaders;
 use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::vertex::{
@@ -47,7 +46,10 @@ where
         vertex_project: resolution.project.clone(),
         vertex_location: resolution.location.clone(),
         api_base: resolution.api_base.clone(),
-        text_headers: TextHeaders::current()
+        text_headers: request
+            .request
+            .text_headers
+            .as_ref()
             .map(|text| text.merged.clone())
             .unwrap_or_default(),
         extra_headers: entries.into_iter().collect(),

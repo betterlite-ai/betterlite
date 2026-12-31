@@ -8,7 +8,6 @@ use http::header::AUTHORIZATION;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::operation::OperationError;
-use crate::prepared::TextHeaders;
 use crate::prepared::body::authorization_value;
 use crate::prepared::deployment::Deployment;
 
@@ -16,6 +15,7 @@ use super::sources::{
     HeaderSource, OrderedHeaders, insert_sources, mark_sensitive, merged_sources, supplied_error,
     validated_sources,
 };
+use super::text_sources;
 
 pub(crate) fn url_authorization(
     headers: &mut HeaderMap,
@@ -42,8 +42,8 @@ pub(crate) fn openai_headers(
             .is_some_and(|runtime| runtime.hosted.experimental_handler);
     deployment_source_headers(
         deployment,
-        match request.and_then(|_| TextHeaders::current()) {
-            Some(text) => text.sources(),
+        match request.and_then(|chat| chat.text_headers.as_deref()) {
+            Some(text) => text_sources(text),
             None => merged_sources(Headers::new(), &entries),
         },
         experimental,
