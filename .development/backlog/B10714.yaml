@@ -1,13 +1,13 @@
 id: B10714
 milestone: R2 bug fixes
 title: "Shared completion pricing respects deployment rates and routed text streams preserve provider error codes"
-status: todo
+status: done
 depends_on: [B10683]
 file: tasks/B10714-completion-pricing-and-stream-error-codes.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4980
