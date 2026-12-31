@@ -214,8 +214,12 @@ async fn user_config_loses_to_an_api_base() {
     let user = one_answer();
     let proxy = one_answer();
     let settings = ProcessorSettings {
+        user_model: None,
+        user_temperature: None,
+        user_request_timeout: None,
+        user_max_tokens: None,
         user_api_base: Some(format!("http://{}/v1", proxy.address)),
-        ..ProcessorSettings::default()
+        version: None,
     };
     let app = routes_for(&proxy_rows(&proxy), user.address, settings);
     let body = r#"{"query":"hello","model":"vs-group","user_config":[]}"#;
