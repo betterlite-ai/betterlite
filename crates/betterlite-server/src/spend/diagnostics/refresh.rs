@@ -16,6 +16,8 @@ const REFRESH_SQL: &str = r#"REFRESH MATERIALIZED VIEW "MonthlyGlobalSpend""#;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RefreshError {
+    #[error("the refresh database URL could not be resolved")]
+    Unavailable,
     #[error("the refresh database URL has no usable connection options: {source}")]
     ConnectionOptions {
         #[source]

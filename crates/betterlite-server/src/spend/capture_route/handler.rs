@@ -50,8 +50,9 @@ impl CaptureKey for LiveSecrets {
 
 struct ResolvedKey(Option<SecretString>);
 
+#[async_trait]
 impl BillingCredentials for ResolvedKey {
-    fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+    async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
         Ok(self.0.clone())
     }
 }
