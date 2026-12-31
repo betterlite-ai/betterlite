@@ -23,6 +23,7 @@ use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL
 use betterlite_models::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
@@ -130,8 +131,10 @@ impl AnthropicRuntime {
         let (map, source, patterns) = bundled_catalogs()?;
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);
+        // the caller hands this runtime one catalog, so its counter reads a store no reload reaches
+        let model_cost = CatalogStore::from(Arc::new(CatalogSnapshot::from(Arc::clone(&catalog))));
         Ok(Self {
-            counter: runtime_counter(config, &media.client, &catalog)?,
+            counter: runtime_counter(config, &media.client, &Arc::new(model_cost))?,
             bedrock: None,
             bases: AnthropicBases::new(config),
             beta,

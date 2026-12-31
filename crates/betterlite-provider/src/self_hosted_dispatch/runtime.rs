@@ -10,6 +10,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -77,11 +78,17 @@ impl SelfHostedRuntime {
         catalog: &Arc<ModelCatalog>,
     ) -> Result<Self, SelfHostedRuntimeError> {
         let media = media_source.media_client(config);
+        // the caller hands this runtime one catalog, so its counter reads a store no reload reaches
+        let model_cost = CatalogStore::from(Arc::new(CatalogSnapshot::from(Arc::clone(catalog))));
         Ok(Self {
             settings: config.sections.self_hosted_dispatch.clone(),
             environment,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-            counter: Arc::new(runtime_counter(config, &media.client, catalog)?),
+            counter: Arc::new(runtime_counter(
+                config,
+                &media.client,
+                &Arc::new(model_cost),
+            )?),
             fetcher: media.fetcher(config)?,
             prompt_factory: PromptFactory {
                 cache: Mutex::new(BTreeMap::new()),

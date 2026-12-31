@@ -8,6 +8,7 @@ use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::{SelectedTokenizer, TextInput, TokenRequest};
@@ -95,8 +96,8 @@ async fn count(
     model: &str,
     request: &TokenCountRequest,
 ) -> Result<LocalCount, LocalCountError> {
-    let catalog = Arc::clone(&state.executor.model_cost.load().catalog);
-    let prepared = prepare(&state.config, &state.shared.client, &catalog, model).await?;
+    let model_cost = &state.executor.model_cost;
+    let prepared = prepare(&state.config, &state.shared.client, model_cost, model).await?;
     let (messages, media) = prepared_messages(request)?;
     let text = request
         .prompt
@@ -128,7 +129,7 @@ async fn count(
 async fn prepare(
     config: &Config,
     client: &ProxiedClient,
-    catalog: &Arc<ModelCatalog>,
+    model_cost: &Arc<CatalogStore>,
     model: &str,
 ) -> Result<Prepared, LocalCountError> {
     let settings = CountSettings::from_config(&config.sections.token_counting);
@@ -138,19 +139,26 @@ async fn prepare(
         settings.encode_limits()?,
     ));
     let owned_client = Arc::new(client.clone());
-    let tokenizer = tokenizer_selector(config, &owned_client, catalog, &service);
+    let tokenizer = tokenizer_selector(config, &owned_client, model_cost, &service);
     let (engine, kind) = tokenizer.select(model, None).await?;
     let tokenizer_type = match kind {
         TokenizerType::OpenAi => OPENAI_TOKENIZER,
         TokenizerType::HuggingFace => HUGGINGFACE_TOKENIZER,
     };
     let selected = SelectedTokenizer::from_selection(engine, kind);
-    let engine_count =
-        counted_engine(&tokenizer, &selected, model, catalog, settings.chunk_chars).await?;
+    let snapshot = model_cost.load();
+    let engine_count = counted_engine(
+        &tokenizer,
+        &selected,
+        model,
+        &snapshot.catalog,
+        settings.chunk_chars,
+    )
+    .await?;
     let counter = Counter::new(
         tokenizer,
         Arc::clone(&service),
-        Arc::clone(catalog),
+        Arc::clone(model_cost),
         settings,
     );
     Ok(Prepared {
@@ -168,7 +176,7 @@ async fn counted_engine(
     tokenizer: &Arc<Selector>,
     selected: &SelectedTokenizer,
     model: &str,
-    catalog: &Arc<ModelCatalog>,
+    catalog: &ModelCatalog,
     chunk_chars: NonZeroUsize,
 ) -> Result<Counted, LocalCountError> {
     match selected {
@@ -189,7 +197,7 @@ async fn counted_engine(
 fn tokenizer_selector(
     config: &Config,
     client: &Arc<ProxiedClient>,
-    catalog: &Arc<ModelCatalog>,
+    model_cost: &Arc<CatalogStore>,
     service: &Arc<CountingService>,
 ) -> Arc<Selector> {
     Arc::new(Selector::new(
@@ -199,7 +207,7 @@ fn tokenizer_selector(
             Arc::clone(service),
         )),
         hub_downloader(config, client),
-        Arc::clone(catalog),
+        Arc::clone(model_cost),
         Arc::clone(service),
         false,
     ))

@@ -74,7 +74,7 @@ impl ChatCalls {
         let counter = runtime_counter(
             config,
             &Arc::new(executor.client.clone()),
-            &executor.model_cost.load().catalog,
+            &executor.model_cost,
         )?;
         let content = &config.sections.openai_chat_content;
         let completion =

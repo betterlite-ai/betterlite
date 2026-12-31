@@ -56,11 +56,7 @@ pub fn startup_services(
     cache: &Arc<DualCache<LocalMemoryOps>>,
 ) -> Result<RouterServices, StartupServicesError> {
     let client = Arc::new(state.shared.client.clone());
-    let counter = Arc::new(runtime_counter(
-        config,
-        &client,
-        &state.shared.model_cost.load().catalog,
-    )?);
+    let counter = Arc::new(runtime_counter(config, &client, &state.shared.model_cost)?);
     let inputs = prompt_affinity_inputs(state, config, cache, Arc::clone(&counter))?;
     let started = RouterServices::from_config(config, inputs)?;
     let services = started
