@@ -108,7 +108,10 @@ impl Pending {
     }
 
     async fn finish(&mut self) {
+        // A queued success log can outlast the body, so its release must not hold the stream open.
+        let queued = lock(&self.setup.logged).is_some();
         if let Some(task) = self.release()
+            && !queued
             && let Err(error) = task.await
         {
             tracing::error!(%error, "A2A limiter task failed");
@@ -127,12 +130,7 @@ impl Pending {
             }
             self.waiting = false;
             self.logging = admission;
-            // A queued success log can outlast the body, so its release must not hold the stream open.
-            if lock(&self.setup.logged).is_some() {
-                drop(self.release());
-            } else {
-                self.finish().await;
-            }
+            self.finish().await;
         })
     }
 }
