@@ -591,6 +591,9 @@ async fn router_rejection_keeps_the_training_file_param(#[case] status: &str, #[
 #[case::redirect(300, ResponseOrigin::Vertex, "vertex_ai", "APIError")]
 #[case::bad_request(400, ResponseOrigin::Vertex, "vertex_ai", "APIError")]
 #[case::unavailable(503, ResponseOrigin::Vertex, "vertex_ai", "APIError")]
+#[case::unauthorized(401, ResponseOrigin::Sdk, "openai", "AuthenticationError")]
+#[case::forbidden(403, ResponseOrigin::Sdk, "openai", "PermissionDeniedError")]
+#[case::vertex_forbidden(403, ResponseOrigin::Vertex, "vertex_ai", "APIError")]
 #[case::sdk(400, ResponseOrigin::Sdk, "openai", "BadRequestError")]
 #[case::azure(422, ResponseOrigin::Sdk, "azure", "UnprocessableEntityError")]
 fn router_provider_errors_have_no_retry_family(
@@ -601,7 +604,7 @@ fn router_provider_errors_have_no_retry_family(
 ) {
     let dispatch = FineTuningDispatchError::Provider {
         origin,
-        content: Box::default(),
+        wire: Box::default(),
         status,
         body: serde_json::from_str(r#"{"param":"ignored","error":{"message":"rejected"}}"#)
             .unwrap(),
@@ -653,4 +656,32 @@ fn router_unsupported_provider_keeps_the_litellm_retry_family() {
     };
     let error = ServiceFailure::Tuning(TuningFailure::Create(source)).generic("bedrock");
     assert_eq!(RetryFamily::from(&error.class()), RetryFamily::BadRequest);
+}
+
+#[rstest]
+#[case::unauthorized("401 Unauthorized", 401, "AuthenticationError")]
+#[case::forbidden("403 Forbidden", 403, "PermissionDeniedError")]
+#[tokio::test]
+async fn router_single_deployment_stops_on_sdk_auth_failure(
+    #[case] line: &str,
+    #[case] status: u16,
+    #[case] name: &str,
+) {
+    let upstream = serve_each(vec![
+        reply(line, &JSON_HEADERS, r#"{"error":{"message":"denied"}}"#),
+        reply("200 OK", &JSON_HEADERS, JOB),
+    ])
+    .unwrap();
+    let config = format!(
+        "model_list:\n  - model_name: ft-group\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://{}/v1\n      api_key: sk-a\nrouter_settings:\n  num_retries: 1\n  disable_cooldowns: true\n",
+        upstream.address
+    );
+    let tuning = executor(&installed(&config)).unwrap();
+    let Err(error) = tuning.create(&create_data(), FILE_ID).await else {
+        panic!("authentication failure was retried");
+    };
+    let (class, message, code) = failure(error);
+    assert_eq!((class, code), (name, Some(status)));
+    assert!(message.contains("denied"));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }

@@ -41,6 +41,8 @@ impl From<GenericError> for Raised {
                     Some("openai" | "azure")
                 ) {
                 class_for(details.status)
+            } else if let ErrorClass::PermissionDenied(details) = class {
+                class_for(details.status.0)
             } else {
                 class_name(class)
             };

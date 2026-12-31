@@ -51,11 +51,16 @@ impl ServiceFailure {
             body_param: fields.and_then(|data| text_of(data, "param")),
             body_code: fields.and_then(|data| text_of(data, "code")),
         };
-        // Raw SDK and HTTP errors bypass LiteLLM's retry families. Unsupported providers raise its own BadRequestError.
-        let class = if response.content.is_some() {
-            ErrorClass::Api(Box::new(ApiDetails { status, context }))
-        } else {
-            ErrorClass::BadRequest(Box::new(ResponseDetails::from(context)))
+        // PermissionDenied checks deployment count without selecting AuthenticationErrorRetries.
+        let class = match (response.wire, raised.class) {
+            (None, _) => ErrorClass::BadRequest(Box::new(ResponseDetails::from(context))),
+            (Some(_), "AuthenticationError" | "PermissionDeniedError") => {
+                ErrorClass::PermissionDenied(Box::new(ResponseDetails::with_status(
+                    context,
+                    Some(status),
+                )))
+            }
+            (Some(_), _) => ErrorClass::Api(Box::new(ApiDetails { status, context })),
         };
         GenericError::from(class).with_response_headers(response.headers.into_iter().collect())
     }
