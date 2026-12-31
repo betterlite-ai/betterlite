@@ -1,3 +1,4 @@
+use crate::proxy::transport_error::TransportError;
 use betterlite_error::envelope::WireField;
 use thiserror::Error;
 
@@ -21,37 +22,36 @@ pub enum HttpError {
     TooLarge { limit: usize },
 }
 
-// a failed stream read: the provider's own error answer, or a broken transport
+// a failed stream read: the provider's own error answer, or a broken transport with its typed cause
 #[derive(Debug, Error)]
 pub enum StreamReadError {
-    #[error("the provider failed the stream with status {}", .0.status)]
+    #[error("the provider failed the stream")]
     Provider(Box<ProviderFailure>),
     #[error(transparent)]
     Transport(#[from] HttpError),
+    #[error(transparent)]
+    Connection(#[from] TransportError),
 }
 
-// what the provider reported; its message only feeds the error mapper and never reaches the client
+impl StreamReadError {
+    // only the provider's own answer carries a status; a broken read has none
+    #[must_use]
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Provider(failure) => failure.status,
+            Self::Transport(_) | Self::Connection(_) => None,
+        }
+    }
+}
+
+// what the provider reported, with no status when its SDK error had none; its message only feeds the error mapper and never reaches the client
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderFailure {
-    pub status: u16,
+    pub status: Option<u16>,
     pub error_type: WireField,
     pub param: WireField,
     pub message: String,
     pub mapping: FailureMapping,
-}
-
-impl ProviderFailure {
-    // a provider error the gateway's mapper still classifies, with no type or param of its own
-    #[must_use]
-    pub const fn raw(status: u16, message: String) -> Self {
-        Self {
-            status,
-            error_type: WireField::MISSING,
-            param: WireField::MISSING,
-            message,
-            mapping: FailureMapping::Raw,
-        }
-    }
 }
 
 // Raw still goes through the gateway's error mapper; Mapped is an exception a mapper already classified, written as it is
@@ -60,3 +60,5 @@ pub enum FailureMapping {
     Raw,
     Mapped,
 }
+
+mod tests;

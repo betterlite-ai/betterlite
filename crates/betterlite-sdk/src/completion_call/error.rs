@@ -189,11 +189,10 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
             | ChatMcpError::Assembly(_)
             | ChatMcpError::Record(_) => None,
         },
-        CompletionCallError::Stream(StreamReadError::Provider(failure)) => Some(failure.status),
+        CompletionCallError::Stream(stream) => stream.status(),
         CompletionCallError::Dispatch(_)
         | CompletionCallError::Palm
         | CompletionCallError::Http(_)
-        | CompletionCallError::Stream(StreamReadError::Transport(_))
         | CompletionCallError::Body(_)
         | CompletionCallError::Conversion { .. }
         | CompletionCallError::Clock { .. }

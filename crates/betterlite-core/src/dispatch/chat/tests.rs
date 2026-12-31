@@ -434,10 +434,7 @@ async fn a_failed_stream_logs_failure_once_and_a_later_drop_logs_nothing() {
         recorded[0].message.as_deref(),
         Some("the request timed out")
     );
-    body.next()
-        .await
-        .expect("chunk after the error")
-        .expect("chunk");
+    body.next().await.expect("third item").expect("chunk");
     assert!(body.next().await.is_none());
     drop(body);
     assert_eq!(log.calls().len(), 1);
