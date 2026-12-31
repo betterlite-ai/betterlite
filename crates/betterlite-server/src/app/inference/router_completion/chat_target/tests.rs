@@ -641,7 +641,7 @@ async fn the_metadata_step_counts_with_the_slot_chat_calls_counter() {
 
 #[derive(Default)]
 pub(crate) struct Delivery {
-    sync: Mutex<Vec<String>>,
+    pub(crate) sync: Mutex<Vec<String>>,
     pub(crate) asynchronous: Mutex<Vec<Arc<StandardLoggingPayload>>>,
 }
 

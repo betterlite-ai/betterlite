@@ -9,6 +9,7 @@ use betterlite_logging::logging_failure::deployment::{
 };
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
+use betterlite_logging::logging_state::events::is_sync_litellm_request;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -17,7 +18,7 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use rstest::rstest;
 
-use super::{AttemptLogging, exception_facts};
+use super::{AttemptLogging, exception_facts, record_attempt};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::proxy_logging::failure_ports::runtime::failure_runtime;
@@ -92,7 +93,9 @@ fn stamp_writes_the_picked_deployment_onto_the_state() {
     let handle = logging(0.0);
     let request = attempt();
     let before = Utc::now().fixed_offset();
-    let started = attempts.stamp(&handle, &request).unwrap();
+    let started = attempts
+        .stamp(&handle, &request, Some("aembedding"))
+        .unwrap();
     assert!(started >= before, "{started} {before}");
     assert!(started <= Utc::now().fixed_offset(), "{started}");
     let state = handle.state.lock().unwrap();
@@ -110,30 +113,47 @@ fn stamp_writes_the_picked_deployment_onto_the_state() {
     assert_eq!(written.get("input"), None);
 }
 
+fn request(json: &str) -> RequestMap {
+    serde_json::from_str(json).unwrap()
+}
+
+// a direct vector store call: no model, so update_environment_variables keeps the object's own
 #[rstest]
 #[case::absent(None)]
 #[case::null(Some(Json::Null))]
-fn stamp_without_a_model_leaves_the_state_alone(#[case] model: Option<Json>) {
+fn stamp_without_a_model_keeps_the_model_and_writes_the_metadata(#[case] model: Option<Json>) {
     let (attempts, _) = recording(&state_for(&empty_config()));
     let handle = logging(0.0);
-    let before = handle.state.lock().unwrap().litellm_params.clone();
-    let mut request = attempt();
-    request.shift_remove("model");
+    let mut direct = request(
+        r#"{"vector_store_id":"vs-1","custom_llm_provider":"openai","metadata":{"user_api_key_alias":"team-a"}}"#,
+    );
     if let Some(value) = model {
-        request.insert("model".to_owned(), value);
+        direct.insert("model".to_owned(), value);
     }
-    attempts.stamp(&handle, &request).unwrap();
-    assert_eq!(handle.state.lock().unwrap().litellm_params, before);
-    assert_eq!(handle.state.lock().unwrap().model, "gpt-4o");
+    attempts
+        .stamp(&handle, &direct, Some("avector_store_search"))
+        .unwrap();
+    let state = handle.state.lock().unwrap();
+    assert_eq!(state.model, "gpt-4o");
+    assert_eq!(state.litellm_params.get("metadata"), direct.get("metadata"));
+    assert_eq!(state.custom_llm_provider.as_deref(), Some("openai"));
 }
 
-#[test]
-fn stamp_with_a_model_that_is_no_text_fails() {
+#[rstest]
+#[case::generic_stamp(true)]
+#[case::fine_tuning_record(false)]
+fn a_model_that_is_no_text_fails(#[case] generic: bool) {
     let (attempts, _) = recording(&state_for(&empty_config()));
     let handle = logging(0.0);
     let mut request = attempt();
     request.insert("model".to_owned(), Json::Bool(true));
-    let error = attempts.stamp(&handle, &request).unwrap_err();
+    let error = if generic {
+        attempts
+            .stamp(&handle, &request, Some("aembedding"))
+            .unwrap_err()
+    } else {
+        record_attempt(&handle, &request).unwrap_err()
+    };
     assert_eq!(
         class_message(&error.class),
         "the model value must be a string"
@@ -141,11 +161,132 @@ fn stamp_with_a_model_that_is_no_text_fails() {
     assert_eq!(handle.state.lock().unwrap().model, "gpt-4o");
 }
 
+#[test]
+fn record_attempt_still_needs_a_model() {
+    let handle = logging(0.0);
+    let mut request = attempt();
+    request.shift_remove("model");
+    let error = record_attempt(&handle, &request).unwrap_err();
+    assert_eq!(
+        class_message(&error.class),
+        "the model value must be a string"
+    );
+}
+
+// router.py's no-deployment path still logs the merged api_base, so its query-string key is masked there too
+#[rstest]
+#[case::generic(Some("aembedding"))]
+#[case::chat(None)]
+fn stamp_masks_a_query_key_without_a_picked_deployment(#[case] call_type: Option<&str>) {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let keyed = request(
+        r#"{"model":"openai/text-embedding-3-small","api_base":"http://127.0.0.1:1/v1?key=hidden1234","metadata":{"api_base":"http://127.0.0.1:1/v1?key=hidden5678"},"litellm_metadata":{"api_base":"http://127.0.0.1:1/v1?key=hidden9012"}}"#,
+    );
+    attempts.stamp(&handle, &keyed, call_type).unwrap();
+    let state = handle.state.lock().unwrap();
+    let recorded = serde_json::to_string(&state.litellm_params).unwrap();
+    assert!(!recorded.contains("key=hidden"), "{recorded}");
+    for kept in ["*****1234", "*****5678", "*****9012"] {
+        assert!(recorded.contains(kept), "{recorded}");
+    }
+}
+
+#[rstest]
+#[case::embedding("aembedding", Some("aembedding"))]
+#[case::text_completion("atext_completion", Some("acompletion"))]
+#[case::chat("acompletion", Some("acompletion"))]
+#[case::responses("aresponses", Some("aresponses"))]
+#[case::transcription("atranscription", Some("atranscription"))]
+#[case::generate_content("agenerate_content", Some("agenerate_content"))]
+#[case::generate_stream("agenerate_content_stream", Some("agenerate_content_stream"))]
+#[case::passthrough("allm_passthrough_route", Some("allm_passthrough_route"))]
+#[case::blocking_embedding("embedding", None)]
+#[case::file_delete("afile_delete", None)]
+fn stamp_marks_the_async_call_types(#[case] call_type: &str, #[case] flag: Option<&str>) {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let sent = attempt();
+    attempts.stamp(&handle, &sent, Some(call_type)).unwrap();
+    let state = handle.state.lock().unwrap();
+    let params = &state.litellm_params;
+    if let Some(key) = flag {
+        assert_eq!(params.get(key), Some(&Json::Bool(true)));
+    }
+    assert_eq!(is_sync_litellm_request(params), flag.is_none());
+    assert_eq!(sent, attempt());
+}
+
+#[rstest]
+#[case::named(Some("openai"), Some("openai"))]
+#[case::empty(Some(""), None)]
+#[case::absent(None, None)]
+fn stamp_records_the_attempts_provider(
+    #[case] given: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    handle.state.lock().unwrap().custom_llm_provider = Some("azure".to_owned());
+    let mut sent = attempt();
+    if let Some(provider) = given {
+        sent.insert("custom_llm_provider".to_owned(), text(provider));
+    }
+    attempts.stamp(&handle, &sent, Some("aembedding")).unwrap();
+    let state = handle.state.lock().unwrap();
+    assert_eq!(state.custom_llm_provider.as_deref(), expected);
+}
+
+#[rstest]
+#[case::generic_override(Some("aembedding"), Some(false), Some(false), Some("u-1"))]
+#[case::generic_absent(Some("aembedding"), None, Some(true), Some("u-1"))]
+#[case::chat_keeps_its_own(None, Some(false), Some(true), Some(""))]
+fn stamp_syncs_the_stream_flag_and_user(
+    #[case] call_type: Option<&str>,
+    #[case] stream: Option<bool>,
+    #[case] expected: Option<bool>,
+    #[case] user: Option<&str>,
+) {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    handle.state.lock().unwrap().stream = Some(true);
+    let mut sent = attempt();
+    sent.insert("user".to_owned(), text("u-1"));
+    if let Some(flag) = stream {
+        sent.insert("stream".to_owned(), Json::Bool(flag));
+    }
+    attempts.stamp(&handle, &sent, call_type).unwrap();
+    let state = handle.state.lock().unwrap();
+    assert_eq!(state.stream, expected);
+    assert_eq!(state.user.as_deref(), user);
+}
+
+// responses/main.py hands the logger the router's litellm_metadata, so the failure counters read the picked deployment
+#[rstest]
+#[case::responses("aresponses", "routed")]
+#[case::blocking_responses("responses", "routed")]
+#[case::embedding("aembedding", "caller")]
+fn responses_log_the_routers_metadata(#[case] call_type: &str, #[case] group: &str) {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let sent = request(
+        r#"{"model":"openai/gpt-4o","model_info":{"id":"resp-one"},"metadata":{"project":"example","model_group":"caller"},"litellm_metadata":{"model_group":"routed","deployment":"openai/gpt-4o"}}"#,
+    );
+    attempts.stamp(&handle, &sent, Some(call_type)).unwrap();
+    let state = handle.state.lock().unwrap();
+    let Some(Json::Object(metadata)) = state.litellm_params.get("metadata") else {
+        panic!("the attempt's metadata is not written");
+    };
+    assert_eq!(metadata.get("model_group"), Some(&text(group)));
+    let routed = state.litellm_params.get("litellm_metadata");
+    assert_eq!(routed, sent.get("litellm_metadata"));
+}
+
 #[tokio::test]
 async fn failed_logs_once_with_the_stamped_model_info_and_the_provider_headers() {
     let (attempts, seen) = recording(&state_for(&empty_config()));
     let handle = logging(0.0);
-    let started = attempts.stamp(&handle, &attempt()).unwrap();
+    let started = attempts.stamp(&handle, &attempt(), None).unwrap();
     let class = plain_error("upstream broke");
     let pair = (String::from("x-request-id"), String::from("req-7"));
     let headers: ResponseHeaders = [pair.clone()].into_iter().collect();
@@ -187,7 +328,7 @@ async fn failed_takes_the_provider_from_the_state_when_the_class_has_none(
 ) {
     let (attempts, seen) = recording(&state_for(&empty_config()));
     let handle = logging(0.0);
-    let started = attempts.stamp(&handle, &attempt()).unwrap();
+    let started = attempts.stamp(&handle, &attempt(), None).unwrap();
     handle.state.lock().unwrap().custom_llm_provider = on_state.map(str::to_owned);
     attempts.failed(&handle, &class, None, started).await;
     let heard = seen.heard();

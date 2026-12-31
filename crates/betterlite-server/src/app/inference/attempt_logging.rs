@@ -29,17 +29,15 @@ pub struct AttemptLogging {
 }
 
 impl AttemptLogging {
-    // the wrapper's start_time, taken before the attempt writes the deployment the router merged in onto the passed object
+    // the wrapper's start_time, taken before the attempt writes the merged deployment onto the passed object; a generic attempt names its call type
     pub(crate) fn stamp(
         &self,
         handle: &LoggingHandle,
         request: &RequestMap,
+        call_type: Option<&str>,
     ) -> Result<DateTime<FixedOffset>, CallError> {
         let started = self.exit.runtime.clock.now();
-        // a direct call without a model, such as a vector store call, merged no deployment to write
-        if !matches!(request.get("model"), None | Some(Json::Null)) {
-            record_attempt(handle, request)?;
-        }
+        write_attempt(handle, request, call_type)?;
         Ok(started)
     }
 
@@ -76,16 +74,77 @@ pub(in crate::app::inference) fn record_attempt(
     handle: &LoggingHandle,
     request: &RequestMap,
 ) -> Result<(), CallError> {
-    let Some(Json::Text(model)) = request.get("model") else {
+    if !matches!(request.get("model"), Some(Json::Text(_))) {
         return Err(field_error("model", "a string"));
+    }
+    write_attempt(handle, request, None)
+}
+
+fn write_attempt(
+    handle: &LoggingHandle,
+    request: &RequestMap,
+    call_type: Option<&str>,
+) -> Result<(), CallError> {
+    // update_environment_variables keeps the object's model when a direct call, such as a vector store call, passes none
+    let model = match request.get("model") {
+        None | Some(Json::Null) => None,
+        Some(Json::Text(model)) => Some(model.clone()),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            return Err(field_error("model", "a string"));
+        }
     };
-    let environment = attempt_environment(model.clone(), request);
+    let environment = attempt_environment(model, request, call_type);
     let mut state = handle
         .state
         .lock()
         .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
+    // the @client wrapper syncs the object's stream flag with the attempt's kwargs before the call
+    if call_type.is_some()
+        && let Some(Json::Bool(stream)) = request.get("stream")
+    {
+        state.stream = Some(*stream);
+    }
     update_environment_variables(&mut state, &environment.litellm_params, environment.update)
         .map_err(|error| CallError::from(plain_error(&error.to_string())))
+}
+
+// the flag each async litellm function sets before its sync body runs, so a failure skips the sync custom loggers
+fn async_flag(call_type: &str) -> Option<&'static str> {
+    match call_type {
+        "aembedding" => Some("aembedding"),
+        "acompletion" | "atext_completion" => Some("acompletion"),
+        "aresponses" => Some("aresponses"),
+        "atranscription" => Some("atranscription"),
+        "agenerate_content" => Some("agenerate_content"),
+        "agenerate_content_stream" => Some("agenerate_content_stream"),
+        "allm_passthrough_route" => Some("allm_passthrough_route"),
+        _ => None,
+    }
+}
+
+// what a generic call type's litellm function passes update_environment_variables beside the router's merged kwargs
+fn generic_attempt(environment: &mut SetupEnvironment, request: &RequestMap, call_type: &str) {
+    let params = &mut environment.litellm_params;
+    if let Some(flag) = async_flag(call_type) {
+        params.insert(flag.to_owned(), Json::Bool(true));
+    }
+    // responses/main.py logs the router's litellm_metadata in place of the caller's metadata
+    if matches!(call_type, "aresponses" | "responses")
+        && let Some(routed @ Json::Object(_)) = request.get("litellm_metadata")
+    {
+        params.insert("metadata".to_owned(), routed.clone());
+    }
+    if let Some(Json::Text(provider)) = request.get("custom_llm_provider")
+        && !provider.is_empty()
+    {
+        let named = Json::Text(provider.clone());
+        params.insert("custom_llm_provider".to_owned(), named.clone());
+        let additional = &mut environment.update.additional_params;
+        additional.insert("custom_llm_provider".to_owned(), named);
+    }
+    if let Some(Json::Text(user)) = request.get("user") {
+        environment.update.user = Some(user.clone());
+    }
 }
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
@@ -105,26 +164,32 @@ fn logged_proxy_request(request: &RequestMap) -> Json {
     Json::Object(logged)
 }
 
-fn attempt_environment(model: String, request: &RequestMap) -> SetupEnvironment {
-    let mut environment = setup_environment(model, request);
+fn attempt_environment(
+    model: Option<String>,
+    request: &RequestMap,
+    call_type: Option<&str>,
+) -> SetupEnvironment {
+    let mut environment = setup_environment(model.clone().unwrap_or_default(), request);
+    environment.update.model = model;
+    if let Some(called) = call_type {
+        generic_attempt(&mut environment, request, called);
+    }
+    mask_bases(&mut environment, request);
     let params = &mut environment.litellm_params;
     if let Some(info) = request.get("model_info") {
         params.insert("model_info".to_owned(), info.clone());
     }
     if model_info_id(request).is_none() {
-        if let Some(base) = request.get("api_base") {
-            params.insert("api_base".to_owned(), base.clone());
-        }
         return environment;
     }
     let private = matches!(request.get("no-log"), Some(Json::Bool(true)));
     params.insert("no-log".to_owned(), Json::Bool(private));
     // Provider resolution can fail before the SDK has an environment to log.
-    params.insert("custom_llm_provider".to_owned(), Json::Null);
-    environment
-        .update
-        .additional_params
-        .insert("custom_llm_provider".to_owned(), Json::Null);
+    if !params.contains_key("custom_llm_provider") {
+        params.insert("custom_llm_provider".to_owned(), Json::Null);
+        let additional = &mut environment.update.additional_params;
+        additional.insert("custom_llm_provider".to_owned(), Json::Null);
+    }
     params.insert(
         "proxy_server_request".to_owned(),
         logged_proxy_request(request),
@@ -132,8 +197,20 @@ fn attempt_environment(model: String, request: &RequestMap) -> SetupEnvironment 
     if let Some(value) = request.get("acompletion") {
         params.insert("acompletion".to_owned(), value.clone());
     }
-    if let Some(Json::Text(base)) = request.get("api_base") {
-        params.insert("api_base".to_owned(), Json::Text(mask_api_base(base)));
+    environment
+}
+
+// a query-string key in api_base never reaches the callbacks, with or without a picked deployment
+fn mask_bases(environment: &mut SetupEnvironment, request: &RequestMap) {
+    let params = &mut environment.litellm_params;
+    if let Some(base) = request.get("api_base") {
+        let logged = match base {
+            Json::Text(raw) => Json::Text(mask_api_base(raw)),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                base.clone()
+            }
+        };
+        params.insert("api_base".to_owned(), logged);
     }
     for key in ["metadata", "litellm_metadata"] {
         if let Some(Json::Object(fields)) = params.get_mut(key)
@@ -142,7 +219,6 @@ fn attempt_environment(model: String, request: &RequestMap) -> SetupEnvironment 
             *base = mask_api_base(base);
         }
     }
-    environment
 }
 
 // the exception LiteLLM's exception_type raises, with the class's provider, code and rate limit facts and the provider's headers
