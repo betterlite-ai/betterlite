@@ -175,6 +175,35 @@ async fn registered_key_wins(#[case] method: Method, #[case] answer: &str) {
 }
 
 #[tokio::test]
+async fn delete_uses_configured_deadline() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], DELETED);
+    let upstream = serve(answer, Duration::from_millis(50)).unwrap();
+    let source = format!(
+        "model_list: []
+litellm_settings: {{api_base: 'http://{}', request_timeout: 10}}
+credential_list:
+  - credential_name: timed
+    credential_info: {{}}
+    credential_values: {{request_timeout: 0.001, extra_headers: {{X-API-Key: sk-header}}}}
+vector_store_registry:
+  - vector_store_name: timed
+    litellm_params: {{vector_store_id: timed, custom_llm_provider: openai, litellm_credential_name: timed}}",
+        upstream.address
+    );
+    let (service, _) = mounted(&source, None);
+    let app = service.layer(Extension(master_caller()));
+    let call = request(Method::DELETE, "/vector_stores/timed", "");
+    send(app, call, StatusCode::OK).await;
+    let sent = finish(upstream).await.unwrap();
+    assert_eq!(sent.line, "DELETE /vector_stores/timed HTTP/1.1");
+    assert!(
+        sent.head
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case("X-API-Key: sk-header"))
+    );
+}
+
+#[tokio::test]
 async fn registered_base_wins() {
     let (app, deployed, direct) = gateway(GROUP, None, "200 OK", STORE);
     let call = request(Method::GET, "/vector_stores/alternate", "");
