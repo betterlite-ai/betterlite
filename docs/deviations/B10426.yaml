@@ -3,6 +3,9 @@ deviations:
   - what: The tokenizer selector picks the Anthropic or Cohere tokenizer for a model the current cost map lists under that provider, where LiteLLM checks litellm.anthropic_models and litellm.cohere_models, which keep every model an earlier map listed.
     why: ModelSets folds only the OpenAI chat, OpenAI text-completion and AI21 sets append-only, so a model a swap drops goes back to the default tokenizer until the store also folds the Anthropic and Cohere sets.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2403-L2440
+  - what: Message accounting and the tiktoken encoding treat a model as an OpenAI chat model when the current cost map lists it under openai, where LiteLLM's token_counter checks open_ai_chat_completion_models, which keeps every model an earlier map listed.
+    why: is_openai_chat_model in betterlite-tokenizer selection.rs reads the loaded catalog's entries, and that file is outside this task's scope, so it does not read the store's append-only openai_chat set yet.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L753-L760
   - what: The Anthropic and self-hosted provider runtimes count tokens over a store that holds the one catalog their caller hands them, so a reload does not reach their counters.
     why: Their constructors still take an Arc<ModelCatalog> from callers outside this task's scope; B10413 moves those callers to the server's store.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L556-L567
