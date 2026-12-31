@@ -7,23 +7,26 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::routing::{get, post};
-use betterlite_auth::auth_errors::request_state::{BodyReadError, BodySource as _};
+use betterlite_auth::auth_errors::request_state::{BodyReadError, BodySource as _, DeferredBody};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, TimeZone as _, Utc};
 use rstest::rstest;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure};
+use crate::auth::failures::stage_failure_response;
 use crate::routes;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
 use crate::virtual_key_auth::intake::Received;
 use crate::virtual_key_auth::intake::Source;
 use crate::virtual_key_auth::lifecycle;
+use crate::virtual_key_auth::pipeline::deny;
 use crate::virtual_key_auth::ports::{
     AuthScopes, CustomAuth, IdentitySeal, PostCustomAuth, Telemetry,
 };
@@ -753,14 +756,13 @@ async fn text_collections_counted_before_the_body(
     }
 }
 
-// with no key the hooks get the body, unless the reader deferred a collection overflow and kept an empty one
+// a stage failure hands its hooks the decoded body, unless the reader deferred a parse failure and kept an empty one
 #[rstest]
-#[case::at_the_limit(256, StatusCode::UNAUTHORIZED, 3)]
-#[case::over_the_limit(257, StatusCode::BAD_REQUEST, 0)]
+#[case::readable(None, 3)]
+#[case::deferred(Some(no_db_exception()), 0)]
 #[tokio::test]
 async fn overflow_keeps_the_failure_body_unread(
-    #[case] count: usize,
-    #[case] status: StatusCode,
+    #[case] parse_failure: Option<ProxyException>,
     #[case] fields: usize,
 ) {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
@@ -770,19 +772,23 @@ async fn overflow_keeps_the_failure_body_unread(
         .expect("the state is unshared")
         .auth_errors
         .hook = Mutex::new(Some(hook_port));
-    let names = vec![r#""x""#; count].join(",");
-    let text = format!(r#"{{"model":"m","prompt":"hi","allowed_openai_params":[{names}]}}"#);
+    let text = r#"{"model":"m","prompt":"hi","allowed_openai_params":["x"]}"#;
     let headers = [("content-type", "application/json")];
-    let incoming = request("POST", "/v1/completions", &headers, &text);
-    let denied = authorized(&state, Some(SecretString::from("sk-master")), incoming)
-        .await
-        .expect_err("a request without a key is denied");
-    assert_eq!(denied_status(&denied), status);
+    let mut incoming = request("POST", "/v1/completions", &headers, text);
+    incoming.extensions_mut().insert(Arc::clone(&state));
+    let (parts, _) = incoming.into_parts();
+    let parsed = DeferredBody {
+        body: JsonObject::new(),
+        parse_failure,
+    };
+    let failure = StageFailure::AuthRequestPolicy(no_db_exception());
+    let bytes = Bytes::from(text);
+    let denied = deny(parts, &bytes, parsed, failure, stage_failure_response).await;
+    assert!(denied.failure.is_some());
     let seen = hook.seen.lock().expect("the hook log locks");
     let counted: Vec<usize> = seen.iter().map(|identity| identity.body_fields).collect();
     drop(seen);
-    assert!(!counted.is_empty(), "no failure hook ran");
-    assert!(counted.iter().all(|&read| read == fields), "{counted:?}");
+    assert_eq!(counted, vec![fields]);
 }
 
 // the trace body stays unread for the auth path, so only the method and route reach the decision
