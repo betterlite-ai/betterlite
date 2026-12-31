@@ -125,9 +125,22 @@ impl MessagesPipeline {
                 return Box::pin(fail(self, request, failure)).await;
             }
         };
+        self.dispatch(request_parts, caller, output, call).await
+    }
+
+    async fn dispatch(
+        self: Arc<Self>,
+        request_parts: Parts,
+        caller: MessagesKey,
+        mut output: PreCallOutput,
+        call: RequestCall,
+    ) -> ProducedResponse {
         let call_id = output.logging.litellm_call_id.clone();
-        let logging = Arc::new(Mutex::new(output.logging));
         let streaming = matches!(output.data.get("stream"), Some(JsonValue::Bool(true)));
+        if streaming {
+            self.hooks.prepare_stream(&mut output.logging);
+        }
+        let logging = Arc::new(Mutex::new(output.logging));
         self.success.defer_for_guardrails(&logging, streaming).await;
         let result = run_call(&self, call.steps, caller.clone(), output.data, &logging).await;
         let (outcome, data, answered_at) = match result {

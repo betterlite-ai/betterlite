@@ -81,8 +81,7 @@ impl GatewayParts {
                 })?;
                 let failure = Arc::new(exit);
                 let limits =
-                    RelayLimits::from_settings(&state.config.sections.messages_native_stream)
-                        .map_err(GatewaySetupError::Relay)?;
+                    RelayLimits::from_settings(&state.config.sections.messages_native_stream);
                 polyfill.logging = Some(BridgeLogging {
                     streams: Arc::new(StreamServices {
                         failure: Arc::clone(&failure),

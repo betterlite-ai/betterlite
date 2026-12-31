@@ -87,6 +87,7 @@ fn messages_router(
             logging: Arc::clone(&state.shared.proxy_logging),
             tasks: state.shared.http.tracker.clone(),
             failure,
+            detached_drains: Arc::default(),
         }),
     };
     let route_services = MessagesRouteServices::new(

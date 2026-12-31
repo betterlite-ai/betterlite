@@ -98,10 +98,16 @@ async fn open_stream(
             JsonValue::String(model.to_owned()),
         );
     }
+    let call = SharedCall {
+        source,
+        key: key.auth.clone(),
+        request_data: decision_object(&inputs.data),
+        request: Some(parts),
+    };
     let on_failure = DetachedHook {
         hooks: Arc::clone(&pipeline.hooks),
-        key: key.clone(),
-        data: inputs.data.clone(),
+        key,
+        data: inputs.data,
     };
     inputs
         .logging
@@ -109,12 +115,6 @@ async fn open_stream(
         .unwrap_or_else(PoisonError::into_inner)
         .parked
         .on_detached_failure = Some(Arc::new(on_failure));
-    let call = SharedCall {
-        source,
-        key: key.auth,
-        request_data: decision_object(&inputs.data),
-        request: Some(parts),
-    };
     let body = pipeline
         .streams
         .serve(call, inputs.client_model.as_deref())

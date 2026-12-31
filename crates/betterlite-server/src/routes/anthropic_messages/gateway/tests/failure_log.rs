@@ -6,12 +6,18 @@ use std::time::Duration;
 use axum::body::to_bytes;
 use axum::http::{Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_router_ports::call_ports::MessagesDispatcher as _;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::router_generic::ports::MessagesLog;
 use futures_util::StreamExt as _;
 use rstest::rstest;
+use secrecy::SecretString;
 use tower::ServiceExt as _;
 
+use super::super::GatewayRouterMessages;
 use super::bridge_log::{fixture, streamed, summary_fixture};
 use super::{
     COMPLETION, GatewayMessagesDispatch, answer_of, answering, anthropic_config, anthropic_request,
@@ -21,6 +27,7 @@ use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::tests::support::{
     CALL_ID, DispatchReply, harness, hidden, logging_state, message_body, request,
 };
+use crate::app::inference::router_completion::proxy_seam;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::proxy_logging::failure_ports::tests::record_failures;
@@ -78,6 +85,55 @@ async fn gateway_failure_log_a_failed_native_call_logs_once_on_the_requests_stat
 }
 
 #[tokio::test]
+async fn gateway_failure_log_an_unbounded_queue_is_rejected_before_streaming() {
+    let base = "http://127.0.0.1:1";
+    let mut config = anthropic_config(base);
+    config.sections.messages_native_stream.queue_maxsize = 0;
+    let server = state_for(&config);
+    let seen = record_failures(&server);
+    let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
+    let state = Arc::new(Mutex::new(logging_state()));
+    let data = anthropic_request(base, r#","stream":true"#);
+    let failure = error_of(dispatch.dispatch(data, Some(state)).await);
+    assert!(
+        failure
+            .to_string()
+            .contains("ANTHROPIC_MESSAGES_STREAM_RELAY_QUEUE_MAXSIZE")
+    );
+    drain_tasks(&server).await;
+    assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+}
+
+#[tokio::test]
+async fn gateway_failure_log_a_routed_native_failure_uses_the_bound_log() {
+    let upstream = rejecting("500 Internal Server Error", ANTHROPIC_ERROR);
+    let base = format!("http://{}", upstream.address);
+    let server = state_for(&anthropic_config(&base));
+    let seen = record_failures(&server);
+    let seam = proxy_seam(&server).unwrap();
+    let gateway = GatewayRouterMessages::new(&server, &seam).unwrap();
+    let bound = gateway
+        .bind_logging(MessagesLog {
+            logging: LoggingHandle {
+                state: Arc::new(Mutex::new(logging_state())),
+                correlation: Arc::default(),
+                deferred: Arc::default(),
+            },
+            superseded: Arc::default(),
+        })
+        .unwrap();
+    let mut input: MessagesDispatchInput = serde_json::from_str(&format!(
+        r#"{{"request":{{"model":"anthropic/claude-3-haiku-20240307","messages":[{{"role":"user","content":"hi"}}],"max_tokens":16,"api_base":"{base}"}}}}"#
+    )).unwrap();
+    input.request.as_mut().unwrap().api_key = Some(SecretString::from("sk-provider"));
+    let failure = bound.dispatch(input).await.err().unwrap();
+    assert_eq!(failure.status, Some(500));
+    upstream.finish().unwrap();
+    drain_tasks(&server).await;
+    assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+}
+
+#[tokio::test]
 async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage() {
     let upstream = broken_stream();
     let base = format!("http://{}", upstream.address);
@@ -93,15 +149,15 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
         )
         .await
         .unwrap();
-    let MessagesOutcome::Stream { mut source, .. } = answer else {
+    let MessagesOutcome::Stream { source, .. } = answer else {
         panic!("expected a stream");
     };
-    let mut chunks = 0_usize;
-    while let Some(Ok(_chunk)) = source.items.next().await {
-        chunks = chunks.saturating_add(1);
-    }
-    assert!(chunks > 0);
-    drop(source);
+    let reads = source.items.collect::<Vec<_>>().await;
+    assert!(matches!(reads.first(), Some(Ok(_))));
+    let Some(Err(error)) = reads.last() else {
+        panic!("the attached client missed the upstream error");
+    };
+    assert_eq!(error.status_code, Some(500));
     runtime.worker.flush().await;
     assert_eq!(runtime.worker.stats().accepted, 1);
     upstream.finish().unwrap();

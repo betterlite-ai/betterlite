@@ -20,7 +20,6 @@ use betterlite_core::api::messages_native_call::records::{
     BehaviorSettings, CallSettings, MessagesForwardCall,
 };
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
-use betterlite_core::api::messages_native_stream::RelayConfigError;
 use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
@@ -77,8 +76,6 @@ pub(crate) enum GatewaySetupError {
     Counter(#[source] CountError),
     #[error("the chat calls could not be built")]
     Chat(#[source] Arc<ChatCallsError>),
-    #[error(transparent)]
-    Relay(#[from] RelayConfigError),
     #[error("the logging state is invalid")]
     Logging(#[source] LoggingStateError),
     #[error("the success logger could not be built: {0}")]
@@ -187,7 +184,8 @@ impl GatewayRouterMessages {
             Err(error) => {
                 let failed = context.dispatch(&error);
                 if let Some(state) = &native.logging {
-                    self.parts.log_native_error(state, &failed).await;
+                    let error_for_log = render::failure(failed.clone());
+                    self.parts.log_error(state, &error_for_log).await;
                 }
                 return Err(failed);
             }

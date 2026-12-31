@@ -6,7 +6,6 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
 use betterlite_redact::secret::Redactor;
 use betterlite_router_ports::call_ports::messages_call::CONTEXT_CLASS;
 use uuid::Uuid;
@@ -112,19 +111,6 @@ impl ChatLog {
 }
 
 impl GatewayParts {
-    pub(in super::super) async fn log_native_error(
-        &self,
-        state: &Arc<Mutex<LoggingState>>,
-        failed: &MessagesFailure,
-    ) {
-        if let Ok(polyfill) = &self.polyfill
-            && let Some(logging) = &polyfill.logging
-        {
-            let facts = failure_facts(&failed.class, failed.message.clone(), failed.status);
-            logging.log_failure(state, facts).await;
-        }
-    }
-
     pub(in super::super) async fn log_error(
         &self,
         state: &Arc<Mutex<LoggingState>>,
@@ -133,8 +119,7 @@ impl GatewayParts {
         if let Ok(polyfill) = &self.polyfill
             && let Some(logging) = &polyfill.logging
         {
-            let exception = message_exception(error);
-            logging.log_failure(state, exception).await;
+            logging.log_failure(state, message_exception(error)).await;
         }
     }
 }

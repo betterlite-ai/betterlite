@@ -73,6 +73,7 @@ use crate::routes::anthropic_messages::messages_routing;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
+mod disconnect;
 mod refusal;
 
 const MODEL: &str = "claude-haiku-4-5-20251001";

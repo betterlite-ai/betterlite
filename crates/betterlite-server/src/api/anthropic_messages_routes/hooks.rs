@@ -64,6 +64,8 @@ pub struct FailedCall<'call> {
 // The slice of LiteLLM's ProxyLogging this route calls; B8399 swaps its ProxyLogging in later
 #[async_trait]
 pub trait MessagesHooks: Send + Sync {
+    fn prepare_stream(&self, _state: &mut LoggingState) {}
+
     async fn during_call_hook(&self, call: DuringCall<'_>) -> Result<(), HookError>;
 
     fn update_request_status(&self, call_id: &str, status: &str);

@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::messages_native_stream::RelayLimits;
 use betterlite_core::api::messages_native_stream::http::HttpRelay;
+use betterlite_core::api::messages_native_stream::registry::StreamRegistry;
 use betterlite_core::api::messages_stream_logging::seams::{
     ChunkProcessorCall, LoggingFuture, ReportedFailure, RouteStreamingLogging, StreamSeams,
 };
@@ -209,9 +211,10 @@ fn stream_port(
 }
 
 pub(super) struct StreamLog {
-    pub(super) logging: MessagesStreamLogging<GatewayStreamSeams>,
+    logging: MessagesStreamLogging<GatewayStreamSeams>,
     pub(super) seams: Arc<GatewayStreamSeams>,
     services: Arc<StreamServices>,
+    limits: RelayLimits,
     superseded: Arc<AtomicBool>,
     boundaries: ApiLimits,
     body: IndexMap<String, Json>,
@@ -234,6 +237,7 @@ impl StreamLog {
             logging,
             seams,
             services: Arc::clone(services),
+            limits: services.limits.ok()?,
             superseded: Arc::clone(&request.superseded),
             boundaries: ApiLimits::default(),
             body,
@@ -246,12 +250,24 @@ impl StreamLog {
             exit: Arc::clone(&self.services.failure),
             superseded: Arc::clone(&self.superseded),
         };
+        let count = self
+            .seams
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .parked
+            .detached_drains
+            .clone();
+        let registry = count.map_or_else(
+            || Arc::clone(&self.services.registry),
+            |shared| Arc::new(StreamRegistry::from(shared)),
+        );
         HttpRelay {
             logging: self.logging,
             failure_logging: Arc::new(failure),
             request_body: self.body,
-            limits: self.services.limits,
-            registry: Arc::clone(&self.services.registry),
+            limits: self.limits,
+            registry,
             tasks: self.seams.runtime.tasks.clone(),
             boundaries: self.boundaries,
             superseded: self.superseded,

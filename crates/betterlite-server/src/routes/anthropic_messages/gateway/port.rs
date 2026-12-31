@@ -59,6 +59,12 @@ enum Reply<'config> {
 #[async_trait]
 impl NativeMessagesPort<GatewayMessagesConfig> for NativeRequest {
     async fn execute(&self, call: Call) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+        if call.stream
+            && let Some(services) = &self.streams
+            && let Err(error) = services.limits
+        {
+            return Err(MessagesFailure::plain(error.to_string()).into_native());
+        }
         let config = match &call.target {
             NativeMessagesTarget::Provider(config) => config,
             NativeMessagesTarget::OpenAiLike { cache_control_ttl } => {

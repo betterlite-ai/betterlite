@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
@@ -7,6 +8,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use tokio_util::task::TaskTracker;
@@ -39,10 +41,15 @@ pub(crate) struct ProxyMessagesHooks {
     pub(crate) tasks: TaskTracker,
     // wraps the request's own state as the logging object the proxy-only failure log runs on
     pub(crate) failure: Arc<FailureExit>,
+    pub(crate) detached_drains: Arc<AtomicUsize>,
 }
 
 #[async_trait]
 impl MessagesHooks for ProxyMessagesHooks {
+    fn prepare_stream(&self, state: &mut LoggingState) {
+        state.parked.detached_drains = Some(Arc::clone(&self.detached_drains));
+    }
+
     async fn during_call_hook(&self, call: DuringCall<'_>) -> Result<(), HookError> {
         let call_type = HookCallType::Known(CallType::AnthropicMessages);
         let hooked = during_call_hook(&self.logging, call.data, &call.key.auth, call_type).await;

@@ -8,7 +8,9 @@ use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_stream::registry::StreamRegistry;
-use betterlite_core::api::messages_native_stream::{ClientRelay, MessagesChunkSource, RelayLimits};
+use betterlite_core::api::messages_native_stream::{
+    ClientRelay, MessagesChunkSource, RelayConfigError, RelayLimits,
+};
 use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream;
 use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
 use betterlite_http::error::HttpError;
@@ -27,7 +29,7 @@ use crate::app::inference::failure_logging::FailureExit;
 pub(in super::super) struct StreamServices {
     pub(in super::super) failure: Arc<FailureExit>,
     pub(in super::super) registry: Arc<StreamRegistry>,
-    pub(in super::super) limits: RelayLimits,
+    pub(in super::super) limits: Result<RelayLimits, RelayConfigError>,
 }
 
 impl NativeRequest {
