@@ -28,8 +28,8 @@ use rstest::rstest;
 
 use super::super::deps::{common_deps, openai_deps};
 use super::super::factory::FactoryRoutes;
-use super::super::native::{NativeRoutes, gemini_native, with_native_routes};
-use super::super::sockets::{ServedKey, SocketRoutes, socket_router};
+use super::super::native::{NativeRoutes, PREFIXES, native_methods, other_methods};
+use super::super::sockets::{ServedKey, SocketRoutes, openai_fallthrough, socket_router};
 use super::{RecordingRoutes, built, error_message, master_state, send};
 use crate::app::pass_through::routes::deps::PassThroughState;
 
@@ -276,16 +276,17 @@ fn echo_router() -> Router {
         .route("/{provider}/v1/batches/{*batch_id}", any(native_echo))
 }
 
-// stands in for the application's router on LiteLLM's files and batches paths, so its answer names the template and parameters it matched
+// the echo router stands in for the application's router on LiteLLM's files and batches paths, so its answer names the template and parameters it matched; the rest is what mount and mount_public merge, without the key auth
 fn native_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> Router {
     let deps = recorded_deps(serve, recorded);
     let relays = common_routes_router(deps.common).merge(openai_router(deps.openai));
-    let native = Arc::new(echo_router());
-    with_native_routes(NativeRoutes {
-        native: Arc::clone(&native),
-        relays: Arc::new(relays),
+    native_methods(NativeRoutes {
+        native: Arc::new(echo_router()),
+        openai: Arc::new(openai_fallthrough(shared_routes(serve, recorded))),
     })
-    .merge(gemini_native(native))
+    .merge(relays.clone())
+    .merge(other_methods(&PREFIXES, Arc::new(relays)))
+    .merge(socket_router(shared_routes(serve, recorded)))
 }
 
 #[rstest]
@@ -299,8 +300,14 @@ fn native_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> R
     "/anthropic/v1/files",
     r#"/{provider}/v1/files {"provider": "anthropic"}"#
 )]
-#[case::file_content(Method::GET, "/openai/v1/files/file-1/content", r#"/{provider}/v1/files/{*rest} {"endpoint": "v1/files/file-1/content", "provider": "openai", "rest": "file-1/content"}"#)]
-#[case::file_delete(Method::DELETE, "/cohere/v1/files/file-1", r#"/{provider}/v1/files/{*rest} {"endpoint": "v1/files/file-1", "provider": "cohere", "rest": "file-1"}"#)]
+#[case::file_content(Method::GET, "/openai/v1/files/file-1/content", r#"/{provider}/v1/files/{*rest} {"openai_file": "file-1/content", "provider": "openai", "rest": "file-1/content"}"#)]
+#[case::file_delete(Method::DELETE, "/cohere/v1/files/file-1", r#"/{provider}/v1/files/{*rest} {"cohere_file": "file-1", "provider": "cohere", "rest": "file-1"}"#)]
+#[case::openai_file_delete(Method::DELETE, "/openai/v1/files/file-1", r#"/{provider}/v1/files/{*rest} {"openai_file": "file-1", "provider": "openai", "rest": "file-1"}"#)]
+#[case::openai_upload(
+    Method::POST,
+    "/openai/v1/files",
+    r#"/{provider}/v1/files {"provider": "openai"}"#
+)]
 #[case::batch_list(
     Method::GET,
     "/mistral/v1/batches",
@@ -311,8 +318,14 @@ fn native_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> R
     "/anthropic/v1/batches",
     r#"/{provider}/v1/batches {"provider": "anthropic"}"#
 )]
-#[case::batch_read(Method::GET, "/openai/v1/batches/batch-1", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1", "endpoint": "v1/batches/batch-1", "provider": "openai"}"#)]
-#[case::batch_cancel(Method::POST, "/anthropic/v1/batches/batch-1/cancel", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1/cancel", "endpoint": "v1/batches/batch-1/cancel", "provider": "anthropic"}"#)]
+#[case::batch_read(Method::GET, "/openai/v1/batches/batch-1", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1", "openai_batch": "batch-1", "provider": "openai"}"#)]
+#[case::batch_cancel(Method::POST, "/anthropic/v1/batches/batch-1/cancel", r#"/{provider}/v1/batches/{*batch_id} {"anthropic_batch": "batch-1/cancel", "batch_id": "batch-1/cancel", "provider": "anthropic"}"#)]
+#[case::openai_cancel(Method::POST, "/openai/v1/batches/batch-1/cancel", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1/cancel", "openai_batch": "batch-1/cancel", "provider": "openai"}"#)]
+#[case::openai_batch_create(
+    Method::POST,
+    "/openai/v1/batches",
+    r#"/{provider}/v1/batches {"provider": "openai"}"#
+)]
 #[case::gemini_upload(
     Method::POST,
     "/gemini/v1/files",
@@ -320,7 +333,7 @@ fn native_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> R
 )]
 #[case::gemini_delete(Method::DELETE, "/gemini/v1/files/file-1", r#"/{provider}/v1/files/{*rest} {"gemini_file": "file-1", "provider": "gemini", "rest": "file-1"}"#)]
 #[case::gemini_cancel(Method::POST, "/gemini/v1/batches/batch-1/cancel", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1/cancel", "gemini_batch": "batch-1/cancel", "provider": "gemini"}"#)]
-#[case::plain_get_beside_an_upgrade(Method::GET, "/openai/v1/files/file-1", r#"/{provider}/v1/files/{*rest} {"endpoint": "v1/files/file-1", "provider": "openai", "rest": "file-1"}"#)]
+#[case::plain_get_beside_an_upgrade(Method::GET, "/openai/v1/files/file-1", r#"/{provider}/v1/files/{*rest} {"openai_file": "file-1", "provider": "openai", "rest": "file-1"}"#)]
 #[tokio::test]
 async fn native_file_and_batch_methods_reach_the_native_router(
     #[case] method: Method,
@@ -338,9 +351,27 @@ async fn native_file_and_batch_methods_reach_the_native_router(
 
 #[rstest]
 #[case::file_put(Method::PUT, "/openai/v1/files", "v1/files", Some("openai"))]
-#[case::file_patch(Method::PATCH, "/anthropic/v1/files/file-1", "v1/files/file-1", None)]
-#[case::file_post(Method::POST, "/cohere/v1/files/file-1", "v1/files/file-1", None)]
+#[case::files_patch(Method::PATCH, "/anthropic/v1/files", "v1/files", None)]
+#[case::file_patch(
+    Method::PATCH,
+    "/openai/v1/files/file-1",
+    "v1/files/file-1",
+    Some("openai")
+)]
+#[case::file_post(
+    Method::POST,
+    "/openai/v1/files/file-1",
+    "v1/files/file-1",
+    Some("openai")
+)]
 #[case::batches_delete(Method::DELETE, "/openai/v1/batches", "v1/batches", Some("openai"))]
+#[case::cohere_batches_put(Method::PUT, "/cohere/v1/batches", "v1/batches", None)]
+#[case::batch_delete(
+    Method::DELETE,
+    "/openai/v1/batches/batch-1",
+    "v1/batches/batch-1",
+    Some("openai")
+)]
 #[case::batch_post(
     Method::POST,
     "/openai/v1/batches/batch-1",
@@ -349,9 +380,9 @@ async fn native_file_and_batch_methods_reach_the_native_router(
 )]
 #[case::bare_cancel(
     Method::POST,
-    "/anthropic/v1/batches/cancel",
+    "/openai/v1/batches/cancel",
     "v1/batches/cancel",
-    None
+    Some("openai")
 )]
 #[case::cancel_put(
     Method::PUT,
@@ -390,6 +421,7 @@ async fn other_methods_on_the_native_paths_reach_the_pass_through(
 #[case::file("/openai/v1/files/file-1")]
 #[case::files("/openai/v1/files")]
 #[case::batches("/openai/v1/batches")]
+#[case::batch("/openai/v1/batches/batch-1")]
 #[tokio::test]
 async fn an_upgrade_on_a_files_or_batches_path_reaches_the_websocket_route(#[case] path: &str) {
     let serve = recording(path, "");
@@ -398,4 +430,21 @@ async fn an_upgrade_on_a_files_or_batches_path_reaches_the_websocket_route(#[cas
     send(native_app(&serve, &recorded), request).await;
     assert_eq!(*serve.keyed.lock().unwrap(), vec![true]);
     assert!(recorded.calls.lock().unwrap().is_empty());
+}
+
+// only the /openai pass-through has a WebSocket route, so an upgrade elsewhere stays with the native GET
+#[rstest]
+#[case::cohere_files("/cohere/v1/files", r#"/{provider}/v1/files {"provider": "cohere"}"#)]
+#[case::gemini_file("/gemini/v1/files/file-1", r#"/{provider}/v1/files/{*rest} {"gemini_file": "file-1", "provider": "gemini", "rest": "file-1"}"#)]
+#[tokio::test]
+async fn an_upgrade_on_another_providers_path_reaches_the_native_router(
+    #[case] path: &str,
+    #[case] answer: &str,
+) {
+    let serve = recording(path, "");
+    let recorded = Arc::new(RecordingRoutes::default());
+    let request = sent(Method::GET, path, &UPGRADE, Some(user_key()));
+    let reply = send(native_app(&serve, &recorded), request).await;
+    assert_eq!(String::from_utf8(reply.body).unwrap(), answer);
+    assert!(serve.keyed.lock().unwrap().is_empty());
 }

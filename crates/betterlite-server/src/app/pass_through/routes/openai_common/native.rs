@@ -3,25 +3,19 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::Method;
-use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
-use axum::routing::{MethodFilter, on};
+use axum::routing::{MethodFilter, MethodRouter, on};
 use betterlite_server_passthrough::passthrough_openai_routes::helpers::is_websocket_upgrade;
 use tower::ServiceExt as _;
 
-const FIVE_METHODS: MethodFilter = MethodFilter::GET
-    .or(MethodFilter::POST)
-    .or(MethodFilter::PUT)
-    .or(MethodFilter::DELETE)
-    .or(MethodFilter::PATCH);
 const READ_OR_WRITE: MethodFilter = MethodFilter::GET.or(MethodFilter::POST);
-const READ_OR_DELETE: MethodFilter = MethodFilter::GET.or(MethodFilter::DELETE);
-const GEMINI_OTHERS: MethodFilter = MethodFilter::PUT
+const NOT_READ_OR_WRITE: MethodFilter = MethodFilter::PUT
     .or(MethodFilter::DELETE)
     .or(MethodFilter::PATCH);
+const READ_OR_DELETE: MethodFilter = MethodFilter::GET.or(MethodFilter::DELETE);
 
 // the keyed provider prefixes this task mounts; /openai_passthrough stays ahead of the files and batches routes, as in LiteLLM's include order
-const PREFIXES: [&str; 8] = [
+pub const PREFIXES: [&str; 8] = [
     "openai",
     "cohere",
     "mistral",
@@ -32,71 +26,75 @@ const PREFIXES: [&str; 8] = [
     "nvidia_nim",
 ];
 
-// Gemini's relay is public while the native routes authenticate, so the keyed side takes only the methods the native routes serve
-const GEMINI_NATIVE: [(&str, MethodFilter); 4] = [
-    ("/gemini/v1/files", READ_OR_WRITE),
-    ("/gemini/v1/files/{*gemini_file}", READ_OR_DELETE),
-    ("/gemini/v1/batches", READ_OR_WRITE),
-    ("/gemini/v1/batches/{*gemini_batch}", READ_OR_WRITE),
-];
+pub const GEMINI: [&str; 1] = ["gemini"];
 
 pub struct NativeRoutes {
     pub native: Arc<Router>,
-    pub relays: Arc<Router>,
+    pub openai: Arc<Router>,
 }
 
-// FastAPI's files and batches routers come before the provider pass-throughs, while axum's static provider prefixes shadow their /{provider} paths
-pub fn with_native_routes(routes: NativeRoutes) -> Router {
-    let shared = Arc::new(routes);
-    // the native create, upload and list handlers read the provider as the one path parameter, so these two paths carry none of their own
-    let mut tops = Router::new();
-    for prefix in PREFIXES {
-        tops = tops
-            .route(
-                &format!("/{prefix}/v1/files"),
-                on(FIVE_METHODS, native_first),
-            )
-            .route(
-                &format!("/{prefix}/v1/batches"),
-                on(FIVE_METHODS, native_first),
-            );
-    }
-    Router::clone(&shared.relays)
-        .route_layer(from_fn_with_state(Arc::clone(&shared), native_tail))
-        .merge(tops.with_state(shared))
-}
-
-pub fn gemini_native(native: Arc<Router>) -> Router {
+// FastAPI's files and batches routers come before the provider pass-throughs, while axum's static provider prefixes shadow their /{provider} paths, so each path takes the methods the native routes serve here
+pub fn native_methods(routes: NativeRoutes) -> Router {
+    let native = Arc::clone(&routes.native);
+    let openai = Arc::new(routes);
     let mut router = Router::new();
-    for (path, methods) in GEMINI_NATIVE {
-        router = router.route(path, on(methods, forward));
+    for prefix in PREFIXES.into_iter().chain(GEMINI) {
+        for (path, methods, _others) in native_paths(prefix) {
+            let handler: MethodRouter = if prefix == "openai" {
+                on(methods, native_first).with_state(Arc::clone(&openai))
+            } else {
+                on(methods, forward).with_state(Arc::clone(&native))
+            };
+            router = router.route(&path, handler);
+        }
     }
-    router.with_state(native)
+    router
 }
 
-pub fn gemini_others(relay: Arc<Router>) -> Router {
-    Router::new()
-        .route("/gemini/v1/files", on(GEMINI_OTHERS, forward))
-        .route("/gemini/v1/batches", on(GEMINI_OTHERS, forward))
-        .with_state(relay)
+// the native routes lack these methods on the two paths without a parameter, so FastAPI falls through to the provider pass-through that owns the prefix
+pub fn other_methods(prefixes: &[&str], relay: Arc<Router>) -> Router {
+    let mut router = Router::new();
+    for prefix in prefixes {
+        for (path, _native, others) in native_paths(prefix) {
+            if let Some(methods) = others {
+                router = router.route(&path, on(methods, forward));
+            }
+        }
+    }
+    router.with_state(relay)
 }
 
-async fn native_tail(
-    State(routes): State<Arc<NativeRoutes>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if is_native(&request) {
-        return forward(State(Arc::clone(&routes.native)), request).await;
-    }
-    next.run(request).await
+// the native create, upload and list handlers read the provider as the one path parameter, so the forwarded request matches the native router again; the provider relays read their endpoint as the one parameter, so a path with a parameter of its own never forwards to them
+fn native_paths(prefix: &str) -> [(String, MethodFilter, Option<MethodFilter>); 4] {
+    [
+        (
+            format!("/{prefix}/v1/files"),
+            READ_OR_WRITE,
+            Some(NOT_READ_OR_WRITE),
+        ),
+        (
+            format!("/{prefix}/v1/files/{{*{prefix}_file}}"),
+            READ_OR_DELETE,
+            None,
+        ),
+        (
+            format!("/{prefix}/v1/batches"),
+            READ_OR_WRITE,
+            Some(NOT_READ_OR_WRITE),
+        ),
+        (
+            format!("/{prefix}/v1/batches/{{*{prefix}_batch}}"),
+            READ_OR_WRITE,
+            None,
+        ),
+    ]
 }
 
 async fn native_first(State(routes): State<Arc<NativeRoutes>>, request: Request) -> Response {
     let target = if is_native(&request) {
         &routes.native
     } else {
-        &routes.relays
+        &routes.openai
     };
     forward(State(Arc::clone(target)), request).await
 }
@@ -108,28 +106,16 @@ async fn forward(State(target): State<Arc<Router>>, mut request: Request) -> Res
     response
 }
 
-// the methods LiteLLM's /{provider}/v1/files and /{provider}/v1/batches routes take, a batch POST only on {batch_id}/cancel; an upgrade never matches an HTTP route
+// only the native methods reach here; an upgrade never matches an HTTP route, and LiteLLM's batches router takes a POST on {batch_id} only as {batch_id}/cancel
 fn is_native(request: &Request) -> bool {
     let method = request.method();
-    if *method == Method::GET && is_websocket_upgrade(request) {
-        return false;
+    if *method == Method::GET {
+        return !is_websocket_upgrade(request);
     }
-    let path = request.uri().path().strip_prefix('/').unwrap_or_default();
-    let Some((prefix, tail)) = path.split_once("/v1/") else {
-        return false;
-    };
-    if !PREFIXES.contains(&prefix) {
-        return false;
-    }
-    match tail.split_once('/') {
-        None => {
-            matches!(tail, "files" | "batches")
-                && (*method == Method::GET || *method == Method::POST)
-        }
-        Some(("files", _)) => *method == Method::GET || *method == Method::DELETE,
-        Some(("batches", batch)) => {
-            *method == Method::GET || (*method == Method::POST && batch.ends_with("/cancel"))
-        }
-        Some(_) => false,
-    }
+    *method != Method::POST
+        || request
+            .uri()
+            .path()
+            .split_once("/v1/batches/")
+            .is_none_or(|(_prefix, batch)| batch.ends_with("/cancel"))
 }

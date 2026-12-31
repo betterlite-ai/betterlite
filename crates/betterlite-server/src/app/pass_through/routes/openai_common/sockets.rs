@@ -5,7 +5,7 @@ use axum::Router;
 use axum::extract::{RawPathParams, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use axum::routing::{MethodFilter, get, on};
+use axum::routing::{MethodFilter, any, get, on};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::source::CatalogStore;
 use betterlite_server_passthrough::passthrough_common_routes::alias::openai_alias_route;
@@ -40,9 +40,14 @@ const BUT_READS: MethodFilter = MethodFilter::POST
     .or(MethodFilter::PATCH);
 // GET and DELETE on these names reach LiteLLM's /v1/responses/{response_id} routes, and here the native static path answers them
 const WRITES: MethodFilter = MethodFilter::PUT.or(MethodFilter::PATCH);
+const BUT_READ_OR_WRITE: MethodFilter = MethodFilter::PUT
+    .or(MethodFilter::DELETE)
+    .or(MethodFilter::PATCH);
 
-// FastAPI tries the native /openai routes before /openai/{endpoint:path} and falls through on a method mismatch, while axum picks the path first, so each native path takes the methods its handler lacks
-const NATIVE_PATHS: [(&str, MethodFilter); 14] = [
+// FastAPI tries the native /openai routes before /openai/{endpoint:path} and falls through on a method mismatch, while axum picks the path first, so each native path takes the methods its handler lacks; the files and batches templates match native::native_paths
+const NATIVE_PATHS: [(&str, MethodFilter); 16] = [
+    ("/openai/v1/files/{*openai_file}", BUT_READS),
+    ("/openai/v1/batches/{*openai_batch}", BUT_READ_OR_WRITE),
     ("/openai/v1/responses", BUT_POST),
     ("/openai/v1/responses/{response_id}", BUT_READS),
     ("/openai/v1/responses/{response_id}/input_items", BUT_GET),
@@ -75,6 +80,13 @@ pub fn socket_router(deps: Arc<SocketRoutes>) -> Router {
         router = router.route(path, on(methods, openai_endpoint));
     }
     router.with_state(deps)
+}
+
+// an upgrade or a batch POST the native routes refuse on an /openai files or batches path, which carries a parameter of its own
+pub fn openai_fallthrough(deps: Arc<SocketRoutes>) -> Router {
+    Router::new()
+        .route("/openai/{*endpoint}", any(openai_endpoint))
+        .with_state(deps)
 }
 
 // RawPathParams refuses a path parameter that is not UTF-8 as axum's Path does, so the decoded tail is the endpoint FastAPI reads

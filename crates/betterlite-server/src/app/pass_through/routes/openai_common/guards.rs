@@ -62,7 +62,15 @@ pub(super) async fn public_identity(
     within_intake(serving, &done).await
 }
 
-// gemini_proxy_route reads the body inside its own key check, so the intake deadline ends once that check returns
+// user_api_key_auth reads the body before the route runs, so the intake deadline ends once the key auth stage hands the request on
+pub(super) async fn end_intake(request: Request, next: Next) -> Response {
+    if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
+        done.notify_one();
+    }
+    next.run(request).await
+}
+
+// gemini_proxy_route reads the body inside its own key check, and the keyed routes read it in the key auth stage, so the deadline starts ahead of both
 pub(super) async fn bounded_intake(mut request: Request, next: Next) -> Response {
     let done = Arc::new(Notify::new());
     request

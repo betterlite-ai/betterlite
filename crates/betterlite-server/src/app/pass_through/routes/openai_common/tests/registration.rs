@@ -95,6 +95,8 @@ fn user_key() -> UserAPIKeyAuth {
 #[case::openrouter(Method::DELETE, "/openrouter/v1/chat/completions")]
 #[case::anthropic(Method::PATCH, "/anthropic/v1/messages")]
 #[case::cursor(Method::POST, "/cursor/v0/agents")]
+#[case::files_put(Method::PUT, "/cohere/v1/files")]
+#[case::batches_delete(Method::DELETE, "/anthropic/v1/batches")]
 #[tokio::test]
 async fn provider_routes_answer_through_the_merged_app(#[case] method: Method, #[case] path: &str) {
     let reply = send(provider_app(), keyed(method, path)).await;
@@ -106,6 +108,9 @@ async fn provider_routes_answer_through_the_merged_app(#[case] method: Method, #
 #[case::openai_get(Method::GET, "/openai/v1/models")]
 #[case::openai_post(Method::POST, "/openai/v1/chat/completions")]
 #[case::openai_put(Method::PUT, "/openai/v1/files")]
+#[case::openai_file_patch(Method::PATCH, "/openai/v1/files/file-1")]
+#[case::openai_batch_post(Method::POST, "/openai/v1/batches/batch-1")]
+#[case::openai_batch_put(Method::PUT, "/openai/v1/batches/batch-1")]
 #[case::openai_delete(Method::DELETE, "/openai/v1/assistants/a-1")]
 #[case::openai_patch(Method::PATCH, "/openai/v1/assistants/a-1")]
 #[case::alias_get(Method::GET, "/openai_passthrough/v1/models")]
@@ -134,6 +139,23 @@ async fn provider_files_and_batches_reach_the_native_routes(
 ) {
     let reply = send(provider_app(), keyed(method, path)).await;
     assert_ne!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    let text = String::from_utf8(reply.body).unwrap();
+    assert!(!text.contains(BAD_BASE_MESSAGE), "{text}");
+}
+
+// the provider relays read their endpoint as the one path parameter, so the methods the native routes lack on a files or batches path with an id of its own stay refused
+#[rstest]
+#[case::file_patch(Method::PATCH, "/anthropic/v1/files/file-1")]
+#[case::file_post(Method::POST, "/cohere/v1/files/file-1")]
+#[case::batch_put(Method::PUT, "/mistral/v1/batches/batch-1")]
+#[case::batch_post(Method::POST, "/typesafe/v1/batches/batch-1")]
+#[tokio::test]
+async fn other_methods_on_a_provider_item_path_are_refused(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let reply = send(provider_app(), keyed(method, path)).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
     let text = String::from_utf8(reply.body).unwrap();
     assert!(!text.contains(BAD_BASE_MESSAGE), "{text}");
 }

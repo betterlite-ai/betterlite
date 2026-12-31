@@ -2,14 +2,15 @@ use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Request;
 use axum::http::header::{ALLOW, AUTHORIZATION};
 use axum::http::{HeaderValue, Method, Request as HttpRequest, StatusCode};
-use axum::middleware::from_fn_with_state;
-use axum::routing::any;
+use axum::middleware::{from_fn, from_fn_with_state};
+use axum::routing::{any, post};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_server_passthrough::passthrough_common_routes::ports::KeyAuthPort as _;
@@ -19,6 +20,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
 use tokio::sync::Notify;
+use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use super::super::{MASTER_KEY, MISSING_OPENAI_KEY, built, error_message, master_state, send};
@@ -26,10 +28,14 @@ use super::{BAD_BASE, BAD_BASE_MESSAGE};
 use crate::app::pass_through::IntakeDone;
 use crate::app::pass_through::ports::vertex::KeyAuthAdapter;
 use crate::app::pass_through::routes::openai_common::factory::keyed_copy;
-use crate::app::pass_through::routes::openai_common::guards::public_identity;
+use crate::app::pass_through::routes::openai_common::guards::{
+    bounded_intake, end_intake, public_identity,
+};
+use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::router;
 
 const PUBLIC_MODELS: &str = "  public_routes:\n    - /openai_passthrough/v1/models\n";
+const PUBLIC_FILES: &str = "  public_routes:\n    - /openai/v1/files\n";
 const ALLOWED_IPS: &str = "  allowed_ips: [10.0.0.1]\n  use_x_forwarded_for: true\n";
 const CUSTOM_HEADER: &str = "  litellm_key_header_name: x-litellm-api-key\n";
 const UPGRADE: [(&str, &str); 2] = [("connection", "upgrade"), ("upgrade", "websocket")];
@@ -179,23 +185,56 @@ async fn a_public_route_keeps_the_request_checks(#[case] caller: &str, #[case] s
     }
 }
 
+// the key auth stage and the public identity both read the whole body, so the deadline starts ahead of them on every mounted route
+#[rstest]
+#[case::public_relay(PUBLIC_MODELS, "/openai_passthrough/v1/models", false)]
+#[case::public_native(PUBLIC_FILES, "/openai/v1/files", false)]
+#[case::keyed_relay("", "/cohere/v1/chat", true)]
+#[case::keyed_alias("", "/openai_passthrough/v1/responses", true)]
+#[case::keyed_openai("", "/openai/v1/models", true)]
+#[case::keyed_complement("", "/openai/v1/files/file-1", true)]
 #[tokio::test(start_paused = true)]
-async fn a_public_route_times_out_a_body_that_never_ends() {
-    let app = router(
-        master_state(PUBLIC_MODELS, &[]),
-        Router::new(),
-        Router::new(),
-    );
+async fn a_body_that_never_ends_times_out(
+    #[case] settings: &str,
+    #[case] path: &str,
+    #[case] bearer: bool,
+) {
+    let app = router(master_state(settings, &[]), Router::new(), Router::new());
     let unending = pending::<Result<Bytes, io::Error>>();
-    let request = HttpRequest::builder()
+    let mut request = HttpRequest::builder()
         .method(Method::POST)
-        .uri("/openai_passthrough/v1/models")
+        .uri(path)
         .header("content-type", "application/json")
         .body(Body::from_stream(unending))
         .unwrap();
+    if bearer {
+        let value = HeaderValue::try_from(format!("Bearer {MASTER_KEY}")).unwrap();
+        request.headers_mut().insert(AUTHORIZATION, value);
+    }
     let reply = send(app, request).await;
     assert_eq!(reply.status, StatusCode::REQUEST_TIMEOUT);
     assert_eq!(error_message(&reply), "request timed out");
+}
+
+async fn outlives_the_intake() -> &'static str {
+    sleep(Duration::from_secs(120)).await;
+    "served"
+}
+
+// the deadline bounds only the intake, so a route that answers after it, once the key auth stage has handed the request on, still answers
+#[rstest]
+#[case::ended(true, StatusCode::OK)]
+#[case::still_reading(false, StatusCode::REQUEST_TIMEOUT)]
+#[tokio::test(start_paused = true)]
+async fn the_key_auth_stage_ends_the_intake(#[case] ended: bool, #[case] status: StatusCode) {
+    let state = master_state("", &[]);
+    let mut routes = Router::new().route("/cohere/{*endpoint}", post(outlives_the_intake));
+    if ended {
+        routes = routes.route_layer(from_fn(end_intake));
+    }
+    let app = with_key_auth(routes, &state).route_layer(from_fn(bounded_intake));
+    let reply = send(app, sent(Method::POST, "/cohere/v1/chat", &[], true)).await;
+    assert_eq!(reply.status, status);
 }
 
 async fn echo_role(request: Request) -> String {
