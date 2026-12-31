@@ -39,6 +39,19 @@ fn public_field(name: &str) -> bool {
             | "prompt_token_cost"
             | "completion_token_cost"
             | "total_token_cost"
+            // These catalog rates are absent from the narrower custom pricing list.
+            | "input_cost_per_audio_token_priority"
+            | "input_cost_per_token_above_32k_tokens"
+            | "input_cost_per_token_above_256k_tokens"
+            | "output_cost_per_token_above_32k_tokens"
+            | "output_cost_per_token_above_256k_tokens"
+            | "cache_read_input_token_cost_above_32k_tokens"
+            | "cache_read_input_token_cost_above_128k_tokens"
+            | "cache_read_input_token_cost_above_256k_tokens"
+            | "cache_creation_input_token_cost_above_32k_tokens"
+            | "cache_creation_input_token_cost_above_128k_tokens"
+            | "cache_creation_input_token_cost_above_256k_tokens"
+            | "cache_creation_input_token_cost_above_1hr_above_200k_tokens"
     ) || (name.contains("cost") && CUSTOM_PRICING_FIELDS.contains(&name))
 }
 

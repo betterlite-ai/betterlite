@@ -130,6 +130,8 @@ fn vertex_preserves_non_secret_assignments(#[case] text: &str) {
 #[case::signed_cost("COST-SIGNATURE")]
 #[case::cost_password("cost_password")]
 #[case::cost_key("COST_API_KEY")]
+#[case::fake_threshold("cost_api_token_above_32k_tokens")]
+#[case::fake_priority("input_cost_per_audio_token_priority_secret")]
 #[case::camel("serviceAccountToken")]
 #[case::signature("X-Goog-Signature")]
 fn vertex_still_masks_genuine_credentials_in_prose(#[case] name: &str) {
@@ -138,11 +140,27 @@ fn vertex_still_masks_genuine_credentials_in_prose(#[case] name: &str) {
     assert_eq!(masked_content(text.as_bytes()), expected.as_bytes());
 }
 
-#[test]
-fn vertex_masks_cost_credentials_beside_pricing_fields() {
-    let text = br#"{"cost_api_token":"private-value","costApiToken":"private-value","input_cost_per_token":0.1,"token_cost":2}"#;
-    let expected = br#"{"cost_api_token":"REDACTED","costApiToken":"REDACTED","input_cost_per_token":0.1,"token_cost":2}"#;
-    assert_eq!(masked_content(text), expected);
+#[rstest]
+#[case::ordinary("input_cost_per_token")]
+#[case::audio_priority("input_cost_per_audio_token_priority")]
+#[case::audio_camel("inputCostPerAudioTokenPriority")]
+#[case::input_32k("input_cost_per_token_above_32k_tokens")]
+#[case::input_256k("input_cost_per_token_above_256k_tokens")]
+#[case::output_32k("output_cost_per_token_above_32k_tokens")]
+#[case::output_256k("output_cost_per_token_above_256k_tokens")]
+#[case::read_32k("cache_read_input_token_cost_above_32k_tokens")]
+#[case::read_128k("cache_read_input_token_cost_above_128k_tokens")]
+#[case::read_256k("cache_read_input_token_cost_above_256k_tokens")]
+#[case::write_32k("cache_creation_input_token_cost_above_32k_tokens")]
+#[case::write_128k("cache_creation_input_token_cost_above_128k_tokens")]
+#[case::write_256k("cache_creation_input_token_cost_above_256k_tokens")]
+#[case::hourly("cache_creation_input_token_cost_above_1hr_above_200k_tokens")]
+fn vertex_masks_cost_credentials_beside_pricing_fields(#[case] field: &str) {
+    let text = format!(
+        r#"{{"cost_api_token":"private-value","costApiToken":"private-value","{field}":0.1,"token_cost":2}}"#
+    );
+    let expected = text.replace("private-value", "REDACTED");
+    assert_eq!(masked_content(text.as_bytes()), expected.as_bytes());
 }
 
 #[test]

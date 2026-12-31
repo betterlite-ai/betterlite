@@ -225,7 +225,7 @@ with (
     check.assertIs(error.request, error.response.request)
     check.assertEqual(error.request.method, 'GET' if status == 429 else 'POST')
     content = text.replace('\"private-value\"', 'private-value').replace('private-value', '[REDACTED_API_KEY]')
-    if 'api_key' in text or 'idToken' in text or 'bearerToken' in text or 'accessToken' in text:
+    if 'api_key' in text or 'idToken' in text or 'bearerToken' in text or 'accessToken' in text or 'cost_api_token' in text:
         content = text.replace('private-value', 'REDACTED')
     if text.startswith(('invalid api_key_value=', 'invalid cost_api_token=')):
         content = text.replace('private-value', '*****')
@@ -349,6 +349,10 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
 #[case::vertex_text(503, "busy")]
 #[case::vertex_suffix(503, "invalid api_key_value=private-value")]
 #[case::vertex_cost_token(503, "invalid cost_api_token=private-value")]
+#[case::vertex_pricing(
+    503,
+    r#"{"input_cost_per_audio_token_priority":0.002,"input_cost_per_token_above_32k_tokens":0.005,"cost_api_token":"private-value"}"#
+)]
 #[case::vertex_member(503, r#"{"?key=private-value":"denied"}"#)]
 #[case::vertex_repeated(503, r#"{"message":"key=private-value","message":"denied"}"#)]
 #[case::vertex_identity(503, r#"{"error":{"idToken":"private-value"}}"#)]
