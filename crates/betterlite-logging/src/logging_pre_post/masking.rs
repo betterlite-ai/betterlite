@@ -221,7 +221,7 @@ fn mask_entry(entry: &mut Json) -> Result<(), serde_json::Error> {
     Ok(())
 }
 
-pub(super) fn masked_extra_field(name: &str, value: &Json) -> Result<Json, serde_json::Error> {
+fn masked_extra_field(name: &str, value: &Json) -> Result<Json, serde_json::Error> {
     // Include the name for top-level credentials. Past the work limit the whole wrapper is redacted.
     if let Json::Object(mut fields) = masked_payload(&IndexMap::from([(name, value)]))?
         && let Some(shown) = fields.shift_remove(name)
@@ -240,42 +240,59 @@ where
     Names: IntoIterator<Item = &'name String>,
 {
     for name in names {
-        if let Some(value) = body.get_mut(name) {
-            let shown = masked_extra_field(name, value)?;
-            if shown != *value {
-                *value = shown;
-            }
+        let Some(value) = body.get_mut(name) else {
+            continue;
+        };
+        if matches!(name.as_str(), "tools" | "mcp_servers")
+            && let Json::List(entries) = value
+        {
+            mask_listed_entries(name, entries)?;
+            continue;
+        }
+        let shown = masked_extra_field(name, value)?;
+        if shown != *value {
+            *value = shown;
         }
     }
     Ok(())
 }
 
-// Function tools carry deep schemas rather than credentials, and the masker collapses anything past depth 10
+pub fn masked_chat_body(
+    body: &IndexMap<String, Json>,
+    extra_body: Option<&Json>,
+) -> Result<IndexMap<String, Json>, serde_json::Error> {
+    let mut recorded = masked_tool_credentials(body)?;
+    if let Some(Json::Object(extra)) = extra_body {
+        mask_extra_fields(&mut recorded, extra.keys())?;
+    }
+    Ok(recorded)
+}
+
+// A recursive walk over every tool would truncate deep function schemas.
+fn mask_listed_entries(name: &str, entries: &mut [Json]) -> Result<(), serde_json::Error> {
+    for entry in entries {
+        let Json::Object(fields) = &*entry else {
+            continue;
+        };
+        if name == "mcp_servers"
+            || matches!(fields.get("type"), Some(Json::Text(kind)) if kind == "mcp")
+        {
+            mask_entry(entry)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn masked_tool_credentials(
     params: &IndexMap<String, Json>,
 ) -> Result<IndexMap<String, Json>, serde_json::Error> {
     let mut masked = params.clone();
-    let mcp = Json::Text("mcp".to_owned());
-    for (name, value) in &mut masked {
-        if name == "extra_body" {
-            mask_entry(value)?;
-            continue;
-        }
-        let Json::List(entries) = value else {
-            continue;
-        };
-        for entry in entries {
-            let Json::Object(fields) = &*entry else {
-                continue;
-            };
-            let credential_entry = match name.as_str() {
-                "tools" => fields.get("type") == Some(&mcp),
-                "mcp_servers" => true,
-                _ => false,
-            };
-            if credential_entry {
-                mask_entry(entry)?;
-            }
+    if let Some(extra) = masked.get_mut("extra_body") {
+        mask_entry(extra)?;
+    }
+    for name in ["tools", "mcp_servers"] {
+        if let Some(Json::List(entries)) = masked.get_mut(name) {
+            mask_listed_entries(name, entries)?;
         }
     }
     Ok(masked)
