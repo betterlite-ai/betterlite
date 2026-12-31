@@ -24,6 +24,7 @@ use tower::ServiceExt as _;
 
 use super::provider_fixture::{configured_server, routed_state};
 use super::provider_reads::AUDIO;
+use super::router_overrides::SpeechRequest;
 use super::support::{
     Part, SPEECH_BODY, authenticated_request, body_bytes, body_json, config_with, key_caller,
     multipart, post, receive, speech_tls, speech_tunnel, transcription_form,
@@ -945,6 +946,10 @@ router_settings: {{num_retries: 0, fallbacks: [{{tts: [{{model: backup, api_key:
             .contains("authorization: bearer caller")
     );
     assert!(sent[1].line.starts_with(&format!("POST {path}")));
+    if provider == ", custom_llm_provider: openai" {
+        let request_body: SpeechRequest = serde_json::from_str(&sent[1].body).unwrap();
+        assert_eq!(request_body.model, model);
+    }
     let headers = sent[1].head.to_ascii_lowercase();
     assert!(headers.contains(expected));
     assert!(!headers.contains("bearer caller"));
