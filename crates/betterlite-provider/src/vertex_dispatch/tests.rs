@@ -881,3 +881,25 @@ fn the_catalog_lookup_reports_a_missing_model_by_its_qualified_name() {
         "the model catalog has no entry for vertex_ai/missing-model"
     );
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use super::gemini;
+    use betterlite_core::vertex_completion_dispatch::Route;
+    let runtime = execution::composed();
+    let transport = client();
+    execution::text_agent().await;
+    request_headers::text_partner().await;
+    let (base, server) = request_headers::recorded(request_headers::ANSWER);
+    let call = execution::request("gemini-2.5-flash", false);
+    let resolution = request_headers::call_resolution(&call, Route::Gemini, base);
+    let settings = execution::dispatch_settings();
+    let sent = gemini::dispatch(&runtime, &call, &resolution, &transport, &settings);
+    fixture::for_chat(&call.request).scope(sent).await.unwrap();
+    let captured = server.finish().unwrap();
+    fixture::clean(captured.body.as_bytes());
+    assert!(captured.head.contains("x-trace: visible"));
+    assert!(captured.head.contains("cookie: credential-sentinel"));
+}

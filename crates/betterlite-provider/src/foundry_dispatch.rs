@@ -11,6 +11,8 @@ use crate::azure_dispatch::call::{AdapterComposition, Composition};
 use crate::operation::{
     ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
 };
+use crate::prepared::TextHeaders;
+use crate::prepared::body::headers::insert_sources;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -125,7 +127,13 @@ fn prepare_chat(
         sources: &NoSources,
         token_provider: None,
     };
-    Ok(chat::prepare::prepare(&call, &globals)?.prepared)
+    let mut prepared = chat::prepare::prepare(&call, &globals)?.prepared;
+    if let Some(headers) = TextHeaders::current()
+        && let (PreparedRequest::Chat(plan) | PreparedRequest::Stream(plan)) = &mut prepared
+    {
+        insert_sources(&mut plan.http.headers, headers.sources())?;
+    }
+    Ok(prepared)
 }
 
 fn unsupported(operation: &'static str) -> OperationError {

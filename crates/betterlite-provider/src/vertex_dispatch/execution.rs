@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 #[rustfmt::skip] use async_trait::async_trait;
 #[rustfmt::skip] use std::{collections::BTreeMap, error::Error as StdError, future::Future, pin::Pin, sync::Arc, time::Duration};
 #[rustfmt::skip] use betterlite_config::sections::vertex_credential_sources::{VertexSettings, credential_source::ConfiguredCredentials};
@@ -62,8 +63,8 @@ use crate::prepared::body::headers::insert_ordered_secret_defaults;
     let vertex = VertexSettings::default();
     let params = VertexParams { project: resolution.project.as_deref(), ai_project: None, location: resolution.location.as_deref(), ai_location: None, credentials: resolution.credentials.as_ref(), ai_credentials: None };
     let auth = AgentAuth { params, vertex: &vertex };
-    let caller = request.request.supplied_header_entries()?;
     let defaults = Box::pin(auth_headers(&auth, &BTreeMap::new(), |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|source| rejected(500, VertexRejection::Credentials, &source))?;
+    let caller = request.request.caller_entries()?;
     let mut mapped = HeaderMap::new();
     insert_ordered_secret_defaults(&mut mapped, &caller, defaults).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
     let target = AgentEngineTarget { model: &request.model, project: resolution.project.as_deref(), location: resolution.location.as_deref() };

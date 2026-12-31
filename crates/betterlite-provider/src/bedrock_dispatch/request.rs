@@ -4,6 +4,8 @@ use super::{BedrockChat, Call, Completion, compose, runtime_route, selection};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::bedrock_dispatch_contract::{BedrockAwsSettings, BedrockPlanRequest};
 use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::TextHeaders;
+use crate::prepared::body::headers::CallerHeaders as _;
 use crate::prepared::body::{chat_request_fields, convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
@@ -32,7 +34,10 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
         converse_models: IndexSet::new(),
         request_metadata_owned: false,
     };
-    let headers = merged_headers(&mut optional, &plan.model)?;
+    let mut headers = merged_headers(&mut optional, &plan.model)?;
+    if TextHeaders::current().is_some() {
+        headers.extend(chat.request.caller_entries().map_err(rejected)?);
+    }
     let prompts = optional
         .shift_remove("custom_prompt_dict")
         .map(convert)

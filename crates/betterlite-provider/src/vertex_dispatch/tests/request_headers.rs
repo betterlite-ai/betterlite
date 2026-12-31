@@ -53,7 +53,7 @@ fn wire_parts(captured: &Request) -> (String, Object) {
     (captured.head.clone(), json)
 }
 
-fn call_resolution(call: &VertexChatRequest, route: Route, base: String) -> Resolution {
+pub(super) fn call_resolution(call: &VertexChatRequest, route: Route, base: String) -> Resolution {
     let mut given = resolution(route, false);
     given.api_base = Some(base);
     given.optional_params = convert::options(&call.request).expect("the options encode");
@@ -439,4 +439,22 @@ async fn gemini_stream_transport_keeps_the_caller_order() {
         .filter_map(|line| line.strip_prefix("x-trace: "))
         .collect();
     assert_eq!(traces, ["first", "second"]);
+}
+
+pub(super) async fn text_partner() {
+    use crate::prepared::tests::text_headers as fixture;
+    let runtime = composed();
+    let transport = client();
+    let (base, server) = recorded(CHAT);
+    let call = request("meta/llama-3.3-70b-instruct-maas", false);
+    let mapped = call_resolution(&call, Route::Partner, base);
+    let sent = partner::dispatch(&runtime, &call, mapped, &transport);
+    fixture::for_chat(&call.request).scope(sent).await.unwrap();
+    let captured = server.finish().unwrap();
+    fixture::clean(captured.body.as_bytes());
+    assert_eq!(header_values(&captured.head, "x-trace"), ["visible"]);
+    assert_eq!(
+        header_values(&captured.head, "cookie"),
+        ["credential-sentinel"]
+    );
 }

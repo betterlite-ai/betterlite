@@ -27,14 +27,14 @@ use jiff::Timestamp;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use crate::studio_dispatch::MODEL_PREFIX;
-
 use super::body;
 use super::error::{envelope, warn_rejection};
 use super::execution::{read_failure, rejected};
 use super::frames;
 use super::options::mapped_options;
 use super::runtime::VertexChatRuntime;
+use crate::prepared::body::headers::CallerHeaders as _;
+use crate::studio_dispatch::MODEL_PREFIX;
 
 // B1327's GeminiCall, given the composition's catalog, credentials, cache and counters
 pub(crate) async fn dispatch<Fetch>(
@@ -56,7 +56,7 @@ where
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     litellm_params.insert(String::from("model"), Json::Text(model.to_owned()));
-    let extra_headers = request.request.supplied_headers()?.unwrap_or_default();
+    let extra_headers = request.request.caller_headers()?.unwrap_or_default();
     let call = GeminiCall {
         provider: capability_provider,
         model,
@@ -88,7 +88,7 @@ async fn run_call<Fetch>(
 where
     Fetch: RemoteMediaFetcher + Sync,
 {
-    let entries = request.request.supplied_header_entries()?;
+    let entries = request.request.caller_entries()?;
     let supplied = entries
         .into_iter()
         .map(|(name, value)| (name, SecretString::from(value)))

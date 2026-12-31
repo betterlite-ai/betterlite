@@ -41,7 +41,7 @@ pub(crate) struct Harness {
 }
 
 impl Harness {
-    pub(super) async fn start(answers: Vec<wire::Answer>) -> Self {
+    pub(crate) async fn start(answers: Vec<wire::Answer>) -> Self {
         let (base, server) = listen(answers).await;
         let client = client();
         let secrets = environment_secrets(BTreeMap::new());

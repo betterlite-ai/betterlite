@@ -2,7 +2,9 @@ use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind,
 };
+use crate::prepared::TextHeaders;
 use crate::prepared::body::chat_request_fields;
+use crate::prepared::body::headers::insert_sources;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -85,9 +87,21 @@ fn prepared(
     composition: &call::Composition,
     request: call::Request,
 ) -> Result<PreparedRequest, OperationError> {
-    compose::prepare(composition, request)
-        .map(compose::prepared_request)
-        .map_err(OperationError::from)
+    if matches!(&request, call::Request::Chat(_))
+        && let Some(headers) = TextHeaders::current()
+        && !headers.merged.is_empty()
+    {
+        // Azure falls back to global headers only in the absence of caller headers.
+        let mut local = composition.clone();
+        local.globals.headers = None;
+        let mut plan = compose::prepare(&local, request)?;
+        insert_sources(&mut plan.http.headers, headers.sources())?;
+        return Ok(compose::prepared_request(plan));
+    }
+    Ok(compose::prepared_request(compose::prepare(
+        composition,
+        request,
+    )?))
 }
 // LiteLLM's router passes its own stream default to a routed chat, so the chat body always carries the key
 fn call_request(

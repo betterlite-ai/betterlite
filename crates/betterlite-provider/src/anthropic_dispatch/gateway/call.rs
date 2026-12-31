@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use std::collections::BTreeMap;
 use std::io::Error as IoError;
 
@@ -66,9 +67,7 @@ pub(crate) async fn execute(
         .and_then(serde_json::from_value)
         .map_err(|source| OperationError::Encode { source })?;
     let chat_request = &inner.chat.request;
-    let entries = chat_request
-        .supplied_header_entries()
-        .map_err(supplied_error)?;
+    let entries = chat_request.caller_entries().map_err(supplied_error)?;
     let supplied_headers = live_credentials::caller_headers(entries)
         .map_err(|source| supplied_error(JsonError::io(IoError::other(source))))?;
     let request = Request {

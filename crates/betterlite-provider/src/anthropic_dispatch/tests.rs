@@ -149,3 +149,27 @@ fn single_chat_case() -> Calls {
     case.call.anthropic_provider.expected.truncate(1);
     case
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use crate::prepared::PreparedRequest;
+    use gateway::support;
+    let mut harness = support::Harness::start(vec![gateway::buffered()]).await;
+    let request = support::chat(&gateway::chat_body(""));
+    let headers = fixture::supplied(&request);
+    let (prepared, _response) = headers
+        .scope(support::upstream(&harness, request))
+        .await
+        .unwrap();
+    let PreparedRequest::Anthropic(retained) = prepared else {
+        panic!("expected Anthropic")
+    };
+    fixture::private(&retained.chat.request);
+    let requests = harness.requests().await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].header("x-trace"), Some("visible"));
+    assert_eq!(requests[0].header("cookie"), Some("credential-sentinel"));
+    fixture::clean(&requests[0].body);
+}

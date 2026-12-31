@@ -432,3 +432,26 @@ mod live_platform;
 mod replies;
 mod requests;
 mod usage;
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use crate::prepared::PreparedRequest;
+    let inputs = execution::deployment();
+    let operation = fixture::chat(&inputs.model);
+    let prepared = fixture::supplied(&operation)
+        .scope(async {
+            BedrockChat::Runtime
+                .prepare(&operation, &inputs, &catalog())
+                .unwrap()
+        })
+        .await;
+    let PreparedRequest::BedrockChat(retained) = &prepared else {
+        panic!("expected Bedrock")
+    };
+    fixture::private(&retained.0.chat.request);
+    assert!(!retained.0.completion.optional.contains_key("extra_headers"));
+    let (_url, headers, body) = execution::signed_call(&inputs, prepared).await;
+    fixture::wire(&headers, &serde_json::to_vec(&body).unwrap());
+}

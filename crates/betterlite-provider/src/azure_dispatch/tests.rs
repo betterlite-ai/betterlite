@@ -46,3 +46,17 @@ async fn azure_dispatch_cases(#[case] family: Family) {
         Family::HeaderRetryMerge => resolution::header_retry_merge(),
     }
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use crate::prepared::PreparedRequest;
+    let model = "gpt-http-upstream";
+    let request = fixture::chat(model);
+    let target = http_dispatch::deployment("https://deployment.test");
+    let PreparedRequest::Chat(sent) = fixture::prepare("azure", target, &request).await else {
+        panic!("expected chat")
+    };
+    fixture::http(&sent.http);
+}
