@@ -234,27 +234,35 @@ fn check_headers(seen: &Upstream, hook: &Scan, authorization: &str, token: &str)
     );
 }
 
-#[test]
-fn pin_metadata_preserves_identity_and_network_inputs() {
+#[rstest]
+#[case::forwarded_token("x-docs-token", false)]
+#[case::shared_auth("x-docs-auth", false)]
+#[case::proxy_key("x-proxy-key", false)]
+#[case::server_key("x-mcp-docs-key", false)]
+#[case::trace("x-trace", true)]
+#[case::identity("x-user", true)]
+#[case::client_ip("x-forwarded-for", true)]
+#[case::host("host", true)]
+#[case::forwarded_host("x-forwarded-host", true)]
+#[case::forwarded_proto("x-forwarded-proto", true)]
+fn pin_metadata_preserves_identity_and_network_inputs(#[case] field: &str, #[case] retained: bool) {
     let scan = ScanSettings {
         identity_header_names: vec!["X-User".to_owned()],
         custom_key_header_name: Some("X-Proxy-Key".to_owned()),
         client_side_auth_header_name: "X-Docs-Auth".to_owned(),
         upstream_credential_names: Vec::from(
-            ["X-Docs-Token", "X-User", "X-Forwarded-For"].map(str::to_owned),
+            [
+                "X-Docs-Token",
+                "X-User",
+                "X-Forwarded-For",
+                "Host",
+                "X-Forwarded-Host",
+                "X-Forwarded-Proto",
+            ]
+            .map(str::to_owned),
         ),
     };
-    for field in [
-        "x-docs-token",
-        "x-docs-auth",
-        "x-proxy-key",
-        "x-mcp-docs-key",
-    ] {
-        assert!(!credentials::metadata(field, &scan), "{field}");
-    }
-    for field in ["x-trace", "x-user", "x-forwarded-for"] {
-        assert!(credentials::metadata(field, &scan), "{field}");
-    }
+    assert_eq!(credentials::metadata(field, &scan), retained, "{field}");
 }
 
 #[test]
