@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::future::{Future, poll_fn, ready};
 use std::pin::{Pin, pin};
@@ -8,40 +9,34 @@ use std::task::{Context as TaskContext, Poll};
 use crate::virtual_key_auth::request_route;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
+use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_guardrails::anthropic_sse::sse_stream::parsed_sse_events;
 use betterlite_logging::otel::content_projections::{OutputResponse, RelayedChunk};
 use betterlite_logging::otel::langfuse_root::LangfuseContentOtel;
 use betterlite_logging::otel::logger_runtime::legacy::set_response_status_code;
-use betterlite_logging::otel::v2_callback::phase::PhaseSpan;
-use betterlite_openai::openai_base_config::Object as JsonMap;
-use std::cell::Cell;
-use tokio::sync::OnceCell;
-
 use betterlite_logging::otel::model::metadata::wire::MetadataMap;
 use betterlite_logging::otel::model::utils::coercion::OtelModelValue;
+use betterlite_logging::otel::proxy_runtime::slot::request_slot_scope;
+use betterlite_logging::otel::v2_callback::phase::PhaseSpan;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use http_body::{Body as HttpBody, Frame, SizeHint};
-use opentelemetry::baggage::BaggageExt as _;
+use opentelemetry::trace::{Status, TraceContextExt as _};
 use opentelemetry::{Context, ContextGuard};
-
-use opentelemetry::trace::{Span as _, Status, TraceContextExt as _};
+use tokio::sync::OnceCell;
 
 use super::auth::RequestState;
 use crate::state::ServerState;
 
-// The fallback owner moves from the request future to its body so cancellation closes unfinished legacy roots.
-struct Owner {
-    state: Arc<RequestState>,
-    pending: bool,
-}
-impl Drop for Owner {
+// B8680 takes ownership of the SERVER span after dispatch returns headers.
+struct Pending(Option<Context>);
+impl Drop for Pending {
     fn drop(&mut self) {
-        if let Some(span) = self.state.legacy.get() {
-            span.lock().end();
-        } else if self.pending {
-            self.state.server.span().end();
+        if let Some(server) = &self.0 {
+            server.span().end();
         }
     }
 }
@@ -51,41 +46,58 @@ where
     F: FnOnce(Request) -> Serving,
     Serving: Future<Output = Response>,
 {
-    let server = request.extensions().get::<Arc<ServerState>>();
-    if server.is_none_or(|state| state.virtual_key_auth.telemetry.is_none()) {
+    let Some(server) = request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .filter(|state| state.virtual_key_auth.telemetry.is_some())
+    else {
         return dispatch(request).await;
-    }
+    };
+    let v2 = server.callback_loggers.otel_v2_enabled;
+    let mut pending = Pending(v2.then(Context::current));
     let (parts, body) = request.into_parts();
     let active = Arc::new(RequestState {
         route: request_route(&parts),
-        server: Context::current(),
+        headers: controls(&parts.headers),
         legacy: OnceCell::new(),
         phase: OnceCell::new(),
         observation: OnceCell::new(),
-        baggage: OnceCell::new(),
+        sealed: OnceCell::new(),
+        rejection: OnceCell::new(),
     });
-    let mut owner = Owner {
-        state: Arc::clone(&active),
-        pending: true,
-    };
-    let context = Context::current().with_value(Arc::clone(&active));
+    // A logger can retain this parent for a call that never completes.
+    let context = Context::current_with_value(Arc::downgrade(&active));
     let mut serving = pin!(dispatch(Request::from_parts(parts, body)));
-    let response = poll_fn(|cx| {
-        let _base = active.downstream(context.clone()).attach();
+    let (_, response) = request_slot_scope(poll_fn(|cx| {
+        let _base = active.sealed.get().unwrap_or(&context).clone().attach();
         let _scope = PollScope(ATTACHED.take());
         if let Some(phase) = active.phase.get().and_then(Weak::upgrade) {
             ATTACHED.set(Some(phase.attach()));
         }
         serving.as_mut().poll(cx)
-    })
+    }))
     .await;
-    owner.pending = false;
-    observe(response, owner, active.downstream(context))
+    pending.0 = None;
+    let live = active.sealed.get().cloned().unwrap_or(context);
+    observe(response, active, live)
 }
 
-fn observe(response: Response, owner: Owner, live: Context) -> Response {
-    if let Some(root) = owner.state.legacy.get() {
-        set_response_status_code(Some(root), Some(i64::from(response.status().as_u16())));
+fn controls(headers: &HeaderMap) -> BTreeMap<&'static str, String> {
+    [
+        "langfuse_trace_name",
+        "langfuse_trace_user_id",
+        "langfuse_session_id",
+    ]
+    .into_iter()
+    .filter_map(|key| Some((key, headers.get(key)?.to_str().ok()?.to_owned())))
+    .collect()
+}
+
+fn observe(response: Response, state: Arc<RequestState>, live: Context) -> Response {
+    let code = response.status().as_u16();
+    set_response_status_code(state.legacy.get(), Some(i64::from(code)));
+    if let Some(failure) = state.rejection.get() {
+        failure.record(&live, code);
     } else if response.status().is_client_error() {
         live.span()
             .set_status(Status::error(response.status().to_string()));
@@ -95,28 +107,16 @@ fn observe(response: Response, owner: Owner, live: Context) -> Response {
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|kind| kind.starts_with("text/event-stream"));
-    let capture = response.status().is_success() && owner.state.observation.get().is_some();
+    let capture = response.status().is_success() && state.observation.get().is_some();
     response.map(|body| {
         Body::new(Observed {
             body,
-            owner,
+            state,
             live,
             streaming,
             capture: Capture(capture.then(Vec::new)),
         })
     })
-}
-
-impl RequestState {
-    fn downstream(&self, current: Context) -> Context {
-        if let Some(bag) = self.baggage.get() {
-            current.with_baggage(bag.clone())
-        } else if let Some(root) = self.legacy.get() {
-            current.with_remote_span_context(root.context.clone())
-        } else {
-            current
-        }
-    }
 }
 
 // OTel guards are thread-bound. Only the phase and baggage cross a yield. Nested polls restore the outer guard.
@@ -194,12 +194,7 @@ fn relay(bytes: Vec<u8>, messages: bool) -> Vec<RelayedChunk> {
     };
     parsed_sse_events(text)
         .iter()
-        .filter_map(|event| {
-            let chunk = serde_json::to_value(event)
-                .and_then(serde_json::from_value)
-                .ok()?;
-            Some(RelayedChunk::Chat(chunk))
-        })
+        .filter_map(|event| transcode(event).ok().map(RelayedChunk::Chat))
         .collect()
 }
 
@@ -219,7 +214,7 @@ impl Capture {
 // The observation copy is bounded independently of the relay.
 struct Observed {
     body: Body,
-    owner: Owner,
+    state: Arc<RequestState>,
     live: Context,
     streaming: bool,
     capture: Capture,
@@ -243,7 +238,7 @@ impl HttpBody for Observed {
         }
         if (matches!(frame, Poll::Ready(None)) || this.body.is_end_stream())
             && let Some(bytes) = this.capture.0.take()
-            && let Some(observation) = this.owner.state.observation.get()
+            && let Some(observation) = this.state.observation.get()
         {
             observation.complete(bytes, this.streaming);
         }

@@ -4,12 +4,16 @@ use super::super::{auth::RequestState, published::Published};
 use super::super::{request::mount, start};
 use super::{REMOTE, TRACE};
 use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
+use crate::app::inference::chat_stream::tests::logging_state;
 use crate::state::auth_errors::AuthFailureHook;
 use async_trait::async_trait;
 use axum::{body::Body, http::Request, response::IntoResponse as _};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_logging::otel::legacy_lifecycle::lifecycle::{LifecycleCall, LifecycleEvent};
+use betterlite_logging::otel::legacy_policy::capture::LoggingFlags;
+use betterlite_logging::otel::proxy_runtime::slot::enter_request_slot;
 use betterlite_logging::otel::v2_callback::registry::V2Registry;
 use betterlite_models::model_registration::JsonObject;
 use futures_util::FutureExt as _;
@@ -20,6 +24,7 @@ use std::collections::BTreeMap;
 use std::future::pending;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
+use tokio::sync::oneshot;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::request_body::Settings;
@@ -101,7 +106,7 @@ async fn management_legacy_only(#[case] failed: bool, #[case] mode: ManagementMo
         request.legacy.set(parent.clone()).unwrap();
     }
     emit_management_span(deps, call)
-        .with_context(Context::current().with_value(request))
+        .with_context(Context::current().with_value(Arc::downgrade(&request)))
         .await
         .unwrap();
     let spans = sink.get_finished_spans().unwrap();
@@ -180,7 +185,9 @@ async fn legacy_auth_shares_tracer() {
     let management = state.callback_loggers.management.as_ref().unwrap();
     assert!(adapter.has_route_setter());
     let request = Arc::new(RequestState::default());
-    let _guard = Context::current().with_value(Arc::clone(&request)).attach();
+    let _guard = Context::current()
+        .with_value(Arc::downgrade(&request))
+        .attach();
     let headers = BTreeMap::from([("traceparent".to_owned(), REMOTE.to_owned())]);
     let span = adapter.start_request_span(Utc::now(), &headers);
     adapter.set_route_attributes(&span, "/key/123", Some("/key/{key}"));
@@ -226,8 +233,7 @@ async fn legacy_status_and_resolver(#[case] cancelled: bool) {
     let retained = OnceCell::new();
     let serving = mount(request, |_request| async {
         let _span = adapter.start_request_span(Utc::now(), &BTreeMap::new());
-        let current = Context::current();
-        let scoped = current.get::<Arc<RequestState>>().unwrap();
+        let scoped = RequestState::current().unwrap();
         retained.set(scoped.legacy.get().unwrap().clone()).unwrap();
         if cancelled {
             pending::<()>().await;
@@ -370,4 +376,63 @@ async fn legacy_filter_validation() {
         panic!("invalid metric filter reached request serving")
     };
     assert!(error.to_string().contains("bad_attribute"));
+}
+
+#[tokio::test]
+async fn delayed_stream_success() {
+    use axum::body::to_bytes;
+    use futures_util::stream;
+    use std::convert::Infallible;
+    let environment = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("litellm_settings:\n  callbacks: [otel]")
+    .unwrap();
+    let state = state_in(&config, environment);
+    let adapter = state.virtual_key_auth.telemetry.as_ref().unwrap();
+    let request = Request::post("/v1/chat/completions")
+        .extension(Arc::clone(&state))
+        .body(Body::empty())
+        .unwrap();
+    let lifecycle = Arc::clone(
+        &state
+            .callback_loggers
+            .management
+            .as_ref()
+            .unwrap()
+            .lifecycle,
+    );
+    let (release, queued) = oneshot::channel();
+    let (send, job) = oneshot::channel();
+    let response = mount(request, |_| async {
+        let start = Utc::now();
+        let carrier = adapter.start_request_span(start, &BTreeMap::new());
+        let root = RequestState::current().unwrap().legacy.get().unwrap().clone();
+        let logging = logging_state();
+        let tracker = state.shared.http.tracker.clone();
+        let body = Body::from_stream(stream::once(async move {
+            let tracked = tracker.spawn(async move {
+                queued.await.unwrap();
+                enter_request_slot(logging.request_slot, async {
+                    assert!(root.lock().is_recording());
+                    let metadata = serde_json::json!({"litellm_params":{"metadata":{"litellm_parent_otel_span":carrier}},
+                        "standard_logging_object":{"metadata":{"user_api_key_team_id":"ops"}}});
+                    lifecycle.handle(&LifecycleCall{
+                        kwargs:&serde_json::from_value(metadata).unwrap(),
+                        response:None,start_time:SpanTime::DateTime(start),end_time:SpanTime::DateTime(Utc::now()),
+                        flags:LoggingFlags::default(),exception:None,
+                    },LifecycleEvent::Success).unwrap();
+                    assert!(!root.lock().is_recording());
+                }).await;
+            });
+            send.send(tracked).unwrap();
+            Ok::<_,Infallible>("data: [DONE]\n\n")
+        }));
+        body.into_response()
+    }).await;
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(bytes, "data: [DONE]\n\n");
+    release.send(()).unwrap();
+    job.await.unwrap().await.unwrap();
 }

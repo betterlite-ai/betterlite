@@ -28,10 +28,9 @@ use opentelemetry::{
     trace::{TraceContextExt as _, Tracer as _, TracerProvider as _},
 };
 use opentelemetry::{global, trace::Span as _};
-use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
+use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use opentelemetry_sdk::trace::SpanExporter;
-use opentelemetry_sdk::trace::{Span as SdkSpan, SpanProcessor};
 use std::collections::BTreeMap;
 use std::future::pending;
 use std::future::poll_fn;
@@ -39,9 +38,7 @@ use std::pin::Pin;
 use std::str;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::mpsc;
 use std::time::Duration;
-use tokio::sync::Notify;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -68,6 +65,9 @@ const CHAT: &str = r#"{"model":"tracing-chat","messages":[{"role":"user","conten
 const REPLY: &str = r#"{"id":"chatcmpl-a","created":101,"object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#;
 const ENDPOINT: &str = "http://127.0.0.1:1";
 const LANGFUSE: &str = "http://127.0.0.1:1/api/public/otel";
+
+mod queued;
+mod shutdown;
 
 struct Boot {
     router: Router,
@@ -430,6 +430,7 @@ async fn messages_stream_root_output(
 #[case::stream(true)]
 #[tokio::test]
 async fn langfuse_chat_io(#[case] streaming: bool) {
+    use crate::cache_settings_update::manager::CacheParams;
     let chunks = concat!(
         "data: {\"id\":\"chatcmpl-a\",\"created\":101,\"model\":\"gpt-4o\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-a\",\"created\":101,\"model\":\"gpt-4o\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
@@ -439,10 +440,14 @@ async fn langfuse_chat_io(#[case] streaming: bool) {
         (
             "text/event-stream",
             chunks,
-            r#"{"model":"tracing-chat","messages":[{"role":"user","content":"greet me"}],"stream":true}"#,
+            r#"{"model":"tracing-chat","messages":[{"role":"user","content":"greet me"}],"stream":true,"caching":true}"#,
         )
     } else {
-        ("application/json", REPLY, CHAT)
+        (
+            "application/json",
+            REPLY,
+            r#"{"model":"tracing-chat","messages":[{"role":"user","content":"greet me"}],"caching":true}"#,
+        )
     };
     let provider = serve(
         reply("200 OK", &[("Content-Type", kind)], answer),
@@ -457,6 +462,15 @@ async fn langfuse_chat_io(#[case] streaming: bool) {
         true,
     )
     .await;
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    assert!(
+        boot.state
+            .shared
+            .cache_reinit
+            .init_cache_usage(&params)
+            .unwrap()
+            .is_none()
+    );
     let response = boot.request("/v1/chat/completions", body, true).await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -481,6 +495,31 @@ async fn langfuse_chat_io(#[case] streaming: bool) {
         .find(|span| span.name == "auth /v1/chat/completions")
         .unwrap();
     assert_eq!(auth.parent_span_id, server.span_context.span_id());
+    boot.state.shared.cache_writes.wait_idle().await;
+    let hit = boot.request("/v1/chat/completions", body, true).await;
+    assert_eq!(hit.status(), StatusCode::OK);
+    assert!(hit.headers().contains_key("x-litellm-cache-key"));
+    let cached = to_bytes(hit.into_body(), usize::MAX).await.unwrap();
+    assert!(str::from_utf8(&cached).unwrap().contains("hello"));
+    let replayed = boot.spans(LANGFUSE);
+    let replay = replayed
+        .iter()
+        .find(|span| span.span_kind == SpanKind::Server && span.span_context != server.span_context)
+        .unwrap();
+    assert!(
+        replay
+            .attributes
+            .iter()
+            .any(|entry| entry.key.as_str() == "langfuse.observation.input"
+                && entry.value.to_string().contains("greet me"))
+    );
+    assert!(
+        replay
+            .attributes
+            .iter()
+            .any(|entry| entry.key.as_str() == "langfuse.observation.output"
+                && entry.value.to_string().contains("hello"))
+    );
 }
 
 #[tokio::test]
@@ -588,8 +627,21 @@ async fn masked_alias_and_trace_controls(#[case] path: &str) {
         &boot.state.shared.proxy_logging,
         Arc::new(Source(Arc::new(Mask))),
     );
-    let body = r#"{"model":"tracing-chat","messages":[{"role":"user","content":"do not export"}],"metadata":{"trace_name":"order-help"}}"#;
-    let response = boot.request(path, body, true).await;
+    let body = r#"{"model":"tracing-chat","messages":[{"role":"user","content":"do not export"}],"metadata":{"trace_name":"order-help","trace_user_id":"body-user","session_id":"body-session"}}"#;
+    let response = if path.starts_with("/openai/") {
+        let request = Request::post(path)
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer sk-master")
+            .header("traceparent", REMOTE)
+            .header("langfuse_trace_name", "header-name")
+            .header("langfuse_trace_user_id", "header-user")
+            .header("langfuse_session_id", "header-session")
+            .body(Body::from(body))
+            .unwrap();
+        boot.router.clone().oneshot(request).await.unwrap()
+    } else {
+        boot.request(path, body, true).await
+    };
     assert_eq!(response.status(), StatusCode::OK);
     let _bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let received = provider.finish().unwrap();
@@ -611,13 +663,19 @@ async fn masked_alias_and_trace_controls(#[case] path: &str) {
             .any(|entry| entry.key.as_str() == "langfuse.observation.output"
                 && entry.value.to_string().contains("hello"))
     );
-    assert!(
+    let present = |name: &str, value: &str| {
         server
             .attributes
             .iter()
-            .any(|entry| entry.key.as_str() == "langfuse.trace.name"
-                && entry.value.to_string() == "order-help")
-    );
+            .any(|entry| entry.key.as_str() == name && entry.value.to_string() == value)
+    };
+    if path.starts_with("/openai/") {
+        assert!(present("langfuse.trace.name", "header-name"));
+        assert!(present("user.id", "header-user"));
+        assert!(present("session.id", "header-session"));
+    } else {
+        assert!(present("langfuse.trace.name", "order-help"));
+    }
 }
 
 #[tokio::test]
@@ -767,7 +825,7 @@ async fn capture_only_on_inference(
     assert!(hook.guardrail().is_none());
     let mut data = serde_json::from_str(CHAT).unwrap();
     hook.moderation(&mut data, None, HookCallType::Known(call))
-        .with_context(context.with_value(Arc::clone(&active)))
+        .with_context(context.with_value(Arc::downgrade(&active)))
         .await
         .unwrap();
     assert_eq!(active.observation.get().is_some(), expected);
@@ -833,47 +891,55 @@ async fn authenticated_routes(#[case] path: &str, #[case] key: &str, #[case] ide
     assert!(!format!("{spans:?}").contains(key));
 }
 
-#[derive(Debug)]
-struct SlowDrain {
-    started: Arc<Notify>,
-    release: Mutex<mpsc::Receiver<()>>,
-}
-impl SpanProcessor for SlowDrain {
-    fn on_start(&self, _span: &mut SdkSpan, _context: &Context) {}
-    fn on_end(&self, _span: SpanData) {}
-    fn force_flush(&self) -> OTelSdkResult {
-        Ok(())
-    }
-    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
-        assert_eq!(timeout, Duration::from_secs(5));
-        self.started.notify_one();
-        lock(&self.release).recv_timeout(timeout).unwrap();
-        Err(OTelSdkError::Timeout(timeout))
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn join_slow_shutdown() {
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+#[tokio::test]
+async fn cancel_after_boundary() {
+    use tokio::sync::OnceCell;
+    let boot = launch(
+        "openai/gpt-4o",
+        "127.0.0.1:1",
+        "langfuse_otel",
+        "SPAN_AND_EVENT",
+        true,
+    )
+    .await;
     let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
-    let started = Arc::new(Notify::new());
-    let (release, rx) = mpsc::channel();
-    let processor = SlowDrain {
-        started: Arc::clone(&started),
-        release: Mutex::new(rx),
+    let content = {
+        let loggers = lock(&runtime.loggers);
+        let Some(CallbackHooks::LangfuseContent(logger)) = &loggers.first().unwrap().hooks else {
+            panic!("missing content logger")
+        };
+        Arc::downgrade(logger)
     };
-    *lock(&runtime.published) = Some(
-        SdkTracerProvider::builder()
-            .with_span_processor(processor)
-            .build(),
-    );
-    let state = Arc::clone(&boot.state);
-    let drain = tokio::spawn(async move { telemetry::published::stop(&state).await });
-    started.notified().await;
-    tokio::task::yield_now().await;
-    tokio::time::advance(Duration::from_secs(6)).await;
-    tokio::task::yield_now().await;
-    assert!(!drain.is_finished());
-    release.send(()).unwrap();
-    drain.await.unwrap();
+    let request = Request::post("/v1/chat/completions")
+        .extension(Arc::clone(&boot.state))
+        .body(Body::empty())
+        .unwrap();
+    let context = Context::current_with_span(global::tracer("test").start("server"));
+    let retained = OnceCell::new();
+    let hooks = callbacks::callbacks(&boot.state.shared.proxy_logging).await;
+    let boundary = hooks
+        .iter()
+        .find(|hook| hook.class_name() == "OpenTelemetryV2")
+        .unwrap();
+    let owners = content.strong_count();
+    let serving = mount(request, |_| async {
+        let active = RequestState::current().unwrap();
+        let mut data: JsonMap = serde_json::from_str(CHAT).unwrap();
+        data.insert(
+            "litellm_call_id".to_owned(),
+            JsonValue::String("cancelled-call".to_owned()),
+        );
+        boundary
+            .moderation(&mut data, None, HookCallType::Known(CallType::Acompletion))
+            .await
+            .unwrap();
+        assert!(active.observation.get().is_some());
+        assert!(content.strong_count() > owners);
+        retained.set(Arc::downgrade(&active)).unwrap();
+        pending::<Response>().await
+    })
+    .with_context(context);
+    assert!(serving.now_or_never().is_none());
+    assert!(retained.get().unwrap().upgrade().is_none());
+    assert_eq!(content.strong_count(), owners);
 }

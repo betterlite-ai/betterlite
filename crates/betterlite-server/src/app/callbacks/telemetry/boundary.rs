@@ -2,7 +2,7 @@ use super::auth::RequestState;
 use super::request::Observation;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback, HookOverrides, ProxyCallback, ProxyCallbackSource,
+    GuardrailCallback, HeadersContext, HookOverrides, ProxyCallback, ProxyCallbackSource,
 };
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -14,14 +14,14 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::BoxFuture;
 use opentelemetry::{Context, trace::TraceContextExt as _};
+use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::Arc;
 
 pub(super) struct Source(pub(super) Arc<dyn ProxyCallback>);
 impl ProxyCallbackSource for Source {
     fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
-        let callback = Arc::clone(&self.0);
-        Box::pin(ready(vec![callback]))
+        Box::pin(ready(vec![Arc::clone(&self.0)]))
     }
 }
 
@@ -32,6 +32,7 @@ impl ProxyCallback for Boundary {
     fn overrides(&self) -> HookOverrides {
         let mut hooks = HookOverrides::default();
         hooks.request.moderation = true;
+        hooks.headers.response_headers = matches!(&self.0, CallbackHooks::LangfuseContent(_));
         hooks
     }
     fn class_name(&self) -> &str {
@@ -50,6 +51,27 @@ impl ProxyCallback for Boundary {
         None
     }
 
+    // Chat cache hits bypass during_call but use the same response hook for JSON and SSE.
+    async fn response_headers(
+        &self,
+        data: &JsonMap,
+        _key: &UserAPIKeyAuth,
+        _response: &JsonValue,
+        _context: &HeadersContext<'_>,
+    ) -> Result<BTreeMap<String, String>, ProxyHookError> {
+        if let CallbackHooks::LangfuseContent(logger) = &self.0
+            && let Some(state) = RequestState::current()
+            && state.route.ends_with("/chat/completions")
+            && Context::current().span().is_recording()
+            && state.observation.get().is_none()
+        {
+            let _saved = state
+                .observation
+                .set(Observation::new(data, Arc::clone(logger), false));
+        }
+        Ok(BTreeMap::new())
+    }
+
     // ProxyLogging runs this hook during dispatch, after the entire pre-call chain has rewritten the request.
     async fn moderation(
         &self,
@@ -57,8 +79,7 @@ impl ProxyCallback for Boundary {
         _key: Option<&UserAPIKeyAuth>,
         kind: HookCallType,
     ) -> Result<(), ProxyHookError> {
-        let current = Context::current();
-        let Some(state) = current.get::<Arc<RequestState>>() else {
+        let Some(state) = RequestState::current() else {
             return Ok(());
         };
         let logger: &dyn ApiCallLogger = match &self.0 {
@@ -67,36 +88,38 @@ impl ProxyCallback for Boundary {
             CallbackHooks::LangfuseContent(logger) => {
                 let messages = kind == HookCallType::Known(CallType::AnthropicMessages);
                 let chat = kind == HookCallType::Known(CallType::Acompletion);
-                if current.span().is_recording() && (messages || chat) {
+                if Context::current().span().is_recording() && (messages || chat) {
                     let observation = Observation::new(data, Arc::clone(logger), messages);
                     let _captured = state.observation.set(observation);
                 }
                 logger.as_ref()
             }
         };
-        if let Err(error) = log_call(logger, data) {
+        if let Err(error) = log_call(logger, data, &state) {
             tracing::debug!(%error,"could not start the OpenTelemetry call");
         }
         Ok(())
     }
 }
 
-fn log_call(logger: &dyn ApiCallLogger, data: &JsonMap) -> Result<(), serde_json::Error> {
+fn log_call(
+    logger: &dyn ApiCallLogger,
+    data: &JsonMap,
+    state: &RequestState,
+) -> Result<(), serde_json::Error> {
     let details = serde_json::json!({
         "litellm_call_id":data.get("litellm_call_id"),
         "model":data.get("model"),
         "standard_callback_dynamic_params":data.get("standard_callback_dynamic_params"),
         "litellm_params":{
+            "proxy_server_request":{"headers":state.headers},
             "metadata":data.get("metadata"),
             "litellm_metadata":data.get("litellm_metadata"),
             "litellm_session_id":data.get("litellm_session_id")
         }
     });
     let event = PreCallEvent {
-        model: data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .unwrap_or_default(),
+        model: data.get("model").and_then(JsonValue::as_str).unwrap_or(""),
         messages: &Json::Null,
         details: &serde_json::from_value(details)?,
     };

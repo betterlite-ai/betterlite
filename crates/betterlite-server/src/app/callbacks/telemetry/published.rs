@@ -49,10 +49,8 @@ impl Tracer for ProxyTracer {
         let server = builder.span_kind == Some(SpanKind::Server);
         let live = LiveSpan::from(self.tracer.build_with_context(builder, parent));
         if server
-            && let Some(callback) = self
-                .registry
-                .upgrade()
-                .and_then(|registry| registry.registered_v2_logger())
+            && let Some(registry) = self.registry.upgrade()
+            && let Some(callback) = registry.registered_v2_logger()
         {
             callback.roots.register(&live);
         }
@@ -60,7 +58,7 @@ impl Tracer for ProxyTracer {
     }
 }
 
-pub(super) struct SharedSpan(LiveSpan);
+pub(super) struct SharedSpan(pub(super) LiveSpan);
 
 impl Span for SharedSpan {
     fn span_context(&self) -> &SpanContext {
@@ -120,10 +118,7 @@ fn register(state: &ServerState, selected: &V2Logger) {
 // Before the HTTP layer hands ownership to its body, cancellation can drop the last Context.
 impl Drop for SharedSpan {
     fn drop(&mut self) {
-        let mut span = self.0.lock();
-        if span.is_recording() {
-            span.end();
-        }
+        self.0.lock().end();
     }
 }
 
@@ -135,10 +130,10 @@ pub(crate) async fn stop(state: &ServerState) {
     let active = handle.lock().unwrap_or_else(PoisonError::into_inner).take();
     let Some(provider) = active else { return };
     let timeout = Duration::from_secs(5);
-    let worker = tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(timeout));
-    match worker.await {
-        Ok(Ok(())) => {}
-        outcome => tracing::warn!(?outcome, "OpenTelemetry shutdown did not finish cleanly"),
+    let tracker = &state.shared.http.tracker;
+    let worker = tracker.spawn_blocking(move || provider.shutdown_with_timeout(timeout));
+    if let outcome @ (Err(_) | Ok(Err(_))) = worker.await {
+        tracing::warn!(?outcome, "OpenTelemetry shutdown did not finish cleanly");
     }
 }
 

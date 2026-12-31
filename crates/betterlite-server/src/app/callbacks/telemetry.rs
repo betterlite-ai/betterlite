@@ -8,7 +8,6 @@ mod signals;
 use self::auth::RequestState;
 use self::rejection::Failures;
 use crate::state::ServerState;
-use opentelemetry::Context;
 use std::sync::PoisonError;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
@@ -88,11 +87,9 @@ pub struct ManagementTelemetry {
 }
 
 fn management_parent(explicit: Option<&LiveSpan>) -> Option<LiveSpan> {
-    explicit.cloned().or_else(|| {
-        let current = Context::current();
-        let state = current.get::<Arc<RequestState>>()?;
-        state.legacy.get().cloned()
-    })
+    explicit
+        .cloned()
+        .or_else(|| RequestState::current()?.legacy.get().cloned())
 }
 
 // the two span hooks as one async pair, the shape the mcp routes' ManagementSpanHooks uses
