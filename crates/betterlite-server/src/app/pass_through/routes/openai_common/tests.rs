@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-mod guards;
 mod registration;
 mod shared_path;
 

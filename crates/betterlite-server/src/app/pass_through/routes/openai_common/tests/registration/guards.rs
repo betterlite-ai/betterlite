@@ -21,13 +21,17 @@ use serde::Deserialize;
 use tokio::sync::Notify;
 use tower::ServiceExt as _;
 
-use super::super::guards::public_identity;
-use super::{MASTER_KEY, MISSING_OPENAI_KEY, built, error_message, master_state, send};
+use super::super::{MASTER_KEY, MISSING_OPENAI_KEY, built, error_message, master_state, send};
+use super::{BAD_BASE, BAD_BASE_MESSAGE};
 use crate::app::pass_through::IntakeDone;
 use crate::app::pass_through::ports::vertex::KeyAuthAdapter;
+use crate::app::pass_through::routes::openai_common::factory::keyed_copy;
+use crate::app::pass_through::routes::openai_common::guards::public_identity;
 use crate::routes::tests::router;
 
 const PUBLIC_MODELS: &str = "  public_routes:\n    - /openai_passthrough/v1/models\n";
+const ALLOWED_IPS: &str = "  allowed_ips: [10.0.0.1]\n  use_x_forwarded_for: true\n";
+const CUSTOM_HEADER: &str = "  litellm_key_header_name: x-litellm-api-key\n";
 const UPGRADE: [(&str, &str); 2] = [("connection", "upgrade"), ("upgrade", "websocket")];
 
 #[derive(Deserialize)]
@@ -66,6 +70,8 @@ fn sent(method: Method, path: &str, headers: &[(&str, &str)], bearer: bool) -> H
 #[case::cohere("/cohere/v1/chat", true)]
 #[case::nvidia("/nvidia_nim/nim-ocr/v1/infer", true)]
 #[case::deepgram("/deepgram/listen", true)]
+#[case::files("/cohere/v1/files", true)]
+#[case::gemini_files("/gemini/v1/files", true)]
 #[case::gemini("/gemini/v1beta/models?key=sk-openai-common-master", false)]
 #[tokio::test]
 async fn head_is_refused_before_any_handler_runs(#[case] path: &str, #[case] keyed_auth: bool) {
@@ -91,8 +97,9 @@ async fn head_is_refused_before_any_handler_runs(#[case] path: &str, #[case] key
         response.headers().get(ALLOW).unwrap(),
         "GET, POST, PUT, DELETE, PATCH"
     );
+    // axum strips the body of an answer to HEAD
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(&body[..], br#"{"detail":"Method Not Allowed"}"#);
+    assert!(body.is_empty());
     let accepted = listener.accept().unwrap_err();
     assert_eq!(accepted.kind(), ErrorKind::WouldBlock);
 }
@@ -150,6 +157,47 @@ async fn a_configured_public_route_reaches_the_pass_through_as_a_viewer(
     }
 }
 
+// pre_db_read_auth_checks runs before the public route check, so allowed_ips still refuses a caller outside the list
+#[rstest]
+#[case::outside("203.0.113.9", StatusCode::FORBIDDEN)]
+#[case::inside("10.0.0.1", StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn a_public_route_keeps_the_request_checks(#[case] caller: &str, #[case] status: StatusCode) {
+    let settings = format!("{PUBLIC_MODELS}{ALLOWED_IPS}");
+    let app = router(master_state(&settings, &[]), Router::new(), Router::new());
+    let headers = [("x-forwarded-for", caller)];
+    let request = sent(
+        Method::GET,
+        "/openai_passthrough/v1/models",
+        &headers,
+        false,
+    );
+    let reply = send(app, request).await;
+    assert_eq!(reply.status, status);
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        assert_eq!(error_message(&reply), MISSING_OPENAI_KEY);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_public_route_times_out_a_body_that_never_ends() {
+    let app = router(
+        master_state(PUBLIC_MODELS, &[]),
+        Router::new(),
+        Router::new(),
+    );
+    let unending = pending::<Result<Bytes, io::Error>>();
+    let request = HttpRequest::builder()
+        .method(Method::POST)
+        .uri("/openai_passthrough/v1/models")
+        .header("content-type", "application/json")
+        .body(Body::from_stream(unending))
+        .unwrap();
+    let reply = send(app, request).await;
+    assert_eq!(reply.status, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(error_message(&reply), "request timed out");
+}
+
 async fn echo_role(request: Request) -> String {
     match request.extensions().get::<UserAPIKeyAuth>() {
         Some(key) => {
@@ -174,10 +222,12 @@ async fn the_public_identity_is_a_viewer_only_for_a_plain_public_request(
     #[case] with_key: bool,
     #[case] expected: &str,
 ) {
-    let public = Arc::new(vec!["/openai_passthrough/v1/models".to_owned()]);
     let app = Router::new()
         .route("/{*path}", any(echo_role))
-        .route_layer(from_fn_with_state(public, public_identity));
+        .route_layer(from_fn_with_state(
+            master_state(PUBLIC_MODELS, &[]),
+            public_identity,
+        ));
     let mut request = sent(method, path, headers, false);
     if with_key {
         let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
@@ -189,7 +239,7 @@ async fn the_public_identity_is_a_viewer_only_for_a_plain_public_request(
 
 #[tokio::test]
 async fn gemini_answers_the_key_auth_denial_for_a_malformed_body() {
-    let state = master_state("", &[("GEMINI_API_BASE", "not a url")]);
+    let state = master_state("", &[("GEMINI_API_BASE", BAD_BASE)]);
     let request = HttpRequest::builder()
         .method(Method::POST)
         .uri(format!("/gemini/v1beta/models?key={MASTER_KEY}"))
@@ -219,7 +269,7 @@ async fn gemini_times_out_a_body_that_never_ends() {
     assert_eq!(error_message(&reply), "request timed out");
 }
 
-// the intake ends once the key check returns, whatever it answers, and the route gets the body back
+// the Gemini route passes the key in the Bearer form; the intake ends once the key check returns, whatever it answers, and the route gets the body back
 #[rstest]
 #[case::known(MASTER_KEY, true)]
 #[case::unknown("sk-wrong", false)]
@@ -239,7 +289,10 @@ async fn the_gemini_key_check_ends_the_intake(#[case] api_key: &str, #[case] kno
         .extensions_mut()
         .insert(IntakeDone(Arc::clone(&done)));
     let checked = adapter
-        .authenticate(&SecretString::from(api_key.to_owned()), &mut request)
+        .authenticate(
+            &SecretString::from(format!("Bearer {api_key}")),
+            &mut request,
+        )
         .await;
     assert_eq!(checked.is_ok(), known);
     assert!(done.notified().now_or_never().is_some());
@@ -264,4 +317,43 @@ async fn the_gemini_key_check_refuses_a_key_that_is_no_header_value() {
         .authenticate(&SecretString::from("sk-\nsplit".to_owned()), &mut request)
         .await;
     assert_eq!(checked.unwrap_err().status(), StatusCode::UNAUTHORIZED);
+}
+
+// user_api_key_auth reads litellm_key_header_name from the request before the explicit key, so a Gemini caller may send the proxy key there
+#[tokio::test]
+async fn gemini_authenticates_the_configured_key_header() {
+    let state = master_state(CUSTOM_HEADER, &[("GEMINI_API_BASE", BAD_BASE)]);
+    let value = format!("Bearer {MASTER_KEY}");
+    let headers = [("x-litellm-api-key", value.as_str())];
+    let request = built(Method::GET, "/gemini/v1beta/models", &headers);
+    let reply = send(router(state, Router::new(), Router::new()), request).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error_message(&reply), BAD_BASE_MESSAGE);
+}
+
+#[rstest]
+#[case::configured(CUSTOM_HEADER, true)]
+#[case::unset("", false)]
+fn the_key_check_copy_keeps_only_the_configured_key_header(
+    #[case] settings: &str,
+    #[case] kept: bool,
+) {
+    let state = master_state(settings, &[]);
+    let original = built(
+        Method::GET,
+        "/gemini/v1beta/models",
+        &[
+            ("x-litellm-api-key", "Bearer sk-custom"),
+            ("x-api-key", "sk-anthropic"),
+        ],
+    );
+    let credential = HeaderValue::from_static("Bearer sk-gemini-secret");
+    let keyed = keyed_copy(&state, original, credential);
+    let headers = keyed.headers();
+    assert_eq!(headers.contains_key("x-litellm-api-key"), kept);
+    assert!(!headers.contains_key("x-api-key"));
+    assert_eq!(headers[AUTHORIZATION], "Bearer sk-gemini-secret");
+    assert!(headers[AUTHORIZATION].is_sensitive());
+    let printed = format!("{headers:?}");
+    assert!(!printed.contains("sk-gemini-secret"), "{printed}");
 }

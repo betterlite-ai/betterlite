@@ -133,12 +133,24 @@ impl KeyAuthPort for KeyAuthAdapter {
     }
 }
 
-// the key check reads a copy that carries only the explicit key, so the route keeps its own headers
-fn keyed_copy(state: &Arc<ServerState>, mut keyed: Request, credential: HeaderValue) -> Request {
+// the key check reads a copy that carries the explicit key and the litellm_key_header_name header user_api_key_auth reads before it, so the route keeps its own headers
+pub(super) fn keyed_copy(
+    state: &Arc<ServerState>,
+    mut keyed: Request,
+    mut credential: HeaderValue,
+) -> Request {
+    let custom = state
+        .auth_headers
+        .settings
+        .custom_key_header_name
+        .as_deref();
     let headers = keyed.headers_mut();
     for name in SECURITY_KEY_HEADERS {
-        headers.remove(name);
+        if !custom.is_some_and(|kept| kept.eq_ignore_ascii_case(name)) {
+            headers.remove(name);
+        }
     }
+    credential.set_sensitive(true);
     headers.insert(header::AUTHORIZATION, credential);
     let extensions = keyed.extensions_mut();
     extensions.remove::<AuthContext>();

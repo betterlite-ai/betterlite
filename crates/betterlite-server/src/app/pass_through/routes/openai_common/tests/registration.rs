@@ -1,3 +1,5 @@
+mod guards;
+
 use std::collections::BTreeMap;
 use std::fs::read_to_string;
 use std::sync::{Arc, Mutex};
@@ -116,6 +118,45 @@ async fn openai_routes_answer_the_missing_key(#[case] method: Method, #[case] pa
     let reply = send(provider_app(), keyed(method, path)).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(error_message(&reply), MISSING_OPENAI_KEY);
+}
+
+// the relays all answer the unusable base, so any other answer comes from the application's own files and batches routes
+#[rstest]
+#[case::anthropic_batch(Method::POST, "/anthropic/v1/batches")]
+#[case::mistral_upload(Method::POST, "/mistral/v1/files")]
+#[case::cohere_delete(Method::DELETE, "/cohere/v1/files/file-1")]
+#[case::typesafe_batch(Method::POST, "/typesafe/v1/batches")]
+#[case::gemini_upload(Method::POST, "/gemini/v1/files")]
+#[tokio::test]
+async fn provider_files_and_batches_reach_the_native_routes(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let reply = send(provider_app(), keyed(method, path)).await;
+    assert_ne!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    let text = String::from_utf8(reply.body).unwrap();
+    assert!(!text.contains(BAD_BASE_MESSAGE), "{text}");
+}
+
+// the native Gemini routes take the proxy key the way every keyed route does, and the other methods stay with gemini_proxy_route's own key check
+#[rstest]
+#[case::native_read(Method::GET, StatusCode::UNAUTHORIZED)]
+#[case::other_method(Method::PUT, StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn gemini_files_split_across_the_key_auth(
+    #[case] method: Method,
+    #[case] status: StatusCode,
+) {
+    let request = HttpRequest::builder()
+        .method(method)
+        .uri(format!("/gemini/v1/files?key={MASTER_KEY}"))
+        .body(Body::empty())
+        .unwrap();
+    let reply = send(provider_app(), request).await;
+    assert_eq!(reply.status, status);
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        assert_eq!(error_message(&reply), BAD_BASE_MESSAGE);
+    }
 }
 
 #[tokio::test]
