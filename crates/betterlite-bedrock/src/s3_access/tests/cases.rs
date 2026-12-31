@@ -35,12 +35,16 @@ use super::support::{
 #[case::foreign_bucket_rejected(foreign_bucket_rejected)]
 #[case::legacy_id_opt_in(legacy_id_opt_in)]
 #[case::request_credentials_rejected(request_credentials_rejected)]
-#[case::kms_owner_precedence(kms_owner_precedence)]
 #[case::s3_model_helpers(s3_model_helpers)]
 #[case::plain_s3_uri_parser(plain_s3_uri_parser)]
 #[case::files_handler_initialization(files_handler_initialization)]
 fn s3_access_cases(#[case] case: fn()) {
     case();
+}
+
+#[tokio::test]
+async fn s3_access_cases_kms_owner_precedence() {
+    kms_owner_precedence().await;
 }
 
 const BUCKET_NAME_ENV: &str = "AWS_S3_BUCKET_NAME";
@@ -304,7 +308,7 @@ fn assert_malformed_snapshot_is_rejected(variables: &BTreeMap<String, String>) {
     assert_eq!(store(&error), "output_bucket_name_type");
 }
 
-fn kms_owner_precedence() {
+async fn kms_owner_precedence() {
     let params_map = settings(&[
         ("s3_encryption_key_id", "params-key"),
         ("s3_bucket_owner", ""),
@@ -326,6 +330,7 @@ fn kms_owner_precedence() {
     };
     assert_eq!(
         resolve_s3_setting(S3Setting::EncryptionKeyId, &sources)
+            .await
             .expect("the fixture lookup cannot fail")
             .map(|value| value.expose_secret().to_owned())
             .as_deref(),
@@ -333,6 +338,7 @@ fn kms_owner_precedence() {
     );
     assert_eq!(
         resolve_s3_setting(S3Setting::BucketOwner, &sources)
+            .await
             .expect("the fixture lookup cannot fail")
             .map(|value| value.expose_secret().to_owned())
             .as_deref(),

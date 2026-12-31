@@ -22,6 +22,7 @@ use betterlite_openai::cohere_embedding::TextEncoding;
 use betterlite_openai::cohere_legacy_embedding::execute::LegacyEmbeddingTransport;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -34,7 +35,6 @@ use serde_json::value::RawValue;
 use tokio::runtime::{Builder, Runtime};
 
 use crate::aws_settings::sources::Credentials;
-use crate::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use crate::bedrock_embedding_io::transport::{
     ClientFactory, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, ReplyRequest, Timeout,
     TransferError,
@@ -392,16 +392,21 @@ impl CredentialSource for Source {
 struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: String::from("the fixture has no OIDC transport"),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: String::from("the fixture has no OIDC transport"),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -671,8 +676,6 @@ struct Fixture<'source> {
     signing: AwsSigningExecutor,
     source: &'source Source,
     secrets: SecretLookup,
-    region_worker: ManagedRegionWorker,
-    clock: Arc<dyn Clock>,
 }
 
 fn fixtures<'source>(probe: &Probe, source: &'source Source) -> Fixture<'source> {
@@ -685,7 +688,6 @@ fn fixtures<'source>(probe: &Probe, source: &'source Source) -> Fixture<'source>
         signing: AwsSigningExecutor::default(),
         source,
         secrets: secret_lookup(),
-        region_worker: ManagedRegionWorker::new().expect("the region worker starts"),
         clock: Arc::new(SteppingClock::new(probe.clock.clone(), now())),
     }
 }
@@ -752,7 +754,6 @@ fn call_outcome(
         });
     let dependencies = Dependencies {
         secrets: &fixtures.secrets,
-        region_worker: &fixtures.region_worker,
         source: fixtures.source,
         factory: &fixtures.factory,
         transport: &fixtures.cohere_client,
