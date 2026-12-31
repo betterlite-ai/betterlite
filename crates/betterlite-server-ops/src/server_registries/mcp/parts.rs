@@ -123,7 +123,7 @@ where
         },
         sink: RegistryToolSink {
             registrations: Arc::default(),
-            latest: Arc::default(),
+            latest: Mutex::default(),
             tools: Arc::clone(&readers.tools),
             transport: Arc::new(ProxiedTransport(Arc::clone(&inputs.http))),
         },
@@ -145,18 +145,13 @@ pub(super) fn prepare_load<'load>(
     live: &'load McpRegistry,
     config: &IndexMap<String, McpServerConfig>,
     aliases: Option<&IndexMap<String, String>>,
-) -> (ConfigLoad<'load>, HttpMetadataFetcher) {
-    let batch = Arc::new(Mutex::new(ConfigBatch {
+) -> ConfigLoad<'load> {
+    let batch = Mutex::new(ConfigBatch {
         origins: ConfigOrigin::from_config(config, aliases).into_iter(),
         staged: None,
         accepted: Vec::new(),
-        sink: live.parts.sink.clone(),
-        owners: Arc::clone(&live.owners),
-    }));
-    // The next entry can await OAuth before installation, so its first request finishes the previous spec.
-    let mut fetcher = live.parts.fetcher.clone();
-    fetcher.before_discovery = Some(Arc::clone(&batch));
-    (ConfigLoad { live, batch }, fetcher)
+    });
+    ConfigLoad { live, batch }
 }
 
 // DcrHydration owns its cipher, so it gets its own copy of the stored cipher settings

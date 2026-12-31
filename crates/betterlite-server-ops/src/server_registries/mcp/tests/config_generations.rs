@@ -7,7 +7,7 @@ use betterlite_mcp::openapi_tools::tool::OpenApiToolConfig;
 use deadpool_postgres::Pool;
 use secrecy::ExposeSecret as _;
 
-use super::{ConfigBatch, ConfigLoad, parts::prepare_load};
+use super::{ConfigLoad, parts::prepare_load};
 
 #[tokio::test]
 async fn config_publishes_each_spec() {
@@ -76,12 +76,11 @@ async fn config_generation_guards_tools() {
     let older = Arc::clone(&live.parts.sink.latest.lock().unwrap()["id"]);
     let registrations = &live.parts.sink.registrations;
     let staged = registrations.lock().unwrap().configured["id"].clone();
-    let entries = serde_json::from_value(initial).unwrap();
-    let (load, _) = prepare_load(&live, &entries, None);
+    let load = prepare_load(&live, &serde_json::from_value(initial).unwrap(), None);
     let stale_publish = || {
         load.batch.lock().unwrap().staged =
             Some(("id".to_owned(), staged.clone(), Arc::clone(&older)));
-        ConfigBatch::publish(&load.batch, true);
+        load.publish();
     };
     let pending = delayed_document(&mut tasks, Document::OpenApi).await;
     let replacement = docs_config("docs", &new, &pending.url);
@@ -139,6 +138,71 @@ where
         fired.as_mut().poll(context)
     })
     .await;
+}
+
+fn queued_archive(live: &McpRegistry, reading: &ServerRegistry, empty: bool) -> Option<LocalTool> {
+    if empty {
+        assert_retired(live, "archive", "read");
+        return None;
+    }
+    let owners = live.owners.read().unwrap();
+    for name in ["read", "archive-read"] {
+        let owner = reading.server_for_tool_name(name, &owners, &live.prefixes, &live.parts.stdio);
+        assert!(owners.mapping.contains_key(name));
+        assert_eq!(owner.unwrap().fields.server_id, "writer");
+    }
+    Some(live.tools.get_tool("archive-read").unwrap())
+}
+
+async fn publish_with_writer(
+    live: &McpRegistry,
+    servers: &JsonValue,
+    first: &PendingDocument,
+    second: &PendingDocument,
+    empty: bool,
+) {
+    let mut load = Box::pin(live.load_servers_from_config(servers, None));
+    until_notified(load.as_mut(), &first.started).await;
+    if empty {
+        assert_routes(live, "writer", "archive", "read").await;
+        assert_eq!(invoke(live, "archive-read").await, "writer");
+    }
+    first.resume.notify_one();
+    let mut admin = Box::pin(live.servers.write());
+    let captured = poll_fn(|context| {
+        let reading = live.servers.try_read().unwrap();
+        assert!(load.as_mut().poll(context).is_pending());
+        // Tokio refuses new readers only once the docs writer is queued.
+        if live.servers.try_read().is_ok() {
+            return Poll::Pending;
+        }
+        assert!(admin.as_mut().poll(context).is_pending());
+        Poll::Ready(queued_archive(live, &reading, empty))
+    })
+    .await;
+    if let Some(tool) = captured {
+        assert_eq!(invoke_tool(&tool).await, "writer");
+    }
+    let inspect = async {
+        let held = admin.await;
+        assert!(held.is_config_declared_server("reader"));
+        assert_eq!(live.tools.get_tool("archive-read").is_none(), empty);
+        drop(held);
+        check_next_fetch(live, second, empty).await;
+    };
+    let (result, ()) = tokio::join!(load, inspect);
+    result.unwrap();
+}
+
+async fn check_next_fetch(live: &McpRegistry, second: &PendingDocument, empty: bool) {
+    second.started.notified().await;
+    if empty {
+        assert_retired(live, "archive", "read");
+    } else {
+        assert_routes(live, "writer", "archive", "read").await;
+        assert_eq!(invoke(live, "archive-read").await, "writer");
+    }
+    second.resume.notify_one();
 }
 
 fn secret(server: &MCPServer) -> &str {
@@ -342,9 +406,7 @@ async fn refresh_drops_removed_operation() {
     let dir = TempDir::new().unwrap();
     let (docs, _) = upstream(&mut tasks, "docs").await;
     let file = dir.path().join("docs.json");
-    let both =
-        r#"{"paths":{"/tool":{"get":{"operationId":"read"},"post":{"operationId":"search"}}}}"#;
-    fs::write(&file, both).await.unwrap();
+    fs::write(&file, SEARCH_SPEC).await.unwrap();
     let servers = docs_config("docs", &docs, file.to_str().unwrap());
     live.load_servers_from_config(&servers, None).await.unwrap();
     assert_routes(&live, "id", "docs", "search").await;
@@ -498,15 +560,13 @@ async fn failed_identical_load_keeps_spec() {
     let (docs, _) = upstream(&mut tasks, "docs").await;
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("docs.json");
-    let both =
-        r#"{"paths":{"/tool":{"get":{"operationId":"read"},"post":{"operationId":"search"}}}}"#;
-    fs::write(&path, both).await.unwrap();
+    fs::write(&path, SEARCH_SPEC).await.unwrap();
     let servers = docs_config("docs", &docs, path.to_str().unwrap());
     live.load_servers_from_config(&servers, None).await.unwrap();
     let read = live.tools.get_tool("docs-read").unwrap();
     let search = live.tools.get_tool("docs-search").unwrap();
     let entries = serde_json::from_value(servers.clone()).unwrap();
-    let (refresh, _) = prepare_load(&live, &entries, None);
+    let refresh = prepare_load(&live, &entries, None);
     refresh.invalidate(&*live.servers.write().await, "id");
     register_refreshed(&refresh, &docs, "write");
     assert_retired(&live, "docs", "write");
@@ -520,7 +580,7 @@ async fn failed_identical_load_keeps_spec() {
         McpRegistryError::Config(ConfigError::OpenApi { .. })
     ));
     register_refreshed(&refresh, &docs, "delete");
-    ConfigBatch::publish(&refresh.batch, true);
+    refresh.publish();
     assert_retired(&live, "docs", "write");
     assert_retired(&live, "docs", "delete");
     let retained = live.tools.get_tool("docs-read").unwrap();

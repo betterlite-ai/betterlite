@@ -11,6 +11,7 @@ use betterlite_mcp::openapi_tools::request_headers::OpenApiCallContext;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::registry::tool_owner::ToolOwnerLookups as _;
+use betterlite_mcp::tool_registry::handler::LocalTool;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::wire_compat::tool_outcome::{TextResult, ToolOutcome, WireCompat};
 use betterlite_prompts::arguments::json::Object;
@@ -258,10 +259,7 @@ async fn mcp_fetcher_returns_a_non_2xx_answer_as_a_document() {
     );
     let mut server = JoinSet::new();
     server.spawn(async move { axum::serve(listener, application).await.unwrap() });
-    let fetcher = HttpMetadataFetcher {
-        client: client(),
-        before_discovery: None,
-    };
+    let fetcher = HttpMetadataFetcher { client: client() };
     let url = format!("http://{address}/.well-known/oauth-protected-resource");
     let headers = [("accept".to_owned(), "application/json".to_owned())];
     let document = fetcher
@@ -535,14 +533,21 @@ async fn upstream(tasks: &mut JoinSet<()>, body: &'static str) -> (String, Arc<A
 }
 
 async fn invoke(live: &McpRegistry, name: &str) -> String {
-    let tool = live.tools.get_tool(name).unwrap();
+    let tool = live
+        .tools
+        .get_tool(name)
+        .unwrap_or_else(|| panic!("missing tool {name}"));
+    invoke_tool(&tool).await
+}
+
+async fn invoke_tool(tool: &LocalTool) -> String {
     let result = tool
         .handler
         .call(&Object::new(), &OpenApiCallContext::default())
         .await
         .unwrap();
     let OpenApiToolOutput::Text(text) = result else {
-        panic!("expected text from {name}")
+        panic!("expected text from {}", tool.name)
     };
     text
 }

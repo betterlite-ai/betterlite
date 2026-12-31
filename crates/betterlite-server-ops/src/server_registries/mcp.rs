@@ -5,7 +5,6 @@ pub mod ports;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::future::poll_fn;
 use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -52,8 +51,8 @@ use self::ports::{
     RegistryToolSink, ToolListerCell,
 };
 
-type McpBuilder<'registry> =
-    ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, ConfigStdioPolicy, McpSlots>;
+type McpBuilder<'registry, S = ConfigStdioPolicy> =
+    ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, S, McpSlots>;
 type McpMutator<'registry, Rows> = RegistryMutator<
     'registry,
     DbCipher,
@@ -97,15 +96,13 @@ pub struct McpRegistry {
 
 struct ConfigLoad<'load> {
     live: &'load McpRegistry,
-    batch: Arc<Mutex<ConfigBatch>>,
+    batch: Mutex<ConfigBatch>,
 }
 
 struct ConfigBatch {
     origins: IntoIter<Arc<ConfigOrigin>>,
     staged: Option<(String, ServerTools, Arc<ConfigOrigin>)>,
     accepted: Vec<(String, Arc<ConfigOrigin>)>,
-    sink: RegistryToolSink,
-    owners: SharedToolOwners,
 }
 
 impl McpRegistry {
@@ -116,7 +113,6 @@ impl McpRegistry {
         let discovery = DiscoverySettings::from_lookup(inputs.environment)?;
         let fetcher = HttpMetadataFetcher {
             client: Arc::clone(&inputs.http),
-            before_discovery: None,
         };
         let held = readers(inputs.config, &fetcher, &discovery, &inputs.tasks)?;
         let prefixes = prefix_policy(inputs.config);
@@ -171,9 +167,8 @@ impl McpRegistry {
             serde_json::from_value(aliases.cloned().unwrap_or(JsonValue::Null))
                 .map_err(|source| McpRegistryError::AliasesShape { source })?;
         let parts = &self.parts;
-        let (load, fetcher) = prepare_load(self, &config, mcp_aliases.as_ref());
-        let mut builder = self.builder();
-        builder.fetcher = &fetcher;
+        let load = prepare_load(self, &config, mcp_aliases.as_ref());
+        let builder = Self::builder_for(parts, &load, &self.slots, self.prefixes.clone());
         let dcr = LiveHydration {
             inner: &parts.dcr,
             generations: &parts.sink,
@@ -191,26 +186,13 @@ impl McpRegistry {
             client: parts.client.as_ref(),
             id_jag_gap: parts.id_jag_gap.as_deref(),
         };
-        let mut loading = Box::pin(loader.load(&config, mcp_aliases.as_ref()));
-        // Registration never awaits once a spec arrives, so a filled slot at any suspension is a whole spec.
-        let result = poll_fn(|context| {
-            let polled = loading.as_mut().poll(context);
-            if polled.is_pending() {
-                ConfigBatch::publish(&load.batch, false);
-            }
-            polled
-        })
-        .await;
+        let result = Box::pin(loader.load(&config, mcp_aliases.as_ref())).await;
         // A later entry can fail validation before installing. Only a spec error discards the pending slot.
         if !matches!(result, Err(ConfigError::OpenApi { .. })) {
-            ConfigBatch::publish(&load.batch, true);
+            load.publish();
         }
         result?;
         self.finish_config_load(&load).await;
-        // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
-        if self.lister.lister.initialized() {
-            self.mutator(&builder, &parts.rows).initialize_tool_owners();
-        }
         Ok(())
     }
 
@@ -238,18 +220,36 @@ impl McpRegistry {
             .config_servers
             .write()
             .unwrap_or_else(PoisonError::into_inner) = configured;
+        // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
+        if self.lister.lister.initialized() {
+            self.mutator(&self.builder(), &self.parts.rows)
+                .initialize_tool_owners();
+        }
     }
 
     fn builder(&self) -> McpBuilder<'_> {
-        let parts = &self.parts;
+        Self::builder_for(
+            &self.parts,
+            &self.parts.stdio,
+            &self.slots,
+            self.prefixes.clone(),
+        )
+    }
+
+    fn builder_for<'registry, S>(
+        parts: &'registry Collaborators,
+        stdio: &'registry S,
+        slots: &'registry McpSlots,
+        prefixes: PrefixPolicy,
+    ) -> McpBuilder<'registry, S> {
         ServerBuilder {
             decryptor: parts.cipher.as_ref(),
             env_cipher: parts.cipher.as_ref(),
             fetcher: &parts.fetcher,
             settings: &parts.discovery,
-            stdio: &parts.stdio,
-            slots: self.slots.as_ref(),
-            prefixes: self.prefixes.clone(),
+            stdio,
+            slots,
+            prefixes,
         }
     }
 
@@ -282,19 +282,18 @@ impl McpRegistry {
     }
 }
 
-impl ConfigBatch {
-    fn publish(batch: &Mutex<Self>, settled: bool) {
-        let mut ready = batch.lock().unwrap_or_else(PoisonError::into_inner);
-        let staged = ready.staged.take_if(|spec| settled || !spec.1.is_empty());
-        let Some((id, tools, origin)) = staged else {
+impl ConfigLoad<'_> {
+    fn publish(&self) {
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((id, tools, origin)) = batch.staged.take() else {
             return;
         };
-        let sink = &ready.sink;
+        let sink = &self.live.parts.sink;
         let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         // Keep the generation guard through publication, even for an empty replacement.
         if latest.get(&id).is_some_and(|now| Arc::ptr_eq(now, &origin)) {
             let specs = IndexMap::from([(id, tools)]);
-            sink.publish_tools(ToolChange::Stage(specs), &ready.owners);
+            sink.publish_tools(ToolChange::Stage(specs), &self.live.owners);
         }
     }
 }

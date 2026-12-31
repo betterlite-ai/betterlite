@@ -31,6 +31,7 @@ use betterlite_mcp::registry_reload::ports::{
     CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, StagedTools,
     ToolChange, ToolListError, ToolLister, ToolRegistrySink,
 };
+use betterlite_mcp::server_build::StdioPolicy;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::LocalTool;
 use betterlite_mcp::tool_registry::openapi_handler::OpenApiToolHandler;
@@ -44,7 +45,7 @@ use http::StatusCode;
 use tokio::sync::OnceCell;
 use tokio::time;
 
-use super::{ConfigBatch, ConfigLoad};
+use super::ConfigLoad;
 
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 // startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
@@ -88,16 +89,23 @@ impl CacheInvalidator for DiscoveryInvalidator {
     }
 }
 
+impl StdioPolicy for ConfigLoad<'_> {
+    fn is_blocked(&self) -> bool {
+        // ConfigLoader checks every entry's policy after the prior spec succeeds and before waiting to install.
+        self.publish();
+        self.live.parts.stdio.is_blocked()
+    }
+}
+
 impl ServerDefinitionCaches for ConfigLoad<'_> {
     type Revision = ConfigOrigin;
 
     fn revision(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
-        ConfigBatch::publish(&self.batch, true);
+        self.publish();
         self.live.parts.sink.config_generation(server_id)
     }
 
     fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
-        ConfigBatch::publish(&self.batch, true);
         let live = self.live;
         live.parts.invalidator.invalidate_server(server_id);
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
@@ -124,7 +132,6 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
 #[derive(Clone)]
 pub struct HttpMetadataFetcher {
     pub client: Arc<ProxiedClient>,
-    pub(super) before_discovery: Option<Arc<Mutex<ConfigBatch>>>,
 }
 
 impl MetadataFetcher for HttpMetadataFetcher {
@@ -134,9 +141,6 @@ impl MetadataFetcher for HttpMetadataFetcher {
         headers: &[(String, String)],
         timeout: Duration,
     ) -> Result<FetchedDocument, FetchError> {
-        if let Some(batch) = &self.before_discovery {
-            ConfigBatch::publish(batch, true);
-        }
         let mut request = self.client.client.get(url);
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
@@ -167,10 +171,9 @@ impl MetadataFetcher for HttpMetadataFetcher {
     }
 }
 
-#[derive(Clone)]
 pub struct RegistryToolSink {
     pub registrations: SharedRegistrations,
-    pub latest: Arc<Mutex<BTreeMap<String, Arc<ConfigOrigin>>>>,
+    pub latest: Mutex<BTreeMap<String, Arc<ConfigOrigin>>>,
     pub tools: Arc<ToolRegistry>,
     pub transport: Arc<ProxiedTransport>,
 }
