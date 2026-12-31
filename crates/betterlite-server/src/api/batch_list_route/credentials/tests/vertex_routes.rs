@@ -489,3 +489,113 @@ async fn live_batch_twin_openai() {
     let unused = finish_upstream(second).await;
     assert!(matches!(unused, Err(FixtureError::NoRequest)));
 }
+
+fn openai_listeners(count: usize) -> Serving<Vec<Captured>> {
+    let empty = r#"{"object":"list","data":[],"first_id":null,"last_id":null,"has_more":false}"#;
+    serve_each(vec![reply("200 OK", &[], empty); count]).unwrap()
+}
+
+fn openai_route(rows: &str, server: &Serving<Vec<Captured>>) -> Router {
+    let target = format!("http://{}/v1", server.address);
+    let config = format!("general_settings: {{master_key: sk-live}}\nmodel_list:\n{rows}");
+    let env = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-default".to_owned())]);
+    let gateway = boot(&Scenario {
+        config: config.replace("BASE", &target),
+        env,
+    });
+    router(gateway, Router::new(), Router::new())
+}
+
+#[tokio::test]
+async fn live_batch_explicit_key() {
+    let upstream = openai_listeners(3);
+    let rows = "
+  - model_name: first
+    litellm_params: {model: openai/gpt-4o, api_base: BASE}
+    model_info: {id: shared}
+  - model_name: second
+    litellm_params: {model: openai/gpt-4o, api_base: BASE, api_key: sk-second}
+    model_info: {id: shared}
+";
+    let gateway = openai_route(rows, &upstream);
+    list(gateway.clone(), "model=first", StatusCode::OK).await;
+    list(gateway.clone(), "model=second", StatusCode::OK).await;
+    list(gateway, "target_model_names=second", StatusCode::OK).await;
+    let calls = finished(upstream).await;
+    assert!(calls[0].head.contains("Bearer sk-default"));
+    assert!(calls[1].head.contains("Bearer sk-second"));
+    assert!(calls[2].head.contains("Bearer sk-second"));
+}
+
+#[tokio::test]
+async fn live_batch_same_group_accounts() {
+    let upstream = openai_listeners(3);
+    let rows = "
+  - model_name: fleet
+    litellm_params: {model: openai/gpt-4o, api_base: BASE, api_key: sk-first}
+    model_info: {id: shared}
+  - model_name: fleet
+    litellm_params: {model: openai/gpt-4o, api_base: BASE, api_key: sk-other}
+    model_info: {id: shared}
+";
+    let gateway = openai_route(rows, &upstream);
+    list(gateway.clone(), "model=shared", StatusCode::OK).await;
+    list(gateway, "target_model_names=fleet", StatusCode::OK).await;
+    let calls = finished(upstream).await;
+    assert!(calls[0].head.contains("Bearer sk-other"));
+    let targets = &calls[1..];
+    assert!(
+        targets
+            .iter()
+            .any(|call| call.head.contains("Bearer sk-first"))
+    );
+    assert!(
+        targets
+            .iter()
+            .any(|call| call.head.contains("Bearer sk-other"))
+    );
+}
+
+#[tokio::test]
+async fn live_batch_openai_wildcard() {
+    let upstream = openai_listeners(2);
+    let rows = "
+  - model_name: 'fleet-*'
+    litellm_params: {model: 'openai/*', api_base: BASE, api_key: sk-pattern}
+    model_info: {id: pattern}
+";
+    let gateway = openai_route(rows, &upstream);
+    list(gateway.clone(), "model=fleet-gpt-4o", StatusCode::OK).await;
+    list(gateway, "target_model_names=fleet-gpt-4o", StatusCode::OK).await;
+    let calls = finished(upstream).await;
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.head.contains("Bearer sk-pattern"))
+    );
+}
+
+#[tokio::test]
+async fn live_batch_openai_group_members() {
+    let upstream = openai_listeners(2);
+    let rows = "
+  - model_name: team
+    litellm_params: {model: openai/gpt-4o, api_base: BASE, api_key: sk-team}
+    model_info: {id: shared}
+router_settings:
+  model_group_alias: {alias: pool}
+  routing_groups:
+    - {group_name: pool, models: [team], routing_strategy: simple-shuffle}
+";
+    let gateway = openai_route(rows, &upstream);
+    list(gateway.clone(), "target_model_names=pool", StatusCode::OK).await;
+    list(gateway, "target_model_names=alias", StatusCode::OK).await;
+    let calls = finished(upstream).await;
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.head.contains("Bearer sk-team"))
+    );
+}

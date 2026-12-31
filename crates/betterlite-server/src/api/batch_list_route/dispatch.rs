@@ -15,7 +15,10 @@ use betterlite_core::api::file_credentials::routing::{
 };
 use betterlite_core::api::file_credentials::team::{TeamCredentialError, apply_team_credentials};
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::decisions::Json as Field;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use futures_util::future::join_all;
 use std::sync::Arc;
 pub(super) enum ModelListKind {
@@ -73,7 +76,8 @@ async fn list_target_deployments(
             Some("vertex_ai") => "vertex_ai",
             Some(_) | None => return None,
         };
-        Some(run_provider_page(state, input, provider, data))
+        let request = page_input(state, input, provider, data);
+        Some(run_provider_page(state, request))
     });
     // asyncio.gather: every row's request starts at once, and the pages that answered merge in catalog order
     let answered = join_all(calls).await.into_iter();
@@ -88,17 +92,52 @@ fn target_rows(state: &BatchListRouteState, model: &str) -> Result<Vec<JsonObjec
     let Some(router) = state.server.shared.router.get() else {
         return Err(Box::new(response::no_router_failure()));
     };
-    let (snapshot, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
+    Ok(registered_rows(&router, model)?
+        .iter()
+        .filter_map(|row| catalog.target_fields(row).ok().flatten())
+        .collect())
+}
+
+// Listing rewrites the group for aliases and routing groups. Keep its registered name on the request's copies.
+fn registered_rows(
+    router: &ProxyRouter,
+    model: &str,
+) -> Result<Vec<DeploymentSpec>, Box<Response>> {
+    let (mut snapshot, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
+    if indexes.aliases.contains_key(model) || indexes.routing_groups.callable_group(model).is_some()
+    {
+        for row in &mut Arc::make_mut(&mut snapshot).models {
+            row.extra
+                .insert("model_name".to_owned(), Field::Text(row.model_name.clone()));
+        }
+    }
     let lookup = router.catalog_queries(&snapshot, &indexes).lookup;
-    let rows = lookup.get_model_list(Some(model), None).map_err(|error| {
+    let mut rows = lookup.get_model_list(Some(model), None).map_err(|error| {
         let text = error.to_string();
         let failure = response::proxy_failure("internal_server_error", None, "500", &text);
         Box::new(failure)
     })?;
-    Ok(rows
-        .iter()
-        .filter_map(|row| catalog.target_fields(&snapshot, row).ok().flatten())
-        .collect())
+    for row in &mut rows {
+        if let Some(Field::Text(group)) = row.extra.shift_remove("model_name") {
+            row.model_name = group;
+        }
+    }
+    // Wildcard copies come from PatternCatalog, which holds the original registration beside each substitution.
+    if rows
+        .first()
+        .is_some_and(|row| !snapshot.name_index.contains_key(&row.model_name))
+    {
+        let provider = (lookup.inferred_provider)(model);
+        let patterns = snapshot
+            .pattern_router
+            .get_pattern_rows(model, provider.as_deref());
+        for (row, (_, registered)) in rows.iter_mut().zip(patterns.unwrap_or_default()) {
+            if let Some(source) = registered {
+                row.model_name = source.model_name;
+            }
+        }
+    }
+    Ok(rows)
 }
 async fn list_model_page(
     state: &BatchListRouteState,
@@ -150,6 +189,24 @@ pub(super) async fn list_provider_page(
     };
     list_credential_page(state, input, provider, data, None).await
 }
+fn page_input(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    provider: &str,
+    data: JsonObject,
+) -> transport::ProviderInput {
+    let mut provider_input = transport::provider_input(
+        provider,
+        input,
+        credentials::text_field(&data, "api_base"),
+        credentials::text_field(&data, "api_key").map(secrecy::SecretString::from),
+        credentials::text_field(&data, "organization"),
+    );
+    if provider == "vertex_ai" {
+        provider_input.vertex = Some((batch_transport(&state.server, ApiLimits::default()), data));
+    }
+    provider_input
+}
 async fn list_credential_page(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
@@ -157,7 +214,8 @@ async fn list_credential_page(
     data: JsonObject,
     model: Option<&str>,
 ) -> Response {
-    match run_provider_page(state, input, provider, data).await {
+    let provider_input = page_input(state, input, provider, data);
+    match run_provider_page(state, provider_input).await {
         Ok(page) => match model {
             Some(model_name) => Json(page.encode_for_model(model_name)).into_response(),
             None => Json(page).into_response(),
@@ -194,26 +252,14 @@ pub(super) enum ProviderDataError {
 }
 async fn run_provider_page(
     state: &BatchListRouteState,
-    input: &BatchListRouteInput,
-    provider: &str,
-    data: JsonObject,
+    input: transport::ProviderInput,
 ) -> Result<BatchListRouteResult, transport::ProviderError> {
-    let mut provider_input = transport::provider_input(
-        provider,
-        input,
-        credentials::text_field(&data, "api_base"),
-        credentials::text_field(&data, "api_key").map(secrecy::SecretString::from),
-        credentials::text_field(&data, "organization"),
-    );
-    if provider == "vertex_ai" {
-        provider_input.vertex = Some((batch_transport(&state.server, ApiLimits::default()), data));
-    }
     transport::list(
         &state.server.shared.client,
         &state.provider_settings,
         &state.server.shared.live_secrets,
         &state.xai_settings,
-        provider_input,
+        input,
     )
     .await
 }

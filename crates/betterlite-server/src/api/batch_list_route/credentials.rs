@@ -2,6 +2,7 @@ mod tests;
 
 use super::response;
 use crate::api::file_content_route::catalog::{failed, selected_fields as live_fields};
+use crate::api::file_read_route::production::catalog::startup_transport;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_model_patterns::{
     ModelAccessRejection, ModelPatternRule, ModelPatternStageInput, run_stage,
@@ -23,13 +24,13 @@ use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::resolve::held_deployment;
 use betterlite_router::deployment_credentials::selection::{
     SelectedDeployment, credential_deployment,
 };
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::model_catalog_lookup::fields::text;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
@@ -53,7 +54,7 @@ impl CredentialSource for RouteCatalog<'_> {
         let snapshot = router.catalog_snapshot();
         let found = credential_deployment(&snapshot, model_id, team_id);
         let selected = found.map_err(|error| failed(&error))?;
-        selected.map_or(Ok(None), |row| self.selected_fields(&snapshot, &row))
+        selected.map_or(Ok(None), |row| self.selected_fields(&row))
     }
 }
 
@@ -61,40 +62,25 @@ impl RouteCatalog<'_> {
     // a Vertex row lists with its own live credentials, any other with the startup transport row it came from
     fn selected_fields(
         &self,
-        catalog: &DeploymentCatalog,
         selected: &SelectedDeployment,
     ) -> Result<Option<JsonObject>, ProxyException> {
         let fields = live_fields(&self.server.shared, selected).map_err(|error| *error)?;
-        let provider = text_field(&fields, "custom_llm_provider");
-        if provider.as_deref() == Some("vertex_ai") {
+        let provider = text(&fields, "custom_llm_provider");
+        if provider == Some("vertex_ai") {
             return Ok(Some(fields));
         }
-        let id = selected.deployment.id();
-        let params = &selected.deployment.litellm_params;
-        // the groups whose live row with this id has its params all inside the selected row's, so a twin id elsewhere never borrows a transport
-        let inside = |row: &&DeploymentSpec| {
-            let mut own = row.litellm_params.iter();
-            row.id() == id && own.all(|(key, value)| params.get(key) == Some(value))
-        };
-        let rows = catalog.models.iter().filter(inside);
-        let origins: Vec<&str> = rows.map(|row| row.model_name.as_str()).collect();
-        let mut startup_rows = self.server.executor.deployments.iter();
-        let row = startup_rows.find(|startup| {
-            id == Some(startup.model_id.as_str())
-                && provider == Some(provider_name(&startup.provider))
-                && origins.contains(&startup.model_group.as_str())
-        });
+        let origin = startup_transport(&self.server.config, &selected.deployment, provider);
+        let row = origin.and_then(|(index, _)| self.server.executor.deployments.get(index));
         Ok(row.map(credentials_for_deployment))
     }
 
     // Router.alist_batches lists a row with its own litellm_params, so its named credential fills only the keys the row left unset
     pub(super) fn target_fields(
         &self,
-        catalog: &DeploymentCatalog,
         row: &DeploymentSpec,
     ) -> Result<Option<JsonObject>, ProxyException> {
         let selected = held_deployment(row).map_err(|error| failed(&error))?;
-        let Some(mut fields) = self.selected_fields(catalog, &selected)? else {
+        let Some(mut fields) = self.selected_fields(&selected)? else {
             return Ok(None);
         };
         if text_field(&fields, "custom_llm_provider").as_deref() == Some("vertex_ai") {
