@@ -520,7 +520,7 @@ fn bridge_keeps_intake_fields() {
     assert_eq!(chat.passthrough["ttl"], "45");
     assert_eq!(chat.passthrough["drop_params"], JsonValue::Bool(false));
     assert_eq!(chat.passthrough["api_version"], "v1");
-    let protected = text_headers(&request, "openai").unwrap();
+    let protected = text_headers(&request, "openai", None).unwrap();
     assert_eq!(protected.merged["x-client"].0.expose_secret(), "yes");
     assert_eq!(
         protected.merged["Cookie"].0.expose_secret(),
@@ -604,4 +604,54 @@ fn check_private_request(raw: &str, body: &str) {
     assert!(!json.contains("credential-sentinel"));
     assert!(!json.contains("extra_headers"));
     assert!(!json.contains("provider_specific_header"));
+}
+
+#[rstest]
+#[case::configured("x-session", "configured")]
+#[case::generated("x-other", "generated")]
+#[tokio::test]
+async fn azure_affinity_uses_configured_headers(#[case] affinity: &str, #[case] expected: &str) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        CHAT_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let config = "litellm_settings:\n  api_version: '2024-06-01'\n  headers: {X-Session: configured, x-tenant: global}\n";
+    let (app, _state, _test) = hooked_app("azure/chat-up", upstream.address, config).await;
+    let input = format!(
+        r#"{{"model":"routed","prompt":"hi","session_id":"generated","provider_affinity_header":"{affinity}"}}"#
+    );
+    let response = app
+        .oneshot(posted("/v1/completions", &input))
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let head = upstream.finish().unwrap().head.to_ascii_lowercase();
+    assert!(head.contains("x-tenant: global"));
+    assert!(head.contains("x-session: configured"));
+    let values: Vec<_> = head
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .filter_map(|(name, value)| (name == affinity).then_some(value))
+        .collect();
+    assert_eq!(values, [expected]);
+}
+
+#[tokio::test]
+async fn invalid_azure_text_header_name_is_a_client_error() {
+    let (app, _state, _test) = hooked_app(
+        "azure/chat-up",
+        "127.0.0.1:1".parse().unwrap(),
+        "litellm_settings:\n  api_version: '2024-06-01'\n",
+    )
+    .await;
+    let body = r#"{"model":"routed","prompt":"hi","extra_headers":{"bad name":"blocked"}}"#;
+    let response = app.oneshot(posted("/v1/completions", body)).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    assert!(!String::from_utf8_lossy(&bytes).contains("blocked"));
 }

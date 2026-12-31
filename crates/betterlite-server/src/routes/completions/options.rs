@@ -1,6 +1,7 @@
 use betterlite_core::operation::text_completion::TextCompletionFailure;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::chat_request;
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::text_completion_request::{CompletionRequest, CompletionRequestError};
 
 use super::bridge::bridge_failure;
@@ -35,6 +36,7 @@ pub(super) fn chat_input(
 pub(super) fn text_headers(
     request: &CompletionRequest,
     provider: &str,
+    defaults: Option<&Headers>,
 ) -> Result<TextHeaders, TextCompletionFailure> {
     let mut params = Params::new();
     for key in [
@@ -50,5 +52,5 @@ pub(super) fn text_headers(
             params.insert(key.to_owned(), item);
         }
     }
-    TextHeaders::prepare(request, &params, provider).map_err(bridge_failure)
+    TextHeaders::prepare(request, &params, provider, defaults).map_err(bridge_failure)
 }

@@ -11,14 +11,16 @@ pub(crate) use self::wire::{
 
 use crate::prepared::TextHeaders;
 use betterlite_context::non_default_params::Params;
+use betterlite_models::headers::affinity::add_provider_affinity_header;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::request::{HeaderEntries, is_credential_header};
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_execution::http::headers::Headers as Protected;
-use betterlite_openai::text_completion_execution::http::headers::ScopedHeaders;
+use betterlite_openai::text_completion_execution::http::headers::{HeaderSecret, ScopedHeaders};
+use betterlite_openai::text_completion_execution::request::check_size;
 use betterlite_openai::text_completion_request::CompletionRequest;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Error as JsonError;
 
 use opentelemetry::{Context, context::FutureExt as _};
@@ -45,9 +47,49 @@ impl TextHeaders {
         request: &CompletionRequest,
         params: &Params,
         provider: &str,
+        defaults: Option<&Headers>,
     ) -> Result<Self, CompletionFailure> {
         let provided = request.extra_headers.as_ref();
-        let merged = request.scoped_headers.prepare(provided, params, provider)?;
+        let merged = if let Some(headers) = defaults
+            && params.contains_key("provider_affinity_header")
+            && provider != "text-completion-inception"
+            && request
+                .scoped_headers
+                .prepare(provided, &Params::new(), provider)?
+                .is_empty()
+        {
+            let invalid = |message| CompletionFailure {
+                status: 400,
+                error_type: None,
+                param: None,
+                message,
+            };
+            let affinity = serde_json::to_vec(params)
+                .and_then(|bytes| serde_json::from_slice(&bytes))
+                .map_err(|error| invalid(error.to_string()))?;
+            let names = headers
+                .keys()
+                .map(|name| (name.clone(), String::new()))
+                .collect();
+            let updated = add_provider_affinity_header(&names, &affinity)
+                .map_err(|error| invalid(error.to_string()))?;
+            let merged: Protected = updated
+                .into_iter()
+                .map(|(key, generated)| {
+                    let value = headers.get(&key).unwrap_or(&generated);
+                    (key, HeaderSecret(SecretString::from(value.as_str())))
+                })
+                .collect();
+            check_size(
+                "extra_headers",
+                merged
+                    .iter()
+                    .map(|(key, value)| key.len().saturating_add(value.0.expose_secret().len())),
+            )?;
+            merged
+        } else {
+            request.scoped_headers.prepare(provided, params, provider)?
+        };
         // The text reader limits the count to 256. The chat transport also budgets 60 KiB.
         let left = merged
             .iter()

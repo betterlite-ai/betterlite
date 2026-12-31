@@ -15,6 +15,7 @@ use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
 use error::AzureProviderError;
+use http::HeaderName;
 use secrecy::SecretString;
 use serde::Deserialize;
 pub mod call;
@@ -95,6 +96,9 @@ fn prepared(
         let mut local = composition.clone();
         local.globals.headers = None;
         let mut plan = compose::prepare(&local, request)?;
+        for name in headers.merged.keys() {
+            HeaderName::try_from(name.as_str()).map_err(AzureProviderError::HeaderName)?;
+        }
         insert_sources(&mut plan.http.headers, headers.sources())?;
         return Ok(compose::prepared_request(plan));
     }

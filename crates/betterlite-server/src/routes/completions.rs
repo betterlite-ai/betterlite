@@ -163,7 +163,8 @@ impl TextCompletionCall for CompletionCalls {
         };
         let Some(model) = codestral else {
             let provider = Adapter::slug(&call.deployment);
-            let headers = options::text_headers(call.request, provider)?;
+            let globals = &self.state.config.sections.azure_provider_globals.globals;
+            let headers = options::text_headers(call.request, provider, globals.headers.as_ref())?;
             let bridged = headers.scope(chat_bridge(self, &call, mode)).await?;
             return Ok(recorded_chat(bridged, self.exits.as_ref()));
         };

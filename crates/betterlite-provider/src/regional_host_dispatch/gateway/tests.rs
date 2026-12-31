@@ -422,7 +422,7 @@ async fn gigachat_headers() {
     let target = regional_calls::regional_entry("GigaChat-2", "https://host", Arc::clone(&runtime));
     let operation = regional_calls::chat_request(regional_calls::CHAT, false);
     let text = CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{"x-trace":"visible","CoOkIe":"credential-sentinel","X-McP-AuTh":"mcp-secret","authorization":"untrusted"}}"#).unwrap();
-    let headers = TextHeaders::prepare(&text, &Params::new(), "gigachat").unwrap();
+    let headers = TextHeaders::prepare(&text, &Params::new(), "gigachat", None).unwrap();
     let prepared = headers
         .scope(async {
             Provider::Regional(Regional::Gigachat)

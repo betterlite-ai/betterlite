@@ -53,7 +53,7 @@ fn from_text(slug: &str) -> TextHeaders {
         br#"{"prompt":"hi","extra_headers":{"x-trace":"visible","CoOkIe":"credential-sentinel"}}"#,
     )
     .unwrap();
-    TextHeaders::prepare(&text, &Params::new(), slug).unwrap()
+    TextHeaders::prepare(&text, &Params::new(), slug, None).unwrap()
 }
 
 pub(crate) fn chat(model: &str) -> OperationRequest {
@@ -118,7 +118,7 @@ fn text_header_byte_budget(#[case] size: usize, #[case] accepted: bool) {
     let value = "a".repeat(size);
     let source = format!(r#"{{"prompt":"hi","extra_headers":{{"X":"{value}"}}}}"#);
     let request = CompletionRequest::parse(source.as_bytes()).unwrap();
-    let result = TextHeaders::prepare(&request, &Params::new(), "openai");
+    let result = TextHeaders::prepare(&request, &Params::new(), "openai", None);
     if accepted {
         assert_eq!(result.unwrap().merged.len(), 1);
     } else {
@@ -137,8 +137,8 @@ async fn headers_live_only_for_the_polled_attempt() {
     use opentelemetry::{Context, context::FutureExt as _};
     let text=CompletionRequest::parse(br#"{"prompt":"hi","provider_specific_header":{"custom_llm_provider":"mistral","extra_headers":{"x-scope":"yes"}}}"#).unwrap();
     let request = ChatRequest::parse(br#"{"messages":[],"headers":{"x-direct":"ok"}}"#).unwrap();
-    let first = TextHeaders::prepare(&text, &Params::new(), "mistral").unwrap();
-    let second = TextHeaders::prepare(&text, &Params::new(), "openai").unwrap();
+    let first = TextHeaders::prepare(&text, &Params::new(), "mistral", None).unwrap();
+    let second = TextHeaders::prepare(&text, &Params::new(), "openai", None).unwrap();
     let (saved, retained) = first
         .scope(async {
             assert_eq!(request.caller_entries().unwrap()["x-scope"], "yes");
@@ -167,7 +167,7 @@ async fn explicit_empty_extra_overrides_absence() {
     use crate::prepared::body::headers::CallerHeaders as _;
     let request = ChatRequest::parse(br#"{"messages":[]}"#).unwrap();
     let text = CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{}}"#).unwrap();
-    let headers = TextHeaders::prepare(&text, &Params::new(), "openai").unwrap();
+    let headers = TextHeaders::prepare(&text, &Params::new(), "openai", None).unwrap();
     headers
         .scope(async {
             assert!(request.caller_headers().unwrap().unwrap().is_empty());
@@ -183,7 +183,7 @@ async fn malformed_values_fail_at_header_construction() {
     let text =
         CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{"Cookie":"bad\nvalue"}}"#)
             .unwrap();
-    let headers = TextHeaders::prepare(&text, &Params::new(), "openai").unwrap();
+    let headers = TextHeaders::prepare(&text, &Params::new(), "openai", None).unwrap();
     let error = headers
         .scope(async { openai_headers(&target("gpt-4"), Some(&request)).unwrap_err() })
         .await;
@@ -216,7 +216,7 @@ async fn edenai_authentication_and_header_fallback() {
     let deployment = target("openai/seller");
     let keyed = HostedAuth::Keyed(deployment.api_key.as_ref());
     let request=CompletionRequest::parse(br#"{"prompt":"hi","headers":{"Authorization":"Bearer caller","authorization":"Bearer other","x-trace":"explicit"}}"#).unwrap();
-    let headers = TextHeaders::prepare(&request, &Params::new(), "edenai").unwrap();
+    let headers = TextHeaders::prepare(&request, &Params::new(), "edenai", None).unwrap();
     headers
         .scope(async {
             let sent = wire_headers(&keyed, &defaults, &deployment).unwrap();
@@ -229,7 +229,7 @@ async fn edenai_authentication_and_header_fallback() {
         })
         .await;
     let empty = CompletionRequest::parse(br#"{"prompt":"hi"}"#).unwrap();
-    let fallback = TextHeaders::prepare(&empty, &Params::new(), "edenai").unwrap();
+    let fallback = TextHeaders::prepare(&empty, &Params::new(), "edenai", None).unwrap();
     fallback
         .scope(async {
             let sent = wire_headers(&keyed, &defaults, &deployment).unwrap();
