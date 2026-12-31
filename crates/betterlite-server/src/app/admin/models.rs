@@ -1,8 +1,7 @@
 mod tests;
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
-use async_trait::async_trait;
 use axum::Router;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_db::gateway_request_tracking::SystemClock;
@@ -19,8 +18,7 @@ use betterlite_server_ops::reload_routes::{
     ReloadRoutesState,
 };
 use betterlite_server_ops::root_routes::{
-    self, ADAPTIVE_ROUTER_STATE_PATH, AdaptiveRouterSnapshots, FRESH_ROUTER, HOME_PATH,
-    RootRouteState, RouterLive,
+    self, ADAPTIVE_ROUTER_STATE_PATH, AdaptiveRouterSnapshots, HOME_PATH, RootRouteState,
 };
 use betterlite_server_spend::model_metrics_routes::store::{
     ModelMetricsStore, PostgresModelMetricsStore,
@@ -57,11 +55,8 @@ pub(crate) const PATHS: [&str; 15] = [
 struct LiveAdaptiveRouters {
     router: Arc<RouterHandle>,
     strategies: StrategiesSlot,
-    // weak, since the mounted routes must not keep the server state alive
-    server: Weak<ServerState>,
 }
 
-#[async_trait]
 impl AdaptiveRouterSnapshots for LiveAdaptiveRouters {
     fn snapshots(&self) -> Vec<Vec<StateSnapshot>> {
         let Some(live) = self.strategies.get() else {
@@ -72,23 +67,6 @@ impl AdaptiveRouterSnapshots for LiveAdaptiveRouters {
         }
         live.registration.published.load().adaptive_snapshots()
     }
-
-    // no gateway path records adaptive feedback yet, so only the persistence queue holds live counts
-    async fn live(&self, router_name: &str) -> RouterLive {
-        let installed = self
-            .server
-            .upgrade()
-            .and_then(|server| server.adaptive_persistence.installed(router_name));
-        let queue = match installed {
-            Some(service) => service.queue_size().await,
-            None => FRESH_ROUTER.queue,
-        };
-        RouterLive {
-            feedback: FRESH_ROUTER.feedback,
-            feedback_contexts_live: FRESH_ROUTER.feedback_contexts_live,
-            queue,
-        }
-    }
 }
 
 pub(crate) fn mount_models(router: Router, state: &Arc<ServerState>, docs: &DocsUrls) -> Router {
@@ -97,7 +75,6 @@ pub(crate) fn mount_models(router: Router, state: &Arc<ServerState>, docs: &Docs
         adaptive_routers: Arc::new(LiveAdaptiveRouters {
             router: Arc::clone(&shared.router),
             strategies: Arc::clone(&shared.strategies),
-            server: Arc::downgrade(state),
         }),
     };
     // the timer checks' own instances, so a status route reports the reloads this pod ran
