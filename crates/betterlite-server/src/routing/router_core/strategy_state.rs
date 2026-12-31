@@ -58,7 +58,7 @@ impl StrategyState {
         let pre_call = usage_v2.as_ref().map(|accounting| {
             Arc::new(UsageV2PreCall {
                 accounting: Arc::clone(accounting),
-                clock: Arc::clone(&clock),
+                clock,
             })
         });
         Self {
