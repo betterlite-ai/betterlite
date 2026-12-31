@@ -17,7 +17,9 @@ use crate::api::anthropic_messages_routes::errors::FailureKind;
 use crate::api::anthropic_messages_routes::errors::OrdinaryFailure;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::pipeline::failures::{RouteRequest, generic_error};
+use crate::failure_hook::ports::FailureLogging as _;
 use crate::first_byte_sse::ProducedResponse;
+use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
 
 // the route bridges an openai deployment over chat completions only with this setting
@@ -93,6 +95,7 @@ async fn messages_failure_log_the_proxy_hooks_run_the_failure_hook() {
         .install_from_config(&state.config, false, RouterConstruction::default())
         .unwrap();
     assert!(installed);
+    let seen = record_failures(&state);
     let exchange = exchanged(app, posted(MESSAGES_PATH, ROUTED), upstream).await;
     assert_eq!(
         exchange.status,
@@ -102,6 +105,13 @@ async fn messages_failure_log_the_proxy_hooks_run_the_failure_hook() {
     );
     assert!(exchange.sent.contains("gpt-4o-mini"), "{}", exchange.sent);
     assert_eq!(recorded.hooks.calls().failures, 1);
+    // the call step logged once on the request's state, and the hook was handed that same object
+    let logged = seen.call_ids();
+    assert_eq!(logged.len(), 1);
+    let handed = recorded.hooks.failure_logging();
+    assert_eq!(handed.len(), 1);
+    let stored = handed[0].details().standard_logging_object.unwrap();
+    assert_eq!(stored["litellm_call_id"].as_str(), logged[0].as_deref());
 }
 
 #[tokio::test]

@@ -16,6 +16,7 @@ use crate::api::anthropic_messages_routes::hooks::{
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_routes::blocked::raised_error;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::failure_hook::hook::FailureKey;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -36,6 +37,8 @@ pub(crate) struct ProxyMessagesHooks {
     pub(crate) logging: Arc<ProxyLogging>,
     // the server's tracker, where asyncio.create_task(update_request_status(...)) runs
     pub(crate) tasks: TaskTracker,
+    // wraps the request's own state as the logging object the proxy-only failure log runs on
+    pub(crate) failure: Arc<FailureExit>,
 }
 
 #[async_trait]
@@ -97,7 +100,7 @@ impl MessagesHooks for ProxyMessagesHooks {
             key,
             data,
             exception,
-            logging: _,
+            logging,
         } = call;
         let error = raised(&exception)?;
         let mut request_data = data.clone();
@@ -114,7 +117,7 @@ impl MessagesHooks for ProxyMessagesHooks {
             // anthropic_endpoints passes no route, so the proxy-only failure log names IGNORE_THIS as LiteLLM's does
             route: None,
             traceback: None,
-            logging: None,
+            logging: logging.map(|state| self.failure.logging(&state)),
         };
         let _replacement = post_call_failure_hook(&self.logging, failure_call).await;
         Ok(())
