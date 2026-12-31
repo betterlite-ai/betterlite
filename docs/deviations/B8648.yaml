@@ -1,0 +1,9 @@
+task: B8648
+deviations:
+  - what: The A2A routes are registered at startup, not on the first request under /a2a or a /message/send suffix.
+    why: betterlite has no lazy import cost; requests get the same answers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L566-L650
+  - what: The watsonx Orchestrate bearer tokens the A2A routes mint live in one bounded cache of 1024 entries built at mount, where LiteLLM's module dict grows without limit.
+    why: Each distinct credential set adds an entry that LiteLLM never evicts, so a long running proxy leaks memory; B4807 already moved the dict into a bounded cache and this task picks its size.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/providers/watsonx_orchestrate/handler.py#L29
+kept_bugs: []
