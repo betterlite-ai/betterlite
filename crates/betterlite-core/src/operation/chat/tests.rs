@@ -193,3 +193,21 @@ fn structured_refusal_charset(
     assert_eq!(detail.error_type, WireField::Text(kind.to_owned()));
     assert_eq!(detail.param, WireField::Text(param.to_owned()));
 }
+
+#[test]
+fn local_follow_up_failures_keep_their_cause() {
+    let source = serde_json::Error::io(io::Error::other("could not write request"));
+    let encoding = ChatMcpError::Completion(ChatError::Encode { source });
+    assert!(
+        matches!(StreamReadError::from(encoding), StreamReadError::Encode(cause) if cause.is_io())
+    );
+    let logging = ChatMcpError::Execute(ExecuteError::Logging);
+    let read = StreamReadError::from(logging);
+    let StreamReadError::Local(local) = read else {
+        panic!("expected a local failure");
+    };
+    assert!(matches!(
+        local.get_ref().unwrap().downcast_ref::<ChatMcpError>(),
+        Some(ChatMcpError::Execute(ExecuteError::Logging))
+    ));
+}

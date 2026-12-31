@@ -124,17 +124,21 @@ pub fn text_failure(error: TextCompletionError) -> StreamReadError {
         ErrorStatus::Code(status) => Some(status),
         ErrorStatus::Missing | ErrorStatus::Null => None,
     };
-    if let ErrorSource::Serialize(source) = *error.source {
-        return StreamReadError::Encode(source);
-    }
-    if let ErrorSource::Sdk(sdk) = *error.source
-        && let SdkError::Sse(read) = *sdk
-    {
-        match read {
-            SseError::Body(source) => return StreamReadError::Transport(source),
-            SseError::Timeout(source) => return StreamReadError::Timeout(source),
-            SseError::TooLarge => {}
-        }
+    match *error.source {
+        ErrorSource::Serialize(source) => return StreamReadError::Encode(source),
+        ErrorSource::Sdk(sdk) => match *sdk {
+            SdkError::Sse(SseError::Body(source)) => return StreamReadError::Transport(source),
+            SdkError::Sse(SseError::Timeout(source)) => return StreamReadError::Timeout(source),
+            SdkError::Sse(SseError::TooLarge)
+            | SdkError::Status(_)
+            | SdkError::Decode(_)
+            | SdkError::Other { .. } => {}
+        },
+        ErrorSource::Transform(_)
+        | ErrorSource::Logging(_)
+        | ErrorSource::Chunk(_)
+        | ErrorSource::Raised
+        | ErrorSource::Invalid { .. } => {}
     }
     let failure = ProviderFailure {
         status,
@@ -185,27 +189,23 @@ pub fn provider_refusal(status: u16, headers: &HeaderMap, body: &[u8]) -> Provid
 
 impl From<ChatMcpError> for StreamReadError {
     fn from(error: ChatMcpError) -> Self {
-        if let ChatMcpError::Completion(ChatError::Provider { response }) = error {
-            let failure = provider_refusal(response.status, &response.headers, &response.body);
-            return Self::Provider(Box::new(failure));
+        match error {
+            ChatMcpError::Completion(ChatError::Provider { response }) => {
+                let info = provider_refusal(response.status, &response.headers, &response.body);
+                Self::Provider(Box::new(info))
+            }
+            ChatMcpError::Completion(ChatError::Http { source }) => Self::Connection(source),
+            ChatMcpError::Timeout(source)
+            | ChatMcpError::Execute(ExecuteError::Timeout { source }) => Self::Timeout(source),
+            ChatMcpError::Completion(ChatError::Timeout) => Self::Transport(HttpError::Timeout),
+            ChatMcpError::Completion(ChatError::Encode { source })
+            | ChatMcpError::Record(source) => Self::Encode(source),
+            ChatMcpError::Completion(_)
+            | ChatMcpError::Execute(_)
+            | ChatMcpError::Followup(_)
+            | ChatMcpError::Assembly(_)
+            | ChatMcpError::Limit(_) => Self::Local(io::Error::other(error)),
         }
-        if let ChatMcpError::Completion(ChatError::Http { source }) = error {
-            return Self::Connection(source);
-        }
-        if let ChatMcpError::Timeout(source)
-        | ChatMcpError::Execute(ExecuteError::Timeout { source }) = error
-        {
-            return Self::Timeout(source);
-        }
-        if let ChatMcpError::Completion(ChatError::Timeout) = error {
-            return Self::Transport(HttpError::Timeout);
-        }
-        if let ChatMcpError::Completion(ChatError::Encode { source })
-        | ChatMcpError::Record(source) = error
-        {
-            return Self::Encode(source);
-        }
-        Self::Local(io::Error::other(error))
     }
 }
 
