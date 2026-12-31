@@ -45,7 +45,6 @@ use crate::server::chat_setup::vertex_embedding::credential_parts;
 use crate::state::shared::Shared;
 use betterlite_provider::vertex_service_dispatch::files::{FileOperation, file_deployment};
 use betterlite_vertex::token_cache::CredentialCache;
-use std::collections::BTreeMap;
 
 pub(crate) mod catalog;
 
@@ -53,18 +52,17 @@ pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn state(config: &Config, live: &Arc<Shared>, redact: Arc<Redactor>) -> ProductionState {
-    let catalog = Some(Arc::new(ConfigCatalog {
-        config: Arc::new(config.clone()),
-        metadata: false,
-        shared: Arc::clone(live),
-    }));
     FileReadState {
         pre_call: Arc::new(PreCallStep::<ReadKey>::standalone(
             PreCallSettings::default(),
             redact,
         )),
         sdk: Arc::new(server_sdk(config, live)),
-        catalog,
+        catalog: Some(Arc::new(ConfigCatalog {
+            config: Arc::new(config.clone()),
+            metadata: false,
+            shared: Arc::clone(live),
+        })),
         grants: Arc::new(ConfigGrants {
             max_recurse_depth: config.sections.database_reencryption.max_recurse_depth,
         }),
@@ -86,7 +84,6 @@ pub(super) fn server_sdk(config: &Config, shared: &Arc<Shared>) -> ServerSdk {
                 config: config.clone(),
                 shared: Arc::clone(shared),
                 vertex: CredentialCache::new(clock, executor),
-                environment: shared.environment.clone(),
                 files: FilesApi {
                     transport: shared.client.clone(),
                     boundaries: Uuid::new_v4,
@@ -119,7 +116,6 @@ pub(super) enum ServerReadError {
 
 pub(super) struct ServerReadDispatch {
     pub(super) vertex: CredentialCache,
-    environment: BTreeMap<String, String>,
     config: Config,
     shared: Arc<Shared>,
     files: FilesApi<ProxiedClient>,
@@ -170,7 +166,8 @@ impl FileReadDispatch for ServerReadDispatch {
             {
                 let mut pins = read.trusted.cloned().unwrap_or_default();
                 file_pins(&self.shared, &mut pins)?;
-                let mut entry = file_deployment(&self.config, &self.environment, Some(&pins), None)
+                let env = &self.shared.environment;
+                let mut entry = file_deployment(&self.config, env, Some(&pins), None)
                     .map_err(AdapterError::from)?;
                 entry.storage.api_key = pins.values.get("api_key").cloned().or(read.api_key);
                 entry.storage.headers = read.headers;
@@ -211,11 +208,16 @@ impl ServerReadDispatch {
                 self.files.retrieve_file(&client, file_id).await?,
             ))),
             ReadOperation::List { purpose } => {
-                let query = FileQuery {
-                    purpose: purpose.map(str::to_owned),
-                };
-                let page = self.files.list_files(&client, &query).await?;
-                Ok(ReadAnswer::Listing(FileListing::Page(Box::new(page))))
+                Ok(ReadAnswer::Listing(FileListing::Page(Box::new(
+                    self.files
+                        .list_files(
+                            &client,
+                            &FileQuery {
+                                purpose: purpose.map(str::to_owned),
+                            },
+                        )
+                        .await?,
+                ))))
             }
         }
     }
