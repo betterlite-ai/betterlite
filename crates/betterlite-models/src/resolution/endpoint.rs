@@ -1,9 +1,7 @@
-use std::collections::BTreeMap;
-
 use secrecy::SecretString;
 
 use crate::identity::endpoint::endpoint_matches_api_base;
-use crate::provider_defaults_a::environment::first_set;
+use crate::provider_defaults_a::environment::{EnvironmentLookup, first_set};
 
 use super::{ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest};
 use table::{ENDPOINTS, ENV_BRANCHES, EXPLICIT_BRANCHES, EndpointProvider, HTTPS_ONLY_BRANCHES};
@@ -16,11 +14,14 @@ pub(super) struct EndpointMatch {
 }
 
 // Ports get_llm_provider lines 260-409: the first matching registered endpoint decides the provider.
-pub(super) fn resolve(
+pub(super) fn resolve<E>(
     api_base: &str,
     request: &ResolutionRequest<'_>,
-    context: &ResolutionContext<'_>,
-) -> Result<Option<EndpointMatch>, ResolutionError> {
+    context: &ResolutionContext<'_, E>,
+) -> Result<Option<EndpointMatch>, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     let Some(endpoint) = ENDPOINTS
         .iter()
         .copied()
@@ -50,12 +51,15 @@ pub(super) fn resolve(
     })
 }
 
-fn known_branch(
+fn known_branch<E>(
     endpoint: &str,
     api_base: &str,
     request: &ResolutionRequest<'_>,
-    environment: &BTreeMap<String, String>,
-) -> Option<(EndpointProvider, Option<SecretString>)> {
+    environment: &E,
+) -> Option<(EndpointProvider, Option<SecretString>)>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     if let Some((_, provider, names)) = ENV_BRANCHES.iter().find(|(name, ..)| *name == endpoint) {
         let api_key = first_set(environment, names).map(SecretString::from);
         return Some((*provider, api_key));

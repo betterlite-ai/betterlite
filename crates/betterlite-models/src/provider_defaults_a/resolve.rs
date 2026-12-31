@@ -21,7 +21,7 @@ pub fn resolve_provider_defaults<E>(
     policies: &ProviderPolicies,
 ) -> Result<ResolvedProvider, ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let provider = request.provider;
     if let DefaultsProvider::Known(id) = provider
@@ -54,7 +54,7 @@ fn resolve_known<E>(
     policies: &ProviderPolicies,
 ) -> Result<ResolvedProvider, ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     if let Some(defaults) = special_defaults(id) {
         return resolve_special(id, request, defaults, env, policies);
@@ -95,7 +95,7 @@ fn resolve_special<E>(
     policies: &ProviderPolicies,
 ) -> Result<ResolvedProvider, ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     match defaults {
         SpecialDefaults::PassThrough => Ok(ResolvedProvider {
@@ -119,7 +119,7 @@ fn registry_defaults<E>(
     env: &E,
 ) -> ResolvedProvider
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let api_key = request
         .api_key

@@ -15,7 +15,7 @@ pub(crate) fn simple_defaults<E>(
     env: &E,
 ) -> (Option<String>, Option<String>)
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let base = api_base
         .map(ToOwned::to_owned)
@@ -32,7 +32,7 @@ pub(crate) fn resolve_key<E>(
     env: &E,
 ) -> Option<String>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     explicit
         .map(ToOwned::to_owned)

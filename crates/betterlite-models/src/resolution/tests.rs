@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
@@ -12,6 +12,7 @@ use super::{
 use crate::catalog::{ModelCatalog, UnknownFields};
 use crate::identity::provider_id::ProviderId;
 use crate::json_provider_registry::JSONProviderRegistry;
+use crate::provider_defaults_a::environment::EnvironmentLookup;
 use crate::provider_defaults_a::policies::ProviderPolicies;
 use crate::provider_defaults_b::globals::GlobalCredentials;
 use crate::source::{CatalogSnapshot, CatalogStore};
@@ -75,12 +76,80 @@ fn test_custom_providers() -> BTreeSet<String> {
     BTreeSet::from(["my-provider".to_owned()])
 }
 
-fn context<'context>(
+#[derive(Default)]
+struct Recording {
+    asked: Mutex<Vec<String>>,
+    values: BTreeMap<String, String>,
+}
+
+impl EnvironmentLookup for Recording {
+    fn lookup(&self, name: &str) -> Option<String> {
+        self.asked.lock().unwrap().push(name.to_owned());
+        self.values.get(name).cloned()
+    }
+}
+
+#[rstest]
+#[case::groq("groq/m", None, "GROQ_API_KEY", &["GROQ_API_BASE", "GROQ_API_KEY"])]
+#[case::groq_endpoint("m", Some("https://api.groq.com/openai/v1"), "GROQ_API_KEY", &["GROQ_API_KEY"])]
+#[case::perplexity_fallback("perplexity/m", None, "PERPLEXITY_API_KEY",
+    &["PERPLEXITY_API_BASE", "PERPLEXITYAI_API_KEY", "PERPLEXITY_API_KEY"])]
+#[case::perplexity_first("perplexity/m", None, "PERPLEXITYAI_API_KEY",
+    &["PERPLEXITY_API_BASE", "PERPLEXITYAI_API_KEY"])]
+#[case::mistral("mistral/m", None, "MISTRAL_API_KEY",
+    &["MISTRAL_AZURE_API_BASE", "MISTRAL_AZURE_API_KEY", "MISTRAL_API_KEY"])]
+#[case::registry("m", Some("https://api.publicai.co/v1"), "PUBLICAI_API_KEY", &["PUBLICAI_API_KEY"])]
+fn lookup_provider_names(
+    #[case] model: &str,
+    #[case] base: Option<&str>,
+    #[case] name: &str,
+    #[case] expected: &[&str],
+) {
+    let mut reader = Recording::default();
+    reader.values.insert(name.to_owned(), "answer".to_owned());
+    let catalog = test_catalog();
+    let names = BTreeSet::new();
+    let environment: &dyn EnvironmentLookup = &reader;
+    let inputs = context(&catalog, &names, &names, environment);
+    let resolved = resolve(&bare(model, base), &inputs).unwrap();
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "answer");
+    assert_eq!(reader.asked.into_inner().unwrap(), expected);
+}
+
+#[test]
+fn lookup_explicit_key_skips_the_provider_key() {
+    let mut reader = Recording::default();
+    reader.values.insert(
+        "GROQ_API_BASE".to_owned(),
+        "https://provider.test/v1".to_owned(),
+    );
+    let catalog = test_catalog();
+    let names = BTreeSet::new();
+    let environment: &dyn EnvironmentLookup = &reader;
+    let inputs = context(&catalog, &names, &names, environment);
+    let key = SecretString::from("given");
+    let request = ResolutionRequest {
+        api_key: Some(&key),
+        ..bare("groq/m", None)
+    };
+    let resolved = resolve(&request, &inputs).unwrap();
+    assert_eq!(
+        resolved.api_base.as_deref(),
+        Some("https://provider.test/v1")
+    );
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "given");
+    assert_eq!(reader.asked.into_inner().unwrap(), ["GROQ_API_BASE"]);
+}
+
+fn context<'context, E>(
     catalog: &'context ModelCatalog,
     known: &'context BTreeSet<String>,
     custom: &'context BTreeSet<String>,
-    environment: &'context BTreeMap<String, String>,
-) -> ResolutionContext<'context> {
+    environment: &'context E,
+) -> ResolutionContext<'context, E>
+where
+    E: ?Sized,
+{
     ResolutionContext {
         catalog,
         known_model_names: known,

@@ -17,7 +17,7 @@ fn resolve_simple<E>(
     env: &E,
 ) -> (Option<String>, Option<String>)
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let base = api_base
         .map(ToOwned::to_owned)
@@ -36,7 +36,7 @@ pub fn resolve_provider_defaults<E>(
     env: &E,
 ) -> Result<ResolvedProvider, ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let provider = request.provider;
     let base_in = request.api_base.as_deref();

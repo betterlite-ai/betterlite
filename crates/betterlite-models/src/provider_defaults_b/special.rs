@@ -5,7 +5,7 @@ use crate::provider_defaults_b::globals::GlobalCredentials;
 
 fn chain<E>(explicit: Option<&str>, global: Option<&str>, env_var: &str, env: &E) -> Option<String>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     explicit
         .map(ToOwned::to_owned)
@@ -83,7 +83,7 @@ pub fn resolve_special<E>(
     env: &E,
 ) -> (Option<String>, Option<String>)
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let base = Some(
         chain(api_base, None, defaults.base_env_var, env)
@@ -127,7 +127,7 @@ pub fn resolve_ragflow<E>(
     env: &E,
 ) -> Result<(String, Option<String>, Option<String>), ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let rewritten = format!("ragflow/{model}");
     validate_ragflow_model(&rewritten)?;

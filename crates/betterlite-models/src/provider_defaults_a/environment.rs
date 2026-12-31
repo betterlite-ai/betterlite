@@ -16,7 +16,7 @@ impl EnvironmentLookup for BTreeMap<String, String> {
 // An empty env var counts as unset, as docs/compatibility.md says for every environment value.
 pub(crate) fn first_set<E>(env: &E, names: &[&str]) -> Option<String>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     names
         .iter()

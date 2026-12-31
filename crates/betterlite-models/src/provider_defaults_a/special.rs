@@ -114,7 +114,7 @@ pub(crate) fn guarded<E>(
     env: &E,
 ) -> Result<ResolvedProvider, ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let (api_base, trusted) = guarded_base(&request, defaults, env)?;
     let key_env: &[&str] = if trusted { defaults.key.env } else { &[] };
@@ -137,7 +137,7 @@ fn guarded_base<E>(
     env: &E,
 ) -> Result<(Option<String>, bool), ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     match &defaults.base {
         BasePolicy::Defaulted {
@@ -222,7 +222,7 @@ pub(crate) fn ai21<E>(
     env: &E,
 ) -> ResolvedProvider
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let applies = provider == ProviderId::Ai21Chat
         || (provider == ProviderId::Ai21 && models.ai21_chat.contains(&request.model));

@@ -27,7 +27,7 @@ pub(crate) fn azure_ai<E>(
     env: &E,
 ) -> Result<ResolvedProvider, ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let api_key = request
         .api_key
