@@ -1,7 +1,5 @@
-use std::collections::BTreeMap;
-
 use betterlite_openai::watsonx_auth::WatsonxAuth;
-use betterlite_openai::watsonx_auth::environment::{self as names, WatsonxEnvironment};
+use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -13,26 +11,49 @@ use crate::watsonx_rerank::WatsonxRerankConfig;
 use super::context::{ChatContext, ReplacedCall, handler_call};
 use super::error::EnterpriseError;
 
-#[rustfmt::skip]
-const NAMES: [&str; 20] = [
-    names::WATSONX_IAM_URL, names::WX_API_KEY, names::WATSONX_API_KEY, names::WATSONX_APIKEY,
-    names::WATSONX_ZENAPIKEY, names::WATSONX_TOKEN, names::WATSONX_API_BASE, names::WATSONX_URL,
-    names::WX_URL, names::WML_URL, names::WATSONX_PROJECT_ID, names::WX_PROJECT_ID,
-    names::PROJECT_ID, names::WATSONX_REGION, names::WX_REGION, names::REGION,
-    names::WATSONX_DEPLOYMENT_SPACE_ID, names::WATSONX_SPACE_ID, names::WX_SPACE_ID, names::SPACE_ID,
-];
-
 // every name B5970's WatsonxEnvironment carries, read when the call runs
 pub async fn environment(
     source: &EnvironmentSource<'_>,
 ) -> Result<WatsonxEnvironment, EnterpriseError> {
-    let mut values = BTreeMap::new();
-    for name in NAMES {
-        if let Some(value) = source.text(name).await? {
-            values.insert(name.to_owned(), value);
-        }
-    }
-    Ok(WatsonxEnvironment::from_lookup(&values))
+    let mut environment = WatsonxEnvironment {
+        watsonx_iam_url: None,
+        wx_api_key: None,
+        watsonx_api_key: None,
+        watsonx_apikey: None,
+        watsonx_zenapikey: None,
+        watsonx_token: None,
+        watsonx_api_base: None,
+        watsonx_url: source.text("WATSONX_URL").await?,
+        wx_url: source.text("WX_URL").await?,
+        wml_url: source.text("WML_URL").await?,
+        watsonx_project_id: source.text("WATSONX_PROJECT_ID").await?,
+        wx_project_id: source.text("WX_PROJECT_ID").await?,
+        project_id: source.text("PROJECT_ID").await?,
+        watsonx_region: source.text("WATSONX_REGION").await?,
+        wx_region: source.text("WX_REGION").await?,
+        region: source.text("REGION").await?,
+        watsonx_deployment_space_id: source.text("WATSONX_DEPLOYMENT_SPACE_ID").await?,
+        watsonx_space_id: source.text("WATSONX_SPACE_ID").await?,
+        wx_space_id: source.text("WX_SPACE_ID").await?,
+        space_id: source.text("SPACE_ID").await?,
+    };
+    read_credentials(source, &mut environment).await?;
+    Ok(environment)
+}
+
+// the IAM URL, the keys and the base, split off so one function holds few awaits
+async fn read_credentials(
+    source: &EnvironmentSource<'_>,
+    environment: &mut WatsonxEnvironment,
+) -> Result<(), EnterpriseError> {
+    environment.watsonx_iam_url = source.text("WATSONX_IAM_URL").await?;
+    environment.wx_api_key = source.secret("WX_API_KEY").await?;
+    environment.watsonx_api_key = source.secret("WATSONX_API_KEY").await?;
+    environment.watsonx_apikey = source.secret("WATSONX_APIKEY").await?;
+    environment.watsonx_zenapikey = source.secret("WATSONX_ZENAPIKEY").await?;
+    environment.watsonx_token = source.secret("WATSONX_TOKEN").await?;
+    environment.watsonx_api_base = source.text("WATSONX_API_BASE").await?;
+    Ok(())
 }
 
 // an absent or null value takes the next default, and an explicit text is used as given, empty included
