@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::str::Utf8Error;
 
 use thiserror::Error;
+use tokio::task::JoinError;
 
 use super::ports::{AzureOidcError, OidcHttpError};
 use crate::oidc::error::OidcError;
@@ -34,6 +35,10 @@ pub enum SecretLookupError {
     UnsupportedOidcProvider,
     #[error("OIDC secret name needs a provider and an audience")]
     MissingOidcAudience,
+    #[error("OIDC path validation task failed")]
+    PathTask(#[from] JoinError),
+    #[error("OIDC path validation task did not start")]
+    PathTaskMissing,
     #[error(transparent)]
     OidcPath(#[from] OidcError),
     #[error("OIDC request failed: {source}")]

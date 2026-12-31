@@ -663,3 +663,31 @@ async fn an_oidc_file_token_reads_on_a_current_thread_runtime() {
         Some("current-thread-token")
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn oidc_file_rejects_a_symlink_escaping_the_allowed_directory() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let allowed = root.path().join("allowed");
+    fs::create_dir(&allowed).unwrap();
+    let token = root.path().join("token");
+    fs::write(&token, "outside").unwrap();
+    let link = allowed.join("link");
+    symlink(token, &link).unwrap();
+    let env = environment(&[(
+        "LITELLM_OIDC_ALLOWED_CREDENTIAL_DIRS",
+        allowed.to_str().unwrap(),
+    )]);
+    let reference = format!("os.environ/oidc/file/{}", link.display());
+    let error = base_lookup()
+        .get_secret(&env, &reference, None)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("outside the allowed credential directories")
+    );
+}

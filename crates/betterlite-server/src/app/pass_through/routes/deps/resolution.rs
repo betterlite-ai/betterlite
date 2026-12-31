@@ -6,12 +6,13 @@ use std::time::Instant;
 use axum::body::Bytes;
 use axum::extract::Request;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_secret_managers::oidc::credential_dirs::resolve_oidc_file_path;
 use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::{
     SecretLookup,
+    oidc::validated_file_path,
     ports::{OidcHttp, OidcHttpError, OidcRequest, OidcResponse, OidcTokenCache},
 };
+use tokio::fs;
 use tokio::time::timeout;
 
 use super::writes::Writer;
@@ -93,7 +94,7 @@ fn remember(source: &OidcTokenCache, finished: &OidcTokenCache) {
     }
 }
 
-pub(super) fn check_header_files(
+pub(super) async fn check_header_files(
     request: &Request<Bytes>,
     original: &JsonValue,
     environment: &Environment,
@@ -105,20 +106,23 @@ pub(super) fn check_header_files(
         if let Some(headers) = input.headers {
             let values =
                 serde_json::to_value(headers).map_err(|_invalid| ConfigFieldError::Internal)?;
-            return check_files(&values, environment);
+            return check_files(&values, environment).await;
         }
         if request.uri().path() != root {
-            return check_files(original, environment);
+            return check_files(original, environment).await;
         }
     }
     Ok(())
 }
 
 // A FIFO or device can block read_to_string forever, even after the async deadline.
-pub(super) fn check_files(input: &JsonValue, env: &Environment) -> Result<(), ConfigFieldError> {
+pub(super) async fn check_files(
+    input: &JsonValue,
+    env: &Environment,
+) -> Result<(), ConfigFieldError> {
     if let Some(entries) = input.as_array() {
         for headers in entries.iter().filter_map(|entry| entry.get("headers")) {
-            check_files(headers, env)?;
+            Box::pin(check_files(headers, env)).await?;
         }
     }
     let Some(headers) = input.as_object() else {
@@ -130,7 +134,11 @@ pub(super) fn check_files(input: &JsonValue, env: &Environment) -> Result<(), Co
         };
         let name = reference.replace("os.environ/", "");
         let path = if let Some(file) = name.strip_prefix("oidc/file/") {
-            Some(resolve_oidc_file_path(file, env).map_err(|_invalid| ConfigFieldError::Internal)?)
+            Some(
+                validated_file_path(file, env)
+                    .await
+                    .map_err(|_invalid| ConfigFieldError::Internal)?,
+            )
         } else if let Some(key) = name.strip_prefix("oidc/env_path/") {
             env.get(key).map(PathBuf::from)
         } else if name.starts_with("oidc/azure/") {
@@ -138,7 +146,11 @@ pub(super) fn check_files(input: &JsonValue, env: &Environment) -> Result<(), Co
         } else {
             None
         };
-        if path.is_some_and(|file| !file.is_file()) {
+        if let Some(file) = path
+            && !fs::metadata(file)
+                .await
+                .is_ok_and(|metadata| metadata.is_file())
+        {
             return Err(ConfigFieldError::Internal);
         }
     }

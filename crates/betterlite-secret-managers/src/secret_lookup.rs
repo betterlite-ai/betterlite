@@ -15,7 +15,7 @@ pub mod github_response;
 pub mod live;
 pub mod manager;
 mod no_oidc;
-mod oidc;
+pub mod oidc;
 mod os_environ;
 pub mod ports;
 mod values;

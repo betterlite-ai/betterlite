@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::from_utf8;
 use std::sync::PoisonError;
 use std::time::Duration;
 
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::fs;
+use tokio::task::JoinSet;
 
 use super::SecretLookup;
 use super::SecretValue;
@@ -58,7 +59,7 @@ async fn provider_token(
         )
         .map(Some),
         "file" => {
-            let path = resolve_oidc_file_path(audience, environment)?;
+            let path = validated_file_path(audience, environment).await?;
             read_oidc_file(&path).await.map(Some)
         }
         "env" => environment_token(
@@ -238,4 +239,24 @@ fn store_token(lookup: &SecretLookup, secret_name: &str, token: &str, ttl_second
         secret_name.to_owned(),
         (SecretString::from(token), expires_at),
     );
+}
+
+// Both the file and each allowed directory follow symlinks during validation.
+pub async fn validated_file_path(
+    requested: &str,
+    environment: &BTreeMap<String, String>,
+) -> Result<PathBuf, SecretLookupError> {
+    let path = requested.to_owned();
+    let dirs = environment
+        .get_key_value("LITELLM_OIDC_ALLOWED_CREDENTIAL_DIRS")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .into_iter()
+        .collect();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || resolve_oidc_file_path(&path, &dirs));
+    tasks
+        .join_next()
+        .await
+        .ok_or(SecretLookupError::PathTaskMissing)??
+        .map_err(SecretLookupError::from)
 }

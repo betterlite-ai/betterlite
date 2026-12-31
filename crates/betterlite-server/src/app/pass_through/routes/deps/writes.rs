@@ -211,7 +211,7 @@ impl Writer {
             connected: self.database.is_some(),
         });
         resolve(self, move |secrets, environment| async move {
-            check_header_files(&request, &edit.original, &environment)?;
+            check_header_files(&request, &edit.original, &environment).await?;
             let staging = PassThroughWriteState {
                 settings: Arc::clone(&edit),
                 routes: Arc::default(),

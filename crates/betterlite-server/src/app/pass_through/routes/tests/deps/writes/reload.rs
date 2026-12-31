@@ -241,10 +241,10 @@ async fn a_completed_header_lookup_caches_its_token_for_later_writes() {
     fixture.close_async().await.unwrap();
 }
 
-async fn stalled_body(client: &mut Client, publishing: bool) -> &'static str {
+async fn edit_body(client: &mut Client, publishing: bool, endpoint: &'static str) -> &'static str {
     if publishing {
         let seed = client.transaction().await.unwrap();
-        let entries = JsonValue::Array(vec![value(OIDC_ENDPOINT)]);
+        let entries = JsonValue::Array(vec![value(endpoint)]);
         let row = BTreeMap::from([(FIELD.to_owned(), entries)]);
         seed.write_values(Section::GeneralSettings, &row)
             .await
@@ -252,7 +252,7 @@ async fn stalled_body(client: &mut Client, publishing: bool) -> &'static str {
         seed.commit().await.unwrap();
         SECOND
     } else {
-        OIDC_ENDPOINT
+        endpoint
     }
 }
 
@@ -267,7 +267,7 @@ async fn a_stalled_lookup_releases_the_row_and_drains_on_shutdown(#[case] publis
     base.lookup_wait = Duration::from_secs(2);
     let writer = Arc::new(base);
     let mut client = store.session().await.unwrap();
-    let body = stalled_body(&mut client, publishing).await;
+    let body = edit_body(&mut client, publishing, OIDC_ENDPOINT).await;
     let sent = routes(Arc::clone(&writer)).oneshot(create_request(body));
     assert!(sent.now_or_never().is_none());
     timeout(Duration::from_secs(3), started.notified())
@@ -291,8 +291,11 @@ async fn a_stalled_lookup_releases_the_row_and_drains_on_shutdown(#[case] publis
 }
 
 #[cfg(target_os = "linux")]
+#[rstest]
+#[case::editing(false)]
+#[case::publishing(true)]
 #[tokio::test]
-async fn a_pipe_cannot_hold_the_file_reader_open_during_shutdown() {
+async fn a_pipe_cannot_hold_the_file_reader_open_during_shutdown(#[case] publishing: bool) {
     use std::io::pipe;
     use std::os::fd::AsRawFd as _;
 
@@ -306,7 +309,9 @@ async fn a_pipe_cannot_hold_the_file_reader_open_during_shutdown() {
         .await
         .insert("RELAY_FILE".to_owned(), path);
     let body = r#"{"path":"/pipe","target":"http://127.0.0.1:9","headers":{"Authorization":"Bearer os.environ/oidc/env_path/RELAY_FILE"}}"#;
-    let edit = routes(Arc::clone(&writer)).oneshot(create_request(body));
+    let mut client = store.session().await.unwrap();
+    let request = edit_body(&mut client, publishing, body).await;
+    let edit = routes(Arc::clone(&writer)).oneshot(create_request(request));
     let refused = timeout(Duration::from_secs(3), edit)
         .await
         .unwrap()
@@ -314,8 +319,11 @@ async fn a_pipe_cannot_hold_the_file_reader_open_during_shutdown() {
     assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
     drained(&writer).await;
     drop(sender);
-    let client = store.session().await.unwrap();
-    assert!(client.query(STORED_SQL, &[]).await.unwrap().is_empty());
+    assert!(!served_live(&writer.state, "/pipe"));
+    assert_eq!(
+        client.query(STORED_SQL, &[]).await.unwrap().len(),
+        usize::from(publishing)
+    );
     drop(client);
     fixture.close_async().await.unwrap();
 }

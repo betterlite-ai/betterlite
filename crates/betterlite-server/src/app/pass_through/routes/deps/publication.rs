@@ -63,7 +63,7 @@ async fn install(writer: &Writer, snapshot: &Snapshot) -> Result<(), ConfigField
     };
     let (staged, visible) = resolve(writer, move |secrets, env| async move {
         let staged = SharedPassThroughRoutes::default();
-        let visible = beside_file(&input.endpoints, &files, &env)?;
+        let visible = beside_file(&input.endpoints, &files, &env).await?;
         let install = initialize(&input, &staged, &files, &secrets, &env);
         install.await.map_err(|error| {
             tracing::error!(%error, "could not install committed pass-through routes");
@@ -156,18 +156,18 @@ fn merge(
         .map_err(|_owned| ConfigFieldError::Internal)
 }
 
-fn beside_file(
+async fn beside_file(
     stored: &JsonValue,
     files: &FileEndpoints,
     env: &BTreeMap<String, String>,
 ) -> Result<JsonValue, ConfigFieldError> {
-    check_files(stored, env)?;
+    check_files(stored, env).await?;
     let mut visible = stored.as_array().cloned().unwrap_or_default();
     let count = visible.len();
     for file in &files.entries {
         let item = serde_json::to_value(file).map_err(|_invalid| ConfigFieldError::Internal)?;
         if let Some(headers) = item.get("headers") {
-            check_files(headers, env)?;
+            check_files(headers, env).await?;
         }
         if !visible
             .iter()
