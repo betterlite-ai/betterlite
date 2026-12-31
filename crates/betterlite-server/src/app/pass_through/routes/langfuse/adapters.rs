@@ -6,11 +6,13 @@ use axum::extract::Request;
 use axum::response::Response;
 use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::virtual_key_routes::caller::RouteCaller;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
-use betterlite_core::api::request_principal_metadata::PrincipalFacts;
+use betterlite_core::api::request_principal_metadata::{Metadata, PrincipalFacts};
 use betterlite_core::api::request_setup_options::callbacks::CallbackSettings;
 use betterlite_core::api::request_setup_options::error::RequestSetupOptionsError;
+use betterlite_db::identity_rows::Payload;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::user_url::error::UserUrlError;
 use betterlite_http::user_url::validate::{Resolve, UrlValidator};
@@ -75,7 +77,7 @@ pub(super) trait LoggingSettings: Send + Sync {
     fn settings(
         &self,
         principal: &PrincipalFacts,
-    ) -> Result<Option<CallbackSettings>, RequestSetupOptionsError>;
+    ) -> Result<Option<CallbackSettings>, CallbackError>;
 }
 
 pub(super) struct CallbackVarsAdapter<S> {
@@ -88,8 +90,14 @@ pub(super) enum CallbackError {
     Principal(#[source] serde_json::Error),
     #[error("invalid Langfuse callback settings")]
     Settings(#[source] RequestSetupOptionsError),
-    #[error("default_team_settings.callback_vars must be a mapping of strings")]
+    #[error("default_team_settings.callback_vars must be a mapping")]
     TeamVariables,
+    #[error("unknown default_team_settings.callback_vars field {name}")]
+    Unknown { name: String },
+    #[error("invalid type for default_team_settings.callback_vars.{name}")]
+    Type { name: String },
+    #[error("could not resolve a team callback secret")]
+    Secret(#[source] SecretLookupError),
 }
 
 // This port has no error arm. An incomplete dynamic destination makes the handler reject before reading proxy keys.
@@ -98,16 +106,28 @@ pub(super) fn incomplete_destination(error: &CallbackError) -> IndexMap<String, 
     IndexMap::from([("langfuse_host".to_owned(), SecretString::from(""))])
 }
 
+fn callback_principal(key: &UserAPIKeyAuth) -> Result<PrincipalFacts, serde_json::Error> {
+    let caller = RouteCaller::of_key(key);
+    let metadata = |payload: &Payload| {
+        serde_json::to_value(payload).and_then(serde_json::from_value::<Metadata>)
+    };
+    Ok(PrincipalFacts {
+        team_id: caller.team_id.map(str::to_owned),
+        metadata: caller
+            .metadata
+            .map(metadata)
+            .transpose()?
+            .unwrap_or_default(),
+        team_metadata: caller.team_metadata.map(metadata).transpose()?,
+        ..PrincipalFacts::default()
+    })
+}
+
 impl<S: LoggingSettings> LoggingSettingsPort for CallbackVarsAdapter<S> {
     fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
-        let resolved = serde_json::to_value(key)
-            .and_then(serde_json::from_value)
+        let resolved = callback_principal(key)
             .map_err(CallbackError::Principal)
-            .and_then(|principal| {
-                self.source
-                    .settings(&principal)
-                    .map_err(CallbackError::Settings)
-            });
+            .and_then(|principal| self.source.settings(&principal));
         let variables = match resolved {
             Ok(found) => found?.callback_vars,
             Err(error) => incomplete_destination(&error),

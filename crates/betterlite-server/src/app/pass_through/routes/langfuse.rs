@@ -30,11 +30,11 @@ fn dependencies<R: Resolve + 'static>(
     auth: Arc<dyn VertexKeyAuth>,
     resolver: R,
 ) -> LangfuseDeps {
-    let secrets = SecretAdapter {
+    let secrets = Arc::new(SecretAdapter {
         secrets: Arc::clone(&ps.secrets),
         environment: Arc::clone(&ps.environment),
-    };
-    let callbacks = CallbackVarsAdapter::from_config(&ps.config, &ps.environment);
+    });
+    let callbacks = CallbackVarsAdapter::from_config(&ps.config, Arc::clone(&secrets));
     let guard = UrlGuardAdapter::from_config(&ps.config, &ps.tls.verification, resolver);
     LangfuseDeps {
         relay: Arc::<vertex::RelayAdapter>::clone(&ps.ports.relay),
@@ -42,7 +42,7 @@ fn dependencies<R: Resolve + 'static>(
         environment: Arc::<BTreeMap<String, String>>::clone(&ps.environment),
         key_auth: Arc::new(KeyAuthAdapter { auth }),
         logging_settings: Arc::new(callbacks),
-        secrets: Arc::new(secrets),
+        secrets,
         url_guard: Arc::new(guard),
     }
 }

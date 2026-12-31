@@ -1,21 +1,28 @@
 use std::collections::{BTreeMap, HashMap};
 
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::key_context::assemble::{AssembleInput, assemble};
+use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
+use betterlite_auth::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_core::api::request_setup_options::callbacks::CallbackSettings;
-use betterlite_core::api::request_setup_options::error::RequestSetupOptionsError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::decisions::Json;
+use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
 use betterlite_server_passthrough::langfuse_passthrough::LoggingSettingsPort as _;
+use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
 use secrecy::SecretString;
+use std::sync::Arc;
 
-use super::super::super::adapters::{CallbackVarsAdapter, LoggingSettings};
+use super::super::super::adapters::{CallbackError, CallbackVarsAdapter, LoggingSettings};
+use super::super::super::callbacks::variables;
 use super::super::loaded;
+use super::{Vault, install_manager, secret_adapter};
 
 const TEAM_KEY: &str = r#"{"team_id":"blue"}"#;
 
@@ -30,7 +37,7 @@ impl LoggingSettings for FakeLogging {
     fn settings(
         &self,
         principal: &PrincipalFacts,
-    ) -> Result<Option<CallbackSettings>, RequestSetupOptionsError> {
+    ) -> Result<Option<CallbackSettings>, CallbackError> {
         assert_eq!(principal.team_id.as_deref(), Some("blue"));
         Ok(self.0.clone())
     }
@@ -96,9 +103,15 @@ litellm_settings:
 #[case::other_team(r#"{"team_id":"green"}"#, None)]
 #[case::no_identity("{}", None)]
 #[case::empty_key_list(r#"{"team_id":"blue","metadata":{"logging":[]}}"#, None)]
+#[case::naive_reset(
+    r#"{"team_id":"blue","budget_reset_at":"2026-01-02T03:04:05"}"#,
+    Some("pk-blue")
+)]
 fn callback_source_precedence(#[case] data: &str, #[case] expected: Option<&str>) {
     let env = BTreeMap::from([("BLUE_KEY".to_owned(), "pk-blue".to_owned())]);
-    let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), &env);
+    let mut secrets = secret_adapter();
+    secrets.environment = Arc::new(env);
+    let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secrets));
     let vars = adapter.callback_vars(&auth(data));
 
     assert_eq!(
@@ -126,10 +139,91 @@ fn stored_callback_credentials_are_decrypted_with_the_config_cipher() {
         values,
     )])))
     .unwrap();
-    let adapter = CallbackVarsAdapter::from_config(&config, &BTreeMap::new());
+    let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secret_adapter()));
 
     assert_eq!(
         adapter.callback_vars(&key).unwrap()["langfuse_secret_key"],
         "sk-stored"
+    );
+}
+
+struct Events;
+
+impl SuccessClock for Events {
+    fn now(&self) -> DateTime<FixedOffset> {
+        "2026-01-01T00:00:00Z".parse().unwrap()
+    }
+}
+
+impl AuthServiceSink for Events {
+    fn emit(&self, event: &AuthServiceEvent) {
+        assert!(matches!(
+            event.parent_otel_span,
+            Some(ParentOtelSpan::Opaque)
+        ));
+    }
+}
+
+#[test]
+fn opaque_span_does_not_hide_team_metadata() {
+    let fields = r#"{"team_metadata":{"callback_settings":{"callback_vars":{"langfuse_secret_key":"sk-blue"}}}}"#;
+    let input = AssembleInput {
+        user: None,
+        api_key: &SecretString::from("gateway-key"),
+        parent_otel_span: Some(ParentOtelSpan::Opaque),
+        valid_token_dict: serde_json::from_str(fields).unwrap(),
+        route: "/langfuse/api/public/projects",
+        start_time: Events.now(),
+        explicit_role: None,
+    };
+    let key = assemble(input, &Events, &Events).unwrap();
+    let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secret_adapter()));
+    assert_eq!(
+        adapter.callback_vars(&key).unwrap()["langfuse_secret_key"],
+        "sk-blue"
+    );
+}
+
+#[rstest]
+#[case::manager_only(BTreeMap::new())]
+#[case::manager_wins(BTreeMap::from([("BLUE_KEY".to_owned(), "sk-env".to_owned())]))]
+fn team_secret_uses_the_configured_manager(#[case] environment: BTreeMap<String, String>) {
+    let config = loaded(
+        "litellm_settings:
+  default_team_settings:
+    - team_id: blue
+      callback_vars: {langfuse_secret_key: BLUE_KEY}",
+    );
+    let mut secrets = secret_adapter();
+    secrets.environment = Arc::new(environment);
+    install_manager(&secrets.secrets, Arc::new(Vault("BLUE_KEY")));
+    let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secrets));
+    let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
+    assert_eq!(vars["langfuse_secret_key"], "pk-managed");
+}
+
+#[test]
+fn unknown_callback_fields_are_named_even_for_null() {
+    let vars = ConfigObject::from([("unsupported".to_owned(), ConfigValue::Null)]);
+    let error = variables(&vars, false).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unknown default_team_settings.callback_vars field unsupported"
+    );
+}
+
+#[test]
+fn failed_team_secret_cannot_be_forwarded_as_a_literal() {
+    let config = loaded(
+        "litellm_settings:
+  default_team_settings:
+    - team_id: blue
+      callback_vars: {langfuse_secret_key: oidc/circleci/project}",
+    );
+    let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secret_adapter()));
+    let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
+    assert_eq!(
+        vars,
+        HashMap::from([("langfuse_host".to_owned(), String::new())])
     );
 }

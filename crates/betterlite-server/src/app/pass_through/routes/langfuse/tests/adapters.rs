@@ -158,27 +158,31 @@ fn secret_adapter_keeps_the_lookup_error() {
     assert!(matches!(failure, SecretLookupError::CircleCiTokenMissing));
 }
 
-struct Vault;
+struct Vault(&'static str);
 
 impl SyncSecretReader for Vault {
     fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        assert_eq!(secret_name, "LANGFUSE_PUBLIC_KEY");
+        assert_eq!(secret_name, self.0);
         Some(SecretString::from("pk-managed"))
     }
 }
 
-#[test]
-fn configured_manager_precedes_the_environment() {
-    let adapter = secret_adapter();
+fn install_manager(lookup: &SecretLookup, reader: Arc<dyn SyncSecretReader>) {
     let manager = ManagerState {
-        client: SecretManagerClient::Vault(Arc::new(Vault)),
+        client: SecretManagerClient::Vault(reader),
         settings: Some(SecretManagerSettings::default()),
         system: Some(KeyManagementSystem::HashicorpVault),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
         writer: None,
     };
-    *adapter.secrets.manager.write().unwrap() = Some(Arc::new(manager));
+    *lookup.manager.write().unwrap() = Some(Arc::new(manager));
+}
+
+#[test]
+fn configured_manager_precedes_the_environment() {
+    let adapter = secret_adapter();
+    install_manager(&adapter.secrets, Arc::new(Vault("LANGFUSE_PUBLIC_KEY")));
     let value = adapter.get_secret("LANGFUSE_PUBLIC_KEY").unwrap();
     assert_eq!(value.as_deref(), Some("pk-managed"));
 }

@@ -164,3 +164,43 @@ async fn mounted_policy_controls_dynamic_hosts(
     let reply = app.oneshot(sdk_request()).await.unwrap();
     assert_eq!(reply.status(), status);
 }
+
+#[rstest]
+#[case::typed(
+    "turn_off_message_logging: true\n        langfuse_prompt_version: 42",
+    StatusCode::OK
+)]
+#[case::sampling(
+    "langsmith_sampling_rate: 0.3\n        arize_error_sampling_rate: 1\n        arize_success_sampling_rate: 0",
+    StatusCode::OK
+)]
+#[case::disabled("litellm_disabled_callbacks: [s3, gcs]", StatusCode::OK)]
+#[case::unknown("unexpected: 5", StatusCode::BAD_REQUEST)]
+#[case::bad_version("langfuse_prompt_version: 0.5", StatusCode::BAD_REQUEST)]
+#[case::bad_list("litellm_disabled_callbacks: [3]", StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn typed_team_variables_keep_credentials(#[case] fields: &str, #[case] status: StatusCode) {
+    let extra = format!("        {fields}\n  user_url_validation: false");
+    let ps = state(&extra, HOST_TARGET, None);
+    let auth = Arc::new(Auth(TEAM));
+    let resolver = FixedResolver {
+        address: PRIVATE_ADDRESS,
+    };
+    let app = langfuse_router(dependencies(&ps, auth, resolver));
+    assert_eq!(app.oneshot(sdk_request()).await.unwrap().status(), status);
+}
+
+#[tokio::test]
+async fn unknown_number_cannot_select_proxy_credentials() {
+    let extra = "    - team_id: red\n      callback_vars: {unknown_number: 1}";
+    let ps = state(extra, PROXY_TARGET, None);
+    let auth = Arc::new(Auth(r#"{"team_id":"red"}"#));
+    let resolver = FixedResolver {
+        address: PRIVATE_ADDRESS,
+    };
+    let app = langfuse_router(dependencies(&ps, auth, resolver));
+    assert_eq!(
+        app.oneshot(sdk_request()).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+}
