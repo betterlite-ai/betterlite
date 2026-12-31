@@ -1,4 +1,3 @@
-use std::fmt::Display;
 use std::sync::Arc;
 
 use axum::http::request::Parts;
@@ -6,8 +5,13 @@ use betterlite_core::agents::json::AgentJson;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::utf8_text::decode_replacing_invalid;
-use betterlite_proxy::agent_endpoints::a2a_stream::error::{StreamError, StreamFailure};
-use betterlite_proxy::agent_endpoints::a2a_stream::ports::{HookedStream, JsonStream, StreamHooks};
+use betterlite_proxy::agent_endpoints::a2a_stream::error::{
+    MessageError, StreamError, StreamFailure,
+};
+use betterlite_proxy::agent_endpoints::a2a_stream::ports::{
+    HookedStream, JsonStream, MessageStream, StreamHooks, StreamOpen, UpstreamAgentStream,
+};
+use betterlite_redact::secret::Redactor;
 use betterlite_server_base::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 use betterlite_server_management::shared_stream::call::{SharedCall, SharedSource, StreamAbort};
 use betterlite_server_management::shared_stream::framing::ChunkFraming;
@@ -17,7 +21,28 @@ use betterlite_server_management::sse_data_generator::types::{
     StreamHooks as GeneratorHooks,
 };
 use bytes::Bytes;
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, TryStreamExt as _};
+
+pub struct FramedMessages<Source> {
+    pub source: Source,
+    pub redactor: Arc<Redactor>,
+}
+
+impl<Source: MessageStream> UpstreamAgentStream for FramedMessages<Source> {
+    fn stream(&self, open: StreamOpen) -> JsonStream {
+        let redactor = Arc::clone(&self.redactor);
+        self.source
+            .messages(open)
+            .map_err(move |error| match error {
+                MessageError::Agent(call) => StreamError::Agent(call),
+                // The generator logs failures before its own redaction pass. Only the public frame can cross this boundary.
+                MessageError::Bridge(bridge) => StreamError::Framed(StreamFailure::Failed {
+                    message: redactor.redact_internal_details(&bridge.to_string()),
+                }),
+            })
+            .boxed()
+    }
+}
 
 // One A2A stream's side of async_streaming_data_generator: B4789's serve() takes no request, so this holds it
 pub struct A2aStreamHooks<Key, H> {
@@ -106,16 +131,17 @@ fn stream_item(event: Result<AgentJson, StreamError>) -> Result<StreamItem, Gene
                     hidden: JsonObject::new(),
                 })
             })
-            .map_err(|source| other_failure(&source)),
+            .map_err(|source| other_failure(source.to_string())),
         Ok(AgentJson::String(text)) => Ok(StreamItem::Text(text)),
         Ok(value) => Ok(StreamItem::Bytes(Bytes::from(value.to_string()))),
-        Err(error) => Err(other_failure(&error)),
+        Err(StreamError::Framed(StreamFailure::Failed { message })) => Err(other_failure(message)),
+        Err(error) => Err(other_failure(error.to_string())),
     }
 }
 
-fn other_failure(error: &dyn Display) -> GeneratorFailure {
+fn other_failure(message: String) -> GeneratorFailure {
     GeneratorFailure {
-        message: error.to_string(),
+        message,
         error_type: FailureType::Missing,
         param: FailureParam::Missing,
         status_code: None,

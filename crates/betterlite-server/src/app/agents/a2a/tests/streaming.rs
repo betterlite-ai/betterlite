@@ -1,16 +1,29 @@
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::fs::read_to_string;
 use std::str::from_utf8;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use betterlite_a2a::completion_bridge::dispatch::BridgeError;
+use betterlite_a2a::pydantic_ai_handler::HandlerError;
+use betterlite_a2a::pydantic_ai_provider::ProviderError;
 use betterlite_a2a::streaming_iterator::DEFAULT_MAX_RETAINED_BYTES;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_proxy::agent_endpoints::a2a_stream::error::{
+    MessageError, StreamAbort, StreamError, StreamFailure,
+};
+use betterlite_proxy::agent_endpoints::a2a_stream::ports::{
+    JsonStream, MessageStream, StreamOpen, UpstreamAgentStream as _,
+};
+use betterlite_server_mcp::agent_endpoints::a2a_routes::stream_hooks::FramedMessages;
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use rstest::rstest;
@@ -23,6 +36,7 @@ use super::{
     keyed_state, route_state, routes, state_for, state_in, with_key_auth,
 };
 use crate::app::agents::a2a::events::check_history;
+use crate::app::agents::a2a_ports::error::A2aProviderError;
 use crate::app::inference::shared_stream_ports::stream_ptu;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback, RequestHooks,
@@ -66,6 +80,30 @@ impl ProxyCallback for Callback {
     fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
         None
     }
+}
+
+#[rstest]
+#[case::configured("2.5", Some(Duration::from_millis(2500)))]
+#[case::disabled("0", None)]
+#[tokio::test]
+async fn route_state_uses_the_configured_ping_interval(
+    #[case] seconds: &str,
+    #[case] expected: Option<Duration>,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "litellm_settings:\n  sse_keepalive_ping_interval_seconds: {seconds}\n"
+    ))
+    .unwrap();
+    let built = route_state(&state_for(&config)).unwrap();
+    let interval = built
+        .keepalive_seconds
+        .map(Duration::try_from_secs_f64)
+        .transpose()
+        .unwrap();
+    assert_eq!(interval, expected);
 }
 
 #[rstest]
@@ -155,6 +193,85 @@ async fn disabled_cost_injection_does_not_read_secrets() {
     let _locked = state.shared.live_secrets.environment.lock().await;
     built.generator.hooks.prepare().now_or_never().unwrap();
     assert!(built.generator.cost.is_none());
+}
+
+#[tokio::test]
+async fn mounted_stream_retains_the_pydantic_provider_error() {
+    let built = route_state(&keyed_state()).unwrap();
+    let open = StreamOpen {
+        request_id: json("42"),
+        params: serde_json::from_str(PARAMS).unwrap(),
+        api_base: None,
+        litellm_params: Some(
+            serde_json::from_str(r#"{"custom_llm_provider":"pydantic_ai_agents"}"#).unwrap(),
+        ),
+        agent_id: Some("bridge".to_owned()),
+        metadata: None,
+        proxy_server_request: None,
+        agent_extra_headers: None,
+    };
+    let mut messages = built.upstream.source.messages(open);
+    let failure = messages.next().await.unwrap().unwrap_err();
+    let MessageError::Bridge(bridge) = &failure else {
+        panic!("the Pydantic AI provider needs an API base");
+    };
+    let BridgeError::Provider(A2aProviderError::PydanticAI(provider)) = bridge else {
+        panic!("the failure must identify the provider");
+    };
+    assert!(matches!(
+        **provider,
+        ProviderError::Handler(HandlerError::ApiBaseRequired)
+    ));
+    assert!(
+        failure
+            .source()
+            .unwrap()
+            .source()
+            .unwrap()
+            .is::<A2aProviderError>()
+    );
+    assert!(messages.next().await.is_none());
+}
+
+struct FailedBridge;
+
+impl MessageStream for FailedBridge {
+    type Bridge = StreamAbort;
+
+    fn messages(&self, _open: StreamOpen) -> JsonStream<MessageError<Self::Bridge>> {
+        let failed = StreamAbort {
+            message: "provider failed Traceback (most recent call last): private details"
+                .to_owned(),
+        };
+        stream::iter([Err(MessageError::Bridge(failed))]).boxed()
+    }
+}
+
+#[tokio::test]
+async fn bridge_framing_redacts_before_the_generator_logs_the_failure() {
+    let state = keyed_state();
+    let upstream = FramedMessages {
+        source: FailedBridge,
+        redactor: Arc::clone(&state.redactor),
+    };
+    let open = StreamOpen {
+        request_id: json("1"),
+        params: serde_json::from_str(PARAMS).unwrap(),
+        api_base: None,
+        litellm_params: None,
+        agent_id: None,
+        metadata: None,
+        proxy_server_request: None,
+        agent_extra_headers: None,
+    };
+    let mut frames = upstream.stream(open);
+    let StreamError::Framed(StreamFailure::Failed { message }) =
+        frames.next().await.unwrap().unwrap_err()
+    else {
+        panic!("raised errors must stay on the generator's failure path");
+    };
+    assert_eq!(message, "provider failed");
+    assert!(frames.next().await.is_none());
 }
 
 #[tokio::test]

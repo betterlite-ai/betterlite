@@ -4,6 +4,7 @@ use betterlite_config::tls::{Verification, VerifySetting};
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_server_base::custom_url::CustomUrls;
 use betterlite_server_base::keepalive_interval::coerce_keepalive_interval;
+use betterlite_server_mcp::agent_endpoints::a2a_routes::stream_hooks::FramedMessages;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::{A2aRouteState, A2aServices};
 
 use super::error::A2aStateError;
@@ -24,7 +25,7 @@ use crate::state::shared::Shared;
 pub(crate) struct ServerA2a;
 
 impl A2aServices for ServerA2a {
-    type Upstream = A2aUpstream;
+    type Upstream = FramedMessages<A2aUpstream>;
     type App = DatabricksAppAuth;
     type Hop = EntraHopAuth;
     type Hooks = PerStreamHooks;
@@ -35,7 +36,6 @@ pub(crate) fn route_state(
     state: &Arc<ServerState>,
 ) -> Result<A2aRouteState<ServerA2a>, A2aStateError> {
     let shared = &state.shared;
-    let sections = &state.config.sections;
     let services = &state.jwt_team_authorization.agents;
     let runtime = Arc::new(a2a_runtime(state)?);
     let logging = Arc::new(A2aLogging {
@@ -43,10 +43,6 @@ pub(crate) fn route_state(
     });
     let (app_auth, hop_auth) = backend_auth(shared)?;
     let generator = route_stream_generator(state, &runtime.counter);
-    let keepalive = &sections
-        .assistant_keepalive
-        // ast-grep-ignore: no-long-names - the field keeps the name of LiteLLM's litellm_settings key, declared in betterlite-config
-        .sse_keepalive_ping_interval_seconds;
     Ok(A2aRouteState {
         agents: Arc::new(services.access_groups.clone()),
         access: Arc::new(A2aAccess {
@@ -59,20 +55,32 @@ pub(crate) fn route_state(
             runtime: Arc::clone(&runtime),
         }),
         client: shared.http.clone(),
-        upstream: A2aUpstream { runtime },
+        upstream: FramedMessages {
+            source: A2aUpstream { runtime },
+            redactor: Arc::clone(&state.redactor),
+        },
         app_auth,
         hop_auth,
         custom_urls: CustomUrls {
-            proxy_base_url: sections.proxy_base_url.proxy_base_url.clone(),
+            proxy_base_url: state.config.sections.proxy_base_url.proxy_base_url.clone(),
         },
         success: Arc::<A2aLogging>::clone(&logging),
         failure: logging,
         generator: Arc::new(generator),
         push_urls: push_urls(state),
         version: env!("CARGO_PKG_VERSION").to_owned(),
-        keepalive_seconds: coerce_keepalive_interval(keepalive.as_ref())
-            .map(|interval| interval.as_secs_f64()),
+        keepalive_seconds: keepalive_seconds(state),
     })
+}
+
+fn keepalive_seconds(state: &ServerState) -> Option<f64> {
+    let keepalive = &state
+        .config
+        .sections
+        .assistant_keepalive
+        // ast-grep-ignore: no-long-names - the field keeps the name of LiteLLM's litellm_settings key, declared in betterlite-config
+        .sse_keepalive_ping_interval_seconds;
+    coerce_keepalive_interval(keepalive.as_ref()).map(|interval| interval.as_secs_f64())
 }
 
 // B141's adapters: the Databricks app OAuth token cache is the process's one, shared by every A2A call

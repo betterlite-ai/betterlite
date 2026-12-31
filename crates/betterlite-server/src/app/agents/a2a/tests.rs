@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::error::Error as _;
 use std::future::{Future, pending, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,7 +16,7 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use betterlite_a2a::agentcore_transform::{AgentCoreError, TransformError};
 use betterlite_a2a::completion_bridge::EventSource as _;
-use betterlite_a2a::completion_bridge::dispatch::BridgeError;
+use betterlite_a2a::completion_bridge::dispatch::{BridgeError, CompletionError};
 use betterlite_a2a::send::error::{SendCallError, SendEntryError};
 use betterlite_a2a::streaming_iterator::{StreamSuccessCall, StreamSuccessDispatch as _};
 use betterlite_a2a::watsonx_credentials::token_cache::TokenStore as _;
@@ -33,7 +34,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_proxy::agent_endpoints::a2a_stream::error::StreamError;
+use betterlite_proxy::agent_endpoints::a2a_stream::error::{MessageError, StreamError};
 use betterlite_proxy::agent_endpoints::a2a_stream::ports::{StreamOpen, UpstreamAgentStream as _};
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
@@ -65,9 +66,9 @@ use super::reservation::hold_for_stream;
 use super::runtime::a2a_runtime;
 use super::send::{A2aSend, EntryError, port_failure};
 use super::state::{ServerA2a, route_state};
-use super::stream::{A2aUpstream, raised, stream_call};
+use super::stream::{raised, stream_call};
 use super::{routes, routes_with_budget};
-use crate::app::agents::a2a_ports::error::A2aProviderError;
+use crate::app::agents::a2a_ports::error::{A2aCompletionError, A2aProviderError};
 use crate::app::agents::mount;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
 use crate::app::agents::services::tests::{Groups, access_reads};
@@ -601,9 +602,7 @@ async fn send_without_an_agent_url_fails_by_name() {
 #[tokio::test]
 async fn upstream_stream_without_an_agent_url_yields_one_error() {
     let state = state_for(&empty_config());
-    let upstream = A2aUpstream {
-        runtime: Arc::new(a2a_runtime(&state).unwrap()),
-    };
+    let upstream = route_state(&state).unwrap().upstream;
     let open = StreamOpen {
         request_id: json(r#""req-4""#),
         params: serde_json::from_str(PARAMS).unwrap(),
@@ -715,10 +714,42 @@ async fn push_urls_follow_the_allowed_hosts(#[case] yaml: &str, #[case] allowed:
     "the A2A provider config failed"
 )]
 fn stream_failures_are_raised_with_their_text(#[case] error: EntryError, #[case] text: &str) {
-    let StreamError::Agent(failed) = raised(error) else {
-        panic!("a stream failure travels as StreamError::Agent");
-    };
+    let failed = raised(error);
     assert_eq!(failed.to_string(), text);
+}
+
+#[test]
+fn a_bridge_stream_error_keeps_the_provider_cause_until_framing() {
+    let error = SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::Delivery));
+    let issue = raised(error);
+    let MessageError::Bridge(bridge) = &issue else {
+        panic!("a provider failure belongs to the bridge");
+    };
+    let cause = issue.source().unwrap();
+    assert!(matches!(
+        cause.downcast_ref::<BridgeError<A2aCompletionError, A2aProviderError>>(),
+        Some(BridgeError::Provider(A2aProviderError::Delivery))
+    ));
+    assert_eq!(cause.to_string(), bridge.to_string());
+    assert!(matches!(
+        cause.source().unwrap().downcast_ref::<A2aProviderError>(),
+        Some(A2aProviderError::Delivery)
+    ));
+}
+
+#[test]
+fn a_completion_failure_keeps_the_rejected_response_shape() {
+    let failure = CompletionError::Completion(A2aCompletionError::Unexpected);
+    let issue = raised(SendEntryError::Bridge(BridgeError::Completion(failure)));
+    let bridge = issue.source().unwrap();
+    assert!(matches!(
+        bridge
+            .source()
+            .unwrap()
+            .downcast_ref::<A2aCompletionError>(),
+        Some(A2aCompletionError::Unexpected)
+    ));
+    assert_eq!(issue.to_string(), "the A2A completion call failed");
 }
 
 fn text(value: &str) -> StreamItem {

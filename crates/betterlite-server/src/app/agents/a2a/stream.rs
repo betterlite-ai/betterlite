@@ -1,37 +1,38 @@
 use std::sync::Arc;
 
 use async_stream::stream;
-use betterlite_a2a::client::retry::SendError;
-use betterlite_a2a::errors::A2AError;
-use betterlite_a2a::errors::retries::RetryCounts;
+use betterlite_a2a::completion_bridge::dispatch::BridgeError;
 use betterlite_a2a::send::asend_message_streaming;
 use betterlite_a2a::send::call::StreamCall;
 use betterlite_a2a::send::deps::StreamingDeps;
 use betterlite_a2a::send::error::{SendCallError, SendEntryError};
 use betterlite_a2a::streaming_iterator::DEFAULT_MAX_RETAINED_BYTES;
 use betterlite_logging::logging_state::correlation::{CorrelationContext, CorrelationSettings};
-use betterlite_proxy::agent_endpoints::a2a_stream::error::StreamError;
-use betterlite_proxy::agent_endpoints::a2a_stream::ports::{
-    JsonStream, StreamOpen, UpstreamAgentStream,
-};
+use betterlite_proxy::agent_endpoints::a2a_stream::error::MessageError;
+use betterlite_proxy::agent_endpoints::a2a_stream::ports::{JsonStream, MessageStream, StreamOpen};
 use futures_util::StreamExt as _;
 
 use super::runtime::A2aRuntime;
 use super::send::{EntryError, WireRequest};
+use crate::app::agents::a2a_ports::error::{A2aCompletionError, A2aProviderError};
+
+type BridgeFailure = BridgeError<A2aCompletionError, A2aProviderError>;
 
 // B4814's asend_message_streaming over the runtime built at mount; the stream owns its deps, so it connects when first polled
 pub struct A2aUpstream {
     pub runtime: Arc<A2aRuntime>,
 }
 
-impl UpstreamAgentStream for A2aUpstream {
-    fn stream(&self, open: StreamOpen) -> JsonStream {
+impl MessageStream for A2aUpstream {
+    type Bridge = BridgeFailure;
+
+    fn messages(&self, open: StreamOpen) -> JsonStream<MessageError<Self::Bridge>> {
         let runtime = Arc::clone(&self.runtime);
         stream! {
             let call = match stream_call(open) {
                 Ok(call) => call,
                 Err(error) => {
-                    yield Err(StreamError::Agent(Box::new(error)));
+                    yield Err(MessageError::Agent(Box::new(error)));
                     return;
                 }
             };
@@ -57,7 +58,7 @@ impl UpstreamAgentStream for A2aUpstream {
                         yield event.map_err(raised);
                     }
                 }
-                Err(error) => yield Err(StreamError::Agent(Box::new(error))),
+                Err(error) => yield Err(MessageError::Agent(Box::new(error))),
             }
         }
         .boxed()
@@ -105,19 +106,9 @@ pub(super) fn stream_call(open: StreamOpen) -> Result<StreamCall, SendCallError>
     })
 }
 
-// The generator frames a raised error once and runs the failure hook; only SDK call errors fit StreamError, so a bridge failure keeps its text
-pub(super) fn raised(error: EntryError) -> StreamError {
+pub(super) fn raised(error: EntryError) -> MessageError<BridgeFailure> {
     match error {
-        SendEntryError::Call(call) => StreamError::Agent(Box::new(call)),
-        SendEntryError::Bridge(bridge) => {
-            let failed = A2AError::Base {
-                message: bridge.to_string(),
-                model: None,
-                debug_info: None,
-                retries: RetryCounts::default(),
-            };
-            let send = SendError::A2A(Box::new(failed));
-            StreamError::Agent(Box::new(SendCallError::Send(send)))
-        }
+        SendEntryError::Call(call) => MessageError::Agent(Box::new(call)),
+        SendEntryError::Bridge(bridge) => MessageError::Bridge(bridge),
     }
 }

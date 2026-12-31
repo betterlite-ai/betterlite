@@ -4,6 +4,15 @@ use betterlite_http::proxy::transport_error::TransportError;
 use http::header::{InvalidHeaderName, InvalidHeaderValue};
 use thiserror::Error;
 
+// The server supplies the bridge's completion and provider types, which the proxy cannot depend on.
+#[derive(Debug, Error)]
+pub enum MessageError<Bridge> {
+    #[error("{0}")]
+    Agent(#[source] Box<SendCallError>),
+    #[error("{0}")]
+    Bridge(#[source] Bridge),
+}
+
 #[derive(Debug, Error)]
 pub enum StreamError {
     #[error("the A2A agent URL is not a valid URL")]
@@ -33,6 +42,8 @@ pub enum StreamError {
     // the UpstreamAgentStream impl reports a failed A2A send call through this; boxed since the call error is large
     #[error(transparent)]
     Agent(Box<SendCallError>),
+    #[error("{0}")]
+    Framed(#[source] StreamFailure),
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]

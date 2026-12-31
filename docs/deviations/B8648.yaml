@@ -21,7 +21,7 @@ deviations:
   - what: An A2A send waits for the success hook before queuing the spend log, but guardrail edits made only to the request's metadata during that hook do not reach the log.
     why: B8589 passes the request data to the hook and only the separate logging state to enqueue_deferred. The handler would need to pass the metadata edits through as well.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L865-L890
-  - what: When a completion bridge provider raises during message/stream, post_call_failure_hook gets an error that carries the exception's message, not the exception object.
-    why: B4789's StreamError carries only A2A SDK call errors, so the bridge failure crosses into the shared generator as an A2A error with its text.
+  - what: On a message/stream bridge failure the post-call failure hook receives the redacted public message. The SDK stream retains the typed completion or provider cause until the A2A framing adapter prepares that message.
+    why: The shared generator logs its input failure before redacting the client response. Preparing the public message at the framing boundary keeps private provider details out of both the log and the hook.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L486-L530
 kept_bugs: []
