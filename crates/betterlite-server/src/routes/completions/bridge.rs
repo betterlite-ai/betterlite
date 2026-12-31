@@ -7,6 +7,7 @@ use betterlite_core::operation::text_completion::{
     TextCompletionResult,
 };
 use betterlite_core::operation::text_stream::TextStreamAnswer;
+use betterlite_http::error::StreamReadError;
 use betterlite_models::{controls::control_options::ControlOptions, decisions::Json};
 use betterlite_openai::chat::{ChatRequest, response::ChatResponse};
 use betterlite_openai::completion_chat_bridge::answer::text_completion_response;
@@ -22,7 +23,7 @@ use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use betterlite_provider::regional_host_dispatch::gateway::{Regional, RegionalResult};
 use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
-use futures_util::stream::StreamExt as _;
+use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 
 use super::CompletionCalls;
 use super::error::chat_call_failure;
@@ -180,7 +181,7 @@ fn answered_stream(
             return Err(TextCompletionFailure::internal(MISMATCHED));
         };
     let chunks = ChatChunks {
-        bytes: frames,
+        bytes: frames.map_err(StreamReadError::from).boxed(),
         parser: SseParser::default(),
         model: model.unwrap_or_default().to_owned(),
         usage: chunk_usage,

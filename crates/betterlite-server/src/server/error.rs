@@ -1,11 +1,13 @@
+use crate::routes::completions::streaming::chunks::Origin;
 use crate::server::chat_setup::provider_call::CallError;
 use betterlite_core::operation::chat::ChatFailure;
 use std::sync::Arc;
 
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_env::EnvError;
-use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
+use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_http::error::ProviderFailure;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::DeploymentError;
@@ -114,14 +116,89 @@ pub(crate) fn stream_error_envelope(
     redactor: &Redactor,
 ) -> ErrorResponse {
     let message = reported_message(reported);
+    if let Json::Object(fields) = reported
+        && let Some(status) = fields.get("code").and_then(reported_status)
+    {
+        let failure = ProviderFailure {
+            status,
+            error_type: reported_text(fields.get("type")),
+            param: reported_text(fields.get("param")),
+            message,
+        };
+        return provider_envelope(provider, model, &failure, redactor);
+    }
+    classified(provider, model, message, None, redactor)
+}
+
+// a failed read carries no SSE frame, so the readers write the event an error frame with the same fields would map to
+pub(crate) fn failure_envelope(
+    failure: &ProviderFailure,
+    model: &str,
+    origin: &Origin,
+    fallback: Option<&Redactor>,
+) -> serde_json::Result<String> {
+    let envelope = match (origin, fallback) {
+        (Origin::Provider(provider), Some(redactor)) => {
+            provider_envelope(&provider.slug, model, failure, redactor)
+        }
+        (Origin::Bedrock, Some(redactor)) => provider_envelope("bedrock", model, failure, redactor),
+        (Origin::Provider(_) | Origin::Bedrock, None) => internal_envelope(),
+    };
+    serde_json::to_string(&envelope)
+}
+
+// the provider's status picks the class, and its type and param fill the fields that class reads from the body
+fn provider_envelope(
+    provider: &str,
+    model: &str,
+    failure: &ProviderFailure,
+    redactor: &Redactor,
+) -> ErrorResponse {
+    let body = RawExceptionBody {
+        kind: failure.error_type.clone(),
+        param: failure.param.clone(),
+        code: None,
+        message: Some(failure.message.clone()),
+        error: None,
+    };
+    let reported = Some((failure.status, body));
+    classified(provider, model, failure.message.clone(), reported, redactor)
+}
+
+// a numeric or decimal-string code is the provider's status; a symbolic one such as rate_limit_exceeded is not
+pub(crate) fn reported_status(code: &Json) -> Option<u16> {
+    match code {
+        Json::Number(number) => number.to_string().parse().ok(),
+        Json::Text(text) => text.parse().ok(),
+        Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
+    }
+}
+
+fn reported_text(field: Option<&Json>) -> Option<String> {
+    match field {
+        Some(Json::Text(text)) => Some(text.clone()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    }
+}
+
+// a message-only error keeps its old classification, so the body only travels with a status
+fn classified(
+    provider: &str,
+    model: &str,
+    message: String,
+    reported: Option<(u16, RawExceptionBody)>,
+    redactor: &Redactor,
+) -> ErrorResponse {
+    let (status_code, body) = reported.unzip();
     let raw = RawException {
         model: model.to_owned(),
         custom_llm_provider: provider.to_owned(),
         error_str: message.clone(),
-        status_code: None,
+        status_code,
         status_code_is_synthesized: false,
         message: Some(message),
-        body: None,
+        body,
         exception_type: String::new(),
     };
     let class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);

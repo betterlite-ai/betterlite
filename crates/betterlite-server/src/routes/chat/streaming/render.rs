@@ -1,6 +1,7 @@
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_foundry::model_router::is_model_router_call;
-use betterlite_http::{error::HttpError, proxy::timed_out};
+use betterlite_http::error::{ProviderFailure, StreamReadError};
+use betterlite_http::proxy::timed_out;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::stream::SseParser;
@@ -187,25 +188,37 @@ async fn stepped_caller(
     })
 }
 
+// what one upstream read gave: the events it completed, or the provider's own failure
+pub(super) enum Batch {
+    Events(Vec<Vec<u8>>),
+    Failed(Box<ProviderFailure>),
+}
+
 // A final unterminated SSE event can still carry the provider's last usage report.
 pub(super) async fn next_batch(
-    upstream: &mut BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    upstream: &mut BoxStream<'static, Result<Vec<u8>, StreamReadError>>,
     parser: &mut SseParser,
     origin: &Origin,
     usage: &Accumulator,
-) -> io::Result<Vec<Vec<u8>>> {
-    let read = upstream.next().await.transpose().map_err(timed_out);
+) -> io::Result<Batch> {
+    let read = match upstream.next().await {
+        Some(Err(StreamReadError::Provider(failure))) => return Ok(Batch::Failed(failure)),
+        Some(Err(StreamReadError::Transport(error))) => Err(timed_out(error)),
+        Some(Ok(bytes)) => Ok(Some(bytes)),
+        None => Ok(None),
+    };
     if let (Err(error), Origin::Provider(provider)) = (&read, origin)
         && usage.is_terminal_reset(&provider.slug, error)
     {
-        return Ok(vec![b"[DONE]".to_vec()]);
+        return Ok(Batch::Events(vec![b"[DONE]".to_vec()]));
     }
     if let Some(bytes) = read.map_err(io::Error::other)? {
-        return parser.push(&bytes).map_err(io::Error::other);
+        let events = parser.push(&bytes).map_err(io::Error::other)?;
+        return Ok(Batch::Events(events));
     }
     let mut last = parser.finish();
     last.push(b"[DONE]".to_vec());
-    Ok(last)
+    Ok(Batch::Events(last))
 }
 
 pub(super) async fn close(

@@ -7,7 +7,7 @@ use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::operation::chat::{
     ChatCompletionAnswer, ChatFailure, ChatResult, ChatStreamAnswer, TextCallMode,
 };
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -21,22 +21,23 @@ use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_provider::anthropic_dispatch::AnthropicResult;
 use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
+use betterlite_provider::bedrock_dispatch::{BedrockChatResult, gateway::frame_bytes};
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_provider::vertex_dispatch::VertexAiResult;
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as TextChunk;
 use betterlite_tokenizer::count::Counter;
-use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
+use futures_util::{StreamExt as _, TryStreamExt as _};
 
-use super::render::{RelayModel, close, next_batch};
+use super::render::{Batch, RelayModel, close, next_batch};
 use crate::app::inference::chat_stream::hidden_params;
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
+use crate::server::error::failure_envelope;
 use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk};
 
@@ -56,7 +57,17 @@ impl FrameSource<io::Error> for RelaySource {
 
     async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, io::Error> {
         let upstream = &mut self.upstream;
-        let events = next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await?;
+        let events = match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await?
+        {
+            Batch::Events(events) => events,
+            Batch::Failed(failure) => {
+                let redactor = Some(&self.executor.redactor);
+                let model = &self.model.requested;
+                let envelope = failure_envelope(&failure, model, &self.origin, redactor)?;
+                pending.push_back(Bytes::from(format!("data: {envelope}\n\n")));
+                return Ok(true);
+            }
+        };
         for event in events {
             if event == b"[DONE]" {
                 let tracker = &self.executor.client.tracker;
@@ -104,21 +115,13 @@ impl FrameSource<HttpError> for TextSource {
             tracing::warn!(message = %error, "the text provider stream failed");
             HttpError::Timeout
         })?;
-        pending.extend(text_frame(&chunk, &self.model, self.include_usage)?);
+        let framed = chat_chunk(&chunk, &self.model, self.include_usage).map_err(|error| {
+            tracing::warn!(message = %error, "the text chunk could not be written");
+            HttpError::Timeout
+        })?;
+        pending.extend(framed.map(|value| Bytes::from(format!("data: {value}\n\n"))));
         Ok(false)
     }
-}
-
-fn text_frame(
-    chunk: &TextChunk,
-    model: &str,
-    include_usage: bool,
-) -> Result<Option<Bytes>, HttpError> {
-    let framed = chat_chunk(chunk, model, include_usage).map_err(|error| {
-        tracing::warn!(message = %error, "the text chunk could not be written");
-        HttpError::Timeout
-    })?;
-    Ok(framed.map(|value| Bytes::from(format!("data: {value}\n\n"))))
 }
 
 pub(super) fn relay_bytes(
@@ -158,10 +161,8 @@ pub(super) fn answered_result(
             buffered_result(&answer, convert, request.model.as_deref(), created)
         }
         (TextCallMode::Streamed, CompletionCallAnswer::Streamed(answer)) => {
-            let include_usage = request
-                .stream_options
-                .as_ref()
-                .is_some_and(|chosen| chosen.include_usage == Some(true));
+            let options = request.stream_options.as_ref();
+            let include_usage = options.is_some_and(|chosen| chosen.include_usage == Some(true));
             let model = request.model.clone().unwrap_or_default();
             Ok(streamed_result(answer, model, include_usage))
         }
@@ -199,8 +200,9 @@ pub(super) fn streamed_result(
         include_usage,
     };
     ChatResult::Stream(ChatStreamAnswer {
-        body: stream::unfold(Pump::new(source), next_frame)
-            .map(|item| item.map(|bytes| bytes.to_vec()))
+        body: stream::unfold(Pump::new(source), next_frame::<TextSource, HttpError>)
+            .map_ok(|bytes| bytes.to_vec())
+            .map_err(StreamReadError::from)
             .boxed(),
         upstream_headers: HeaderMap::new(),
         upstream_time: answer.upstream_time,
@@ -230,7 +232,7 @@ pub(super) fn anthropic_answer(
             }))
         }
         AnthropicResult::Stream(frames) => Ok(AnthropicAnswer::Stream(ChatStreamAnswer {
-            body: frames,
+            body: frames.map_err(StreamReadError::from).boxed(),
             upstream_headers,
             upstream_time,
         })),
@@ -239,27 +241,27 @@ pub(super) fn anthropic_answer(
 
 pub(super) fn relayed_stream(
     result: OperationResult,
-) -> Result<BoxStream<'static, Result<Vec<u8>, HttpError>>, ChatFailure> {
-    if let OperationResult::Regional(RegionalResult::Stream(frames))
-    | OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result
+) -> Result<BoxStream<'static, Result<Vec<u8>, StreamReadError>>, ChatFailure> {
+    let frames = if let OperationResult::Regional(RegionalResult::Stream(hosted))
+    | OperationResult::SelfHosted(SelfHostedResult::Stream(hosted)) = result
     {
-        return Ok(frames);
-    }
-    // A vertex frame ends the stream with its typed failure, logged here before the relay's abort.
-    if let OperationResult::VertexAi(VertexAiResult::Stream(frames)) = result {
-        return Ok(frames
-            .map(|frame| {
-                frame.map_err(|failure| {
-                    tracing::warn!(error = ?failure, "the vertex stream failed");
-                    HttpError::Timeout
-                })
+        hosted
+    } else if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result {
+        frame_bytes(stream)
+    } else if let OperationResult::VertexAi(VertexAiResult::Stream(vertex)) = result {
+        // A vertex frame ends the stream with its typed failure, logged here before the relay's abort.
+        vertex
+            .map_err(|failure| {
+                tracing::warn!(error = ?failure, "the vertex stream failed");
+                HttpError::Timeout
             })
-            .boxed());
-    }
-    let OperationResult::Stream(stream) = result else {
+            .boxed()
+    } else if let OperationResult::Stream(stream) = result {
+        stream.body_stream()
+    } else {
         return Err(ChatFailure::Mismatched);
     };
-    Ok(stream.body_stream())
+    Ok(frames.map_err(StreamReadError::from).boxed())
 }
 
 fn reply_body(reply: &AnthropicReply) -> Result<Vec<u8>, ChatFailure> {

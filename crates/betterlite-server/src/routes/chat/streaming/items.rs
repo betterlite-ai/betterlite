@@ -1,4 +1,4 @@
-use super::render::{close, next_batch, stream_chunk};
+use super::render::{Batch, close, next_batch, stream_chunk};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
@@ -7,7 +7,7 @@ use std::fmt::Display;
 use std::sync::{Arc, PoisonError};
 use std::vec::IntoIter;
 
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{ProviderFailure, StreamReadError};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -21,7 +21,7 @@ use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, 
 use crate::app::inference::chat_stream::logging::finish_billing;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
-use crate::server::error::STREAM_FAILURE_MESSAGE;
+use crate::server::error::{STREAM_FAILURE_MESSAGE, failure_envelope, reported_status};
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };
@@ -31,7 +31,7 @@ type Item = Result<StreamItem, StreamFailure>;
 
 // The provider's SSE as CustomStreamWrapper hands it to the generator, one chunk per event
 pub(crate) struct UpstreamItems {
-    pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, StreamReadError>>,
     pub(crate) model: String,
     pub(crate) include_usage: bool,
     pub(crate) executor: Arc<ChatExecutor>,
@@ -134,11 +134,12 @@ impl Reader {
         loop {
             let Some(event) = self.buffered.next() else {
                 let upstream = &mut self.source.upstream;
-                self.buffered =
-                    match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
-                        Ok(events) => events.into_iter(),
-                        Err(error) => return Read::Failed(relay_failure(&error)),
-                    };
+                let read = next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await;
+                self.buffered = match read {
+                    Ok(Batch::Events(events)) => events.into_iter(),
+                    Ok(Batch::Failed(failure)) => return Read::Failed(self.refused(&failure)),
+                    Err(error) => return Read::Failed(relay_failure(&error)),
+                };
                 continue;
             };
             match self.decode(&event) {
@@ -165,6 +166,14 @@ impl Reader {
                 }
                 Decoded::Failed(failure) => return Read::Failed(failure),
             }
+        }
+    }
+
+    fn refused(&self, failure: &ProviderFailure) -> StreamFailure {
+        let redactor = Some(&self.source.executor.redactor);
+        match failure_envelope(failure, &self.source.model, &self.origin, redactor) {
+            Ok(envelope) => provider_failure(envelope.as_bytes()),
+            Err(error) => relay_failure(&error),
         }
     }
 
@@ -266,11 +275,7 @@ pub(crate) fn reported_failure(mut failure: StreamFailure, error: Option<&Json>)
             FailureParam::Null
         }
     };
-    let status = match fields.get("code") {
-        Some(Json::Text(text)) => text.parse::<u16>().ok(),
-        Some(Json::Number(number)) => number.to_string().parse::<u16>().ok(),
-        Some(Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_)) | None => None,
-    };
+    let status = fields.get("code").and_then(reported_status);
     failure.status_code = Some(status.unwrap_or(500));
     failure
 }
