@@ -28,7 +28,7 @@ pub struct CompletionCall {
 }
 
 // Router.acompletion's answer as the steps answer it: a response leaves its hidden params, a stream reads one chunk object per item
-pub(super) fn completion_outcome(
+pub fn completion_outcome(
     answer: AsyncAnswer,
     tasks: &TaskTracker,
 ) -> Result<MessagesOutcome, MessagesCallError> {

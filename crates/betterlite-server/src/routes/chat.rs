@@ -45,7 +45,7 @@ use self::cached::store_answer;
 use self::call_hooks::{Hooked, StepSlot, dispatch_call, request_data};
 use self::failed_call::call_failed;
 use self::failure::{dispatch_failure, not_found_failure};
-use self::intake::{bare_prepared, routed_deployment};
+use self::intake::{bare_prepared, startup_row};
 use self::stepped::{StepRequest, stepped_chat};
 
 pub(crate) fn chat_routes_with_call_id(
@@ -193,11 +193,11 @@ async fn chat_completion(
     };
     let prepared = bare_prepared(&caller, request, &body);
     let model = path_model.or_else(|| prepared.request.model.clone());
-    let (deployment, slot) = match routed_deployment(&state, model.as_deref(), &caller).await {
+    let (deployment, slot) = match startup_row(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
         Err(error) => return not_found_failure(&call, &error),
     };
-    let routed = prepared.routed(slot, call.started);
+    let routed = prepared.routed(Some(slot), call.started);
     Box::pin(execute_chat(&state, routed, &deployment, &call)).await
 }
 
@@ -250,7 +250,7 @@ async fn execute_chat(
     let result = dispatch_call(&dispatch, operation, call.id, hooked).await;
     match result {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
-            store_answer(&prepared, &answer);
+            store_answer(&prepared, &answer.body);
             Box::pin(completion_response(answer, deployment, call, prepared)).await
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
@@ -271,5 +271,6 @@ mod cached;
 mod failed_call;
 mod failure;
 mod intake;
+mod routed;
 mod stepped;
 mod tests;

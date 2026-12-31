@@ -14,7 +14,8 @@ use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::api::request_intake::{IntakeCaller, apply_edge_overrides, replay};
+use crate::api::request_intake::{IntakeCaller, replay};
+use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::success_logging::SuccessExit;
@@ -27,10 +28,11 @@ use super::call_hooks::error::HookSetupError;
 use super::call_hooks::failure::{exception, exception_response};
 use super::call_hooks::{Hooked, RouteHooks};
 use super::failed_call::pre_call_failed;
-use super::failure::{internal_failure, not_found_failure};
-use super::intake::{intake_failure, routed_deployment};
+use super::failure::internal_failure;
+use super::intake::intake_failure;
 use super::provider_fields::{REFUSED_KEYS, provider_body};
-use super::{CallContext, ChatRouteState, PreparedChat, Stepped, execute_chat, parsed_request};
+use super::routed::router_chat;
+use super::{CallContext, ChatRouteState, PreparedChat, Stepped, parsed_request};
 
 pub(super) struct StepRequest {
     pub(super) server: Arc<ServerState>,
@@ -79,9 +81,7 @@ pub(super) async fn stepped_chat(
         errors: &state.errors,
     };
     match stepped_prepared(request, hooked, failure, &mut stepped_call) {
-        Ok((prepared, view)) => {
-            Box::pin(routed_chat(state, prepared, &view, caller, &stepped_call)).await
-        }
+        Ok(prepared) => Box::pin(routed_chat(state, prepared, &stepped_call)).await,
         Err(response) => *response,
     }
 }
@@ -92,7 +92,7 @@ fn stepped_prepared(
     hooked: Hooked,
     failure: Arc<FailureExit>,
     call: &mut CallContext<'_>,
-) -> Result<(PreparedChat, RequestIntakeResult), Box<Response>> {
+) -> Result<PreparedChat, Box<Response>> {
     let StepRequest {
         server,
         parts,
@@ -134,7 +134,7 @@ fn stepped_prepared(
             cache: None,
         }),
     };
-    Ok((prepared, view))
+    Ok(prepared)
 }
 
 // replay and the edge overrides read an intake result; the step's data carries what they read
@@ -170,26 +170,25 @@ pub(super) fn intake_view(data: &JsonMap) -> Result<RequestIntakeResult, serde_j
     })
 }
 
+// the client decorator reads the cache before route_request and answers a hit without it; the key is built on the group's first startup row
 async fn routed_chat(
     state: &ChatRouteState,
     prepared: PreparedChat,
-    view: &RequestIntakeResult,
-    caller: &IntakeCaller,
     call: &CallContext<'_>,
 ) -> Response {
-    let stepped = prepared.stepped.as_ref();
-    let model = stepped
+    let model = prepared
+        .stepped
+        .as_ref()
         .and_then(|step| step.hooked.data.get("model"))
         .and_then(JsonValue::as_str);
-    let (deployment, slot) = match routed_deployment(state, model, caller).await {
-        Ok((picked, slot)) => (apply_edge_overrides(picked, view), slot),
-        Err(error) => return not_found_failure(call, &error),
+    let mut rows = state.executor.deployments.iter().enumerate();
+    let Some((index, row)) = rows.find(|(_, row)| Some(row.model_group.as_str()) == model) else {
+        return Box::pin(router_chat(state, prepared, call)).await;
     };
-    // the client decorator reads the cache before the routed call and answers a hit without it
-    let routed = prepared.routed(slot, call.started);
-    match Box::pin(cached_chat(state, routed, &deployment, call)).await {
+    let keyed = prepared.routed(Some(DeploymentSlot(index)), call.started);
+    match Box::pin(cached_chat(state, keyed, row, call)).await {
         Cached::Answered(response) => response,
-        Cached::Call(pending) => Box::pin(execute_chat(state, *pending, &deployment, call)).await,
+        Cached::Call(pending) => Box::pin(router_chat(state, *pending, call)).await,
     }
 }
 

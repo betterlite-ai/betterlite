@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -11,12 +11,14 @@ use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_provider::provider::Provider;
 
-use crate::api::llm_api_exception::convert::Raised;
+use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
+    logged_model_id,
 };
 use crate::app::inference::failure_logging::{HookStep, call_exception, hook_step};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::PreCallError;
 use crate::state::ServerState;
 
@@ -80,7 +82,29 @@ async fn logged_failure(
     };
     step.failure.log_call(&step.hooked.logging, report).await;
     let failure = LlmApiFailure::Other(Box::new(plain));
-    let answer = Box::pin(route_step(failure, step, call, Some(deployment))).await;
+    let model_id = Some(deployment.model_id.as_str());
+    let answer = Box::pin(route_step(failure, step, call, model_id)).await;
+    rendered(answer, call.id, call.include_in_body)
+}
+
+// route_request's raise: the router already logged each failed attempt on the request's state, so only _handle_llm_api_exception runs
+pub(super) async fn routed_failure(
+    error: MessagesCallError,
+    step: &Stepped,
+    call: &CallContext<'_>,
+) -> Response {
+    let failure = LlmApiFailure::from(RouteCallError {
+        route_type: "acompletion",
+        error,
+    });
+    let logged = logged_model_id(
+        &step
+            .hooked
+            .logging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+    let answer = Box::pin(route_step(failure, step, call, logged.as_deref())).await;
     rendered(answer, call.id, call.include_in_body)
 }
 
@@ -108,7 +132,8 @@ pub(super) async fn hook_failed(
         return hook_answer(error, request, call);
     }
     let failure = LlmApiFailure::from(error);
-    let answer = Box::pin(route_step(failure, step, call, deployment)).await;
+    let model_id = deployment.map(|picked| picked.model_id.as_str());
+    let answer = Box::pin(route_step(failure, step, call, model_id)).await;
     rendered(answer, call.id, call.include_in_body)
 }
 
@@ -142,14 +167,14 @@ async fn route_step(
     failure: LlmApiFailure,
     step: &Stepped,
     call: &CallContext<'_>,
-    deployment: Option<&ChatDeployment>,
+    model_id: Option<&str>,
 ) -> LlmApiAnswer {
     let server = &step.server;
     let failure_call = FailureCall {
         key: &step.hooked.hooks.key,
         data: step.hooked.data.clone(),
         call_id: Some(call.id),
-        model_id: deployment.map(|picked| picked.model_id.as_str()),
+        model_id,
         version: None,
         redactor: &call.errors.redactor,
         notices: &server.proxy_diagnostics.notices,
