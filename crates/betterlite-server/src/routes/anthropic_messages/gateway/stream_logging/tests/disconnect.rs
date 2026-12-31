@@ -2,6 +2,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::time::advance;
 
 use async_trait::async_trait;
 use betterlite_http::error::HttpError;
@@ -235,4 +237,40 @@ async fn stream_logging_disconnect_during_a_pending_failure_callback(#[case] leg
     );
     assert_eq!(hook.0.lock().unwrap().len(), 1);
     assert_eq!(recorder.count(), 0);
+}
+
+#[rstest]
+#[case::unacknowledged(3, false)]
+#[case::no_room_for_flush(2, false)]
+#[case::blocked_chunk(1, false)]
+#[case::superseded(3, true)]
+#[tokio::test(start_paused = true)]
+async fn stream_logging_a_stalled_reader_cannot_hold_the_pump_past_its_deadline(
+    #[case] capacity: usize,
+    #[case] superseded: bool,
+) {
+    let server = fixture().server;
+    let (runtime, recorder) = logged(&server);
+    let native = native_request(&server, MODEL);
+    let mut log = StreamLog::start(&native).unwrap();
+    log.limits.queue_maxsize = capacity;
+    let registry = Arc::clone(&log.services.registry);
+    let reads = stream::iter([Ok(HEAD.as_bytes().to_vec()), Ok(TAIL.as_bytes().to_vec())]);
+    let body = host_stream(reads.boxed(), Some(log));
+    tokio::task::yield_now().await;
+    native.superseded.store(superseded, Ordering::Release);
+    advance(Duration::from_secs(29)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(registry.sizes().live_pumps, 1);
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
+    advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(registry.sizes().live_pumps, 0);
+    drop(body);
+    runtime.messages_worker.flush().await;
+    assert_eq!(recorder.count(), usize::from(!superseded));
+    if !superseded {
+        assert_eq!(recorder.only_call().0.payload.completion_tokens, 5);
+    }
+    runtime.stop_workers().await;
 }

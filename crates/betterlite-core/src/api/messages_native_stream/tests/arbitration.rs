@@ -1,6 +1,10 @@
 #![cfg(test)]
 
+use rstest::rstest;
 use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
+use tokio::time::advance;
 
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::decisions::Json;
@@ -173,4 +177,56 @@ async fn a_refused_failure_enqueue_fires_the_hook() {
     pump.wait().await;
     assert_eq!(hook.calls(), vec!["RateLimitError(busy)".to_owned()]);
     assert_eq!(harness.billed(), 0);
+}
+
+#[rstest]
+#[case::queued(2, false)]
+#[case::blocked(1, false)]
+#[case::consumed(2, true)]
+#[tokio::test(start_paused = true)]
+async fn http_error_delivery_has_one_owner_when_the_client_stalls(
+    #[case] capacity: usize,
+    #[case] read_error: bool,
+) {
+    let queue = queue_of(capacity);
+    assert!(queue.enqueue(QueueItem::Chunk(frame("one"))).await);
+    let error = Arc::new(busy());
+    let mut delivery = Box::pin(queue.failure_consumed(&error, true));
+    assert!(poll!(delivery.as_mut()).is_pending());
+    if read_error {
+        assert!(matches!(queue.next().await, Some(QueueItem::Chunk(_))));
+        let Some(QueueItem::Failed(received)) = queue.next().await else {
+            panic!("the client missed its error");
+        };
+        assert!(Arc::ptr_eq(&received, &error));
+    }
+    tokio::task::yield_now().await;
+    advance(Duration::from_secs(29)).await;
+    assert!(poll!(delivery.as_mut()).is_pending());
+    advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(poll!(delivery.as_mut()), Poll::Ready(read_error));
+    queue.close();
+    while let Some(left) = queue.next().await {
+        assert!(matches!(left, QueueItem::Chunk(_)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_http_queue_detaches_only_at_the_write_deadline() {
+    let queue = queue_of(1);
+    assert!(queue.send_http_chunk(frame("first")).await);
+    let mut second = Box::pin(queue.send_http_chunk(frame("second")));
+    assert!(poll!(second.as_mut()).is_pending());
+    tokio::task::yield_now().await;
+    advance(Duration::from_secs(29)).await;
+    assert!(poll!(second.as_mut()).is_pending());
+    advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(poll!(second.as_mut()), Poll::Ready(false));
+    let Some(QueueItem::Chunk(kept)) = queue.next().await else {
+        panic!("lost the chunk that fit");
+    };
+    assert_eq!(kept, frame("first"));
+    assert!(!queue.send_http_chunk(frame("late")).await);
 }

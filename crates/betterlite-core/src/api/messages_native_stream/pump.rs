@@ -134,7 +134,13 @@ where
         if queue.client_detached.load(Ordering::SeqCst) {
             return self.detached_chunk(registry);
         }
-        let _queued = queue.enqueue(QueueItem::Chunk(encoded)).await;
+        if self.http.is_some() {
+            if !queue.send_http_chunk(encoded).await {
+                return self.detached_chunk(registry);
+            }
+        } else {
+            let _queued = queue.enqueue(QueueItem::Chunk(encoded)).await;
+        }
         Step::Continue
     }
 
@@ -208,13 +214,8 @@ where
         let reported = ReportedFailure::from(error.clone());
         let failure = Arc::new(error);
         self.schedule_failure(reported.clone()).await;
-        if !queue.client_detached.load(Ordering::SeqCst)
-            && queue.enqueue(QueueItem::Failed(Arc::clone(&failure))).await
-        {
-            queue.wait_detached().await;
-            if !queue.take_all_contains(&failure) {
-                return;
-            }
+        if queue.failure_consumed(&failure, self.http.is_some()).await {
+            return;
         }
         // An abandoned attempt shares its logging state with the replacement.
         if self
