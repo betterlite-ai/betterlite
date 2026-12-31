@@ -116,7 +116,7 @@ impl MessagesDispatch for GatewayMessagesDispatch {
         data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let mut attempt = Attempt::start(&self.parts, logging.as_ref());
+        let mut attempt = Attempt::start(&self.parts, logging.as_ref()).map(Attempt::of_wrapper);
         let result = async {
             let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
                 .map_err(|error| render::plain(error.to_string()))?;

@@ -131,15 +131,16 @@ fn with_policy(
 }
 
 #[rstest]
-#[case::pre_hook("200 OK", true, "request rejected", SEND)]
-#[case::success_hook("200 OK", false, "answer rejected", SETTLED)]
-#[case::send("500 Internal Server Error", false, "", SEND)]
+#[case::pre_hook("200 OK", true, "request rejected", SEND, "")]
+#[case::success_hook("200 OK", false, "answer rejected", SETTLED, "")]
+#[case::send("500 Internal Server Error", false, "", SEND, "anthropic")]
 #[tokio::test]
 async fn gateway_failure_log_deployment_hooks_precede_the_timed_failure(
     #[case] status: &str,
     #[case] reject_pre: bool,
     #[case] message: &str,
     #[case] end: i32,
+    #[case] provider_name: &str,
 ) {
     let (base, provider) = if reject_pre {
         ("http://127.0.0.1:1".to_owned(), None)
@@ -150,7 +151,9 @@ async fn gateway_failure_log_deployment_hooks_precede_the_timed_failure(
     };
     let server = state_for(&anthropic_config(&base));
     let (dispatch, seen, now) = with_policy(&server, reject_pre);
-    let state = Arc::new(Mutex::new(logging_state()));
+    let mut request = logging_state();
+    request.custom_llm_provider = Some("anthropic".to_owned());
+    let state = Arc::new(Mutex::new(request));
     let sent = dispatch
         .dispatch(anthropic_request(&base, ""), Some(Arc::clone(&state)))
         .await;
@@ -169,6 +172,7 @@ async fn gateway_failure_log_deployment_hooks_precede_the_timed_failure(
     let logged = &details["standard_logging_object"];
     assert_eq!(logged["startTime"].as_f64(), Some(1_800_000_000.0_f64));
     assert_eq!(logged["endTime"].as_f64(), Some(f64::from(end)));
+    assert_eq!(logged["error_information"]["llm_provider"], provider_name);
 }
 
 #[tokio::test]
@@ -237,5 +241,5 @@ async fn gateway_failure_log_a_rejected_bridge_reply_uses_the_outer_wrapper() {
     let logged = &details["standard_logging_object"];
     assert_eq!(logged["startTime"].as_f64(), Some(f64::from(START)));
     assert_eq!(logged["endTime"].as_f64(), Some(f64::from(SETTLED)));
-    assert_eq!(logged["error_information"]["llm_provider"], "anthropic");
+    assert_eq!(logged["error_information"]["llm_provider"], "");
 }

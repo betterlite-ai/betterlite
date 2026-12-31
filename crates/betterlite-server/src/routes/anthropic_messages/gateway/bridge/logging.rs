@@ -136,6 +136,8 @@ pub(in super::super) struct Attempt<'call> {
     state: Arc<Mutex<LoggingState>>,
     started: DateTime<FixedOffset>,
     inner: OnceCell<(DateTime<FixedOffset>, String)>,
+    // the @client wrapper also raises hook rejections, and those carry no provider
+    wrapper: bool,
     pub(in super::super) failed_at: Option<DateTime<FixedOffset>>,
 }
 
@@ -166,8 +168,14 @@ impl<'call> Attempt<'call> {
             state: Arc::clone(state?),
             started: (log.clock)(),
             inner: OnceCell::new(),
+            wrapper: false,
             failed_at: None,
         })
+    }
+
+    pub(in super::super) fn of_wrapper(mut self) -> Self {
+        self.wrapper = true;
+        self
     }
 
     pub(in super::super) async fn report(&self, error: &MessagesCallError) {
@@ -177,10 +185,13 @@ impl<'call> Attempt<'call> {
             exception.llm_provider = Some(provider.clone());
             *started
         } else {
-            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            exception
-                .llm_provider
-                .clone_from(&state.custom_llm_provider);
+            // a wrapper's failed_at is set only when the send itself failed
+            if !self.wrapper || self.failed_at.is_some() {
+                let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                exception
+                    .llm_provider
+                    .clone_from(&state.custom_llm_provider);
+            }
             self.started
         };
         if exception.class_name == "RateLimitError" {
