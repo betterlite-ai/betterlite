@@ -31,6 +31,13 @@ pub enum SecretValue {
 }
 
 impl SecretValue {
+    fn into_text(self) -> Option<SecretString> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Bool(_) => None,
+        }
+    }
+
     fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(flag) => Some(*flag),
@@ -44,9 +51,11 @@ pub enum ManagerSource<'snapshot> {
     Snapshot(Option<&'snapshot ManagerState>),
 }
 
+pub type Environment = BTreeMap<String, String>;
+
 pub struct SecretRequest<'request> {
     pub source: ManagerSource<'request>,
-    pub env: &'request BTreeMap<String, String>,
+    pub env: &'request Environment,
     pub name: &'request str,
 }
 
@@ -92,7 +101,7 @@ impl SecretLookup {
 
     pub async fn get_secret(
         &self,
-        env: &BTreeMap<String, String>,
+        env: &Environment,
         secret_name: &str,
         _default_value: Option<SecretValue>,
     ) -> SecretResult {
@@ -140,27 +149,25 @@ impl SecretLookup {
 
     pub async fn get_secret_str(
         &self,
-        environment: &BTreeMap<String, String>,
+        environment: &Environment,
         name: &str,
         fallback: Option<SecretValue>,
     ) -> Result<Option<SecretString>, SecretLookupError> {
-        match self.get_secret(environment, name, fallback).await? {
-            Some(SecretValue::Text(text)) => Ok(Some(text)),
-            Some(SecretValue::Bool(_)) | None => Ok(None),
-        }
+        Ok(self
+            .get_secret(environment, name, fallback)
+            .await?
+            .and_then(SecretValue::into_text))
     }
 
     pub async fn get_secret_bool(
         &self,
-        env: &BTreeMap<String, String>,
+        env: &Environment,
         name: &str,
         default_value: Option<bool>,
     ) -> Result<Option<bool>, SecretLookupError> {
         let fallback = default_value.map(SecretValue::Bool);
-        let Some(value) = self.get_secret(env, name, fallback).await? else {
-            return Ok(None);
-        };
-        Ok(value.as_bool())
+        let value = self.get_secret(env, name, fallback).await?;
+        Ok(value.as_ref().and_then(SecretValue::as_bool))
     }
 }
 

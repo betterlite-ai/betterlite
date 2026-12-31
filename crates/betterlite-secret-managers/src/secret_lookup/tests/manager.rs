@@ -45,6 +45,14 @@ async fn manager_text_becomes_a_boolean_only_for_the_python_literals(
         .expect("the manager read should succeed");
     assert_eq!(bool_value(value.as_ref()), expected_bool);
     assert_eq!(text_value(value.as_ref()).as_deref(), expected_text);
+    let credential = lookup
+        .get_secret_str(&BTreeMap::new(), "os.environ/db-password", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        credential.as_ref().map(ExposeSecret::expose_secret),
+        expected_text
+    );
 }
 
 #[tokio::test]
