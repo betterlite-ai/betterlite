@@ -54,6 +54,7 @@ description: >-
   start registers a deployment that the database first load installed.
 scope:
   paths:
+    - "crates/betterlite-router/src/adaptive_persistence/load.rs"
     - "crates/betterlite-config/src/sections/deployment_construction.rs"
     - "crates/betterlite-config/src/sections/deployment_construction/tests.rs"
     - crates/betterlite-config/src/sections/complexity_scoring.rs
