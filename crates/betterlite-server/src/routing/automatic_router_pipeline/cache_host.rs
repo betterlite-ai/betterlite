@@ -25,17 +25,15 @@ use betterlite_models::source::CatalogSnapshot;
 use betterlite_prompts::message_content::Message;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
-use betterlite_router::complexity_placement_gates::eligibility::{
-    EligibilityProbe, GroupEligibility,
-};
+use betterlite_router::complexity_placement_gates::eligibility::EligibilityProbe;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
-use betterlite_router::deployment_catalog::scope::{across_teams, all_deployments};
-use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_value_store::Clock;
+use betterlite_router_ports::completion_ports::routing::eligibility::{
+    DeploymentHealth, deployments_for_request,
+};
 use betterlite_sdk::router_completion::ports::CallCompaction;
 
 use crate::api::file_content_route::catalog::ConfigCatalog;
@@ -130,8 +128,7 @@ impl CacheRoutingSources {
 #[derive(Clone, Copy)]
 pub struct CallContext<'call> {
     pub routing: CacheRoutingConfig<'call>,
-    pub authority: Authority<'call>,
-    pub eligibility: &'call dyn GroupEligibility,
+    pub eligibility: &'call dyn DeploymentHealth,
     pub compaction: Option<&'call dyn CallCompaction>,
 }
 
@@ -225,20 +222,9 @@ impl CacheRoutingHost for ProxyCacheHost<'_> {
         model: &str,
         _request_kwargs: &JsonMap,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        let catalog = self.sources.router.catalog_snapshot();
-        let indexes = self.sources.router.indexes_snapshot();
-        let target = indexes.aliases.get(model).and_then(AliasTarget::resolved);
-        let name = target.unwrap_or(model);
-        let authority = self.request.authority;
-        let team_id = authority.team_id.filter(|team| !team.is_empty());
-        let found = all_deployments(&catalog, name, team_id);
-        if !found.is_empty() || team_id.is_some() || !authority.proxy_admin {
-            return Ok(found);
-        }
-        across_teams(&catalog, name)
+        deployments_for_request(&self.sources.router, model, &self.sources.caller)
     }
 
-    // async_get_healthy_deployments for a single-deployment candidate: the group's deployments when the router can serve it
     async fn healthy_deployments(
         &self,
         model: &str,
@@ -254,12 +240,12 @@ impl CacheRoutingHost for ProxyCacheHost<'_> {
             health_check_probe: false,
         };
         // _available catches the router's refusal, so a failed probe leaves the candidate without a healthy deployment
-        let serves = self.request.eligibility.can_serve(probe).await;
-        if !serves.unwrap_or(false) {
-            return Ok(Vec::new());
-        }
-        self.deployments_for_request(model, request_kwargs)
-            .map_err(RoutingError::from)
+        let pool = self
+            .request
+            .eligibility
+            .healthy_for(&self.sources.router, &self.sources.caller, probe)
+            .await;
+        Ok(pool.unwrap_or_default())
     }
 
     async fn can_key_call_model(

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::proxy_router::router::ProxyRouter;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -14,7 +15,6 @@ use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
-use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_predicates::JsonMap;
@@ -22,6 +22,9 @@ use betterlite_router::routing_plugins::error::PluginCallError;
 use betterlite_router::routing_plugins::{RoutingContext, RoutingPlugin};
 use betterlite_router::routing_value_store::Clock;
 use betterlite_router::tier_definitions::model::TierSet;
+use betterlite_router_ports::completion_ports::routing::eligibility::{
+    DeploymentHealth, deployments_for_request,
+};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::CallCompaction;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
@@ -49,10 +52,7 @@ use crate::state::sdk_callbacks::tests::entry;
 const MODELS: &str = "model_list:\n  - {model_name: chat, litellm_params: {model: openai/gpt-4o}}\n  - {model_name: team-internal, litellm_params: {model: openai/gpt-4o-mini}, model_info: {team_id: t1, team_public_model_name: team-only}}\nrouter_settings:\n  model_group_alias: {alias: chat}\n";
 const OPEN_KEY: &str = r#"{"api_key":"sk-open"}"#;
 const LIMITED_KEY: &str = r#"{"api_key":"sk-limited","models":["other"]}"#;
-const ADMIN: Authority<'static> = Authority {
-    team_id: None,
-    proxy_admin: true,
-};
+const ADMIN: &str = r#"{"api_key":"sk-admin","user_role":"proxy_admin"}"#;
 
 // can_serve's answer; None is a probe the router fails
 #[derive(Clone, Copy)]
@@ -65,6 +65,24 @@ impl GroupEligibility for Probe {
             model_group: probe.model_group.to_owned(),
             message: "the probe failed".to_owned(),
         })
+    }
+}
+
+#[async_trait]
+impl DeploymentHealth for Probe {
+    async fn healthy_for(
+        &self,
+        router: &ProxyRouter,
+        caller: &UserAPIKeyAuth,
+        probe: EligibilityProbe<'_>,
+    ) -> Result<Vec<DeploymentSpec>, RouterError> {
+        assert!(!probe.health_check_probe);
+        match self.0 {
+            Some(true) => deployments_for_request(router, probe.model_group, caller)
+                .map_err(|error| RouterError::from(error.to_string())),
+            Some(false) => Ok(Vec::new()),
+            None => Err(RouterError::from("failed probe".to_owned())),
+        }
     }
 }
 
@@ -194,7 +212,6 @@ async fn automatic_router_pipeline_behaviors(#[case] proxy: Proxy, #[case] expec
             tiers: &tiers,
             features: &[],
         },
-        authority: Authority::default(),
         eligibility: &probe,
         compaction: (!matches!(proxy, Proxy::Serving)).then_some(marked),
     };
@@ -218,43 +235,43 @@ async fn automatic_router_pipeline_behaviors(#[case] proxy: Proxy, #[case] expec
 
 // deployments_for_request's alias, team and admin scopes, and the health probe over the same scope
 #[rstest]
-#[case::global(Authority::default(), Probe(Some(true)), "chat", &["chat"], &["chat"])]
-#[case::alias_target(Authority::default(), Probe(Some(true)), "alias", &["chat"], &["chat"])]
+#[case::global(OPEN_KEY, Probe(Some(true)), "chat", &["chat"], &["chat"])]
+#[case::alias_target(OPEN_KEY, Probe(Some(true)), "alias", &["chat"], &["chat"])]
 #[case::admin_keeps_global(ADMIN, Probe(Some(true)), "chat", &["chat"], &["chat"])]
-#[case::team_model_hidden(Authority::default(), Probe(Some(true)), "team-only", &[], &[])]
+#[case::team_model_hidden(OPEN_KEY, Probe(Some(true)), "team-only", &[], &[])]
 #[case::admin_across_teams(
-    Authority { team_id: Some(""), proxy_admin: true },
+    r#"{"api_key":"sk-admin","team_id":"","user_role":"proxy_admin"}"#,
     Probe(Some(true)),
     "team-only",
     &["team-internal"],
     &["team-internal"],
 )]
 #[case::other_team_admin(
-    Authority { team_id: Some("t2"), proxy_admin: true },
+    r#"{"api_key":"sk-admin","team_id":"t2","user_role":"proxy_admin"}"#,
     Probe(Some(true)),
     "team-only",
     &[],
     &[],
 )]
-#[case::refused_probe(Authority::default(), Probe(Some(false)), "chat", &["chat"], &[])]
-#[case::failed_probe(Authority::default(), Probe(None), "chat", &["chat"], &[])]
+#[case::refused_probe(OPEN_KEY, Probe(Some(false)), "chat", &["chat"], &[])]
+#[case::failed_probe(OPEN_KEY, Probe(None), "chat", &["chat"], &[])]
 #[tokio::test]
 async fn automatic_router_pipeline_boundaries(
-    #[case] authority: Authority<'static>,
+    #[case] identity: &str,
     #[case] probe: Probe,
     #[case] model: &str,
     #[case] found: &[&str],
     #[case] healthy: &[&str],
 ) {
     let config = loaded();
-    let gathered = sources(Proxy::Detached, &config).await;
+    let mut gathered = sources(Proxy::Detached, &config).await;
+    gathered.caller = caller(identity);
     let tiers = tiers();
     let request = CallContext {
         routing: CacheRoutingConfig {
             tiers: &tiers,
             features: &[],
         },
-        authority,
         eligibility: &probe,
         compaction: None,
     };
@@ -432,7 +449,6 @@ async fn cache_checks_share_the_authenticated_caller(#[case] bucket: &str) {
             tiers: &tiers,
             features: &[],
         },
-        authority: Authority::default(),
         eligibility: &Probe(Some(true)),
         compaction: None,
     };
@@ -577,4 +593,81 @@ async fn live_hook_compares_authenticated_cache_costs(
     assert_eq!(selected.model, model);
     assert_eq!(decision["tier"], Json::Text(tier.to_owned()));
     assert_eq!(decision["cause"], Json::Text(cause.to_owned()));
+}
+
+struct OtherHealthy;
+
+#[async_trait]
+impl GroupEligibility for OtherHealthy {
+    async fn can_serve(&self, _probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
+        Ok(true)
+    }
+}
+
+#[async_trait]
+impl DeploymentHealth for OtherHealthy {
+    async fn healthy_for(
+        &self,
+        router: &ProxyRouter,
+        auth: &UserAPIKeyAuth,
+        probe: EligibilityProbe<'_>,
+    ) -> Result<Vec<DeploymentSpec>, RouterError> {
+        use betterlite_auth::resolved_key::auth::readers::team_id;
+
+        assert_eq!(team_id(auth), Some("t1"));
+        let target = match probe.model_group {
+            "shadowed" => "global",
+            "collision" => "collision",
+            _ => panic!("unexpected health probe"),
+        };
+        let catalog = router.catalog_snapshot();
+        Ok(vec![catalog.models[catalog.id_index[target]].clone()])
+    }
+}
+
+#[rstest]
+#[case::unhealthy_team_shadows_global("shadowed", "team")]
+#[case::alias_is_another_group_deployment_id("collision", "aliased")]
+#[tokio::test]
+async fn candidate_must_be_in_the_callers_healthy_pool(
+    #[case] model: &str,
+    #[case] expected_id: &str,
+) {
+    use crate::routing::cache_alternatives::candidates::{available, candidate};
+    let config = ConfigLoader { lookup: BTreeMap::new() }.load(r#"
+model_list:
+  - {model_name: shadowed, model_info: {id: global}, litellm_params: {model: openai/gpt-4o}}
+  - {model_name: team-internal, model_info: {id: team, team_id: t1, team_public_model_name: shadowed}, litellm_params: {model: anthropic/claude-sonnet-5, api_key: provider}}
+  - {model_name: other, model_info: {id: collision}, litellm_params: {model: openai/gpt-4o}}
+  - {model_name: target, model_info: {id: aliased}, litellm_params: {model: anthropic/claude-sonnet-5, api_key: provider}}
+router_settings:
+  model_group_alias: {collision: target}
+"#).unwrap();
+    let mut gathered = sources(Proxy::Detached, &config).await;
+    gathered.caller = caller(r#"{"api_key":"sk-open","team_id":"t1"}"#);
+    let auth = &gathered.caller;
+    let tiers = tiers();
+    let host = ProxyCacheHost::new(
+        &gathered,
+        CallContext {
+            routing: CacheRoutingConfig {
+                tiers: &tiers,
+                features: &[],
+            },
+            eligibility: &OtherHealthy,
+            compaction: None,
+        },
+    );
+    let kwargs = JsonMap::new();
+    let row = candidate(&host, &host.prediction_services(), "MEDIUM", model, &kwargs)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.deployment.id(), Some(expected_id));
+    let healthy = host
+        .healthy_deployments(model, None, &kwargs)
+        .await
+        .unwrap();
+    assert_eq!(healthy.len(), 1);
+    assert_ne!(healthy[0].id(), Some(expected_id));
+    assert!(!available(&host, &row, auth, &kwargs, None).await.unwrap());
 }

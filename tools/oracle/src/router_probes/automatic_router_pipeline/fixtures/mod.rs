@@ -144,3 +144,32 @@ async fn setup(
         .map_err(invalid)?;
     Ok(state)
 }
+
+use betterlite_router::complexity_placement_gates::eligibility::{
+    EligibilityError, EligibilityProbe, GroupEligibility,
+};
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router_ports::completion_ports::routing::eligibility::{
+    DeploymentHealth, deployments_for_request,
+};
+use betterlite_sdk::router_completion::types::RouterError;
+
+#[async_trait]
+impl GroupEligibility for Provider {
+    async fn can_serve(&self, _probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
+        Ok(true)
+    }
+}
+
+#[async_trait]
+impl DeploymentHealth for Provider {
+    async fn healthy_for(
+        &self,
+        router: &ProxyRouter,
+        caller: &UserAPIKeyAuth,
+        probe: EligibilityProbe<'_>,
+    ) -> Result<Vec<DeploymentSpec>, RouterError> {
+        deployments_for_request(router, probe.model_group, caller)
+            .map_err(|error| RouterError::from(error.to_string()))
+    }
+}

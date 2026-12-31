@@ -22,7 +22,6 @@ use betterlite_router::complexity_sessions::ports::SessionRequest;
 use betterlite_router::context_placement::ContextPlacement;
 use betterlite_router::context_placement::facts::CatalogModelInfo;
 use betterlite_router::context_placement::request::OutOfBand;
-use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
@@ -68,7 +67,7 @@ pub(super) async fn route(
     let sources = cache_sources(attempt, strategy, config).await;
     let chooser = sources
         .as_ref()
-        .map(|source| alternatives(service, strategy, call.request.authority, source));
+        .map(|source| alternatives(service, strategy, source));
     let cache = chooser
         .as_ref()
         .map(|host| CacheCostRoutingService::new(&config, &tier.tiers.labels, &tier, host));
@@ -109,7 +108,6 @@ impl CachedModelChooser for TrustedChooser<'_> {
 fn alternatives<'frame>(
     service: &ServerHook<'frame>,
     strategy: &'frame ComplexityStrategy,
-    authority: Authority<'frame>,
     source: &'frame CacheRoutingSources,
 ) -> TrustedChooser<'frame> {
     let request = CallContext {
@@ -117,7 +115,6 @@ fn alternatives<'frame>(
             tiers: &strategy.resolved.tiers,
             features: &[],
         },
-        authority,
         eligibility: service.eligibility,
         compaction: service.compaction,
     };

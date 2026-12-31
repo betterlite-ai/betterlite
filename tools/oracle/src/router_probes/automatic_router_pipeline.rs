@@ -11,7 +11,6 @@ use betterlite_prompts::message_content::Message;
 use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::error::HookError;
 use betterlite_router::compaction_history::contracts::Surface;
-use betterlite_router::complexity_pipeline::fixtures::scenario::Scenario;
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_decision_headers::{apply_quality_headers, complexity_headers};
@@ -122,12 +121,11 @@ async fn drive(input: &Script, random: &mut (dyn Rng + Send)) -> Result<Trace, O
     let Some(router) = state.shared.router.get() else {
         return Err(invalid("router not installed"));
     };
-    let eligibility = Scenario::default();
     let service = ServerHook {
         state,
         router: &router,
         caller: environment.caller.as_ref(),
-        eligibility: &eligibility,
+        eligibility: provider.as_ref(),
         surface: input.surface,
         compaction: None,
         model_hop_armed: false,

@@ -2,8 +2,10 @@ use std::future::pending;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::proxy_router::router::ProxyRouter;
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::request_state::ReceivedClock;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::message_content::Message;
 use betterlite_router::automatic_router_pipeline::HookCall;
@@ -12,11 +14,14 @@ use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::llm_classifier::call::{
     ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
 };
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_predicates::JsonMap;
+use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
+use betterlite_sdk::router_completion::types::RouterError;
 use chrono::{DateTime, Utc};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
@@ -46,6 +51,18 @@ impl GroupEligibility for Health {
             pending::<()>().await;
         }
         Ok(true)
+    }
+}
+
+#[async_trait]
+impl DeploymentHealth for Health {
+    async fn healthy_for(
+        &self,
+        _router: &ProxyRouter,
+        _auth: &UserAPIKeyAuth,
+        _probe: EligibilityProbe<'_>,
+    ) -> Result<Vec<DeploymentSpec>, RouterError> {
+        panic!("no cache comparison was requested")
     }
 }
 

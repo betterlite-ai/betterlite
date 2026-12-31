@@ -24,7 +24,6 @@ use betterlite_router::automatic_router_pipeline::seams::{CompactionArm, HookPor
 use betterlite_router::automatic_router_pipeline::{HookCall, PreRouting};
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::compaction_history::contracts::Surface;
-use betterlite_router::complexity_placement_gates::eligibility::GroupEligibility;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::pre_routing_registry::Snapshot;
 use betterlite_router::pre_routing_registry::bindings::Bindings;
@@ -33,6 +32,7 @@ use betterlite_router::routing_plugins::PluginMessages;
 use betterlite_router::routing_plugins::pipeline::run_routing_plugins;
 use betterlite_router::semantic_router::service::AutoRouter;
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
+use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
 use betterlite_sdk::router_completion::ports::CallCompaction;
 use rand::Rng;
 use tokio::sync::Mutex;
@@ -52,7 +52,7 @@ pub struct ServerHook<'call> {
     pub state: &'call Arc<ServerState>,
     pub router: &'call Arc<ProxyRouter>,
     pub caller: Option<&'call UserAPIKeyAuth>,
-    pub eligibility: &'call dyn GroupEligibility,
+    pub eligibility: &'call dyn DeploymentHealth,
     pub surface: Surface,
     pub compaction: Option<&'call dyn CallCompaction>,
     pub model_hop_armed: bool,
