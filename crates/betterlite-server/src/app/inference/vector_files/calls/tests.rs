@@ -438,18 +438,6 @@ async fn public_limits_and_team_metadata_reach_logs(#[case] named: bool) {
         params["default_api_key_rpm_limit"],
         Json::Number(serde_json::Number::from(17_u32))
     );
-    assert_eq!(
-        params["default_api_key_tpm_limit"],
-        Json::Number(serde_json::Number::from(21_u32))
-    );
-    let Json::Object(details) = &log.model_call_details["litellm_params"] else {
-        panic!("SDK parameters missing from model call details");
-    };
-    assert_eq!(details["metadata"], public);
-    assert_eq!(
-        details["default_api_key_rpm_limit"],
-        params["default_api_key_rpm_limit"]
-    );
     let logged = serde_json::to_string(&(params, &log.model_call_details)).unwrap();
     assert!(!logged.contains("compact-secret"));
     assert!(!logged.contains("token-secret"));

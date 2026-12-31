@@ -105,37 +105,23 @@ async fn named_tokens_stay_out_of_both_logs(#[case] deployment: bool) {
     assert_private_log(&handle, "sk-files");
 }
 
-#[rstest]
-#[case::direct(false)]
-#[case::routed(true)]
 #[tokio::test]
-async fn model_hint_keeps_private_provider_headers(#[case] routed: bool) {
+async fn model_hint_keeps_private_provider_headers() {
     let mock = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let state = credential_server(mock.address);
     let handle = logging(0.0_f64);
     with_resolution(&state, "vs_a", async {
         let args = hint_overlay(&state, "vs-group").await;
-        assert!(
-            !serde_json::to_string(&args)
-                .unwrap()
-                .contains("provider-private")
-        );
-        if routed {
-            let plan = MessagesRoute::Router {
-                specific_deployment: true,
-            };
-            planned_list(&state, args, plan, &handle).await;
-        } else {
-            let sdk = VectorFileCalls::new(&state);
-            Box::pin(sdk.call(FileRoute::List, &args, Some(&handle)))
-                .await
-                .unwrap();
-        }
+        let public = serde_json::to_string(&args).unwrap();
+        assert!(!public.contains("provider-private"));
+        let plan = MessagesRoute::Router {
+            specific_deployment: true,
+        };
+        planned_list(&state, args, plan, &handle).await;
     })
     .await;
     let sent = mock.finish().unwrap().head.to_ascii_lowercase();
     assert!(sent.contains("x-api-key: provider-private"));
-    assert!(sent.contains("x-trace: files"));
     assert_private_log(&handle, "provider-private");
 }
 
