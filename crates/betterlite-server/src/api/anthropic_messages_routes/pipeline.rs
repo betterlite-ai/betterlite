@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::request::Parts;
 use axum::response::Response;
@@ -21,6 +21,7 @@ use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::step::HookLog;
 use crate::router_views::RouterViews;
 use crate::sse_error_frames::SseFailure;
 
@@ -106,11 +107,13 @@ impl MessagesPipeline {
 
     async fn produce(
         self: Arc<Self>,
-        parts: Parts,
+        mut parts: Parts,
         key: MessagesKey,
         request_data: JsonMap,
         call: RequestCall,
     ) -> ProducedResponse {
+        let slot = HookLog::default();
+        parts.extensions.insert(slot.clone());
         let (request_parts, caller, prepared) = Arc::clone(&self)
             .run_pre_call(parts, key, request_data)
             .await;
@@ -120,7 +123,12 @@ impl MessagesPipeline {
                 let request = RouteRequest {
                     key: caller,
                     parts: request_parts,
-                    logging: None,
+                    logging: slot
+                        .0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
+                        .map(|state| Arc::new(Mutex::new(state))),
                 };
                 return Box::pin(fail(self, request, failure)).await;
             }
