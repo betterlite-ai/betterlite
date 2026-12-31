@@ -22,8 +22,8 @@ use betterlite_auth::team_budget_admission::alerts::TeamAlertSink;
 use betterlite_auth::team_budget_admission::sources::{
     DefaultBudgetSource, Membership, MembershipSource,
 };
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::tag::TagTable;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
@@ -66,7 +66,7 @@ pub struct CheckCollaborators {
 pub(super) struct Parts<'build> {
     pub(super) state: &'build Arc<ServerState>,
     pub(super) slot: &'build PortsInstall,
-    pub(super) store: Option<&'build Arc<PostgresStore>>,
+    pub(super) stores: Option<&'build RoutedStores>,
     pub(super) cache: Arc<dyn TagBudgetCache>,
     pub(super) team_lookup: Arc<TeamLookup>,
     pub(super) org: Arc<OrgLookup>,
@@ -135,7 +135,7 @@ pub(super) fn build(parts: Parts<'_>) -> Arc<CheckCollaborators> {
 }
 fn read_parts(parts: &Parts<'_>) -> ReadParts {
     let (tags, groups) =
-        budget_rows::sources(parts.store.cloned(), parts.deadline_seconds, parts.tasks);
+        budget_rows::sources(parts.stores.cloned(), parts.deadline_seconds, parts.tasks);
     let budget = Arc::clone(&parts.slot.budget);
     ReadParts {
         grants: Arc::new(GrantReads {
@@ -150,7 +150,7 @@ fn read_parts(parts: &Parts<'_>) -> ReadParts {
             lookup: Arc::clone(&parts.team_lookup),
         }),
         resources: Arc::new(ObjectPermissions {
-            store: parts.store.cloned(),
+            stores: parts.stores.cloned(),
             deadline_seconds: parts.deadline_seconds,
             tasks: parts.tasks.clone(),
         }),

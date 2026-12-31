@@ -5,22 +5,19 @@ use std::task::{Context as TaskContext, Poll};
 use betterlite_context::call_context::CallContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
-use betterlite_openai::text_completion_request::CompletionRequest;
 use futures_util::stream::{BoxStream, Stream, StreamExt as _};
-use indexmap::IndexMap;
 
 use super::Dispatch;
 use super::error::DispatchError;
 use super::log::CallOutcome;
 use super::terminal::Terminal;
 use super::text_completion::{rejected, rules_input};
-use crate::message_utilities::response_streams::text_completion::TextCompletionStreamWrapper;
+use crate::message_utilities::response_streams::text_completion::convert_chunk;
 use crate::operation::Entry;
 use crate::operation::text_completion::{
-    ChatCallAnswer, ChatCallMode, TextCompletionCallInput, TextCompletionFailure,
-    TextCompletionRequest,
+    ChatCallAnswer, ChatCallMode, TextCompletionCallInput, TextCompletionRequest,
 };
-use crate::operation::text_stream::{TextStreamAnswer, TextStreamResult};
+use crate::operation::text_stream::{TextStreamAnswer, TextStreamFailure, TextStreamResult};
 
 pub async fn execute<Metadata, Client>(
     request: TextCompletionRequest,
@@ -32,9 +29,13 @@ where
 {
     let dispatch = Arc::clone(&request.dispatch);
     let terminal = dispatch.terminal(Entry::TextStream, &request.call_id, context);
-    let options = stream_options(&request.request);
+    let include_usage = request
+        .request
+        .stream_options
+        .as_ref()
+        .is_some_and(|options| options.include_usage == Some(true));
     match stream(&dispatch, &request, context).await {
-        Ok(answer) => Ok(with_terminal(answer, terminal, options)),
+        Ok(answer) => Ok(with_terminal(answer, terminal, include_usage)),
         Err(error) => {
             terminal.record(CallOutcome::Failed, Some(&error), None);
             Err(error)
@@ -76,37 +77,19 @@ where
     }
 }
 
-fn stream_options(request: &CompletionRequest) -> Option<Json> {
-    request.stream_options.as_ref().map(|options| {
-        Json::Object(IndexMap::from([(
-            String::from("include_usage"),
-            Json::Bool(options.include_usage == Some(true)),
-        )]))
-    })
-}
-
-// the text completion wrapper B5366 owns reads chat chunks; a failed chunk is the wrapper's missing chunk
 fn with_terminal(
     answer: TextStreamAnswer,
     terminal: Terminal,
-    options: Option<Json>,
+    include_usage: bool,
 ) -> TextStreamResult {
-    let chunks = TerminalTextStream {
+    let body = TerminalTextStream {
         inner: answer.body,
         terminal: Some(terminal),
     }
-    .boxed()
-    .map(|item| match item {
-        Ok(chunk) => chunk,
-        Err(failure) => {
-            tracing::warn!(message = %failure.message, "the provider text stream failed");
-            Json::Null
-        }
-    });
-    let body = TextCompletionStreamWrapper {
-        chunks,
-        stream_options: options,
-    }
+    .map(move |item| {
+        let chunk = item?;
+        convert_chunk(&chunk, include_usage).map_err(TextStreamFailure::from)
+    })
     .boxed();
     TextStreamResult {
         body,
@@ -116,12 +99,12 @@ fn with_terminal(
 }
 
 struct TerminalTextStream {
-    inner: BoxStream<'static, Result<Json, TextCompletionFailure>>,
+    inner: BoxStream<'static, Result<Json, TextStreamFailure>>,
     terminal: Option<Terminal>,
 }
 
 impl Stream for TerminalTextStream {
-    type Item = Result<Json, TextCompletionFailure>;
+    type Item = Result<Json, TextStreamFailure>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
@@ -134,7 +117,7 @@ impl Stream for TerminalTextStream {
             }
             Poll::Ready(Some(Err(failure))) => {
                 if let Some(terminal) = this.terminal.take() {
-                    terminal.record(CallOutcome::Failed, None, Some(&failure.message));
+                    terminal.record(CallOutcome::Failed, None, Some(&failure.to_string()));
                 }
             }
             Poll::Ready(Some(Ok(_))) | Poll::Pending => {}

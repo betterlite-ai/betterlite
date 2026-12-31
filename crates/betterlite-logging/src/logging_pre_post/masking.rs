@@ -1,7 +1,8 @@
 use betterlite_models::decisions::Json;
-use betterlite_redact::structured::SensitiveDataMasker;
+use betterlite_redact::structured::{REDACTED, SensitiveDataMasker, mask_credentials_in_payload};
 use indexmap::IndexMap;
 use percent_encoding::percent_decode_str;
+use serde::Serialize;
 
 const API_BASE_MASK: &str = "*****";
 const URL_IGNORED: [char; 3] = ['\t', '\r', '\n'];
@@ -199,4 +200,100 @@ pub fn masked_headers(
         return headers.clone();
     }
     mask_level(headers, 0)
+}
+
+fn masked_payload<Entry>(entry: &Entry) -> Result<Json, serde_json::Error>
+where
+    Entry: Serialize,
+{
+    let encoded = serde_json::to_value(entry)?;
+    // decoding through text keeps an integer past u64 that the untagged enum refuses from a value
+    let masked = mask_credentials_in_payload(&encoded);
+    serde_json::from_str(&serde_json::to_string(&masked)?)
+}
+
+// serde_json sorts the keys of what the payload masker returns, so an entry with no credential keeps its own order
+fn mask_entry(entry: &mut Json) -> Result<(), serde_json::Error> {
+    let masked = masked_payload(entry)?;
+    if masked != *entry {
+        *entry = masked;
+    }
+    Ok(())
+}
+
+fn masked_extra_field(name: &str, value: &Json) -> Result<Json, serde_json::Error> {
+    // Include the name for top-level credentials. Past the work limit the whole wrapper is redacted.
+    if let Json::Object(mut fields) = masked_payload(&IndexMap::from([(name, value)]))?
+        && let Some(shown) = fields.shift_remove(name)
+    {
+        return Ok(shown);
+    }
+    Ok(Json::Text(REDACTED.to_owned()))
+}
+
+// Providers merge extra_body before logging, so use the original names but the final values.
+pub fn mask_extra_fields<'name, Names>(
+    body: &mut IndexMap<String, Json>,
+    names: Names,
+) -> Result<(), serde_json::Error>
+where
+    Names: IntoIterator<Item = &'name String>,
+{
+    for name in names {
+        let Some(value) = body.get_mut(name) else {
+            continue;
+        };
+        if matches!(name.as_str(), "tools" | "mcp_servers")
+            && let Json::List(entries) = value
+        {
+            mask_listed_entries(name, entries)?;
+            continue;
+        }
+        let shown = masked_extra_field(name, value)?;
+        if shown != *value {
+            *value = shown;
+        }
+    }
+    Ok(())
+}
+
+pub fn masked_chat_body(
+    body: &IndexMap<String, Json>,
+    extra_body: Option<&Json>,
+) -> Result<IndexMap<String, Json>, serde_json::Error> {
+    let mut recorded = masked_tool_credentials(body)?;
+    if let Some(Json::Object(extra)) = extra_body {
+        mask_extra_fields(&mut recorded, extra.keys())?;
+    }
+    Ok(recorded)
+}
+
+// A recursive walk over every tool would truncate deep function schemas.
+fn mask_listed_entries(name: &str, entries: &mut [Json]) -> Result<(), serde_json::Error> {
+    for entry in entries {
+        let Json::Object(fields) = &*entry else {
+            continue;
+        };
+        if name == "mcp_servers"
+            || matches!(fields.get("type"), Some(Json::Text(kind)) if kind == "mcp")
+        {
+            mask_entry(entry)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn masked_tool_credentials(
+    params: &IndexMap<String, Json>,
+) -> Result<IndexMap<String, Json>, serde_json::Error> {
+    let mut masked = params.clone();
+    if let Some(extra) = masked.get_mut("extra_body") {
+        mask_entry(extra)?;
+    }
+    for name in ["tools", "mcp_servers"] {
+        if let Some(Json::List(entries)) = masked.get_mut(name) {
+            mask_listed_entries(name, entries)?;
+        }
+    }
+    Ok(masked)
 }

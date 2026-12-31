@@ -614,3 +614,10 @@ path = "fuzz_targets/responses_mcp_execute.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mcp_refusal"
+path = "fuzz_targets/mcp_refusal.rs"
+test = false
+doc = false
+bench = false

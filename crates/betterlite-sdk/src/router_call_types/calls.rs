@@ -31,25 +31,21 @@ fn text<'args>(args: &'args RequestMap, key: &str) -> Result<Option<&'args str>,
 }
 
 impl RouterCallTypes {
-    pub async fn call(self: &Arc<Self>, name: &str, mut args: RequestMap) -> Answer {
-        let kind = RouterCallType::from_name(name)?;
-        let provider = text(&args, CUSTOM_LLM_PROVIDER)?.map(str::to_owned);
-        args.shift_remove(CUSTOM_LLM_PROVIDER);
-        let client = args
-            .shift_remove(CLIENT)
-            .filter(|given| *given != Json::Null);
-        self.call_with(kind, args, provider, client).await
+    pub async fn call(self: &Arc<Self>, name: &str, args: RequestMap) -> Answer {
+        let request = GenericRequest {
+            call_type: name.to_owned(),
+            args,
+            logging: None,
+            caller: None,
+        };
+        self.call_with(request).await
     }
 
-    pub async fn call_with(
-        self: &Arc<Self>,
-        kind: RouterCallType,
-        args: RequestMap,
-        provider: Option<String>,
-        client: Option<Json>,
-    ) -> Answer {
+    // the entry for a route that hands its request's logging handle and caller to every attempt of the call
+    pub async fn call_with(self: &Arc<Self>, mut request: GenericRequest) -> Answer {
+        let kind = RouterCallType::from_name(&request.call_type)?;
         let route = route_for(kind);
-        let mut request = bind(kind, route, args, provider, client);
+        bind(kind, route, &mut request.args)?;
         let executor = || self.executors.executor(kind.as_str());
         match route {
             NoRoute => Ok(GenericOutcome::Json(Json::Null)),
@@ -134,13 +130,12 @@ impl RouterCallTypes {
     }
 }
 
-fn bind(
-    kind: RouterCallType,
-    route: CallRoute,
-    mut args: RequestMap,
-    provider: Option<String>,
-    client: Option<Json>,
-) -> GenericRequest {
+fn bind(kind: RouterCallType, route: CallRoute, args: &mut RequestMap) -> Result<(), GenericError> {
+    let provider = text(args, CUSTOM_LLM_PROVIDER)?.map(str::to_owned);
+    args.shift_remove(CUSTOM_LLM_PROVIDER);
+    let client = args
+        .shift_remove(CLIENT)
+        .filter(|given| *given != Json::Null);
     let managed = matches!(route, Interactions | ManagedAgents | SyncManagedAgent);
     let files = matches!(
         kind,
@@ -163,10 +158,5 @@ fn bind(
     {
         args.insert(CLIENT.to_owned(), value);
     }
-    GenericRequest {
-        call_type: kind.as_str().to_owned(),
-        args,
-        logging: None,
-        caller: None,
-    }
+    Ok(())
 }

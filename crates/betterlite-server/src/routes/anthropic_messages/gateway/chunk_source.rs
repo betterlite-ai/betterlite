@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use betterlite_core::api::chat_response_stream::chunk::fold_hidden_params;
 use betterlite_core::api::messages_stream_split::errors::StreamFailure;
 use betterlite_core::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_models::decisions::Json as Decision;
 use betterlite_models::model_registration::JsonObject as Fields;
 use betterlite_openai::chat::ChatRequest;
@@ -39,7 +39,7 @@ impl GatewayChunkSource {
     pub(super) fn new(
         fields: &Object,
         request: &ChatRequest,
-        body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+        body: BoxStream<'static, Result<Vec<u8>, StreamReadError>>,
         logging: Option<&ChatLog>,
     ) -> Self {
         let provider = text_field(fields, "custom_llm_provider").unwrap_or(DEFAULT_PROVIDER);

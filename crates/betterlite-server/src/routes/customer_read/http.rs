@@ -2,15 +2,13 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::routes::team_activity::routed::read_activity;
 use axum::extract::{Extension, MatchedPath, RawQuery, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use betterlite_analytics::daily_metrics::DailySpendPage;
-use betterlite_db::daily_activity_repository::DailyActivityRepository;
-use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
-use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_server_management::customer_read::error::{
     CustomerActivityError, CustomerReadError,
@@ -27,13 +25,9 @@ use betterlite_server_management::organization_activity::DailyActivityFailure;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::metadata::EntityMetadata;
 use betterlite_server_spend::daily_activity::pages::read::{
-    DailyActivityPageRequest, PageCallbacks, get_daily_activity,
+    DailyActivityPageRequest, PageCallbacks,
 };
-use betterlite_server_spend::daily_activity::recovery::reads::ProxyDailyActivityReads;
-use betterlite_server_spend::daily_activity::recovery::repository::daily_activity_repository;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
-use chrono::{DateTime, Utc};
-use deadpool_postgres::Client;
 use indexmap::IndexMap;
 use serde::Serialize;
 
@@ -46,12 +40,6 @@ use super::query::decode_activity;
 use super::state::CustomerReadState;
 
 const END_USER_ALIAS_FIELD: &str = "alias";
-
-type SpendRepository<'db> = DailyActivityRepository<
-    PostgresDailyActivityDatabase<'db>,
-    ProxyDailyActivityReads,
-    fn() -> DateTime<Utc>,
->;
 
 // The legacy /end_user paths answer the same handler; the table marks which the schema may list.
 pub(crate) fn mount(state: Arc<CustomerReadState>) -> Router {
@@ -158,19 +146,9 @@ async fn daily_activity_response(
     let Some(stores) = state.database.as_ref() else {
         return activity_error(&CustomerActivityError::DatabaseNotConnected);
     };
-    let (writer, reader) = match stores.sessions().await {
-        Ok(opened) => opened,
-        Err(error) => {
-            tracing::warn!(error = %error, "the customer activity database is unavailable");
-            return internal_error();
-        }
-    };
-    let repository = activity_repository(&stores.writer, &writer, reader.as_ref());
-    let activity = SpendCustomerActivity {
-        repository: &repository,
-    };
+    let activity = SpendCustomerActivity { stores };
     let read_store = PostgresCustomerReadStore {
-        store: stores.writer.as_ref(),
+        store: stores.read_target(),
     };
     match customer_daily_activity(Some(&read_store), role.as_deref(), requested, &activity).await {
         Ok(page) => Json(page).into_response(),
@@ -178,21 +156,8 @@ async fn daily_activity_response(
     }
 }
 
-#[cfg_attr(test, mutants::skip)]
-fn activity_repository<'db>(
-    store: &'db PostgresStore,
-    writer: &'db Client,
-    reader: Option<&'db Client>,
-) -> SpendRepository<'db> {
-    daily_activity_repository(
-        PostgresDailyActivityDatabase { writer, reader },
-        PostgresStore::clone(store),
-        Arc::new(SpendLogHistory::default()),
-    )
-}
-
 struct SpendCustomerActivity<'db> {
-    repository: &'db SpendRepository<'db>,
+    stores: &'db RoutedStores,
 }
 
 impl CustomerDailyActivityService for SpendCustomerActivity<'_> {
@@ -200,13 +165,13 @@ impl CustomerDailyActivityService for SpendCustomerActivity<'_> {
         &self,
         request: CustomerDailyActivityRequest,
     ) -> impl Future<Output = Result<DailySpendPage, DailyActivityFailure>> + Send {
-        spend_customer_page(self.repository, request)
+        spend_customer_page(self.stores, request)
     }
 }
 
 #[cfg_attr(test, mutants::skip)]
 async fn spend_customer_page(
-    repository: &SpendRepository<'_>,
+    stores: &RoutedStores,
     request: CustomerDailyActivityRequest,
 ) -> Result<DailySpendPage, DailyActivityFailure> {
     let entity_metadata = customer_metadata(&request.entity_metadata);
@@ -226,7 +191,7 @@ async fn spend_customer_page(
         entity_metadata: Some(&entity_metadata),
         callbacks: PageCallbacks::default(),
     };
-    get_daily_activity(repository, &page_request)
+    read_activity(stores, &page_request)
         .await
         .map_err(|error| pages_failure(&error))
 }

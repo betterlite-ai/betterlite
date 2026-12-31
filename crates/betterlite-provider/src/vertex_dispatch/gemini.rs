@@ -15,10 +15,12 @@ use betterlite_prompts::message_content::Message;
 use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_call::{CallDeps, GeminiCall, GeminiReply, completion};
 use betterlite_vertex::gemini_http::call::{Clients, SuppliedClient};
+use betterlite_vertex::gemini_http::error::get_error_class;
 use betterlite_vertex::gemini_http::error::{GeminiHttpError, GeminiStreamError};
 use betterlite_vertex::gemini_http::post::{self, GeminiPost, OpenFuture, PostFuture, PostRequest};
 use betterlite_vertex::gemini_request::error::RequestError;
 use betterlite_vertex::gemini_response_parts::projection::CallMode;
+use betterlite_vertex::gemini_stream::error::StreamError;
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::vertex_embedding_call::post::{ClientTimeout, PostError, Timeout};
@@ -211,22 +213,30 @@ fn request_failure(cause: RequestError) -> VertexChatFailure {
     }
 }
 
-// a frame's typed failure becomes the seam failure the relay logs, and a provider refusal keeps its status
 pub(super) fn stream_failure(error: GeminiStreamError) -> VertexChatFailure {
     match error {
         GeminiStreamError::Http(http) => http_failure(http),
         GeminiStreamError::Timeout => VertexChatFailure::Timeout,
         GeminiStreamError::Body { source } => read_failure(source),
+        GeminiStreamError::Chunk(StreamError::Embedded { status, message }) => {
+            let vertex = get_error_class(message, status, &HeaderMap::new());
+            provider_failure(&vertex)
+        }
         other @ (GeminiStreamError::Line { .. }
         | GeminiStreamError::TooLarge { .. }
-        | GeminiStreamError::Chunk(_)) => rejected(500, VertexRejection::Body, &other),
+        | GeminiStreamError::Chunk(
+            StreamError::Utf8 { .. }
+            | StreamError::NotAnObject
+            | StreamError::TooLarge { .. }
+            | StreamError::Decode(_)
+            | StreamError::Candidates(_)
+            | StreamError::Usage(_)
+            | StreamError::Close,
+        )) => rejected(500, VertexRejection::Body, &other),
     }
 }
 
 fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
-    if let Some(vertex) = http.provider() {
-        return provider_failure(vertex);
-    }
     match http {
         GeminiHttpError::Credentials { source } => {
             warn_rejection(&source);
@@ -253,26 +263,15 @@ fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
             }
         }
         GeminiHttpError::Encode { source } => VertexChatFailure::Encode { source },
-        GeminiHttpError::Transport { source } => post_failure(source),
+        GeminiHttpError::Transport { source: post } => match post {
+            PostError::Timeout => VertexChatFailure::Timeout,
+            PostError::Send { source } => VertexChatFailure::Transport { source },
+            refused @ (PostError::Url(_)
+            | PostError::HeaderName { .. }
+            | PostError::HeaderValue { .. }) => rejected(400, VertexRejection::Refused, &refused),
+        },
         GeminiHttpError::Timeout(vertex) | GeminiHttpError::Provider(vertex) => {
             provider_failure(&vertex)
-        }
-    }
-}
-
-fn post_failure(cause: PostError) -> VertexChatFailure {
-    match cause {
-        PostError::Timeout => VertexChatFailure::Timeout,
-        PostError::Send { source } => VertexChatFailure::Transport { source },
-        refused @ (PostError::Url(_)
-        | PostError::HeaderName { .. }
-        | PostError::HeaderValue { .. }) => {
-            warn_rejection(&refused);
-            VertexChatFailure::Rejected {
-                status: 400,
-                kind: VertexRejection::Refused,
-                message: refused.to_string(),
-            }
         }
     }
 }

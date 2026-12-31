@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatResult, TextCallMode};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_logging::logging_state::events::{LoggingEvent, should_run_logging};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::ChatEndpoint;
@@ -287,6 +289,34 @@ async fn merged_timeout_before_headers_keeps_the_attempt_provider(
     assert_eq!(info.llm_provider.flatten().as_deref(), Some("openai"));
 }
 
+#[tokio::test]
+async fn non_streaming_chat_fallback_consumes_both_failure_guards() {
+    let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
+    let seen = delivery(&state);
+    let chat = target(&state);
+    let handle = logging(0.0);
+    handle.state.lock().unwrap().stream = Some(true);
+    let primary = attempt(r#","model_info":{"id":"primary"},"api_base":"invalid","stream":true"#);
+    chat.call(primary, Some(&handle)).await.unwrap_err();
+    {
+        let current = handle.state.lock().unwrap();
+        assert_eq!(current.stream, Some(true));
+        assert!(should_run_logging(&current, LoggingEvent::SyncFailure));
+        assert!(should_run_logging(&current, LoggingEvent::AsyncFailure));
+    }
+
+    let fallback = attempt(r#","model_info":{"id":"backup"},"api_base":"invalid","stream":false"#);
+    chat.call(fallback, Some(&handle)).await.unwrap_err();
+    let current = handle.state.lock().unwrap();
+    assert_eq!(current.stream, Some(false));
+    assert!(!should_run_logging(&current, LoggingEvent::SyncFailure));
+    assert!(!should_run_logging(&current, LoggingEvent::AsyncFailure));
+    let events = seen.asynchronous.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events[0].stream);
+    assert!(!events[1].stream);
+}
+
 #[rstest]
 #[case::before_resolution(true)]
 #[case::after_preparation(false)]
@@ -316,8 +346,8 @@ async fn stream_retry_clears_the_previous_opt_out_and_provider(#[case] early: bo
     assert_bearer(upstream, "startup-key");
     let events = seen.asynchronous.lock().unwrap();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].end_user, None);
-    let info = events[0].error_information.as_ref().unwrap();
+    assert_eq!(events[0].payload.end_user, None);
+    let info = events[0].payload.error_information.as_ref().unwrap();
     let provider = info.llm_provider.as_ref().and_then(Option::as_deref);
     assert_eq!(provider == Some("openai"), !early);
 }
@@ -339,8 +369,8 @@ async fn proxy_user_and_agent_reach_failure_callbacks_without_request_secrets() 
         .unwrap_err();
     assert_bearer(upstream, "startup-key");
     let events = seen.asynchronous.lock().unwrap();
-    assert_eq!(events[0].end_user.as_deref(), Some("fallback"));
-    let tags = &events[0].request_tags;
+    assert_eq!(events[0].payload.end_user.as_deref(), Some("fallback"));
+    let tags = &events[0].payload.request_tags;
     assert!(tags.contains(&Json::Text("User-Agent: widget".to_owned())));
     assert!(tags.contains(&Json::Text("User-Agent: widget/3".to_owned())));
     let logged = handle.state.lock().unwrap();

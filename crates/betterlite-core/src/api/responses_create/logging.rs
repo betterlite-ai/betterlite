@@ -1,8 +1,9 @@
+use super::error::CreateError;
 use super::preparation::{Prepared, Resolved};
 use crate::api::responses_json::decision_json;
 use betterlite_context::non_default_params::Params;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_logging::logging_state::LoggingStateError;
+use betterlite_logging::logging_pre_post::masking::masked_tool_credentials;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_from_kwargs};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
@@ -13,10 +14,11 @@ pub fn log_call(
     prep: &Prepared<'_>,
     resolved: &Resolved,
     filtered: &Params,
-) -> Result<(), LoggingStateError> {
+) -> Result<(), CreateError> {
     let all = &prep.kwargs;
-    let litellm_params = litellm_params(prep, resolved, filtered);
-    let optional_params = json_map(filtered.iter());
+    // only the provider request needs the clear tool credentials
+    let optional_params = masked_tool_credentials(&json_map(filtered.iter()))?;
+    let litellm_params = litellm_params(prep, resolved, &optional_params);
     let additional_params = IndexMap::from([(
         String::from("custom_llm_provider"),
         Json::Text(resolved.provider.clone()),
@@ -33,6 +35,7 @@ pub fn log_call(
             additional_params,
         },
     )
+    .map_err(CreateError::from)
 }
 fn json_map<'value, I>(pairs: I) -> IndexMap<String, Json>
 where
@@ -45,7 +48,7 @@ where
 fn litellm_params(
     prep: &Prepared<'_>,
     resolved: &Resolved,
-    filtered: &Params,
+    optional_params: &IndexMap<String, Json>,
 ) -> IndexMap<String, Json> {
     let all = &prep.kwargs;
     let metadata = if all.contains_key("litellm_metadata") {
@@ -53,7 +56,7 @@ fn litellm_params(
     } else {
         all.get("metadata")
     };
-    let mut params = json_map(filtered.iter());
+    let mut params = optional_params.clone();
     params.insert(String::from("aresponses"), Json::Bool(prep.is_async.0));
     params.insert(
         String::from("litellm_call_id"),
