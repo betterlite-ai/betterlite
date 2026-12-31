@@ -331,6 +331,11 @@ async fn rejected_before_provider(
         .find(|span| span.name == "auth /v1/chat/completions")
         .unwrap();
     assert_eq!(matches!(auth.status, Status::Error { .. }), !authorized);
+    if !authorized {
+        assert!(auth.attributes.iter().any(|entry| {
+            entry.key.as_str() == "litellm.provider.error.code" && entry.value.to_string() == "401"
+        }));
+    }
 }
 
 #[tokio::test]
