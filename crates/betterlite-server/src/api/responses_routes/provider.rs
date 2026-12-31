@@ -147,51 +147,34 @@ impl Provider {
                 model: call.model.clone(),
             })?;
         let prepared = discovery.as_ref().map_or(request, |app| &app.call);
-        let answer = self.invoke_prepared(prepared, log, &gateway).await?;
+        let configs = self.route_configs().await;
+        let continuation = Continuation {
+            provider: self.clone(),
+            call_id: log.state.litellm_call_id.clone(),
+        };
+        let policy = policy_callbacks(&self.sdk);
+        let deps = self.create_deps(&configs, &continuation, &policy, &gateway);
+        let execution = CreateExecution { deps: &deps };
+        let inputs = AsyncCreateDeps {
+            resolver: self,
+            lookup: &configs,
+            prompts: None,
+        };
+        let answer = aresponses(&inputs, &execution, prepared, (), log).await?;
         Ok(match discovery {
             Some(app) => app.interleave(answer),
             None => answer,
         })
     }
 
-    async fn invoke_prepared(
-        &self,
-        call: &ResponsesCreateCall,
-        log: &mut LogContext<'_, '_>,
-        gateway: &dyn CreateInterception<()>,
-    ) -> Result<Created<()>, AsyncCreateError> {
-        // LiteLLM consults the gate only for a github_copilot provider; every other provider stays false
-        let copilot_native = self.deployment.litellm_model.starts_with("github_copilot/")
-            && self
-                .server
-                .subscription_runtime
-                .copilot_responses_supported(&self.deployment.litellm_model)
-                .await;
-        let configs = self.route_configs(copilot_native);
-        let continuation = Continuation {
-            provider: self.clone(),
-            call_id: log.state.litellm_call_id.clone(),
-        };
-        let policy = policy_callbacks(&self.sdk);
-        let deps = self.create_deps(&configs, &continuation, &policy, gateway);
-        aresponses(
-            &AsyncCreateDeps {
-                resolver: self,
-                lookup: &configs,
-                prompts: None,
-            },
-            &CreateExecution { deps: &deps },
-            call,
-            (),
-            log,
-        )
-        .await
-    }
-
-    fn route_configs(&self, copilot_native: bool) -> RouteConfigs<'_> {
+    async fn route_configs(&self) -> RouteConfigs<'_> {
+        let model = &self.deployment.litellm_model;
+        let subscription = &self.server.subscription_runtime;
+        let copilot_native = model.starts_with("github_copilot/")
+            && subscription.copilot_responses_supported(model).await;
         let core = ResponsesConfigs {
             environment: &self.server.shared.environment,
-            subscription: &self.server.subscription_runtime,
+            subscription,
             copilot_native,
             normalize: |data| {
                 let params = transcode(&data).map_err(ConfigFailure::new)?;
