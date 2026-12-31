@@ -321,7 +321,11 @@ router_settings:
 #[tokio::test]
 async fn reports_cli_writer_reuses_the_startup_store() {
     let config = load("general_settings:\n  database_url: postgresql://localhost/reporting\n");
-    assert!(cli_writer_store(&state_for(&config)).is_none());
+    assert!(cli_writer_store(&state_over(&config, None)).is_none());
+    let configured = state_for(&config);
+    let writer = cli_writer_store(&configured).unwrap();
+    assert!(writer.pool.is_some());
+    assert!(Arc::ptr_eq(&writer, configured.shared.db.as_ref().unwrap()));
     let database = Arc::new(PostgresStore { pool: None });
     let stores = RoutedStores::writer_only(Arc::clone(&database));
     let state = state_over(&config, Some(stores));

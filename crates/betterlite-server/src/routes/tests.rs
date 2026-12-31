@@ -15,6 +15,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
@@ -57,7 +58,21 @@ pub(crate) fn snapshot_over(json: &str) -> Arc<CatalogSnapshot> {
 
 #[must_use]
 pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
-    state_over(config, None)
+    // Route tests supply literal database URLs without running the binary's startup.
+    let stores = config
+        .sections
+        .database_urls
+        .config_url
+        .as_ref()
+        .and_then(|url| native_connection_options(url.expose_secret()).ok())
+        .map(|options| {
+            let manager = Manager::new(options.config, options.tls);
+            let pool = Pool::builder(manager)
+                .build()
+                .expect("the fixture pool builds");
+            RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) }))
+        });
+    state_over(config, stores)
 }
 
 // routes::router over the RouterCalls application() builds from the same state once at startup
