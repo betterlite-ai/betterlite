@@ -1,8 +1,8 @@
 use std::convert::Infallible;
 use std::fmt::Display;
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 
-use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
+use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag as Tag;
 use betterlite_core::api::image_generation_call::error::provider_failure;
 use betterlite_core::api::image_generation_call::operations::{BranchAnswer, GenericRequest};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
@@ -23,8 +23,7 @@ use betterlite_provider::api::image_contracts::generation::BaseImageGenerationCo
 use betterlite_provider::api::image_generation_http::error::ImageGenerationError;
 use betterlite_provider::api::image_generation_http::log::{ImageGenerationLogger, PreCallRecord};
 use betterlite_provider::api::image_generation_http::{
-    ClientSource, ImageGenerationCall, ImageGenerationDeps, ImageGenerationOutcome, prepare,
-    send as send_generation,
+    ClientSource, ImageGenerationCall, ImageGenerationDeps, prepare, send as send_generation,
 };
 use betterlite_provider::gateway_provider_dispatch::images::eden_transport_status;
 use betterlite_provider::regional_host_dispatch::configs::{RegionalImageKind, image_kind};
@@ -51,33 +50,41 @@ pub(super) async fn send(
     operations: &RouteImageOperations<'_>,
     request: &GenericRequest<'_>,
 ) -> Result<BranchAnswer, Box<RawException>> {
-    if matches!(request.config, ImageGenerationConfigTag::EdenAi) {
-        return eden_image(operations, request).await;
+    match &request.config {
+        Tag::EdenAi => eden_image(operations, request).await,
+        Tag::RunwayMl(_) => runway::send(operations, request).await,
+        Tag::FalAi(model) => {
+            let config = fal::resolve(operations, request, model).await?;
+            generated(operations, request, &config).await
+        }
+        Tag::Stability(_) => {
+            let config = stability::resolved_config(operations, request).await?;
+            generated(operations, request, &config).await
+        }
+        Tag::Recraft(_) => {
+            let config = recraft::resolved_config(operations, request).await?;
+            generated(operations, request, &config).await
+        }
+        Tag::Aiml(_) => {
+            let config = aiml::resolved_config(operations, request).await?;
+            generated(operations, request, &config).await
+        }
+        Tag::OpenRouter(_) => {
+            let config = openrouter::resolved_config(operations, request).await?;
+            generated(operations, request, &config).await
+        }
+        Tag::OpenAi(_)
+        | Tag::Azure(_)
+        | Tag::AzureAi(_)
+        | Tag::Xinference(_)
+        | Tag::CometApi(_)
+        | Tag::Gemini(_)
+        | Tag::LiteLlmProxy
+        | Tag::BlackForestLabs(_)
+        | Tag::VertexAi(_)
+        | Tag::DashscopeFamily(_)
+        | Tag::ModelScope(_) => send_regional(operations, request).await,
     }
-    if matches!(request.config, ImageGenerationConfigTag::RunwayMl(_)) {
-        return runway::send(operations, request).await;
-    }
-    if let ImageGenerationConfigTag::FalAi(model) = &request.config {
-        let config = fal::resolve(operations, request, model).await?;
-        return generated(operations, request, &config).await;
-    }
-    if matches!(request.config, ImageGenerationConfigTag::Stability(_)) {
-        let config = stability::resolved_config(operations, request).await?;
-        return generated(operations, request, &config).await;
-    }
-    if matches!(request.config, ImageGenerationConfigTag::Recraft(_)) {
-        let config = recraft::resolved_config(operations, request).await?;
-        return generated(operations, request, &config).await;
-    }
-    if matches!(request.config, ImageGenerationConfigTag::Aiml(_)) {
-        let config = aiml::resolved_config(operations, request).await?;
-        return generated(operations, request, &config).await;
-    }
-    if matches!(request.config, ImageGenerationConfigTag::OpenRouter(_)) {
-        let config = openrouter::resolved_config(operations, request).await?;
-        return generated(operations, request, &config).await;
-    }
-    send_regional(operations, request).await
 }
 
 async fn eden_plan(
@@ -225,17 +232,11 @@ where
     let outcome = send_generation(prepared)
         .await
         .map_err(|failure| raised(&failure, request))?;
-    Ok(received(&operations.kept, request, outcome))
-}
-
-fn received(
-    slot: &Mutex<Option<Kept>>,
-    request: &GenericRequest<'_>,
-    outcome: ImageGenerationOutcome,
-) -> BranchAnswer {
-    let mut kept = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut kept = operations
+        .kept
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if let Some(Kept::Hidden(metadata)) = kept.as_mut() {
-        // Generation exposes only the price, and usage.cost takes precedence over a provider header.
         let mut projected = outcome.provider_headers.additional_headers;
         if let Some(price) = projected.shift_remove(COST_HEADER) {
             let headers = &mut metadata.hidden.additional_headers;
@@ -244,10 +245,10 @@ fn received(
         metadata.optional_params.clone_from(request.optional_params);
         metadata.optional_params.shift_remove("extra_headers");
     }
-    BranchAnswer {
+    Ok(BranchAnswer {
         response: outcome.response,
         hidden_model: None,
-    }
+    })
 }
 
 // the route's one outbound client; no call passes its own, so ssl_verify is the client's own setting

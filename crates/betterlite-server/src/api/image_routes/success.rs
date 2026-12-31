@@ -84,10 +84,9 @@ pub(super) async fn execute(
     {
         return failure_response(state, &answer.data, &failure, answer.call_id).await;
     }
-    let dispatched = dispatch_image(&state.dispatch, operation, answer.entry).await;
+    let dispatched = Box::pin(dispatch_image(&state.dispatch, operation, answer.entry)).await;
     let mut metadata = ImageMetadata::default();
     let result = dispatched.map(|(reply, hidden)| {
-        // Generation exposes only the price from its additional headers.
         let mut price = None;
         if let Some(Json::Object(mut fields)) = hidden {
             if let Some(Json::Object(mut headers)) = fields.shift_remove("additional_headers") {
@@ -146,7 +145,8 @@ pub(super) async fn respond(
         }
     };
     if cost.is_none() {
-        cost = deployment_cost(answer, &reply, call_type, metadata.optional_params).await;
+        let priced = deployment_cost(answer, &reply, call_type, metadata.optional_params);
+        cost = Box::pin(priced).await;
     }
     let hooks = state.hooks.as_ref();
     hooks.success_status(answer.call_id, Some(&answer.incoming.tasks));

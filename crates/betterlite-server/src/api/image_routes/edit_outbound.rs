@@ -47,48 +47,46 @@ pub(super) struct EditCall<Calls = Arc<ImageCalls>> {
     pub(super) metadata: Mutex<Option<(ChatDeployment, ImageMetadata)>>,
 }
 
-impl ImageCalls {
-    async fn studio_edit(
-        &self,
-        input: &media::StudioImageEditInput<'_>,
-        headers: HeaderMap,
-    ) -> Result<(ImageEditResult, ImageMetadata), ImageRouteFailure> {
-        let transport = StudioTransport {
-            client: &self.executor.client,
-            headers,
-            metadata: Mutex::default(),
-        };
-        let settings = &self.executor.vertex_dispatch_settings;
-        let (reply, body) = media::image_answer(&transport, settings, input, input.timeout)
-            .await
-            .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
-        let kept = transport.metadata;
-        let metadata = kept.into_inner().unwrap_or_else(PoisonError::into_inner);
-        Ok((ImageEditResult { reply, body }, metadata))
-    }
+async fn studio_edit(
+    calls: &ImageCalls,
+    input: &media::StudioImageEditInput<'_>,
+    headers: HeaderMap,
+) -> Result<(ImageEditResult, ImageMetadata), ImageRouteFailure> {
+    let transport = StudioTransport {
+        client: &calls.executor.client,
+        headers,
+        metadata: Mutex::default(),
+    };
+    let settings = &calls.executor.vertex_dispatch_settings;
+    let (reply, body) = media::image_answer(&transport, settings, input, input.timeout)
+        .await
+        .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
+    let kept = transport.metadata;
+    let metadata = kept.into_inner().unwrap_or_else(PoisonError::into_inner);
+    Ok((ImageEditResult { reply, body }, metadata))
+}
 
-    // The SDK adapter returns only the response. OpenRouter also needs the projected headers and typed failures.
-    pub(super) async fn edit_http<Config>(
-        &self,
-        config: &Config,
-        call: &service::ImageEditCall<'_>,
-        state: &mut LoggingState,
-    ) -> Result<service::ImageEditOutcome, ImageEditHttpError<Config::Error>>
-    where
-        Config: BaseImageEditConfig,
-    {
-        let source = ProxiedSource {
-            client: self.executor.client.clone(),
-        };
-        let deps = service::ImageEditDeps {
-            config,
-            source: &source,
-            supplied: None,
-        };
-        let env = ServerProcessor::env(&self.executor.redactor);
-        let mut log = LogContext { state, env: &env };
-        async_image_edit_handler(&deps, call, &mut log).await
-    }
+// The SDK adapter returns only the response. OpenRouter also needs the projected headers and typed failures.
+pub(super) async fn edit_http<Config>(
+    calls: &ImageCalls,
+    config: &Config,
+    call: &service::ImageEditCall<'_>,
+    state: &mut LoggingState,
+) -> Result<service::ImageEditOutcome, ImageEditHttpError<Config::Error>>
+where
+    Config: BaseImageEditConfig,
+{
+    let source = ProxiedSource {
+        client: calls.executor.client.clone(),
+    };
+    let deps = service::ImageEditDeps {
+        config,
+        source: &source,
+        supplied: None,
+    };
+    let env = ServerProcessor::env(&calls.executor.redactor);
+    let mut log = LogContext { state, env: &env };
+    async_image_edit_handler(&deps, call, &mut log).await
 }
 
 #[async_trait]
@@ -142,7 +140,7 @@ where
                 created: now_seconds(),
                 timeout: deployment.timeout,
             };
-            calls.studio_edit(&input, headers).await?
+            studio_edit(calls, &input, headers).await?
         } else {
             edit_providers::edit(calls, &deployment, prompt, files, options).await?
         };

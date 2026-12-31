@@ -122,7 +122,7 @@ async fn finish(state: &ImageState, data: JsonMap, files: Uploads, incoming: Inc
         Err(response) => return *response,
     };
     let attempts = edit_attempts(state, &data, incoming, files);
-    let outcome = attempts.execute(primary).await;
+    let outcome = Box::pin(attempts.execute(primary)).await;
     let (selected, projected) = attempts
         .port
         .metadata

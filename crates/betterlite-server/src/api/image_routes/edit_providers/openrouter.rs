@@ -38,7 +38,7 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::operations::seam::openrouter_secrets;
-use super::super::{ImageCalls, error, success::ImageMetadata};
+use super::super::{ImageCalls, edit_outbound::edit_http, error, success::ImageMetadata};
 use super::handler::{OwnedEdit, duration};
 use super::openai::upstream;
 
@@ -107,9 +107,7 @@ impl OpenRouterEdits<'_> {
             timeout: duration(seconds)?,
         };
         let mut state = edit.logging(self.calls)?;
-        let answer = self
-            .calls
-            .edit_http(&config, &call, &mut state)
+        let answer = edit_http(self.calls, &config, &call, &mut state)
             .await
             .map_err(|source| self.handler_failure(source))?;
         let mut hidden = config
