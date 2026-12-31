@@ -29,7 +29,16 @@ steps:
         - {pointer: /object_permission_id, why: each gateway allocates its own permission id}
         - {pointer: /created_at, why: independent database clocks}
         - {pointer: /updated_at, why: independent database clocks}
-        - {pointer: /router_settings, why: B770 preserves the supplied object while LiteLLM expands router defaults}
+      expected_difference:
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
   - request:
       method: GET
       path: "/mcp-rest/tools/list"

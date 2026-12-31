@@ -34,4 +34,4 @@ compare:
   headers_present: [www-authenticate]
   upstream_headers: [accept, authorization]
   ignore:
-    - {pointer: /upstream/0/body/params/clientInfo, why: each MCP client reports its own name and version at initialization}
+    - {pointer: /upstream/0/body/params/_meta, why: rmcp adds progress metadata without a callback as documented in B9653}

@@ -26,5 +26,5 @@ compare:
   headers_present: []
   upstream_headers: [accept, authorization]
   ignore:
-    - {pointer: /upstream/0/body/params/clientInfo, why: each MCP client reports its own name and version at initialization}
-    - {pointer: /error/message, why: betterlite writes its own message.}
+    - {pointer: /upstream/0/body/params/_meta, why: rmcp adds progress metadata without a callback as documented in B9653}
+    - {pointer: /detail, why: "betterlite writes its own message, and LiteLLM's MCP transport returns the key auth failure as this detail string"}
