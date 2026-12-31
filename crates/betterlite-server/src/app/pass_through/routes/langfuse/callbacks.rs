@@ -18,7 +18,7 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
-use betterlite_server_passthrough::langfuse_passthrough::SecretPort as _;
+use betterlite_server_passthrough::langfuse_passthrough::SecretPort;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use tracing::dispatcher::{Dispatch, with_default};
@@ -44,12 +44,24 @@ impl CallbackVarsDecryption for &Decryption {
 }
 
 struct TeamSecrets<'lookup> {
-    source: &'lookup SecretAdapter,
+    source: &'lookup dyn SecretPort,
     failure: Cell<Option<SecretLookupError>>,
+}
+
+fn is_secret_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 impl EnvironmentLookup for TeamSecrets<'_> {
     fn lookup(&self, name: &str) -> Option<String> {
+        // The caller strips os.environ/ and keeps the original text on a miss. Vault puts names in URLs.
+        if !is_secret_name(name) {
+            return None;
+        }
         // A bare reference may be a literal key. Both the manager and its nested errors echo it.
         match with_default(&Dispatch::none(), || self.source.get_secret(name)) {
             Ok(value) => value,
@@ -64,7 +76,7 @@ impl EnvironmentLookup for TeamSecrets<'_> {
 pub(super) struct Setup {
     settings: RequestSetupSettings,
     decryption: Decryption,
-    secrets: Arc<SecretAdapter>,
+    pub(super) secrets: Arc<dyn SecretPort>,
 }
 
 impl LoggingSettings for Setup {
@@ -77,7 +89,7 @@ impl LoggingSettings for Setup {
             session_ids: (),
             decryption: &self.decryption,
             environment: TeamSecrets {
-                source: &self.secrets,
+                source: self.secrets.as_ref(),
                 failure: Cell::new(None),
             },
         };

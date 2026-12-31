@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_auth::key_context::assemble::{AssembleInput, assemble};
 use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
@@ -12,13 +13,12 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
-use betterlite_server_passthrough::langfuse_passthrough::{
-    LoggingSettingsPort as _, SecretPort as _,
-};
+use betterlite_server_passthrough::langfuse_passthrough::{LoggingSettingsPort as _, SecretPort};
 use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
 use secrecy::SecretString;
@@ -27,7 +27,7 @@ use tracing::subscriber::with_default;
 use super::super::super::adapters::{CallbackError, CallbackVarsAdapter, LoggingSettings};
 use super::super::super::callbacks::variables;
 use super::super::loaded;
-use super::{Vault, install_manager, secret_adapter};
+use super::{install_manager, secret_adapter};
 
 const TEAM_KEY: &str = r#"{"team_id":"blue"}"#;
 
@@ -190,34 +190,54 @@ fn opaque_span_does_not_hide_team_metadata() {
 }
 
 #[rstest]
-#[case::manager_only(BTreeMap::new())]
-#[case::manager_wins(BTreeMap::from([("BLUE_KEY".to_owned(), "sk-env".to_owned())]))]
-fn team_secret_uses_the_configured_manager(#[case] environment: BTreeMap<String, String>) {
-    let config = loaded(
+#[case::manager_only("BLUE_KEY", None, 1)]
+#[case::manager_wins("BLUE_KEY", Some("sk-env"), 1)]
+#[case::prefixed("os.environ/BLUE_KEY", None, 1)]
+#[case::leading_underscore("_blue2", None, 1)]
+#[case::literal_key("sk-lf-literal", None, 0)]
+#[case::invalid_prefixed_name("os.environ/sk-lf-literal", None, 0)]
+#[case::url("https://host", None, 0)]
+#[case::leading_digit("1BLUE_KEY", None, 0)]
+#[case::path("oidc/circleci/project", None, 0)]
+#[case::empty("", None, 0)]
+fn team_secret_uses_the_configured_manager(
+    #[case] value: &str,
+    #[case] environment: Option<&str>,
+    #[case] reads: usize,
+) {
+    let config = loaded(&format!(
         "litellm_settings:
   default_team_settings:
     - team_id: blue
-      callback_vars: {langfuse_secret_key: BLUE_KEY}",
-    );
+      callback_vars:
+        langfuse_secret_key: '{value}'"
+    ));
     let mut secrets = secret_adapter();
-    secrets.environment = Arc::new(environment);
-    install_manager(&secrets.secrets, Arc::new(Vault("BLUE_KEY")));
+    if let Some(key) = environment {
+        secrets.environment = Arc::new(BTreeMap::from([("BLUE_KEY".to_owned(), key.to_owned())]));
+    }
+    let vault = Arc::new(TeamVault::default());
+    install_manager(&secrets.secrets, Arc::<TeamVault>::clone(&vault));
     let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secrets));
     let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
-    assert_eq!(vars["langfuse_secret_key"], "pk-managed");
+    assert_eq!(vault.0.load(Ordering::SeqCst), reads);
+    let expected = if reads == 0 { value } else { "pk-blue" };
+    assert_eq!(vars["langfuse_secret_key"], expected);
 }
 
-struct TeamVault;
+#[derive(Default)]
+struct TeamVault(AtomicUsize);
 
 impl SyncSecretReader for TeamVault {
     fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
-        (name == "BLUE_KEY").then(|| SecretString::from("pk-blue"))
+        self.0.fetch_add(1, Ordering::SeqCst);
+        matches!(name, "BLUE_KEY" | "_blue2").then(|| SecretString::from("pk-blue"))
     }
 }
 
 #[test]
 fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
-    let literal = "sk-lf-example-secret-that-must-stay-private";
+    let literal = "PRIVATE_KEY_NOT_IN_VAULT";
     let config = loaded(&format!(
         "litellm_settings:
   default_team_settings:
@@ -227,7 +247,7 @@ fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
         langfuse_secret_key: {literal}"
     ));
     let secrets = Arc::new(secret_adapter());
-    install_manager(&secrets.secrets, Arc::new(TeamVault));
+    install_manager(&secrets.secrets, Arc::new(TeamVault::default()));
     let adapter = CallbackVarsAdapter::from_config(&config, Arc::clone(&secrets));
     let log = tempfile::NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
@@ -255,15 +275,21 @@ fn unknown_callback_fields_are_named_even_for_null() {
     );
 }
 
+struct FailedLookup;
+
+impl SecretPort for FailedLookup {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+        assert_eq!(name, "BLUE_KEY");
+        Err(SecretLookupError::EnvironmentVariableMissing {
+            name: name.to_owned(),
+        })
+    }
+}
+
 #[test]
 fn failed_team_secret_cannot_be_forwarded_as_a_literal() {
-    let config = loaded(
-        "litellm_settings:
-  default_team_settings:
-    - team_id: blue
-      callback_vars: {langfuse_secret_key: oidc/circleci/project}",
-    );
-    let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secret_adapter()));
+    let mut adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secret_adapter()));
+    adapter.source.secrets = Arc::new(FailedLookup);
     let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
     assert_eq!(
         vars,

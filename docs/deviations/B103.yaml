@@ -15,4 +15,7 @@ deviations:
   - what: Team callback lookups suppress tracing during the synchronous manager call, including any nested dispatch diagnostics.
     why: A team value may be a bare secret reference or a literal credential. Manager misses echo the lookup name in both the diagnostic and its error, so filtering only known key prefixes could still expose a credential.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L337-L343
+  - what: Team callback strings that do not look like secret names are used as literal credentials and never sent to the secret manager. LiteLLM sends every string, so with HashiCorp Vault a literal key becomes part of the request URL.
+    why: For security, a literal credential must never leave the process in a URL path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1820-L1825
 kept_bugs: []
