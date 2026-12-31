@@ -12,6 +12,7 @@ use betterlite_router::model_catalog_lookup::alias::{AliasTarget, from_config};
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
+use betterlite_vertex::model_policy::partners::is_vertex_partner_model;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 
@@ -160,10 +161,17 @@ impl Picked {
             params: &self.litellm_params,
         };
         let mut choice = provider_token_counter(state, &selected.row, &selected);
-        if let Some(settings) = choice.vertex_settings()
-            && let Some(credentials) = self.vertex_credentials()?
-        {
-            settings.credentials = Some(credentials);
+        let partner = choice.model.as_deref().is_some_and(is_vertex_partner_model);
+        if let Some(settings) = choice.vertex_settings() {
+            if let Some(credentials) = self.vertex_credentials()? {
+                settings.credentials = Some(credentials);
+            }
+            if partner
+                && let Some(location) = text(selected.params, "vertex_count_tokens_location")
+                && !location.is_empty()
+            {
+                settings.location = Some(location.to_owned());
+            }
         }
         if choice.provider.as_deref() == Some("gemini")
             && selected.row.litellm_params.api_key.is_none()
