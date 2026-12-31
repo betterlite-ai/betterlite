@@ -2,7 +2,6 @@
 
 use std::ptr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::{HeaderMap, Method, StatusCode};
@@ -27,6 +26,7 @@ use betterlite_http_fixture::server::{Serving, serve_each};
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamRequest};
+use betterlite_logging::fields::timestamps::{Moment, timestamp_seconds};
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_logging::passthrough_stream_logging::types::{
     CollectedChunksCall, CollectedChunksHandler, EndpointType, HandlerError, HandlerOutcome,
@@ -50,7 +50,6 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tokio::task::JoinSet;
-use tokio::time::sleep;
 use url::Url;
 
 use super::super::port::NativeRequest;
@@ -513,8 +512,14 @@ async fn stream_logging_cached_fallback_submits_no_job_for_the_failed_primary() 
     assert!(last_request(backup).await.body.contains(MODEL));
     assert_eq!(runtime.messages_worker.stats().accepted, 0);
 
-    let primary_stream = routed_stream(&server, "messages-test", Some(attempt_log().logging)).await;
-    let replay = read_routed_stream(primary_stream).await;
+    let handle = attempt_log().logging;
+    let state = Arc::clone(&handle.state);
+    let mut body = routed_stream(&server, "messages-test", Some(handle)).await;
+    let frame = String::from_utf8(body.next_chunk().await.unwrap().unwrap()).unwrap();
+    assert!(frame.contains("message_start"), "{frame}");
+    let first = state.lock().unwrap().completion_start_time.unwrap();
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
+    let replay = format!("{frame}{}", read_routed_stream(body).await);
     assert!(
         last_request(primary)
             .await
@@ -525,11 +530,26 @@ async fn stream_logging_cached_fallback_submits_no_job_for_the_failed_primary() 
     assert!(!replay.contains("overloaded_error"), "{replay}");
     runtime.stop_workers().await;
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
-    assert_cached_success(&recorder);
+    assert_cached_success(&recorder, Some(first));
 }
 
-fn assert_cached_success(recorder: &Recorder) {
+fn assert_cached_success(recorder: &Recorder, first: Option<DateTime<FixedOffset>>) {
     let (event, call) = recorder.only_call();
+    if let Some(time) = first {
+        assert_eq!(
+            call.call_details.get("completion_start_time"),
+            Some(&Json::Text(time.to_rfc3339()))
+        );
+        let stamp = timestamp_seconds(&Moment::DateTime(time));
+        assert_eq!(event.payload.completion_start_time, stamp);
+        assert!(stamp <= event.payload.start_time);
+        assert_eq!(
+            event.payload.response_time,
+            stamp.checked_sub(event.payload.start_time).unwrap()
+        );
+    } else {
+        assert_eq!(event.payload.completion_start_time, event.payload.end_time);
+    }
     assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
     assert_eq!(event.payload.cache_hit, Some(true));
     assert_eq!(event.payload.response_cost, Decimal::ZERO);
@@ -581,7 +601,7 @@ async fn stream_logging_cache_hit_waits_for_eof_and_bills_only_once() {
     assert!(read_routed_stream(replay).await.contains("message_stop"));
     runtime.stop_workers().await;
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
-    assert_cached_success(&recorder);
+    assert_cached_success(&recorder, None);
 }
 
 #[tokio::test]
@@ -800,13 +820,25 @@ async fn stream_logging_replay_keeps_the_deployment_model_and_speed_without_cred
     assert_eq!(only.end, finished);
 }
 
+#[rstest]
+#[case::primary(false, STARTED, FIRST_CHUNK)]
+#[case::live_fallback(true, FIRST_CHUNK, STARTED)]
 #[tokio::test]
-async fn stream_logging_the_seams_answer_the_anthropic_endpoint_with_the_messages_route() {
+async fn stream_logging_the_seams_answer_the_anthropic_endpoint_with_the_messages_route(
+    #[case] fallback: bool,
+    #[case] start: &str,
+    #[case] first: &str,
+) {
     let fixture = fixture();
     let (probe, clock, runtime) = probed(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
-    let mut log = StreamLog::start(&native).unwrap();
     let first_chunk = DateTime::parse_from_rfc3339(FIRST_CHUNK).unwrap();
+    if fallback {
+        let mut primary = StreamLog::start(&native).unwrap();
+        primary.collect(OVERLOADED.as_bytes());
+        *clock.0.lock().unwrap() = first_chunk;
+    }
+    let mut log = StreamLog::start(&native).unwrap();
     *clock.0.lock().unwrap() = first_chunk;
     log.collect(HEAD.as_bytes());
     let finished = DateTime::parse_from_rfc3339(FINISHED).unwrap();
@@ -821,8 +853,9 @@ async fn stream_logging_the_seams_answer_the_anthropic_endpoint_with_the_message
     };
     assert_eq!(only.endpoint, EndpointType::Anthropic);
     assert_eq!(only.route, MESSAGES_PATH);
-    assert_eq!(only.start, DateTime::parse_from_rfc3339(STARTED).unwrap());
-    assert_eq!(only.first_chunk, Some(first_chunk));
+    assert_eq!(only.start, DateTime::parse_from_rfc3339(start).unwrap());
+    let expected = DateTime::parse_from_rfc3339(first).unwrap();
+    assert_eq!(only.first_chunk, Some(expected));
     assert_eq!(only.end, finished);
     assert!(only.lines.iter().any(|line| line == "event: message_stop"));
 }
@@ -835,12 +868,11 @@ async fn stream_logging_preserves_the_first_chunk_time_and_late_request_writes()
     let native = native_request(&fixture.server, requested);
     let mut log = StreamLog::start(&native).unwrap();
     log.collect(HEAD.as_bytes());
-    let first = log.seams.first_chunk.lock().unwrap().unwrap();
-    sleep(Duration::from_millis(5)).await;
+    let state = native.logging.as_ref().unwrap();
+    let first = state.lock().unwrap().completion_start_time.unwrap();
     log.collect(TAIL.as_bytes());
     let routed = log.logging.handle_streaming_logging(log.chunks, false);
     assert_eq!(routed, Ok(Logged::Enqueued(Admission::Accepted)));
-    let state = native.logging.as_ref().unwrap();
     {
         let mut held = state.lock().unwrap();
         assert_eq!(held.litellm_call_id, CALL_ID);

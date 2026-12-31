@@ -27,7 +27,6 @@ use betterlite_logging::passthrough_stream_logging::types::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
-use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 
 use super::host::logging_state;
@@ -43,8 +42,6 @@ pub(super) struct GatewayStreamSeams {
     runtime: Arc<PassThroughRuntime>,
     state: Arc<Mutex<LoggingState>>,
     redactor: Arc<Redactor>,
-    // the core stamps its first-chunk time on the object's slot, which stays empty until the swap
-    first_chunk: Mutex<Option<DateTime<FixedOffset>>>,
     // the router hands every result on as Other, so the stream keeps whether the handler assembled a ModelResponse
     assembled: Arc<AtomicBool>,
 }
@@ -89,16 +86,12 @@ impl StreamSeams for GatewayStreamSeams {
         &self,
         call: RouteStreamingLogging,
     ) -> Result<LoggingFuture, ReportedFailure> {
-        let first_chunk = *self
-            .first_chunk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         let router = Arc::clone(&self.runtime.streaming.router);
         let state = Arc::clone(&self.state);
         let redactor = Arc::clone(&self.redactor);
         let assembled = Arc::clone(&self.assembled);
         let work = async move {
-            transfer(&state, &redactor, &call, first_chunk)?;
+            transfer(&state, &redactor, &call)?;
             let input = StreamLoggingInput {
                 logging_obj: call.logging_obj,
                 passthrough: call.success_handler,
@@ -155,20 +148,16 @@ fn transfer(
     state: &Mutex<LoggingState>,
     redactor: &Redactor,
     call: &RouteStreamingLogging,
-    first_chunk: Option<DateTime<FixedOffset>>,
 ) -> Result<(), ReportedFailure> {
     let placeholder =
         logging_state(redactor, call.start_time).map_err(|error| ReportedFailure {
             kind: "GatewaySetupError".to_owned(),
             message: error.to_string(),
         })?;
-    let mut logging = mem::replace(
+    let logging = mem::replace(
         &mut *state.lock().unwrap_or_else(PoisonError::into_inner),
         placeholder,
     );
-    if let Some(first) = first_chunk {
-        update_completion_start_time(&mut logging, first);
-    }
     let mut slot = call
         .logging_obj
         .slot
@@ -201,7 +190,6 @@ fn stream_port(
         runtime: Arc::clone(runtime),
         state,
         redactor,
-        first_chunk: Mutex::new(None),
         assembled: Arc::clone(&assembled),
     });
     let logging_obj = logging_object(runtime, assembled);
@@ -256,11 +244,15 @@ impl StreamLog {
         };
         if self.chunks.is_empty() {
             self.logging.record_first_chunk();
-            *self
+            // A fallback shares the request state but replaces this stream and its still-empty log slot.
+            let mut state = self
                 .seams
-                .first_chunk
+                .state
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(self.seams.runtime.clock.now());
+                .unwrap_or_else(PoisonError::into_inner);
+            if state.completion_start_time.is_none() {
+                update_completion_start_time(&mut state, self.seams.runtime.clock.now());
+            }
         }
         if let Err(error) = budget.accept(bytes.len()) {
             tracing::warn!(%error, chunks = budget.chunks, bytes = budget.bytes, "only the retained prefix of the messages stream will be logged");
