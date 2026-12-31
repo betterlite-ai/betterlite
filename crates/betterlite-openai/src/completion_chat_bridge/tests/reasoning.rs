@@ -7,7 +7,7 @@ use crate::reasoning_models::{ProviderResolution as _, ReasoningCapabilities as 
 
 const CATALOG: &[u8] = br#"{
     "azure/gpt-5.1": {
-        "litellm_provider": "azure", "mode": "chat",
+        "litellm_provider": "azure", "mode": "chat", "aliases": ["azure/chat-up"],
         "supports_reasoning": true, "default_reasoning_effort": "none",
         "supports_none_reasoning_effort": true, "supports_minimal_reasoning_effort": false,
         "supports_low_reasoning_effort": true, "supports_xhigh_reasoning_effort": false,
@@ -26,6 +26,7 @@ const CATALOG: &[u8] = br#"{
 #[case::functions("supports_function_calling", Some(true))]
 #[case::parallel("supports_parallel_function_calling", Some(false))]
 #[case::choice("supports_tool_choice", Some(true))]
+#[case::schema("supports_response_schema", Some(true))]
 #[case::absent("unspecified", None)]
 #[tokio::test]
 async fn catalog_flags_distinguish_absent_and_disabled(
@@ -48,12 +49,15 @@ async fn catalog_flags_distinguish_absent_and_disabled(
     );
 }
 
+#[rstest]
+#[case::canonical("azure/gpt-5.1")]
+#[case::alias("azure/chat-up")]
 #[tokio::test]
-async fn reasoning_defaults_and_schemas_follow_the_selected_model() {
+async fn reasoning_defaults_and_schemas_follow_the_selected_model(#[case] model: &str) {
     let catalog = ModelCatalog::parse(CATALOG, UnknownFields::Reject).unwrap();
     let mut flags = Reasoning::azure("gpt-5.1", &catalog).unwrap().flags;
     let mut query = CapabilityRequest {
-        model: "azure/gpt-5.1",
+        model,
         custom_llm_provider: None,
     };
     assert!(flags.catalogue_declares_default());

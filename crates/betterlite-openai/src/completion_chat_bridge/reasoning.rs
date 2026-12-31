@@ -2,7 +2,6 @@ use std::future::ready;
 
 use betterlite_context::chat_config_selection::azure::is_o_series_model;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::entry::ModelFields;
 use betterlite_models::model_capability_predicates::CapabilityRequest;
 
 use crate::openai_base_config::{CatalogCapabilities, ModelFamily, Object, azure_model_family};
@@ -58,13 +57,9 @@ impl<'call> Reasoning<'call> {
 }
 
 impl Capabilities<'_> {
-    fn fields(&self, model: &str) -> Option<&ModelFields> {
-        let key = self.0.lookup.get(model)?;
-        self.0.entries.get(key.as_ref()).map(|entry| &entry.fields)
-    }
-
     fn flag(self, model: &str, key: &str) -> Option<bool> {
-        let flags = &self.fields(model)?.capabilities;
+        let canonical = self.0.lookup.get(model)?;
+        let flags = &self.0.entries.get(canonical.as_ref())?.fields.capabilities;
         match key {
             "supports_reasoning" => flags.reasoning.supports_reasoning,
             "supports_none_reasoning_effort" => flags.reasoning.supports_none_reasoning_effort,
@@ -74,6 +69,7 @@ impl Capabilities<'_> {
             "supports_function_calling" => flags.tooling.supports_function_calling,
             "supports_parallel_function_calling" => flags.tooling.supports_parallel_calls,
             "supports_tool_choice" => flags.tooling.supports_tool_choice,
+            "supports_response_schema" => flags.tooling.supports_response_schema,
             _ => None,
         }
     }
@@ -104,8 +100,11 @@ impl ReasoningCapabilities for Capabilities<'_> {
         key: &str,
     ) -> impl Future<Output = Option<String>> + Send {
         let effort = self
-            .fields(request.model)
-            .and_then(|fields| fields.metadata.default_reasoning_effort);
+            .0
+            .lookup
+            .get(request.model)
+            .and_then(|canonical| self.0.entries.get(canonical.as_ref()))
+            .and_then(|entry| entry.fields.metadata.default_reasoning_effort);
         ready(
             effort
                 .filter(|_| key == "default_reasoning_effort")
@@ -125,9 +124,7 @@ impl ReasoningCapabilities for Capabilities<'_> {
         &mut self,
         request: &CapabilityRequest<'_>,
     ) -> impl Future<Output = bool> + Send {
-        ready(self.fields(request.model).is_some_and(|fields| {
-            fields.capabilities.tooling.supports_response_schema == Some(true)
-        }))
+        self.supports_factory(request, "supports_response_schema")
     }
 
     fn catalogue_declares_default(&mut self) -> bool {
