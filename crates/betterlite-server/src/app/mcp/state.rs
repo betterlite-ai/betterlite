@@ -1,19 +1,17 @@
 mod tests;
 
-use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
-use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_sdk::mcp_loop::{GatewayRuntime, error::McpLoopSetupError};
 use betterlite_server_mcp::mcp::{
     tool_call::limits::CallLimits,
     tool_listing::alerts::CatalogAlerts,
-    upstream_discovery::{Discovery, Lists, client::LiveClients},
+    upstream_discovery::{Discovery, client::LiveClients},
 };
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
 use std::borrow::Borrow;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, PoisonError};
-use tokio_util::task::LocalPoolHandle;
+use std::sync::Arc;
+use std::sync::Mutex;
 use uuid::Uuid;
 
 use betterlite_mcp::config_loader::ports::InstructionsCache;
@@ -67,38 +65,6 @@ impl McpState {
             .mcp_area
             .get_or_init(|| Arc::new(Self::build(state)));
         Arc::clone(held)
-    }
-
-    pub(super) fn shared_discovery(
-        &self,
-        state: &ServerState,
-        upstream: &McpUpstream,
-    ) -> Option<Arc<Discovery<LiveClients>>> {
-        // The REST mount and model calls must share one local worker and discovery cache.
-        let mut slot = self
-            .discovery
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(active) = slot.as_ref() {
-            return Some(Arc::clone(active));
-        }
-        let lists = Lists::new(&state.config.sections.mcp_discovery, Arc::new(TokioClock)).ok()?;
-        let registry = &self.core.registry;
-        let clients = LiveClients {
-            upstream: Arc::clone(&upstream.clients),
-            runtime: Arc::clone(&upstream.runtime),
-            tasks: registry.parts.tasks.clone(),
-            shutdown: self.core.health_sources.cancel.clone(),
-            resources: ResourceSettings {
-                listing_timeout: upstream.listing.timeout,
-            },
-            local: LocalPoolHandle::new(1),
-        };
-        Some(Arc::clone(slot.insert(Arc::new(Discovery {
-            clients,
-            lists,
-            prefixes: registry.prefixes.clone(),
-        }))))
     }
 
     fn chat_runtime() -> Result<GatewayRuntime, McpLoopSetupError> {

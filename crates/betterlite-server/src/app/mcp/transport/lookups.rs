@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_cache::{WriteOptions, WriteTtl};
 use betterlite_config::sections::mcp_toolset_storage::{ToolsetLookup, sql::MCPToolsetRepository};
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_mcp::access_group_servers::servers_from_access_groups;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::toolset_cache::lookup::toolset_by_name_cached;
 use betterlite_models::decisions::Json;
@@ -49,7 +50,12 @@ impl McpPathLookups for Ports {
     }
 
     async fn servers_from_access_groups(&self, access_groups: &[String]) -> Vec<String> {
-        self.group_members(access_groups).await
+        let servers = &self.mcp.core.registry.servers;
+        let store = self.group_rows();
+        servers_from_access_groups(servers, store.as_ref(), access_groups, false)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "MCP group read failed"))
+            .unwrap_or_default()
     }
 
     async fn cached_access_group(&self, key: &str) -> Option<bool> {

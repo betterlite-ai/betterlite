@@ -1,0 +1,6 @@
+task: B8728
+deviations:
+  - what: Streamed Responses discovery for a registered MCP app enforces the caller's client IP when listing tools and resolving allowed servers.
+    why: LiteLLM omits the client IP during discovery, so an external caller can list tools on a private server. Applying the live registry policy prevents that disclosure while respecting published servers and configured internal networks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L321-L331
+kept_bugs: []

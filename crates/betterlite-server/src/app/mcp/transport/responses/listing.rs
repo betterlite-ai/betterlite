@@ -1,5 +1,6 @@
 use super::{Caller, McpLlmTools, McpTool, Ports};
 use crate::app::mcp::llm_tools::listing::ListingError;
+use crate::app::mcp::transport::scope::LiveScope;
 use async_trait::async_trait;
 use betterlite_core::api::{
     responses_create::error::ListingFailure,
@@ -100,7 +101,7 @@ impl McpToolListing for AppListing<'_> {
         &self,
         _input: &AllowedServersRequest<'_, Json>,
     ) -> Result<Vec<MCPServer>, ListingFailure> {
-        self.ports
+        LiveScope(self.ports)
             .servers(&self.request(None))
             .await
             .map_err(|error| {

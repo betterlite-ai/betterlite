@@ -18,13 +18,13 @@ use betterlite_core::api::responses_mcp_selection::records::SelectionSettings;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::rest_access::error::RestAccessError as Error;
-use betterlite_mcp::server_utils::env_vars::MCPMissingUserEnvVarsError;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_mcp::mcp::hook_payloads::{GuardrailContext, ToolArguments};
-use betterlite_server_mcp::mcp::ops_execution::error::{ExecutionError, InternalError};
+use betterlite_server_mcp::mcp::ops_execution::error::ExecutionError;
 use betterlite_server_mcp::mcp::ops_execution::logging::LogError;
 use betterlite_server_mcp::mcp::ops_execution::types::Call;
 use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::{
@@ -37,7 +37,7 @@ use betterlite_server_mcp::mcp::search_handlers::types::{
 };
 use chrono::Utc;
 use serde::de::IgnoredAny;
-use std::{collections::BTreeMap, fmt::Display, sync::Arc};
+use std::{collections::BTreeMap, fmt::Display};
 use tokio::sync::OnceCell;
 
 pub(super) fn failure<E>(error: E) -> Failure
@@ -50,46 +50,54 @@ where
     }
 }
 
-impl From<&ExecutionError<Error>> for Failure {
-    fn from(error: &ExecutionError<Error>) -> Self {
-        match error {
-            ExecutionError::UpstreamAuth(challenge) => Self::UpstreamAuth(challenge.clone()),
-            ExecutionError::Guardrail(hook) => Self::from(hook.clone()),
-            ExecutionError::Cancelled => Self::from_log(LogError::Cancelled),
-            ExecutionError::Log(log) => Self::from_log(log.clone()),
-            ExecutionError::Access(access) => Self::from_access(access.clone()),
-            ExecutionError::Internal { error_type, source } => rest_internal(error_type, source),
-            http @ (ExecutionError::Http { .. } | ExecutionError::PreCheck(_)) => {
-                match http.http_response() {
-                    Some(response) => Self::Http {
-                        status: response.status,
-                        detail: response.detail,
-                        headers: response.headers.into_iter().collect(),
-                    },
-                    None => failure(http),
-                }
-            }
+// Only transport calls turn these failures into MCP tool results. REST needs the original headers.
+pub(super) fn tool_failure(error: ExecutionError<Error>) -> GatewayError {
+    if let ExecutionError::Internal { source, .. } = &error
+        && let Some(details) = missing_env(source)
+    {
+        return GatewayError::Other {
+            error_type: "MCPMissingUserEnvVarsError".to_owned(),
+            message: details.to_string(),
+        };
+    }
+    let response = match error {
+        ExecutionError::Http { response, .. } => response,
+        ExecutionError::PreCheck(_) => {
+            let Some(response) = error.http_response() else {
+                return GatewayError::from(error);
+            };
+            response
         }
+        ExecutionError::Guardrail(hook) | ExecutionError::Log(LogError::Guardrail(hook)) => {
+            let ProxyHookError::Http { status, .. } = hook else {
+                return GatewayError::Guardrail(hook);
+            };
+            return http_failure(status, Failure::from(hook));
+        }
+        ExecutionError::Access(access @ Error::Http { status, .. }) => {
+            return http_failure(status, Failure::from_access(access));
+        }
+        ExecutionError::Internal { .. }
+        | ExecutionError::UpstreamAuth(_)
+        | ExecutionError::Access(Error::Port(_))
+        | ExecutionError::Cancelled
+        | ExecutionError::Log(_) => return GatewayError::from(error),
+    };
+    GatewayError::Http {
+        status: response.status,
+        detail: response.detail,
     }
 }
 
-fn rest_internal(error_type: &str, source: &InternalError) -> Failure {
-    if let Some(missing) = missing_env(source) {
-        return Failure::missing_user_env_vars(MCPMissingUserEnvVarsError {
-            server_id: missing.server_id.clone(),
-            server_name: missing.server_name.clone(),
-            missing: missing.missing.clone(),
-            setup_url: missing.setup_url.clone(),
-        });
-    }
-    if let InternalError::Serialization(json) = source {
-        return Failure::Serialization(Arc::clone(json));
-    }
-    Failure::Internal {
-        error_type: error_type.to_owned(),
-        message: source.to_string(),
-    }
+fn http_failure(status: u16, failure: Failure) -> GatewayError {
+    let detail = if let Failure::Http { detail, .. } = failure {
+        detail
+    } else {
+        JsonValue::Null
+    };
+    GatewayError::Http { status, detail }
 }
+
 type VirtualReply = Result<CallToolResult, Failure>;
 type DispatchReply = Result<Option<CallToolResult>, Failure>;
 

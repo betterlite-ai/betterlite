@@ -1,6 +1,6 @@
 use std::{future::ready, sync::Arc, time::Duration};
 
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::{key_context::view::token_view, resolved_key::auth::UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_mcp::outbound_credentials::adapter::challenge::raise_token_exchange_challenge;
@@ -12,7 +12,9 @@ use betterlite_server_mcp::mcp::auth_challenge::{
     preemptive::PreemptiveInput,
     probe::{ProbeAnswer, probe_request},
 };
-use betterlite_server_mcp::mcp::ops_auth::initialize::merge_instructions;
+use betterlite_server_mcp::mcp::ops_auth::initialize::{
+    InitializeAccess, check_access, merge_instructions,
+};
 use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, ScopedCall};
 use betterlite_server_mcp::mcp::ops_scoping::denial::Denial;
 use betterlite_server_mcp::mcp::transport_checks::McpHttpError;
@@ -22,7 +24,7 @@ use http::header;
 use secrecy::SecretString;
 use url::Url;
 
-use super::{Ports, ports::ProdPorts};
+use super::{Ports, ports::ProdPorts, scope::LiveScope};
 
 pub(super) fn probe_post(
     url: &str,
@@ -142,7 +144,15 @@ impl ChallengePorts for ProdPorts {
         scope: &RequestScope<'_>,
     ) -> Result<(), McpHttpError> {
         let (tools, call) = scoped_backend(self, scope)?;
-        let Err(denial) = tools.check_initialize(allowed, call).boxed().await else {
+        let access = InitializeAccess {
+            allowed,
+            has_api_key: call
+                .auth
+                .is_some_and(|auth| token_view(auth).api_key_present),
+            requested: call.names,
+        };
+        let live = LiveScope(&tools);
+        let Err(denial) = check_access(&access, live.denial(&call)).boxed().await else {
             return Ok(());
         };
         let status = denial.status().as_u16();

@@ -1,8 +1,9 @@
 mod tests;
 use super::{
-    Ports, call,
-    catalog::{catalog, denial, request, scope},
-    direct::{Invocation, execute, tool_failure},
+    LiveScope, Operations, Ports, call,
+    catalog::{catalog, request, scope},
+    catalog_headers,
+    direct::{Invocation, execute},
     guard::{Guard, catalog_log},
     logs::callback_data,
     pre_call::filter_headers,
@@ -47,10 +48,7 @@ use secrecy::ExposeSecret as _;
 use std::{fmt::Display, sync::Arc};
 use url::Url;
 
-fn failure<E>(error: E) -> Error
-where
-    E: Display,
-{
+fn failure<E: Display>(error: E) -> Error {
     Error::Other {
         error_type: "MCPError".to_owned(),
         message: error.to_string(),
@@ -138,8 +136,8 @@ type ResourceReply = Result<ReadResourceResult, Error>;
 #[async_trait]
 impl GatewayBackend for Ports {
     async fn list_tools(&self, call: ListingCall<'_>, _log: bool) -> CatalogReply {
-        let root = &self.upstream.clients.settings.scalar_root_path;
-        self.list_at_root(call, root).await
+        self.list_at_root(call, &self.upstream.clients.settings.scalar_root_path)
+            .await
     }
     async fn list_at_root(&self, call: ListingCall<'_>, root: &str) -> CatalogReply {
         let store = rows(self).map_err(failure)?;
@@ -147,14 +145,12 @@ impl GatewayBackend for Ports {
         let db = store.as_ref().map(|rows| Database { rows, cipher });
         let guard = Guard(Arc::clone(&self.hooks), call.headers.auth);
         let scan = self.scan().await;
-        let expanded = call
-            .headers
-            .raw
-            .iter()
-            .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()));
-        let headers = expanded.collect();
+        let headers = catalog_headers(call.headers.raw);
         let logging = catalog_log(self, &guard, &headers, &scan);
-        let ops = catalog(self, db.as_ref(), Some(&logging), root);
+        let ops = Operations {
+            access: LiveScope(self),
+            ..catalog(self, db.as_ref(), Some(&logging), root)
+        };
         let input = request(root, call);
         Box::pin(ops.tools(&input)).await.map_err(|error| {
             if let OperationsError::Scope(denied) = error {
@@ -166,7 +162,10 @@ impl GatewayBackend for Ports {
     }
     async fn discover(&self, kind: DiscoveryKind, call: ListingCall<'_>) -> DiscoveryItems {
         let root = &self.upstream.clients.settings.scalar_root_path;
-        let ops = catalog(self, None, None, root);
+        let ops = Operations {
+            access: LiveScope(self),
+            ..catalog(self, None, None, root)
+        };
         Box::pin(ops.discover(kind, &request(root, call))).await
     }
     async fn call_scope(&self, mut call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error> {
@@ -174,10 +173,10 @@ impl GatewayBackend for Ports {
         scope(self, call).await.map_err(failure)
     }
     async fn request_scope(&self, call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error> {
-        scope(self, call).await.map_err(failure)
+        LiveScope(self).resolve(&call).await.map_err(failure)
     }
     async fn denial(&self, call: ScopedCall<'_>) -> Error {
-        scope_failure(denial(self, call).await)
+        scope_failure(LiveScope(self).denial(&call).await)
     }
     async fn get_prompt(
         &self,
@@ -208,13 +207,14 @@ impl GatewayBackend for Ports {
         invoke!(
             self, Logged, LoggedCall, call, None, None, root, handle, progress
         )
-        .map_err(tool_failure)
+        .map_err(call::tool_failure)
     }
     async fn execute_tool(&self, call: ExecuteCall<'_>, progress: Progress<'_>) -> ToolReply {
         let root = &self.upstream.clients.settings.scalar_root_path;
         let id = call.requested_server_id.as_deref();
         let guard = call.guardrail_context;
-        invoke!(self, Direct, Call, call, id, guard, root, None, progress).map_err(tool_failure)
+        invoke!(self, Direct, Call, call, id, guard, root, None, progress)
+            .map_err(call::tool_failure)
     }
     async fn execute_with_log(
         &self,

@@ -116,7 +116,9 @@ impl CallbackLogger for BlockingCallback {
     }
 }
 
-fn install_loggers(state: &ServerState) -> (Arc<RecordingProxyHooks>, Arc<BlockingCallback>) {
+pub(super) fn install_loggers(
+    state: &ServerState,
+) -> (Arc<RecordingProxyHooks>, Arc<BlockingCallback>) {
     let hooks = Arc::new(RecordingProxyHooks::default());
     install_hooks_service(
         &state.shared.proxy_logging,

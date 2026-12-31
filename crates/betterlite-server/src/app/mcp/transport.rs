@@ -4,6 +4,7 @@ pub(super) mod instructions;
 mod lookups;
 pub mod ports;
 pub(crate) mod responses;
+pub(super) mod scope;
 mod tests;
 
 use self::ports::ProdPorts;

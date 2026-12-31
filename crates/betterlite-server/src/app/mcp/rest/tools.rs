@@ -25,6 +25,7 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::mcp::{
     identity::access::{LiveAccessibleSources, Snapshot},
     llm_tools::listing::ListingError,
+    transport::scope::LiveScope,
     upstream::McpUpstream,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -35,19 +36,16 @@ use axum::http::{StatusCode, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse as _, Response};
 use axum::{Json, Router};
-use betterlite_auth::key_context::view::token_view;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
+use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_mcp::access_group_servers::servers_from_access_groups;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
+use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::rest_access::error::RestAccessError;
-use betterlite_mcp::server_record::MCPServer;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
-use betterlite_server_mcp::mcp::ops_auth::initialize::{InitializeAccess, check_access};
-use betterlite_server_mcp::mcp::ops_gateway::backend::ScopedCall;
-use betterlite_server_mcp::mcp::ops_scoping::denial::Denial;
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
 use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
 use betterlite_server_mcp::mcp::{
@@ -59,15 +57,18 @@ use betterlite_server_mcp::mcp::{
     },
     ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog},
     tool_precheck::records::RequestLogger,
+    upstream_auth::RawHeaders,
 };
 use betterlite_server_mcp::{
     agent_endpoints::search::index::AgentSearchIndex,
-    mcp::upstream_discovery::{Discovery, client::LiveClients},
+    mcp::upstream_discovery::{Discovery, Lists, client::LiveClients},
 };
 use secrecy::ExposeSecret as _;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
+use tokio_util::task::LocalPoolHandle;
 use uuid::Uuid;
 
 pub(in crate::app::mcp) struct Ports {
@@ -86,36 +87,13 @@ pub(in crate::app::mcp) struct Ports {
     limits: Arc<CallLimits>,
 }
 impl Ports {
-    pub(in crate::app::mcp) async fn group_members(&self, groups: &[String]) -> Vec<String> {
-        let store = tokens::rows(self)
+    pub(in crate::app::mcp) fn group_rows(&self) -> Option<McpTableStore<'_>> {
+        tokens::rows(self)
             .inspect_err(|error| tracing::warn!(%error, "MCP group database unavailable"))
             .ok()
-            .flatten();
-        servers_from_access_groups(
-            &self.mcp.core.registry.servers,
-            store.as_ref(),
-            groups,
-            false,
-        )
-        .await
-        .inspect_err(|error| tracing::warn!(%error, "MCP group read failed"))
-        .unwrap_or_default()
+            .flatten()
     }
 
-    pub(in crate::app::mcp) async fn check_initialize(
-        &self,
-        allowed: &[MCPServer],
-        call: ScopedCall<'_>,
-    ) -> Result<(), Denial> {
-        let access = InitializeAccess {
-            allowed,
-            has_api_key: call
-                .auth
-                .is_some_and(|auth| token_view(auth).api_key_present),
-            requested: call.names,
-        };
-        check_access(&access, catalog::denial(self, call)).await
-    }
     pub(in crate::app::mcp) async fn model_call(
         &self,
         request: ManagedCall<'_>,
@@ -142,11 +120,7 @@ impl Ports {
     {
         let key = request.headers.auth;
         let hook = guard::Guard(Arc::clone(&self.hooks), key);
-        let raw = request.headers.raw;
-        let headers = raw
-            .iter()
-            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-            .collect();
+        let headers = catalog_headers(request.headers.raw);
         let scan = self.scan().await;
         let facts = key.map(CallerFacts::read).transpose()?;
         let caller = facts.map(|identity| CallerContext {
@@ -160,14 +134,10 @@ impl Ports {
         let store = tokens::rows(self).map_err(OperationsError::Service)?;
         let cipher = &self.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
-        let catalog = catalog::catalog(self, db.as_ref(), Some(&logging), request.root_path);
         let operations = Operations {
-            source: catalog.source,
-            credentials: catalog.credentials,
-            access: catalog.access,
+            access: LiveScope(self),
             log,
-            prefixes: catalog.prefixes,
-            timeout: catalog.timeout,
+            ..catalog::catalog(self, db.as_ref(), Some(&logging), request.root_path)
         };
         Ok(Box::pin(operations.get_tools(request)).await?.tools)
     }
@@ -198,6 +168,34 @@ impl Ports {
             .collect();
         scan
     }
+    fn shared_discovery(
+        mcp: &McpState,
+        state: &ServerState,
+        upstream: &McpUpstream,
+    ) -> Option<Arc<Discovery<LiveClients>>> {
+        // The REST mount and model calls must share one local worker and discovery cache.
+        let mut slot = mcp.discovery.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(active) = slot.as_ref() {
+            return Some(Arc::clone(active));
+        }
+        let lists = Lists::new(&state.config.sections.mcp_discovery, Arc::new(TokioClock)).ok()?;
+        let registry = &mcp.core.registry;
+        let clients = LiveClients {
+            upstream: Arc::clone(&upstream.clients),
+            runtime: Arc::clone(&upstream.runtime),
+            tasks: registry.parts.tasks.clone(),
+            shutdown: mcp.core.health_sources.cancel.clone(),
+            resources: ResourceSettings {
+                listing_timeout: upstream.listing.timeout,
+            },
+            local: LocalPoolHandle::new(1),
+        };
+        Some(Arc::clone(slot.insert(Arc::new(Discovery {
+            clients,
+            lists,
+            prefixes: registry.prefixes.clone(),
+        }))))
+    }
     pub(in crate::app::mcp) fn build(
         mcp: &Arc<McpState>,
         state: &Arc<ServerState>,
@@ -208,7 +206,7 @@ impl Ports {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),
             skill_index: SkillSearchIndex::default(),
-            discovery: mcp.shared_discovery(state, upstream)?,
+            discovery: Self::shared_discovery(mcp, state, upstream)?,
             call_id: mcp.id,
             state: Arc::clone(state),
             mcp: Arc::clone(mcp),
@@ -224,6 +222,11 @@ impl Ports {
             }),
         })
     }
+}
+fn catalog_headers(raw: &RawHeaders) -> BTreeMap<String, String> {
+    raw.iter()
+        .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+        .collect()
 }
 pub(in crate::app::mcp) fn scan_settings(state: &ServerState) -> ScanSettings {
     let sections = &state.config.sections;

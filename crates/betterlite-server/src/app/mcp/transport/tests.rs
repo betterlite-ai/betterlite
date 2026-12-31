@@ -20,7 +20,10 @@ use betterlite_mcp::config_loader::ports::InstructionsCache as _;
 use betterlite_mcp::openapi_tools::{
     output::OpenApiToolOutput, request_headers::OpenApiCallContext,
 };
-use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
+use betterlite_mcp::registry::{
+    public_list::PublicMcpServers as _,
+    servers::{RegistrySettings, ServerRegistry},
+};
 use betterlite_mcp::server_health::instructions::ServerInstructions as _;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::{ToolHandler, ToolHandlerError};
@@ -415,7 +418,7 @@ const READER_CALL: &str = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","para
 
 async fn mount_reader(state: &Arc<ServerState>) -> (Router, JoinSet<()>) {
     let (address, tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
-    register_reader(state, address).await;
+    register(state, reader(address)).await;
     let app = mount_public(Router::new(), state);
     state
         .shared
@@ -453,7 +456,7 @@ async fn discovery_uses_explicit_caller() {
     let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
     let state = state_for(&master_key_config());
     let _app = mount_public(Router::new(), &state);
-    register_reader(&state, address).await;
+    register(&state, reader(address)).await;
     let request = serde_json::from_str(DISCOVER).unwrap();
     let mut caller = Caller {
         auth: master_caller().principal.source_key.0.unwrap(),
@@ -469,42 +472,86 @@ async fn discovery_uses_explicit_caller() {
     tasks.shutdown().await;
 }
 
+#[rstest]
+#[case::registered("test_srv", "203.0.113.1:8080", None)]
+#[case::restricted_network("test_srv", "10.0.0.1:8080", Some("192.0.2.0/24"))]
 #[tokio::test]
-async fn responses_denied_listing() {
+async fn responses_denied_listing(
+    #[case] name: &str,
+    #[case] peer: &str,
+    #[case] network: Option<&str>,
+) {
     let refused = RefusedPort::bind().unwrap();
-    let (app, _state) = responses_app(refused.address, refused.address).await;
+    let (app, state) = responses_app(refused.address, refused.address, "", network).await;
+    let (hooks, _callback) = logging::install_loggers(&state);
     let request = mcp_post("/responses")
-        .extension(ConnectInfo(SocketAddr::from(([203, 0, 113, 1], 8080))))
-        .body(Body::from(DISCOVER))
+        .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+        .body(Body::from(DISCOVER.replace("test%5Fsrv", name)))
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let body = text(response).await;
     assert!(body.contains("permission_error"), "{body}");
     assert!(
-        body.contains("The key is not allowed to access the requested MCP servers: test_srv"),
+        body.contains(&format!(
+            "The key is not allowed to access the requested MCP servers: {name}"
+        )),
         "{body}"
+    );
+    let failures = hooks.handed_failures();
+    assert_eq!(
+        failures
+            .iter()
+            .filter(|failure| failure.route.as_deref() == Some("/mcp/list_tools"))
+            .count(),
+        1
     );
 }
 
 #[tokio::test]
-async fn responses_discovery() {
+async fn published_transport_listing() {
     let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
-    let stream = concat!(
-        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4o\",\"status\":\"in_progress\",\"output\":[],\"tools\":[],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}}\n\n",
-        "data: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"msg_a\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n",
-        "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":2,\"item_id\":\"msg_a\",\"output_index\":0,\"content_index\":0,\"delta\":\"Seven.\"}\n\n",
-        "data: {\"type\":\"response.completed\",\"sequence_number\":3,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4o\",\"status\":\"completed\",\"output\":[],\"tools\":[],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}}\n\n",
-        "data: [DONE]\n\n"
-    );
+    let (app, _state) = responses_app(address, address, "test_srv", None).await;
+    let request = mcp_post("/mcp/test_srv")
+        .extension(ConnectInfo(SocketAddr::from(([203, 0, 113, 1], 8080))))
+        .body(Body::from(
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}"#,
+        ))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    assert!(payload.contains("test_srv-lookup"), "{payload}");
+    tasks.shutdown().await;
+}
+
+#[rstest]
+#[case::internal("127.0.0.1:8080", "", None)]
+#[case::published("203.0.113.1:8080", "test_srv", None)]
+#[case::custom_network("203.0.113.1:8080", "", Some("203.0.113.0/24"))]
+#[tokio::test]
+async fn responses_discovery(
+    #[case] peer: &str,
+    #[case] published: &str,
+    #[case] network: Option<&str>,
+) {
+    let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
     let model = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], stream),
+        reply(
+            "200 OK",
+            &[("content-type", "text/event-stream")],
+            MODEL_STREAM,
+        ),
         Duration::ZERO,
     )
     .unwrap();
-    let (app, state) = responses_app(address, model.address).await;
+    let (app, state) = responses_app(address, model.address, published, network).await;
     let logs = logging::record_listings(&state);
-    let response = send(&app, "/responses", DISCOVER).await;
+    let request = mcp_post("/responses")
+        .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+        .body(Body::from(DISCOVER))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
         response.headers()[header::CONTENT_TYPE]
@@ -522,6 +569,14 @@ async fn responses_discovery() {
     assert!(!capture.body.contains("server_url"));
     tasks.shutdown().await;
 }
+
+const MODEL_STREAM: &str = concat!(
+    "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4o\",\"status\":\"in_progress\",\"output\":[],\"tools\":[],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}}\n\n",
+    "data: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"msg_a\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n",
+    "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":2,\"item_id\":\"msg_a\",\"output_index\":0,\"content_index\":0,\"delta\":\"Seven.\"}\n\n",
+    "data: {\"type\":\"response.completed\",\"sequence_number\":3,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4o\",\"status\":\"completed\",\"output\":[],\"tools\":[],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}}\n\n",
+    "data: [DONE]\n\n"
+);
 
 fn verify_discovery(frames: &str) {
     let added = frames.find("response.output_item.added").unwrap();
@@ -544,26 +599,38 @@ fn verify_unique_tool(payload: &str) {
     assert!(!payload.contains("hidden"));
 }
 
-async fn responses_app(upstream: SocketAddr, model: SocketAddr) -> (Router, Arc<ServerState>) {
+async fn responses_app(
+    upstream: SocketAddr,
+    model: SocketAddr,
+    published: &str,
+    network: Option<&str>,
+) -> (Router, Arc<ServerState>) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }.load(&format!(
-        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{model}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-master\n"
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{model}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-master\nlitellm_settings:\n  public_mcp_servers: [{published}]\n"
     )).unwrap();
     let state = state_for(&config);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
-    register_reader(&state, upstream).await;
+    let mut live = state.shared.mcp_registry.servers.write().await;
+    let settings = RegistrySettings {
+        public_mcp_servers: live.public_mcp_servers().to_vec(),
+        public_hub_strict: false,
+        internal_ip_ranges: network.map(|range| vec![range.to_owned()]),
+    };
+    *live = ServerRegistry::new(settings, vec![reader(upstream)], Vec::new());
+    drop(live);
     (app, state)
 }
 
-async fn register_reader(state: &ServerState, upstream: SocketAddr) {
+fn reader(upstream: SocketAddr) -> MCPServer {
     let mut server: MCPServer = serde_json::from_str(r#"{"server_id":"test_srv","name":"test_srv","transport":"http","available_on_public_internet":false,"allow_all_keys":true}"#).unwrap();
     server.fields.url = Some(format!("http://{upstream}/read"));
     server.fields.tool_name_to_display_name = Some(BTreeMap::from([
         ("lookup".to_owned(), "test_srv-lookup".to_owned()),
         ("alias".to_owned(), "test_srv-lookup".to_owned()),
     ]));
-    register(state, server).await;
+    server
 }
 
 #[tokio::test]
