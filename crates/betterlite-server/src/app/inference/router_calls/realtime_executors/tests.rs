@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,10 +16,12 @@ use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use secrecy::SecretString;
+use tempfile::NamedTempFile;
+use tracing::subscriber::with_default;
 
 use super::super::tests::{answering_upstream, failing_upstream, fallback_config, installed};
 use crate::api::realtime_secret_routes::errors::Route;
-use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_calls::{load_credentials, router_calls};
 use crate::app::inference::router_completion::chat_target::tests::upsert;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::app::inference::router_routing::realtime;
@@ -217,6 +220,28 @@ async fn named_credentials_are_loaded_after_startup_without_overriding_the_base(
     let answer = realtime::send(&server, route, &fields, None).await.unwrap();
     assert_eq!(answer.status, 200);
     assert!(upstream.finish().unwrap().head.contains("Bearer late-key"));
+}
+
+#[test]
+fn unmatched_credentials_warn_without_exposing_or_changing_explicit_fields() {
+    let server = state_for(&empty_config());
+    let mut fields: JsonObject = serde_json::from_str(
+        r#"{"litellm_credential_name":"missing-session","api_key":"explicit-key"}"#,
+    )
+    .unwrap();
+    let original = fields.clone();
+    let sink = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_writer(Arc::new(sink.reopen().unwrap()))
+        .finish();
+    with_default(subscriber, || load_credentials(&server, &mut fields));
+    assert_eq!(fields, original);
+    let events = fs::read_to_string(sink.path()).unwrap();
+    assert!(events.contains("WARN"));
+    assert!(events.contains("missing-session"));
+    assert!(!events.contains("explicit-key"));
 }
 
 #[tokio::test]
