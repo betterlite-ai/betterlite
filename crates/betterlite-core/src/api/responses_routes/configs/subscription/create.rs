@@ -4,10 +4,12 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::hosted_vllm_media::responses::{
     get_complete_url as hosted_vllm_complete_url, validate_environment as hosted_vllm_environment,
 };
+use betterlite_openai::hosted_vllm_media::{API_BASE_ENV, API_KEY_ENV};
 use betterlite_openai::response_events::{RawResponse, ResponsesReply, transform_response};
 use betterlite_openai::response_input::transform_responses_request;
 use betterlite_openai::xai_responses::restate_reply_usage;
 use betterlite_prompts::arguments::json::Object;
+use secrecy::ExposeSecret as _;
 
 use crate::api::copilot_responses::stream::StreamItemIds;
 use crate::api::responses_compact_http::error::ConfigFailure;
@@ -31,33 +33,54 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         model: &str,
         params: &CreateParams,
     ) -> Result<Headers, ConfigFailure> {
-        match self.kind {
-            Kind::OpenAi if self.json_provider == Some(ProviderId::Xai) => {
+        let key = params
+            .api_key
+            .as_ref()
+            .filter(|value| !value.expose_secret().is_empty());
+        match &self.kind {
+            Kind::Xai => {
                 self.subscription
                     .xai_account
                     .responses_headers(&self.subscription.client, model, headers, params)
                     .await
             }
-            Kind::OpenAi => Ok(self.openai_environment(headers, params)),
-            Kind::HostedVllm => Ok(hosted_vllm_environment(
-                headers,
-                params.api_key.as_ref(),
-                self.environment,
-            )),
+            Kind::OpenAi => {
+                self.openai_environment(headers, key, params.api_base.as_deref())
+                    .await
+            }
+            Kind::Json(policy) => {
+                let name = policy.descriptor.config.api_key_env.as_str();
+                let values = self.policy_environment(&[name], key.is_none()).await?;
+                Ok(policy.validate_environment(headers, key, &values))
+            }
+            Kind::HostedVllm => {
+                let values = self
+                    .policy_environment(&[API_KEY_ENV], key.is_none())
+                    .await?;
+                Ok(hosted_vllm_environment(headers, key, &values))
+            }
             Kind::Chatgpt => chatgpt_env(self.subscription, headers, model, params).await,
             Kind::GithubCopilot => copilot_env(self.subscription, headers, model).await,
         }
     }
 
     async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
-        if self.provider() == ProviderId::Xai {
-            return Ok(self.subscription.xai_account.responses_url(params));
-        }
-        match self.kind {
-            Kind::OpenAi => Ok(self.openai_base(params)),
+        let base = params.api_base.as_deref().filter(|value| !value.is_empty());
+        match &self.kind {
+            Kind::Xai => Ok(self.subscription.xai_account.responses_url(params)),
+            Kind::OpenAi => self.openai_base(base).await,
+            Kind::Json(policy) => {
+                let name = policy.descriptor.config.api_base_env.as_deref();
+                let values = self
+                    .policy_environment(name.as_slice(), base.is_none())
+                    .await?;
+                Ok(policy.complete_url(base, &values))
+            }
             Kind::HostedVllm => {
-                hosted_vllm_complete_url(params.api_base.as_deref(), self.environment)
-                    .map_err(ConfigFailure::new)
+                let values = self
+                    .policy_environment(&[API_BASE_ENV], base.is_none())
+                    .await?;
+                hosted_vllm_complete_url(base, &values).map_err(ConfigFailure::new)
             }
             // ChatGPTResponsesAPIConfig.get_complete_url: an explicit base wins over the authenticator's
             Kind::Chatgpt => {
@@ -74,7 +97,7 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         match self.kind {
             Kind::Chatgpt => chatgpt_request(self.subscription, request),
             Kind::GithubCopilot => copilot_request(request),
-            Kind::OpenAi | Kind::HostedVllm => {
+            Kind::OpenAi | Kind::Json(_) | Kind::Xai | Kind::HostedVllm => {
                 let data = transform_responses_request(
                     request.model,
                     request.input,
@@ -83,7 +106,7 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
                     None,
                 )
                 .map_err(ConfigFailure::new)?;
-                Ok(if self.json_provider == Some(ProviderId::Sail) {
+                Ok(if self.provider() == ProviderId::Sail {
                     without_service_tier(data)
                 } else {
                     data
@@ -97,7 +120,15 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         &self,
         request: &ExtraBodyRequest<'_>,
     ) -> Result<Object, ConfigFailure> {
-        extra_body_for(self.json_provider, request)
+        if self.provider() == ProviderId::Sail {
+            return sail_extra_body(
+                request.extra_body,
+                request.request,
+                request.model,
+                request.params,
+            );
+        }
+        Ok(request.extra_body.clone())
     }
 
     // BaseResponsesAPIConfig.normalize_responses_api_request_dict removes a custom_tool_call namespace
@@ -121,10 +152,10 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
     ) -> Result<ResponsesReply, ConfigFailure> {
         match self.kind {
             Kind::Chatgpt => chatgpt_reply(reply, state, env),
-            Kind::OpenAi | Kind::HostedVllm | Kind::GithubCopilot => {
+            Kind::OpenAi | Kind::Json(_) | Kind::Xai | Kind::HostedVllm | Kind::GithubCopilot => {
                 let mut result = transform_response(reply, env.now.timestamp(), state, env)
                     .map_err(ConfigFailure::new)?;
-                if self.json_provider == Some(ProviderId::Xai) {
+                if matches!(self.kind, Kind::Xai) {
                     restate_reply_usage(&mut result);
                 }
                 Ok(result)
@@ -145,19 +176,4 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
             status_code_is_synthesized: false,
         }
     }
-}
-
-fn extra_body_for(
-    provider: Option<ProviderId>,
-    request: &ExtraBodyRequest<'_>,
-) -> Result<Object, ConfigFailure> {
-    if provider == Some(ProviderId::Sail) {
-        return sail_extra_body(
-            request.extra_body,
-            request.request,
-            request.model,
-            request.params,
-        );
-    }
-    Ok(request.extra_body.clone())
 }
