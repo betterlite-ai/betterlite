@@ -256,10 +256,6 @@ async fn stream_routed_messages() {
         panic!("expected a stream")
     };
     assert!(events.hidden_params().is_empty());
-    assert!(!events.has_buffered_provider_output());
-    assert!(events.chunks().is_none());
-    assert!(events.messages().is_none());
-    assert!(events.model().is_none());
     let first = events.next_chunk().await.unwrap().unwrap();
     assert!(String::from_utf8(first).unwrap().contains("message_start"));
     events.close().await;

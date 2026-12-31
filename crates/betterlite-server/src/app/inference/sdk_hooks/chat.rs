@@ -160,16 +160,13 @@ impl GatewayContinuation<'_> {
 
 pub(super) fn optional_params(kwargs: &JsonMap) -> JsonMap {
     let mut params = kwargs.clone();
-    for field in [
-        "model",
-        "messages",
-        "stream",
-        "acompletion",
-        "deployment_id",
-    ] {
-        params.shift_remove(field);
-    }
-    params.retain(|_, value| value.get() != "null");
+    params.retain(|name, value| {
+        value.get() != "null"
+            && !matches!(
+                name.as_str(),
+                "model" | "messages" | "stream" | "acompletion" | "deployment_id"
+            )
+    });
     params
 }
 

@@ -33,7 +33,8 @@ pub(crate) async fn select(
     let state = &step.server;
     let hooks = SdkHooks::snapshot(&state.sdk_callbacks, &state.shared.proxy_logging)
         .map_err(|error| plain_error(&error.to_string()))?;
-    if !hooks.configured_chat && !step.hooked.data.contains_key("_litellm_skills_state") {
+    let skills = step.hooked.data.get("_litellm_skills_state");
+    if !hooks.configured_chat && skills.is_none() {
         return Ok(None);
     }
     let target = chat_target(state)?;

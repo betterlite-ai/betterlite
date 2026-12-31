@@ -12,8 +12,7 @@ use betterlite_context::agentic_callback::error::AgenticHookError;
 use betterlite_context::agentic_callback::{
     AgenticCall, AgenticCallback, AgenticGate, AgenticLoopCall, AgenticOverrides,
 };
-use betterlite_context::agentic_loop_plan::AgenticLoopPlan;
-use betterlite_context::agentic_loop_plan::JsonMap;
+use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap};
 use betterlite_core::routes::CallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_models::decisions::Json;
@@ -27,7 +26,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::{Script, install, json};
+use super::{Script, SdkHooks, install, install_entry, json};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::router_completion;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
@@ -83,15 +82,12 @@ impl Fixture {
     async fn post(&self, path: &str, body: &str, status: Status) -> String {
         let response = self.app.clone().oneshot(posted(path, body)).await.unwrap();
         let actual = response.status();
-        let mime = response.headers()[CONTENT_TYPE]
-            .to_str()
-            .unwrap()
-            .to_owned();
+        let mime = response.headers()[CONTENT_TYPE].clone();
         let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
         let answer = String::from_utf8(bytes.to_vec()).unwrap();
         assert_eq!(actual, status, "{answer}");
         if answer.contains("[DONE]") {
-            assert!(mime.starts_with("text/event-stream"));
+            assert!(mime.to_str().unwrap().starts_with("text/event-stream"));
         }
         drain_tasks(&self.state).await;
         answer
@@ -127,6 +123,17 @@ async fn chat_deployment_hooks(
         assert!(calls[0].contains("renamed"));
         assert!(!calls[0].contains("original"));
     }
+}
+
+#[tokio::test]
+async fn messages_http_search() {
+    let test = fixture(Status::OK).await;
+    install_entry(&test.state, false);
+    let ask =
+        r#"{"model":"messages","max_tokens":12,"messages":[{"role":"user","content":"start"}]}"#;
+    let reply = test.post("/v1/messages", ask, Status::OK).await;
+    assert!(reply.contains("hooked"), "{reply}");
+    assert!(test.sent.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -172,29 +179,22 @@ impl DeploymentHook for Probe {
         assert!(matches!(call_type, Some(CallType::Acompletion)));
         assert_eq!(request.get("model"), Some(&json(r#""openai/gpt-4o-mini""#)));
         let depth = "_agentic_loop_depth";
-        self.depths
-            .lock()
-            .unwrap()
-            .push(request.get(depth).cloned());
+        let current = request.get(depth).cloned();
+        self.depths.lock().unwrap().push(current);
         let mut modified = request.clone();
         modified.insert("temperature".to_owned(), Json::Null);
         modified.shift_remove("model_info");
-        match self.mode {
+        let marker = "_code_interpreter_interception_converted_stream";
+        let (key, value) = match self.mode {
             Mode::Stream => {
                 modified.insert("stream".to_owned(), Json::Bool(false));
-                modified.insert(
-                    "_code_interpreter_interception_converted_stream".to_owned(),
-                    Json::Bool(true),
-                );
+                (marker, Json::Bool(true))
             }
-            Mode::Ceiling => {
-                modified.insert(depth.to_owned(), json("3"));
-            }
-            Mode::Repeated => {
-                modified.insert("_agentic_loop_fingerprints".to_owned(), json(r#"["{}"]"#));
-            }
-            Mode::Skip | Mode::Follow | Mode::Messages => {}
-        }
+            Mode::Ceiling => (depth, json("3")),
+            Mode::Repeated => ("_agentic_loop_fingerprints", json(r#"["{}"]"#)),
+            Mode::Skip | Mode::Follow | Mode::Messages => return Ok(Some(modified)),
+        };
+        modified.insert(key.to_owned(), value);
         Ok(Some(modified))
     }
 
@@ -240,11 +240,7 @@ impl AgenticCallback for Probe {
         assert_eq!(call.custom_llm_provider, provider);
         assert!(!call.stream);
         Ok(AgenticGate {
-            run: if messages {
-                turn == 0
-            } else {
-                call.response.get().contains("first")
-            },
+            run: turn == 0,
             tools: JsonMap::new(),
         })
     }
@@ -286,6 +282,8 @@ pub(super) fn probe(state: &ServerState, mode: Mode) -> Arc<Probe> {
         search: None,
     };
     state.sdk_callbacks.replace("probe", Some(entry)).unwrap();
+    let snapshot = SdkHooks::snapshot(&state.sdk_callbacks, &state.shared.proxy_logging).unwrap();
+    assert!(snapshot.configured_chat);
     callback
 }
 
