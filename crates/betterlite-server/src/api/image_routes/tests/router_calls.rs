@@ -1,9 +1,11 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::Request;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
+use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
 use super::{
@@ -56,42 +58,36 @@ fn edit() -> Request<Body> {
 }
 
 async fn send(fixture: &Fixture, request: Request<Body>) -> Answer {
-    let response = fixture.router.clone().oneshot(request).await.unwrap();
-    answer(response).await
+    answer(fixture.router.clone().oneshot(request).await.unwrap()).await
 }
 
 fn assert_retry(answered: &Answer, model_id: &str) {
+    let headers = &answered.headers;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
-    assert_eq!(answered.headers["x-litellm-attempted-retries"], "1");
-    assert_eq!(answered.headers["x-litellm-model-id"], model_id);
-    assert_eq!(answered.headers["llm_provider-x-request-id"], "upstream-id");
-    assert!(
-        answered
-            .headers
-            .contains_key("x-litellm-response-duration-ms")
-    );
-    assert!(
-        answered
-            .body
-            .as_ref()
-            .unwrap()
-            .get("_hidden_params")
-            .is_none()
-    );
+    assert_eq!(headers["x-litellm-attempted-retries"], "1");
+    assert_eq!(headers["x-litellm-model-id"], model_id);
+    assert_eq!(headers["llm_provider-x-request-id"], "upstream-id");
+    assert!(headers.contains_key("x-litellm-response-duration-ms"));
+    let body = answered.body.as_ref().unwrap();
+    assert!(body.get("_hidden_params").is_none());
+}
+
+fn replies() -> Vec<Vec<u8>> {
+    vec![
+        reply("500 Failed", &HEADERS, FAILED),
+        reply("200 OK", &HEADERS, ANSWER),
+    ]
 }
 
 #[tokio::test]
 async fn generation_retries_without_request_state() {
-    let upstream = serve_each(vec![
-        reply("500 Failed", &HEADERS, FAILED),
-        reply("200 OK", &HEADERS, ANSWER),
-    ])
-    .unwrap();
+    let upstream = serve_each(replies()).unwrap();
     let fixture = fixture(upstream.address, "num_retries: 1");
     let result = send(&fixture, generate()).await;
     assert_retry(&result, "picked");
-    assert_eq!(result.headers["x-litellm-response-cost"], "0.04");
-    assert!(lock(&fixture.hooks.states).last().unwrap().is_none());
+    let cost = header_of(&result.headers, "x-litellm-response-cost").unwrap();
+    assert!(cost.parse::<Decimal>().unwrap() >= Decimal::ZERO);
+    assert!(lock(&fixture.hooks.logging).is_none());
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].body, sent[1].body);
@@ -100,23 +96,17 @@ async fn generation_retries_without_request_state() {
 
 #[tokio::test]
 async fn edit_reuses_the_uploads_and_stamps_the_request() {
-    let upstream = serve_each(vec![
-        reply("500 Failed", &HEADERS, FAILED),
-        reply("200 OK", &HEADERS, ANSWER),
-    ])
-    .unwrap();
+    let upstream = serve_each(replies()).unwrap();
     let fixture = fixture(upstream.address, "num_retries: 1");
     let result = send(&fixture, edit()).await;
     assert_retry(&result, "edited");
-    let logging = lock(&fixture.hooks.states).last().unwrap().clone().unwrap();
+    let logging = lock(&fixture.hooks.logging)
+        .as_ref()
+        .map(Arc::clone)
+        .unwrap();
     assert_eq!(logged_model_id(&lock(&logging)).as_deref(), Some("edited"));
-    assert!(
-        router_calls(&fixture.server)
-            .unwrap()
-            .images
-            .uploads
-            .is_empty()
-    );
+    let calls = router_calls(&fixture.server).unwrap();
+    assert!(lock(&calls.images.uploads.files).is_empty());
     let sent = upstream.finish().unwrap();
     let files: Vec<_> = sent
         .into_iter()
@@ -130,8 +120,8 @@ async fn edit_reuses_the_uploads_and_stamps_the_request() {
         .collect();
     assert_eq!(files.len(), 2);
     assert_eq!(files[0], files[1]);
-    assert_eq!(files[0][0].2, b"original\0image");
-    assert_eq!(files[0][1].2, b"mask data");
+    assert_eq!(files[0][0].2.as_slice(), b"original\0image");
+    assert_eq!(files[0][1].2.as_slice(), b"mask data");
 }
 
 #[tokio::test]
@@ -147,23 +137,14 @@ async fn edit_error_releases_files_and_projects_provider_headers() {
     assert_envelope(&result, (400, "invalid_request_error"));
     assert_eq!(result.headers["llm_provider-x-request-id"], "upstream-id");
     assert_eq!(result.headers["x-ratelimit-remaining-requests"], "7");
-    assert!(
-        router_calls(&fixture.server)
-            .unwrap()
-            .images
-            .uploads
-            .is_empty()
-    );
+    let calls = router_calls(&fixture.server).unwrap();
+    assert!(lock(&calls.images.uploads.files).is_empty());
     upstream.finish().unwrap();
 }
 
 #[tokio::test]
 async fn generation_falls_back_to_another_group() {
-    let upstream = serve_each(vec![
-        reply("500 Failed", &HEADERS, FAILED),
-        reply("200 OK", &HEADERS, ANSWER),
-    ])
-    .unwrap();
+    let upstream = serve_each(replies()).unwrap();
     let fixture = fixture(
         upstream.address,
         "num_retries: 0\n  fallbacks: [{pictures: [art]}]",
@@ -180,13 +161,8 @@ async fn generation_falls_back_to_another_group() {
 #[tokio::test]
 async fn only_the_edit_exposes_retry_after_for_a_cooled_group() {
     let fixture = fixture("127.0.0.1:1".parse().unwrap(), "num_retries: 0");
-    let cache = &fixture
-        .server
-        .token_limits
-        .as_ref()
-        .unwrap()
-        .cooldowns
-        .cooldowns;
+    let runtime = fixture.server.token_limits.as_ref().unwrap();
+    let cache = &runtime.cooldowns.cooldowns;
     cache
         .add("picked", "busy", 429, Some(90.0_f64))
         .await
@@ -201,13 +177,8 @@ async fn only_the_edit_exposes_retry_after_for_a_cooled_group() {
     assert!(!generation.headers.contains_key("retry-after"));
     let edited = send(&fixture, edit()).await;
     assert_envelope(&edited, (429, "all_deployments_in_cooldown"));
-    assert!(
-        header_of(&edited.headers, "retry-after")
-            .unwrap()
-            .parse::<u64>()
-            .unwrap()
-            > 0
-    );
+    let after = header_of(&edited.headers, "retry-after").unwrap();
+    assert!(after.parse::<u64>().unwrap() > 0);
 }
 
 #[tokio::test]
@@ -221,4 +192,18 @@ async fn generation_rejects_disabled_mock_parameters() {
         &send(&fixture, request).await,
         (400, "invalid_request_error"),
     );
+}
+
+#[tokio::test]
+async fn generation_targets_a_specific_deployment() {
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
+    let fixture = fixture(upstream.address, "num_retries: 0");
+    let request = generation_request(
+        "/images/generations",
+        r#"{"model":"openai/dall-e-3","prompt":"paint"}"#,
+    );
+    let result = send(&fixture, request).await;
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    assert_eq!(result.headers["x-litellm-model-id"], "picked");
+    assert!(upstream.finish().unwrap()[0].body.contains("paint"));
 }

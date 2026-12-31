@@ -1,3 +1,4 @@
+use crate::api::llm_api_exception::response::failure_response;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -6,9 +7,12 @@ use betterlite_core::api::request_destination::error::RequestDestinationError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::envelope::error_body_call_id;
-use betterlite_error::proxy_exception::openai_error_type_for;
+use betterlite_error::proxy_exception::{
+    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
+};
 use betterlite_openai::image_edits::error::ImageEditError;
 use betterlite_openai::image_generation::reply::ImageReplyError;
+use std::collections::BTreeMap;
 
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::routes::chat::headers::failure_headers;
@@ -110,12 +114,16 @@ pub(super) fn destination_failure(error: &RequestDestinationError) -> ImageRoute
     )
 }
 
-pub(super) fn missing_model() -> ImageRouteFailure {
-    ImageRouteFailure::plain(
-        400,
-        Some("invalid_request_error"),
-        "the request names no model and no configured default resolves one",
-    )
+pub(super) fn generation_failure(failure: ImageRouteFailure, id: &str, include: bool) -> Response {
+    let exception = ProxyException::new(ProxyExceptionInit {
+        message: failure.message,
+        error_type: failure.error_type.unwrap_or_default(),
+        code: ExceptionCode::Status(i64::from(failure.status)),
+        param: failure.param,
+        headers: BTreeMap::from([("x-litellm-call-id".to_owned(), id.to_owned())]),
+        ..ProxyExceptionInit::default()
+    });
+    failure_response(&exception, include)
 }
 
 pub(super) fn unknown_model(model: &str) -> ImageRouteFailure {

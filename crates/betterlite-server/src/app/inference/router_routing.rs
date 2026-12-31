@@ -3,8 +3,11 @@ mod tests;
 
 use std::sync::{Arc, Mutex};
 
+use crate::api::image_routes::provider::{GENERATE, RAW_PROMPT};
+use crate::app::inference::router_calls::RouterCalls;
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog as _;
@@ -13,9 +16,11 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
-use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -39,6 +44,7 @@ struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
     generic: Arc<RouterGeneric>,
+    single: Option<Arc<RouterSingleCalls>>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -52,7 +58,46 @@ pub fn router_routing(
         route_type,
         views: RouterViews { handle: router },
         generic,
+        single: None,
     })
+}
+
+pub(crate) fn image_routing(
+    route_type: &'static str,
+    router: Arc<RouterHandle>,
+    calls: &RouterCalls,
+) -> Arc<dyn MessagesRouting> {
+    Arc::new(RouterRouting {
+        route_type,
+        views: RouterViews { handle: router },
+        generic: Arc::clone(&calls.generic),
+        single: Some(Arc::clone(&calls.single)),
+    })
+}
+
+async fn generation(
+    single: &RouterSingleCalls,
+    mut request: RequestMap,
+    scope: &AttemptScope,
+) -> Result<GenericOutcome, GenericError> {
+    let model = text_of(&request, "model").unwrap_or_default();
+    if let Some(Json::Bool(true)) = request.get(SPECIFIC_DEPLOYMENT) {
+        request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Text(model.clone()));
+    }
+    // RouterSingleCalls binds a string. Keep an explicit null for the SDK body that overrides it.
+    let prompt = text_of(&request, "prompt").unwrap_or_default();
+    if let Some(value) = request.shift_remove("prompt")
+        && !matches!(value, Json::Text(_))
+    {
+        request.insert(RAW_PROMPT.to_owned(), value);
+    }
+    let call = AsyncCall::ImageGeneration(&prompt);
+    match single.async_call(&model, call, request, scope).await? {
+        AsyncAnswer::Response(body) => Ok(GenericOutcome::Json(*body)),
+        AsyncAnswer::Stream(_) => Err(GenericError::from(plain_error(
+            "image generation returned a stream",
+        ))),
+    }
 }
 
 impl DeploymentLookup for RouterRouting {
@@ -146,11 +191,15 @@ impl MessagesRouting for RouterRouting {
             }),
             caller: None,
         };
-        let outcome = self
-            .generic
-            .dispatch_generic_call_type(self.route_type, request, &scope)
-            .await
-            .map_err(generic_failure)?;
+        let outcome = match (self.route_type, self.single.as_deref()) {
+            (GENERATE, Some(single)) => generation(single, request, &scope).await,
+            _other => {
+                self.generic
+                    .dispatch_generic_call_type(self.route_type, request, &scope)
+                    .await
+            }
+        }
+        .map_err(generic_failure)?;
         routed(outcome)
     }
 
@@ -166,7 +215,7 @@ impl MessagesRouting for RouterRouting {
 }
 
 // What the router's callable returned, in the shape the messages steps answer
-fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
+pub(crate) fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
     match outcome {
         GenericOutcome::Json(Json::Object(mut fields)) => {
             let hidden = take_hidden_params(&mut fields);

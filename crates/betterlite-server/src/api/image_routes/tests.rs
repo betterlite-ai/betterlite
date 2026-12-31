@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use super::success::Logging;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use async_trait::async_trait;
@@ -30,7 +31,6 @@ use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -274,7 +274,7 @@ enum HookBehavior {
 }
 
 struct RecordingHooks {
-    states: Mutex<Vec<Option<Arc<Mutex<LoggingState>>>>>,
+    logging: Mutex<Option<Logging>>,
     events: Events,
     behavior: Mutex<HookBehavior>,
 }
@@ -295,9 +295,9 @@ impl ImageHooks for RecordingHooks {
         &self,
         _data: &JsonMap,
         body: Json,
-        logging: Option<&Arc<Mutex<LoggingState>>>,
+        logging: Option<&Logging>,
     ) -> Result<Json, ImageRouteFailure> {
-        lock(&self.states).push(logging.cloned());
+        *lock(&self.logging) = logging.map(Arc::clone);
         lock(&self.events).push(String::from("post_success"));
         let behavior = lock(&self.behavior).clone();
         match behavior {
@@ -341,20 +341,26 @@ struct Fixture {
     hooks: Arc<RecordingHooks>,
 }
 
+fn installed(config: &Config) -> Arc<ServerState> {
+    let server = state_for(config);
+    server
+        .shared
+        .router
+        .install_from_config(config, false, RouterConstruction::default())
+        .unwrap();
+    server
+}
+
 impl Fixture {
     fn new(config: &Config, executor: Arc<ChatExecutor>) -> Self {
         let events: Events = Arc::new(Mutex::new(Vec::new()));
         let generation = Arc::new(recorder(config, ModelDefaults::default(), &events));
         let edit = Arc::new(recorder(config, model_defaults(config), &events));
         let hooks = Arc::new(RecordingHooks {
-            states: Mutex::default(),
+            logging: Mutex::default(),
             events: Arc::clone(&events),
             behavior: Mutex::new(HookBehavior::Keep),
         });
-        let pre_call_generation: Arc<dyn PreCall<UserAPIKeyAuth>> =
-            Arc::<RecordingPreCall>::clone(&generation);
-        let pre_call_edit: Arc<dyn PreCall<UserAPIKeyAuth>> = Arc::<RecordingPreCall>::clone(&edit);
-        let state_hooks: Arc<dyn ImageHooks> = Arc::<RecordingHooks>::clone(&hooks);
         let deployments = executor.deployments.clone();
         let state = Arc::new(ImageState {
             calls: Arc::new(ImageCalls {
@@ -366,10 +372,10 @@ impl Fixture {
                 Arc::new(NoRules),
                 Arc::new(TracingCallLog),
             )),
-            pre_call_generation,
-            pre_call_edit,
+            pre_call_generation: Arc::<RecordingPreCall>::clone(&generation),
+            pre_call_edit: Arc::<RecordingPreCall>::clone(&edit),
             model_defaults: model_defaults(config),
-            hooks: state_hooks,
+            hooks: Arc::<RecordingHooks>::clone(&hooks),
             include_call_id: config
                 .sections
                 .error_body_call_id
@@ -377,12 +383,7 @@ impl Fixture {
             detailed_timing: config.sections.detailed_timing,
             limits: ApiLimits::default(),
         });
-        let server = state_for(config);
-        server
-            .shared
-            .router
-            .install_from_config(config, false, RouterConstruction::default())
-            .unwrap();
+        let server = installed(config);
         Self {
             router: mount(Arc::clone(&state)).layer(Extension(Arc::clone(&server))),
             server,

@@ -1,3 +1,4 @@
+use super::provider::Attempt;
 use async_trait::async_trait;
 use betterlite_core::operation::image_edit::{
     ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
@@ -7,6 +8,8 @@ use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::studio_dispatch::media;
+use std::borrow::Borrow;
+use std::sync::Arc;
 
 use super::success::now_seconds;
 use super::{ImageCalls, edit_providers, error};
@@ -20,6 +23,25 @@ impl EditPort for ImageCalls {
         files: ImageEditFiles<'_>,
         options: &ImageParams,
     ) -> Result<ImageEditResult, ImageRouteFailure> {
+        Attempt {
+            calls: self,
+            headers: Arc::default(),
+        }
+        .edit(deployment, prompt, files, options)
+        .await
+    }
+}
+
+#[async_trait]
+impl<C: Borrow<ImageCalls> + Send + Sync> EditPort for Attempt<C> {
+    async fn edit(
+        &self,
+        deployment: ChatDeployment,
+        prompt: Option<&str>,
+        files: ImageEditFiles<'_>,
+        options: &ImageParams,
+    ) -> Result<ImageEditResult, ImageRouteFailure> {
+        let calls = self.calls.borrow();
         // litellm.aimage_edit takes image as a required argument, so a form without one fails here
         let Some(image) = files.image else {
             return Err(ImageRouteFailure::plain(
@@ -29,7 +51,8 @@ impl EditPort for ImageCalls {
             ));
         };
         let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) else {
-            return edit_providers::edit(self, &deployment, prompt, files, options).await;
+            let port = (calls, self.headers.as_ref());
+            return edit_providers::edit(port, &deployment, prompt, files, options).await;
         };
         let input = media::StudioImageEditInput {
             model,
@@ -42,8 +65,8 @@ impl EditPort for ImageCalls {
             timeout: deployment.timeout,
         };
         let (reply, body) = media::image_answer(
-            &self.executor.client,
-            &self.executor.vertex_dispatch_settings,
+            &calls.executor.client,
+            &calls.executor.vertex_dispatch_settings,
             &input,
             input.timeout,
         )

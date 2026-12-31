@@ -1,4 +1,6 @@
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::OnceCell;
 
 use betterlite_azure::credentials::source::CallableTokenProvider;
 use betterlite_config::types::ModelDeployment;
@@ -40,6 +42,7 @@ pub(super) enum Kept {
 // B998's operations for one route call; the OpenAI arm's own reply and raw body wait here for the route's answer
 pub(super) struct RouteImageOperations<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) headers: &'call OnceCell<ResponseHeaders>,
     // the picked deployment's model_list entry, which tells a key or base the deployment set from one resolution filled
     pub(super) entry: Option<&'call ModelDeployment>,
     pub(super) prompt_override: Option<Json>,

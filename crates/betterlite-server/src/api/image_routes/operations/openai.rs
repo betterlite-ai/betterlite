@@ -1,4 +1,10 @@
+use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_openai::image_generation::transport::ImageGenerationTransport;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use std::sync::PoisonError;
+use tokio::sync::OnceCell;
 
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
 use betterlite_core::api::image_generation_call::error::provider_failure;
@@ -41,8 +47,11 @@ pub(super) async fn send(
         now_seconds: request.now_seconds,
     };
     let prepared = prepare_image_call(call).map_err(|failure| raised(&failure.source, model))?;
-    let client = &operations.calls.executor.client;
-    let outcome = send_image_generation(&prepared, client)
+    let transport = RecordingTransport {
+        client: &operations.calls.executor.client,
+        headers: operations.headers,
+    };
+    let outcome = send_image_generation(&prepared, &transport)
         .await
         .map_err(|source| raised(&source, model))?;
     let kept = ImageGenerationResult {
@@ -110,4 +119,18 @@ fn raised(source: &ImageGenerationSource, model: &str) -> Box<RawException> {
         failure.exception_type = String::from("APIConnectionError");
     }
     Box::new(failure)
+}
+
+// The SDK converts non-2xx replies into status errors without headers, so capture them at the transport boundary.
+struct RecordingTransport<'call> {
+    client: &'call ProxiedClient,
+    headers: &'call OnceCell<ResponseHeaders>,
+}
+
+impl ImageGenerationTransport for RecordingTransport<'_> {
+    async fn generate(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        let response = self.client.generate(request).await?;
+        let _previous = self.headers.set(ResponseHeaders::from(&response.headers));
+        Ok(response)
+    }
 }

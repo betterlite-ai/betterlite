@@ -9,11 +9,13 @@ pub mod decisions;
 pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
+pub mod image_executors;
 mod ports;
 pub mod route_embedder;
 pub(crate) mod slot;
 pub(crate) mod stream_facts;
 mod tests;
+pub(crate) mod upload_handoff;
 mod vector;
 
 use self::assistants::AssistantAdapter;
@@ -47,6 +49,7 @@ use self::decisions::executors::decisions_executors;
 use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
+use self::image_executors::{ImageExecutor, image_executors};
 use self::ports::{CallPorts, call_ports};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
@@ -82,6 +85,7 @@ pub struct RouterCalls {
     pub decisions: Arc<ServerDecisions>,
     // the generate content session its executors hold, which the Google routes reuse
     pub genai: Arc<GoogleSdkCall>,
+    pub images: Arc<ImageExecutor>,
     pub generic: Arc<RouterGeneric>,
     pub call_types: Arc<RouterCallTypes>,
     pub single: Arc<RouterSingleCalls>,
@@ -135,16 +139,15 @@ fn assemble(
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let AssembledCompletion {
-        completion,
-        summary,
-    } = assembled;
+    let completion = assembled.completion;
     let ports = call_ports(state, seam, &completion)?;
     let containers = container_sdk(state);
     let mut listed = container_executors(&containers);
     listed.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     listed.extend(decisions_executors(&decisions));
+    let (images, image_calls) = image_executors(state, seam)?;
+    listed.extend(image_calls);
     listed.extend(executors);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
@@ -152,7 +155,7 @@ fn assemble(
             .map_err(RouterCallsError::Executors)?,
     );
     // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    summary.bind_generic(&generic);
+    assembled.summary.bind_generic(&generic);
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let embedding = cache_executor(state, seam);
@@ -166,6 +169,7 @@ fn assemble(
         completion: Arc::new(completion),
         containers,
         agents: Arc::new(agents),
+        images,
         decisions,
         genai,
         generic,

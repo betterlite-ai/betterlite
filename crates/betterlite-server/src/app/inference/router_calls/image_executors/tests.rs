@@ -7,6 +7,9 @@ use betterlite_sdk::router_call_contract::{
 };
 
 use super::{answering_upstream, fallback_config, installed, json_request, object, router_calls};
+use crate::app::inference::router_calls::image_executors::image_executors;
+use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
+use crate::app::inference::router_completion::proxy_seam;
 
 #[tokio::test]
 async fn generation_uses_startup_credentials_by_id() {
@@ -43,11 +46,8 @@ async fn generation_uses_startup_credentials_by_id() {
     assert!(matches!(hidden["_response_ms"], Json::Number(_)));
     assert!(matches!(hidden["additional_headers"], Json::Object(_)));
     let sent = upstream.finish().unwrap();
-    assert!(
-        sent.head
-            .to_lowercase()
-            .contains("authorization: bearer deployment-key")
-    );
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer deployment-key"));
     assert_eq!(
         json_request(&sent.body)["model"],
         Json::Text("dall-e-3".to_owned())
@@ -59,6 +59,10 @@ async fn edit_requires_a_live_upload() {
     let state = installed(
         "model_list: [{model_name: sketch, model_info: {id: edit}, litellm_params: {model: openai/gpt-image-1, api_key: secret}}]\nrouter_settings: {num_retries: 0}",
     );
+    let seam = proxy_seam(&state).unwrap();
+    let (_, entries) = image_executors(&state, &seam).unwrap();
+    let names: Vec<_> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["aimage_generation", "aimage_edit"]);
     let calls = router_calls(&state).unwrap();
     let request = GenericRequest {
         call_type: "aimage_edit".to_owned(),
@@ -71,4 +75,23 @@ async fn edit_requires_a_live_upload() {
     };
     assert_eq!(error.cause.class().metadata().status_code, 500);
     assert!(error.to_string().contains("upload"), "{error}");
+}
+
+#[test]
+fn concurrent_uploads_with_the_same_call_id_stay_separate() {
+    let uploads = UploadHandoff::default();
+    let first = uploads.insert("shared", "first");
+    let second = uploads.insert("shared", "second");
+    assert_eq!(first.key, "shared");
+    assert_eq!(*uploads.get(&second.key).unwrap(), "second");
+    drop(second);
+    assert_eq!(*uploads.get(&first.key).unwrap(), "first");
+    drop(first);
+    assert!(
+        uploads
+            .get("shared")
+            .unwrap_err()
+            .to_string()
+            .contains("upload")
+    );
 }

@@ -1,14 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::extract::{Extension, Request};
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_form::values::{FormParts, PartValue, UploadFile};
-use betterlite_core::operation::Operation;
-use betterlite_core::operation::image_edit::{
-    ImageEditCall as EditPort, ImageEditRequest as DispatchEditRequest,
-};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -18,11 +14,11 @@ use tokio_util::task::TaskTracker;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::PreCallInput;
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::request_form::decode_request_form;
 
-use super::success::{Answer, deployment_or_failure, execute, failure_response, optional_fields};
-use super::{ImageCalls, ImageState, Incoming, error, read};
+use super::success::{execute, failure_response};
+use super::{ImageState, Incoming, error, read};
 
 const IMAGE_FIELD: &str = "image";
 const IMAGE_ARRAY_FIELD: &str = "image[]";
@@ -30,7 +26,7 @@ const MASK_FIELD: &str = "mask";
 const MASK_ARRAY_FIELD: &str = "mask[]";
 
 #[derive(Default)]
-pub(super) struct Uploads {
+pub(crate) struct Uploads {
     pub(super) image: Vec<ImageEditFile>,
     pub(super) mask: Vec<ImageEditFile>,
     texts: IndexMap<String, String>,
@@ -56,11 +52,12 @@ pub(super) async fn handle(
         Ok(uploads) => uploads,
         Err(response) => return *response,
     };
-    let data = match run_pre_call(state, &uploads, path_model.as_deref(), &incoming).await {
+    let output = match run_pre_call(state, &uploads, path_model.as_deref(), &incoming).await {
         Ok(data) => data,
         Err(response) => return *response,
     };
-    finish(state, data, &uploads, incoming).await
+    let logging = Arc::new(Mutex::new(output.logging));
+    execute(state, output.data, &incoming, Some((uploads, logging))).await
 }
 
 async fn decode_form(
@@ -91,7 +88,7 @@ async fn run_pre_call(
     uploads: &Uploads,
     path_model: Option<&str>,
     incoming: &Incoming,
-) -> Result<JsonMap, Box<Response>> {
+) -> Result<PreCallOutput, Box<Response>> {
     let input = PreCallInput {
         data: edit_data(uploads, &incoming.call_id),
         request: &incoming.parts,
@@ -102,47 +99,13 @@ async fn run_pre_call(
         skip_guardrails: false,
     };
     match state.pre_call_edit.pre_call(input).await {
-        Ok(output) => Ok(output.data),
+        Ok(output) => Ok(output),
         Err(source) => {
             let failure = error::pre_call_failure(&source);
             let response = failure_response(state, &source.data, &failure, &incoming.call_id);
             Err(Box::new(response.await))
         }
     }
-}
-
-async fn finish(
-    state: &ImageState,
-    data: JsonMap,
-    files: &Uploads,
-    incoming: Incoming,
-) -> Response {
-    let deployment = match deployment_or_failure(state, &data, &incoming.call_id).await {
-        Ok(deployment) => deployment,
-        Err(response) => return *response,
-    };
-    let calls: Arc<dyn EditPort> = Arc::<ImageCalls>::clone(&state.calls);
-    let operation = Operation::ImageEdit(DispatchEditRequest {
-        call_id: incoming.call_id.clone(),
-        model_id: deployment.model_id.clone(),
-        prompt: data
-            .get("prompt")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned),
-        image: (!files.image.is_empty()).then_some(files.image.clone()),
-        mask: (!files.mask.is_empty()).then_some(files.mask.clone()),
-        options: optional_fields(&data),
-        dispatch: Arc::clone(&state.dispatch),
-        calls,
-    });
-    let answer = Answer {
-        incoming: &incoming,
-        deployment,
-        data,
-        call_id: incoming.call_id.as_str(),
-        entry: "image_edit",
-    };
-    execute(state, operation, &answer).await
 }
 
 fn upload_field(name: &str) -> Option<&'static str> {

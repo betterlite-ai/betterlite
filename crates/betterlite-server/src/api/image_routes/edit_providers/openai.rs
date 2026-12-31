@@ -1,4 +1,6 @@
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use std::sync::{Mutex, PoisonError};
+use tokio::sync::OnceCell;
 
 use betterlite_core::api::image_edit_call::call::ImageEditStep;
 use betterlite_core::api::image_edit_call::error::{ImageEditError, ProviderFailure};
@@ -38,6 +40,7 @@ use super::OpenAiOptions;
 // the OpenAI SDK's edit for the picked deployment: its multipart request at the deployment's base, key and organization
 pub(super) struct OpenAiEdits<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) headers: &'call OnceCell<ResponseHeaders>,
     pub(super) deployment: &'call ChatDeployment,
     // the SDK's own reply and raw body, which the route answers instead of B999's response
     pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
@@ -79,6 +82,7 @@ impl OpenAiEdits<'_> {
             .buffered(client.limits.body_bytes)
             .await
             .map_err(|source| upstream(500, source.to_string()))?;
+        let _previous = self.headers.set(ResponseHeaders::from(&response.headers));
         if !(200..=299).contains(&response.status) {
             return Err(upstream(
                 response.status,
