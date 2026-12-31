@@ -976,22 +976,23 @@ async fn eden_audio_gateway(#[case] kind: EdenAudio) {
 async fn assert_eden_audio(response: Response, kind: EdenAudio) {
     if matches!(kind, EdenAudio::InvalidTranscription) {
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        return;
-    }
-    if let EdenAudio::Embedded(status) = kind {
+    } else if let EdenAudio::Embedded(status) = kind {
         let expected = JsonValue::from((status == 429).then_some("throttling_error"));
         assert_eq!(response.status().as_u16(), status);
         let error = body_json(response).await;
         assert_eq!(error.pointer("/error/type"), Some(&expected));
-        return;
+    } else {
+        assert_eden_success(response, kind).await;
     }
+}
+
+async fn assert_eden_success(response: Response, kind: EdenAudio) {
     assert_eq!(response.status(), StatusCode::OK);
     let cost = header_text(&response, "x-litellm-response-cost");
     let expected = (!matches!(kind, EdenAudio::TranscriptionWithoutCost)).then_some("0.125");
     assert_eq!(cost.as_deref(), expected);
     if matches!(kind, EdenAudio::Speech) {
-        let media = header_text(&response, "content-type");
-        assert_eq!(media.as_deref(), Some("audio/mpeg"));
+        assert_eq!(response.headers()["content-type"], "audio/mpeg");
         assert_eq!(body_bytes(response).await, b"eden-speech");
     } else {
         assert_eq!(body_json(response).await["text"], "lake");

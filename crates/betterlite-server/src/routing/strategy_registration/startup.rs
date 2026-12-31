@@ -9,7 +9,7 @@ use betterlite_router::quality_router::error::QualityRouterError;
 use betterlite_router::semantic_router::service::RouteEmbedder;
 use betterlite_router::strategy_registration::StrategyRegistration;
 use betterlite_router::strategy_registration::declarations::{
-    Declarations, Marker, MarkerDeployment, declarations,
+    CatalogFacts, Declarations, Marker, MarkerDeployment, declarations,
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 
@@ -22,18 +22,21 @@ type Failure<'row> = (Row<'row>, CatalogError);
 type Rejected = BTreeMap<usize, String>;
 
 // origin holds each row's catalog index from before earlier rounds removed rows, for error paths.
-pub(super) fn register<Embedder: RouteEmbedder + 'static>(
+pub(super) fn register<Embedder>(
     registration: &StrategyRegistration<Embedder>,
     config: &Config,
     catalog: Option<&DeploymentCatalog>,
     origin: &[usize],
-) -> Result<Rejected, CatalogError> {
+) -> Result<Rejected, CatalogError>
+where
+    Embedder: RouteEmbedder + 'static,
+{
     let Some(installed) = catalog else {
         let indexed = register_configured(registration, &declarations(config)?, &[], true)?;
         return rejected_rows(indexed, Vec::new(), &[]);
     };
     let models = &installed.models;
-    if !models.iter().any(|spec| strategy_model(spec).is_some()) {
+    if strategy_rows(models).next().is_none() {
         return Ok(Rejected::new());
     }
     let current = registration.published.load_full();
@@ -54,17 +57,24 @@ pub(super) fn register<Embedder: RouteEmbedder + 'static>(
     rejected_rows(indexed, deferred, models)
 }
 
+fn strategy_rows(models: &[DeploymentSpec]) -> impl Iterator<Item = (usize, &DeploymentSpec)> {
+    models
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| strategy_model(spec).is_some())
+}
+
 // Adaptive routers wait while another one failed, since their backends may still change.
-fn register_configured<'row, Embedder: RouteEmbedder + 'static>(
+fn register_configured<'row, Embedder>(
     registration: &StrategyRegistration<Embedder>,
     declared: &Declarations,
     models: &'row [DeploymentSpec],
     adaptive: bool,
-) -> Result<Vec<Failure<'row>>, CatalogError> {
-    let mut rows = models
-        .iter()
-        .enumerate()
-        .filter(|(_, spec)| strategy_model(spec).is_some());
+) -> Result<Vec<Failure<'row>>, CatalogError>
+where
+    Embedder: RouteEmbedder + 'static,
+{
+    let mut rows = strategy_rows(models);
     // Dedicated entries take precedence over complexity companions.
     let (dedicated, others): (Vec<_>, Vec<_>) = declared
         .markers
@@ -79,19 +89,10 @@ fn register_configured<'row, Embedder: RouteEmbedder + 'static>(
     let retry = !registration.published.load().semantic.entries.is_empty();
     let mut failures = Vec::new();
     for (deployment, row) in dedicated.into_iter().chain(others) {
-        let standalone = matches!(deployment.marker, Marker::Adaptive(_));
-        if (retry && matches!(deployment.marker, Marker::Semantic(_)))
-            || (standalone && !adaptive)
-            || pending(deployment)
-        {
+        if (retry && matches!(deployment.marker, Marker::Semantic(_))) || pending(deployment) {
             continue;
         }
-        let result = if standalone {
-            registration.finalize_adaptive(slice::from_ref(deployment), facts)
-        } else {
-            registration.upsert(None, deployment, facts).map(drop)
-        };
-        if let Err(error) = result {
+        if let Err(error) = register_marker(registration, deployment, facts, adaptive) {
             failures.push((row, CatalogError::from(error)));
         }
     }
@@ -99,6 +100,24 @@ fn register_configured<'row, Embedder: RouteEmbedder + 'static>(
         registration.finalize_adaptive(&declared.markers, facts)?;
     }
     Ok(failures)
+}
+
+fn register_marker<Embedder>(
+    registration: &StrategyRegistration<Embedder>,
+    deployment: &MarkerDeployment,
+    facts: &CatalogFacts,
+    adaptive: bool,
+) -> Result<(), RegistrationError>
+where
+    Embedder: RouteEmbedder + 'static,
+{
+    match &deployment.marker {
+        Marker::Adaptive(_) if !adaptive => Ok(()),
+        Marker::Adaptive(_) => registration.finalize_adaptive(slice::from_ref(deployment), facts),
+        Marker::Semantic(_) | Marker::Complexity(_) | Marker::Quality(_) => {
+            registration.upsert(None, deployment, facts).map(drop)
+        }
+    }
 }
 
 // LiteLLM reserves quality slots before lazily building indexes over the surviving model list.

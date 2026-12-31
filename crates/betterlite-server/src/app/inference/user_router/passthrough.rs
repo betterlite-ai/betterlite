@@ -162,11 +162,10 @@ fn router_arguments(args: PassthroughCallArgs) -> serde_json::Result<RequestMap>
     serde_json::from_value(JsonValue::Object(fields))
 }
 
-fn put<Param: Serialize>(
-    fields: &mut Object,
-    name: &str,
-    value: Option<Param>,
-) -> serde_json::Result<()> {
+fn put<Param>(fields: &mut Object, name: &str, value: Option<Param>) -> serde_json::Result<()>
+where
+    Param: Serialize,
+{
     if let Some(item) = value {
         fields.insert(name.to_owned(), serde_json::to_value(item)?);
     }

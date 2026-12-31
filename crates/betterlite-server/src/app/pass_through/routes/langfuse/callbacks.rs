@@ -181,7 +181,9 @@ pub(super) fn variables(
         }
         if let ConfigValue::Text(text) = value {
             vars.insert(name.clone(), SecretString::from(text.as_str()));
-        } else if !valid_control(field, value) {
+            continue;
+        }
+        if !valid_control(field, value) {
             return Err(CallbackError::Type { name: name.clone() });
         }
     }

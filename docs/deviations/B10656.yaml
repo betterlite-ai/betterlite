@@ -1,0 +1,12 @@
+task: B10656
+deviations:
+  - what: Closing usage keeps the last reported cost when content assembly fails and a later usage report has no cost.
+    why: LiteLLM's fallback reads the cost from the last usage report and can lose the earlier provider charge. betterlite retains the charge independently of the counts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2449-L2456
+  - what: Both chat relays apply the HTTP body limit to the cumulative event data they assemble.
+    why: The stream builder retains deltas to assemble usage, so individually valid SSE events also need a cumulative limit. The limit uses the same transport setting as deployment billing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2021-L2042
+kept_bugs:
+  - what: A bare stop for another choice is skipped after the stream's first stop.
+    why: Retain LiteLLM's stream-wide stop sequence for clients that consume one terminal frame.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1018-L1028
