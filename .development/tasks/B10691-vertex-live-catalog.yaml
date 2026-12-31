@@ -34,6 +34,8 @@ description: |-
   inputs independent of deployment selection.
 scope:
   paths:
+    - "crates/betterlite-router/src/routing_read_batch/tests/boundaries.rs"
+    - "crates/betterlite-provider/src/gateway_provider_dispatch/tests/adapter.rs"
     - "crates/betterlite-server/src/routes/tests.rs"
     - "crates/betterlite-server/src/api/batch_list_route/tests.rs"
     - "crates/betterlite-server/src/api/batch_list_route.rs"
