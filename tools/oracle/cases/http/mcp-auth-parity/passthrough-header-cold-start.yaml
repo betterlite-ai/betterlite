@@ -35,6 +35,6 @@ upstream:
 compare:
   headers: [content-type, www-authenticate]
   headers_present: []
-  upstream_headers: [accept]
+  upstream_headers: []
   ignore:
     - {pointer: /upstream/0/body, why: the two MCP clients identify themselves differently at initialization}

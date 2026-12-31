@@ -27,7 +27,7 @@ steps:
             /echo: {post: {operationId: echo, summary: Echo the text, requestBody: &text {required: true, content: {application/json: {schema: {type: object, properties: {text: {type: string}}, required: [text]}}}}, responses: {"200": {description: The echoed text}}}}
             /other: {post: {operationId: other, summary: Another text tool, requestBody: *text, responses: {"200": {description: The other text}}}}
       - *spec
-    compare: {headers: [content-type]}
+    compare: {headers: [content-type, www-authenticate]}
   - name: generate-key
     request:
       method: POST
@@ -35,7 +35,7 @@ steps:
       headers: {authorization: Bearer oracle-master, content-type: application/json}
       body: {team_id: mcp-team, object_permission: {mcp_servers: [test-alpha, test-beta]}}
     capture: [{name: key, pointer: /body/key}]
-    compare: {headers: [content-type]}
+    compare: {headers: [content-type, www-authenticate]}
   - name: list-tools
     request: {method: GET, path: /mcp-rest/tools/list, headers: {authorization: "Bearer ${capture.key}"}}
-    compare: {body: whole, headers: [content-type]}
+    compare: {body: whole, headers: [content-type, www-authenticate]}

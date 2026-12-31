@@ -29,10 +29,10 @@ steps:
             /other: {post: {operationId: other, summary: Another text tool, requestBody: *text, responses: {"200": {description: The other text}}}}
       - *spec
     capture: [{name: key, pointer: /body/key}]
-    compare: {headers: [content-type]}
+    compare: {headers: [content-type, www-authenticate]}
   - name: list-alpha
     request: {method: GET, path: "/mcp-rest/tools/list?server_id=test-alpha", headers: {authorization: "Bearer ${capture.key}"}}
-    compare: {body: whole, headers: [content-type]}
+    compare: {body: whole, headers: [content-type, www-authenticate]}
   - name: list-beta
     request: {method: GET, path: "/mcp-rest/tools/list?server_id=test-beta", headers: {authorization: "Bearer ${capture.key}"}}
-    compare: {body: whole, headers: [content-type]}
+    compare: {body: whole, headers: [content-type, www-authenticate]}

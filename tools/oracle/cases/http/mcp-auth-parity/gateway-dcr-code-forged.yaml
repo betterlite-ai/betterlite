@@ -19,7 +19,7 @@ steps:
     capture: [{name: client_id, pointer: /body/client_id}]
     compare:
       body: whole
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       ignore:
         - {pointer: /client_id, why: "each gateway seals the registration under its own key, so the client id is generated per peer"}
         - {pointer: /client_id_issued_at, why: each gateway stamps the registration with its own clock}
@@ -30,4 +30,4 @@ steps:
       path: /token
       headers: {content-type: application/x-www-form-urlencoded}
       body: "&grant_type=authorization_code&client_id=${capture.client_id}&code=forged-code&redirect_uri=http%3A%2F%2F127.0.0.1%3A33418%2Fcallback&code_verifier=oracle-verifier-0123456789012345678901234567890&"
-    compare: {body: whole, headers: [content-type]}
+    compare: {body: whole, headers: [content-type, www-authenticate]}

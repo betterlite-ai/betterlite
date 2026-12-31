@@ -28,11 +28,11 @@ steps:
             /other: {post: {operationId: other, summary: Another text tool, requestBody: *text, responses: {"200": {description: The other text}}}}
       - *spec
     capture: [{name: key, pointer: /body/key}]
-    compare: {headers: [content-type]}
+    compare: {headers: [content-type, www-authenticate]}
   - name: call-other
     request:
       method: POST
       path: /mcp-rest/tools/call
       headers: {authorization: "Bearer ${capture.key}", content-type: application/json}
       body: {server_id: test-alpha, name: other, arguments: {text: hi}}
-    compare: {body: whole, headers: [content-type]}
+    compare: {body: whole, headers: [content-type, www-authenticate]}
