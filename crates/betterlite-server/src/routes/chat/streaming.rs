@@ -132,10 +132,10 @@ impl ChatCall for ChatCalls {
         control: ControlOptions,
     ) -> Result<ChatCompletionAnswer, ChatFailure> {
         self.apply_bedrock_key(&mut call.deployment);
-        let request = provider_request(call.request);
+        let provider_input = provider_request(call.request);
         let (result, upstream_headers, upstream_time) = answer_chat(
             &self.executor,
-            &request,
+            &provider_input,
             &call.deployment,
             control,
             self.runtimes(call.logging),
@@ -154,8 +154,13 @@ impl ChatCall for ChatCalls {
             };
             return Ok(answer);
         }
-        let (completion, recovered) =
-            recovery::completed(self, result, upstream_headers, request.model.as_deref()).await?;
+        let (completion, recovered) = recovery::completed(
+            self,
+            result,
+            upstream_headers,
+            provider_input.model.as_deref(),
+        )
+        .await?;
         let body = serde_json::to_vec(&completion)
             .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
         #[rustfmt::skip]

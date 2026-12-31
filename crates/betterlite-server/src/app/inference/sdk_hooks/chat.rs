@@ -61,10 +61,9 @@ impl GatewayContinuation {
         let mut deployment = self.deployment.clone();
         apply_model(&mut deployment, &request);
         let mut dispatch = request.clone();
-        dispatch.entry("model_info".to_owned()).or_insert_with(|| {
-            let id = Json::Text(deployment.model_id.clone());
-            Json::Object(RequestMap::from([("id".to_owned(), id)]))
-        });
+        dispatch
+            .entry("model_info".to_owned())
+            .or_insert_with(|| model_info(&deployment));
         let sent = self
             .target
             .dispatch(dispatch, self.logging.as_ref(), attempt, deployment)
@@ -75,15 +74,13 @@ impl GatewayContinuation {
     pub(super) async fn settle(&self, request: &RequestMap, sent: ChatAnswer) -> ChatAnswer {
         let hooks = &self.hooks.deployment;
         let fake = GatewayFakeStream::default();
-        let body = match self.completion(request, sent, &fake).await {
-            Err(error) => {
-                failure_deployment_hook(hooks, request, &error.class, CALL).await;
-                return Err(error);
-            }
-            Ok(CallOutcome::Response(body)) => body,
-            Ok(stream @ (CallOutcome::ChatStream(_) | CallOutcome::ResponsesStream(_))) => {
-                return Ok(stream);
-            }
+        let result = self.completion(request, sent, &fake).await;
+        if let Err(error) = &result {
+            failure_deployment_hook(hooks, request, &error.class, CALL).await;
+        }
+        let completed = result?;
+        let CallOutcome::Response(body) = completed else {
+            return Ok(completed);
         };
         let converted_from_mock = fake.0.load(Ordering::Relaxed);
         if converted_from_mock {
@@ -113,12 +110,11 @@ impl GatewayContinuation {
             return Ok(sent);
         }
         let kwargs: JsonMap = converted(request)?;
-        let messages: Vec<FollowupMessage> = converted(request.get("messages"))?;
         let log = self.logging.as_ref().map(agentic_log);
         let call = ChatLoopCall {
             response: &response,
             model: text(request, "model").unwrap_or(&self.deployment.litellm_model),
-            messages: &messages,
+            messages: &converted::<_, Vec<_>>(request.get("messages"))?,
             optional_params: &optional_params(&kwargs),
             kwargs: &kwargs,
             logging: log.as_ref().map_or(LoopLog::Absent, LoopLog::Object),
@@ -156,28 +152,28 @@ fn chunks(model_response: Json, converted_from_mock: bool) -> CallOutcome {
         additional_headers: AdditionalHeaders::new(),
     })
 }
+pub(super) fn model_info(row: &ChatDeployment) -> Json {
+    let id = Json::Text(row.model_id.clone());
+    let fields = RequestMap::from([("id".to_owned(), id)]);
+    Json::Object(fields)
+}
 pub(super) fn apply_model(deployment: &mut ChatDeployment, request: &RequestMap) {
     deployment.request_params = DeploymentRequestParams::default();
     if let Some(model) = text(request, "model").filter(|name| *name != deployment.litellm_model) {
         model.clone_into(&mut deployment.litellm_model);
         match &mut deployment.provider {
-            Adapter::OpenAi { model: wire } => model
-                .strip_prefix("openai/")
-                .unwrap_or(model)
-                .clone_into(wire),
+            Adapter::OpenAi { model: wire } => {
+                let name = model.strip_prefix("openai/").unwrap_or(model);
+                name.clone_into(wire);
+            }
             Adapter::Unsupported { model: wire } => model.clone_into(wire),
         }
     }
 }
 fn optional_params(kwargs: &JsonMap) -> JsonMap {
     let mut params = kwargs.clone();
-    params.retain(|name, value| {
-        value.get() != "null"
-            && !matches!(
-                name.as_str(),
-                "model" | "messages" | "stream" | "acompletion" | "deployment_id"
-            )
-    });
+    let named = ["model", "messages", "stream", CALL, "deployment_id"];
+    params.retain(|name, value| value.get() != "null" && !named.contains(&name.as_str()));
     params
 }
 #[async_trait]

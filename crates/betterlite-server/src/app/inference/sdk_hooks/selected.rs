@@ -6,8 +6,6 @@ use betterlite_core::api::response_chat_dispatch::{
 };
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::skills::wiring::request::SKILLS_STATE_KEY as SKILLS;
-use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::CallResult;
 use betterlite_core::operation::chat::{ChatCompletionAnswer, ChatResult, ChatStreamAnswer};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -21,7 +19,7 @@ use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 
 use super::SdkHooks;
-use super::chat::{GatewayContinuation, apply_model};
+use super::chat::{GatewayContinuation, apply_model, model_info};
 use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
@@ -77,9 +75,7 @@ pub(crate) async fn select(
             args.insert(name.to_owned(), transcode(value)?);
         }
     }
-    let id = Json::Text(row.model_id.clone());
-    let info = RequestMap::from([("id".to_owned(), id)]);
-    args.insert("model_info".to_owned(), Json::Object(info));
+    args.insert("model_info".to_owned(), model_info(row));
     args.insert("model".to_owned(), Json::Text(row.litellm_model.clone()));
     args.insert("api_base".to_owned(), Json::Text(row.api_base.clone()));
     args.insert("acompletion".to_owned(), Json::Bool(true));
@@ -89,7 +85,10 @@ pub(crate) async fn select(
     }
     let request = gateway.pre_call(&args).await?;
     let mut cache_data = data.clone();
-    let wire = request_fields(&args, &request, &mut cache_data)?;
+    let fields: Object = transcode(&request)?;
+    let wire = provider_body(&Object::new(), &fields, []);
+    cache_data.retain(|name, _| !args.contains_key(name) || request.contains_key(name));
+    cache_data.extend(fields);
     prepared.request = ChatRequest::parse(&serde_json::to_vec(&wire)?)?;
     prepared.request.retain_stream_usage = prepared.request.stream;
     apply_model(row, &request);
@@ -99,17 +98,6 @@ pub(crate) async fn select(
         cache_data,
     }));
     Ok(())
-}
-fn request_fields(
-    args: &RequestMap,
-    request: &RequestMap,
-    cache: &mut Object,
-) -> Result<Object, AdapterError> {
-    let fields: Object = transcode(request)?;
-    let wire = provider_body(&Object::new(), &fields, []);
-    cache.retain(|name, _| !args.contains_key(name) || request.contains_key(name));
-    cache.extend(fields);
-    Ok(wire)
 }
 fn continuation(
     step: &Stepped,
@@ -142,22 +130,10 @@ fn continuation(
     })
 }
 impl Selected {
-    pub(crate) async fn complete(&self, result: CallResult) -> Result<CallResult, DispatchError> {
-        let CallResult::Chat(ChatResult::Completion(answer)) = result else {
-            return Ok(result);
-        };
-        self.answer(answer)
-            .await
-            .map(CallResult::Chat)
-            .map_err(|error| DispatchError::Rejected {
-                status: 500,
-                error_type: "internal_server_error".to_owned(),
-                param: None,
-                code: "500".to_owned(),
-                message: error.to_string(),
-            })
-    }
-    async fn answer(&self, mut answer: ChatCompletionAnswer) -> Result<ChatResult, AdapterError> {
+    pub(crate) async fn answer(
+        &self,
+        mut answer: ChatCompletionAnswer,
+    ) -> Result<ChatResult, AdapterError> {
         let body = CallOutcome::Response(serde_json::from_slice(&answer.body)?);
         let sent = self.gateway.settle(&self.request, Ok(body)).await?;
         let response = match sent {
@@ -180,12 +156,8 @@ impl Selected {
 }
 pub(super) async fn replay(body: &Json, row: &ChatDeployment) -> Result<Json, BridgeStreamError> {
     let chat = serde_json::from_slice(&serde_json::to_vec(body)?)?;
-    let mut source = MockStream::new(
-        chat,
-        Provider::slug(row),
-        &row.litellm_model,
-        StreamStamps::default(),
-    );
+    let stamps = StreamStamps::default();
+    let mut source = MockStream::new(chat, Provider::slug(row), &row.litellm_model, stamps);
     let mut events = Vec::new();
     while let Some(chunk) = source.next_chunk().await? {
         events.push(chunk);

@@ -75,13 +75,7 @@ impl LoggedTarget {
             );
             record_attempt(handle, &request)?;
         }
-        let outcome = match self.picker.pick(&request) {
-            Err(error) => Err(error),
-            Ok(row) => match self.picker.leg {
-                Leg::Async => self.hooked(row, &request, logging, attempt).await,
-                Leg::Blocking => self.picker.dispatch(request, logging, attempt, row).await,
-            },
-        };
+        let outcome = self.dispatch(request, logging, attempt).await;
         if let (Some(handle), Err(error)) = (logging, &outcome) {
             let end = clock.now();
             let mut exception = exception_facts(error);

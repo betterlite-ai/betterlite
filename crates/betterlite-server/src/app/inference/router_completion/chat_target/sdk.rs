@@ -26,7 +26,9 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime
 
 use super::{ChatTarget, Leg, LoggedTarget, model_info_id, record_attempt, text};
 use crate::app::inference::completion_target::CompletionError;
-use crate::app::inference::completion_target::targets::{Attempt, CallKind, call_target};
+use crate::app::inference::completion_target::targets::{
+    Attempt, CallKind, DeploymentPick as _, call_target,
+};
 use crate::app::inference::router_completion::deadlines::{
     bounded_calls, ordinary_timeout, seconds,
 };
@@ -185,13 +187,19 @@ pub(super) fn apply_timeout(
 }
 
 impl LoggedTarget {
-    pub(super) async fn hooked(
+    pub(super) async fn dispatch(
         &self,
-        deployment: ChatDeployment,
-        request: &RequestMap,
+        request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
+        let deployment = self.picker.pick(&request)?;
+        if matches!(self.picker.leg, Leg::Blocking) {
+            return self
+                .picker
+                .dispatch(request, logging, attempt, deployment)
+                .await;
+        }
         let hooks = SdkHooks::snapshot(&self.callbacks, &self.failure.proxy_logging)
             .map_err(|error| plain_error(&error.to_string()))?;
         let gateway = GatewayContinuation {
@@ -200,7 +208,7 @@ impl LoggedTarget {
             deployment,
             logging: logging.cloned(),
         };
-        let modified = gateway.pre_call(request).await?;
+        let modified = gateway.pre_call(&request).await?;
         gateway.send(modified, attempt).await
     }
 }

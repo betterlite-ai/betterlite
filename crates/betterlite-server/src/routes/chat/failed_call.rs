@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::chat::ChatFailure;
+use betterlite_core::operation::chat::{ChatFailure, ChatResult};
 use betterlite_error::openai::{
     OpenaiExceptionInput, body::OpenaiErrorBody, map_openai_sdk_status,
 };
@@ -250,13 +250,18 @@ pub(super) async fn finish(
     let Some(selected) = sdk else {
         return result;
     };
-    match result {
-        Ok(answer) => selected.complete(answer).await,
-        Err(error) => {
-            notify(selected, &error).await;
-            Err(error)
-        }
+    if let Err(error) = &result {
+        notify(selected, error).await;
     }
+    let sent = result?;
+    let CallResult::Chat(ChatResult::Completion(answer)) = sent else {
+        return Ok(sent);
+    };
+    let completed = selected.answer(answer).await;
+    let settled = completed.map_err(|error| ChatFailure::Internal {
+        message: error.to_string(),
+    })?;
+    Ok(CallResult::Chat(settled))
 }
 
 async fn notify(sdk: &Selected, error: &DispatchError) {
