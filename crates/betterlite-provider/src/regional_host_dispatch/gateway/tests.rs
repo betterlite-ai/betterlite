@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::TcpListener;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
@@ -27,8 +28,8 @@ use url::Url;
 
 use crate::azure_dispatch::call::Composition;
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
-use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedRequest, TextHeaders};
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gigachat::{
     GigachatFilesSettings, GigachatTokenBearer, chat_config,
@@ -413,13 +414,13 @@ async fn dashscope_headers() {
 }
 
 async fn gigachat_headers() {
-    use super::{Call, RegionalRequest, execute::gigachat_request};
-    use crate::prepared::{TextHeaders, tests::text_headers as fixture};
+    use super::{Call, RegionalRequest};
+    use crate::prepared::tests::text_headers as fixture;
     use betterlite_context::non_default_params::Params;
-    use betterlite_http::proxy::outbound::RequestBody;
     use betterlite_openai::text_completion_request::CompletionRequest;
     let runtime = regional_calls::token_runtime();
-    let target = regional_calls::regional_entry("GigaChat-2", "https://host", Arc::clone(&runtime));
+    let (listener, base) = regional_calls::loopback().await;
+    let target = regional_calls::regional_entry("GigaChat-2", &base, runtime);
     let operation = regional_calls::chat_request(regional_calls::CHAT, false);
     let text = CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{"x-trace":"visible","CoOkIe":"credential-sentinel","X-McP-AuTh":"mcp-secret","authorization":"untrusted"}}"#).unwrap();
     let headers = TextHeaders::prepare(&text, &Params::new(), "gigachat", None).unwrap();
@@ -430,25 +431,73 @@ async fn gigachat_headers() {
                 .unwrap()
         })
         .await;
-    let PreparedRequest::Regional(plan) = prepared else {
+    let PreparedRequest::Regional(plan) = &prepared else {
         panic!("expected regional call")
     };
-    let RegionalRequest::Chat(copy) = plan.request else {
+    let RegionalRequest::Chat(copy) = &plan.request else {
         panic!("expected retained chat")
     };
-    fixture::private(&copy);
-    let Call::Gigachat(call) = plan.call else {
+    fixture::private(copy);
+    let Call::Gigachat(call) = &plan.call else {
         panic!("expected GigaChat")
     };
     assert!(call.call.headers.is_none());
-    let sent = gigachat_request(&runtime, &call, &target).await.unwrap();
-    let RequestBody::Json(body) = sent.body else {
-        panic!("expected a JSON request")
+    sensitive_gigachat(&target, call.text_headers.as_deref().unwrap()).await;
+    capture_gigachat(listener, &prepared, &target).await;
+}
+
+async fn capture_gigachat(listener: TcpListener, prepared: &PreparedRequest, target: &Deployment) {
+    use crate::prepared::tests::text_headers as fixture;
+    let provider = Provider::Regional(Regional::Gigachat);
+    let transport = client();
+    let reply = regional_calls::reply(
+        500,
+        "application/json",
+        r#"{"message":"overloaded","status":500}"#,
+    );
+    let (result, (head, body)) = tokio::join!(
+        provider.execute(&transport, prepared, target),
+        regional_calls::serve_once(listener, &reply)
+    );
+    assert!(matches!(result, Err(OperationError::Provider { .. })));
+    assert!(head.contains("x-trace: visible"));
+    assert!(head.contains("cookie: credential-sentinel"));
+    assert!(head.contains("x-mcp-auth: mcp-secret"));
+    assert!(head.contains("authorization: Bearer route-token"));
+    assert!(!head.contains("untrusted"));
+    fixture::clean(&body);
+    assert!(!String::from_utf8_lossy(&body).contains("mcp-secret"));
+}
+
+async fn sensitive_gigachat(target: &Deployment, text: &TextHeaders) {
+    use super::execute::build_outbound;
+    use betterlite_openai::gigachat_chat::request::{CompletionInput, completion_request};
+    use betterlite_openai::openai_base_config::Object;
+    let runtime = target.regional.as_ref().unwrap();
+    let settings = GigachatFilesSettings {
+        api_base: Some(&target.api_base),
+        api_base_env: None,
+        credentials: target.api_key.as_ref(),
     };
-    fixture::wire(&sent.headers, &body);
+    let uploader = runtime.uploader("dep-regional", &settings);
+    let bearer = GigachatTokenBearer {
+        tokens: Arc::clone(&runtime.tokens),
+    };
+    let config = chat_config(&bearer, &*uploader);
+    let input = CompletionInput {
+        model: &target.model,
+        messages: &[],
+        api_base: settings.api_base,
+        env_base: None,
+        api_key: settings.credentials,
+        caller_headers: &BTreeMap::new(),
+        optional_params: &Object::new(),
+    };
+    let built = completion_request(&config, &input).await.unwrap();
+    let sent = build_outbound(&built, Some(text), target.timeout).unwrap();
+    assert!(sent.headers["cookie"].is_sensitive());
     assert_eq!(sent.headers["x-mcp-auth"], "mcp-secret");
     assert!(sent.headers["x-mcp-auth"].is_sensitive());
     assert_eq!(sent.headers["authorization"], "Bearer route-token");
     assert!(sent.headers["authorization"].is_sensitive());
-    assert!(!String::from_utf8_lossy(&body).contains("mcp-secret"));
 }

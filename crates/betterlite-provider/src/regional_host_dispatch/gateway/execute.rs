@@ -91,24 +91,10 @@ async fn gigachat(
     stream: bool,
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
-    let runtime = deployment
-        .regional
-        .as_deref()
-        .ok_or_else(|| unavailable(Regional::Gigachat))?;
-    let request = gigachat_request(runtime, call, deployment).await?;
-    let response = client
-        .send_following(request)
-        .await
-        .map_err(OperationError::from)?;
-    answer(client, runtime, call, response, stream).await
-}
-
-pub(super) async fn gigachat_request(
-    runtime: &RegionalRuntime,
-    call: &GigachatCall,
-    deployment: &Deployment,
-) -> Result<OutboundRequest, OperationError> {
-    let Some(model_id) = deployment.model_id.as_deref() else {
+    let (Some(runtime), Some(model_id)) = (
+        deployment.regional.as_deref(),
+        deployment.model_id.as_deref(),
+    ) else {
         return Err(unavailable(Regional::Gigachat));
     };
     let live = live_call(
@@ -129,7 +115,12 @@ pub(super) async fn gigachat_request(
     };
     let config = gigachat::chat_config(&bearer, &*uploader);
     let built = build_completion(&config, runtime, call, &live).await?;
-    build_outbound(&built, call.text_headers.as_deref(), deployment.timeout)
+    let request = build_outbound(&built, call.text_headers.as_deref(), deployment.timeout)?;
+    let response = client
+        .send_following(request)
+        .await
+        .map_err(OperationError::from)?;
+    answer(client, runtime, call, response, stream).await
 }
 
 // The completion request B8177 builds from the captured call, with the error posted as the arm's own does.
@@ -172,7 +163,7 @@ pub(super) fn header_map(headers: &HeaderMap) -> Headers {
         .collect()
 }
 
-fn build_outbound(
+pub(super) fn build_outbound(
     request: &CompletionRequest,
     text_headers: Option<&TextHeaders>,
     deadline: Duration,
