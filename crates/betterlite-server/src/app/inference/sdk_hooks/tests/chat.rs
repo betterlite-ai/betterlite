@@ -1,3 +1,4 @@
+use crate::app::inference::chat_stream::DeploymentSlot;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,7 +58,7 @@ use crate::state::sdk_callbacks::{Slot, list::SdkCallbackEntry};
 const PATH: &str = "/v1/chat/completions";
 const ASK: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tools":[{"type":"function","function":{"name":"original","parameters":{"type":"object"}}}],"max_tokens":12}"#;
 const FIRST: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"first"},"finish_reason":"stop"}]}"#;
-pub(super) const NEXT: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"second","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org/cite"}}]},"finish_reason":"stop"}]}"#;
+pub(super) const NEXT: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-2024-08-06","choices":[{"index":0,"message":{"role":"assistant","content":"second","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org/cite"}}]},"finish_reason":"stop"}]}"#;
 const SKILL_STATE: &str =
     r#"{"_litellm_code_execution_enabled":true,"_skill_files":{"example":{"README.md":"aGk="}}}"#;
 const TOOL: &str = r#"{"id":"c3","object":"chat.completion","created":3,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_skill","type":"function","function":{"name":"litellm_code_execution","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#;
@@ -72,7 +73,7 @@ struct Fixture {
     _tasks: JoinSet<()>,
 }
 
-async fn fixture(status: Status) -> Fixture {
+async fn fixture(status: Status, duplicate: bool) -> Fixture {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -95,8 +96,15 @@ async fn fixture(status: Status) -> Fixture {
     tasks.spawn(async move {
         axum::serve(listener, provider).await.unwrap();
     });
+    let prefix = if duplicate {
+        format!(
+            "      max_agentic_loops: 3\n    model_info: {{id: shared}}\n  - model_name: limited\n    model_info: {{id: shared}}\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_key: sk-test\n      api_base: http://{address}/v1\n"
+        )
+    } else {
+        String::new()
+    };
     let extra = format!(
-        "      max_agentic_loops: 1\n  - model_name: messages\n    litellm_params:\n      model: anthropic/claude-sonnet-4-20250514\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\n"
+        "{prefix}      max_agentic_loops: 1\n  - model_name: messages\n    litellm_params:\n      model: anthropic/claude-sonnet-4-20250514\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\n"
     );
     let (app, state, tracking) = hooked_app("openai/gpt-4o-mini", address, &extra).await;
     Fixture {
@@ -147,7 +155,7 @@ async fn chat_deployment_hooks(
     #[case] expected: &str,
 ) {
     let failed = matches!(script, Script::Listen);
-    let test = fixture(if failed { status } else { Status::OK }).await;
+    let test = fixture(if failed { status } else { Status::OK }, false).await;
     let hook = install(&test.state, script);
     let answer = test.post(path, ASK, status).await;
     assert!(answer.contains(expected), "{answer}");
@@ -172,7 +180,7 @@ async fn chat_deployment_hooks(
 
 #[tokio::test]
 async fn messages_http_search() {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     install_entry(&test.state, false);
     let ask = r#"{"model":"messages","stream":true,"max_tokens":12,"tools":[{"name":"search","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"start"}]}"#;
     let reply = test.post("/v1/messages", ask, Status::OK).await;
@@ -185,7 +193,7 @@ async fn messages_http_search() {
 
 #[tokio::test]
 async fn empty_chat_preserves_the_tool() {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     assert!(test.post(PATH, ASK, Status::OK).await.contains("first"));
     let calls = test.sent.lock().unwrap();
     assert_eq!(calls.len(), 1);
@@ -395,11 +403,20 @@ pub(super) fn probe(state: &ServerState, mode: Mode) -> Arc<Probe> {
     callback
 }
 
+#[rstest]
+#[case::alias(false, "routed")]
+#[case::raw(true, "gpt-4o-2024-08-06")]
 #[tokio::test]
-async fn chat_patches_the_followup() {
-    let test = fixture(Status::OK).await;
+async fn chat_patches_the_followup(#[case] raw: bool, #[case] model: &str) {
+    let test = fixture(Status::OK, false).await;
     let hook = probe(&test.state, Mode::Follow);
-    let answer = test.post(PATH, ASK, Status::OK).await;
+    let meta = format!(r#""metadata":{{"_complexity_router_return_raw_model_name":{raw}}},"#);
+    let query = ASK.replacen('{', &format!("{{{meta}"), 1);
+    let answer = test.post(PATH, &query, Status::OK).await;
+    assert!(
+        answer.contains(&format!(r#""model":"{model}""#)),
+        "{answer}"
+    );
     assert!(answer.contains("second"), "{answer}");
     assert_eq!(*hook.depths.lock().unwrap(), [None, Some(json("1"))]);
     assert_eq!(hook.gates.load(Ordering::SeqCst), 2);
@@ -413,7 +430,7 @@ async fn chat_patches_the_followup() {
 
 #[tokio::test]
 async fn chat_router_skips_inert_gate() {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     let router = router_completion(&test.state).unwrap().completion;
     let hook = probe(&test.state, Mode::Skip);
     let request = serde_json::from_str(ASK).unwrap();
@@ -429,7 +446,7 @@ async fn chat_router_skips_inert_gate() {
 
 #[tokio::test]
 async fn stream_restores_chat_events() {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     let hook = probe(&test.state, Mode::Stream);
     let ask = ASK.replace(r#""model""#, r#""stream":true,"model""#);
     let body = test.post(PATH, &ask, Status::OK).await;
@@ -449,7 +466,7 @@ async fn stream_restores_chat_events() {
 #[case::fingerprint(Mode::Repeated, "fingerprint")]
 #[tokio::test]
 async fn chat_loop_safety_errors(#[case] mode: Mode, #[case] message: &str) {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     let hook = probe(&test.state, mode);
     let reply = test.post(PATH, ASK, REFUSED).await;
     assert!(reply.contains(message), "{reply}");
@@ -474,7 +491,7 @@ async fn chat_loop_safety_errors(#[case] mode: Mode, #[case] message: &str) {
 #[case::converted(false)]
 #[tokio::test]
 async fn messages_direct_followup(#[case] follow: bool) {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     let callback = follow.then(|| probe(&test.state, Mode::Messages));
     let ask = format!(
         r#"{{"model":"anthropic/claude-3-haiku-20240307","api_base":"http://{}","api_key":"sk-test","messages":[{{"role":"user","content":"start"}}],"max_tokens":12}}"#,
@@ -508,7 +525,7 @@ async fn messages_direct_followup(#[case] follow: bool) {
 
 #[tokio::test]
 async fn chat_skills_followup() {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     assert!(test.state.shared.proxy_logging.skills_hook().is_some());
     probe(&test.state, Mode::Skills);
     let request = r#"{"model":"routed","messages":[{"role":"user","content":"skill request"}],"max_tokens":12}"#;
@@ -586,7 +603,7 @@ fn paused(signal: Arc<Notify>) -> Router {
 #[case::hit(r#""caching":true"#, r#""caching":true"#)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_cache_controls(#[case] initial: &str, #[case] again: &str) {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     install(&test.state, Script::Listen);
     let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
     let previous = test
@@ -678,15 +695,19 @@ fn prepared(server: &Arc<ServerState>) -> PreparedChat {
 
 #[tokio::test]
 async fn chat_trusted_skill_state() {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     let mut row = test.state.executor.deployments[0].clone();
     let mut attempt = prepared(&test.state);
-    select(&mut attempt, &mut row).await.unwrap();
+    select(&mut attempt, &mut row, DeploymentSlot(0))
+        .await
+        .unwrap();
     let step = attempt.stepped.as_mut().unwrap();
     assert!(step.sdk.is_none());
     let state: JsonValue = serde_json::from_str(SKILL_STATE).unwrap();
     step.hooked.data.insert(SKILLS_STATE_KEY.to_owned(), state);
-    select(&mut attempt, &mut row).await.unwrap();
+    select(&mut attempt, &mut row, DeploymentSlot(0))
+        .await
+        .unwrap();
     let active = attempt.stepped.as_ref().unwrap().sdk.as_ref().unwrap();
     assert_eq!(active.request[SKILLS_STATE_KEY], json(SKILL_STATE));
     assert!(!attempt.request.passthrough.contains_key(SKILLS_STATE_KEY));
@@ -695,12 +716,14 @@ async fn chat_trusted_skill_state() {
 
 #[tokio::test]
 async fn stream_logging_follows_hooks() {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     let callback = probe(&test.state, Mode::Stream);
     let mut attempt = prepared(&test.state);
     attempt.request.stream = true;
     let mut row = test.state.executor.deployments[0].clone();
-    select(&mut attempt, &mut row).await.unwrap();
+    select(&mut attempt, &mut row, DeploymentSlot(0))
+        .await
+        .unwrap();
     let step = attempt.stepped.as_ref().unwrap();
     let sdk = step.sdk.as_ref().unwrap();
     callback
@@ -778,56 +801,7 @@ async fn chat_result_headers(#[case] status: &str, #[case] body: &str, #[case] e
     drain_tasks(&state).await;
 }
 
-#[tokio::test]
-async fn stream_router_converts_reply() {
-    let test = fixture(Status::OK).await;
-    let router = router_completion(&test.state).unwrap().completion;
-    probe(&test.state, Mode::Stream);
-    let request = serde_json::from_str(&ASK.replacen('{', r#"{"stream":true,"#, 1)).unwrap();
-    let answer = router
-        .acompletion(request, Some(&logging(0.0_f64)), None)
-        .await
-        .unwrap();
-    let AsyncAnswer::Stream(mut result) = answer else {
-        panic!("expected stream")
-    };
-    let mut frames = String::new();
-    while let Some(chunk) = result.next_chunk().await.unwrap() {
-        frames.push_str(&serde_json::to_string(&chunk).unwrap());
-    }
-    assert!(
-        frames.contains("delta") && frames.contains("second"),
-        "{frames}"
-    );
-    result.close().await;
-    drain_tasks(&test.state).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stream_replays_cached_chat() {
-    let test = fixture(Status::OK).await;
-    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
-    let previous = test
-        .state
-        .shared
-        .cache_reinit
-        .init_cache_usage(&params)
-        .unwrap();
-    assert!(previous.is_none());
-    let hook = probe(&test.state, Mode::Stream);
-    let body = ASK.replacen('{', r#"{"caching":true,"#, 1);
-    let first = test.read(PATH, &body, Status::OK).await;
-    assert!(first.contains("first"));
-    test.state.shared.cache_writes.wait_idle().await;
-    let ask = body.replacen('{', r#"{"stream":true,"#, 1);
-    let reply = test.post(PATH, &ask, Status::OK).await;
-    assert!(
-        reply.contains("first") && reply.contains("[DONE]"),
-        "{reply}"
-    );
-    assert_eq!(test.sent.lock().unwrap().len(), 1);
-    assert_eq!(hook.successes.load(Ordering::SeqCst), 1);
-}
+mod regression;
 
 #[tokio::test]
 async fn chat_raw_versioned_model() {
@@ -851,7 +825,7 @@ async fn chat_raw_versioned_model() {
 
 #[tokio::test]
 async fn chat_failure_has_rate_limit() {
-    let test = fixture(Status::TOO_MANY_REQUESTS).await;
+    let test = fixture(Status::TOO_MANY_REQUESTS, false).await;
     let hook = install(&test.state, Script::Listen);
     let reply = test.post(PATH, ASK, Status::TOO_MANY_REQUESTS).await;
     assert!(reply.contains("bad tool"));
@@ -895,7 +869,7 @@ impl PreRequestHook for ConvertMessages {
 #[case::search(true)]
 #[tokio::test]
 async fn messages_direct_entry(#[case] search: bool) {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, false).await;
     let gate = probe(&test.state, Mode::Messages);
     if search {
         install_entry(&test.state, false);
@@ -935,9 +909,11 @@ async fn messages_direct_entry(#[case] search: bool) {
 
 #[tokio::test]
 async fn chat_deployment_limit() {
-    let test = fixture(Status::OK).await;
+    let test = fixture(Status::OK, true).await;
     let hook = probe(&test.state, Mode::Limit);
-    let answer = test.post(PATH, ASK, Status::OK).await;
+    let answer = test
+        .post(PATH, &ASK.replace("routed", "limited"), Status::OK)
+        .await;
     // The failed nested call is a callback failure at the outer level, so B8294 keeps the first result.
     assert!(answer.contains("first"), "{answer}");
     assert_eq!(hook.gates.load(Ordering::SeqCst), 2);

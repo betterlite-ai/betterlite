@@ -189,7 +189,7 @@ async fn routed_chat(
     };
     // the client decorator reads the cache before the routed call and answers a hit without it
     let mut routed = prepared.routed(slot, call.started);
-    if let Err(error) = select(&mut routed, &mut deployment).await {
+    if let Err(error) = select(&mut routed, &mut deployment, slot).await {
         return internal_failure(&error.to_string(), call, Some(&deployment));
     }
     match Box::pin(cached_chat(state, routed, &deployment, call)).await {

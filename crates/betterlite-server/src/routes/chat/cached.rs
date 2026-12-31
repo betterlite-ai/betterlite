@@ -1,3 +1,8 @@
+use crate::app::inference::sdk_hooks::selected::AdapterError;
+use betterlite_cache::replay::{ReplayConversions as _, ReplayRequest, stream_replay_requested};
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::api::responses_hook_policy::agentic::get_agentic_loop_settings;
+use betterlite_core::api::responses_stream_hooks::cache::converted_stream_requested;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +17,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
-use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
+use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer, GatewayReplay};
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step, stored_chat};
 
@@ -67,7 +72,11 @@ async fn hit_response(
     call: &CallContext<'_>,
     answer: CachedAnswer,
 ) -> Response {
-    match answer.shape {
+    let shape = match replay_shape(&prepared, deployment, answer.shape) {
+        Ok(shape) => shape,
+        Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
+    };
+    match shape {
         AnswerShape::Body(body) => match serde_json::to_vec(&body) {
             Ok(encoded) => {
                 let replayed = ChatCompletionAnswer {
@@ -148,4 +157,33 @@ pub(super) fn store_answer(prepared: &PreparedChat, answer: &ChatCompletionAnswe
         Ok(body) => cache.store(&stored_chat(body)),
         Err(error) => tracing::warn!(%error, "the answer was not stored in the response cache"),
     }
+}
+
+fn replay_shape(
+    prepared: &PreparedChat,
+    deployment: &ChatDeployment,
+    shape: AnswerShape,
+) -> Result<AnswerShape, AdapterError> {
+    let Some(sdk) = prepared.stepped.as_ref().and_then(|step| step.sdk.as_ref()) else {
+        return Ok(shape);
+    };
+    let replay = ReplayRequest {
+        stream: prepared.request.stream,
+        converted_stream_requested: converted_stream_requested(&sdk.request),
+        agentic_loop_depth: get_agentic_loop_settings(&sdk.request)
+            .ok()
+            .and_then(|policy| u32::try_from(policy.depth).ok())
+            .unwrap_or(1),
+        model: &deployment.litellm_model,
+        custom_llm_provider: None,
+        elapsed: Duration::ZERO,
+    };
+    if let AnswerShape::Body(body) = &shape
+        && stream_replay_requested(&replay)
+    {
+        let cached = transcode(body)?;
+        let answer = GatewayReplay.stream_wrapper(&cached, true, replay.model, "")?;
+        return Ok(answer.shape);
+    }
+    Ok(shape)
 }

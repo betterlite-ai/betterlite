@@ -1,10 +1,12 @@
+use betterlite_core::operation::CallResult;
 use std::sync::Arc;
 
+use crate::app::inference::sdk_hooks::selected::Selected;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_error::error::ErrorClass;
+use betterlite_core::operation::chat::ChatFailure;
 use betterlite_error::openai::{
     OpenaiExceptionInput, body::OpenaiErrorBody, map_openai_sdk_status,
 };
@@ -17,6 +19,7 @@ use betterlite_openai::files::error::StatusError;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::hooks::failure_deployment_hook;
+use betterlite_sdk::call_wrapper::error::plain_error;
 
 use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
@@ -78,13 +81,16 @@ async fn logged_failure(
     } else {
         Vec::new()
     };
-    let provider_error = matches!(raised, DispatchRaised::Route(_));
     let mut plain = raised_failure(raised, call, deployment);
-    if let Some(sdk) = &step.sdk
-        && provider_error
-    {
-        let class = provider_class(&mut plain, &upstream, call, deployment);
-        failure_deployment_hook(&sdk.gateway.hooks.deployment, &sdk.request, &class, CALL).await;
+    if step.sdk.is_some() && !upstream.is_empty() {
+        let redact = |value: String| call.errors.redactor.redact_internal_details(&value);
+        if let Some(message) = extract_facts(&upstream, plain.status).message {
+            plain.message = redact(message);
+        }
+        let status = StatusError::from_response(plain.status.unwrap_or(500), &upstream);
+        plain.error_type = status.error_type.map(redact).or(plain.error_type.take());
+        plain.param = status.param.map(redact).or(plain.param.take());
+        plain.openai_code = status.code.map(redact);
     }
     let report = FailureReport {
         exception: Arc::new(call_exception(&plain.message, plain.status, &upstream)),
@@ -237,33 +243,49 @@ fn raised_failure(
     plain
 }
 
-fn provider_class(
-    plain: &mut PlainFailure,
-    upstream: &[u8],
-    call: &CallContext<'_>,
-    deployment: &ChatDeployment,
-) -> ErrorClass {
-    let redact = |value: String| call.errors.redactor.redact_internal_details(&value);
-    if let Some(message) = extract_facts(upstream, plain.status).message {
-        plain.message = redact(message);
+pub(super) async fn finish(
+    sdk: Option<&Selected>,
+    result: Result<CallResult, DispatchError>,
+) -> Result<CallResult, DispatchError> {
+    let Some(selected) = sdk else {
+        return result;
+    };
+    match result {
+        Ok(answer) => selected.complete(answer).await,
+        Err(error) => {
+            notify(selected, &error).await;
+            Err(error)
+        }
     }
-    let status = StatusError::from_response(plain.status.unwrap_or(500), upstream);
-    plain.error_type = status.error_type.map(redact).or(plain.error_type.take());
-    plain.param = status.param.map(redact).or(plain.param.take());
-    plain.openai_code = status.code.map(redact);
-    map_openai_sdk_status(&OpenaiExceptionInput {
-        model: deployment.litellm_model.clone(),
-        custom_llm_provider: Provider::slug(deployment).to_owned(),
-        error_str: plain.message.clone(),
-        status_code: plain.status,
-        status_code_is_synthesized: false,
-        message: Some(plain.message.clone()),
-        body: Some(OpenaiErrorBody {
-            kind: plain.error_type.clone(),
-            param: plain.param.clone(),
-            code: plain.openai_code.clone(),
-            message: Some(plain.message.clone()),
-            error: None,
-        }),
-    })
+}
+
+async fn notify(sdk: &Selected, error: &DispatchError) {
+    let class = if let DispatchError::Chat {
+        source: ChatFailure::Route(ChatError::Provider { response }),
+    } = error
+    {
+        let deployment = &sdk.gateway.deployment;
+        let status = StatusError::from_response(response.status, &response.body);
+        let message = extract_facts(&response.body, Some(status.status))
+            .message
+            .unwrap_or(status.message);
+        map_openai_sdk_status(&OpenaiExceptionInput {
+            model: deployment.litellm_model.clone(),
+            custom_llm_provider: Provider::slug(deployment).to_owned(),
+            error_str: message.clone(),
+            status_code: Some(status.status),
+            status_code_is_synthesized: false,
+            message: Some(message.clone()),
+            body: Some(OpenaiErrorBody {
+                kind: status.error_type,
+                param: status.param,
+                code: status.code,
+                message: Some(message),
+                error: None,
+            }),
+        })
+    } else {
+        plain_error(&error.to_string())
+    };
+    failure_deployment_hook(&sdk.gateway.hooks.deployment, &sdk.request, &class, CALL).await;
 }

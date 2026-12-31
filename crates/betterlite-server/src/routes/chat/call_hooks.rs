@@ -39,6 +39,7 @@ use crate::state::ServerState;
 
 use self::error::HookSetupError;
 use super::Selected;
+use super::failed_call::finish;
 
 // what ended a hooked call: the during-call hook, or the call itself
 pub(crate) enum CallFailure<E> {
@@ -101,10 +102,7 @@ pub(super) async fn dispatch_with(
     match hooked {
         Some((step, sdk)) => {
             let stamped = async {
-                let answer = match (sdk, call.await) {
-                    (Some(selected), Ok(result)) => selected.complete(result).await,
-                    (_, other) => other,
-                };
+                let answer = finish(sdk, call.await).await;
                 step.answered_at = Utc::now().fixed_offset();
                 answer
             };

@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_cache::replay::ReplayError;
 use betterlite_core::api::response_chat_dispatch::{
     error::BridgeStreamError, input::StreamStamps, port::TypedChunkStream as _, stream::MockStream,
 };
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
-use betterlite_core::api::responses_hook_policy::agentic::get_agentic_loop_settings;
-use betterlite_core::api::responses_stream_hooks::cache::converted_stream_requested;
 use betterlite_core::api::skills::wiring::request::SKILLS_STATE_KEY as SKILLS;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::CallResult;
@@ -24,7 +22,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 
 use super::SdkHooks;
 use super::chat::{GatewayContinuation, apply_model};
-use crate::api::anthropic_messages_routes::restamp::override_model;
+use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
 use crate::routes::chat::{
@@ -36,6 +34,8 @@ use crate::state::sdk_callbacks::error::SdkCallbackError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AdapterError {
+    #[error(transparent)]
+    Replay(#[from] ReplayError),
     #[error(transparent)]
     Calls(#[from] Arc<ChatCallsError>),
     #[error(transparent)]
@@ -51,7 +51,6 @@ pub(crate) enum AdapterError {
 }
 
 pub(crate) struct Selected {
-    client_model: Option<String>,
     pub(crate) gateway: GatewayContinuation,
     pub(crate) request: RequestMap,
     pub(crate) cache_data: Object,
@@ -60,6 +59,7 @@ pub(crate) struct Selected {
 pub(crate) async fn select(
     prepared: &mut PreparedChat,
     row: &mut ChatDeployment,
+    slot: DeploymentSlot,
 ) -> Result<(), AdapterError> {
     let Some(step) = &mut prepared.stepped else {
         return Ok(());
@@ -84,18 +84,32 @@ pub(crate) async fn select(
     args.insert("api_base".to_owned(), Json::Text(row.api_base.clone()));
     args.insert("acompletion".to_owned(), Json::Bool(true));
     let limits = &state.config.sections.responses_hook_policy.deployments;
-    let mut indexed = state.executor.deployments.iter().zip(limits);
-    if let Some((_, limit)) = indexed.find(|(item, _)| item.model_id == row.model_id) {
+    if let Some(limit) = limits.get(slot.0) {
         args.insert("max_agentic_loops".to_owned(), transcode(limit)?);
     }
     let request = gateway.pre_call(&args).await?;
-    let sdk = Selected::new(gateway, request, &args, step)?;
-    let wire = provider_body(&Object::new(), &transcode(&sdk.request)?, []);
+    let mut cache_data = data.clone();
+    let wire = request_fields(&args, &request, &mut cache_data)?;
     prepared.request = ChatRequest::parse(&serde_json::to_vec(&wire)?)?;
     prepared.request.retain_stream_usage = prepared.request.stream;
-    apply_model(row, &sdk.request);
-    step.sdk = Some(Box::new(sdk));
+    apply_model(row, &request);
+    step.sdk = Some(Box::new(Selected {
+        gateway,
+        request,
+        cache_data,
+    }));
     Ok(())
+}
+fn request_fields(
+    args: &RequestMap,
+    request: &RequestMap,
+    cache: &mut Object,
+) -> Result<Object, AdapterError> {
+    let fields: Object = transcode(request)?;
+    let wire = provider_body(&Object::new(), &fields, []);
+    cache.retain(|name, _| !args.contains_key(name) || request.contains_key(name));
+    cache.extend(fields);
+    Ok(wire)
 }
 fn continuation(
     step: &Stepped,
@@ -128,27 +142,6 @@ fn continuation(
     })
 }
 impl Selected {
-    fn new(
-        gateway: GatewayContinuation,
-        request: RequestMap,
-        args: &RequestMap,
-        step: &Stepped,
-    ) -> Result<Self, AdapterError> {
-        let mut cache_data = step.hooked.data.clone();
-        cache_data.retain(|name, _| !args.contains_key(name) || request.contains_key(name));
-        cache_data.extend(transcode::<_, Object>(&request)?);
-        if converted_stream_requested(&request)
-            && get_agentic_loop_settings(&request).is_ok_and(|settings| settings.depth == 0)
-        {
-            cache_data.insert("stream".to_owned(), JsonValue::Bool(true));
-        }
-        Ok(Self {
-            client_model: step.client_model.clone(),
-            gateway,
-            request,
-            cache_data,
-        })
-    }
     pub(crate) async fn complete(&self, result: CallResult) -> Result<CallResult, DispatchError> {
         let CallResult::Chat(ChatResult::Completion(answer)) = result else {
             return Ok(result);
@@ -181,16 +174,7 @@ impl Selected {
             }
             CallOutcome::Response(value) | CallOutcome::ResponsesStream(value) => value,
         };
-        let mut fields: Object = transcode(&response)?;
-        let hidden = fields.remove("_hidden_params").unwrap_or(JsonValue::Null);
-        let empty = Object::new();
-        override_model(
-            &mut fields,
-            hidden.as_object().unwrap_or(&empty),
-            &self.cache_data,
-            self.client_model.as_deref(),
-        );
-        answer.body = serde_json::to_vec(&fields)?;
+        answer.body = serde_json::to_vec(&response)?;
         Ok(ChatResult::Completion(answer))
     }
 }
