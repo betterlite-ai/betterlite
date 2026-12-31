@@ -1,4 +1,3 @@
-use betterlite_http::proxy::ProxiedClient;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -9,6 +8,7 @@ use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::types::Config;
 use betterlite_core::api::claude_gateway_policy::ClaudeGatewayPolicyInput;
+use betterlite_http::proxy::ProxiedClient;
 use futures_util::stream::BoxStream;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnostics;

@@ -82,6 +82,10 @@ pub(super) async fn continued(
     request: &RequestMap,
     outcome: MessagesOutcome,
 ) -> Result<MessagesOutcome, MessagesCallError> {
+    if hooks.agentic.is_empty() && !request.contains_key("_websearch_interception_converted_stream")
+    {
+        return Ok(outcome);
+    }
     let context = Context::current();
     let Some(port) = context.get::<Direct>() else {
         return Ok(outcome);

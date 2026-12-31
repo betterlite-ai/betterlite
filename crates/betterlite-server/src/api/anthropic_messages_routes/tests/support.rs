@@ -702,11 +702,10 @@ pub(crate) fn harness_with(
         calls: Mutex::new(Vec::new()),
         states: Mutex::new(Vec::new()),
     });
-    let dispatch_port = Arc::clone(&dispatch);
     let pre_call_port = Arc::clone(&pre_call);
     let hooks_port = Arc::clone(&hooks);
     let calls = MessagesCallParts {
-        dispatch: dispatch_port,
+        dispatch: Arc::<FakeDispatch>::clone(&dispatch),
         routing,
         read_through: None,
         mock: MockTestingParams::default(),

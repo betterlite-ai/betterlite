@@ -1,9 +1,9 @@
-use betterlite_http::proxy::ProxiedClient;
 use std::sync::{Arc, Mutex};
 
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};

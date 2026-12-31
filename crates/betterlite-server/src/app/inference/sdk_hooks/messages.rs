@@ -33,10 +33,8 @@ pub async fn settle(
     sent: Result<MessagesOutcome, MessagesCallError>,
 ) -> Result<MessagesOutcome, MessagesCallError> {
     let completed = match sent {
-        Ok(outcome) if !hooks.agentic.is_empty() => {
-            direct::continued(hooks, request, outcome).await
-        }
-        other => other,
+        Ok(outcome) => direct::continued(hooks, request, outcome).await,
+        Err(failure) => Err(failure),
     };
     match completed {
         Err(error) => {

@@ -79,6 +79,12 @@ async fn logged_failure(
             plain.message = redactor.redact_internal_details(&message);
         }
         let status = StatusError::from_response(plain.status.unwrap_or(500), &upstream);
+        if let Some(kind) = status.error_type {
+            plain.error_type = Some(redactor.redact_internal_details(&kind));
+        }
+        if let Some(param) = status.param {
+            plain.param = Some(redactor.redact_internal_details(&param));
+        }
         plain.openai_code = status
             .code
             .map(|code| redactor.redact_internal_details(&code));

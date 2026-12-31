@@ -1,8 +1,11 @@
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::body::Body;
 use axum::http::{StatusCode as Status, Uri, header::CONTENT_TYPE};
 use axum::{Router, body::to_bytes, routing::post};
 use betterlite_context::agentic_callback::error::AgenticHookError;
@@ -16,16 +19,21 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::hooks::{DeploymentHook, HookError};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
+use futures_util::StreamExt as _;
 use rstest::rstest;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{
-    HOOKED, MESSAGE, Script, SdkHooks, answer_text, install, install_entry, json, messages_dispatch,
+    HOOKED, MESSAGE, Script, SdkHooks, answer_text, install, install_entry, json,
+    messages_dispatch, upstream,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::router_completion;
+use crate::cache_settings_update::manager::CacheParams;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::state::ServerState;
@@ -35,6 +43,7 @@ const PATH: &str = "/v1/chat/completions";
 const ASK: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tools":[{"type":"function","function":{"name":"original","parameters":{"type":"object"}}}],"max_tokens":12}"#;
 const FIRST: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"first"},"finish_reason":"stop"}]}"#;
 pub(super) const NEXT: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"second","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org/cite"}}]},"finish_reason":"stop"}]}"#;
+const TOOL: &str = r#"{"id":"c3","object":"chat.completion","created":3,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_skill","type":"function","function":{"name":"litellm_code_execution","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#;
 const ERROR: &str = r#"{"error":{"message":"bad tool","type":"invalid_request_error","param":"messages","code":null}}"#;
 
 struct Fixture {
@@ -52,10 +61,12 @@ async fn fixture(status: Status) -> Fixture {
     let recorded = Arc::clone(&sent);
     let provider = Router::new().fallback(post(move |uri: Uri, body: String| async move {
         let mut calls = recorded.lock().unwrap();
+        let skill = body.contains("skill request");
         calls.push(body);
         let answer = match (status, calls.len()) {
             (Status::OK, 1) if uri.path() == "/v1/messages" => MESSAGE,
             (Status::OK, _) if uri.path() == "/v1/messages" => HOOKED,
+            (Status::OK, 1) if skill => TOOL,
             (Status::OK, 1) => FIRST,
             (Status::OK, _) => NEXT,
             _ => ERROR,
@@ -81,6 +92,12 @@ async fn fixture(status: Status) -> Fixture {
 
 impl Fixture {
     async fn post(&self, path: &str, body: &str, status: Status) -> String {
+        let answer = self.read(path, body, status).await;
+        drain_tasks(&self.state).await;
+        answer
+    }
+
+    async fn read(&self, path: &str, body: &str, status: Status) -> String {
         let response = self.app.clone().oneshot(posted(path, body)).await.unwrap();
         let actual = response.status();
         let mime = response.headers()[CONTENT_TYPE].clone();
@@ -90,7 +107,6 @@ impl Fixture {
         if answer.contains("[DONE]") {
             assert!(mime.to_str().unwrap().starts_with("text/event-stream"));
         }
-        drain_tasks(&self.state).await;
         answer
     }
 }
@@ -116,7 +132,12 @@ async fn chat_deployment_hooks(
     let hook = install(&test.state, script);
     let answer = test.post(path, ASK, status).await;
     assert!(answer.contains(expected), "{answer}");
-    assert!(!failed || answer.contains("messages"), "{answer}");
+    if failed {
+        assert!(
+            answer.contains("messages") && answer.contains("invalid_request_error"),
+            "{answer}"
+        );
+    }
     if status == Status::OK {
         assert!(answer.contains(r#""model":"routed""#), "{answer}");
     }
@@ -163,6 +184,7 @@ pub(super) struct Probe {
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
     Messages,
+    Skills,
     Follow,
     Skip,
     Stream,
@@ -199,6 +221,12 @@ impl DeploymentHook for Probe {
                 modified.insert("stream".to_owned(), Json::Bool(false));
                 (marker, Json::Bool(true))
             }
+            Mode::Skills => (
+                "_litellm_skills_state",
+                json(
+                    r#"{"_litellm_code_execution_enabled":true,"_skill_files":{"example":{"README.md":"aGk="}}}"#,
+                ),
+            ),
             Mode::Ceiling => (depth, json("3")),
             Mode::Repeated => ("_agentic_loop_fingerprints", json(r#"["{}"]"#)),
             Mode::Skip | Mode::Follow | Mode::Messages => return Ok(Some(modified)),
@@ -217,6 +245,13 @@ impl DeploymentHook for Probe {
         if matches!(self.mode, Mode::Follow) {
             assert!(serde_json::to_string(response).unwrap().contains("second"));
         }
+        if matches!(self.mode, Mode::Skills) {
+            self.remove
+                .as_ref()
+                .unwrap()
+                .replace("probe", None)
+                .unwrap();
+        }
         self.successes.fetch_add(1, Ordering::SeqCst);
         if matches!(self.mode, Mode::Stream) {
             assert!(serde_json::to_string(response).unwrap().contains("first"));
@@ -233,7 +268,7 @@ impl AgenticCallback for Probe {
     }
 
     fn overrides(&self) -> AgenticOverrides {
-        let active = !matches!(self.mode, Mode::Skip | Mode::Stream);
+        let active = !matches!(self.mode, Mode::Skip | Mode::Stream | Mode::Skills);
         AgenticOverrides {
             should_run: active,
             build_plan: active,
@@ -261,8 +296,10 @@ impl AgenticCallback for Probe {
         call: &AgenticLoopCall<'_>,
     ) -> Result<AgenticLoopPlan, AgenticHookError> {
         if let Some(slot) = &self.remove {
-            assert!(call.logging.unwrap().call_id.is_some());
-            assert_eq!(call.optional_params["max_tokens"].get(), "12");
+            if matches!(self.mode, Mode::Follow) {
+                assert!(call.logging.unwrap().call_id.is_some());
+                assert_eq!(call.optional_params["max_tokens"].get(), "12");
+            }
             slot.replace("probe", None).unwrap();
         }
         assert!(
@@ -289,7 +326,8 @@ pub(super) fn probe(state: &ServerState, mode: Mode) -> Arc<Probe> {
         gates: AtomicUsize::new(0),
         depths: Mutex::default(),
         successes: AtomicUsize::new(0),
-        remove: matches!(mode, Mode::Follow).then(|| state.sdk_callbacks.clone()),
+        remove: matches!(mode, Mode::Follow | Mode::Messages | Mode::Skills)
+            .then(|| state.sdk_callbacks.clone()),
         mode,
     });
     let deployment: Arc<dyn DeploymentHook> = Arc::<Probe>::clone(&callback);
@@ -392,4 +430,149 @@ async fn messages_direct_followup() {
     let sent = test.sent.lock().unwrap();
     assert_eq!(sent.len(), 2);
     assert!(sent[1].contains("patched"));
+}
+
+#[tokio::test]
+async fn chat_skills_followup() {
+    let test = fixture(Status::OK).await;
+    assert!(test.state.shared.proxy_logging.skills_hook().is_some());
+    probe(&test.state, Mode::Skills);
+    let request = r#"{"model":"routed","messages":[{"role":"user","content":"skill request"}],"max_tokens":12}"#;
+    let answer = test.post(PATH, request, Status::OK).await;
+    assert!(answer.contains("second"), "{answer}");
+    let calls = test.sent.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(!calls[0].contains("_litellm_skills_state"));
+    assert!(calls[1].contains("call_skill"), "{}", calls[1]);
+}
+
+const OPENING: &str = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"first\"}}]}\n\n";
+
+#[tokio::test]
+async fn stream_live_with_callback() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (app, state, _logging) =
+        hooked_app("openai/gpt-4o-mini", listener.local_addr().unwrap(), "").await;
+    install(&state, Script::Listen);
+    let resume = Arc::new(Notify::new());
+    let signal = Arc::clone(&resume);
+    let upstream = paused(signal);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, upstream).await.unwrap();
+    });
+    let body = ASK.replacen('{', r#"{"stream":true,"#, 1);
+    let response = timeout(Duration::from_secs(5), app.oneshot(posted(PATH, &body)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), Status::OK);
+    assert_eq!(response.headers()["x-ratelimit-remaining-requests"], "19");
+    let mut stream = response.into_body().into_data_stream();
+    let first = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8(first.to_vec()).unwrap().contains("first"));
+    resume.notify_one();
+    let mut tail = String::new();
+    while let Some(bytes) = stream.next().await {
+        tail.push_str(&String::from_utf8(bytes.unwrap().to_vec()).unwrap());
+    }
+    assert!(tail.contains("[DONE]"));
+    drain_tasks(&state).await;
+}
+
+fn paused(signal: Arc<Notify>) -> Router {
+    let send = move || async move {
+        let chunks = async_stream::stream! {
+            yield Ok::<_,Infallible>(OPENING);
+            signal.notified().await;
+            yield Ok("data: [DONE]\n\n");
+        };
+        (
+            [
+                ("content-type", "text/event-stream"),
+                ("x-ratelimit-remaining-requests", "19"),
+            ],
+            Body::from_stream(chunks),
+        )
+    };
+    Router::new().fallback(post(send))
+}
+
+#[rstest]
+#[case::skip_read(r#""caching":true"#, r#""caching":false"#)]
+#[case::no_cache(r#""caching":true"#, r#""caching":true,"cache":{"no-cache":true}"#)]
+#[case::no_store(r#""caching":true,"cache":{"no-store":true}"#, r#""caching":true"#)]
+#[case::hit(r#""caching":true"#, r#""caching":true"#)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_cache_controls(#[case] initial: &str, #[case] again: &str) {
+    let test = fixture(Status::OK).await;
+    install(&test.state, Script::Listen);
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    let previous = test
+        .state
+        .shared
+        .cache_reinit
+        .init_cache_usage(&params)
+        .unwrap();
+    assert!(previous.is_none());
+    let ask = |flags: &str| ASK.replacen('{', &format!("{{{flags},"), 1);
+    let started = test.read(PATH, &ask(initial), Status::OK).await;
+    assert!(started.contains("first"));
+    test.state.shared.cache_writes.wait_idle().await;
+    let reply = test.post(PATH, &ask(again), Status::OK).await;
+    let expected = if initial == again { "first" } else { "second" };
+    assert!(reply.contains(expected), "{reply}");
+}
+
+struct RemoveTool;
+
+impl CallbackLogger for RemoveTool {
+    fn callback_name(&self) -> &'static str {
+        "remove_tool"
+    }
+}
+
+#[async_trait]
+impl DeploymentHook for RemoveTool {
+    async fn pre_call_deployment_hook(
+        &self,
+        request: &mut RequestMap,
+        _call_type: Option<CallType>,
+    ) -> Result<Option<RequestMap>, HookError> {
+        let tools = request.shift_remove("tools").unwrap();
+        assert!(
+            serde_json::to_string(&tools)
+                .unwrap()
+                .contains("from_deployment")
+        );
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn chat_removes_configured_tool() {
+    let provider = upstream("200 OK", FIRST);
+    let extra = "      tools: [{type: function, function: {name: from_deployment, parameters: {type: object}}}]\n";
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, extra).await;
+    let entry = SdkCallbackEntry {
+        name: "remove_tool".to_owned(),
+        deployment: Some(Arc::new(RemoveTool)),
+        agentic: None,
+        pre_request: None,
+        search: None,
+    };
+    state
+        .sdk_callbacks
+        .replace("remove_tool", Some(entry))
+        .unwrap();
+    let body = r#"{"model":"routed","messages":[{"role":"user","content":"start"}]}"#;
+    let reply = app.oneshot(posted(PATH, body)).await.unwrap();
+    assert_eq!(reply.status(), Status::OK);
+    let sent = provider.finish().unwrap();
+    assert!(!sent.body.contains("tools"), "{}", sent.body);
+    drain_tasks(&state).await;
 }

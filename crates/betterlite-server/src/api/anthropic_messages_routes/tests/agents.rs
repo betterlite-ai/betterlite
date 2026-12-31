@@ -1,23 +1,25 @@
-use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
-use axum::body::to_bytes;
-use betterlite_auth::agent_policy::AgentResponse;
-use betterlite_http_fixture::server::Serving;
-use betterlite_http_fixture::{reply::reply, server::serve};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tower::ServiceExt as _;
 
+use axum::body::to_bytes;
 use axum::http::{Method, StatusCode};
+use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_http_fixture::{
+    reply::reply,
+    server::{Serving, serve},
+};
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::support::{
     DispatchReply, FakeHooks, FakeRouting, harness_with, hidden, message_body, messages_body,
     new_events, request, send, settings,
 };
 use crate::auth_context::testing::caller_through_key_stage;
+use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 
 #[rstest]
 #[case::by_name("support", "agent-1", StatusCode::OK)]
@@ -81,8 +83,11 @@ fn agent_server() -> Serving {
     serve(response, Duration::ZERO).unwrap()
 }
 
+#[rstest]
+#[case::complete(false)]
+#[case::stream(true)]
 #[tokio::test]
-async fn messages_registry_only_agent() {
+async fn messages_registry_only_agent(#[case] stream: bool) {
     let upstream = agent_server();
     let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
     state
@@ -92,16 +97,40 @@ async fn messages_registry_only_agent() {
         .register_agent(agent_row(upstream.address));
     let body =
         r#"{"model":"a2a/support","messages":[{"role":"user","content":"hello"}],"max_tokens":12}"#;
-    let answer = app.oneshot(posted("/v1/messages", body)).await.unwrap();
+    let asked = body.replacen('{', &format!(r#"{{"stream":{stream},"#), 1);
+    let answer = app.oneshot(posted("/v1/messages", &asked)).await.unwrap();
     let status = answer.status();
     let bytes = to_bytes(answer.into_body(), 1_000_000).await.unwrap();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(text.contains("agent answer"), "{text}");
+    assert_eq!(text.contains("message_stop"), stream);
     let sent = upstream.finish().unwrap();
     assert!(sent.line.starts_with("POST /agent "));
     assert!(sent.head.contains("Bearer sk-registry"));
     assert!(sent.head.contains("x-agent: support"));
     assert!(sent.body.contains("user: hello"));
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn messages_agent_http_error() {
+    let response = reply(
+        "429 Too Many Requests",
+        &[("content-type", "application/json")],
+        "{}",
+    );
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    state
+        .shared
+        .agents
+        .registry
+        .register_agent(agent_row(upstream.address));
+    let body =
+        r#"{"model":"a2a/support","messages":[{"role":"user","content":"start"}],"max_tokens":12}"#;
+    let answer = app.oneshot(posted("/v1/messages", body)).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
+    upstream.finish().unwrap();
     drain_tasks(&state).await;
 }

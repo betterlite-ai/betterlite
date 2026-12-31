@@ -33,7 +33,7 @@ use crate::app::inference::sdk_hooks::direct::streamed;
 use crate::messages_call::outcome::MessagesOutcome;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum Error {
+pub(super) enum AgentError {
     #[error("the agent configuration or reply is invalid")]
     Fields(#[from] ResponseRewriteError),
     #[error("invalid agent URL")]
@@ -56,7 +56,7 @@ pub(super) enum Error {
     Stream(#[from] MessagesFakeStreamError),
 }
 
-impl Error {
+impl AgentError {
     pub(super) const fn status(&self) -> u16 {
         if let Self::Refused(status) = self {
             return *status;
@@ -89,7 +89,7 @@ pub(super) async fn complete(
     client: &ProxiedClient,
     params: Option<&BTreeMap<String, Box<RawValue>>>,
     data: JsonObject,
-) -> Result<MessagesOutcome, Error> {
+) -> Result<MessagesOutcome, AgentError> {
     let request: Request = transcode(&data)?;
     let settings: Settings = transcode(&params)?;
     let headers = validate_environment(&settings.headers, settings.api_key.as_ref());
@@ -105,18 +105,22 @@ pub(super) async fn complete(
         })
         .await?;
     if !(200..300).contains(&upstream.status) {
-        return Err(Error::Refused(upstream.status));
+        return Err(AgentError::Refused(upstream.status));
     }
     let reply: Reply = serde_json::from_slice(&upstream.body)?;
     if reply.error.is_some() {
-        return Err(Error::Refused(502));
+        return Err(AgentError::Refused(502));
     }
     let response: A2aResponse = serde_json::from_slice(&upstream.body)?;
     let text = extract_text_from_a2a_response(&response, MAX_TEXT_DEPTH)?;
     answer_message(reply.id.unwrap_or(body.id), request, text)
 }
 
-fn answer_message(id: String, request: Request, text: String) -> Result<MessagesOutcome, Error> {
+fn answer_message(
+    id: String,
+    request: Request,
+    text: String,
+) -> Result<MessagesOutcome, AgentError> {
     let record = ResponseRecord {
         id,
         model: request.model,

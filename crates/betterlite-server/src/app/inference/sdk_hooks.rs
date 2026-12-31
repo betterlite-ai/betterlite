@@ -23,7 +23,7 @@ use crate::state::sdk_callbacks::error::SdkCallbackError;
 // One read of litellm.callbacks for a call, so a reload never changes the hooks under a running attempt
 #[derive(Clone, Default)]
 pub struct SdkHooks {
-    configured_chat: bool,
+    pub configured_chat: bool,
     // the list's deployment views, then the skills hook, which PROXY_HOOKS adds after the configured callbacks
     pub deployment: Vec<Arc<dyn DeploymentHook>>,
     pub pre_request: Vec<Arc<dyn PreRequestHook>>,

@@ -77,7 +77,7 @@ pub(super) async fn invoke(
             MessagesEntryOutcome::Returned(answer) => return returned(answer).await,
         }
     }
-    if hooks.agentic.is_empty() {
+    if hooks.agentic.is_empty() && !logging(&request.args).websearch_converted_stream {
         return executor.call(request).await;
     }
     let source = GenericRequest {

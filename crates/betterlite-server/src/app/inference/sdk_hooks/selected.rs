@@ -47,8 +47,8 @@ pub(crate) enum AdapterError {
 }
 
 pub(crate) struct Selected {
-    gateway: GatewayContinuation,
-    request: RequestMap,
+    pub(crate) gateway: GatewayContinuation,
+    pub(crate) request: RequestMap,
     pub(crate) cache_data: Object,
 }
 
