@@ -76,7 +76,6 @@ impl DeploymentHealth for Probe {
         caller: &UserAPIKeyAuth,
         probe: EligibilityProbe<'_>,
     ) -> Result<Vec<DeploymentSpec>, RouterError> {
-        assert!(!probe.health_check_probe);
         match self.0 {
             Some(true) => deployments_for_request(router, probe.model_group, caller)
                 .map_err(|error| RouterError::from(error.to_string())),
@@ -564,6 +563,72 @@ async fn live_hook_compares_authenticated_cache_costs(
     assert_eq!(selected.model, model);
     assert_eq!(decision["tier"], Json::Text(tier.to_owned()));
     assert_eq!(decision["cause"], Json::Text(cause.to_owned()));
+}
+
+struct TeamHealth {
+    team_available: bool,
+}
+
+#[async_trait]
+impl GroupEligibility for TeamHealth {
+    async fn can_serve(&self, probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
+        Ok(probe.model_group != "shadowed" || !self.team_available)
+    }
+}
+
+#[async_trait]
+impl DeploymentHealth for TeamHealth {
+    async fn healthy_for(
+        &self,
+        router: &ProxyRouter,
+        auth: &UserAPIKeyAuth,
+        probe: EligibilityProbe<'_>,
+    ) -> Result<Vec<DeploymentSpec>, RouterError> {
+        assert!(probe.health_check_probe);
+        let mut rows = deployments_for_request(router, probe.model_group, auth).unwrap();
+        if probe.model_group == "shadowed" {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id(), Some("team"));
+            if !self.team_available {
+                rows.clear();
+            }
+        }
+        Ok(rows)
+    }
+}
+
+#[rstest]
+#[case::unhealthy_team_healthy_global(false, "fallback")]
+#[case::healthy_team_unhealthy_global(true, "shadowed")]
+#[tokio::test]
+async fn placement_uses_the_callers_team_health(#[case] team_available: bool, #[case] model: &str) {
+    let state = super::installed(r#"[
+      {"model_name":"smart","litellm_params":{"model":"auto_router/complexity_router","complexity_router_default_model":"fallback","complexity_router_config":{"tiers":{"SIMPLE":"shadowed","MEDIUM":"fallback"}}}},
+      {"model_name":"shadowed","model_info":{"id":"global"},"litellm_params":{"model":"openai/gpt-4o-mini"}},
+      {"model_name":"team-internal","model_info":{"id":"team","team_id":"t1","team_public_model_name":"shadowed"},"litellm_params":{"model":"openai/gpt-4o-mini"}},
+      {"model_name":"fallback","litellm_params":{"model":"openai/gpt-4o"}}
+    ]"#).await;
+    let router = state.shared.router.get().unwrap();
+    let auth = caller(r#"{"api_key":"sk-open","team_id":"t1"}"#);
+    let mut service = hook(&state, &router, Surface::Chat, Some(&auth));
+    let health = TeamHealth { team_available };
+    service.eligibility = &health;
+    let messages: Vec<Message> =
+        serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
+    let call = HookCall {
+        model: "smart",
+        messages: Some(&messages),
+        input: None,
+        request: &Request::default(),
+        specific_deployment: false,
+        request_kwargs: &mut JsonMap::new(),
+    };
+    let pick = service
+        .hook(call, None, &mut StdRng::seed_from_u64(42))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pick.model, model);
 }
 
 struct OtherHealthy;

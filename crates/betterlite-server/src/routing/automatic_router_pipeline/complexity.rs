@@ -18,6 +18,9 @@ use betterlite_router::cache_cost_routing::{
 };
 use betterlite_router::complexity_pipeline::turn::{PendingCompaction, Semantic};
 use betterlite_router::complexity_pipeline::{Observations, PipelineError};
+use betterlite_router::complexity_placement_gates::eligibility::{
+    EligibilityError, EligibilityProbe, GroupEligibility,
+};
 use betterlite_router::complexity_placement_gates::vision::CatalogVision;
 use betterlite_router::complexity_sessions::ports::SessionRequest;
 use betterlite_router::context_placement::ContextPlacement;
@@ -26,6 +29,7 @@ use betterlite_router::context_placement::request::OutOfBand;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
+use betterlite_router_ports::completion_ports::routing::eligibility::verdict;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
@@ -37,6 +41,21 @@ use crate::routing::cache_alternatives::CacheAlternatives;
 use crate::routing::cache_alternatives::config::CacheRoutingConfig;
 use crate::routing::cache_cost_routing::CacheCostRoutingService;
 use crate::routing::semantic_router::caller_context;
+
+#[async_trait]
+impl GroupEligibility for ServerHook<'_> {
+    async fn can_serve(&self, probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
+        let Some(caller) = self.caller else {
+            return self.eligibility.can_serve(probe).await;
+        };
+        let group = probe.model_group;
+        self.eligibility
+            .healthy_for(self.router, caller, probe)
+            .await
+            .map(|pool| !pool.is_empty())
+            .map_err(|error| verdict(group, &error))
+    }
+}
 
 impl PendingCompaction for ServerHook<'_> {
     fn pending(&self, kwargs: &JsonMap) -> bool {
@@ -78,7 +97,7 @@ pub(super) async fn route(
     let ports = ComplexityPorts {
         placement: &tier,
         vision: &CatalogVision { catalog },
-        eligibility: service.eligibility,
+        eligibility: service,
         pins: shared.cache.as_ref(),
         semantic: derived
             .keywords

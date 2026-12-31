@@ -166,7 +166,8 @@ async fn healthy_deployments(
         .map_err(|error| selection_error(error, Some(model_group)))
 }
 // the class the route raised: BadRequestError and its context-window subclass say no, a bare message is LiteLLM's ValueError
-fn verdict(group: &str, error: &RouterError) -> EligibilityError {
+#[must_use]
+pub fn verdict(group: &str, error: &RouterError) -> EligibilityError {
     let model_group = group.to_owned();
     let message = error.to_string();
     match &error.class {
