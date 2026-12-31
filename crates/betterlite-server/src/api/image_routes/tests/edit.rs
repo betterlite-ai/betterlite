@@ -168,6 +168,37 @@ async fn edit_reply_that_is_not_json_keeps_its_text() {
     assert!(served.is_some());
 }
 
+#[tokio::test]
+async fn edit_discards_forged_headers() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = load(&plain_source(&format!(
+        "http://{}",
+        listener.local_addr().unwrap()
+    )));
+    let fixture = Fixture::new(&config, executor(&config));
+    let parts = [
+        ("model", None, "gpt-image-1"),
+        ("prompt", None, "paint"),
+        ("image", Some("a.png"), "abc"),
+    ];
+    let request = edit_request("/v1/images/edits", &parts);
+    // The OpenAI SDK preserves unknown fields, so even a valid image reply can include a forged header map.
+    let forged = r#"{"created":1,"data":[{"b64_json":"YQ=="}],"_hidden_params":{"additional_headers":{"llm_provider-x-litellm-response-cost":42,"x-forged":"injected"}}}"#;
+    let (sent, edited) = exchange(&fixture, &listener, request, (200, forged)).await;
+    assert!(sent.is_some());
+    assert_eq!(edited.status, 200);
+    let body = edited.body.unwrap();
+    assert_eq!(body["data"][0]["b64_json"], "YQ==");
+    assert!(body.get("_hidden_params").is_none());
+    assert!(!edited.headers.contains_key("x-forged"));
+    assert!(
+        !edited
+            .headers
+            .contains_key("llm_provider-x-litellm-response-cost")
+    );
+    assert!(!edited.headers.contains_key("x-litellm-response-cost"));
+}
+
 // an OpenRouter chat reply with one inline image and the cost OpenRouter reports
 const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"images":[{"image_url":{"url":"data:image/png;base64,QUJD"}}]}}],"usage":{"prompt_tokens":20,"total_tokens":1310,"completion_tokens_details":{"image_tokens":1290},"prompt_tokens_details":{"image_tokens":8},"cost":0.0774}}"#;
 

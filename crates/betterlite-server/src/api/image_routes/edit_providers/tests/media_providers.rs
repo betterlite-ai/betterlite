@@ -1,17 +1,22 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use betterlite_core::api::image_edit_call::send::ImageEditProvider as _;
 use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_openai::image_edits::file::ImageEditFile;
+use betterlite_openai::openrouter_image::shared::{ImageConfigError, ImageHiddenParams};
 use betterlite_provider::api::image_contracts::edit::BaseImageEditConfig as _;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 
-use super::super::openrouter::{OpenRouterEdit, OpenRouterEdits};
+use super::super::edit;
+use super::super::openrouter::{EditFailure, OpenRouterEdit, OpenRouterEdits};
 use super::{
-    ImageHeaders, ImageParams, Json, OPENAI_ANSWER, OPENAI_REPLY, answering, body, edited, field,
-    loaded, one_image, parsed, reads, recorded,
+    ImageCalls, ImageEditFiles, ImageEditResult, ImageHeaders, ImageParams, Json, OPENAI_ANSWER,
+    OPENAI_REPLY, answering, body, edited, field, loaded, one_image, parsed, pick_deployment,
+    reads, recorded,
 };
 
 const OPENROUTER_MODEL: &str = "openrouter/google/gemini-2.5-flash-image";
@@ -20,10 +25,9 @@ const OPENROUTER_MODEL: &str = "openrouter/google/gemini-2.5-flash-image";
 #[tokio::test]
 async fn openrouter_edit_configs_answer_their_params() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
-    let kept = Mutex::new(None);
     let provider = OpenRouterEdits {
         calls: &route,
-        kept: &kept,
+        outcome: OnceLock::new(),
     };
     let model = "google/gemini-2.5-flash-image";
     assert_eq!(
@@ -35,8 +39,7 @@ async fn openrouter_edit_configs_answer_their_params() {
         body: ImageParams::new(),
         auth: ImageHeaders::new(),
         url: String::new(),
-        kept: &kept,
-        clock: || 7_u64,
+        provider: &provider,
     };
     assert_eq!(
         config.get_supported_openai_params(model),
@@ -46,6 +49,33 @@ async fn openrouter_edit_configs_answer_their_params() {
         ImageParams::from([(String::from("image_config"), body(r#"{"image_size":"4K"}"#))]);
     assert_eq!(config.map_openai_params(&mapped, model, false), mapped);
     assert!(!config.use_multipart_form_data());
+}
+
+#[tokio::test]
+async fn openrouter_keeps_typed_causes() {
+    let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
+    let provider = OpenRouterEdits {
+        calls: &route,
+        outcome: OnceLock::new(),
+    };
+    let source = SecretLookupError::EnvironmentVariableMissing {
+        name: String::from("OPENROUTER_API_KEY"),
+    };
+    let _mapped = provider.failed(EditFailure::Secret(source));
+    assert!(matches!(
+        provider.outcome.get(),
+        Some(Err(EditFailure::Secret(SecretLookupError::EnvironmentVariableMissing { name }))) if name == "OPENROUTER_API_KEY"
+    ));
+
+    let missing = OpenRouterEdits {
+        calls: &route,
+        outcome: OnceLock::new(),
+    };
+    let _error = missing.failed(EditFailure::Config(ImageConfigError::MissingApiKey));
+    assert!(matches!(
+        missing.outcome.get(),
+        Some(Err(EditFailure::Config(ImageConfigError::MissingApiKey)))
+    ));
 }
 
 // a reply that does not fit OpenRouter's shape answers OpenRouterException with the transform's message
@@ -70,6 +100,24 @@ async fn edit_route_openrouter_edit_reply_error_keeps_the_transform_message() {
 // an edit reply whose prompt counts the input image's tokens, with the cost and its details OpenRouter reports
 const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"role":"assistant","images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}}]}}],"usage":{"prompt_tokens":20,"total_tokens":1310,"completion_tokens_details":{"image_tokens":1290},"prompt_tokens_details":{"image_tokens":8},"cost":2,"cost_details":{"upstream_inference_cost":1.5}}}"#;
 
+async fn edit_with_metadata(
+    route: &ImageCalls,
+    options: &ImageParams,
+) -> (ImageEditResult, ImageHiddenParams) {
+    let deployment = pick_deployment(&route.executor, "image-model").unwrap();
+    let images = [ImageEditFile {
+        name: None,
+        content: b"abc".to_vec(),
+    }];
+    let files = ImageEditFiles {
+        image: Some(&images),
+        mask: None,
+    };
+    edit(route, deployment, Some("repaint the door"), files, options)
+        .await
+        .unwrap()
+}
+
 // OpenRouterImageEditConfig sends one JSON chat body, the upload as a data URL before the prompt, and its reply splits the prompt tokens around the input image
 #[tokio::test]
 async fn edit_route_openrouter_edit_posts_one_chat_body() {
@@ -90,7 +138,7 @@ async fn edit_route_openrouter_edit_posts_one_chat_body() {
     let mut options = one_image();
     options.insert(String::from("size"), Json::Text(String::from("1792x1024")));
     options.insert(String::from("quality"), Json::Text(String::from("high")));
-    let answer = edited(&route, &options).await.expect("the edit");
+    let (answer, hidden) = edit_with_metadata(&route, &options).await;
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
     let head = sent.head.to_lowercase();
@@ -116,17 +164,16 @@ async fn edit_route_openrouter_edit_posts_one_chat_body() {
     let Json::Object(answered) = &answer.body else {
         panic!("the edit answers an object");
     };
-    let Json::Object(hidden) = &answered["_hidden_params"] else {
-        panic!("the edit keeps its hidden params");
-    };
-    assert_eq!(hidden["model"], body(r#""google/gemini-2.5-flash-image""#));
+    assert!(!answered.contains_key("_hidden_params"));
     assert_eq!(
-        hidden["response_cost_details"],
-        body(r#"{"upstream_inference_cost":1.5}"#)
+        hidden.model,
+        Some(body(r#""google/gemini-2.5-flash-image""#))
     );
-    let Json::Object(provider) = &hidden["additional_headers"] else {
-        panic!("the edit keeps its provider headers");
-    };
+    assert_eq!(
+        hidden.response_cost_details.map(Json::Object),
+        Some(body(r#"{"upstream_inference_cost":1.5}"#))
+    );
+    let provider = hidden.additional_headers;
     // the reply's own cost header loses to the cost the transform reported
     assert_eq!(
         provider["llm_provider-x-litellm-response-cost"],
@@ -150,7 +197,7 @@ async fn edit_route_openrouter_edit_reads_its_key_and_base() {
         ("OPENROUTER_API_BASE", base.as_str()),
     ];
     let (route, reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &answers);
-    let answer = edited(&route, &one_image()).await.expect("the edit");
+    let (answer, hidden) = edit_with_metadata(&route, &one_image()).await;
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
     assert!(
@@ -167,15 +214,17 @@ async fn edit_route_openrouter_edit_reads_its_key_and_base() {
     let Json::Object(answered) = &answer.body else {
         panic!("the edit answers an object");
     };
-    let Json::Object(hidden) = &answered["_hidden_params"] else {
-        panic!("the edit keeps its hidden params");
-    };
-    assert_eq!(hidden["model"], body(r#""google/gemini-2.5-flash-image""#));
-    assert!(!hidden.contains_key("response_cost_details"));
-    let Json::Object(provider) = &hidden["additional_headers"] else {
-        panic!("the edit keeps its provider headers");
-    };
-    assert!(!provider.contains_key("llm_provider-x-litellm-response-cost"));
+    assert!(!answered.contains_key("_hidden_params"));
+    assert_eq!(
+        hidden.model,
+        Some(body(r#""google/gemini-2.5-flash-image""#))
+    );
+    assert!(hidden.response_cost_details.is_none());
+    assert!(
+        !hidden
+            .additional_headers
+            .contains_key("llm_provider-x-litellm-response-cost")
+    );
 }
 
 // a clock past what a timestamp holds fails the edit instead of stamping a wrapped time
