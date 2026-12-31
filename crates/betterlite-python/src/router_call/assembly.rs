@@ -26,6 +26,7 @@ use tokio::runtime::Handle;
 use tokio::time::Instant;
 
 use self::ports::Wiring;
+use super::endpoints::provider::text_stream::pricing::Registered;
 use super::endpoints::{Services, provider};
 use super::settings::RouterConfig;
 use crate::completion::RagCompletion;
@@ -79,15 +80,13 @@ pub(super) struct Assembled {
 
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn assemble(mut input: AssemblyInput) -> Result<Assembled, BuildError> {
+    let registered = Arc::new(Registered::default());
     let registry = provider::entries(
         &input.client,
         Arc::clone(&input.clock),
         input.config.environment.clone(),
         input.tool_calls.view(None),
-        (
-            mem::take(&mut input.config.costs),
-            Arc::clone(&input.pricing),
-        ),
+        (mem::take(&mut input.config.costs), Arc::clone(&registered)),
     )
     .map_err(|source| BuildError::Endpoint(Box::new(source)))?;
     let session = Arc::clone(&registry.state);
@@ -97,6 +96,7 @@ pub(super) fn assemble(mut input: AssemblyInput) -> Result<Assembled, BuildError
     };
     let shared = Arc::clone(&input.pricing);
     let wiring = Wiring::new(input, calls)?;
+    *registered.0.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&wiring.router);
     register_deployments(&wiring.router, &shared)?;
     let target = Arc::new(
         RagCompletion::router(shared).map_err(|source| BuildError::Target(Box::new(source)))?,

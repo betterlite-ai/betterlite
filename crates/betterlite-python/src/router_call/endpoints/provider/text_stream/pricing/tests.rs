@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use super::{
-    Arc, ChatResponse, Engine, Moment, RequestMap, RetainedPricing, Route, SettingsWire,
-    TextSession, cost_engine,
+    Arc, ChatResponse, Engine, Moment, Registered, RequestMap, Route, SettingsWire, TextSession,
+    cost_engine,
 };
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
@@ -37,7 +37,7 @@ async fn requested_model_fallback() {
         r#"{"model":"openai/gpt-3.5-turbo-instruct","base_model":"missing-base","_router_text_pricing":{}}"#,
     )
     .unwrap();
-    let route = Route::take(&mut args, &session, &RetainedPricing::default(), Utc::now)
+    let route = Route::take(&mut args, &session, &Registered::default(), Utc::now)
         .unwrap()
         .unwrap();
     let engine = shared(&session);
@@ -60,7 +60,7 @@ async fn off_peak_requested_model_fallback() {
     .unwrap();
     let engine = shared(&session);
     let input = response("davinci-002");
-    let route = Route::take(&mut args, &session, &RetainedPricing::default(), || {
+    let route = Route::take(&mut args, &session, &Registered::default(), || {
         DateTime::UNIX_EPOCH
     })
     .unwrap()
@@ -83,7 +83,7 @@ async fn duration_requested_model_fallback() {
     )
     .unwrap();
     let engine = shared(&session);
-    let mut route = Route::take(&mut args, &session, &RetainedPricing::default(), || {
+    let mut route = Route::take(&mut args, &session, &Registered::default(), || {
         DateTime::from_timestamp_millis(1_250).unwrap()
     })
     .unwrap()

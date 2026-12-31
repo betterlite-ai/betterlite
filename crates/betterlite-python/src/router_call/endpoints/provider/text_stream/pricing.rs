@@ -13,21 +13,26 @@ use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_logging::fields::timestamps::Moment;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_sdk::completion_request::ports::RetainedPricing;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_streaming::streamed_response_assembly::response::ChatResponse;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::value::to_raw_value;
-use std::{sync::Arc, time::SystemTime};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::SystemTime;
 mod tests;
+
+// The router whose registered cost map prices its streams, as litellm.model_cost does; assembly binds it once built.
+#[derive(Default)]
+pub(in crate::router_call) struct Registered(pub(in crate::router_call) Mutex<Weak<ProxyRouter>>);
 
 pub(in crate::router_call::endpoints) struct Route {
     pub(in crate::router_call::endpoints) chat: Option<chat::Policy>,
     model: String,
     provider: String,
     base: Option<String>,
-    registered: RequestMap,
+    registered: Option<Arc<ModelCostMap>>,
     deployment: Option<String>,
     custom: bool,
     options: RequestMap,
@@ -40,7 +45,7 @@ impl Route {
     pub(in crate::router_call::endpoints) fn take(
         args: &mut RequestMap,
         session: &TextSession,
-        pricing: &RetainedPricing,
+        registered: &Registered,
         clock: fn() -> DateTime<Utc>,
     ) -> Result<Option<Self>, GenericError> {
         let Some((mut prices, options)) = text_options::stream_billing(args)? else {
@@ -56,16 +61,30 @@ impl Route {
             .and_then(|data| object_field(data, "id"));
         let deployment = info.and_then(as_text).map(str::to_owned);
         let custom = uses_custom_pricing(args).map_err(EndpointError::Invalid)?;
-        prices.insert("litellm_provider".to_owned(), Json::Text(provider.clone()));
+        let rate = |key: &str| args.get(key).is_some_and(|value| *value != Json::Null);
+        let seconds = [
+            "input_cost_per_second",
+            "output_cost_per_second",
+            "cost_per_second",
+        ];
+        // LiteLLM registers the call's provider over the deployment's entry only for these rates.
+        if (rate("input_cost_per_token") && rate("output_cost_per_token"))
+            || seconds.into_iter().any(rate)
+        {
+            prices.insert("litellm_provider".to_owned(), Json::Text(provider.clone()));
+        }
         let base = base_model(args).map_err(EndpointError::Invalid)?;
-        // Another deployment's id can name the base model, and the router registered its prices.
-        let registered = base.as_deref().map(|key| pricing.registered_pricing(key));
+        let router = registered
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade();
         Ok(Some(Self {
             chat: (provider == "openai")
                 .then(|| chat::policy(session, args, &model))
                 .transpose()?,
             base,
-            registered: registered.unwrap_or_default(),
+            registered: router.as_deref().map(ProxyRouter::cost_map_snapshot),
             model,
             provider,
             deployment,
@@ -78,23 +97,25 @@ impl Route {
     }
 
     fn engine(&self, shared: &Arc<Engine>) -> Result<Arc<Engine>, GenericError> {
-        let deployment = self.deployment.as_ref().filter(|_| self.custom);
-        let base = self.base.as_ref().filter(|_| !self.registered.is_empty());
-        if deployment.is_none() && base.is_none() {
-            return Ok(Arc::clone(shared));
-        }
-        // A caller override must never change prices for another stream.
-        let mut catalog = shared.settings.lookup.model_cost.load();
-        let snapshot = Arc::make_mut(&mut catalog);
-        let mut entries = snapshot.cost_map.entries.clone();
-        for (key, prices) in [(base, &self.registered), (deployment, &self.prices)] {
-            if let Some(name) = key {
-                entries.insert(name.clone(), to_raw_value(prices).map_err(internal)?);
+        let store = &shared.settings.lookup.model_cost;
+        let mut catalog = store.load();
+        let Some(name) = self.deployment.as_ref().filter(|_| self.custom) else {
+            if let Some(map) = &self.registered
+                && !Arc::ptr_eq(map, &catalog.cost_map)
+            {
+                Arc::make_mut(&mut catalog).cost_map = Arc::clone(map);
+                store.store(catalog);
             }
-        }
+            return Ok(Arc::clone(shared));
+        };
+        // A caller override must never change prices for another stream.
+        let snapshot = Arc::make_mut(&mut catalog);
+        let source = Arc::clone(self.registered.as_ref().unwrap_or(&snapshot.cost_map));
+        let mut entries = source.entries.clone();
+        entries.insert(name.clone(), to_raw_value(&self.prices).map_err(internal)?);
         snapshot.cost_map = Arc::new(ModelCostMap {
             entries,
-            vertex: snapshot.cost_map.vertex.clone(),
+            vertex: source.vertex.clone(),
         });
         let mut engine = cost_engine(catalog, SettingsWire::default())?;
         engine

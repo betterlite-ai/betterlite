@@ -9,7 +9,7 @@ use super::{
     relay::Relay,
     response_usage::ResponseTokens,
     text_options, text_reply, text_stream,
-    text_stream::pricing::Route,
+    text_stream::pricing::{Registered, Route},
 };
 use crate::cost::engine::Engine;
 use crate::cost::settings::{Settings, SettingsWire};
@@ -34,7 +34,6 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::error::StatusError;
-use betterlite_sdk::completion_request::ports::RetainedPricing;
 use betterlite_sdk::router_container::{
     client::ContainerClient,
     container_executors,
@@ -47,13 +46,13 @@ use std::{sync::Arc, time::Duration};
 pub(super) struct Resources {
     text: TextSession,
     costs: Arc<Engine>,
-    registered: Arc<RetainedPricing>,
+    registered: Arc<Registered>,
     embeddings: EmbeddingSession,
     images: ImageSession,
     batches: Batches,
     tokens: Arc<ResponseTokens>,
 }
-pub(in crate::router_call) type Costs = (SettingsWire, Arc<RetainedPricing>);
+pub(in crate::router_call) type Costs = (SettingsWire, Arc<Registered>);
 pub(super) fn cost_engine(
     snapshot: Arc<CatalogSnapshot>,
     wire: SettingsWire,

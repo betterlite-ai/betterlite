@@ -38,7 +38,7 @@ use std::{cell::Cell, collections::BTreeMap, mem, sync::Arc, time::Instant};
 mod assembly;
 pub(in super::super) mod chat;
 mod duration;
-pub(in super::super) mod pricing;
+pub(in crate::router_call) mod pricing;
 
 pub(super) struct Output {
     pub(super) route: Option<pricing::Route>,

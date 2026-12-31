@@ -1,5 +1,5 @@
+use super::provider::text_stream::pricing::Registered as Prices;
 use super::provider::text_stream::{chat::configure, pricing::Route};
-use betterlite_sdk::completion_request::ports::RetainedPricing as Prices;
 use betterlite_streaming::stream_chunk_shaping::records::Usage as TextUsage;
 use chrono::Utc;
 use rust_decimal::Decimal as TextCost;
@@ -67,17 +67,10 @@ async fn text_cost(
     })
 }
 
+const PRICING_KEYS: &str = "input_cost_per_token output_cost_per_token output_cost_per_reasoning_token tiered_pricing base_model extension extra_body _router_text_pricing";
+
 fn assert_text_options(request: &RequestMap) {
-    for key in [
-        "input_cost_per_token",
-        "output_cost_per_token",
-        "output_cost_per_reasoning_token",
-        "tiered_pricing",
-        "base_model",
-        "extension",
-        "extra_body",
-        "_router_text_pricing",
-    ] {
+    for key in PRICING_KEYS.split_whitespace() {
         assert!(!request.contains_key(key), "{key}");
     }
 }
@@ -263,14 +256,12 @@ fn text_finish(chunks: &[StreamChunk]) -> &StreamChunk {
 }
 
 fn assert_final_usage(usage: &TextUsage) {
-    assert_eq!(
-        (
-            usage.prompt_tokens,
-            usage.completion_tokens,
-            usage.total_tokens
-        ),
-        (3, 9, 12)
+    let tokens = (
+        usage.prompt_tokens,
+        usage.completion_tokens,
+        usage.total_tokens,
     );
+    assert_eq!(tokens, (3, 9, 12));
     let details = usage.completion_tokens_details.as_ref().unwrap();
     assert_eq!(
         details
@@ -490,30 +481,49 @@ fn assert_stream_charge(report: &StreamChunk, tier: &str, expected: &str) {
     let Some(StreamValue::Number(number)) = &usage.cost else {
         panic!("missing price")
     };
-    assert_eq!(
-        number.to_string().parse::<TextCost>().unwrap(),
-        expected.parse().unwrap()
-    );
+    let charged: TextCost = number.to_string().parse().unwrap();
+    assert_eq!(charged, expected.parse().unwrap());
 }
 
 const PRIORITY: &str = r#","service_tier":"priority""#;
 const DROP_TIER: &str = r#","additional_drop_params":["service_tier"]"#;
 const CUSTOM_MINI: &str = r#","base_model":"custom_openai/gpt-4o-mini""#;
-const QUALIFIED_RATES: &str = r#""input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
-const WEST: &str = r#",{"model_name":"e","litellm_params":{"model":"openai/gpt-4o","api_key":"sk-test",
-"input_cost_per_token":0.1,"output_cost_per_token":0.2},"model_info":{"id":"west"}}"#;
+const QUALIFIED_RATES: &str = r#","input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
+const EAST: &str = r#""id":"openai/east""#;
+const EAST_RATES: &str =
+    r#""id":"openai/east","input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
+const AZURE: &str = r#""id":"azure/gpt-4o-mini""#;
+const AZURE_RATES: &str =
+    r#""id":"azure/gpt-4o-mini","input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
+const AZURE_OUTPUT: &str = r#""id":"azure/gpt-4o-mini","output_cost_per_token":0.2"#;
+const WEST: &str = r#",{"model_name":"e","litellm_params":{"model":"openai/gpt-4o","api_key":"sk-test","input_cost_per_token":0.1,"output_cost_per_token":0.2},"model_info":{"id":"west"}}"#;
+const WEST_PEAK: &str = r#",{"model_name":"e","litellm_params":{"model":"openai/gpt-4o","api_key":"sk-test","input_cost_per_token":0.1,"output_cost_per_token":0.2},"model_info":{"id":"west","off_peak_pricing":{"hours_utc":"00:00-00:00","input_cost_per_token":0.001}}}"#;
 const DISCOUNT: &str = r#","cost_discount_config":{"openai":0.1}"#;
 const ADJUSTED: &str = r#","cost_discount_config":{"openai":0.1},"cost_margin_config":{"openai":{"fixed_amount":0.05}}"#;
-const TIER_ZERO: &str = r#""tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002}]"#;
-const TIER_INPUT: &str = r#""tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001}]"#;
+const TIER_ZERO: &str = r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002}]"#;
+const TIER_INPUT: &str = r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001}]"#;
+const RELAY_TOKENS: &str = r#""prompt_tokens":3,"completion_tokens":9,"total_tokens":12"#;
 
 #[rstest]
-#[case::explicit("", Some("2.1"))]
-#[case::discount(DISCOUNT, Some("1.89"))]
-#[case::margin(ADJUSTED, Some("1.94"))]
+#[case::explicit((QUALIFIED_RATES, EAST), "", "gpt-4o", "", "2.1")]
+#[case::discount((QUALIFIED_RATES, EAST), "", "gpt-4o", DISCOUNT, "1.89")]
+#[case::margin((QUALIFIED_RATES, EAST), "", "gpt-4o", ADJUSTED, "1.94")]
+#[case::info_rates(("", EAST_RATES), "", "gpt-4o", "", "2.1")]
+#[case::azure_params((QUALIFIED_RATES, AZURE), "", "gpt-4o", "", "2.1")]
+#[case::azure_info(("", AZURE_RATES), "", "gpt-4o", "", "0.0000975")]
+#[case::azure_input((TEXT_INPUT_RATE, AZURE_OUTPUT), "", "gpt-4o", "", "0.0000975")]
+#[case::registered_base((r#","base_model":"west""#, EAST), WEST, "gpt-4o", "", "2.1")]
+#[case::base_schedule((r#","base_model":"west""#, EAST), WEST_PEAK, "gpt-4o", "", "1.803")]
+#[case::reported_id(("", EAST), WEST, "west", "", "2.1")]
 #[tokio::test]
-async fn endpoint_text_stream_qualified(#[case] costs: &str, #[case] expected: Option<&str>) {
-    qualified_stream(QUALIFIED_RATES, "", 3, costs, expected).await;
+async fn endpoint_text_stream_qualified(
+    #[case] deployment: (&str, &str),
+    #[case] extra: &str,
+    #[case] reported: &str,
+    #[case] costs: &str,
+    #[case] expected: &str,
+) {
+    qualified_stream(deployment, extra, (3, reported), costs, Some(expected)).await;
 }
 
 // An unresolved backend and a per-second price both keep catalog token rates out.
@@ -537,11 +547,6 @@ fn endpoint_text_stream_registered_schedules(#[case] id: &str, #[case] inherited
     assert_eq!(priced, [inherited; 2]);
 }
 
-#[tokio::test]
-async fn endpoint_text_stream_registered_base() {
-    qualified_stream(r#""base_model":"west""#, WEST, 3, "", Some("2.1")).await;
-}
-
 #[rstest]
 #[case::zero_prompt(TIER_ZERO, 0, None)]
 #[case::catalog_output(TIER_INPUT, 3, Some("0.00309"))]
@@ -551,29 +556,25 @@ async fn endpoint_text_stream_tier_zero(
     #[case] prompt: i64,
     #[case] expected: Option<&str>,
 ) {
-    qualified_stream(rates, "", prompt, "", expected).await;
+    qualified_stream((rates, EAST), "", (prompt, "gpt-4o"), "", expected).await;
 }
 
 async fn qualified_stream(
-    rates: &str,
+    (rates, info): (&str, &str),
     extra: &str,
-    prompt: i64,
+    (prompt, reported): (i64, &str),
     costs: &str,
     expected: Option<&str>,
 ) {
     Python::initialize();
+    let total = prompt.checked_add(9).unwrap();
+    let usage = format!(r#""prompt_tokens":{prompt},"completion_tokens":9,"total_tokens":{total}"#);
     let body = RELAY_STREAM
-        .replace(
-            r#""prompt_tokens":3"#,
-            &format!(r#""prompt_tokens":{prompt}"#),
-        )
-        .replace(
-            r#""total_tokens":12"#,
-            &format!(r#""total_tokens":{}"#, prompt.checked_add(9).unwrap()),
-        );
+        .replace(r#""model":"gpt-4o""#, &format!(r#""model":"{reported}""#))
+        .replace(RELAY_TOKENS, &usage);
     let server = complete_sse(&body);
     let settings = format!(
-        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test",{rates}}},"model_info":{{"id":"openai/east"}}}}{extra}]{costs}}}"#,
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test"{rates}}},"model_info":{{{info}}}}}{extra}]{costs}}}"#,
         server.address
     );
     let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}}}"#);
