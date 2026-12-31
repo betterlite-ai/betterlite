@@ -10,12 +10,18 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
-use betterlite_core::api::responses_create::error::ListingFailure;
+use betterlite_core::api::responses_create::error::{
+    InterceptionCause, InterceptionError, ListingFailure, RoundError,
+};
+use betterlite_core::api::responses_file_search_loop::error::FileSearchLoopError;
 use betterlite_core::api::responses_mcp_discovery::{
     AllowedServersRequest, McpToolListing as _, ToolListingRequest, ToolsetLookupRequest,
 };
-use betterlite_core::api::responses_mcp_dispatch::interception::DispatchPolicy as _;
+use betterlite_core::api::responses_mcp_dispatch::{
+    error::ResponsesMcpDispatchError, interception::DispatchPolicy as _,
+};
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
+use betterlite_core::dispatch::error::DispatchError;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
@@ -23,6 +29,7 @@ use betterlite_http_fixture::server::serve_each;
 use chrono::Utc;
 use tower::ServiceExt as _;
 
+use crate::api::responses_routes::dispatch::model_rejection;
 use crate::api::responses_routes::file_search::{SearchListing, discovery};
 use crate::app::mcp::llm_tools::McpLlmTools;
 use crate::app::mcp::state::McpState;
@@ -59,6 +66,18 @@ async fn exchange(
     answers: Vec<Vec<u8>>,
     registry: Option<VectorStoreRegistry>,
 ) -> (JsonValue, Vec<Captured>) {
+    let (status, body, calls) = post(path, payload, answers, registry, "openai/gpt-4o").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    (body, calls)
+}
+
+async fn post(
+    path: &str,
+    payload: &str,
+    answers: Vec<Vec<u8>>,
+    registry: Option<VectorStoreRegistry>,
+    model: &str,
+) -> (StatusCode, JsonValue, Vec<Captured>) {
     let upstream = serve_each(answers).unwrap();
     let base = format!("http://{}/v1", upstream.address);
     let lookup = BTreeMap::from([
@@ -66,7 +85,7 @@ async fn exchange(
         ("OPENAI_API_BASE".to_owned(), base.clone()),
     ]);
     let config = ConfigLoader { lookup: lookup.clone() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: '{base}', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n"
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: {model}, api_base: '{base}', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n"
     )).unwrap();
     let server = state_in(&config, lookup);
     *server.shared.vector_stores.stores.write().unwrap() = registry;
@@ -80,8 +99,7 @@ async fn exchange(
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, StatusCode::OK, "{body}");
-    (body, upstream.finish().unwrap())
+    (status, body, upstream.finish().unwrap())
 }
 
 fn script(page: Vec<u8>) -> Vec<Vec<u8>> {
@@ -323,4 +341,100 @@ async fn queries_search_only_the_requested_stores_in_order() {
     assert_eq!(closing["query"], "closing times");
     let results = answer["output"][0]["search_results"].as_array().unwrap();
     assert_eq!(results.len(), 3);
+}
+
+async fn fireworks_rejection(mut answers: Vec<Vec<u8>>) -> Vec<Captured> {
+    answers.push(reply(
+        "429 Too Many Requests",
+        JSON,
+        r#"{"error":{"message":"slow down"}}"#,
+    ));
+    let model = "fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct";
+    let payload = REQUEST.replace("true", "false");
+    let (status, body, calls) = post("/v1/responses", &payload, answers, None, model).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    let error = &body["error"];
+    assert_eq!(error["type"], "rate_limit_error");
+    assert_eq!(error["code"], "429");
+    assert!(error["param"].is_null());
+    assert!(error["message"].as_str().unwrap().contains("slow down"));
+    calls
+}
+
+#[tokio::test]
+async fn rejected_first_model_round() {
+    let calls = fireworks_rejection(Vec::new()).await;
+    let [first] = calls.as_slice() else {
+        panic!("a failed first round must end the request")
+    };
+    assert_eq!(first.line, "POST /v1/responses HTTP/1.1");
+    let sent: JsonValue = serde_json::from_str(&first.body).unwrap();
+    assert_eq!(sent["tools"][0]["name"], "litellm_file_search");
+}
+
+#[tokio::test]
+async fn rejected_follow_up_model_round() {
+    let initial = r#"{
+        "id":"resp_first","object":"response","created_at":1741476542,"status":"completed",
+        "model":"accounts/fireworks/models/llama-v3p1-8b-instruct",
+        "output":[{"type":"function_call","id":"fc_fs","call_id":"call_1","status":"completed",
+        "name":"litellm_file_search","arguments":"{\"queries\":[\"opening times\"]}"}],
+        "parallel_tool_calls":true,"tools":[],"tool_choice":"auto",
+        "usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}
+    }"#;
+    let calls = fireworks_rejection(vec![
+        reply("200 OK", JSON, initial),
+        reply("200 OK", JSON, PAGE),
+    ])
+    .await;
+    let [first, store, last] = calls.as_slice() else {
+        panic!("expected both model calls and the intervening search")
+    };
+    assert_eq!(first.line, "POST /v1/responses HTTP/1.1");
+    assert_eq!(store.line, "POST /v1/vector_stores/vs_a/search HTTP/1.1");
+    assert_eq!(last.line, first.line);
+    assert!(last.body.contains("Weekdays from nine to five"));
+}
+
+#[test]
+fn rejection_keeps_provider_fields() {
+    let rejected = DispatchError::Rejected {
+        status: 422,
+        error_type: "invalid_request_error".to_owned(),
+        param: Some("input".to_owned()),
+        code: "unsupported_input".to_owned(),
+        message: "unsupported content".to_owned(),
+    };
+    let failed = FileSearchLoopError::FollowUp(RoundError::Dispatch(rejected));
+    let source = InterceptionCause::Dispatch(ResponsesMcpDispatchError::FileSearch(failed));
+    let failure = model_rejection(&InterceptionError {
+        message: source.to_string(),
+        source: Some(Box::new(source)),
+    })
+    .unwrap();
+    assert_eq!(failure.status, 422);
+    assert_eq!(failure.error_type.as_deref(), Some("invalid_request_error"));
+    assert_eq!(failure.param.as_deref(), Some("input"));
+    assert_eq!(failure.code.as_deref(), Some("unsupported_input"));
+    assert_eq!(failure.message, "unsupported content");
+    assert!(failure.not_built.is_none());
+}
+
+#[test]
+fn other_errors_keep_sdk_projection() {
+    let failed = FileSearchLoopError::FirstCall(RoundError::Dispatch(DispatchError::NotBuilt {
+        entry: "example",
+    }));
+    let source = InterceptionCause::Dispatch(ResponsesMcpDispatchError::FileSearch(failed));
+    let mut error = InterceptionError {
+        message: source.to_string(),
+        source: Some(Box::new(source)),
+    };
+    assert!(model_rejection(&error).is_none());
+    error.source = Some(Box::new(InterceptionCause::Dispatch(
+        ResponsesMcpDispatchError::FileSearch(FileSearchLoopError::ArgumentsNotObject),
+    )));
+    assert!(model_rejection(&error).is_none());
+    error.source = None;
+    assert!(model_rejection(&error).is_none());
 }
