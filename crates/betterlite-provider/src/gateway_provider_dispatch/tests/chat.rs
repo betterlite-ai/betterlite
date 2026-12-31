@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
-use tokio::runtime::Builder;
 
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
@@ -17,7 +16,7 @@ use crate::gateway_provider_dispatch::context::{DispatchContext, DispatchSetting
 use crate::gateway_provider_dispatch::error::DispatchError;
 use crate::gateway_provider_dispatch::handler::HandlerError;
 
-use super::support::{Fixture, Recorder, logging, object, redactor, secret, secret_text};
+use super::support::{Fixture, Recorder, logging, object, redactor, runtime, secret, secret_text};
 
 impl<'request> From<&'request Fixture> for DispatchContext<'request> {
     fn from(fixture: &'request Fixture) -> Self {
@@ -48,14 +47,13 @@ pub(super) fn run(
     let redactor = redactor();
     let (mut state, env) = logging(&redactor);
     let context = DispatchContext::from(fixture);
-    let runtime = Builder::new_current_thread().build().unwrap();
-    let resolved = runtime.block_on(resolve(tag, &context));
+    let resolved = runtime().block_on(resolve(tag, &context));
     let outcome = {
         let mut log = LogContext {
             state: &mut state,
             env: &env,
         };
-        resolved.map(|result| result.and_then(|call| dispatch(&call, handler, &mut log)))
+        resolved.map(|result| dispatch(&result?, handler, &mut log))
     };
     (outcome, state)
 }
@@ -272,7 +270,7 @@ fn openrouter_headers_start_with_the_referer_defaults_in_their_exact_case() {
 
 #[test]
 fn openrouter_headers_read_the_site_and_app_from_the_environment() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     fixture.set("OR_SITE_URL", "https://or.example");
     fixture.set("OR_APP_NAME", "or-app");
     assert_eq!(
