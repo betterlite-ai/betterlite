@@ -1,3 +1,5 @@
+pub mod agents;
+pub mod completion;
 pub mod failure;
 mod tests;
 
@@ -20,7 +22,9 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use self::failure::{class_failure, generic_failure, stream_failure};
+use self::agents::AgentRoute;
+use self::completion::{CompletionCall, completion_outcome};
+use self::failure::{class_failure, generic_failure, router_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
@@ -32,13 +36,18 @@ use crate::sse_data_generator::types::ItemStream;
 use crate::stream_chunks::StreamItem;
 
 const A2A_PREFIX: &str = "a2a/";
+const ACOMPLETION: &str = "acompletion";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
-struct RouterRouting {
-    route_type: &'static str,
-    views: RouterViews,
-    generic: Arc<RouterGeneric>,
+pub struct RouterRouting {
+    pub route_type: &'static str,
+    pub views: RouterViews,
+    pub generic: Arc<RouterGeneric>,
+    // Router.acompletion with the caller's key; without it acompletion goes to the generic dispatch too
+    pub completion: Option<CompletionCall>,
+    // route_a2a_agent_request's registry, gate and bridge; without them an a2a/ model is refused
+    pub agents: Option<AgentRoute>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -52,6 +61,8 @@ pub fn router_routing(
         route_type,
         views: RouterViews { handle: router },
         generic,
+        completion: None,
+        agents: None,
     })
 }
 
@@ -138,12 +149,22 @@ impl MessagesRouting for RouterRouting {
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
         }
+        let handle = logging.map(|state| LoggingHandle {
+            state,
+            correlation: Arc::default(),
+            deferred: Arc::default(),
+        });
+        // getattr(llm_router, route_type): Router.acompletion is its own method, every other call type is the generic dispatch
+        if let (ACOMPLETION, Some(completion)) = (self.route_type, &self.completion) {
+            let call =
+                completion
+                    .router
+                    .acompletion(request, handle.as_ref(), completion.caller.as_ref());
+            let answer = Box::pin(call).await.map_err(router_failure)?;
+            return completion_outcome(answer, &completion.tasks);
+        }
         let scope = AttemptScope {
-            logging: logging.map(|state| LoggingHandle {
-                state,
-                correlation: Arc::default(),
-                deferred: Arc::default(),
-            }),
+            logging: handle,
             caller: None,
         };
         let outcome = self
@@ -154,14 +175,18 @@ impl MessagesRouting for RouterRouting {
         routed(outcome)
     }
 
-    // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
+    // route_a2a_agent_request: None for any other model, so the caller's own routing goes on
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {
         let model = data.get("model").and_then(JsonValue::as_str)?;
-        model.starts_with(A2A_PREFIX).then(|| {
-            Err(class_failure(&plain_error(&format!(
-                "A2A agent routing is not built yet, so the model {model} has no agent to answer it"
-            ))))
-        })
+        if !model.starts_with(A2A_PREFIX) {
+            return None;
+        }
+        let Some(agents) = &self.agents else {
+            return Some(Err(class_failure(&plain_error(&format!(
+                "A2A agent routing has no agent registry on this route, so the model {model} has no agent to answer it"
+            )))));
+        };
+        Box::pin(agents.route(self.route_type, data)).await
     }
 }
 
