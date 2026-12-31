@@ -360,10 +360,11 @@ async fn router_session_preserves_case_variant_headers(#[case] path: &str, #[cas
     )
     .unwrap();
     let server = configured("127.0.0.1:1".parse().unwrap());
-    header_deployment(&server, upstream.address);
+    let media = "application/custom+json";
+    header_deployment(&server, upstream.address, media);
     let (status, _) = request_session(&server, path, "fresh").await;
     assert_eq!(status, StatusCode::OK);
-    assert_header_order(&upstream.finish().unwrap());
+    assert_header_order(&upstream.finish().unwrap(), media);
 }
 
 #[rstest]

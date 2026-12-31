@@ -114,10 +114,14 @@ async fn router_webrtc_preserves_case_variant_headers() {
     )
     .unwrap();
     let state = configured("127.0.0.1:1".parse().unwrap());
-    header_deployment(&state, upstream.address);
+    let media = "multipart/form-data; boundary=TestBoundary; charset=utf-8";
+    header_deployment(&state, upstream.address, media);
     let response = offer(&state, "fresh", Body::from("v=0\r\n")).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_header_order(&upstream.finish().unwrap());
+    let sent = upstream.finish().unwrap();
+    assert_header_order(&sent, media);
+    assert!(sent.body.starts_with("--TestBoundary\r\n"));
+    assert!(sent.body.ends_with("--TestBoundary--\r\n"));
 }
 
 #[tokio::test]

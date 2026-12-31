@@ -78,15 +78,17 @@ pub(crate) fn add_live(state: &ServerState, address: SocketAddr, model: &str) {
     add_deployment(state, serde_json::from_str(&params).unwrap());
 }
 
-pub(crate) fn header_deployment(state: &ServerState, address: SocketAddr) {
+pub(crate) fn header_deployment(state: &ServerState, address: SocketAddr, media: &str) {
     let params = format!(
         r#"{{
             "model":"openai/gpt-realtime",
             "api_key":"deployment-key",
             "api_base":"http://{address}",
             "extra_headers":{{
-                "x-tenant":"first",
-                "X-Tenant":"second",
+                "x-tenant":"First",
+                "X-Tenant":"Second",
+                "Content-Type":"{media}",
+                "content-type":"application/other",
                 "authorization":"additional",
                 "Authorization":"Bearer override"
             }}
@@ -95,16 +97,18 @@ pub(crate) fn header_deployment(state: &ServerState, address: SocketAddr) {
     add_deployment(state, serde_json::from_str(&params).unwrap());
 }
 
-pub(crate) fn assert_header_order(request: &Request) {
-    let headers = request.head.to_ascii_lowercase();
+pub(crate) fn assert_header_order(request: &Request, media: &str) {
     let values = |name: &str| {
-        headers
+        request
+            .head
             .lines()
-            .filter_map(|line| line.strip_prefix(name))
+            .filter_map(|line| line.split_once(": "))
+            .filter_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value))
             .collect::<Vec<_>>()
     };
-    assert_eq!(values("x-tenant: "), ["first", "second"]);
-    assert_eq!(values("authorization: "), ["bearer override", "additional"]);
+    assert_eq!(values("x-tenant"), ["First", "Second"]);
+    assert_eq!(values("authorization"), ["Bearer override", "additional"]);
+    assert_eq!(values("content-type"), [media, "application/other"]);
 }
 
 pub(crate) fn add_deployment(state: &ServerState, params: JsonObject) {
