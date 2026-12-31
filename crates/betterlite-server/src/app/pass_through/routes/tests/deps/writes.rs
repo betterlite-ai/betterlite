@@ -165,12 +165,10 @@ async fn check_access(writer: &Writer) {
             .unwrap()
             .contains(CREATED_PATH)
     );
-    assert!(
-        writer
-            .general_setting(FIELD, CallerAccess::Limited)
-            .await
-            .is_err()
-    );
+    writer
+        .general_setting(FIELD, CallerAccess::Limited)
+        .await
+        .unwrap_err();
 }
 
 #[tokio::test]

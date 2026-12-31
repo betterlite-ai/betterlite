@@ -272,9 +272,9 @@ async fn a_field_update_and_create_keep_both_fields_and_the_live_route() {
     assert_eq!(created.unwrap().status(), StatusCode::OK);
     assert_eq!(updated.unwrap().status(), StatusCode::OK);
     let row = decode_section_values(Section::GeneralSettings, &stored(&store).await).unwrap();
-    let limit = row.get("max_parallel_requests").unwrap();
+    let limit = &row["max_parallel_requests"];
     assert_eq!(limit, &JsonValue::from(7_i32));
-    assert!(row.get(FIELD).unwrap().to_string().contains(CREATED_PATH));
+    assert!(row[FIELD].to_string().contains(CREATED_PATH));
     assert!(served_live(state, CREATED_PATH));
     drained(&writer).await;
     fixture.close_async().await.unwrap();
