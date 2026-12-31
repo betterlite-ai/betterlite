@@ -5231,9 +5231,11 @@ dependencies = [
  "betterlite-server-ops",
  "betterlite-server-spend",
  "form_urlencoded",
+ "indexmap 2.14.2",
  "libfuzzer-sys",
  "serde",
  "serde_json",
+ "serde_with",
  "thiserror",
  "uuid",
 ]
