@@ -5,6 +5,7 @@ use std::time::Instant;
 use base64::engine::general_purpose::STANDARD;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -17,17 +18,21 @@ use super::super::*;
 struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
+    fn get(&self, _: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+Box::pin(async move {
         Err(OidcHttpError::Request {
             message: "the test has no OIDC transport".to_owned(),
         })
-    }
+    })
+}
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _: &str) -> Result<Option<SecretString>, AzureOidcError> {
+    fn token<'borrowed>(&'borrowed self, _: &'borrowed str) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+Box::pin(async move {
         Ok(None)
-    }
+    })
+}
 }
 
 impl OidcClock for NoOidc {

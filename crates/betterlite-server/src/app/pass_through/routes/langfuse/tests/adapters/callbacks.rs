@@ -3,6 +3,7 @@ use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use async_trait::async_trait;
 use betterlite_auth::key_context::assemble::{AssembleInput, assemble};
 use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
 use betterlite_auth::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
@@ -23,7 +24,7 @@ use betterlite_server_passthrough::langfuse_passthrough::{LoggingSettingsPort as
 use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
 use secrecy::SecretString;
-use tracing::subscriber::with_default;
+use tracing::subscriber::set_default;
 
 use super::super::super::adapters::{CallbackError, CallbackVarsAdapter, LoggingSettings};
 use super::super::super::callbacks::variables;
@@ -238,8 +239,8 @@ impl ManagerSecretReader for TeamVault {
     }
 }
 
-#[test]
-fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
+#[tokio::test]
+async fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
     let literal = "PRIVATE_KEY_NOT_IN_VAULT";
     let config = loaded(&format!(
         "litellm_settings:
@@ -256,12 +257,14 @@ fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
     let subscriber = tracing_subscriber::fmt()
         .with_writer(Arc::new(log.reopen().unwrap()))
         .finish();
-    with_default(subscriber, || {
+    let probe = {
+        let _traced = set_default(subscriber);
         let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
         assert_eq!(vars["langfuse_public_key"], "pk-blue");
         assert_eq!(vars["langfuse_secret_key"], literal);
-        assert_eq!(secrets.get_secret("PROBE").unwrap(), None);
-    });
+        secrets.get_secret("PROBE").await.unwrap()
+    };
+    assert_eq!(probe, None);
     let records = fs::read_to_string(log.path()).unwrap();
     assert!(records.contains("key=PROBE"));
     assert!(records.contains("Hashicorp Secret Manager for PROBE"));
@@ -280,8 +283,9 @@ fn unknown_callback_fields_are_named_even_for_null() {
 
 struct FailedLookup;
 
+#[async_trait]
 impl SecretPort for FailedLookup {
-    fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+    async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
         assert_eq!(name, "BLUE_KEY");
         Err(SecretLookupError::EnvironmentVariableMissing {
             name: name.to_owned(),

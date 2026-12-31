@@ -185,13 +185,17 @@ pub struct SecretAdapter {
     pub environment: Arc<BTreeMap<String, String>>,
 }
 
+#[async_trait]
 impl SecretPort for SecretAdapter {
-    fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+    async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
         if CredentialBudget::expired() {
             // The worker discards the entire expired result before the relay can resume.
             return Ok(None);
         }
-        let found = self.secrets.get_secret(&self.environment, name, None)?;
+        let found = self
+            .secrets
+            .get_secret(&self.environment, name, None)
+            .await?;
         Ok(found.map(|value| match value {
             SecretValue::Text(text) => text.expose_secret().to_owned(),
             // get_secret turns an environment "true" or "false" into a Python bool, which the Basic header f-string prints capitalized

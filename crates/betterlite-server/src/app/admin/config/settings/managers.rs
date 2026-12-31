@@ -14,7 +14,7 @@ use betterlite_secret_managers::{
         http_transport::{
             ExchangeFuture, HttpError, HttpExchange, HttpRequest, HttpResponse, TlsVerification,
         },
-        protocols::SyncSecretReader,
+        protocols::ManagerSecretReader,
         reqwest_exchange::ReqwestExchange,
         settings::SecretManagerSettings,
         vault_http::VaultHttpTransport,
@@ -102,10 +102,10 @@ type ManagerPorts = (SecretManagerClient, Arc<dyn StoredKeyWriter>);
 
 fn manager_ports<Manager, Failure>(
     created: Result<Manager, Failure>,
-    reader: fn(Arc<dyn SyncSecretReader>) -> SecretManagerClient,
+    reader: fn(Arc<dyn ManagerSecretReader>) -> SecretManagerClient,
 ) -> Result<ManagerPorts, SecretManagerInitError>
 where
-    Manager: SyncSecretReader + StoredKeyWriter + 'static,
+    Manager: ManagerSecretReader + StoredKeyWriter + 'static,
     Failure: Display,
 {
     let manager = created.map_err(|error| SecretManagerInitError {

@@ -24,6 +24,7 @@ use betterlite_openai::files::records::FileDeleted;
 use lru::LruCache;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::error::Error;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use tokio::{runtime::Handle, task::JoinSet};
 
@@ -189,11 +190,16 @@ impl Sources<'_> {
 }
 
 impl SecretResolver for Sources<'_> {
-    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
-        let shared = &self.server.shared;
-        let lookup = &shared.live_secrets.lookup;
-        let result = lookup.get_secret_str(&shared.environment, reference, None);
-        result.ok().flatten()
+    fn get_secret_str<'borrowed>(
+        &'borrowed self,
+        reference: &'borrowed str,
+    ) -> Pin<Box<dyn Future<Output = Option<SecretString>> + Send + 'borrowed>> {
+        Box::pin(async move {
+            let shared = &self.server.shared;
+            let lookup = &shared.live_secrets.lookup;
+            let result = lookup.get_secret_str(&shared.environment, reference, None);
+            result.await.ok().flatten()
+        })
     }
 }
 

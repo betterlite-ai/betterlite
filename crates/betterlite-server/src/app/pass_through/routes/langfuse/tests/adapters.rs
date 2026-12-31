@@ -141,19 +141,21 @@ fn secret_adapter() -> SecretAdapter {
 #[case::python_bool("LANGFUSE_SECRET_KEY", Some("True"))]
 #[case::false_value("DISABLED", Some("False"))]
 #[case::missing("LANGFUSE_HOST", None)]
-fn secret_adapter_reads_the_value_the_basic_header_prints(
+#[tokio::test]
+async fn secret_adapter_reads_the_value_the_basic_header_prints(
     #[case] name: &str,
     #[case] expected: Option<&str>,
 ) {
-    let found = secret_adapter().get_secret(name).unwrap();
+    let found = secret_adapter().get_secret(name).await.unwrap();
 
     assert_eq!(found.as_deref(), expected);
 }
 
-#[test]
-fn secret_adapter_keeps_the_lookup_error() {
+#[tokio::test]
+async fn secret_adapter_keeps_the_lookup_error() {
     let failure = secret_adapter()
         .get_secret("oidc/circleci/langfuse")
+        .await
         .unwrap_err();
 
     assert!(matches!(failure, SecretLookupError::CircleCiTokenMissing));
@@ -185,11 +187,11 @@ fn install_manager(lookup: &SecretLookup, reader: Arc<dyn ManagerSecretReader>) 
     *lookup.manager.write().unwrap() = Some(Arc::new(manager));
 }
 
-#[test]
-fn configured_manager_precedes_the_environment() {
+#[tokio::test]
+async fn configured_manager_precedes_the_environment() {
     let adapter = secret_adapter();
     install_manager(&adapter.secrets, Arc::new(Vault("LANGFUSE_PUBLIC_KEY")));
-    let value = adapter.get_secret("LANGFUSE_PUBLIC_KEY").unwrap();
+    let value = adapter.get_secret("LANGFUSE_PUBLIC_KEY").await.unwrap();
     assert_eq!(value.as_deref(), Some("pk-managed"));
 }
 

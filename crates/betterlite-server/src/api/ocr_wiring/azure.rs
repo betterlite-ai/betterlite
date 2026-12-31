@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -84,9 +85,9 @@ pub(super) struct Provider {
 
 impl CallableTokenProvider for Provider {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        match self.tokens.token(&self.scope) {
-            Ok(Some(token)) => Ok(TokenReply::Text(token)),
-            Ok(None) | Err(_) => Err(ProviderFailure {
+        match self.tokens.blocking_token(&self.scope) {
+            Some(token) => Ok(TokenReply::Text(token)),
+            None => Err(ProviderFailure {
                 class: "ClientAuthenticationError".to_owned(),
                 message: "Azure token unavailable".to_owned(),
             }),
@@ -95,14 +96,15 @@ impl CallableTokenProvider for Provider {
 }
 
 impl SecretResolver for Sources {
-    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
-        self.server
-            .shared
-            .live_secrets
-            .lookup
-            .get_secret_str(&self.environment, reference, None)
-            .ok()
-            .flatten()
+    fn get_secret_str<'borrowed>(
+        &'borrowed self,
+        reference: &'borrowed str,
+    ) -> Pin<Box<dyn Future<Output = Option<SecretString>> + Send + 'borrowed>> {
+        Box::pin(async move {
+            let lookup = &self.server.shared.live_secrets.lookup;
+            let read = lookup.get_secret_str(&self.environment, reference, None);
+            read.await.ok().flatten()
+        })
     }
 }
 

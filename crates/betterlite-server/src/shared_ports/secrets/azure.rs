@@ -31,10 +31,11 @@ use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::ports::{AzureOidcError, AzureOidcTokens};
 use secrecy::SecretString;
 use tokio::runtime::{Builder, Handle};
-use tokio::task::block_in_place;
+use tokio::task::{JoinSet, block_in_place};
 
 use crate::redis_cloud_auth::azure_http::AzureHttp;
 use crate::redis_cloud_auth::azure_runtime::{ProductionClock, ProductionHost, ThreadScheduler};
@@ -52,9 +53,9 @@ pub struct EntraTokens {
 
 impl CallableTokenProvider for EntraTokens {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        match self.tokens.token(&self.scope) {
-            Ok(Some(token)) => Ok(TokenReply::Text(token)),
-            Ok(None) | Err(_) => Err(ProviderFailure {
+        match self.tokens.blocking_token(&self.scope) {
+            Some(token) => Ok(TokenReply::Text(token)),
+            None => Err(ProviderFailure {
                 class: "ClientAuthenticationError".to_owned(),
                 message: "Azure token unavailable".to_owned(),
             }),
@@ -189,6 +190,11 @@ fn oidc_exchange(
 }
 
 impl ProductionAzureTokens {
+    // the sync read the Azure SDK's token providers make; a failure reads as no token
+    pub(crate) fn blocking_token(&self, scope: &str) -> Option<SecretString> {
+        with_runtime(|handle| self.fetch(handle, scope)).ok()?.ok()
+    }
+
     fn fetch(&self, handle: Handle, scope: &str) -> Result<SecretString, AzureProviderError> {
         let pieces = AzurePieces::build(&self.environment, handle)?;
         let grants = pieces.grants();
@@ -204,21 +210,40 @@ impl ProductionAzureTokens {
 }
 
 impl AzureOidcTokens for ProductionAzureTokens {
-    fn token(&self, scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        let fetched = with_runtime(|handle| self.fetch(handle, scope));
-        let token = match fetched {
-            Ok(Ok(token)) => token,
-            Ok(Err(error)) | Err(error) => {
-                return Err(AzureOidcError::Provider {
-                    message: error.to_string(),
-                });
-            }
+    fn token<'borrowed>(
+        &'borrowed self,
+        scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        let tokens = Self {
+            environment: self.environment.clone(),
         };
-        Ok(Some(token))
+        let owned_scope = scope.to_owned();
+        Box::pin(async move {
+            // the grants block on their transports, so the provider runs on the blocking pool over this runtime's handle
+            let handle = Handle::current();
+            let mut tasks = JoinSet::new();
+            tasks.spawn_blocking(move || tokens.fetch(handle, &owned_scope));
+            let fetched = match tasks.join_next().await {
+                Some(Ok(fetched)) => fetched,
+                Some(Err(error)) => {
+                    return Err(AzureOidcError::Provider {
+                        message: error.to_string(),
+                    });
+                }
+                None => {
+                    return Err(AzureOidcError::Provider {
+                        message: "the Azure token task did not start".to_owned(),
+                    });
+                }
+            };
+            fetched.map(Some).map_err(|error| AzureOidcError::Provider {
+                message: error.to_string(),
+            })
+        })
     }
 }
 
-// the SDK transports block, so the whole provider runs off the async threads; without a runtime it gets its own
+// the SDK transports block, so the sync provider EntraTokens hands the SDK runs off the async threads; without a runtime it gets its own
 fn with_runtime<T, W>(work: W) -> Result<T, AzureProviderError>
 where
     W: FnOnce(Handle) -> T,
