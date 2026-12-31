@@ -3,6 +3,8 @@ use super::eligibility::SyncRouteServices;
 use crate::completion_ports::errors::{EXCLUDED_IDS, RETRY_SKIPPED};
 use crate::completion_ports::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
+use betterlite_auth::resolved_key::auth::readers::team_id;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::router_weights::Group;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -33,6 +35,7 @@ pub(super) struct RouteShape<'route> {
 }
 pub(super) struct RouteInputs<'route> {
     pub(super) model: &'route str,
+    authority: Authority<'route>,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) facts: RequestFacts,
     pub(super) tags: Option<TagInputs>,
@@ -49,7 +52,7 @@ impl RouteInputs<'_> {
         RouteRequest {
             model: self.model,
             facts: &self.facts,
-            authority: Authority::default(),
+            authority: self.authority,
             environment: None,
             specific_deployment: self.shape.specific_deployment,
             affinity: self.shape.affinity,
@@ -84,6 +87,10 @@ pub(super) async fn prepared_route<'route>(
         .then(|| SyncRouteServices(Arc::clone(&adapter.config.services)));
     let mut inputs = RouteInputs {
         model: selection.0,
+        authority: Authority {
+            team_id: selection.4.and_then(team_id),
+            proxy_admin: selection.4.is_some_and(auth_is_proxy_admin),
+        },
         snapshot,
         facts,
         tags: None,
