@@ -31,7 +31,7 @@ use tokio::time::{Instant, timeout};
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::{empty_config, state_for};
 use crate::routing::automatic_router_pipeline::ServerHook;
-use crate::routing::strategy_registration::{start, start_with_classifier};
+use crate::routing::strategy_registration::{install_with_classifier, start};
 use crate::state::ServerState;
 
 const MODELS: &str = r#"[
@@ -237,7 +237,10 @@ async fn only_current_encrypted_task_goes_native(#[case] current: bool) {
             .install(router_over(&state.config, entries))
     );
     let judge = Arc::new(Judge::default());
-    start_with_classifier(&state, Arc::<Judge>::clone(&judge), None)
+    install_with_classifier(&state, Some(Arc::<Judge>::clone(&judge)))
+        .await
+        .unwrap()
+        .load_persisted()
         .await
         .unwrap();
     let input = agent_task(current);
@@ -313,7 +316,12 @@ async fn keyword_indexes_follow_tagged_instances() {
     assert!(!Arc::ptr_eq(&first, &slot(live, &refreshed[1].strategy)));
 }
 
-async fn routed_adaptive_event(state: &Arc<ServerState>) -> Arc<LoggerEvent> {
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+
+async fn routed_adaptive_event(state: &Arc<ServerState>) -> LoggingState {
     let router = state.shared.router.get().unwrap();
     let service = ServerHook {
         state,
@@ -330,7 +338,10 @@ async fn routed_adaptive_event(state: &Arc<ServerState>) -> Arc<LoggerEvent> {
         serde_json::from_str(r#"[{"role":"user","content":"How do I build a bicycle?"}]"#).unwrap();
     let mut request = Request::default();
     request.tags.push("blue".to_owned());
-    let mut kwargs = JsonMap::new();
+    let mut kwargs: JsonMap = serde_json::from_str(
+        r#"{"litellm_session_id":"session-blue","metadata":{"response_status":400}}"#,
+    )
+    .unwrap();
     let call = HookCall {
         model: "smart",
         messages: Some(&messages),
@@ -345,56 +356,150 @@ async fn routed_adaptive_event(state: &Arc<ServerState>) -> Arc<LoggerEvent> {
         .unwrap()
         .unwrap();
     assert_eq!(selected.model, "fast");
-    let Json::Object(metadata) = kwargs.shift_remove("metadata").unwrap() else {
-        panic!("no routing stamp")
-    };
-    final_event(&messages, metadata)
+    final_log(&messages, kwargs)
 }
 
-fn final_event(messages: &[Message], metadata: JsonMap) -> Arc<LoggerEvent> {
-    use crate::routing::prompt_affinity::tests::{event, payload};
+fn final_log(messages: &[Message], kwargs: JsonMap) -> LoggingState {
     use betterlite_core::api::response_id_traversal::response_id::transcode;
-    let mut log = payload();
-    log.session_id = "session-blue".to_owned();
-    log.messages = Some(transcode(messages).unwrap());
-    log.response = Some(
-        serde_json::from_str(
-            r#"{"choices":[{"message":{"content":"Start with the wheels and the frame."}}]}"#,
-        )
-        .unwrap(),
-    );
-    let mut final_call = event(log);
-    Arc::make_mut(&mut final_call).litellm_metadata = Arc::new(metadata);
-    final_call
+    use betterlite_logging::logging_state::types::Messages;
+    use betterlite_redact::secret::Redactor;
+
+    let mut init: LoggingInit = serde_json::from_str(
+        r#"{"model":"gpt-4o-mini","call_type":"acompletion","start_time":"2026-02-01T00:00:00+00:00","litellm_call_id":"adaptive","function_id":"final","stream":false}"#,
+    ).unwrap();
+    init.litellm_params = kwargs;
+    init.messages = Some(Messages::Values(transcode(messages).unwrap()));
+    let setup = CorrelationSetup {
+        context: &mut CorrelationContext::default(),
+        settings: CorrelationSettings::default(),
+    };
+    assert!(!setup.settings.request_correlation_in_logs);
+    let redactor = Redactor::new(16).unwrap();
+    let log = LoggingState::new(
+        init,
+        setup,
+        &redactor,
+        || "trace".to_owned(),
+        || Duration::ZERO,
+    )
+    .unwrap();
+    assert!(log.litellm_session_id.is_empty());
+    log
 }
 
-use betterlite_logging::callback_logger::event::LoggerEvent;
-use betterlite_logging::registry::phases::CallbackPhase;
+async fn notify_success(state: &Arc<ServerState>) {
+    use crate::state::logging_wiring::Slot;
+    use betterlite_logging::logging_success::handler::{SuccessHandler, async_success_handler};
+    use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 
-async fn notify_final(state: &Arc<ServerState>, phase: CallbackPhase) {
-    let event = routed_adaptive_event(state).await;
-    let loggers = state.shared.callbacks.read().unwrap().loggers(phase);
-    let hooks: Vec<_> = loggers
-        .iter()
-        .filter(|logger| logger.callback_name() == "AdaptiveRouterPostCallHook")
-        .collect();
-    let [hook] = hooks.as_slice() else {
-        panic!("expected exactly one adaptive callback")
+    let mut log = routed_adaptive_event(state).await;
+    let wiring = Slot::wiring(state).unwrap();
+    let handler = SuccessHandler::from(wiring.success.as_ref());
+    let response: Json = serde_json::from_str(
+        r#"{"id":"chatcmpl-adaptive","object":"chat.completion","model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"Start with the wheels and the frame."},"finish_reason":"stop"}]}"#,
+    ).unwrap();
+    let request = SuccessRequest {
+        result: SuccessResult::Chat(response),
+        start_time: None,
+        end_time: None,
+        cache_hit: Some(false),
+        prefer_async_handlers: true,
+        standard_logging_object: None,
+        guardrail_snapshot: None,
     };
-    match phase {
-        CallbackPhase::Success => hook.async_log_success_event(event).await.unwrap(),
-        CallbackPhase::Failure => hook.async_log_failure_event(event).await.unwrap(),
-        CallbackPhase::Input | CallbackPhase::Stream | CallbackPhase::Service => {
-            panic!("a final event is required")
-        }
-    }
+    async_success_handler(
+        &handler,
+        &mut log,
+        &mut CorrelationContext::default(),
+        &request,
+    )
+    .await;
+}
+
+async fn notify_failure(state: &Arc<ServerState>, status: u16, response_status: Option<u16>) {
+    use crate::proxy_logging::failure_ports::dispatch::{
+        FailureEntry, StateRun, dispatch_on_state,
+    };
+    use crate::proxy_logging::failure_ports::runtime::failure_runtime;
+    use crate::routing::automatic_router_pipeline::feedback::Feedback;
+    use betterlite_logging::logging_failure::FailureReport;
+    use betterlite_logging::logging_metadata::exception::failure_facts;
+
+    let mut runtime = failure_runtime(state).unwrap();
+    runtime
+        .listeners
+        .push(Arc::new(Feedback(Arc::clone(&state.shared.strategies))));
+    let log = routed_adaptive_event(state).await;
+    let run = StateRun {
+        runtime: Arc::new(runtime),
+        state: Arc::new(Mutex::new(log)),
+    };
+    let mut exception = failure_facts(
+        "ServiceUnavailableError",
+        "overloaded".to_owned(),
+        Some(status),
+    );
+    exception.code = Some("provider_overloaded".to_owned());
+    exception.response_status_code = response_status;
+    let report = FailureReport {
+        exception: Arc::new(exception),
+        traceback: String::new(),
+        start_time: None,
+        end_time: None,
+    };
+    dispatch_on_state(run, report, FailureEntry::Async).await;
+}
+
+fn assert_observation(state: &ServerState, status: i64) {
+    use betterlite_router::strategy_registration::registry::StrategyKey;
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    let blue = &published.adaptive.entries["smart"][1].strategy;
+    let key = StrategyKey {
+        model_name: "smart".to_owned(),
+        tags: vec!["blue".to_owned()],
+    };
+    let binding = live.observations(&key, blue).unwrap();
+    let feedback = binding.feedback.lock().unwrap();
+    let session = feedback.session_state("session-blue", "fast").unwrap();
+    assert_eq!(session.turn_count, 1);
+    assert_eq!(session.terminal_status, Some(status));
+    assert_eq!(
+        session.exhaustion_count,
+        i64::from(matches!(status, 503 | 429))
+    );
 }
 
 #[rstest]
-#[case::success(CallbackPhase::Success)]
-#[case::failure(CallbackPhase::Failure)]
+#[case::success(None, None, 200)]
+#[case::exception_with_textual_code(Some(503), None, 503)]
+#[case::response_precedes_exception(Some(503), Some(429), 429)]
 #[tokio::test]
-async fn registered_final_calls_update_only_the_selected_router(#[case] phase: CallbackPhase) {
+async fn registered_final_calls_update_only_the_selected_router(
+    #[case] exception_status: Option<u16>,
+    #[case] response_status: Option<u16>,
+    #[case] expected: i64,
+) {
+    let state = super::installed(super::ADAPTIVE).await;
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    let entries = &published.adaptive.entries["smart"];
+    let prior = entries[1].strategy.snapshot().unwrap();
+    if let Some(status) = exception_status {
+        notify_failure(&state, status, response_status).await;
+        assert_observation(&state, expected);
+    }
+    notify_success(&state).await;
+    if exception_status.is_none() {
+        assert_observation(&state, expected);
+    }
+    notify_success(&state).await;
+    assert_eq!(entries[0].strategy.snapshot().unwrap().cells, prior.cells);
+    assert_ne!(entries[1].strategy.snapshot().unwrap().cells, prior.cells);
+    assert_live_queues(&state).await;
+}
+
+async fn assert_live_queues(state: &Arc<ServerState>) {
     use crate::app::admin::models::mount_models;
     use axum::{
         Router,
@@ -406,21 +511,12 @@ async fn registered_final_calls_update_only_the_selected_router(#[case] phase: C
     use betterlite_server_ops::root_routes::ADAPTIVE_ROUTER_STATE_PATH;
     use tower::ServiceExt as _;
 
-    let state = super::installed(super::ADAPTIVE).await;
-    let live = state.shared.strategies.get().unwrap();
-    let published = live.registration.published.load_full();
-    let entries = &published.adaptive.entries["smart"];
-    let prior = entries[1].strategy.snapshot().unwrap();
-    notify_final(&state, phase).await;
-    notify_final(&state, CallbackPhase::Success).await;
-    assert_eq!(entries[0].strategy.snapshot().unwrap().cells, prior.cells);
-    assert_ne!(entries[1].strategy.snapshot().unwrap().cells, prior.cells);
     let mut request = HttpRequest::builder()
         .uri(ADAPTIVE_ROUTER_STATE_PATH)
         .body(Body::empty())
         .unwrap();
     request.extensions_mut().insert(master_caller());
-    let app = mount_models(Router::new(), &state, &DocsUrls::default());
+    let app = mount_models(Router::new(), state, &DocsUrls::default());
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), 200);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -431,6 +527,12 @@ async fn registered_final_calls_update_only_the_selected_router(#[case] phase: C
     assert_eq!(red.feedback_contexts_live, 0);
     assert_eq!(blue.feedback_contexts_live, 1);
     assert_eq!(blue.response_signal_updates_total, 1);
+    assert_eq!(red.queue.session_pending, 0);
+    assert_eq!(red.queue.state_pending, 0);
+    assert_eq!(blue.queue.session_pending, 1);
+    assert_eq!(blue.queue.max_session_seen, 1);
+    assert_eq!(blue.queue.state_pending, 1);
+    assert_eq!(blue.queue.max_state_seen, 1);
 }
 
 use betterlite_logging::logging_privacy::PrivacyContext;
@@ -440,7 +542,11 @@ use betterlite_router::semantic_router::service::{
 use std::io;
 use tokio_util::task::TaskTracker;
 
-struct QueryFailure(Mutex<Vec<String>>);
+#[derive(Default)]
+struct QueryFailure {
+    documents: Mutex<Vec<Vec<String>>>,
+    queries: Mutex<Vec<String>>,
+}
 
 impl RouteEmbedder for QueryFailure {
     type Error = io::Error;
@@ -450,7 +556,9 @@ impl RouteEmbedder for QueryFailure {
         _model: &str,
         texts: Vec<String>,
     ) -> Result<Vec<Vec<f64>>, Self::Error> {
-        Ok(vec![vec![1.0, 0.0]; texts.len()])
+        let count = texts.len();
+        self.documents.lock().unwrap().push(texts);
+        Ok(vec![vec![1.0, 0.0]; count])
     }
 
     async fn embed_query(
@@ -460,7 +568,7 @@ impl RouteEmbedder for QueryFailure {
         _raw_text: &str,
         _caller: &CallerContext,
     ) -> Result<Vec<Vec<f64>>, Self::Error> {
-        self.0.lock().unwrap().push(text);
+        self.queries.lock().unwrap().push(text);
         Err(io::Error::other("query rejected"))
     }
 }
@@ -489,7 +597,7 @@ async fn semantic_query_failure_keeps_messages_and_uses_default(
     #[case] conversation: bool,
 ) {
     use crate::routing::automatic_router_pipeline::semantic_response;
-    let provider = Arc::new(QueryFailure(Mutex::new(Vec::new())));
+    let provider = Arc::new(QueryFailure::default());
     let router = query_router(Arc::clone(&provider));
     let state = super::installed(MODELS).await;
     let live = state.shared.router.get().unwrap();
@@ -511,11 +619,12 @@ async fn semantic_query_failure_keeps_messages_and_uses_default(
         .unwrap();
     if !conversation {
         assert!(routed.is_none());
-        assert!(provider.0.lock().unwrap().is_empty());
+        assert!(provider.documents.lock().unwrap().is_empty());
+        assert!(provider.queries.lock().unwrap().is_empty());
         return;
     }
     let answer = routed.unwrap();
-    assert_eq!(*provider.0.lock().unwrap(), ["ask"]);
+    assert_eq!(*provider.queries.lock().unwrap(), ["ask"]);
     assert_eq!(answer.model, "fallback");
     assert_eq!(answer.messages, Some(rows));
     assert_eq!(answer.routing_decision, None);

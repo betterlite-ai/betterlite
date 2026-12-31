@@ -10,7 +10,6 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use crate::state::adaptive_persistence::Installed;
 use arc_swap::ArcSwap;
 use betterlite_router::adaptive_feedback::AdaptiveFeedback;
 use betterlite_router::bandit_math::sampler::QualitySampler;
@@ -27,7 +26,7 @@ use tokio_util::task::TaskTracker;
 use tracing::dispatcher;
 
 use self::catalog::CatalogError;
-use self::persistence::Persistence;
+use self::persistence::{Installed, Persistence};
 use super::automatic_router_pipeline::resources::Slots;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
 use crate::app::inference::router_calls::route_embedder::RouterRouteEmbedder;
@@ -36,20 +35,18 @@ use crate::routing::routing_value_store::wall_clock;
 use crate::server::ServerError;
 use crate::state::ServerState;
 use betterlite_router::affinity_claims::AffinityClaims;
-use betterlite_router::capability_classifier::call::CapabilityCompletion;
 use betterlite_router::llm_classifier::call::ClassifierCompletion;
 use betterlite_router::routing_value_store::{RoutingValueStore, StoreError, local_store};
 
-#[derive(Clone)]
-pub struct AdaptiveObservations {
+pub(super) struct AdaptiveObservations {
     pub feedback: Arc<Mutex<AdaptiveFeedback>>,
-    pub service: Option<Installed>,
+    pub service: Installed,
 }
 
 // the one router's strategy registries; the state is weak because Shared holds this registration
 pub struct LiveStrategies {
     pub(crate) registration: StrategyRegistration<RouterRouteEmbedder>,
-    state: Weak<ServerState>,
+    pub(super) state: Weak<ServerState>,
     runtime: Handle,
     tasks: TaskTracker,
     persistence: Persistence,
@@ -67,20 +64,20 @@ pub fn strategy_snapshot(state: &ServerState) -> Option<Arc<Registries<RouterRou
         .map(|live| live.registration.published.load_full())
 }
 
-fn live_strategies(
-    state: &Arc<ServerState>,
-    tasks: TaskTracker,
-    completion: Arc<dyn ClassifierCompletion>,
-    capability: Option<Arc<dyn CapabilityCompletion>>,
-) -> LiveStrategies {
+fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategies {
+    let classifier = Arc::new(RouterClassifier {
+        router: Arc::new(SlotClassifierRouter {
+            state: Arc::downgrade(state),
+        }),
+    });
     LiveStrategies {
         registration: StrategyRegistration {
             ports: Ports {
                 embedder: Arc::new(RouterRouteEmbedder {
                     state: Arc::downgrade(state),
                 }),
-                classifier: Some(completion),
-                capability,
+                classifier: Some(Arc::<RouterClassifier>::clone(&classifier)),
+                capability: Some(classifier),
                 clock: wall_clock(),
                 // LiteLLM's AdaptiveRouter draws from the random module, which the OS seeds
                 sampler: || QualitySampler::Beta(Box::new(make_rng::<StdRng>())),
@@ -101,24 +98,17 @@ fn live_strategies(
 
 // Publish under the reconciliation lock, then let edits join the first persistence pass.
 pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
-    let classifier = Arc::new(RouterClassifier {
-        router: Arc::new(SlotClassifierRouter {
-            state: Arc::downgrade(state),
-        }),
-    });
-    start_with_classifier(
-        state,
-        Arc::<RouterClassifier>::clone(&classifier),
-        Some(classifier),
-    )
-    .await
+    install_with_classifier(state, None)
+        .await?
+        .load_persisted()
+        .await
+        .map_err(|source| ServerError::AdaptivePersistence(Box::new(source)))
 }
 
-pub async fn start_with_classifier(
+pub async fn install_with_classifier(
     state: &Arc<ServerState>,
-    classifier: Arc<dyn ClassifierCompletion>,
-    capability: Option<Arc<dyn CapabilityCompletion>>,
-) -> Result<(), ServerError> {
+    classifier: Option<Arc<dyn ClassifierCompletion>>,
+) -> Result<Arc<LiveStrategies>, ServerError> {
     let owned = Arc::clone(state);
     let tasks = state
         .audit_sink
@@ -129,28 +119,26 @@ pub async fn start_with_classifier(
         .clone();
     let dispatch = dispatcher::get_default(Clone::clone);
     let tracker = tasks.clone();
-    let live = tasks
+    tasks
         .spawn_blocking(move || {
-            dispatcher::with_default(&dispatch, || {
-                install(&owned, tracker, classifier, capability)
-            })
+            dispatcher::with_default(&dispatch, || install(&owned, tracker, classifier))
         })
         .await
-        .map_err(CatalogError::from)??;
-    live.load_persisted()
-        .await
-        .map_err(|source| ServerError::AdaptivePersistence(Box::new(source)))
+        .map_err(CatalogError::from)?
 }
 
 fn install(
     state: &Arc<ServerState>,
     tasks: TaskTracker,
-    classifier: Arc<dyn ClassifierCompletion>,
-    capability: Option<Arc<dyn CapabilityCompletion>>,
+    classifier: Option<Arc<dyn ClassifierCompletion>>,
 ) -> Result<Arc<LiveStrategies>, ServerError> {
     let _reconcile = state.shared.model_reconcile_lock.blocking_lock();
     let router = state.shared.router.get();
-    let live = Arc::new(live_strategies(state, tasks, classifier, capability));
+    let mut strategies = live_strategies(state, tasks);
+    if classifier.is_some() {
+        strategies.registration.ports.classifier = classifier;
+    }
+    let live = Arc::new(strategies);
     let mut origin: Vec<usize> = (0..router
         .as_ref()
         .map_or(0, |installed| installed.catalog_snapshot().models.len()))

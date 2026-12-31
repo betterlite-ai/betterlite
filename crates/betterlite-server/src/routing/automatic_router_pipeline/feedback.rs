@@ -1,11 +1,14 @@
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
-use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::datadog_llm_obs::values::{as_object, as_text, mapping_field};
+use betterlite_logging::logging_failure::deployment::{
+    DeploymentFailureEvent, DeploymentFailureListener,
+};
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
@@ -23,23 +26,24 @@ use indexmap::IndexMap;
 
 use crate::routing::strategy_registration::{AdaptiveObservations, LiveStrategies};
 use crate::state::ServerState;
+use crate::state::shared::StrategiesSlot;
 
 const NAME: &str = "AdaptiveRouterPostCallHook";
 
-struct Feedback(Weak<ServerState>);
+pub(crate) struct Feedback(pub StrategiesSlot);
 
-pub(in crate::routing) fn register(state: &Arc<ServerState>) {
+pub(in crate::routing) fn register(state: &ServerState) {
     let identity = CallbackIdentity {
         class_name: NAME.to_owned(),
         attributes: IndexMap::new(),
     };
-    let sink = CallbackSink::Logger(Arc::new(Feedback(Arc::downgrade(state))));
+    let sink = CallbackSink::Logger(Arc::new(Feedback(Arc::clone(&state.shared.strategies))));
     let mut registry = state
         .shared
         .callbacks
         .write()
         .unwrap_or_else(PoisonError::into_inner);
-    let registration = registry.register(identity, sink, CallbackList::Callbacks);
+    let registration = registry.register(identity, sink, CallbackList::Success);
     tracing::debug!(?registration, "adaptive feedback registration");
 }
 
@@ -49,46 +53,67 @@ impl CallbackLogger for Feedback {
         NAME
     }
 
-    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.observe(&event, SUCCESS_STATUS).await;
-        Ok(())
+    fn reads_call_details(&self) -> bool {
+        true
     }
 
-    async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        let response =
-            event
-                .litellm_metadata
-                .get("response_status")
-                .and_then(|value| match value {
-                    Json::Number(number) => number.as_i64(),
-                    Json::Text(text) => text.parse().ok(),
-                    Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
-                });
-        let exception = event
-            .payload
-            .error_information
-            .as_ref()
-            .and_then(|error| error.error_code.as_ref()?.as_deref()?.parse().ok());
-        self.observe(&event, failure_status(response, exception))
-            .await;
+    async fn async_log_success_call(
+        &self,
+        event: Arc<LoggerEvent>,
+        call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
+        if let Some(params) = mapping_field(&call.call_details, "litellm_params") {
+            let rows = if let Some(Json::List(messages)) = &event.payload.messages {
+                messages.as_slice()
+            } else {
+                &[]
+            };
+            let response = event.payload.response.as_ref().and_then(assistant);
+            self.observe(params, rows, response, SUCCESS_STATUS).await;
+        }
         Ok(())
     }
 }
 
+#[async_trait]
+impl DeploymentFailureListener for Feedback {
+    async fn deployment_failed(&self, event: &DeploymentFailureEvent<'_>) {
+        let response = event
+            .state
+            .httpx_response
+            .as_ref()
+            .map(|http| http.status)
+            .or(event.exception.response_status_code);
+        let status = failure_status(
+            response.map(i64::from),
+            event.exception.status_code.map(i64::from),
+        );
+        let messages = event.state.messages.as_deref().unwrap_or_default();
+        self.observe(&event.state.litellm_params, messages, None, status)
+            .await;
+    }
+}
+
 impl Feedback {
-    async fn observe(&self, event: &LoggerEvent, status: i64) {
-        let Some(state) = self.0.upgrade() else {
+    async fn observe(
+        &self,
+        params: &JsonMap,
+        rows: &[Json],
+        response: Option<AssistantObservation>,
+        status: i64,
+    ) {
+        let Some(live) = self.0.get() else {
             return;
         };
-        let Some(live) = state.shared.strategies.get() else {
+        let Some((entry, binding)) = selected(live, params) else {
             return;
         };
-        let Some((entry, binding)) = selected(live, event) else {
+        let Some(state) = live.state.upgrade() else {
             return;
         };
         let now = u64::try_from(state.virtual_key_auth.clock.now().timestamp_millis())
             .unwrap_or_default();
-        let observation = observed_call(event, status);
+        let observation = observed_call(params, rows, response, status);
         let turn = {
             let mut feedback = binding
                 .feedback
@@ -107,18 +132,12 @@ impl Feedback {
 // Use the logical pick and the selected marker's tags, never the upstream model ID.
 fn selected(
     live: &LiveStrategies,
-    event: &LoggerEvent,
+    params: &JsonMap,
 ) -> Option<(Arc<AdaptiveEntry>, AdaptiveObservations)> {
-    let metadata = &event.litellm_metadata;
-    let choice = metadata.get(CHOSEN_MODEL_KEY).and_then(as_text)?;
-    let decision = mapping_field(metadata, "routing_decision").or_else(|| {
-        event
-            .payload
-            .metadata
-            .routing_decision
-            .as_ref()
-            .and_then(as_object)
-    })?;
+    let fields = mapping_field(params, "metadata")?;
+    let choice = fields.get(CHOSEN_MODEL_KEY).and_then(as_text)?;
+    let metadata = mapping_field(params, "litellm_metadata").unwrap_or(fields);
+    let decision = mapping_field(metadata, "routing_decision")?;
     if as_text(decision.get("routed_model")?)? != choice {
         return None;
     }
@@ -144,34 +163,30 @@ fn selected(
     ))
 }
 
-fn observed_call(event: &LoggerEvent, status: i64) -> CallObservation {
-    let payload = &event.payload;
-    let mut params = JsonMap::from([(
-        "metadata".to_owned(),
-        Json::Object((*event.litellm_metadata).clone()),
-    )]);
-    if !payload.session_id.is_empty() {
-        params.insert(
-            "litellm_session_id".to_owned(),
-            Json::Text(payload.session_id.clone()),
-        );
-    }
-    let mut messages = Vec::new();
-    if let Some(Json::List(rows)) = &payload.messages {
-        messages.extend(
-            rows.iter()
-                .filter_map(as_object)
-                .map(|row| ObservedMessage {
-                    role: row.get("role").and_then(as_text).map(str::to_owned),
-                    content: row.get("content").cloned(),
-                    is_error: row.get("is_error") == Some(&Json::Bool(true)),
-                }),
-        );
-    }
+fn observed_call(
+    params: &JsonMap,
+    rows: &[Json],
+    response: Option<AssistantObservation>,
+    status: i64,
+) -> CallObservation {
+    let messages = rows
+        .iter()
+        .filter_map(as_object)
+        .map(|row| ObservedMessage {
+            role: row.get("role").and_then(as_text).map(str::to_owned),
+            content: row.get("content").cloned(),
+            is_error: row.get("is_error") == Some(&Json::Bool(true)),
+        })
+        .collect();
+    let identity = params
+        .iter()
+        .filter(|(key, _)| matches!(key.as_str(), "litellm_session_id" | "metadata"))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     CallObservation {
-        litellm_params: Some(Json::Object(params)),
+        litellm_params: Some(Json::Object(identity)),
         messages,
-        response: payload.response.as_ref().and_then(assistant),
+        response,
         response_status: Some(status),
         exception_status: None,
     }
@@ -216,9 +231,7 @@ fn update_cells(entry: &AdaptiveEntry, deltas: &[BanditDelta]) {
 }
 
 async fn persist(binding: &AdaptiveObservations, turn: RecordedTurn) {
-    let Some(service) = &binding.service else {
-        return;
-    };
+    let service = &binding.service;
     for delta in turn.bandit_deltas {
         if delta.values.is_zero() {
             continue;

@@ -11,13 +11,53 @@ use tokio::time::timeout;
 
 use super::{AdaptiveObservations, LiveStrategies};
 use crate::app::spend::cli_writer_store;
+use crate::routing::adaptive_persistence::AdaptiveStoreError;
 use crate::routing::adaptive_persistence::PostgresAdaptiveStore;
 use crate::routing::automatic_router_pipeline::feedback;
 use crate::state::ServerState;
-use crate::state::adaptive_persistence::Installed;
+use async_trait::async_trait;
 use betterlite_router::adaptive_feedback::AdaptiveFeedback;
+use betterlite_router::adaptive_persistence::key::{SessionKey, StateKey};
+use betterlite_router::adaptive_persistence::store::{
+    AdaptiveStore, SessionValues, StateDelta, StateRow,
+};
 use betterlite_router::adaptive_selection::StateSnapshot;
 use betterlite_server_ops::root_routes::{FRESH_ROUTER, RouterLive};
+
+pub(in crate::routing) type Installed = Arc<AdaptivePersistence<QueueStore>>;
+
+// The bounded aggregators exist even without a writer. At capacity a local drain has no database work.
+pub(in crate::routing) struct QueueStore(Option<PostgresAdaptiveStore>);
+
+#[async_trait]
+impl AdaptiveStore for QueueStore {
+    type Error = AdaptiveStoreError;
+
+    async fn find_state_rows(&self, router: &str) -> Result<Vec<StateRow>, Self::Error> {
+        match &self.0 {
+            Some(store) => store.find_state_rows(router).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn increment_state(&self, key: &StateKey, delta: StateDelta) -> Result<(), Self::Error> {
+        match &self.0 {
+            Some(store) => store.increment_state(key, delta).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn upsert_session(
+        &self,
+        key: &SessionKey,
+        values: &SessionValues,
+    ) -> Result<(), Self::Error> {
+        match &self.0 {
+            Some(store) => store.upsert_session(key, values).await,
+            None => Ok(()),
+        }
+    }
+}
 
 // Startup owns the first pass before the slot is published. Later edits need at most one more pass.
 #[derive(Default)]
@@ -44,7 +84,7 @@ pub(super) struct Binding {
 
 impl LiveStrategies {
     // A replacement may have the same model and tags while the old service is still draining.
-    pub fn observations(
+    pub(in crate::routing) fn observations(
         &self,
         key: &StrategyKey,
         strategy: &Arc<AdaptiveEntry>,
@@ -60,7 +100,7 @@ impl LiveStrategies {
         }
         Some(AdaptiveObservations {
             feedback: Arc::clone(binding.feedback.as_ref()?),
-            service: binding.service.clone(),
+            service: Arc::clone(binding.service.as_ref()?),
         })
     }
 
@@ -79,9 +119,7 @@ impl LiveStrategies {
                 };
                 let mut live = FRESH_ROUTER;
                 if let Some(source) = self.observations(&key, &entry.strategy) {
-                    if let Some(service) = source.service {
-                        live.queue = service.queue_size().await;
-                    }
+                    live.queue = source.service.queue_size().await;
                     let feedback = source
                         .feedback
                         .lock()
@@ -191,9 +229,11 @@ impl LiveStrategies {
         let Some(parts) = strategy.persistence_parts(sampler) else {
             return Ok(());
         };
-        let service = if let Some(store) = cli_writer_store(state) {
-            let adapter = Arc::new(PostgresAdaptiveStore { store });
-            let installed = Arc::new(AdaptivePersistence::new(adapter, parts)?);
+        let writer = cli_writer_store(state).map(|store| PostgresAdaptiveStore { store });
+        let store = Arc::new(QueueStore(writer));
+        let backed = store.0.is_some();
+        let installed = Arc::new(AdaptivePersistence::new(store, parts)?);
+        if backed {
             // A missed initial read must leave the router able to flush subsequent observations.
             match timeout(CACHE_WRITE_FLUSH_TIMEOUT, load_applied_cells(&installed)).await {
                 Ok(cells) => strategy.adopt_cells(&cells),
@@ -202,22 +242,17 @@ impl LiveStrategies {
                 }
             }
             start(&installed);
-            Some(installed)
-        } else {
-            None
-        };
+        }
         self.persistence
             .logger
             .get_or_init(|| feedback::register(state));
         let binding = Binding {
             instance: Arc::downgrade(strategy),
             feedback: AdaptiveFeedback::new(key.model_name.clone())
-                .inspect_err(|error| {
-                    tracing::warn!(%error, "adaptive feedback unavailable");
-                })
+                .inspect_err(|error| tracing::warn!(%error, "adaptive feedback unavailable"))
                 .ok()
                 .map(|feedback| Arc::new(Mutex::new(feedback))),
-            service,
+            service: Some(installed),
         };
         self.persistence
             .entries

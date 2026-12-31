@@ -10,7 +10,7 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use betterlite_server::routing::strategy_registration::start_with_classifier;
+use betterlite_server::routing::strategy_registration::install_with_classifier;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::inputs::StartupOutputs;
 use betterlite_server::server::shared_state::shared_from_startup;
@@ -143,7 +143,10 @@ async fn setup(
         return Err(invalid("the in-memory router is already installed"));
     }
     let state = Arc::new(ServerState::new(&config, Arc::new(executor), shared));
-    start_with_classifier(&state, provider, None)
+    install_with_classifier(&state, Some(provider))
+        .await
+        .map_err(invalid)?
+        .load_persisted()
         .await
         .map_err(invalid)?;
     Ok(state)
