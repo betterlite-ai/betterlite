@@ -841,12 +841,8 @@ async fn disconnect_after_file_write_still_updates_live_config_and_registry() {
     let mut request = Box::pin(send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED));
     let limit = Duration::from_secs(10);
     timeout(limit, async {
-        loop {
+        while !file_is_cleared(&fs::read_to_string(&path).await.unwrap()) {
             assert!(request.as_mut().now_or_never().is_none());
-            let text = fs::read_to_string(&path).await.unwrap();
-            if file_is_cleared(&text) {
-                break;
-            }
         }
     })
     .await

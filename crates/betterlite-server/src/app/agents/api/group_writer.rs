@@ -76,7 +76,7 @@ impl PublicGroupConfigWriter for SettingsGroupWriter {
         append: GroupAppend,
         groups: Arc<dyn PublicGroupStore>,
     ) -> Result<Option<Vec<String>>, PortFailure> {
-        match self.submit(Some(append), Vec::new(), groups).await {
+        match submit(self, Some(append), Vec::new(), groups).await {
             Err(GroupWriteError::Duplicate) => Ok(None),
             Ok(saved) => Ok(Some(saved)),
             Err(error) => Err(PortFailure::from(error)),
@@ -88,49 +88,46 @@ impl PublicGroupConfigWriter for SettingsGroupWriter {
         groups: Vec<String>,
         running: Arc<dyn PublicGroupStore>,
     ) -> Result<Vec<String>, PortFailure> {
-        Ok(self.submit(None, groups, running).await?)
+        Ok(submit(self, None, groups, running).await?)
     }
 }
 
-impl SettingsGroupWriter {
-    async fn submit(
-        &self,
-        append: Option<GroupAppend>,
-        groups: Vec<String>,
-        running: Arc<dyn PublicGroupStore>,
-    ) -> Saved {
-        let slot = Arc::clone(&self.order.slots).try_acquire_owned()?;
-        let turn = Arc::clone(&self.order.turn).acquire_owned().await?;
-        let store = &self.shared.general_settings;
-        let loaded = store.overlay.reload_config().await?;
-        let staged = store.state.config.settings_snapshot().await;
-        let publication = Publication {
-            append,
-            groups,
-            running,
-        };
-        let tracker = &self.shared.http.tracker;
-        // The request owns all cancellable waits. Persistence keeps its slot until the task finishes.
-        let task = if store.state.database.is_some() && staged.store_model_in_db_enabled() {
-            let view = publication.refreshed_groups(&loaded.values, &staged.litellm_settings)?;
-            let writer = self.clone();
-            tracker.spawn(async move {
-                let _slot = slot;
-                writer.save_database(publication, staged, view, turn).await
+async fn submit(
+    writer: &SettingsGroupWriter,
+    append: Option<GroupAppend>,
+    groups: Vec<String>,
+    running: Arc<dyn PublicGroupStore>,
+) -> Saved {
+    let slot = Arc::clone(&writer.order.slots).try_acquire_owned()?;
+    let turn = Arc::clone(&writer.order.turn).acquire_owned().await?;
+    let store = &writer.shared.general_settings;
+    let loaded = store.overlay.reload_config().await?;
+    let staged = store.state.config.settings_snapshot().await;
+    let publication = Publication {
+        append,
+        groups,
+        running,
+    };
+    let tracker = &writer.shared.http.tracker;
+    // The request owns all cancellable waits. Persistence keeps its slot until the task finishes.
+    let task = if store.state.database.is_some() && staged.store_model_in_db_enabled() {
+        let view = publication.refreshed_groups(&loaded.values, &staged.litellm_settings)?;
+        let saver = writer.clone();
+        tracker.spawn(async move {
+            let _slot = slot;
+            saver.save_database(publication, staged, view, turn).await
+        })
+    } else {
+        let file = LockedConfig::open(staged.config_file_path, LOCK_WAIT).await?;
+        tracker.spawn(async move {
+            let _permits = (slot, turn);
+            file.edit(move |path| {
+                publication.save_file(path, resolve_includes(read_config(path)?, path)?)
             })
-        } else {
-            let file = LockedConfig::open(staged.config_file_path, LOCK_WAIT).await?;
-            tracker.spawn(async move {
-                let _permits = (slot, turn);
-                file.edit(move |path| {
-                    let values = resolve_includes(read_config(path)?, path)?;
-                    publication.save_file(path, values)
-                })
-                .await
-            })
-        };
-        task.await?
-    }
+            .await
+        })
+    };
+    task.await?
 }
 
 impl Publication {
@@ -205,7 +202,9 @@ pub(super) fn settle_groups(
 ) {
     if *live == *before {
         *live = saved;
-    } else if let Resolution::Db(value) = saved.resolution(PUBLIC_AGENT_GROUPS) {
+        return;
+    }
+    if let Resolution::Db(value) = saved.resolution(PUBLIC_AGENT_GROUPS) {
         let mut row = stored_row(live);
         row.insert(PUBLIC_AGENT_GROUPS.to_owned(), value.clone());
         live.apply_db_row(DbRow::LitellmSettings, row);

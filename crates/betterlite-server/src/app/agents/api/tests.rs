@@ -329,7 +329,9 @@ async fn call(
         .unwrap();
     let response = application.clone().oneshot(request).await.unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 65_536_usize).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000_usize)
+        .await
+        .unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 

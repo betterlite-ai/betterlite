@@ -115,10 +115,10 @@ pub(in super::super) async fn locked_row(
         return Ok(ConfigMap::new());
     };
     let text: Option<String> = row.try_get(0).map_err(failure)?;
-    match text {
-        Some(stored) => decode_section_values(SECTION, &stored),
-        None => Ok(ConfigMap::new()),
-    }
+    text.map_or_else(
+        || Ok(ConfigMap::new()),
+        |stored| decode_section_values(SECTION, &stored),
+    )
 }
 
 async fn write_row(
@@ -184,9 +184,12 @@ impl SettingsGroupWriter {
         let before = staged.litellm_settings.clone();
         let revision = self.order.next.fetch_add(1, Ordering::Relaxed);
         let bulk = publication.append.is_none();
-        if bulk {
-            self.order.show(revision, &publication, &publication.groups);
-        } else if let Some(groups) = &refreshed {
+        let shown = if bulk {
+            Some(publication.groups.as_slice())
+        } else {
+            refreshed.as_deref()
+        };
+        if let Some(groups) = shown {
             self.order.show(revision, &publication, groups);
         }
         let mut changed = false;
