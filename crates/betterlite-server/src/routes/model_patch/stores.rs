@@ -5,8 +5,10 @@ use std::future::{Future, ready};
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_core::cost::completion::lookup::CatalogLookup;
+use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableBinding as _};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::resource_repository::credential::CredentialsRepository;
+use betterlite_db::database_replica::pinned::{WriterPinnedClient, pin_writer};
+use betterlite_db::resource_repository::credential::{CredentialBinding, CredentialsRepository};
 use betterlite_db::resource_repository::table::RowWrite;
 use betterlite_db::resource_rows::credential::CredentialItem;
 use betterlite_models::decisions::Json;
@@ -14,6 +16,7 @@ use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::tiered_pricing::Scalar;
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_router::deployment_model_info::metadata::ModelMetadataSource;
 use betterlite_server_management::access_group_models::postgres::PostgresModelGrants;
 use betterlite_server_management::access_group_models::{
@@ -31,7 +34,20 @@ use betterlite_server_management::model_ptu_pricing::catalog::LoadedCatalog;
 
 // The patch policy's credential lookup: the same table the credential routes write through.
 pub(super) struct PostgresCredentials<'db> {
-    pub(super) repository: CredentialsRepository<'db>,
+    pub(super) client: PrismaClient<'db>,
+}
+
+impl PostgresCredentials<'_> {
+    // A just-created credential may still be missing from the replica when a model attaches it.
+    fn repository(&self) -> CredentialsRepository<'_> {
+        let mut client = self.client;
+        let routing = client.routing(&[CredentialBinding::NAME]);
+        if let WriterPinnedClient::Writer(pinned) = pin_writer(WriterPinnedClient::Routed(&routing))
+        {
+            client.reader = pinned.store;
+        }
+        CredentialsRepository::new(Some(client), redis_config_change_publisher(None))
+    }
 }
 
 #[async_trait]
@@ -43,15 +59,15 @@ impl CredentialStore for PostgresCredentials<'_> {
         actor: Option<&str>,
     ) -> Result<(), CredentialStoreError> {
         let name = &credential.fields.base.credential_name;
-        let existing = self
-            .repository
+        let repository = self.repository();
+        let existing = repository
             .find_by_name(name)
             .await
             .map_err(|source| CredentialStoreError::Repository { source })?;
         if existing.is_some() {
             return Err(CredentialStoreError::Duplicate);
         }
-        self.repository
+        repository
             .create(RowWrite(credential_row(credential, actor)))
             .await
             .map_err(|source| CredentialStoreError::Repository { source })?;
@@ -63,7 +79,7 @@ impl CredentialStore for PostgresCredentials<'_> {
         &self,
         credential_name: &str,
     ) -> Result<Option<CredentialItem>, CredentialStoreError> {
-        self.repository
+        self.repository()
             .find_by_name(credential_name)
             .await
             .map_err(|source| CredentialStoreError::Repository { source })
@@ -76,7 +92,7 @@ impl CredentialStore for PostgresCredentials<'_> {
         credential: &CredentialItem,
         actor: Option<&str>,
     ) -> Result<(), CredentialStoreError> {
-        self.repository
+        self.repository()
             .update_by_name(credential_name, RowWrite(credential_row(credential, actor)))
             .await
             .map_err(|source| CredentialStoreError::Repository { source })?;
@@ -86,7 +102,7 @@ impl CredentialStore for PostgresCredentials<'_> {
     #[cfg_attr(test, mutants::skip)]
     async fn delete(&self, credential_name: &str) -> Result<bool, CredentialStoreError> {
         let removed = self
-            .repository
+            .repository()
             .delete_by_name(credential_name)
             .await
             .map_err(|source| CredentialStoreError::Repository { source })?;

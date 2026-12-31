@@ -1,6 +1,6 @@
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
-use betterlite_config::types::Config;
+use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
@@ -9,6 +9,7 @@ use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
 use betterlite_models::provider_defaults_a::policies::{ModelSets, ProviderPolicies};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
@@ -18,16 +19,19 @@ use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
+use betterlite_provider::aiohttp_openai_dispatch::{DISPATCH_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::self_hosted_dispatch::runtime::{MediaClient, MediaSource};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::strategy_dispatch::accepted::accepted;
 use rand::rngs::StdRng;
+use secrecy::ExposeSecret as _;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use url::Url;
 
 use mock::mock_settings;
 use uuid::Uuid;
@@ -116,20 +120,9 @@ fn openai_defaults(config: &Config) -> OpenAiDefaults {
     let sdk = &config.sections.resource_sdk_settings;
     OpenAiDefaults {
         request_timeout: config.litellm_settings.request_timeout,
-        api_bases: [&sdk.api_base, &sdk.openai_base_url, &sdk.openai_api_base]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect(),
-        api_keys: [&sdk.api_key, &sdk.openai_key, &sdk.openai_api_key]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect(),
-        organization: sdk
-            .organization
-            .clone()
-            .or_else(|| sdk.openai_organization.clone()),
+        api_bases: sdk.api_base.iter().cloned().collect(),
+        api_keys: sdk.api_key.iter().chain(&sdk.openai_key).cloned().collect(),
+        organization: sdk.organization.clone(),
         global_drop_params: config.sections.drop_params.policy.global_drop_params,
     }
 }
@@ -192,6 +185,31 @@ fn chat_deployments(
     }
     vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);
     Ok(resolved)
+}
+
+// aiohttp shares the OpenAI base and key chain but has no organization or HTTPX Basic auth.
+fn apply_aiohttp_defaults(
+    resolved: &mut ChatDeployment,
+    deployment: &ModelDeployment,
+    defaults: &OpenAiDefaults,
+    environment: &dyn EnvironmentLookup,
+) -> Result<(), ChatSetupError> {
+    let params = &deployment.litellm_params;
+    let base = defaults
+        .base(params.api_base.clone(), environment)
+        .unwrap_or_else(|| DISPATCH_AIOHTTP_BASE.to_owned());
+    resolved.endpoint =
+        Url::parse(&complete_url(&base)).map_err(|source| ChatSetupError::AiohttpBase {
+            model_name: resolved.model_group.clone(),
+            source,
+        })?;
+    resolved.api_base = base;
+    let own = params
+        .api_key
+        .as_ref()
+        .filter(|key| !key.expose_secret().is_empty());
+    resolved.api_key = defaults.key(own.cloned(), environment);
+    Ok(())
 }
 
 fn unix_seconds() -> u64 {
