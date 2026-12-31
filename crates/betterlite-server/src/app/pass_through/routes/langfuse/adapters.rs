@@ -25,7 +25,7 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::intake::Phases;
+use super::intake::{CredentialBudget, Phases};
 use crate::app::pass_through::ports::vertex::RelayAdapter;
 use crate::key_persistence::json::decision_from;
 use crate::passthrough_route_factory::EndpointCall;
@@ -185,6 +185,10 @@ pub struct SecretAdapter {
 
 impl SecretPort for SecretAdapter {
     fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+        if CredentialBudget::expired() {
+            // The worker discards the entire expired result before the relay can resume.
+            return Ok(None);
+        }
         let found = self.secrets.get_secret(&self.environment, name, None)?;
         Ok(found.map(|value| match value {
             SecretValue::Text(text) => text.expose_secret().to_owned(),

@@ -9,9 +9,10 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, Either, select};
+use opentelemetry::Context;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, Semaphore};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -21,6 +22,33 @@ use crate::error_body::json_error;
 pub(super) struct Workers {
     pub(super) tasks: TaskTracker,
     pub(super) slots: Arc<Semaphore>,
+}
+
+// B8292 calls both secret ports synchronously in the blocking worker's request context.
+pub(super) struct CredentialBudget {
+    deadline: Instant,
+    stop: CancellationToken,
+}
+
+impl CredentialBudget {
+    fn drive(self, worker: &Phases, route: Route) -> Option<ControlFlow<Response, Route>> {
+        let stop = self.stop.clone();
+        let _scope = Context::current_with_value(self).attach();
+        worker.credentials.resume.notify_one();
+        let result =
+            Handle::current().block_on(stop.run_until_cancelled(worker.relay.drive(route)));
+        // A ready worker can win timeout_at even after the deadline if the caller was busy.
+        if Self::expired() {
+            return None;
+        }
+        result
+    }
+
+    pub(super) fn expired() -> bool {
+        Context::current()
+            .get::<Self>()
+            .is_some_and(|budget| budget.stop.is_cancelled() || Instant::now() >= budget.deadline)
+    }
 }
 
 // Only the synchronous credential work between authentication and relay needs a blocking thread.
@@ -84,13 +112,14 @@ async fn resolve(workers: Workers, phases: Arc<Phases>, route: Route) -> Respons
     }
     let stop = CancellationToken::new();
     let _cancel = stop.clone().drop_guard();
+    let now = Instant::now();
+    let deadline = now.checked_add(Duration::from_secs(4)).unwrap_or(now);
     let worker = Arc::clone(&phases);
     let work = workers.tasks.spawn_blocking(move || {
         let _slot = slot;
-        worker.credentials.resume.notify_one();
-        Handle::current().block_on(stop.run_until_cancelled(worker.relay.drive(route)))
+        CredentialBudget { deadline, stop }.drive(&worker, route)
     });
-    match timeout(Duration::from_secs(4), work).await {
+    match timeout_at(deadline, work).await {
         Ok(Ok(Some(ControlFlow::Continue(pending)))) => {
             // Only a live caller can start forwarding, even if a slow manager returns after timeout.
             phases.relay.resume.notify_one();

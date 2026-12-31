@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
@@ -238,14 +238,16 @@ impl PassThroughRoutes for CountCalls {
 
 struct SlowManager {
     runtime_thread: ThreadId,
-    started: Arc<Notify>,
+    reads: AtomicUsize,
+    started: Notify,
     resume: Mutex<Receiver<()>>,
 }
 
 impl SyncSecretReader for SlowManager {
     fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
         assert_ne!(thread::current().id(), self.runtime_thread);
-        if name == "LANGFUSE_PUBLIC_KEY" {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if matches!(name, "LANGFUSE_PUBLIC_KEY" | "pk") {
             self.started.notify_one();
             self.resume
                 .lock()
@@ -258,38 +260,79 @@ impl SyncSecretReader for SlowManager {
     }
 }
 
+fn stall_public_key(
+    ps: &mut PassThroughState,
+    forwards: Arc<AtomicUsize>,
+) -> (Arc<SlowManager>, SyncSender<()>) {
+    ps.ports.relay = Arc::new(RelayAdapter {
+        routes: Arc::new(CountCalls(forwards)),
+    });
+    let (release, resume) = sync_channel(1);
+    let manager = Arc::new(SlowManager {
+        runtime_thread: thread::current().id(),
+        reads: AtomicUsize::new(0),
+        started: Notify::new(),
+        resume: Mutex::new(resume),
+    });
+    install_manager(&ps.secrets, Arc::<SlowManager>::clone(&manager));
+    (manager, release)
+}
+
+enum Finish {
+    Timeout,
+    Disconnect,
+    BeforePoll(u64),
+}
+
+#[rstest]
+#[case::timeout(Finish::Timeout, "{}")]
+#[case::disconnect(Finish::Disconnect, "{}")]
+#[case::at_deadline(Finish::BeforePoll(1), "{}")]
+#[case::after_deadline(Finish::BeforePoll(2), "{}")]
+#[case::team(Finish::Timeout, TEAM)]
 #[tokio::test(start_paused = true)]
-async fn timed_out_manager_keeps_its_slot_until_the_read_finishes() {
+async fn timed_out_manager_keeps_its_slot_until_the_read_finishes(
+    #[case] finish: Finish,
+    #[case] principal: &'static str,
+) {
     let mut ps = state("", PROXY_TARGET, None);
     let forwards = Arc::new(AtomicUsize::new(0));
-    ps.ports.relay = Arc::new(RelayAdapter {
-        routes: Arc::new(CountCalls(Arc::clone(&forwards))),
-    });
-    let started = Arc::new(Notify::new());
-    let (release, resume) = sync_channel(1);
-    let manager = SlowManager {
-        runtime_thread: thread::current().id(),
-        started: Arc::clone(&started),
-        resume: Mutex::new(resume),
-    };
-    install_manager(&ps.secrets, Arc::new(manager));
+    let (manager, release) = stall_public_key(&mut ps, Arc::clone(&forwards));
     let tasks = TaskTracker::new();
-    let app = mounted(&ps, Arc::new(Auth("{}")), tasks.clone());
+    let app = mounted(&ps, Arc::new(Auth(principal)), tasks.clone());
     let mut pending = Box::pin(app.clone().oneshot(sdk_request()));
     assert!(pending.as_mut().now_or_never().is_none());
-    timeout(Duration::from_secs(5), started.notified())
+    timeout(Duration::from_secs(5), manager.started.notified())
         .await
         .unwrap();
     yield_now().await;
     advance(Duration::from_secs(3)).await;
     assert!(pending.as_mut().now_or_never().is_none());
-    advance(Duration::from_secs(2)).await;
-    assert_eq!(pending.await.unwrap().status(), StatusCode::GATEWAY_TIMEOUT);
+    let late = match finish {
+        Finish::Timeout => {
+            advance(Duration::from_secs(2)).await;
+            assert_eq!(pending.await.unwrap().status(), StatusCode::GATEWAY_TIMEOUT);
+            None
+        }
+        Finish::Disconnect => {
+            drop(pending);
+            None
+        }
+        Finish::BeforePoll(seconds) => {
+            advance(Duration::from_secs(seconds)).await;
+            Some(pending)
+        }
+    };
     let busy = app.oneshot(sdk_request()).await.unwrap();
     assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
     release.send(()).unwrap();
     tasks.close();
     timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+    if let Some(response) = late {
+        let status = response.await.unwrap().status();
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    }
+    assert_eq!(manager.reads.load(Ordering::SeqCst), 1);
     assert_eq!(forwards.load(Ordering::SeqCst), 0);
 }
 
