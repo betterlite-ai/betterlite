@@ -7,7 +7,8 @@ from betterlite._settings.vertex_config import (
 )
 from betterlite.types.secret_managers.main import KeyManagementSettings
 
-_key_management_settings: KeyManagementSettings = KeyManagementSettings()
+# None turns the manager off, as LiteLLM's _should_read_secret_from_secret_manager reads it
+_key_management_settings: KeyManagementSettings | None = KeyManagementSettings()
 # ast-grep-ignore: no-long-names
 _async_client_cleanup_registered = False
 adapters: list[JsonValue] = []
