@@ -5,6 +5,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::request_root_paths::Settings as RootPathSettings;
 use betterlite_models::price_lookup::PriceLookup as _;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
@@ -13,8 +14,13 @@ use tower::ServiceExt as _;
 
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::app::pass_through::routes::saas_vgw::saas_mount;
+use crate::middleware::request_root_paths::RootPaths;
+use crate::passthrough::route_registration::{
+    PassThroughEndpoint, initialize_pass_through_endpoints,
+};
 use crate::passthrough_saas_routes::deps::ProviderCredentials as _;
 use crate::routes::tests::{router, state_in};
+use crate::server::listener::RequestScheme;
 use crate::state::ServerState;
 
 const MASTER_KEY: &str = "sk-saas-master";
@@ -30,6 +36,8 @@ const VAULT_RUN: &str =
     r#"{"url": "https://example.com", "goal": "Read the account page.", "use_vault": true}"#;
 const FAL_PRICED: &str = "fal_ai/fal-ai/flux/schnell";
 const VLLM_BASE_MISSING: &str = "Provider vllm api base not found";
+const CONFIGURED_TINYFISH: &str =
+    r#"{"path": "/tinyfish", "target": "http://127.0.0.1:9/configured", "methods": ["POST"]}"#;
 
 #[derive(Deserialize)]
 struct TextDetail {
@@ -387,6 +395,29 @@ async fn deps_follow_a_reload_of_the_live_environment() {
     assert_eq!(second_key.unwrap().expose_secret(), "sk-fal-second");
 }
 
+// a reload between building the deps and reading the key must not pair the new key with the old upstream
+#[tokio::test]
+async fn one_request_reads_one_copy_of_the_environment() {
+    let state = plain();
+    let shared = PassThroughState::new(&state).unwrap();
+    let service = state.cost_service.service.as_ref().unwrap();
+    let saas = saas_mount(&shared, service);
+    set_secret(&state, "FAL_AI_QUEUE_API_BASE", "http://fal-first.example").await;
+    set_secret(&state, "FAL_AI_API_KEY", "sk-fal-first").await;
+    let deps = saas.deps().await.unwrap();
+    set_secret(&state, "FAL_AI_QUEUE_API_BASE", "http://fal-second.example").await;
+    set_secret(&state, "FAL_AI_API_KEY", "sk-fal-second").await;
+    assert_eq!(
+        deps.fal_queue_base.as_deref(),
+        Some("http://fal-first.example")
+    );
+    let key = deps.credentials.provider_key("fal_ai", None).await.unwrap();
+    assert_eq!(key.unwrap().expose_secret(), "sk-fal-first");
+    let next = saas.deps().await.unwrap();
+    let next_key = next.credentials.provider_key("fal_ai", None).await.unwrap();
+    assert_eq!(next_key.unwrap().expose_secret(), "sk-fal-second");
+}
+
 // a queue base no URL parser accepts fails the target join, so the answer shows the route read the reloaded base
 #[tokio::test]
 async fn the_fal_route_reads_the_reloaded_queue_base() {
@@ -453,6 +484,71 @@ async fn a_slashless_prefix_redirects_to_its_slash_form(
     let reply = call(app(&plain()), request(method, path)).await;
     assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(reply.location.as_deref(), Some(location));
+}
+
+// Starlette quotes the target with its safe set, so a pipe in the query goes out as %7C
+#[tokio::test]
+async fn a_slash_redirect_quotes_the_query() {
+    let reply = call(app(&plain()), request("GET", "/tinyfish?q=a|b")).await;
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(reply.location.as_deref(), Some("/tinyfish/?q=a%7Cb"));
+}
+
+#[tokio::test]
+async fn a_slash_redirect_keeps_the_tls_scheme() {
+    let mut secured = request("GET", "/tinyfish");
+    secured
+        .headers_mut()
+        .insert(header::HOST, HeaderValue::from_static("proxy.example"));
+    secured.extensions_mut().insert(RequestScheme::Https);
+    let reply = call(app(&plain()), secured).await;
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("https://proxy.example/tinyfish/")
+    );
+}
+
+#[tokio::test]
+async fn a_slash_redirect_keeps_the_root_path() {
+    let settings = RootPathSettings {
+        server_root_path: String::new(),
+        server_root_paths: vec!["/tenant".to_owned()],
+    };
+    let rooted = RootPaths::from_settings(&settings)
+        .unwrap()
+        .wrap(app(&plain()));
+    let reply = call(rooted, request("GET", "/tenant/assemblyai?speech=1")).await;
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/tenant/assemblyai/?speech=1")
+    );
+}
+
+// Starlette tries every route, a configured endpoint at the slashless path included, before it redirects
+#[tokio::test]
+async fn a_configured_slashless_endpoint_answers_before_the_redirect() {
+    let state = plain();
+    let endpoint: PassThroughEndpoint = serde_json::from_str(CONFIGURED_TINYFISH).unwrap();
+    let shared = &state.shared;
+    initialize_pass_through_endpoints(
+        &shared.config_sync.pass_through.routes,
+        &[endpoint],
+        None,
+        &shared.secrets,
+        &shared.environment,
+    )
+    .unwrap();
+    let served = call(app(&state), keyed("POST", "/tinyfish")).await;
+    assert_ne!(served.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_ne!(served.status, StatusCode::NOT_FOUND);
+    assert!(served.location.is_none());
+    let refused = call(app(&state), keyed("GET", "/tinyfish")).await;
+    assert_eq!(refused.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(refused.allow.as_deref(), Some("POST"));
+    let below = call(app(&state), request("GET", "/fal_ai")).await;
+    assert_eq!(below.status, StatusCode::TEMPORARY_REDIRECT);
 }
 
 #[tokio::test]

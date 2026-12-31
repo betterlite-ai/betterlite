@@ -5,21 +5,25 @@ mod tests;
 use std::sync::{Arc, PoisonError};
 
 use axum::Router;
-use axum::extract::{MatchedPath, Path, Request, State};
+use axum::extract::{MatchedPath, OriginalUri, Path, Request, State};
 use axum::http::header::{ALLOW, LOCATION};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::{MethodFilter, any, on};
+use axum::routing::{MethodFilter, on};
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::passthrough_request_policies::Settings as PassThroughTimeoutSettings;
 use betterlite_config::sections::tinyfish_route::Raw as TinyfishRouteRaw;
 use betterlite_config::sections::{Section as _, Sections};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::deps::runtime::ServicePrices;
 use super::deps::{PassThroughState, RequestRoutes};
 use crate::api::vector_file_routes::failure::detail_response;
+use crate::app::pass_through::configured_route;
 use crate::cost_service::CostService;
+use crate::docs_routes::redirect_location;
 use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_saas_routes::assembly::assembly_ai_route;
 use crate::passthrough_saas_routes::deps::SaasRouteDeps;
@@ -27,6 +31,8 @@ use crate::passthrough_saas_routes::fal::fal_ai_route;
 use crate::passthrough_saas_routes::tinyfish::tinyfish_route;
 use crate::request_host::RequestHost;
 use crate::saml_entrypoints::error::internal_error;
+use crate::server::listener::RequestScheme;
+use crate::state::ServerState;
 
 type MountState = State<Arc<SaasMount>>;
 
@@ -38,21 +44,29 @@ const ROOTS: [&str; 4] = ["/fal_ai/", "/assemblyai/", "/eu.assemblyai/", TINYFIS
 // what stays fixed for the mount; the values LiteLLM reads with os.getenv on every call are read per request
 struct SaasMount {
     routes: Arc<RequestRoutes>,
-    credentials: Arc<SharedEndpointRouter>,
+    credentials: SharedEndpointRouter,
     prices: Arc<ServicePrices>,
     passthrough_timeout: PassThroughTimeoutSettings,
 }
 
 impl SaasMount {
-    // the key lookup reads this same live map, so a reload moves the queue base and the key together
+    // LiteLLM reads the queue base and the key fallback in one synchronous call, so both read one copy of the live map
     async fn deps(&self) -> Result<Arc<SaasRouteDeps>, ConfigError> {
-        let environment = self.credentials.secrets.environment.lock().await;
-        let fal_queue_base = Sections::fal_queue_settings(&*environment).1;
-        let tinyfish = TinyfishRouteRaw::default().convert(&*environment)?;
-        drop(environment);
+        let live = &self.credentials.secrets;
+        let environment = live.environment.lock().await.clone();
+        let fal_queue_base = Sections::fal_queue_settings(&environment).1;
+        let tinyfish = TinyfishRouteRaw::default().convert(&environment)?;
+        let snapshot = LiveSecrets {
+            lookup: Arc::clone(&live.lookup),
+            environment: Arc::new(AsyncMutex::new(environment)),
+        };
+        let credentials = SharedEndpointRouter {
+            router: Arc::clone(&self.credentials.router),
+            secrets: snapshot,
+        };
         Ok(Arc::new(SaasRouteDeps {
             routes: Arc::<RequestRoutes>::clone(&self.routes),
-            credentials: Arc::<SharedEndpointRouter>::clone(&self.credentials),
+            credentials: Arc::new(credentials),
             prices: Arc::<ServicePrices>::clone(&self.prices),
             fal_queue_base,
             tinyfish_route: tinyfish,
@@ -87,10 +101,10 @@ fn saas_mount(ps: &PassThroughState, service: &Arc<CostService<ProviderFormulas>
         .clone();
     SaasMount {
         routes: Arc::<RequestRoutes>::clone(&ps.routes),
-        credentials: Arc::new(SharedEndpointRouter {
+        credentials: SharedEndpointRouter {
             router: credentials,
             secrets,
-        }),
+        },
         prices: Arc::new(ServicePrices(Arc::clone(service))),
         passthrough_timeout: ps.config.sections.passthrough_request_policies,
     }
@@ -131,27 +145,22 @@ fn saas_routes(saas: Arc<SaasMount>) -> Router {
         .route(TINYFISH_ROOT, tinyfish.clone())
         .route("/tinyfish/{*endpoint}", tinyfish)
         .with_state(saas)
-        .merge(slash_redirects())
-}
-
-fn slash_redirects() -> Router {
-    let mut slashless = Router::new();
-    for root in ROOTS {
-        let redirect = any(|request: Request| async move { slash_redirect(&request) });
-        slashless = slashless.route(root.trim_end_matches('/'), redirect);
-    }
-    slashless
 }
 
 // the auth stage calls this first: Starlette picks the route, its redirect or its 405 before any dependency runs
 pub(crate) fn method_error(route: &str, request: &Request) -> Option<Response> {
-    let pattern = request.extensions().get::<MatchedPath>()?.as_str();
-    if ROOTS
-        .iter()
-        .any(|root| root.trim_end_matches('/') == pattern)
-    {
-        return Some(slash_redirect(request));
-    }
+    let Some(matched) = request.extensions().get::<MatchedPath>() else {
+        if !ROOTS.iter().any(|root| root.trim_end_matches('/') == route) {
+            return None;
+        }
+        // Starlette redirects only once no route, a configured endpoint at the slashless path included, matched
+        let server = request.extensions().get::<Arc<ServerState>>()?;
+        let table = &server.shared.config_sync.pass_through.routes;
+        return configured_route(table, request)
+            .is_none()
+            .then(|| slash_redirect(route, request));
+    };
+    let pattern = matched.as_str();
     let root = ROOTS.iter().find(|root| pattern.starts_with(**root))?;
     let method = request.method();
     // FastAPI adds no HEAD to these routes, unlike axum's GET
@@ -191,22 +200,40 @@ async fn dispatch(
     }
 }
 
-// Starlette's redirect_slashes answers any method once the slash form matches a route
-fn slash_redirect(request: &Request) -> Response {
-    let uri = request.uri();
-    let host = RequestHost::read(uri, request.headers());
-    let mut location = if host.authority.is_empty() {
+// Starlette builds the target from the client's URL, root path and query included, and the connection's scheme
+fn slash_redirect(route: &str, request: &Request) -> Response {
+    let routed = request.uri();
+    let original = request
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or(routed, |seen| &seen.0);
+    let root = original
+        .path()
+        .strip_suffix(routed.path())
+        .unwrap_or_default();
+    let authority = RequestHost::read(original, request.headers()).authority;
+    let scheme = match (
+        original.scheme_str(),
+        request.extensions().get::<RequestScheme>().copied(),
+    ) {
+        (Some(given), _) => given,
+        (None, Some(RequestScheme::Https)) => "https",
+        (None, Some(RequestScheme::Http) | None) => "http",
+    };
+    let mut location = if authority.is_empty() {
         String::new()
     } else {
-        format!("{}://{}", host.scheme, host.authority)
+        format!("{scheme}://{authority}")
     };
-    location.push_str(uri.path());
+    location.push_str(root);
+    location.push_str(route);
     location.push('/');
-    if let Some(query) = uri.query() {
+    if let Some(query) = original.query() {
         location.push('?');
         location.push_str(query);
     }
-    (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, location)]).into_response()
+    let quoted = redirect_location(None, &location);
+    (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, quoted)]).into_response()
 }
 
 // Starlette answers 405 with the first route whose path matched, and LiteLLM's native file and batch routes come first
