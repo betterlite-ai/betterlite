@@ -5,6 +5,7 @@ use std::future::ready;
 use std::ptr;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -12,11 +13,13 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
+use betterlite_mcp::access::{AccessError, AccessReadError};
 use betterlite_mcp::faults::list_outcomes::AggregateToolListing;
+use betterlite_mcp::ui_session::UiSessionError;
 use betterlite_prompts::arguments::json::Json;
 use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
 use betterlite_server_mcp::mcp::catalog_views::ports::{
-    CatalogClock as _, CatalogConnections as _, CatalogHealth as _, ToolLister as _,
+    CatalogClock as _, CatalogConnections, CatalogHealth as _, ToolLister as _,
 };
 use chrono::Local;
 use rstest::rstest;
@@ -214,6 +217,30 @@ async fn check_reachability(mcp: &McpState) {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+struct FailedAccess;
+
+#[async_trait]
+impl CatalogConnections for FailedAccess {
+    async fn reachable_server_ids(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<BTreeSet<String>, AccessError> {
+        Err(AccessError::Read(AccessReadError::Failed(
+            "offline".to_owned(),
+        )))
+    }
+}
+
+#[tokio::test]
+async fn connection_port_retains_the_original_access_failure() {
+    let connections: &dyn CatalogConnections<UiSessionError> = &FailedAccess;
+    let key = master_caller().principal.source_key.0.unwrap();
+    let error = connections.reachable_server_ids(&key).await.unwrap_err();
+    assert!(
+        matches!(error, UiSessionError::Access(AccessError::Read(AccessReadError::Failed(reason))) if reason == "offline")
     );
 }
 

@@ -14,10 +14,9 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
-use betterlite_mcp::access::{AccessError, AccessReadError};
 use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::server_health::{batches::HealthBatches as _, check::ServerHealthChecks as _};
-use betterlite_mcp::ui_session::ContextServers as _;
+use betterlite_mcp::ui_session::{ContextServers as _, UiSessionError};
 use betterlite_server_management::resource_delegation::GrantReads;
 use betterlite_server_management::resource_delegation::team_read::{
     TeamReadError, team_allowed_server_ids,
@@ -71,11 +70,11 @@ impl CatalogTeams for Teams {
 }
 
 #[async_trait]
-impl CatalogConnections for Callers {
+impl CatalogConnections<UiSessionError> for Callers {
     async fn reachable_server_ids(
         &self,
         auth: &UserAPIKeyAuth,
-    ) -> Result<BTreeSet<String>, AccessError> {
+    ) -> Result<BTreeSet<String>, UiSessionError> {
         let human = AdmittedUserReload {
             users: self.users.clone(),
             team_limits: self.sources.as_ref().clone(),
@@ -83,9 +82,7 @@ impl CatalogConnections for Callers {
         let Some(admitted) = admitted_user_context(auth, &human).await else {
             return Ok(BTreeSet::new());
         };
-        let ids = Box::pin(self.sources.allowed_servers(&admitted))
-            .await
-            .map_err(|error| AccessReadError::Failed(error.to_string()))?;
+        let ids = Box::pin(self.sources.allowed_servers(&admitted)).await?;
         Ok(ids.into_iter().collect())
     }
 }

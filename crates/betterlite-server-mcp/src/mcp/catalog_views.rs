@@ -14,11 +14,11 @@ use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_config::sections::mcp_management_mode::ManagementMode;
 use betterlite_db::managed_resource_rows::mcp::McpStatus;
 use betterlite_db::mcp::table_access::types::McpTableError;
-use betterlite_mcp::access::AccessError;
 use betterlite_mcp::registry::resolution::{AuthorizeError, ResolveError, ServerAccessCheck};
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
+use betterlite_mcp::ui_session::UiSessionError;
 use betterlite_server_management::resource_delegation::team_read::TeamReadError;
 use serde::Serialize;
 use thiserror::Error;
@@ -58,7 +58,7 @@ where
     pub teams: Arc<dyn ports::CatalogTeams>,
     pub access: Arc<Access>,
     pub sources: Arc<Sources>,
-    pub connections: Arc<dyn ports::CatalogConnections>,
+    pub connections: Arc<dyn ports::CatalogConnections<UiSessionError>>,
     pub tools: Arc<dyn ports::ToolLister<Error = ToolsFailure>>,
     pub mode: ManagementMode,
     pub enable_mcp_registry: bool,
@@ -105,8 +105,8 @@ where
     Redaction(#[from] CredentialViewError),
     #[error(transparent)]
     Registry(#[from] MutationError),
-    #[error(transparent)]
-    Connections(#[from] AccessError),
+    #[error("the connected MCP servers could not be listed")]
+    Connections(#[from] UiSessionError),
     #[error(transparent)]
     DefaultAuth(#[from] AuthError),
 }
