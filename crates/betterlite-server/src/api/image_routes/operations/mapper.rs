@@ -19,8 +19,7 @@ use betterlite_foundry::image_generation::config::FoundryImageConfig;
 use betterlite_foundry::image_generation::flux::supported_params as flux_supported_params;
 use betterlite_foundry::image_generation::params::map_openai_params as map_flux_params;
 use betterlite_foundry::mai_images::params as mai;
-use betterlite_models::decisions::Json;
-use betterlite_models::source::CatalogStore;
+use betterlite_models::{decisions::Json, source::CatalogStore};
 use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::dashscope_image::params as dashscope;
@@ -105,7 +104,7 @@ impl<'store> RouteMapper<'store> {
             ImageGenerationConfigTag::OpenRouter(_model) => {
                 match openrouter_config(&ImageTag::Generation(tag)) {
                     Some(ImageConfig::Generation(config)) => Some(Self::OpenRouter(config)),
-                    Some(ImageConfig::Edit(_config)) | None => None,
+                    Some(ImageConfig::Edit(_)) | None => None,
                 }
             }
             ImageGenerationConfigTag::Gemini(_)
@@ -287,7 +286,9 @@ impl ImageCalls {
             }
             if SUPPORTED_OPENAI_PARAMS.contains(&name.as_str()) {
                 params.insert(name.clone(), value.clone());
-            } else if !drop && EDIT_OPTIONS.contains(&name.as_str()) {
+                continue;
+            }
+            if !drop && EDIT_OPTIONS.contains(&name.as_str()) {
                 let message = format!("Gemini edits do not support {name}");
                 return Err(error::provider_failure(400, message));
             }

@@ -12,11 +12,9 @@ use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::azure_openrouter::openrouter::{
     OpenrouterExceptionInput, map_openrouter_exception,
 };
-use betterlite_http::proxy::outbound::OutboundRequest;
-use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_http::proxy::{outbound::OutboundRequest, transport_error::TransportError};
+use betterlite_logging::{logging_pre_post::context::LogContext, logging_state::LoggingState};
 use betterlite_models::call_helpers::headers::{
     AdditionalHeaders, HeaderSource, process_response_headers,
 };
@@ -37,9 +35,8 @@ use betterlite_sdk::router_call_contract::{
 use http::HeaderMap;
 
 use super::edit::{Uploads, routed_field};
-use super::operations;
 use super::success::{ImageMetadata, dispatch_image, now_seconds};
-use super::{ImageCalls, Incoming, edit_providers, error};
+use super::{ImageCalls, Incoming, edit_providers, error, operations};
 use crate::api::responses_read_routes::processor::{ProxiedSource, ServerProcessor};
 use crate::app::inference::router_calls::router_calls;
 use crate::state::ServerState;
@@ -71,12 +68,15 @@ impl ImageCalls {
     }
 
     // The SDK adapter returns only the response. OpenRouter also needs the projected headers and typed failures.
-    pub(super) async fn edit_http<Config: BaseImageEditConfig>(
+    pub(super) async fn edit_http<Config>(
         &self,
         config: &Config,
         call: &service::ImageEditCall<'_>,
         state: &mut LoggingState,
-    ) -> Result<service::ImageEditOutcome, ImageEditHttpError<Config::Error>> {
+    ) -> Result<service::ImageEditOutcome, ImageEditHttpError<Config::Error>>
+    where
+        Config: BaseImageEditConfig,
+    {
         let source = ProxiedSource {
             client: self.executor.client.clone(),
         };

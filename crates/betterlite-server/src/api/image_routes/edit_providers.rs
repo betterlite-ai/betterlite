@@ -28,12 +28,10 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use serde::de::DeserializeOwned;
 
-use self::edit_catalog::EditCatalog;
-use self::fal::FalEdits;
-use self::hosted_vllm::HostedVllmEdits;
 use self::recraft::RecraftEdits;
 use self::stability::StabilityEdits;
 use self::{azure::AzureEdits, bedrock::BedrockEdits, bfl::BflEdits};
+use self::{edit_catalog::EditCatalog, fal::FalEdits, hosted_vllm::HostedVllmEdits};
 use self::{openai::OpenAiEdits, openrouter::OpenRouterEdits};
 use super::edit::uploaded;
 use super::operations::{answer::generated, count, seam::outbound_base, text};
@@ -227,10 +225,10 @@ pub(super) async fn edit(
     finish(answer, sdk).map(|result| (result, metadata))
 }
 
-fn chosen<Choice: DeserializeOwned>(
-    kwargs: &mut ImageParams,
-    name: &str,
-) -> Result<Option<Choice>, ImageRouteFailure> {
+fn chosen<Choice>(kwargs: &mut ImageParams, name: &str) -> Result<Option<Choice>, ImageRouteFailure>
+where
+    Choice: DeserializeOwned,
+{
     let Some(value) = kwargs.shift_remove(name) else {
         return Ok(None);
     };
