@@ -2,11 +2,11 @@ pub(super) mod executor;
 pub(super) mod projection;
 mod provider;
 mod reply;
-mod sdk;
-mod tests;
+pub(super) mod sdk;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aws_lc_rs::signature::RsaKeyPair;
 use axum::http::{Method, Uri, header::ALLOW, request::Parts};
@@ -31,12 +31,12 @@ use self::provider::Provider;
 use self::reply::Reply;
 use super::anthropic_messages_routes::errors::blocked::decision_json;
 use super::responses_read_routes::error::pre_call_failure;
-use super::vector_file_routes::failure::detail_response;
+use super::vector_file_routes::failure::{detail_response, internal_error};
 use super::vector_management_read::query::QueryError;
 use super::vector_search_routes::{Routes, registry::Stores, search_id};
 use crate::mcp::oauth_routes::body_failure;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::PreCallInput;
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation<'path> {
@@ -153,39 +153,56 @@ impl Call<'_> {
             Ok(pair) => pair,
             Err(response) => return *response,
         };
-        let route_type = RouteType::from(action);
         let input = PreCallInput {
             request: self.request,
             key: self.key,
             data,
-            route_type,
+            route_type: RouteType::from(action),
             version: self.state.version.as_deref(),
             model: None,
             skip_guardrails: false,
         };
-        let mut prepared = match self.state.step.pre_call(input).await {
+        let prepared = match self.state.step.pre_call(input).await {
             Ok(output) => output,
             Err(error) => return pre_call_failure(error),
         };
+        Box::pin(self.execute(action, prepared, source)).await
+    }
+
+    async fn execute<Source>(
+        &self,
+        action: Action,
+        mut prepared: PreCallOutput,
+        source: Source,
+    ) -> Response
+    where
+        Source: ClientSource<Client: WriteTransport>,
+    {
         let fields = match sdk::prepare(self, &prepared.data) {
             Ok(args) => args,
             Err(response) => return *response,
         };
-        let routed = self
-            .state
-            .route_store(action, self.key, &prepared.data, &fields);
-        if let Some(result) = Box::pin(routed).await {
-            return Reply::Routed(result).respond(self, route_type, &prepared);
-        }
-        let logging = Mutex::new(prepared.logging);
-        let provider = Provider {
-            server: &self.state.server,
-            source,
+        let logging = Arc::new(Mutex::new(prepared.logging));
+        let routed = self.route_store(action, &logging, &prepared.data, &fields);
+        let reply = if let Some(result) = Box::pin(routed).await {
+            Reply::Routed(result)
+        } else {
+            let provider = Provider {
+                server: &self.state.server,
+                source,
+            };
+            let arguments = match sdk::bind(self.stores, JsonValue::Object(fields)) {
+                Ok(bound) => bound,
+                Err(error) => return detail_response(400, &error.to_string()),
+            };
+            let direct = sdk::invoke(&provider, action, arguments, &logging);
+            Reply::Direct(Box::pin(direct).await)
         };
-        let direct = sdk::invoke(&provider, action, JsonValue::Object(fields), &logging);
-        let result = Box::pin(direct).await;
-        prepared.logging = logging.into_inner().unwrap_or_else(PoisonError::into_inner);
-        Reply::Direct(result).respond(self, route_type, &prepared)
+        let Some(owned) = Arc::into_inner(logging) else {
+            return internal_error();
+        };
+        prepared.logging = owned.into_inner().unwrap_or_else(PoisonError::into_inner);
+        reply.respond(self, RouteType::from(action), &prepared)
     }
 }
 

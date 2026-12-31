@@ -1,3 +1,5 @@
+mod scoped;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -10,6 +12,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
@@ -17,7 +20,7 @@ use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::{Answer, Engine, Executor};
 
 use super::blocked_model;
-use crate::api::vector_search_routes::router_port::{SEARCH, VectorStoreRouter};
+use crate::api::vector_search_routes::router_port::{SEARCH, StoreContext, VectorStoreRouter};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
@@ -67,6 +70,7 @@ pub(crate) async fn user_vector_stores(
     table.generic = Arc::new(CallerEngine {
         inner: Arc::clone(&table.generic),
         caller: Arc::new(caller.clone()),
+        logging: None,
     });
     let calls = VectorCalls {
         call_types: Arc::clone(&user.calls.call_types),
@@ -82,6 +86,7 @@ pub(crate) async fn user_vector_stores(
 struct CallerEngine {
     inner: Arc<dyn Engine>,
     caller: Arc<UserAPIKeyAuth>,
+    logging: Option<LoggingHandle>,
 }
 
 #[async_trait]
@@ -93,6 +98,9 @@ impl Engine for CallerEngine {
         blocking: bool,
     ) -> Answer {
         request.caller = Some(Arc::clone(&self.caller));
+        if let Some(logging) = &self.logging {
+            request.logging = Some(logging.clone());
+        }
         self.inner.routed(request, executor, blocking).await
     }
 
@@ -127,15 +135,23 @@ pub(crate) fn vector_store_router(state: &Arc<ServerState>) -> Arc<dyn VectorSto
 }
 
 macro_rules! vector_router_calls {
-    ($($method:ident => $route:ident),+ $(,)?) => {
+    ($($plain:ident => $kind:ident),+; $($method:ident => $route:ident),+ $(,)?) => {
         #[async_trait]
         impl VectorStoreRouter for RouterVectorStores {
-            $(async fn $method(
+            $(async fn $plain(
                 &self,
                 data: Object,
                 input: &MessagesRouteInput,
             ) -> Option<Result<Json, GenericError>> {
-                self.call(RouteType::$route, data, input).await
+                self.call(RouteType::$kind, data, input, None).await
+            })+
+            $(async fn $method(
+                &self,
+                data: Object,
+                input: &MessagesRouteInput,
+                context: StoreContext,
+            ) -> Option<Result<Json, GenericError>> {
+                self.call(RouteType::$route, data, input, Some(context)).await
             })+
         }
     };
@@ -143,7 +159,7 @@ macro_rules! vector_router_calls {
 
 vector_router_calls!(
     search => VectorStoreSearch,
-    create => VectorStoreCreate,
+    create => VectorStoreCreate;
     retrieve => VectorStoreRetrieve,
     list => VectorStoreList,
     delete => VectorStoreDelete,
@@ -172,6 +188,7 @@ impl RouterVectorStores {
         route: RouteType,
         data: Object,
         input: &MessagesRouteInput,
+        context: Option<StoreContext>,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
         let name = <&str>::from(route);
@@ -179,7 +196,9 @@ impl RouterVectorStores {
             Ok(prepared) => prepared,
             Err(error) => return Some(Err(error)),
         };
-        let result = if matches!(route, RouteType::VectorStoreCreate) {
+        let result = if let Some(scope) = context {
+            scope.call(&calls.call_types, name, args).await
+        } else if matches!(route, RouteType::VectorStoreCreate) {
             calls.create(args).await
         } else {
             Box::pin(calls.call_types.call(name, args)).await

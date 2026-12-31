@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error;
 use std::sync::Mutex;
 
 use axum::response::Response;
@@ -24,6 +25,7 @@ use super::executor::Action;
 use super::provider::Provider;
 use super::reply::Failure;
 use crate::api::vector_file_routes::failure::detail_response;
+use crate::api::vector_search_routes::registry::Stores;
 use crate::messages_call::merge_overrides;
 use crate::messages_call::steps::mock_params_disallowed;
 
@@ -59,15 +61,24 @@ pub(super) fn prepare(call: &Call<'_>, prepared: &Object) -> Result<Object, Box<
     if !direct {
         merge_overrides(&mut fields);
     }
-    if let Some(name) = call
-        .stores
-        .credentials
-        .fill_missing(&mut fields)
-        .map_err(|error| Box::new(detail_response(400, &error.to_string())))?
-    {
-        tracing::debug!(credential = %name, "unknown vector store credential");
-    }
     Ok(fields)
+}
+
+// Named credentials supply defaults only after the router has merged the deployment.
+pub(in crate::api) fn bind(
+    stores: &Stores,
+    mut arguments: JsonValue,
+) -> Result<JsonValue, impl Error> {
+    let filled = arguments
+        .as_object_mut()
+        .map(|fields| stores.credentials.fill_missing(fields))
+        .transpose();
+    filled.map(|unknown| {
+        if let Some(name) = unknown.flatten() {
+            tracing::debug!(credential = %name, "unknown vector store credential");
+        }
+        arguments
+    })
 }
 
 pub(super) async fn invoke<Source>(

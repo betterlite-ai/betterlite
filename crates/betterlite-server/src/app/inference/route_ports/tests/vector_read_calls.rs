@@ -13,7 +13,7 @@ use super::{
     JSON_HEADERS, UNUSED_BASE, live_deployment, master_caller, vector_server, vector_store_router,
 };
 use crate::api::vector_search_routes::router_port::StoreContext;
-use crate::api::video_content_remix_routes::tests::captured;
+use crate::api::vector_store_routes::tests::finish;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::plan::route_input;
@@ -51,7 +51,7 @@ async fn vector_read_call_types(
     };
     assert_eq!(body, serde_json::from_str::<Json>(answer).unwrap());
     assert_eq!(
-        captured(upstream).await.unwrap().line,
+        finish(upstream).await.unwrap().line,
         format!("{expected} HTTP/1.1")
     );
 }
@@ -85,7 +85,7 @@ async fn vector_read_logging_handle(#[case] name: &str, #[case] answer: &str) {
             .response_timing_metrics
             .contains_key("_response_ms")
     );
-    captured(upstream).await.unwrap();
+    finish(upstream).await.unwrap();
 }
 
 #[tokio::test]
@@ -121,7 +121,7 @@ async fn vector_read_stamps_hidden() {
     );
     assert!(matches!(hidden.get("_response_ms"), Some(Json::Number(_))));
     assert_eq!(hidden.get("model_id"), Some(&Json::Text("kept".to_owned())));
-    captured(upstream).await.unwrap();
+    finish(upstream).await.unwrap();
 }
 
 #[rstest]
@@ -165,13 +165,8 @@ async fn vector_read_team_model() {
     };
     let answer = router.list(data, &input, context).await.unwrap().unwrap();
     assert_eq!(answer, serde_json::from_str::<Json>(LIST).unwrap());
-    assert!(
-        captured(upstream)
-            .await
-            .unwrap()
-            .head
-            .contains("Bearer sk-team")
-    );
+    let sent = finish(upstream).await.unwrap();
+    assert!(sent.head.contains("Bearer sk-team"));
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::vector_store_http_write::error::HeaderMap;
 use betterlite_core::api::vector_store_search::error::raised_exception;
 use betterlite_error::error::details::{ResponseDetails, TimeoutDetails, TimeoutStatus};
@@ -18,6 +19,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock as _};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
@@ -41,6 +43,11 @@ pub(crate) const CREATE: &str = "avector_store_create";
 
 pub(in crate::api) type NamedExecutor = (String, Arc<dyn GenericCallExecutor>);
 
+pub(crate) struct StoreContext {
+    pub(crate) caller: Arc<UserAPIKeyAuth>,
+    pub(crate) logging: LoggingHandle,
+}
+
 // An empty router slot leaves the SDK call to the route.
 #[async_trait]
 pub(crate) trait VectorStoreRouter: Send + Sync {
@@ -58,16 +65,19 @@ pub(crate) trait VectorStoreRouter: Send + Sync {
         &self,
         data: Object,
         input: &MessagesRouteInput,
+        context: StoreContext,
     ) -> Option<Result<Json, GenericError>>;
     async fn list(
         &self,
         data: Object,
         input: &MessagesRouteInput,
+        context: StoreContext,
     ) -> Option<Result<Json, GenericError>>;
     async fn delete(
         &self,
         data: Object,
         input: &MessagesRouteInput,
+        context: StoreContext,
     ) -> Option<Result<Json, GenericError>>;
 }
 

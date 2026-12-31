@@ -60,11 +60,8 @@ vector_store_registry:
     litellm_params: {{vector_store_id: alternate, custom_llm_provider: openai, api_base: 'http://{}/registered', litellm_credential_name: defaults}}",
         deployed.address, direct.address, direct.address, direct.address,
     );
-    (
-        mounted(&source, launch).layer(Extension(master_caller())),
-        deployed,
-        direct,
-    )
+    let app = mounted(&source, launch).layer(Extension(master_caller()));
+    (app, deployed, direct)
 }
 
 fn mounted(source: &str, launch: Option<&str>) -> Router {
@@ -205,13 +202,8 @@ async fn named_credentials_fill_gaps(
     } else {
         (deployed, direct)
     };
-    assert_target(
-        used,
-        unused,
-        &format!("GET {base}/vector_stores/named"),
-        key,
-    )
-    .await;
+    let target = format!("GET {base}/vector_stores/named");
+    assert_target(used, unused, &target, key).await;
 }
 
 #[rstest]
@@ -298,20 +290,10 @@ async fn delete_follows_group_fallback() {
     let app = service.layer(Extension(allowed));
     let (_, body) = send(app, request(Method::DELETE, ITEM, ""), StatusCode::OK).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(DELETED).unwrap());
-    assert!(
-        finish(primary)
-            .await
-            .unwrap()
-            .head
-            .contains("Bearer sk-primary")
-    );
-    assert!(
-        finish(backup)
-            .await
-            .unwrap()
-            .head
-            .contains("Bearer sk-backup")
-    );
+    let primary_call = finish(primary).await.unwrap();
+    assert!(primary_call.head.contains("Bearer sk-primary"));
+    let backup_call = finish(backup).await.unwrap();
+    assert!(backup_call.head.contains("Bearer sk-backup"));
 }
 
 #[rstest]
@@ -323,18 +305,11 @@ async fn delete_follows_group_fallback() {
 async fn delete_fallback_checks_caller(#[case] key: &str) {
     let (service, primary, backup) = fallback_gateway();
     let app = service.layer(Extension(caller_through_key_stage(key)));
-    let response = app
-        .oneshot(request(Method::DELETE, ITEM, ""))
-        .await
-        .unwrap();
+    let call = request(Method::DELETE, ITEM, "");
+    let response = app.oneshot(call).await.unwrap();
     assert!(response.status().is_server_error());
-    assert!(
-        finish(primary)
-            .await
-            .unwrap()
-            .head
-            .contains("Bearer sk-primary")
-    );
+    let primary_call = finish(primary).await.unwrap();
+    assert!(primary_call.head.contains("Bearer sk-primary"));
     assert!(matches!(finish(backup).await, Err(FixtureError::NoRequest)));
 }
 
