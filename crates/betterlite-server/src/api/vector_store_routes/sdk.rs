@@ -83,16 +83,8 @@ impl Call<'_> {
 }
 
 impl Arguments {
-    pub(super) async fn invoke<Source>(
-        provider: &Provider<'_, Source>,
-        action: Action,
-        arguments: JsonValue,
-        logging: &Mutex<LoggingState>,
-    ) -> Result<Json, Failure>
-    where
-        Source: ClientSource<Client: WriteTransport>,
-    {
-        let mut args: Self = serde_path_to_error::deserialize(arguments).map_err(|error| {
+    pub(super) fn parse(arguments: JsonValue) -> Result<Self, Failure> {
+        serde_path_to_error::deserialize(arguments).map_err(|error| {
             let field = error
                 .path()
                 .iter()
@@ -105,13 +97,11 @@ impl Arguments {
                 field: field.to_owned(),
                 source: error.into_inner(),
             }
-        })?;
-        args.fill_credentials(&provider.server.shared.credentials, action)?;
-        Box::pin(args.send(provider, action, logging)).await
+        })
     }
 
-    async fn send<Source>(
-        self,
+    pub(super) async fn invoke<Source>(
+        mut self,
         provider: &Provider<'_, Source>,
         operation: Action,
         logging: &Mutex<LoggingState>,
@@ -119,6 +109,7 @@ impl Arguments {
     where
         Source: ClientSource<Client: WriteTransport>,
     {
+        self.fill_credentials(&provider.server.shared.credentials, operation)?;
         let params = WriteParams {
             api_key: self.api_key,
             api_base: self.api_base,

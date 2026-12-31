@@ -49,9 +49,10 @@ pub(in crate::api) async fn execute<Source>(
 where
     Source: ClientSource<Client: WriteTransport>,
 {
+    let args = Arguments::parse(arguments)?;
     let provider = Provider { server, source };
     let log = Mutex::new(logging);
-    Arguments::invoke(&provider, action, arguments, &log)
+    Box::pin(args.invoke(&provider, action, &log))
         .await
         .map_err(GenericError::from)
 }

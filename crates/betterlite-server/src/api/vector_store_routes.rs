@@ -192,8 +192,10 @@ impl Call<'_> {
                 server: &self.state.server,
                 source,
             };
-            let direct = Arguments::invoke(&provider, action, JsonValue::Object(fields), &logging);
-            Reply::Direct(direct.await)
+            Reply::Direct(match Arguments::parse(JsonValue::Object(fields)) {
+                Ok(args) => Box::pin(args.invoke(&provider, action, &logging)).await,
+                Err(error) => Err(error),
+            })
         };
         let Some(owned) = Arc::into_inner(logging) else {
             return internal_error();
