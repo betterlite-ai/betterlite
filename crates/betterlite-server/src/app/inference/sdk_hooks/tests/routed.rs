@@ -11,7 +11,10 @@ use betterlite_sdk::router_generic::ports::{MessagesEntry, MessagesEntryCall};
 use rstest::rstest;
 
 use super::chat::{Mode, probe};
-use super::{HOOKED, MESSAGE, Script, install, install_entry, json};
+use super::{
+    HOOKED, Json, MESSAGE, MessagesExecuteError, PreRequestHook, Script, SdkCallbackEntry, install,
+    install_entry, json,
+};
 use crate::app::inference::router_calls::router_calls;
 use crate::cache_settings_update::manager::CacheParams;
 use crate::messages_call::cached::routed::CachedMessagesEntry;
@@ -266,4 +269,55 @@ async fn stream_routed_messages() {
     assert!(body.contains("message_start") && body.contains("hooked"));
     assert_eq!(gate.gates.load(Ordering::SeqCst), 2);
     events.close().await;
+}
+
+struct Partial;
+
+#[async_trait]
+impl PreRequestHook for Partial {
+    fn callback_name(&self) -> &'static str {
+        "partial"
+    }
+
+    async fn pre_request(
+        &self,
+        _model: &str,
+        _messages: &[Json],
+        kwargs: &mut RequestMap,
+    ) -> Result<Option<RequestMap>, MessagesExecuteError> {
+        assert_eq!(
+            kwargs["litellm_params"],
+            json(r#"{"custom_llm_provider":"anthropic"}"#)
+        );
+        assert!(!kwargs.contains_key("max_tokens"));
+        Ok(Some(RequestMap::from([(
+            "stream".to_owned(),
+            Json::Bool(false),
+        )])))
+    }
+}
+
+#[tokio::test]
+async fn messages_partial_entry() {
+    let state = state_for(&empty_config());
+    let partial = SdkCallbackEntry {
+        name: "partial".to_owned(),
+        pre_request: Some(Arc::new(Partial)),
+        deployment: None,
+        search: None,
+        agentic: None,
+    };
+    state
+        .sdk_callbacks
+        .replace("partial", Some(partial))
+        .unwrap();
+    let called = deployment(false);
+    let args = ARGS.replacen('{', r#"{"system":"keep","stream":true,"#, 1);
+    let answer = walked(&state, &called, &args, false).await;
+    assert!(answered_text(answer).contains("hello"));
+    let sent = called.sent.lock().unwrap();
+    assert_eq!(sent[0]["max_tokens"], json("16"));
+    assert_eq!(sent[0]["system"], json(r#""keep""#));
+    assert_eq!(sent[0]["stream"], Json::Bool(false));
+    assert!(sent[0].contains_key("tools"));
 }

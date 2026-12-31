@@ -9,6 +9,7 @@ use std::sync::PoisonError;
 
 use super::messages::CALL_TYPE;
 use super::{SdkHooks, continuation};
+use crate::state::ServerState;
 
 // litellm.anthropic_messages' wrapper on a routed attempt, before its cache lookup: the hooks get the kwargs the router formed, and the attempt sends what they leave
 pub async fn pre_called(
@@ -34,12 +35,13 @@ pub async fn pre_called(
 
 // the wrapper's send inside its cache step, so a hit runs no exit hook: a failed send runs the failure hooks and keeps its own error, and a message runs the success hooks before the store
 pub async fn settled(
+    state: &ServerState,
     hooks: &SdkHooks,
     executor: &dyn GenericCallExecutor,
     request: GenericRequest,
 ) -> Result<GenericOutcome, GenericError> {
     let kwargs = request.args.clone();
-    match continuation::invoke(hooks, executor, request).await {
+    match continuation::invoke(state, hooks, executor, request).await {
         Err(error) => {
             failure_deployment_hook(&hooks.deployment, &kwargs, &error.class(), CALL_TYPE).await;
             Err(error)

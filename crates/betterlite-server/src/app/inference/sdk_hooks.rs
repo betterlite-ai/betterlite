@@ -1,5 +1,7 @@
 pub(crate) mod chat;
 mod continuation;
+pub(crate) mod direct;
+mod entry;
 pub mod messages;
 pub mod responses;
 pub mod routed;
@@ -19,7 +21,7 @@ use crate::state::sdk_callbacks::Slot;
 use crate::state::sdk_callbacks::error::SdkCallbackError;
 
 // One read of litellm.callbacks for a call, so a reload never changes the hooks under a running attempt
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SdkHooks {
     configured_chat: bool,
     // the list's deployment views, then the skills hook, which PROXY_HOOKS adds after the configured callbacks
@@ -31,6 +33,9 @@ pub struct SdkHooks {
 
 impl SdkHooks {
     pub fn snapshot(callbacks: &Slot, logging: &ProxyLogging) -> Result<Self, SdkCallbackError> {
+        if let Some(inherited) = direct::inherited() {
+            return Ok(inherited);
+        }
         let list = callbacks.snapshot()?;
         let mut deployment = list.deployment_hooks();
         let agentic = list.agentic_callbacks();

@@ -1,8 +1,9 @@
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::http::{StatusCode as Status, header::CONTENT_TYPE};
+use axum::http::{StatusCode as Status, Uri, header::CONTENT_TYPE};
 use axum::{Router, body::to_bytes, routing::post};
 use betterlite_context::agentic_callback::error::AgenticHookError;
 use betterlite_context::agentic_callback::{
@@ -20,9 +21,12 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::{Script, SdkHooks, install, install_entry, json};
+use super::{
+    HOOKED, MESSAGE, Script, SdkHooks, answer_text, install, install_entry, json, messages_dispatch,
+};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::router_completion;
+use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::{Slot, list::SdkCallbackEntry};
@@ -37,6 +41,7 @@ struct Fixture {
     app: Router,
     state: Arc<ServerState>,
     sent: Arc<Mutex<Vec<String>>>,
+    address: SocketAddr,
     _tasks: JoinSet<()>,
 }
 
@@ -45,10 +50,12 @@ async fn fixture(status: Status) -> Fixture {
     let address = listener.local_addr().unwrap();
     let sent = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&sent);
-    let provider = Router::new().fallback(post(move |body: String| async move {
+    let provider = Router::new().fallback(post(move |uri: Uri, body: String| async move {
         let mut calls = recorded.lock().unwrap();
         calls.push(body);
         let answer = match (status, calls.len()) {
+            (Status::OK, 1) if uri.path() == "/v1/messages" => MESSAGE,
+            (Status::OK, _) if uri.path() == "/v1/messages" => HOOKED,
             (Status::OK, 1) => FIRST,
             (Status::OK, _) => NEXT,
             _ => ERROR,
@@ -60,13 +67,14 @@ async fn fixture(status: Status) -> Fixture {
         axum::serve(listener, provider).await.unwrap();
     });
     let extra = format!(
-        "  - model_name: messages\n    litellm_params:\n      model: anthropic/claude-sonnet-4-20250514\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\n"
+        "  - model_name: messages\n    litellm_params:\n      model: anthropic/claude-sonnet-4-20250514\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\n"
     );
     let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", address, &extra).await;
     Fixture {
         app,
         state,
         sent,
+        address,
         _tasks: tasks,
     }
 }
@@ -257,10 +265,18 @@ impl AgenticCallback for Probe {
             assert_eq!(call.optional_params["max_tokens"].get(), "12");
             slot.replace("probe", None).unwrap();
         }
-        assert!(call.optional_params.keys().all(|key| !matches!(
-            key.as_str(),
-            "model" | "messages" | "stream" | "acompletion" | "deployment_id" | "temperature"
-        )));
+        assert!(
+            matches!(self.mode, Mode::Messages)
+                || call.optional_params.keys().all(|key| !matches!(
+                    key.as_str(),
+                    "model"
+                        | "messages"
+                        | "stream"
+                        | "acompletion"
+                        | "deployment_id"
+                        | "temperature"
+                ))
+        );
         if matches!(self.mode, Mode::Follow) {
             return Ok(serde_json::from_str(r#"{"run_agentic_loop":true,"request_patch":{"model":"openai/gpt-4o","messages":[{"role":"user","content":"patched"}]}}"#).unwrap());
         }
@@ -349,4 +365,31 @@ async fn chat_loop_safety_errors(#[case] mode: Mode, #[case] message: &str) {
     assert!(reply.contains(message), "{reply}");
     assert_eq!(hook.gates.load(Ordering::SeqCst), 1);
     assert_eq!(hook.successes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn messages_direct_followup() {
+    let test = fixture(Status::OK).await;
+    let callback = probe(&test.state, Mode::Messages);
+    let ask = format!(
+        r#"{{"model":"anthropic/claude-3-haiku-20240307","api_base":"http://{}","api_key":"sk-test","messages":[{{"role":"user","content":"start"}}],"max_tokens":12}}"#,
+        test.address
+    );
+    let parts = MessagesCallParts {
+        dispatch: Arc::new(messages_dispatch(&test.state)),
+        routing: None,
+        read_through: None,
+        mock: test.state.config.sections.mock_testing_params,
+        user_model: None,
+    };
+    let steps = MessagesCallSteps::new("anthropic_messages", parts);
+    let result = steps
+        .call(serde_json::from_str(&ask).unwrap(), false, None)
+        .await;
+    assert_eq!(answer_text(result), "hooked");
+    drain_tasks(&test.state).await;
+    assert_eq!(callback.gates.load(Ordering::SeqCst), 2);
+    let sent = test.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1].contains("patched"));
 }

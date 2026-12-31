@@ -9,7 +9,7 @@ use betterlite_sdk::call_setup::hooks::{
 };
 use betterlite_sdk::call_wrapper::error::plain_error;
 
-use super::SdkHooks;
+use super::{SdkHooks, direct};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::messages_call::MessagesCallError;
@@ -32,7 +32,13 @@ pub async fn settle(
     request: &RequestMap,
     sent: Result<MessagesOutcome, MessagesCallError>,
 ) -> Result<MessagesOutcome, MessagesCallError> {
-    match sent {
+    let completed = match sent {
+        Ok(outcome) if !hooks.agentic.is_empty() => {
+            direct::continued(hooks, request, outcome).await
+        }
+        other => other,
+    };
+    match completed {
         Err(error) => {
             let message = error.to_string();
             let class =
