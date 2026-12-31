@@ -11,6 +11,7 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_mcp::oauth_metadata_cache::{CacheFill, CacheKey, TTL_SECONDS};
 use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -20,7 +21,7 @@ use tower::ServiceExt as _;
 
 use crate::app::mcp::mount_public;
 use crate::routes::tests::{empty_config, router, state_for, state_over};
-use crate::shared_ports::tests::support::AgentDatabase;
+use crate::shared_ports::tests::support::{AgentDatabase, refused_port};
 
 pub(super) fn configured() -> Config {
     let mut config = empty_config();
@@ -76,6 +77,38 @@ async fn byok_wins_at_the_app_root() {
     let document = text(response).await;
     assert!(document.contains("/v1/mcp/oauth/authorize"));
     assert!(!document.contains("registration_endpoint"));
+}
+
+#[tokio::test]
+async fn passthrough_uses_shared_cache() {
+    let state = state_for(&configured());
+    let refused = refused_port();
+    let url = format!("http://{}/mcp", refused.address);
+    let servers: JsonValue = serde_json::from_str(&format!(
+        r#"{{"docs":{{"server_id":"d1","url":"{url}","transport":"http",
+        "auth_type":"true_passthrough","dcr_bridge":false}}}}"#
+    ))
+    .unwrap();
+    let registry = &state.shared.mcp_registry;
+    registry
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap();
+    let routes = mount_public(Router::new(), &state);
+    let key = CacheKey {
+        server_id: "d1".to_owned(),
+        resource_url: url.clone(),
+    };
+    let document = format!(r#"{{"resource":"{url}"}}"#);
+    let fill = CacheFill {
+        payload: Some(serde_json::from_str(&document).unwrap()),
+        ttl_seconds: TTL_SECONDS,
+    };
+    let cache = &registry.oauth_metadata;
+    assert!(cache.store(&key, cache.generation("d1"), fill, Instant::now()));
+    let reply = get(&routes, "/.well-known/oauth-protected-resource/mcp/docs").await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert_eq!(text(reply).await, document);
 }
 
 #[rstest]

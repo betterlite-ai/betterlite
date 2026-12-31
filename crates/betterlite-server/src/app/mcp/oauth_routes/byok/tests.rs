@@ -93,7 +93,7 @@ async fn consent_code_works_once() {
 }
 
 #[test]
-fn purge_reaches_the_consent_store() {
+fn purge_expires_consent_codes() {
     let store = Arc::new(AuthCodeStore::new());
     let codes = Codes(Arc::clone(&store));
     store.insert(
