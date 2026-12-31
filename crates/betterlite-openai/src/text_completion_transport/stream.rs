@@ -11,7 +11,7 @@ use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk
 use futures_util::{Stream, StreamExt as _, stream};
 
 use super::call::{SentCompletion, TextCompletionCall};
-use super::error::{ErrorSource, TextCompletionError, TextCompletionFailure};
+use super::error::{ErrorSource, EventErrorMode, TextCompletionError, TextCompletionFailure};
 use super::logging::CompletionLogger;
 use super::sdk::{ByteStream, SdkError};
 use super::stream_setup;
@@ -48,6 +48,7 @@ pub struct StreamState<E> {
     pending: VecDeque<Vec<u8>>,
     wrapper: StreamWrapper,
     phase: Phase,
+    event_errors: EventErrorMode,
     wrap: fn(PumpError) -> E,
 }
 
@@ -66,19 +67,18 @@ struct Reports {
     bytes: usize,
 }
 
-fn provider_chunk(
+fn provider_chunk<E>(
+    state: &mut StreamState<E>,
     payload: &[u8],
-    reports: Option<&mut Reports>,
 ) -> Result<ProviderChunk, PumpError> {
     let value: JsonValue = serde_json::from_slice(payload)
         .map_err(|source| PumpError::Chunk(ProviderChunkError::InvalidChunk { source }))?;
     if let JsonValue::Object(fields) = &value {
         if let Some(JsonValue::Object(error)) = fields.get("error") {
-            return Err(PumpError::Sdk(Box::new(SdkError::from_stream_fields(
-                error,
-            ))));
+            return Err(PumpError::Sdk(Box::new(state.event_errors.decode(error))));
         }
         // Capture reports before StreamWrapper strips usage for the caller.
+        let reports = state.reports.as_mut();
         if let (Some(history), Some(JsonValue::Object(usage))) = (reports, fields.get("usage")) {
             let limit = || {
                 PumpError::Sdk(Box::new(SdkError::Other {
@@ -109,7 +109,7 @@ fn wrapper_error<E>(wrap: fn(PumpError) -> E, error: WrapperError) -> E {
 // None means the payload shaped no chunk and the next one is read; Some carries the item to yield.
 fn process_payload<E>(state: &mut StreamState<E>, payload: &[u8]) -> Option<Item<E>> {
     let wrap = state.wrap;
-    let chunk = match provider_chunk(payload, state.reports.as_mut()) {
+    let chunk = match provider_chunk(state, payload) {
         Ok(chunk) => chunk,
         Err(error) => return Some(Err(wrap(error))),
     };
@@ -206,10 +206,12 @@ where
     E: Send + 'static,
 {
     let state = pump(provider, bytes, setup, wrap);
-    Box::pin(stream::unfold(state, |mut source| async move {
-        let item = next_chunk(&mut source).await?;
-        Some((item, source))
-    }))
+    Box::pin(stream::unfold(state, read_state))
+}
+
+async fn read_state<E>(mut state: StreamState<E>) -> Option<(Item<E>, StreamState<E>)> {
+    let item = next_chunk(&mut state).await?;
+    Some((item, state))
 }
 
 impl<E> StreamState<E> {
@@ -250,6 +252,7 @@ fn pump<E>(
         pending: VecDeque::new(),
         wrapper: StreamWrapper::new(provider, setup),
         phase: Phase::Reading,
+        event_errors: EventErrorMode::Sdk,
         wrap,
     }
 }
@@ -276,12 +279,14 @@ pub(crate) fn tracked_stream(
 }
 #[must_use]
 pub fn completion_stream(bytes: ByteStream, setup: StreamSetup) -> CompletionStream {
-    provider_stream(
+    let mut state = pump(
         TEXT_COMPLETION_PROVIDER,
         bytes,
         setup,
         text_completion_error,
-    )
+    );
+    state.event_errors = EventErrorMode::Gateway;
+    Box::pin(stream::unfold(state, read_state))
 }
 // handler.py wraps every iteration failure in OpenAIError, so the text path maps each pump error to ErrorSource.
 #[must_use]

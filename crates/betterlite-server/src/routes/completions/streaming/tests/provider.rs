@@ -218,17 +218,31 @@ async fn completion_error_event_fields(#[case] reported: &str, #[case] fields: &
 }
 
 #[rstest]
-#[case::symbolic(r#"{"message":"refused","code":"content_policy_violation"}"#, "400")]
+#[case::symbolic(
+    r#"{"message":"refused","code":"content_policy_violation"}"#,
+    r#""type":"invalid_request_error","param":null,"code":"400""#
+)]
 #[case::explicit(
     r#"{"message":"refused","code":"content_policy_violation","status_code":500}"#,
-    "500"
+    r#""type":"invalid_request_error","param":null,"code":"500""#
+)]
+#[case::nested_precedence(
+    r#"{"message":"refused","code":"content_policy_violation","error":{"code":"BadRequest"}}"#,
+    r#""type":null,"param":null,"code":"500""#
+)]
+#[case::responsible_ai_inner_error(
+    r#"{"message":"refused","error":{"type":"azure_policy_error","code":"BadRequest","inner_error":{"code":"ResponsibleAIPolicyViolation"}}}"#,
+    r#""type":"azure_policy_error","param":null,"code":"400""#
+)]
+#[case::responsible_ai_innererror(
+    r#"{"message":"refused","error":{"code":"BadRequest","innererror":{"code":"ResponsibleAIPolicyViolation"}}}"#,
+    r#""type":"invalid_request_error","param":null,"code":"400""#
 )]
 #[tokio::test]
-async fn azure_content_policy_event(#[case] reported: &str, #[case] status: &str) {
+async fn azure_content_policy_event(#[case] reported: &str, #[case] fields: &str) {
     let origin = Origin::Provider(ProviderOrigin::new("azure"));
     let answered = streamed(ChunkUsage::Direct(false, origin), in_band(reported)).await;
-    let fields = format!(r#""type":"invalid_request_error","param":null,"code":"{status}""#);
-    assert_terminal(answered, &terminal(&fields));
+    assert_terminal(answered, &terminal(fields));
 }
 
 // the slug dispatch resolves from the custom_llm_provider override classifies the event: OpenAI keeps the body's type and param, and amazon_nova's catch-all drops them

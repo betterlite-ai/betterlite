@@ -27,6 +27,7 @@ use super::logging::{
     base_hidden_params,
 };
 use super::sdk::{HttpClientSource, SdkArguments, SdkError, StatusError};
+use super::stream::{next_chunk, tracked_stream};
 use betterlite_http::client_kind::ClientKind;
 use support::{Answer, RecordingLogger};
 
@@ -732,6 +733,24 @@ fn message_only_stream_error(#[case] body: &str, #[case] message: &str) {
         ErrorSource::Sdk(source) if matches!(source.as_ref(), SdkError::Other { .. })
     ));
     assert!(run(chunks.next()).is_none());
+}
+
+#[test]
+fn tracked_first_error_has_no_sdk_status() {
+    let event = serde_json::from_str(r#"{"error":{"message":"refused","code":"429"}}"#).unwrap();
+    let (transport, _constructor) = support::transport(Answer::stream(vec![event]));
+    let mut request = text_request(vec![("stream", Value::Bool(true))]);
+    request.acompletion = true;
+    let exchange = begin_send(&transport, request);
+    let mut chunks = tracked_stream(&exchange.call, exchange.sent, &exchange.logger).unwrap();
+    let error = run(next_chunk(&mut chunks)).unwrap().unwrap_err();
+    assert_eq!(error.status, ErrorStatus::Missing);
+    assert_eq!(error.message, "refused");
+    assert!(matches!(
+        error.source.as_ref(),
+        ErrorSource::Sdk(source) if matches!(source.as_ref(), SdkError::Other { .. })
+    ));
+    assert!(run(next_chunk(&mut chunks)).is_none());
 }
 
 // CustomStreamWrapper reads litellm_params["model_info"]["id"] into the hidden params

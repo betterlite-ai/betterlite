@@ -144,7 +144,13 @@ pub(crate) fn stream_error_envelope(
         param: reported_text(fields.get("param")),
         code: reported_text(fields.get("code")),
         message: Some(message.clone()),
-        error: None,
+        error: fields
+            .get("error")
+            .filter(|detail| matches!(detail, Json::Object(_)))
+            .and_then(|detail| {
+                let value = serde_json::to_value(detail).ok()?;
+                serde_json::from_value(value).ok()
+            }),
     };
     let read = Some((status_code, body));
     let (status, wire) = classified(provider, model, &message, read, redactor);
@@ -262,15 +268,7 @@ fn redacted(field: WireField, redactor: &Redactor) -> WireField {
 // extract_error_from_chunk reads error.message; the dispatcher classifies on it and nothing else reads it.
 fn reported_message(reported: &Json) -> String {
     match reported {
-        Json::Object(fields) => fields
-            .get("message")
-            .and_then(|message| match message {
-                Json::Text(text) => Some(text.clone()),
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-                    None
-                }
-            })
-            .unwrap_or_default(),
+        Json::Object(fields) => reported_text(fields.get("message")).unwrap_or_default(),
         Json::Text(text) => text.clone(),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => {
             serde_json::to_string(reported).unwrap_or_default()

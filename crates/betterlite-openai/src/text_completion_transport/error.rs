@@ -10,13 +10,22 @@ use crate::fireworks_ai_text_completion::FireworksCompletionError;
 use crate::text_completion_policy::prompt::PromptError;
 use crate::together_ai_completion::TogetherCompletionError;
 
-impl SdkError {
-    pub(super) fn from_stream_fields(fields: &JsonObject) -> Self {
+#[derive(Clone, Copy)]
+pub(super) enum EventErrorMode {
+    Sdk,
+    Gateway,
+}
+
+impl EventErrorMode {
+    pub(super) fn decode(self, fields: &JsonObject) -> SdkError {
         let text = |name| fields.get(name).and_then(JsonValue::as_str);
         let message = text("message")
             .filter(|value| !value.is_empty())
             .unwrap_or("text completion stream failed")
             .to_owned();
+        if matches!(self, Self::Sdk) {
+            return SdkError::Other { message };
+        }
         let status = ["status_code", "code"]
             .into_iter()
             .find_map(|name| fields.get(name).and_then(stream_status));
@@ -25,9 +34,9 @@ impl SdkError {
         let code = text("code").map(str::to_owned);
         // A message alone leaves the SDK status unset for callers that supply their own default.
         if let (None, None, None, None) = (status, &error_type, &param, &code) {
-            return Self::Other { message };
+            return SdkError::Other { message };
         }
-        Self::Status(Box::new(StatusError {
+        SdkError::Status(Box::new(StatusError {
             status,
             message,
             headers: HeaderMap::new(),
