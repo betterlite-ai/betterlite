@@ -16,6 +16,9 @@ a trailing slash should produce a single `/api/v1/chat/completions` suffix.
 The defaults deployment keeps `/gateway?route=/chat/completions` intact on
 both routes. It supplies `n: 2` unless the caller overrides it, removes
 `quality` before mapping and drops the unsupported `response_format`.
+Generation also inherits `seed`, `temperature`, `top_p`, `presence_penalty`
+and `frequency_penalty`. The second lighthouse request overrides all five,
+including an explicit zero for `presence_penalty`.
 The captures require image data or usage on each success so two matching
 error responses cannot pass.
 
@@ -46,9 +49,14 @@ pixel-priced fallback. The primary receives the caller’s low quality as
 1K. The fallback target overrides it with high quality (4K) and `n: 2`.
 The response should show zero retries and one fallback.
 
-The Rust HTTP test `edit_deployment_headers` also captures generation
-headers and checks that the generated credential stays out of the JSON
-body. See `docs/deviations/B041.yaml` for the difference from LiteLLM.
+The Rust HTTP test `edit_deployment_headers` checks that both the configured
+and generated credentials stay out of the generation JSON body. See
+`docs/deviations/B041.yaml` for the difference from LiteLLM.
+`generation_sampling_defaults` also checks explicit drops of defaults and
+overrides. In `gemini_fallback_mask`, the primary drops the uploaded mask
+and returns 503. Gemini applies its own drop policy to the original upload.
+If it rejects the mask, the client receives the primary 503 and the mock
+receives no second request.
 
 Only the local creation timestamp and the wording of error messages are
 excluded from body comparisons.
