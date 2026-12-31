@@ -1,12 +1,11 @@
 mod tests;
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::extract::{ConnectInfo, OriginalUri, Request};
+use axum::extract::Request;
 use axum::http::{StatusCode, request::Parts};
 use axum::middleware::{Next, from_fn};
 use axum::response::Response;
@@ -31,15 +30,11 @@ use betterlite_server_mcp::mcp_toolsets_and_sessions::RequestParentSpan;
 use betterlite_server_mcp::mcp_toolsets_and_sessions::ports::ManagementSpanHooks;
 use opentelemetry::{Context, context::FutureExt as _};
 
-use super::{Catalog, services};
-use crate::api::mcp_rest_tools::catalog::fetch_pinnable_tool_catalog;
-use crate::api::mcp_rest_tools::error::{ToolFetchError, ToolListError};
-use crate::api::mcp_rest_tools::flow::ToolListRequest;
+use super::{Catalog, pinning, services};
+use crate::api::mcp_rest_tools::error::ToolListError;
 use crate::app::mcp::identity::access::registry::union;
-use crate::app::mcp::rest::tools::list_state;
 use crate::app::mcp::state::McpState;
 use crate::app::mcp::toolsets::span_hooks::span_effects;
-use crate::request_host::RequestHost;
 use crate::state::ServerState;
 
 pub(in crate::app::mcp) fn routes(state: &Arc<ServerState>, mcp: &Arc<McpState>) -> Router {
@@ -113,56 +108,24 @@ impl CatalogFetcher for Catalog {
             .ok_or_else(|| CatalogFetchError::Failed {
                 source: ListFailure::Failed("MCP discovery unavailable".to_owned()),
             })?;
-        let state = list_state(Arc::clone(ports), Some(auth));
-        let base_url = RequestHost::read(&request.uri, &request.headers).base_url("");
-        let peer = request
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|info| info.0.ip().to_string());
-        let pairs: Vec<_> = request
-            .headers
-            .iter()
-            .map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes()))
-            .collect();
-        let input = ToolListRequest {
-            extensions: Some(&request.extensions),
-            query: request.uri.query(),
-            header_pairs: &pairs,
-            peer: peer.as_deref(),
-            base_url: Some(&base_url),
-            request_path: request.uri.path(),
-            original_path: request
-                .extensions
-                .get::<OriginalUri>()
-                .map(|uri| uri.0.path()),
-        };
-        Box::pin(fetch_pinnable_tool_catalog(&state, server, input, auth))
+        let state = pinning::pin_state(ports, auth).await;
+        pinning::fetch(&state, server, request, auth)
             .await
             .map_err(fetch_failure)
     }
 }
 
 fn fetch_failure(error: ToolListError) -> CatalogFetchError {
-    let source = match error {
-        ToolListError::Access(RestAccessError::Http { status, detail }) => {
-            let message = detail.to_string();
-            return CatalogFetchError::Exception {
-                status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                source: ListFailure::Failed(message.clone()),
-                message,
-            };
-        }
-        ToolListError::Serde(source) => ListFailure::Decode(source),
-        ToolListError::Fetch(ToolFetchError::UpstreamAuth(source)) => {
-            ListFailure::UpstreamAuth(source)
-        }
-        ToolListError::Fetch(ToolFetchError::Listed(_))
-        | ToolListError::Access(RestAccessError::Port(_))
-        | ToolListError::Filter(_)
-        | ToolListError::AuthDecode(_)
-        | ToolListError::Pinned(_) => ListFailure::Failed("MCP catalog fetch failed".to_owned()),
-    };
-    CatalogFetchError::Failed { source }
+    if let ToolListError::Access(RestAccessError::Http { status, detail }) = &error {
+        return CatalogFetchError::Exception {
+            status: StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            message: detail.to_string(),
+            source: ListFailure::Listing(Arc::new(error)),
+        };
+    }
+    CatalogFetchError::Failed {
+        source: ListFailure::Listing(Arc::new(error)),
+    }
 }
 
 // A resolved key carries only a serializable marker. Keep the live parent on the request future.

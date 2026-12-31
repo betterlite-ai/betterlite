@@ -1,0 +1,170 @@
+mod tests;
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::extract::{ConnectInfo, OriginalUri};
+use axum::http::request::Parts;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth as Auth;
+use betterlite_db::mcp_stored_contracts::PinnedMCPTool;
+use betterlite_db::mcp_user_credentials::types::OAuthCredentialPayload as Payload;
+use betterlite_mcp::request_headers::raw_headers::RawHeaders;
+use betterlite_mcp::rest_access::acting::{ActingPorts, ToolsetRef};
+use betterlite_mcp::rest_access::allowed::AccessContexts;
+use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::rest_access::headers::ServerAuthHeader;
+use betterlite_mcp::rest_access::user_tokens::UserTokenReads;
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_server_base::credential_headers::CREDENTIAL_HEADER_NAMES;
+use betterlite_server_mcp::mcp::catalog_guard::{guard::GuardrailHook, types::MCPTool};
+use secrecy::SecretString;
+
+use crate::api::mcp_rest_tools::ToolListState;
+use crate::api::mcp_rest_tools::catalog::fetch_pinnable_tool_catalog;
+use crate::api::mcp_rest_tools::error::{ToolFetchError, ToolFilterError, ToolListError};
+use crate::api::mcp_rest_tools::flow::ToolListRequest;
+use crate::api::mcp_rest_tools::ports::{
+    ListFault, OutcomeWire, ServerOutcome, ServerToolsRequest, ToolListPorts,
+};
+use crate::api::mcp_rest_tools::types::VirtualToolDefinition;
+use crate::app::mcp::rest::tools::{Ports, list_state};
+use crate::request_host::RequestHost;
+
+pub(super) struct Pinning {
+    inner: Arc<Ports>,
+    client_header: String,
+    proxy_header: Option<String>,
+}
+
+pub(super) async fn pin_state<'call>(
+    ports: &Arc<Ports>,
+    auth: &'call Auth,
+) -> ToolListState<Pinning, impl GuardrailHook + Send + Sync + 'call> {
+    let scan = ports.scan().await;
+    let base = list_state(Arc::clone(ports), Some(auth));
+    let pinning = Pinning {
+        inner: base.ports,
+        client_header: scan.client_side_auth_header_name.to_ascii_lowercase(),
+        proxy_header: scan
+            .custom_key_header_name
+            .as_ref()
+            .map(|name| name.to_ascii_lowercase()),
+    };
+    ToolListState {
+        ports: Arc::new(pinning),
+        hook: base.hook,
+        registry: base.registry,
+        network: base.network,
+        server_prefix: base.server_prefix,
+        catalog_prefix: base.catalog_prefix,
+        scan,
+    }
+}
+
+pub(super) async fn fetch<H: GuardrailHook + Send + Sync>(
+    state: &ToolListState<Pinning, H>,
+    server: &MCPServer,
+    request: &Parts,
+    auth: &Auth,
+) -> Result<BTreeMap<String, PinnedMCPTool>, ToolListError> {
+    let base_url = RequestHost::read(&request.uri, &request.headers).base_url("");
+    let peer = request
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip().to_string());
+    let pairs: Vec<_> = request
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes()))
+        .collect();
+    let input = ToolListRequest {
+        extensions: Some(&request.extensions),
+        query: request.uri.query(),
+        header_pairs: &pairs,
+        peer: peer.as_deref(),
+        base_url: Some(&base_url),
+        request_path: request.uri.path(),
+        original_path: request
+            .extensions
+            .get::<OriginalUri>()
+            .map(|uri| uri.0.path()),
+    };
+    Box::pin(fetch_pinnable_tool_catalog(state, server, input, auth)).await
+}
+
+// The REST catalog helper also requires its acting-user, OAuth and filtering ports.
+// Only list_server_tools needs pin-specific handling. Keep every other operation on the shared ports.
+macro_rules! forward {
+    (async $name:ident($($arg:ident: $ty:ty),*) -> $result:ty) => {
+        async fn $name(&self, $($arg: $ty),*) -> $result {
+            self.inner.$name($($arg),*).await
+        }
+    };
+    ($name:ident($($arg:ident: $ty:ty),*) -> $result:ty) => {
+        fn $name(&self, $($arg: $ty),*) -> $result {
+            self.inner.$name($($arg),*)
+        }
+    };
+}
+
+impl ActingPorts for Pinning {
+    forward!(async acting_user_auth(auth: &Auth) -> Result<Auth, RestAccessError>);
+    forward!(async toolset_by_name(name: &str) -> Result<Option<ToolsetRef>, RestAccessError>);
+    forward!(async apply_toolset_scope(auth: &Auth, toolset_id: &str) -> Result<Auth, RestAccessError>);
+}
+
+impl AccessContexts for Pinning {
+    forward!(async contexts(auth: &Auth) -> Result<Vec<Auth>, RestAccessError>);
+    forward!(async allowed_servers(context: &Auth) -> Result<Vec<String>, RestAccessError>);
+}
+
+impl UserTokenReads for Pinning {
+    forward!(async stored_credential(user_id: &str, server_id: &str) -> Result<Option<Payload>, RestAccessError>);
+    forward!(async user_credentials(user_id: &str) -> Result<Vec<(String, Payload)>, RestAccessError>);
+    forward!(async valid_token(user_id: &str, server: &MCPServer, credential: Option<Payload>) -> Result<Option<Payload>, RestAccessError>);
+}
+
+impl ToolListPorts for Pinning {
+    async fn list_server_tools(
+        &self,
+        mut request: ServerToolsRequest<'_>,
+    ) -> Result<Vec<MCPTool>, ToolFetchError> {
+        // Per-server credentials have precedence. Replace only the REST extractor's default shared header.
+        if !matches!(
+            request.server_auth_header,
+            Some(ServerAuthHeader::PerServer(_))
+        ) {
+            request.server_auth_header = request
+                .raw_headers
+                .get(&self.client_header)
+                .map(|value| ServerAuthHeader::Shared(SecretString::from(value.as_str())));
+        }
+        for name in request.server.fields.extra_headers.iter().flatten() {
+            let key = name.to_ascii_lowercase();
+            if CREDENTIAL_HEADER_NAMES.contains(&key.as_str())
+                || self.proxy_header.as_ref() == Some(&key)
+                || key.starts_with("x-mcp-")
+                || key == self.client_header
+            {
+                continue;
+            }
+            if let Some(value) = request.raw_headers.get(&key) {
+                request
+                    .extra_headers
+                    .get_or_insert_with(BTreeMap::new)
+                    .insert(name.clone(), value.clone());
+            }
+        }
+        self.inner.list_server_tools(request).await
+    }
+
+    forward!(filter_allowed_tools(tools: Vec<MCPTool>, server: &MCPServer) -> Vec<MCPTool>);
+    forward!(async filter_key_permissions(tools: Vec<MCPTool>, server_id: &str, auth: &Auth) -> Result<Vec<MCPTool>, ToolFilterError>);
+    forward!(classify_list_failure(error: &ToolFetchError) -> ListFault);
+    forward!(list_fault_http_status(fault: &ListFault) -> u16);
+    forward!(outcome_wire_value(outcome: &ServerOutcome) -> OutcomeWire);
+    forward!(aggregate_server_key(server: &MCPServer) -> String);
+    forward!(async reject_client(headers: &RawHeaders, auth: &Auth) -> Result<(), RestAccessError>);
+    forward!(virtual_tool_definitions() -> Vec<VirtualToolDefinition>);
+}

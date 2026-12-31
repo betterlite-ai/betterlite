@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -123,12 +124,12 @@ pub enum CatalogFetchError {
         status: StatusCode,
         message: String,
         #[source]
-        source: ToolListError,
+        source: ToolListError<Arc<dyn StdError + Send + Sync>>,
     },
     #[error("the upstream tool catalog could not be fetched")]
     Failed {
         #[source]
-        source: ToolListError,
+        source: ToolListError<Arc<dyn StdError + Send + Sync>>,
     },
 }
 

@@ -153,7 +153,7 @@ impl Ports {
             .await
             .map_err(|error| RestAccessError::Port(error.to_string()))
     }
-    async fn scan(&self) -> ScanSettings {
+    pub(in crate::app::mcp) async fn scan(&self) -> ScanSettings {
         let mut scan = self.scan.clone();
         let live = self.mcp.core.registry.servers.read().await;
         let servers = live.get_registry();

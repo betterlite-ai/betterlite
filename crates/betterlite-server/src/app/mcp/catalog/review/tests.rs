@@ -21,6 +21,7 @@ use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_mcp::allowed_union::{CacheValue, ToolsetCache as _};
 use betterlite_mcp::registry::lookup::ServerLookups as _;
+use betterlite_mcp::registry_reload::ports::ToolListError as ListFailure;
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_management::management_effects::fixtures::harness::{
@@ -278,14 +279,38 @@ fn pin_errors_retain_http_details_and_hide_internal_failures() {
         status: 400,
         detail: RestDetail::Text("duplicate header".to_owned()),
     });
-    assert!(
-        matches!(fetch_failure(exception), CatalogFetchError::Exception { status: StatusCode::BAD_REQUEST, message, .. } if message == "duplicate header")
-    );
-    let other = ToolListError::Access(RestAccessError::Port("internal".to_owned()));
+    let CatalogFetchError::Exception {
+        status,
+        message,
+        source: ListFailure::Listing(cause),
+    } = fetch_failure(exception)
+    else {
+        panic!("expected an HTTP error with a typed listing source");
+    };
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message, "duplicate header");
     assert!(matches!(
-        fetch_failure(other),
-        CatalogFetchError::Failed { .. }
+        cause.downcast_ref::<ToolListError>(),
+        Some(ToolListError::Access(RestAccessError::Http {
+            status: 400,
+            ..
+        }))
     ));
+    let other = ToolListError::Access(RestAccessError::Port("internal".to_owned()));
+    let failure = fetch_failure(other);
+    assert_eq!(
+        failure.to_string(),
+        "the upstream tool catalog could not be fetched"
+    );
+    let CatalogFetchError::Failed {
+        source: ListFailure::Listing(source),
+    } = failure
+    else {
+        panic!("missing listing error source");
+    };
+    assert!(
+        matches!(source.downcast_ref::<ToolListError>(), Some(ToolListError::Access(RestAccessError::Port(reason))) if reason == "internal")
+    );
 }
 
 #[tokio::test]

@@ -1,4 +1,5 @@
 mod access;
+mod pinning;
 pub(super) mod review;
 mod store;
 pub(super) mod views;
