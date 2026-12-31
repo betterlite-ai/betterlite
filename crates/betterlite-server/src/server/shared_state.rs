@@ -230,7 +230,6 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         setting_publisher: derived.settings.setting_publisher,
         audit: derived.audit,
         trace_receiver: values.startup.trace_receiver,
-        #[cfg(test)]
         trace_exporters: None,
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),

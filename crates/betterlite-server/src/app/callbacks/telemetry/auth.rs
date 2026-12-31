@@ -11,6 +11,7 @@ use betterlite_auth::auth_errors::request_state::RequestTelemetry;
 use betterlite_auth::resolved_key::auth::{ParentOtelSpan, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::logging_metadata::exception::failure_facts;
+use betterlite_logging::otel::legacy_lifecycle::lifecycle::LegacyLifecycle;
 use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
 use betterlite_logging::otel::logger_runtime::{LoggerRuntime, hooks, legacy};
 use betterlite_logging::otel::model::baggage::promoted_baggage;
@@ -28,7 +29,6 @@ use opentelemetry::{Context, KeyValue};
 
 use tokio::sync::OnceCell;
 
-use super::ManagementTelemetry;
 use crate::state::auth_errors::AuthFailureHook;
 use crate::state::{callback_loggers, virtual_key_auth};
 use crate::virtual_key_auth::ports::{AuthScopes, IdentitySeal};
@@ -39,9 +39,14 @@ pub(super) struct RequestState {
     pub(super) baggage: OnceCell<Vec<KeyValue>>,
 }
 
+enum RequestParent {
+    Legacy(Arc<LegacyLifecycle>),
+    V2(Arc<LoggerRuntime>),
+}
+
 pub(crate) fn install(slot: &mut virtual_key_auth::Slot, loggers: &callback_loggers::Slot) {
-    if let Some(legacy) = &loggers.management {
-        slot.telemetry = Some(Arc::<ManagementTelemetry>::clone(legacy));
+    let parent = if let Some(legacy) = &loggers.management {
+        RequestParent::Legacy(Arc::clone(&legacy.lifecycle))
     } else if let Ok(runtime) = &loggers.runtime
         && runtime.v2_enabled
     {
@@ -50,9 +55,12 @@ pub(crate) fn install(slot: &mut virtual_key_auth::Slot, loggers: &callback_logg
             spend: Arc::clone(&slot.scopes),
         });
         slot.scopes = Arc::<V2>::clone(&adapter);
-        slot.identity_seal = Arc::<V2>::clone(&adapter);
-        slot.telemetry = Some(adapter);
-    }
+        slot.identity_seal = adapter;
+        RequestParent::V2(Arc::clone(runtime))
+    } else {
+        return;
+    };
+    slot.telemetry = Some(Arc::new(parent));
 }
 
 // ParentOtelSpan::Opaque cannot cross the serde boundary in tenant admission.
@@ -65,31 +73,46 @@ fn carrier(trace: &RequestTraceContext, span: &SpanContext) -> ParentOtelSpan {
     ParentOtelSpan::Json(JsonData::Object(fields))
 }
 
-impl RequestTelemetry for ManagementTelemetry {
+impl RequestTelemetry for RequestParent {
     fn start_request_span(
         &self,
         start: DateTime<Utc>,
         headers: &BTreeMap<String, String>,
     ) -> ParentOtelSpan {
-        let safe = headers
-            .iter()
-            .map(|(key, value)| (key.clone(), Some(value.clone())))
-            .collect();
-        let live = legacy::start_proxy_request_span(
-            &self.lifecycle.tracer,
-            SpanTime::DateTime(start),
-            0,
-            Some(&safe),
-        );
-        let parent = carrier(&RequestTraceContext::default(), &live.context);
-        if let Some(state) = Context::current().get::<Arc<RequestState>>() {
-            self.lifecycle.live.register(&live);
-            let _retained = state.legacy.set(live);
+        match self {
+            Self::Legacy(lifecycle) => {
+                let safe = headers
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Some(value.clone())))
+                    .collect();
+                let live = legacy::start_proxy_request_span(
+                    &lifecycle.tracer,
+                    SpanTime::DateTime(start),
+                    0,
+                    Some(&safe),
+                );
+                let parent = carrier(&RequestTraceContext::default(), &live.context);
+                if let Some(state) = Context::current().get::<Arc<RequestState>>() {
+                    lifecycle.live.register(&live);
+                    let _retained = state.legacy.set(live);
+                }
+                parent
+            }
+            Self::V2(runtime) => {
+                let mut trace = runtime.trace.trace_context();
+                let current = Context::current();
+                let id = current.span().span_context().span_id();
+                if let Some(callback) = runtime.registered.registered_v2_logger()
+                    && let Some(live) = callback.roots.get(id)
+                {
+                    proxy::mark_request_root_span(&callback, &live, None, &mut trace);
+                }
+                carrier(&trace, current.span().span_context())
+            }
         }
-        parent
     }
     fn has_route_setter(&self) -> bool {
-        true
+        matches!(self, Self::Legacy(_))
     }
     fn set_route_attributes(
         &self,
@@ -108,28 +131,6 @@ impl RequestTelemetry for ManagementTelemetry {
 struct V2 {
     runtime: Arc<LoggerRuntime>,
     spend: Arc<dyn AuthScopes>,
-}
-
-impl RequestTelemetry for V2 {
-    fn start_request_span(
-        &self,
-        _start: DateTime<Utc>,
-        _headers: &BTreeMap<String, String>,
-    ) -> ParentOtelSpan {
-        let mut trace = self.runtime.trace.trace_context();
-        let current = Context::current();
-        let id = current.span().span_context().span_id();
-        if let Some(callback) = self.runtime.registered.registered_v2_logger()
-            && let Some(live) = callback.roots.get(id)
-        {
-            proxy::mark_request_root_span(&callback, &live, None, &mut trace);
-        }
-        carrier(&trace, current.span().span_context())
-    }
-    fn has_route_setter(&self) -> bool {
-        false
-    }
-    fn set_route_attributes(&self, _span: &ParentOtelSpan, _path: &str, _route: Option<&str>) {}
 }
 
 impl AuthScopes for V2 {

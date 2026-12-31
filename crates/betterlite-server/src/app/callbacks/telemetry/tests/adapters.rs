@@ -2,6 +2,7 @@ use super::super::auth::Failures;
 use super::super::management_transport;
 use super::super::{auth::RequestState, published::Published};
 use super::super::{request::mount, start};
+use super::{REMOTE, TRACE};
 use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
 use crate::state::auth_errors::AuthFailureHook;
 use async_trait::async_trait;
@@ -19,7 +20,6 @@ use opentelemetry::context::FutureExt as _;
 use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry::{Context, KeyValue, trace::Tracer as _};
 use std::collections::BTreeMap;
-use std::ptr::addr_eq;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 
@@ -39,12 +39,23 @@ use rstest::rstest;
 
 use crate::routes::tests::state_in;
 
+#[derive(Clone, Copy, Debug)]
+enum ManagementMode {
+    Explicit,
+    Ambient,
+    V2,
+}
+
 #[rstest]
-#[case::success(false, false)]
-#[case::failure(true, false)]
-#[case::v2(false, true)]
+#[case::success(false, ManagementMode::Explicit)]
+#[case::failure(true, ManagementMode::Explicit)]
+#[case::request_success(false, ManagementMode::Ambient)]
+#[case::request_failure(true, ManagementMode::Ambient)]
+#[case::v2(false, ManagementMode::V2)]
 #[tokio::test]
-async fn management_legacy_only(#[case] failed: bool, #[case] v2: bool) {
+async fn management_legacy_only(#[case] failed: bool, #[case] mode: ManagementMode) {
+    let v2 = matches!(mode, ManagementMode::V2);
+    let explicit = !matches!(mode, ManagementMode::Ambient);
     let environment = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -81,13 +92,20 @@ async fn management_legacy_only(#[case] failed: bool, #[case] v2: bool) {
     let call = ManagementSpanCall {
         function_name: "create_key",
         http_request: None,
-        parent_otel_span: Some(&parent),
+        parent_otel_span: explicit.then_some(&parent),
         start_time: now,
         end_time: now,
         result: Some(&result),
         exception: exception.as_ref(),
     };
-    emit_management_span(deps, call).await.unwrap();
+    let request = Arc::new(RequestState::default());
+    if !explicit {
+        request.legacy.set(parent.clone()).unwrap();
+    }
+    emit_management_span(deps, call)
+        .with_context(Context::current().with_value(request))
+        .await
+        .unwrap();
     let spans = sink.get_finished_spans().unwrap();
     if v2 {
         assert!(spans.is_empty());
@@ -162,21 +180,22 @@ async fn legacy_auth_shares_tracer() {
     let state = state_in(&config, environment);
     let adapter = state.virtual_key_auth.telemetry.as_ref().unwrap();
     let management = state.callback_loggers.management.as_ref().unwrap();
-    assert!(addr_eq(Arc::as_ptr(adapter), Arc::as_ptr(management)));
     assert!(adapter.has_route_setter());
     let request = Arc::new(RequestState::default());
     let _guard = Context::current().with_value(Arc::clone(&request)).attach();
-    let remote = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-    let headers = BTreeMap::from([("traceparent".to_owned(), remote.to_owned())]);
+    let headers = BTreeMap::from([("traceparent".to_owned(), REMOTE.to_owned())]);
     let span = adapter.start_request_span(Utc::now(), &headers);
     adapter.set_route_attributes(&span, "/key/123", Some("/key/{key}"));
     let live = request.legacy.get().unwrap();
+    let registered = management
+        .lifecycle
+        .live
+        .get(live.context.span_id())
+        .unwrap();
+    assert!(Arc::ptr_eq(&registered.span, &live.span));
     assert!(live.has_attribute("http.route"));
     assert!(live.has_attribute("url.path"));
-    assert_eq!(
-        live.context.trace_id().to_string(),
-        "4bf92f3577b34da6a3ce929d0e0e4736"
-    );
+    assert_eq!(live.context.trace_id().to_string(), TRACE);
     let parent = serde_json::to_string(&span).unwrap();
     assert!(parent.contains(&live.context.span_id().to_string()));
     live.lock().end();

@@ -238,18 +238,7 @@ fn catalog(
         shutdown: shutdown.clone(),
         aws: Arc::new(shared.aws_credentials.clone()),
     };
-    let built = telemetry::build(&inputs).map_err(Arc::new);
-    #[cfg(not(test))]
-    let runtime = built;
-    #[cfg(test)]
-    let runtime = built.map(|mut active| {
-        if let Some(factories) = &shared.trace_exporters
-            && let Some(runtime) = Arc::get_mut(&mut active)
-        {
-            runtime.factories = Arc::clone(factories);
-        }
-        active
-    });
+    let runtime = telemetry::build(&inputs, shared.trace_exporters.clone()).map_err(Arc::new);
     let mut catalog = LoggerCatalog::new(inputs).with_zerobus(shared.live_secrets.clone());
     if let Ok(active) = &runtime {
         catalog = catalog.with_runtime(Arc::clone(active));

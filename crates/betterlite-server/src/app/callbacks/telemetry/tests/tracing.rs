@@ -1,4 +1,5 @@
 use super::super::request::{Capture, Observed, TelemetryInputs};
+use super::{REMOTE, TRACE};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::decisions::Json;
 use futures_util::stream;
@@ -38,8 +39,6 @@ use crate::routes::tests::executor_and_shared;
 use crate::server::application;
 use crate::state::ServerState;
 
-const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
-const REMOTE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 const CHAT: &str = r#"{"model":"tracing-chat","messages":[{"role":"user","content":"greet me"}]}"#;
 const REPLY: &str = r#"{"id":"chatcmpl-a","created":101,"object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#;
 const ENDPOINT: &str = "http://127.0.0.1:1";
@@ -136,7 +135,7 @@ fn root(spans: &[SpanData]) -> &SpanData {
         panic!("expected one server span, got {servers:?}")
     };
     assert_eq!(server.span_context.trace_id().to_string(), TRACE);
-    assert_eq!(server.parent_span_id.to_string(), "00f067aa0ba902b7");
+    assert_eq!(server.parent_span_id.to_string(), "1234567890123456");
     server
 }
 
@@ -189,10 +188,12 @@ async fn remote_chat_span_graph() {
         panic!("expected one client span, got {spans:?}")
     };
     let auth = spans.iter().find(|span| span.name == "auth").unwrap();
-    for span in [auth, *llm] {
-        assert_eq!(span.span_context.trace_id(), server.span_context.trace_id());
-        assert_eq!(span.parent_span_id, server.span_context.span_id());
-    }
+    let trace = server.span_context.trace_id();
+    let parent = server.span_context.span_id();
+    assert_eq!(auth.span_context.trace_id(), trace);
+    assert_eq!(auth.parent_span_id, parent);
+    assert_eq!(llm.span_context.trace_id(), trace);
+    assert_eq!(llm.parent_span_id, parent);
     assert!(auth.end_time <= llm.start_time);
     assert!(
         server
@@ -352,19 +353,18 @@ async fn langfuse_chat_io(#[case] streaming: bool) {
     provider.finish().unwrap();
     let spans = boot.spans(LANGFUSE);
     let server = root(&spans);
-    for (field, expected) in [
-        ("langfuse.observation.input", "greet me"),
-        ("langfuse.observation.output", "hello"),
-        ("gen_ai.request.model", "tracing-chat"),
-    ] {
-        assert!(
-            server
-                .attributes
-                .iter()
-                .any(|entry| entry.key.as_str() == field
-                    && entry.value.to_string().contains(expected))
-        );
-    }
+    let attribute = |key: &str| {
+        server
+            .attributes
+            .iter()
+            .find(|entry| entry.key.as_str() == key)
+            .unwrap_or_else(|| panic!("missing {key} on the server span"))
+            .value
+            .to_string()
+    };
+    assert!(attribute("langfuse.observation.input").contains("greet me"));
+    assert!(attribute("langfuse.observation.output").contains("hello"));
+    assert_eq!(attribute("gen_ai.request.model"), "tracing-chat");
     let auth = spans.iter().find(|span| span.name == "auth").unwrap();
     assert_eq!(auth.parent_span_id, server.span_context.span_id());
 }

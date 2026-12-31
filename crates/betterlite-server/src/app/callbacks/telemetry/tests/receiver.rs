@@ -128,17 +128,28 @@ async fn an_injected_receiver_serves_ingest_reads_and_queries() {
     assert_eq!(help.body, QUERY_ANSWER.as_bytes());
     let listed = send(app.clone(), Method::GET, "/v1/traces", json, "").await;
     assert_eq!(listed.status, StatusCode::OK);
-    for path in [
-        "/v1/traces/trace-1/spans/span-1",
-        "/v1/traces/trace-1/spans/span-1/error",
-    ] {
-        let read = send(app.clone(), Method::GET, path, json, "").await;
-        assert_eq!(read.status, StatusCode::NOT_FOUND);
-    }
     let missing = send(app, Method::GET, "/v1/traces/trace-1", json, "").await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     let traces = receiver.traces.lock().unwrap().clone();
     assert_eq!(traces, ["trace-1"]);
+}
+
+#[rstest]
+#[case::span("/v1/traces/trace-1/spans/span-1", "Span span-1 not found")]
+#[case::span_error(
+    "/v1/traces/trace-1/spans/span-1/error",
+    "Span diagnostic not found or no longer available"
+)]
+#[tokio::test]
+async fn receiver_missing_span(#[case] path: &str, #[case] detail: &str) {
+    let receiver = Arc::new(CountingReceiver::default());
+    let app = application(MASTER_CONFIG, Some(receiver));
+    let read = send(app, Method::GET, path, "application/json", "").await;
+    assert_eq!(read.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        read.body,
+        format!(r#"{{"detail":"{detail}"}}"#).into_bytes()
+    );
 }
 
 #[rstest]

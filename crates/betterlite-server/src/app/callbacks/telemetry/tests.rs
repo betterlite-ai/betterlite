@@ -10,6 +10,9 @@ use betterlite_logging::otel::content_projections::{
 };
 use betterlite_logging::otel::model::metadata::wire::MetadataMap;
 
+const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+const REMOTE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-1234567890123456-01";
+
 #[test]
 fn assembled_chat_message() {
     let chunks = ["hello", " world"].map(|part| {

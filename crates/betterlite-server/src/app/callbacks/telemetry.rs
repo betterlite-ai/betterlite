@@ -37,7 +37,7 @@ use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
 };
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
-use betterlite_logging::otel::plumbing::exporters::HttpClients;
+use betterlite_logging::otel::plumbing::exporters::{ExporterFactories, HttpClients};
 use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
 use betterlite_logging::otel::proxy_runtime::runtime::{ProxyRuntimeInputs, build_proxy_runtime};
 use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
@@ -84,29 +84,29 @@ pub struct ManagementTelemetry {
     error_info: ErrorInformationConfig,
 }
 
+type HookResult = Result<(), Infallible>;
+
+fn management_parent(explicit: Option<&LiveSpan>) -> Option<LiveSpan> {
+    explicit.cloned().or_else(|| {
+        let current = Context::current();
+        let state = current.get::<Arc<RequestState>>()?;
+        state.legacy.get().cloned()
+    })
+}
+
 #[async_trait]
 impl ManagementSpanTransport for ManagementTelemetry {
     type Error = Infallible;
 
-    async fn success_hook(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Infallible> {
-        let current = Context::current();
-        let parent = parent_otel_span.or_else(|| current.get::<Arc<RequestState>>()?.legacy.get());
-        async_management_success_hook(&self.lifecycle, payload, parent);
+    async fn success_hook(&self, call: &ManagementPayload, span: Option<&LiveSpan>) -> HookResult {
+        let parent = management_parent(span);
+        async_management_success_hook(&self.lifecycle, call, parent.as_ref());
         Ok(())
     }
 
-    async fn failure_hook(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Infallible> {
-        let current = Context::current();
-        let parent = parent_otel_span.or_else(|| current.get::<Arc<RequestState>>()?.legacy.get());
-        async_management_failure_hook(&self.lifecycle, payload, parent, &self.error_info);
+    async fn failure_hook(&self, call: &ManagementPayload, span: Option<&LiveSpan>) -> HookResult {
+        let parent = management_parent(span);
+        async_management_failure_hook(&self.lifecycle, call, parent.as_ref(), &self.error_info);
         Ok(())
     }
 }
@@ -217,9 +217,12 @@ fn exporter_client(
 
 pub struct LangfuseStreamAssembler;
 
-pub(crate) fn build(inputs: &CatalogInputs) -> Result<Arc<LoggerRuntime>, TelemetryError> {
+pub(crate) fn build(
+    inputs: &CatalogInputs,
+    exporters: Option<Arc<ExporterFactories>>,
+) -> Result<Arc<LoggerRuntime>, TelemetryError> {
     let settings = &inputs.config.sections.otel_settings;
-    let runtime = build_proxy_runtime(ProxyRuntimeInputs {
+    let mut runtime = build_proxy_runtime(ProxyRuntimeInputs {
         config: &inputs.config,
         environment: Arc::clone(&inputs.env),
         http_clients: otlp_http_clients(inputs)?,
@@ -229,6 +232,12 @@ pub(crate) fn build(inputs: &CatalogInputs) -> Result<Arc<LoggerRuntime>, Teleme
         utc_offset: *Local::now().offset(),
         sources: Arc::new(ProxyTraceSources::new(inputs.env.as_ref())),
     })?;
+    // A caller can supply its own exporter factories before the catalog shares the runtime.
+    if let Some(factories) = exporters
+        && let Some(active) = Arc::get_mut(&mut runtime)
+    {
+        active.factories = factories;
+    }
     Ok(runtime)
 }
 

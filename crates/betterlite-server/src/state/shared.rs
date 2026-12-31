@@ -12,7 +12,6 @@ mod tests;
 use super::ServerState;
 use axum::Router;
 use betterlite_logging::logging_success::ports::StreamAssembler;
-#[cfg(test)]
 use betterlite_logging::otel::plumbing::exporters::ExporterFactories;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
@@ -237,8 +236,7 @@ pub struct Shared {
     pub audit: Arc<audit_sink::Parts>,
     // the trace receiver the routes read, None while no trace store runs
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
-    #[cfg(test)]
-    pub(crate) trace_exporters: Option<Arc<ExporterFactories>>,
+    pub trace_exporters: Option<Arc<ExporterFactories>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,
