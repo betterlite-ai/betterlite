@@ -8,16 +8,21 @@ use betterlite_context::media_config_selection::image_generation::ImageGeneratio
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::image_generation_call::call::GenericParams;
 use betterlite_core::api::media_providers::{Mapping, Profile};
 use betterlite_core::api::runway::images::{
     SUPPORTED_OPENAI_PARAMS as RUNWAY_PARAMS, params as runway,
 };
 use betterlite_core::api::stability::generation::StabilityImageGenerationConfig;
+use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_foundry::image_generation::config::FoundryImageConfig;
 use betterlite_foundry::image_generation::flux::supported_params as flux_supported_params;
 use betterlite_foundry::image_generation::params::map_openai_params as map_flux_params;
 use betterlite_foundry::mai_images::params as mai;
+use betterlite_models::decisions::Json;
 use betterlite_models::source::CatalogStore;
+use betterlite_openai::api::image_contracts::records::ImageParams;
+use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::dashscope_image::params as dashscope;
 use betterlite_openai::edenai_image;
 use betterlite_openai::image_generation::family::{
@@ -29,9 +34,12 @@ use betterlite_openai::openrouter_image::generation::OpenRouterImageGenerationCo
 use betterlite_provider::gateway_provider_dispatch::images::{
     ImageConfig, ImageTag, openrouter_config,
 };
+use betterlite_vertex::studio_image_edit::options::SUPPORTED_OPENAI_PARAMS;
+use http::HeaderMap;
 use serde::{Serialize, de::DeserializeOwned};
 
 use self::media::MediaMapper;
+use super::super::{ImageCalls, edit::EDIT_OPTIONS, error};
 
 mod media;
 
@@ -261,5 +269,31 @@ fn bedrock_params(
             stability1::map_openai_params,
         ),
         Family::Stability3 => Ok(optional_params.clone()),
+    }
+}
+
+impl ImageCalls {
+    pub(in crate::api::image_routes) fn studio_options(
+        &self,
+        options: &ImageParams,
+    ) -> Result<(ImageParams, HeaderMap), ImageRouteFailure> {
+        let controls = GenericParams::read(options)
+            .map_err(|source| error::provider_failure(400, source.to_string()))?;
+        let drop = self.generation.drop_params || controls.drop_params == Some(true);
+        let mut params = ImageParams::new();
+        for (name, value) in options {
+            if matches!(value, Json::Null) || controls.additional_drop_params.contains(name) {
+                continue;
+            }
+            if SUPPORTED_OPENAI_PARAMS.contains(&name.as_str()) {
+                params.insert(name.clone(), value.clone());
+            } else if !drop && EDIT_OPTIONS.contains(&name.as_str()) {
+                let message = format!("Gemini edits do not support {name}");
+                return Err(error::provider_failure(400, message));
+            }
+        }
+        let headers = header_map(&controls.merged_headers())
+            .map_err(|source| error::provider_failure(400, source.to_string()))?;
+        Ok((params, headers))
     }
 }

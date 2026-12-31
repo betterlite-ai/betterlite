@@ -22,11 +22,13 @@ use betterlite_openai::openrouter_image::generation::{
 use betterlite_openai::openrouter_image::shared::{
     ImageHiddenParams, SUPPORTED_PARAMS, resolved_key,
 };
+use betterlite_openai::request::is_credential_header;
 use betterlite_provider::api::image_contracts::error::ImageContractError;
 use betterlite_provider::api::image_contracts::generation::{
     BaseImageGenerationConfig, ImageGenerationReply, ImageGenerationRequest,
 };
 use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
+use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use chrono::Utc;
 use rust_decimal::Decimal;
 use serde_json::Number;
@@ -79,6 +81,7 @@ impl BaseImageGenerationConfig for OpenRouterGeneration<'_> {
 
     fn validate_environment(&self, request: ImageEnvironment<'_>) -> ImageHeaders {
         let mut headers = request.headers.clone();
+        headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
         headers.extend(self.auth.clone());
         headers
     }
@@ -88,11 +91,11 @@ impl BaseImageGenerationConfig for OpenRouterGeneration<'_> {
         &self,
         request: ImageGenerationRequest<'_>,
     ) -> Result<ImageParams, Self::Error> {
-        Ok(request_body(
-            request.model,
-            request.prompt,
-            request.optional_params,
-        ))
+        let mut body = request_body(request.model, request.prompt, request.optional_params);
+        if let Some(Json::Object(headers)) = body.get_mut("extra_headers") {
+            headers.retain(|name, _| !is_credential_header(&name.to_ascii_lowercase()));
+        }
+        Ok(body)
     }
 
     // ast-grep-ignore: no-long-names
@@ -134,6 +137,7 @@ pub(super) fn keep_metadata(
         }
         // The mapper has already folded size and quality into image_config.
         metadata.optional_params.clone_from(options);
+        metadata.optional_params.shift_remove("extra_headers");
     }
 }
 
@@ -146,13 +150,8 @@ pub(super) async fn resolved_config<'call>(
     let unset = resolved_key([request.api_key, global_key, None]).is_none();
     let names = ["OPENROUTER_API_KEY"];
     let secret = configured_secret(operations, unset, &names, request.model, request.provider);
-    let environment_key = secret.await?;
-    let auth = validate_environment(
-        ImageHeaders::new(),
-        request.api_key,
-        global_key,
-        environment_key.as_ref(),
-    );
+    let headers = ImageHeaders::new();
+    let auth = validate_environment(headers, request.api_key, global_key, secret.await?.as_ref());
     Ok(OpenRouterGeneration {
         entry: operations.entry,
         auth,
@@ -190,8 +189,11 @@ impl Incoming {
         };
         let service = server.cost_service.service.as_ref().ok()?;
         let lookup = service.lookup.load();
-        let prices = &server.config.sections.deployment_pricing_params;
-        let row = prices.configured_prices(slot, None)?;
+        let sections = &server.config.sections;
+        let prices = &sections.deployment_pricing_params;
+        let entry = sections.quality_router.deployments.get(slot);
+        let row =
+            prices.configured_prices(slot, entry.and_then(|rate| rate.input_cost_per_token))?;
         let rates = transcode(&row).ok()?;
         let provider = bill.custom_llm_provider;
         let info = resolve_image_model_info(model, provider, Some(&rates), &lookup).ok()?;
@@ -217,7 +219,8 @@ impl Incoming {
         options: &mut ImageParams,
         edit: bool,
     ) {
-        if !deployment.litellm_model.starts_with("openrouter/") {
+        let model = &deployment.litellm_model;
+        if !(model.starts_with("openrouter/") || edit && model.starts_with(MODEL_PREFIX)) {
             return;
         }
         apply_image_fields(deployment, options, edit);
@@ -239,11 +242,10 @@ impl Incoming {
         let Some(mut loaded) = identity.loaded_params(&config.document, slot) else {
             return;
         };
-        for name in ["response_format", "headers", "extra_headers"] {
-            if !edit && name == "headers" {
-                continue;
-            }
-            if let Some(value) = loaded.shift_remove(name) {
+        for name in ["response_format", "extra_headers", "headers"] {
+            if (edit || name != "headers")
+                && let Some(value) = loaded.shift_remove(name)
+            {
                 fill_default(options, name, || value);
             }
         }
@@ -268,6 +270,12 @@ fn apply_image_fields(deployment: &ChatDeployment, options: &mut ImageParams, ed
         fill_default(options, "imageConfig", || config.clone());
     }
     if !edit {
+        if let Some(seed) = params.seed {
+            fill_default(options, "seed", || Json::Number(Number::from(seed)));
+        }
+        if let Some(value) = &params.temperature {
+            fill_default(options, "temperature", || Json::Number(value.clone()));
+        }
         if let Some(style) = &params.style {
             fill_default(options, "style", || Json::Text(style.clone()));
         }

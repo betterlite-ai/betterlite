@@ -26,17 +26,16 @@ use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
+use serde::de::DeserializeOwned;
 
-use self::azure::AzureEdits;
-use self::bedrock::BedrockEdits;
-use self::bfl::BflEdits;
 use self::edit_catalog::EditCatalog;
 use self::fal::FalEdits;
 use self::hosted_vllm::HostedVllmEdits;
 use self::recraft::RecraftEdits;
 use self::stability::StabilityEdits;
+use self::{azure::AzureEdits, bedrock::BedrockEdits, bfl::BflEdits};
 use self::{openai::OpenAiEdits, openrouter::OpenRouterEdits};
-use super::edit_outbound::{chosen, uploaded};
+use super::edit::uploaded;
 use super::operations::{answer::generated, count, seam::outbound_base, text};
 use super::{ImageCalls, error, success::ImageMetadata};
 
@@ -228,6 +227,18 @@ pub(super) async fn edit(
     finish(answer, sdk).map(|result| (result, metadata))
 }
 
+fn chosen<Choice: DeserializeOwned>(
+    kwargs: &mut ImageParams,
+    name: &str,
+) -> Result<Option<Choice>, ImageRouteFailure> {
+    let Some(value) = kwargs.shift_remove(name) else {
+        return Ok(None);
+    };
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(|source| error::provider_failure(400, format!("{name}: {source}")))
+}
+
 // the declared fields leave the kwargs, and the deployment's litellm_params join them as the router hands both to aimage_edit
 fn edit_call(
     deployment: &ChatDeployment,
@@ -237,11 +248,6 @@ fn edit_call(
     entry: Option<&ModelDeployment>,
 ) -> Result<ImageEditCall, ImageRouteFailure> {
     let mut kwargs = options.clone();
-    let image_count = count(kwargs.shift_remove("n"))?;
-    let quality = chosen(&mut kwargs, "quality")?;
-    let response_format = chosen(&mut kwargs, "response_format")?;
-    let size = text(&mut kwargs, "size")?;
-    let user = text(&mut kwargs, "user")?;
     if let Some(key) = &deployment.api_key {
         let secret = Json::Text(key.expose_secret().to_owned());
         kwargs.insert(String::from("api_key"), secret);
@@ -259,11 +265,11 @@ fn edit_call(
         prompt: prompt.map(str::to_owned),
         model: Some(deployment.litellm_model.clone()),
         mask: files.mask.and_then(<[ImageEditFile]>::first).map(uploaded),
-        count: image_count,
-        quality,
-        response_format,
-        size,
-        user,
+        count: count(kwargs.shift_remove("n"))?,
+        quality: chosen(&mut kwargs, "quality")?,
+        response_format: chosen(&mut kwargs, "response_format")?,
+        size: text(&mut kwargs, "size")?,
+        user: text(&mut kwargs, "user")?,
         extra_headers: chosen(&mut kwargs, "extra_headers")?,
         extra_query: None,
         extra_body: None,

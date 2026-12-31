@@ -1,5 +1,6 @@
 use axum::http::header::AUTHORIZATION;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use rstest::rstest;
@@ -365,7 +366,7 @@ router_settings: {{num_retries: 0}}
 }
 
 fn image_request(edit: bool, options: &[(&str, &str)]) -> Request<Body> {
-    let mut request = if edit {
+    let request = if edit {
         let mut parts = vec![
             ("model", None, "openrouter-image"),
             ("prompt", None, "paint"),
@@ -381,6 +382,10 @@ fn image_request(edit: bool, options: &[(&str, &str)]) -> Request<Body> {
             &serde_json::to_string(&body).unwrap(),
         )
     };
+    authenticated(request)
+}
+
+fn authenticated(mut request: Request<Body>) -> Request<Body> {
     request
         .headers_mut()
         .insert(AUTHORIZATION, HeaderValue::from_static("Bearer sk-test"));
@@ -491,27 +496,64 @@ async fn generation_drops_defaults(#[case] key: &str, #[case] value: &str) {
 }
 
 #[rstest]
-#[case::generation(false)]
-#[case::edit(true)]
+#[case::configured("", "", Some(41), "0.25")]
+#[case::caller_wins("", r#","seed":17,"temperature":0.5"#, Some(17), "0.5")]
+#[case::dropped(", additional_drop_params: [seed]", "", None, "0.25")]
 #[tokio::test]
-async fn edit_deployment_headers(#[case] edit: bool) {
+async fn generation_sampling_defaults(
+    #[case] policy: &str,
+    #[case] caller: &str,
+    #[case] seed: Option<i64>,
+    #[case] temperature: &str,
+) {
+    let reply = http_reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        OPENROUTER_REPLY,
+    );
+    let serving = serve(reply, Duration::ZERO).unwrap();
+    let base = format!("http://{}/api/v1", serving.address);
+    let params = format!(", seed: 41, temperature: 0.25{policy}");
+    let router = image_proxy(&base, (&params, "")).await;
+    let payload = format!(r#"{{"model":"openrouter-image","prompt":"paint"{caller}}}"#);
+    let request = authenticated(generation_request("/v1/images/generations", &payload));
+    let answered = answer(router.oneshot(request).await.unwrap()).await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    let sent = serving.finish().unwrap();
+    let body = serde_json::from_str::<JsonMap>(&sent.body).unwrap();
+    assert_eq!(body.get("seed"), seed.map(JsonValue::from).as_ref());
+    assert_eq!(body["temperature"].to_string(), temperature);
+}
+
+#[rstest]
+#[case::generation(false, "")]
+#[case::configured_auth(false, ", Authorization: private-marker")]
+#[case::mixed_case(false, ", aUtHoRiZaTiOn: private-marker")]
+#[case::edit(true, "")]
+#[tokio::test]
+async fn edit_deployment_headers(#[case] edit: bool, #[case] credential: &str) {
     let json = [("content-type", "application/json")];
     let reply = http_reply("200 OK", &json, OPENROUTER_REPLY);
     let serving = serve(reply, Duration::ZERO).unwrap();
     let base = format!("http://{}/api/v1", serving.address);
-    let headers = ", headers: {X-Source: Primary, X-Title: Original}, extra_headers: {X-Title: Override, X-View: Custom}";
-    let router = image_proxy(&base, (headers, "")).await;
+    let headers = format!(
+        ", headers: {{X-Source: Primary, X-Title: Original}}, extra_headers: {{X-Title: Override, X-View: Custom{credential}}}"
+    );
+    let router = image_proxy(&base, (&headers, "")).await;
     let answered = answer(router.oneshot(image_request(edit, &[])).await.unwrap()).await;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     let sent = serving.finish().unwrap();
-    let values = sent
-        .head
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .map(|(key, value)| (key.to_ascii_lowercase(), value.trim()))
-        .collect::<BTreeMap<_, _>>();
+    let values = captured_headers(&sent.head);
     if edit {
         assert_eq!(values["x-source"], "Primary");
+    } else {
+        assert!(!sent.body.contains("private-marker"));
+        assert!(!sent.head.contains("private-marker"));
+        let body = serde_json::from_str::<JsonMap>(&sent.body).unwrap();
+        let extra = &body["extra_headers"];
+        assert_eq!(extra.as_object().unwrap().len(), 2);
+        assert_eq!(extra["X-Title"], "Override");
+        assert_eq!(extra["X-View"], "Custom");
     }
     assert_eq!(values["authorization"], "Bearer sk-upstream");
     assert!(!sent.body.contains("sk-upstream"));
@@ -519,14 +561,21 @@ async fn edit_deployment_headers(#[case] edit: bool) {
     assert_eq!(values["x-view"], "Custom");
 }
 
-async fn fallback_proxy(base: &str, alternate: &str, target: &str) -> Router {
+fn captured_headers(head: &str) -> BTreeMap<String, &str> {
+    head.lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(key, value)| (key.to_ascii_lowercase(), value.trim()))
+        .collect()
+}
+
+async fn fallback_proxy(base: &str, alternate: &str, info: &str, target: &str) -> Router {
     let yaml = format!(
         r#"model_list:
   - model_name: openrouter-image
     litellm_params: {{model: openrouter/google/primary, api_base: "{base}/primary", api_key: first, "n": 3, output_cost_per_image: 0.61}}
   - model_name: alternate
     litellm_params: {{model: {alternate}, api_base: "{base}/alternate", api_key: second, output_cost_per_image: 0.19}}
-    model_info: {{id: alternate-id}}
+    model_info: {{id: alternate-id{info}}}
 general_settings: {{master_key: sk-test}}
 router_settings:
   num_retries: 0
@@ -602,7 +651,7 @@ async fn edit_fallback_after_503(
         http_reply("200 OK", &headers, HEADER_PRICED),
     ])
     .unwrap();
-    let app = fallback_proxy(&format!("http://{}", serving.address), model, target).await;
+    let app = fallback_proxy(&format!("http://{}", serving.address), model, "", target).await;
     let response = app
         .oneshot(image_request(true, &[("quality", "low")]))
         .await
@@ -635,32 +684,48 @@ fn assert_fallback_headers(result: &HeaderMap, model: &str, cost: &str) {
     assert_eq!(result["x-litellm-response-cost"], cost);
 }
 
-#[rstest]
-#[case::flat("", "", "0.19")]
-#[case::usage(
-    ", input_cost_per_token: 0.01, output_cost_per_token: 0.02, output_cost_per_image_token: 0.02",
-    r#","usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}"#,
-    "0.07"
-)]
-#[tokio::test]
-async fn edit_gemini_fallback(#[case] prices: &str, #[case] usage: &str, #[case] cost: &str) {
-    let headers = [("content-type", "application/json")];
+const GEMINI_MODEL: &str = "gemini/gemini-2.5-flash-image";
+const GEMINI_USAGE: &str =
+    r#","usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}"#;
+const INPUT_RATE: &str = ", input_cost_per_token: 0.01";
+const OUTPUT_RATES: &str = ", output_cost_per_token: 0.02, output_cost_per_image_token: 0.02";
+
+fn gemini_replies(usage: &str, price: Option<&str>) -> Vec<Vec<u8>> {
+    let mut headers = vec![("content-type", "application/json")];
     let failure = r#"{"error":{"message":"unavailable","code":503}}"#;
+    let first = http_reply("503 Service Unavailable", &headers, failure);
+    if let Some(value) = price {
+        headers.push(("x-litellm-response-cost", value));
+        headers.push(("x-ratelimit-remaining-requests", "17"));
+    }
     let candidates = r#"[{"content":{"parts":[{"inlineData":{"data":"QUJD"}}]}}]"#;
     let image = format!(r#"{{"candidates":{candidates}{usage}}}"#);
-    let serving = serve_each(vec![
-        http_reply("503 Service Unavailable", &headers, failure),
-        http_reply("200 OK", &headers, &image),
-    ])
-    .unwrap();
-    let model = "gemini/gemini-2.5-flash-image";
-    let deployment = format!("{model}{prices}");
-    let app = fallback_proxy(
-        &format!("http://{}", serving.address),
-        &deployment,
-        "alternate",
-    )
-    .await;
+    vec![first, http_reply("200 OK", &headers, &image)]
+}
+
+#[rstest]
+#[case::flat("", "", "", None, "0.19")]
+#[case::reported("", "", "", Some("0.27"), "0.27")]
+#[case::model_info(OUTPUT_RATES, INPUT_RATE, GEMINI_USAGE, None, "0.07")]
+#[case::params_win(
+    ", input_cost_per_token: 0.03, output_cost_per_token: 0.02, output_cost_per_image_token: 0.02",
+    INPUT_RATE,
+    GEMINI_USAGE,
+    None,
+    "0.13"
+)]
+#[tokio::test]
+async fn edit_gemini_fallback(
+    #[case] prices: &str,
+    #[case] info: &str,
+    #[case] usage: &str,
+    #[case] reported: Option<&str>,
+    #[case] cost: &str,
+) {
+    let serving = serve_each(gemini_replies(usage, reported)).unwrap();
+    let base = format!("http://{}", serving.address);
+    let deployment = format!("{GEMINI_MODEL}{prices}");
+    let app = fallback_proxy(&base, &deployment, info, "alternate").await;
     let answered = answer(app.oneshot(image_request(true, &[])).await.unwrap()).await;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     let calls = serving.finish().unwrap();
@@ -669,7 +734,41 @@ async fn edit_gemini_fallback(#[case] prices: &str, #[case] usage: &str, #[case]
         "POST /alternate/models/gemini-2.5-flash-image:generateContent HTTP/1.1"
     );
     assert_public_image(&answered);
-    assert_fallback_headers(&answered.headers, model, cost);
+    assert_fallback_headers(&answered.headers, GEMINI_MODEL, cost);
+    if let Some(price) = reported {
+        assert_eq!(answered.headers["x-ratelimit-remaining-requests"], "17");
+        assert_eq!(
+            answered.headers["llm_provider-x-litellm-response-cost"],
+            price
+        );
+    }
+}
+
+#[rstest]
+#[case::reject("quality: high, drop_params: false", None)]
+#[case::drop("quality: high, drop_params: true", Some("Original"))]
+#[case::drop_named("quality: high, additional_drop_params: [quality]", Some("Original"))]
+#[case::headers("extra_headers: {X-Title: Override}", Some("Override"))]
+#[tokio::test]
+async fn gemini_fallback_options(#[case] options: &str, #[case] title: Option<&str>) {
+    let serving = serve_each(gemini_replies("", None)).unwrap();
+    let base = format!("http://{}", serving.address);
+    let target = format!("{{model: alternate, {options}}}");
+    let deployment = format!("{GEMINI_MODEL}, headers: {{X-Source: Backup, X-Title: Original}}");
+    let app = fallback_proxy(&base, &deployment, "", &target).await;
+    let answered = answer(app.oneshot(image_request(true, &[])).await.unwrap()).await;
+    let result = serving.finish();
+    let Some(expected) = title else {
+        assert_envelope(&answered, (503, "internal_server_error"));
+        assert!(matches!(result, Err(FixtureError::NoRequest)));
+        return;
+    };
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    let calls = result.unwrap();
+    let headers = captured_headers(&calls[1].head);
+    assert_eq!(headers["x-source"], "Backup");
+    assert_eq!(headers["x-title"], expected);
+    assert!(!calls[1].body.contains("quality"));
 }
 
 // an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params

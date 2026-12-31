@@ -12,43 +12,37 @@ use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::azure_openrouter::openrouter::{
     OpenrouterExceptionInput, map_openrouter_exception,
 };
+use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::call_helpers::headers::{
+    AdditionalHeaders, HeaderSource, process_response_headers,
+};
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams};
+use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::image_edits::file::ImageEditFile;
+use betterlite_openai::files::stream::flatten_headers;
+use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_provider::api::image_contracts::edit::BaseImageEditConfig;
 use betterlite_provider::api::image_edit_http::asynchronous::async_image_edit_handler;
 use betterlite_provider::api::image_edit_http::error::ImageEditHttpError;
-use betterlite_provider::api::image_edit_http::service::{
-    ImageEditCall, ImageEditDeps, ImageEditOutcome,
-};
-use betterlite_provider::studio_dispatch::MODEL_PREFIX;
-use betterlite_provider::studio_dispatch::media;
+use betterlite_provider::api::image_edit_http::service;
+use betterlite_provider::studio_dispatch::{MODEL_PREFIX, media};
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, error::GenericError,
 };
-use serde::de::DeserializeOwned;
+use http::HeaderMap;
 
-use super::edit::{EDIT_FIELDS, Uploads};
+use super::edit::{Uploads, routed_field};
 use super::operations;
 use super::success::{ImageMetadata, dispatch_image, now_seconds};
 use super::{ImageCalls, Incoming, edit_providers, error};
 use crate::api::responses_read_routes::processor::{ProxiedSource, ServerProcessor};
 use crate::app::inference::router_calls::router_calls;
 use crate::state::ServerState;
-
-// a form upload as image_edit receives it: the bytes the route read, under the name the form gave
-pub(super) fn uploaded(file: &ImageEditFile) -> ImageFile {
-    ImageFile {
-        filename: file.name.clone(),
-        content: file.content.clone(),
-        content_type: None,
-    }
-}
 
 // Dispatch returns only the edit body and parsed reply. Each HTTP call keeps its own provider headers.
 pub(super) struct EditCall<Calls = Arc<ImageCalls>> {
@@ -57,17 +51,36 @@ pub(super) struct EditCall<Calls = Arc<ImageCalls>> {
 }
 
 impl ImageCalls {
+    async fn studio_edit(
+        &self,
+        input: &media::StudioImageEditInput<'_>,
+        headers: HeaderMap,
+    ) -> Result<(ImageEditResult, ImageMetadata), ImageRouteFailure> {
+        let transport = StudioTransport {
+            client: &self.executor.client,
+            headers,
+            metadata: Mutex::default(),
+        };
+        let settings = &self.executor.vertex_dispatch_settings;
+        let (reply, body) = media::image_answer(&transport, settings, input, input.timeout)
+            .await
+            .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
+        let kept = transport.metadata;
+        let metadata = kept.into_inner().unwrap_or_else(PoisonError::into_inner);
+        Ok((ImageEditResult { reply, body }, metadata))
+    }
+
     // The SDK adapter returns only the response. OpenRouter also needs the projected headers and typed failures.
     pub(super) async fn edit_http<Config: BaseImageEditConfig>(
         &self,
         config: &Config,
-        call: &ImageEditCall<'_>,
+        call: &service::ImageEditCall<'_>,
         state: &mut LoggingState,
-    ) -> Result<ImageEditOutcome, ImageEditHttpError<Config::Error>> {
+    ) -> Result<service::ImageEditOutcome, ImageEditHttpError<Config::Error>> {
         let source = ProxiedSource {
             client: self.executor.client.clone(),
         };
-        let deps = ImageEditDeps {
+        let deps = service::ImageEditDeps {
             config,
             source: &source,
             supplied: None,
@@ -118,22 +131,18 @@ where
         let calls = self.calls.borrow();
         let studio = deployment.litellm_model.strip_prefix(MODEL_PREFIX);
         let (result, metadata) = if let Some(model) = studio {
+            let (params, headers) = calls.studio_options(options)?;
             let input = media::StudioImageEditInput {
                 model,
                 prompt,
                 images: image.iter().map(|file| file.content.clone()).collect(),
-                optional_params: options,
+                optional_params: &params,
                 api_key: deployment.api_key.as_ref(),
                 api_base: (!deployment.api_base.is_empty()).then_some(deployment.api_base.as_str()),
                 created: now_seconds(),
                 timeout: deployment.timeout,
             };
-            let client = &calls.executor.client;
-            let settings = &calls.executor.vertex_dispatch_settings;
-            let (reply, body) = media::image_answer(client, settings, &input, input.timeout)
-                .await
-                .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
-            (ImageEditResult { reply, body }, ImageMetadata::default())
+            calls.studio_edit(&input, headers).await?
         } else {
             edit_providers::edit(calls, &deployment, prompt, files, options).await?
         };
@@ -143,20 +152,23 @@ where
     }
 }
 
-// Bind declared fields before the SDK filters kwargs, including its separate extra_headers argument.
-pub(super) fn chosen<Choice>(
-    kwargs: &mut ImageParams,
-    name: &str,
-) -> Result<Option<Choice>, ImageRouteFailure>
-where
-    Choice: DeserializeOwned,
-{
-    let Some(value) = kwargs.shift_remove(name) else {
-        return Ok(None);
-    };
-    serde_json::to_value(value)
-        .and_then(serde_json::from_value)
-        .map_err(|source| error::provider_failure(400, format!("{name}: {source}")))
+// Studio validates its own headers before the transport applies the edit overrides.
+struct StudioTransport<'call> {
+    client: &'call ProxiedClient,
+    headers: HeaderMap,
+    metadata: Mutex<ImageMetadata>,
+}
+
+impl TranscriptionTransport for StudioTransport<'_> {
+    async fn send(&self, mut request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        request.headers.extend(self.headers.clone());
+        let response = TranscriptionTransport::send(self.client, request).await?;
+        let upstream = flatten_headers(&response.headers);
+        let mut metadata = self.metadata.lock().unwrap_or_else(PoisonError::into_inner);
+        metadata.hidden.additional_headers =
+            process_response_headers(HeaderSource::Upstream(&upstream));
+        Ok(response)
+    }
 }
 
 // The router can repeat the provider operation. The uploads and original options survive every attempt.
@@ -222,10 +234,8 @@ impl EditAttempts {
             logging: None,
             caller: Some(Arc::new(self.incoming.auth.clone())),
         };
-        let result =
-            calls
-                .generic
-                .generic_call_with_fallbacks(Arc::<Self>::clone(self), None, request);
+        let generic = &calls.generic;
+        let result = generic.generic_call_with_fallbacks(Arc::<Self>::clone(self), None, request);
         let outcome = Box::pin(result).await.map_err(|source| {
             error::provider_failure(source.class().metadata().status_code, source.to_string())
         })?;
@@ -265,9 +275,7 @@ impl EditAttempts {
 impl GenericCallExecutor for EditAttempts {
     async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let (model, failure) = if let Some(deployment) = self.selected(&request.args) {
-            request
-                .args
-                .retain(|name, _| EDIT_FIELDS.contains(&name.as_str()));
+            request.args.retain(|name, _| routed_field(name));
             match self.attempt(deployment, request.args).await {
                 Ok(reply) => return Ok(GenericOutcome::Json(reply)),
                 Err(source) => (

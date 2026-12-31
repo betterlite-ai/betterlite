@@ -9,6 +9,7 @@ use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_core::routes::CallType;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
+use betterlite_openai::api::image_contracts::records::ImageFile;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::image_edits::file::ImageEditFile;
@@ -160,9 +161,7 @@ fn edit_attempts(
     if let Some(JsonValue::String(prompt)) = data.get("prompt") {
         options.insert(String::from("prompt"), Json::Text(prompt.clone()));
     }
-    let (routed, passthrough) = options
-        .into_iter()
-        .partition(|(name, _)| EDIT_FIELDS.contains(&name.as_str()));
+    let (routed, passthrough) = options.into_iter().partition(|(key, _)| routed_field(key));
     Arc::new(EditAttempts {
         incoming,
         files,
@@ -174,14 +173,12 @@ fn edit_attempts(
 }
 
 fn edit_headers(headers: &mut AdditionalHeaders, deployment: &ChatDeployment) -> Option<JsonValue> {
-    headers.insert(
-        "x-litellm-model-name".to_owned(),
-        Json::Text(deployment.litellm_model.clone()),
-    );
-    headers.insert(
-        "x-litellm-model-group".to_owned(),
-        Json::Text(deployment.model_group.clone()),
-    );
+    for (name, value) in [
+        ("x-litellm-model-name", &deployment.litellm_model),
+        ("x-litellm-model-group", &deployment.model_group),
+    ] {
+        headers.insert(name.to_owned(), Json::Text(value.clone()));
+    }
     // The original price also reaches the client under its provider header.
     headers
         .get(RESPONSE_COST_HEADER)
@@ -265,9 +262,8 @@ fn edit_data(uploads: &Uploads, call_id: &str) -> JsonMap {
         data.insert(name.clone(), value);
     }
     // prompt exists in data for models that do not require it
-    if !data.contains_key("prompt") {
-        data.insert(String::from("prompt"), JsonValue::Null);
-    }
+    data.entry(String::from("prompt"))
+        .or_insert(JsonValue::Null);
     data.insert(
         String::from("litellm_call_id"),
         JsonValue::String(call_id.to_owned()),
@@ -275,20 +271,30 @@ fn edit_data(uploads: &Uploads, call_id: &str) -> JsonMap {
     data
 }
 
-// Only image arguments cross the router boundary. Deployment credentials and routing metadata stay private.
-pub(super) const EDIT_FIELDS: &[&str] = &[
-    "prompt",
+// a form upload as image_edit receives it: the bytes the route read, under the name the form gave
+pub(super) fn uploaded(file: &ImageEditFile) -> ImageFile {
+    ImageFile {
+        filename: file.name.clone(),
+        content: file.content.clone(),
+        content_type: None,
+    }
+}
+
+pub(super) const EDIT_OPTIONS: &[&str] = &[
     "n",
     "size",
     "quality",
     "user",
     "response_format",
-    "headers",
-    "extra_headers",
-    "drop_params",
-    "additional_drop_params",
-    "extra_body",
     "background",
     "input_fidelity",
     "imageConfig",
 ];
+
+// Credentials and routing metadata must stay private.
+pub(super) fn routed_field(name: &str) -> bool {
+    let arguments = ["prompt", "headers", "extra_headers", "extra_body"];
+    EDIT_OPTIONS.contains(&name)
+        || arguments.contains(&name)
+        || matches!(name, "drop_params" | "additional_drop_params")
+}
