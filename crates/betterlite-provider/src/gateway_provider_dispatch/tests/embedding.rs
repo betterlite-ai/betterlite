@@ -42,7 +42,6 @@ fn resolved_key(
 #[rstest]
 #[case::openai(ProviderId::Openai)]
 #[case::together(ProviderId::TogetherAi)]
-#[case::eden(ProviderId::Edenai)]
 #[case::cohere(ProviderId::Cohere)]
 fn dispatch_leaves_other_embedding_providers_alone(#[case] provider: ProviderId) {
     let fixture = Fixture::new();
@@ -234,4 +233,27 @@ fn the_embedding_arms_hand_the_request_fields_through_unchanged() {
     assert_eq!(resolved.litellm_params, request.litellm_params);
     assert_eq!(resolved.timeout, Duration::from_secs(60));
     assert!(!resolved.aembedding);
+}
+
+#[test]
+fn edenai_embedding_passes_credentials_and_headers_unchanged() {
+    let mut fixture = Fixture::new();
+    fixture.settings.api_key = Some(secret("global"));
+    fixture.settings.environment.edenai_api_base = Some("https://env".to_owned());
+    fixture.settings.headers = Some(BTreeMap::new());
+    let mut request = call();
+    let bare = resolve(ProviderId::Edenai, &request, &fixture);
+    assert!(bare.api_key.is_none());
+    assert_eq!(bare.api_base, None);
+    assert_eq!(bare.headers, None);
+    request.api_base = Some("https://passed".to_owned());
+    request.api_key = Some(secret("passed"));
+    request.headers = Some(BTreeMap::from([("tenant".to_owned(), "one".to_owned())]));
+    let passed = resolve(ProviderId::Edenai, &request, &fixture);
+    assert_eq!(passed.headers, request.headers);
+    assert_eq!(passed.api_base, request.api_base);
+    assert_eq!(
+        secret_text(passed.api_key.as_ref()).as_deref(),
+        Some("passed")
+    );
 }
