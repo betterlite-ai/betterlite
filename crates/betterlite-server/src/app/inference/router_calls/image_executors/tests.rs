@@ -88,15 +88,25 @@ async fn edit_requires_a_live_upload() {
 #[test]
 fn concurrent_uploads_with_the_same_call_id_stay_separate() {
     let uploads = UploadHandoff::default();
-    let first = uploads.insert("shared", "first");
-    let second = uploads.insert("shared", "second");
-    assert_eq!(first.key, "shared");
-    assert_eq!(second.key, "shared#");
-    assert_eq!(*uploads.get(&second.key).unwrap(), "second");
-    drop(second);
-    assert_eq!(*uploads.get(&first.key).unwrap(), "first");
-    drop(first);
-    let missing = uploads.get("shared").unwrap_err();
+    let mut held: Vec<_> = (0_u32..256)
+        .map(|id| uploads.insert("shared", id))
+        .collect();
+    assert!(
+        held.iter()
+            .all(|guard| guard.key.len() <= "shared".len() + 21)
+    );
+    let last = held.pop().unwrap();
+    let removed = last.key.clone();
+    assert_eq!(*uploads.get(&removed).unwrap(), 255);
+    drop(last);
+    assert!(
+        held.iter()
+            .zip(0_u32..)
+            .all(|(guard, id)| *uploads.get(&guard.key).unwrap() == id)
+    );
+    let missing = uploads.get(&removed).unwrap_err();
+    drop(held);
+    assert!(uploads.files.lock().unwrap().is_empty());
     assert!(missing.to_string().contains("upload"), "{missing}");
 }
 

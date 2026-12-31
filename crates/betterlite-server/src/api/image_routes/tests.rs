@@ -157,6 +157,7 @@ enum Mutation {
     Keep,
     ReplaceContent(String),
     SetMessages(JsonValue),
+    GuardrailCharge,
     Fail(PreCallFailure),
 }
 
@@ -239,6 +240,13 @@ fn apply_mutation(mutation: &Mutation, data: &mut JsonMap) {
         }
         Mutation::SetMessages(value) => {
             data.insert(String::from("messages"), value.clone());
+        }
+        Mutation::GuardrailCharge => {
+            let metadata = r#"{"standard_logging_guardrail_information":[{"guardrail_cost":0.5}]}"#;
+            data.insert(
+                "litellm_metadata".to_owned(),
+                serde_json::from_str(metadata).unwrap(),
+            );
         }
         Mutation::Keep | Mutation::Fail(_) => {}
     }

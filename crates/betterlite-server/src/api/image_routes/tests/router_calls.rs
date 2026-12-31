@@ -6,6 +6,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use futures_util::FutureExt as _;
 use std::collections::BTreeMap;
+use std::mem;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,8 +28,12 @@ use super::{
     executor, field_text, form_of, generation_request, header_of, load, lock, mount, state_for,
     uploads_of,
 };
+use crate::api::image_routes::transport::RecordingClient;
 use crate::api::llm_api_exception::logged_model_id;
 use crate::app::inference::router_calls::router_calls;
+use betterlite_core::api::bfl::poll::PollTransport as _;
+use http::HeaderMap;
+use url::Url;
 
 const HEADERS: [(&str, &str); 3] = [
     ("content-type", "application/json"),
@@ -381,14 +386,19 @@ async fn generation_selects_the_cli_model_before_pre_call(
     assert_eq!(payload["model"], "dall-e-3");
 }
 
+#[rstest]
+#[case::standard("invalid_request_error")]
+#[case::custom("image_generation_user_error")]
 #[tokio::test]
-async fn generation_preserves_provider_error_fields() {
-    let body = r#"{"error":{"message":"unsupported size","type":"invalid_request_error","param":"size","code":null}}"#;
-    let upstream = serve_each(vec![reply("400 Bad Request", &HEADERS, body)]).unwrap();
+async fn generation_preserves_provider_error_fields(#[case] kind: &str) {
+    let body = format!(
+        r#"{{"error":{{"message":"unsupported size","type":"{kind}","param":"size","code":null}}}}"#
+    );
+    let upstream = serve_each(vec![reply("400 Bad Request", &HEADERS, &body)]).unwrap();
     let fixture = fixture(upstream.address, Routing("num_retries: 0"));
     let result = send(&fixture, generate()).await;
     assert_eq!(result.status, 400);
-    assert_eq!(error_field(&result, "type"), "invalid_request_error");
+    assert_eq!(error_field(&result, "type"), kind);
     assert_eq!(error_field(&result, "param"), "size");
     assert_eq!(error_field(&result, "code"), "400");
     assert_eq!(
@@ -398,28 +408,60 @@ async fn generation_preserves_provider_error_fields() {
     upstream.finish().unwrap();
 }
 
+fn media_edit() -> Request<Body> {
+    edit_request(
+        "/images/edits",
+        &[
+            ("model", None, "art"),
+            ("prompt", None, "paint"),
+            ("image", Some("new.gif"), "GIF89a"),
+        ],
+    )
+}
+
+fn art_generation() -> Request<Body> {
+    generation_request("/images/generations", r#"{"model":"art","prompt":"paint"}"#)
+}
+
+const SAFETY: &str = r#"{"error":{"message":"Your request was rejected as a result of the safety system","type":"invalid_request_error"}}"#;
+const BLOCKED: &str = r#"{"error":{"message":"The response was blocked."}}"#;
+const PROXY_POLICY: &str =
+    r#"{"error":{"message":"litellm.ContentPolicyViolationError: blocked"}}"#;
+
 #[rstest]
-#[case::generation(generate(), "pictures", "art", "edited")]
-#[case::edit(edit(), "art", "pictures", "picked")]
+#[case::generation(art_generation(), "openai/dall-e-3", SAFETY)]
+#[case::edit(edit(), "openai/gpt-image-1", SAFETY)]
+#[case::vertex_generation(art_generation(), "vertex_ai/gemini-2.5-flash-image", BLOCKED)]
+#[case::vertex_edit(media_edit(), "vertex_ai/gemini-2.5-flash-image", BLOCKED)]
+#[case::proxy_generation(art_generation(), "litellm_proxy/dall-e-3", PROXY_POLICY)]
 #[tokio::test]
 async fn content_policy_rejection_uses_the_policy_fallback(
     #[case] request: Request<Body>,
-    #[case] group: &str,
-    #[case] target: &str,
-    #[case] expected: &str,
+    #[case] model: &str,
+    #[case] policy: &str,
 ) {
-    let policy = r#"{"error":{"message":"Your request was rejected as a result of the safety system","type":"invalid_request_error"}}"#;
     let upstream = serve_each(vec![
         reply("400 Bad Request", &HEADERS, policy),
         reply("200 OK", &HEADERS, ANSWER),
     ])
     .unwrap();
-    let settings = format!("num_retries: 0\n  content_policy_fallbacks: [{{{group}: [{target}]}}]");
-    let fixture = fixture(upstream.address, Routing(&settings));
+    let address = upstream.address;
+    let source = format!(
+        "model_list:
+  - model_name: art
+    litellm_params: {{model: {model}, api_base: 'http://{address}', api_key: sk-primary}}
+  - model_name: backup
+    model_info: {{id: fallback}}
+    litellm_params: {{model: openai/gpt-image-1, api_base: 'http://{address}/v1', api_key: sk-backup}}
+router_settings: {{num_retries: 0, content_policy_fallbacks: [{{art: [backup]}}]}}"
+    );
+    let config = load(&source);
+    let fixture = Fixture::new(&config, executor(&config));
     let result = send(&fixture, request).await;
-    assert_eq!(result.status, 200, "{:?}", result.body);
-    assert_eq!(result.headers["x-litellm-model-id"], expected);
-    assert_eq!(upstream.finish().unwrap().len(), 2);
+    assert_success(&result, "fallback");
+    let requests = upstream.finish().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].head.to_lowercase().contains("bearer sk-backup"));
 }
 
 #[rstest]
@@ -467,8 +509,10 @@ async fn generation_uses_the_edenai_cost_without_trusting_hidden_json() {
     let reply_body = r#"{"created":1,"data":[{"b64_json":"YQ=="}],"cost":0.25,"_hidden_params":{"response_cost":12345}}"#;
     let upstream = serve_each(vec![reply("200 OK", &HEADERS, reply_body)]).unwrap();
     let fixture = fixture(upstream.address, Provider("edenai/openai/dall-e-3", ""));
-    let request = generation_request("/images/generations", r#"{"model":"art","prompt":"paint"}"#);
-    let response = send(&fixture, request).await;
+    fixture
+        .generation
+        .set_mutation(super::Mutation::GuardrailCharge);
+    let response = send(&fixture, art_generation()).await;
     assert_success(&response, "edited");
     assert_eq!(response.headers["x-litellm-response-cost"], "0.25");
     assert!(
@@ -479,30 +523,33 @@ async fn generation_uses_the_edenai_cost_without_trusting_hidden_json() {
     upstream.finish().unwrap();
 }
 
+const GOOGLE_REPLY: &str =
+    r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":"YQ=="}}]}}]}"#;
+
 #[rstest]
-#[case::openai("openai/gpt-image-1", "", edit())]
-#[case::azure("azure/my-edits", "api_version: '2024-02-01'\n      ", edit())]
-#[case::generation(
-    "openai/dall-e-3",
-    "",
-    generation_request("/images/generations", r#"{"model":"art","prompt":"paint"}"#)
-)]
+#[case::openai("openai/gpt-image-1", "", edit(), ANSWER)]
+#[case::azure("azure/my-edits", "api_version: '2024-02-01'\n      ", edit(), ANSWER)]
+#[case::generation("openai/dall-e-3", "", art_generation(), ANSWER)]
+#[case::vertex("vertex_ai/gemini-2.5-flash-image", "", media_edit(), GOOGLE_REPLY)]
+#[case::studio("gemini/gemini-2.5-flash-image", "", media_edit(), GOOGLE_REPLY)]
 #[tokio::test]
 async fn images_strip_credential_headers_when_redirected_to_another_origin(
     #[case] model: &str,
     #[case] version: &str,
     #[case] request: Request<Body>,
+    #[case] body: &str,
 ) {
-    let target = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
+    let target = serve_each(vec![reply("200 OK", &HEADERS, body)]).unwrap();
     let location = format!("http://{}/destination", target.address);
     let redirect = reply("307 Temporary Redirect", &[("location", &location)], "");
     let start = serve_each(vec![redirect]).unwrap();
     let extra = format!(
-        "{version}extra_headers: {{Authorization: Custom edit-auth, X-Access-Token: edit-token, Ocp-Apim-Subscription-Key: edit-key, X-Trace: kept}}"
+        "{version}extra_headers: {{Authorization: Custom edit-auth, X-Access-Token: edit-token, Ocp-Apim-Subscription-Key: edit-key, x-vendor-id: tenant}}"
     );
     let fixture = fixture(start.address, Provider(model, &extra));
     let response = send(&fixture, request).await;
-    assert_success(&response, "edited");
+    assert_eq!(response.status, 200, "{:?}", response.body);
+    assert_eq!(response.headers["x-litellm-model-id"], "edited");
     let original = start.finish().unwrap()[0].head.to_lowercase();
     let redirected = target.finish().unwrap()[0].head.to_lowercase();
     assert!(original.contains("authorization: custom edit-auth"));
@@ -511,7 +558,8 @@ async fn images_strip_credential_headers_when_redirected_to_another_origin(
     assert!(!redirected.contains("authorization:"));
     assert!(!redirected.contains("x-access-token:"));
     assert!(!redirected.contains("ocp-apim-subscription-key:"));
-    assert!(redirected.contains("x-trace: kept"));
+    assert!(original.contains("x-vendor-id: tenant"));
+    assert!(redirected.contains("x-vendor-id: tenant"));
 }
 
 #[tokio::test]
@@ -543,8 +591,7 @@ async fn vertex_generation_preserves_the_public_gemini_usage() {
         upstream.address,
         Provider("vertex_ai/gemini-2.5-flash-image", ""),
     );
-    let request = generation_request("/images/generations", r#"{"model":"art","prompt":"paint"}"#);
-    let result = send(&fixture, request).await;
+    let result = send(&fixture, art_generation()).await;
     assert_eq!(result.status, 200, "{:?}", result.body);
     let body = result.body.unwrap();
     let mut expected: JsonValue = serde_json::from_str(r#"{
@@ -556,5 +603,54 @@ async fn vertex_generation_preserves_the_public_gemini_usage() {
     assert!(created > 0);
     expected["created"] = JsonValue::from(created);
     assert_eq!(body, expected);
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn bedrock_edit_only_exposes_adapter_headers_on_success() {
+    let upstream = serve_each(vec![
+        reply("200 OK", &HEADERS, r#"{"images":["c3RhYg=="]}"#),
+        reply("400 Bad Request", &HEADERS, FAILED),
+    ])
+    .unwrap();
+    let fixture = fixture(
+        upstream.address,
+        Provider("bedrock/stability.stable-image-inpaint-v1:0", ""),
+    );
+    let success = send(&fixture, edit()).await;
+    assert_eq!(success.status, 200, "{:?}", success.body);
+    assert_eq!(
+        success.headers["llm_provider-x-litellm-response-cost"],
+        "0.07"
+    );
+    assert!(!success.headers.contains_key("llm_provider-x-request-id"));
+    assert!(
+        !success
+            .headers
+            .contains_key("x-ratelimit-remaining-requests")
+    );
+    let failure = send(&fixture, edit()).await;
+    assert_eq!(failure.status, 400, "{:?}", failure.body);
+    assert_eq!(failure.headers["llm_provider-x-request-id"], "upstream-id");
+    assert_eq!(failure.headers["x-ratelimit-remaining-requests"], "7");
+    upstream.finish().unwrap();
+}
+
+// The production poller only accepts provider-owned HTTPS URLs. Exercise its transport on loopback.
+#[tokio::test]
+async fn black_forest_labs_ready_poll_keeps_raw_headers_for_failures_only() {
+    let ready = r#"{"status":"Ready","result":{"sample":"https://example.com/image.png"}}"#;
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, ready)]).unwrap();
+    let model = "black_forest_labs/flux-pro-1.0-fill";
+    let fixture = fixture(upstream.address, Provider(model, ""));
+    let client = RecordingClient::from(fixture.state.calls.as_ref());
+    let url = Url::parse(&format!("http://{}/poll", upstream.address)).unwrap();
+    let response = client.get(url, HeaderMap::new()).await.unwrap();
+    assert_eq!(response.status, 200);
+    let record = mem::take(&mut *lock(&client.record));
+    assert!(record.headers.is_some());
+    let success = record.success_headers(model);
+    assert!(!success.contains_key("llm_provider-x-request-id"));
+    assert!(!success.contains_key("x-ratelimit-remaining-requests"));
     upstream.finish().unwrap();
 }
