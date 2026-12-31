@@ -496,15 +496,21 @@ async fn generation_drops_defaults(#[case] key: &str, #[case] value: &str) {
 }
 
 #[rstest]
-#[case::configured("", "", Some(41), "0.25")]
-#[case::caller_wins("", r#","seed":17,"temperature":0.5"#, Some(17), "0.5")]
-#[case::dropped(", additional_drop_params: [seed]", "", None, "0.25")]
+#[case::configured("", "", Some(41), Some("0.25"))]
+#[case::caller_wins("", r#","seed":17,"temperature":0.5"#, Some(17), Some("0.5"))]
+#[case::drop_seed(", additional_drop_params: [seed]", "", None, Some("0.25"))]
+#[case::drop_temperature(
+    ", additional_drop_params: [temperature]",
+    r#","temperature":0.5"#,
+    Some(41),
+    None
+)]
 #[tokio::test]
 async fn generation_sampling_defaults(
     #[case] policy: &str,
     #[case] caller: &str,
     #[case] seed: Option<i64>,
-    #[case] temperature: &str,
+    #[case] temperature: Option<&str>,
 ) {
     let reply = http_reply(
         "200 OK",
@@ -522,7 +528,8 @@ async fn generation_sampling_defaults(
     let sent = serving.finish().unwrap();
     let body = serde_json::from_str::<JsonMap>(&sent.body).unwrap();
     assert_eq!(body.get("seed"), seed.map(JsonValue::from).as_ref());
-    assert_eq!(body["temperature"].to_string(), temperature);
+    let sent_temperature = body.get("temperature").map(JsonValue::to_string);
+    assert_eq!(sent_temperature.as_deref(), temperature);
 }
 
 #[rstest]
@@ -753,7 +760,7 @@ async fn edit_gemini_fallback(
 async fn gemini_fallback_options(#[case] options: &str, #[case] title: Option<&str>) {
     let serving = serve_each(gemini_replies("", None)).unwrap();
     let base = format!("http://{}", serving.address);
-    let target = format!("{{model: alternate, {options}}}");
+    let target = format!("{{model: alternate, size: 1024x1024, {options}}}");
     let deployment = format!("{GEMINI_MODEL}, headers: {{X-Source: Backup, X-Title: Original}}");
     let app = fallback_proxy(&base, &deployment, "", &target).await;
     let answered = answer(app.oneshot(image_request(true, &[])).await.unwrap()).await;
@@ -769,6 +776,11 @@ async fn gemini_fallback_options(#[case] options: &str, #[case] title: Option<&s
     assert_eq!(headers["x-source"], "Backup");
     assert_eq!(headers["x-title"], expected);
     assert!(!calls[1].body.contains("quality"));
+    let body = serde_json::from_str::<JsonMap>(&calls[1].body).unwrap();
+    assert_eq!(
+        body["generationConfig"]["imageConfig"]["aspectRatio"],
+        "1:1"
+    );
 }
 
 // an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params
