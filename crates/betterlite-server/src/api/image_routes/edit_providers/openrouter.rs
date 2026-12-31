@@ -18,7 +18,7 @@ use betterlite_openai::openrouter_image::edit::{
     MULTIPART_FORM_DATA, SourceImage, complete_url, request_body, transform_response,
     validate_environment,
 };
-use betterlite_openai::openrouter_image::shared::{SUPPORTED_PARAMS, resolved_key};
+use betterlite_openai::openrouter_image::shared::SUPPORTED_PARAMS;
 use betterlite_provider::api::image_contracts::edit::{
     BaseImageEditConfig, ImageEditEnvironment, ImageEditReply, ImageEditRequest,
 };
@@ -30,14 +30,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::ImageCalls;
 use super::super::operations::answer::generated;
-use super::super::operations::seam::{SecretNames, config_secrets, with_hidden_params};
+use super::super::operations::seam::{openrouter_secrets, with_hidden_params};
 use super::super::success::now_seconds;
 use super::handler::{OwnedEdit, handled};
-
-const SECRETS: SecretNames<'static> = SecretNames {
-    keys: &["OPENROUTER_API_KEY"],
-    base: "OPENROUTER_API_BASE",
-};
 
 // OpenRouterImageEditConfig through B2451's handler: one JSON chat request carrying every upload, its reply's cost kept for the route
 pub(super) struct OpenRouterEdits<'call> {
@@ -98,9 +93,8 @@ impl OpenRouterEdits<'_> {
         edit: &OwnedEdit,
     ) -> Result<(ImageHeaders, String), ImageEditError> {
         let setup = &self.calls.generation;
-        let global_key = setup.edit_settings.api_key.as_ref();
-        let own_key = resolved_key([edit.api_key.as_ref(), global_key, None]);
-        let found = config_secrets(&setup.secrets, &SECRETS, own_key, edit.api_base.as_deref())
+        let base = edit.api_base.as_deref();
+        let (global_key, found) = openrouter_secrets(setup, edit.api_key.as_ref(), base)
             .await
             .map_err(|source| ImageEditError::Raised(source.to_string()))?;
         let auth = validate_environment(
@@ -110,8 +104,8 @@ impl OpenRouterEdits<'_> {
             found.key.as_ref(),
         )
         .map_err(|error| ImageEditError::Raised(error.to_string()))?;
-        let base = found.base.as_ref().map(SecretString::expose_secret);
-        Ok((auth, complete_url(edit.api_base.as_deref(), base)))
+        let found_base = found.base.as_ref().map(SecretString::expose_secret);
+        Ok((auth, complete_url(base, found_base)))
     }
 }
 

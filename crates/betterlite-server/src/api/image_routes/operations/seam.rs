@@ -21,6 +21,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::edenai_image::ImageReply;
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
+use betterlite_openai::openrouter_image::shared::resolved_key;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -28,7 +29,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::super::{ImageCalls, error};
 use super::answer::{answered, generated};
 use super::mapper::RouteMapper;
-use super::{azure, bedrock, bfl, generic, openai};
+use super::{GenerationSetup, azure, bedrock, bfl, generic, openai};
 
 // what an arm that answers the route itself leaves for finish: the SDK's own result, or a reply B998's response cannot carry
 pub(super) enum Kept {
@@ -172,6 +173,11 @@ pub(in crate::api::image_routes) const RECRAFT_SECRETS: SecretNames<'static> = S
     base: "RECRAFT_API_BASE",
 };
 
+const OPENROUTER_SECRETS: SecretNames<'static> = SecretNames {
+    keys: &["OPENROUTER_API_KEY"],
+    base: "OPENROUTER_API_BASE",
+};
+
 // what the reads found: a key only where the call has none, a base only where the call has none and some key is set
 pub(in crate::api::image_routes) struct ConfigSecrets {
     pub(in crate::api::image_routes) key: Option<SecretString>,
@@ -198,6 +204,18 @@ pub(in crate::api::image_routes) async fn config_secrets(
         None
     };
     Ok(ConfigSecrets { key, base })
+}
+
+// OpenRouterImageEditConfig's key chain: the call's key, then litellm.api_key, then OPENROUTER_API_KEY, and OPENROUTER_API_BASE once some key is set
+pub(in crate::api::image_routes) async fn openrouter_secrets<'setup>(
+    setup: &'setup GenerationSetup,
+    own_key: Option<&'setup SecretString>,
+    own_base: Option<&str>,
+) -> Result<(Option<&'setup SecretString>, ConfigSecrets), SecretLookupError> {
+    let global_key = setup.settings.api_key.as_ref();
+    let keyed = resolved_key([own_key, global_key, None]);
+    let found = config_secrets(&setup.secrets, &OPENROUTER_SECRETS, keyed, own_base).await?;
+    Ok((global_key, found))
 }
 
 impl ImageGenerationOperations for RouteImageOperations<'_> {
