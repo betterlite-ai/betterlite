@@ -20,7 +20,7 @@ pub(in crate::routes) struct SyncReload<'server> {
 impl WriteReload for SyncReload<'_> {
     // the routes pass no catalog, so no serving verdict follows, as with the router-less clear_cache before
     async fn reload_after_write(&mut self) -> ReconcileOutcome {
-        // the lifespan port takes the reconcile lock itself, and a pod with no router yet builds one from the stored rows
+        // the lifespan port takes the reconcile lock itself, and with a master key a pod with no router builds one from the rows
         if let Err(elapsed) = timeout(RELOAD_DEADLINE, self.sync.add_deployment()).await {
             tracing::warn!(%elapsed, "the router reload after a model write did not finish in time");
         }

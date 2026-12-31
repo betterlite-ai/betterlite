@@ -6,4 +6,7 @@ deviations:
   - what: After add_new_model and patch_model reload the serving router, the route answers success without checking whether the reload kept the written model serving, so raise_if_reload_degraded_serving never fires.
     why: The deployment sync port answers no ReconcileOutcome, and the write routes pass no catalog to compare against, so the reload reports an empty outcome, as the router-less reload did before.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L3224-L3234
+  - what: After add_new_model and patch_model store the row, the route waits at most 60 seconds for the router reload and then answers, where LiteLLM awaits add_deployment with no bound.
+    why: A stalled reconcile or a reconcile lock held by another sync would otherwise keep a stored write from ever answering. A reconcile cut off at the deadline stops between its steps, and the next periodic sync runs the whole reconcile again.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2486-L2488
 kept_bugs: []

@@ -202,7 +202,7 @@ async fn automatic_router_pipeline_behaviors(#[case] proxy: Proxy, #[case] expec
             .is_ok(),
     ];
     assert_eq!(observed, expected);
-    assert!((host.clock_seconds() - 1_700.5_f64).abs() < f64::EPSILON);
+    assert_eq!(host.clock_seconds().to_bits(), 1_700.5_f64.to_bits());
 }
 
 // deployments_for_request's alias, team and admin scopes, and the health probe over the same scope
