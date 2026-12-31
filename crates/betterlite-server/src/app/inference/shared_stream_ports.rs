@@ -18,16 +18,20 @@ use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_tokenizer::count::Counter;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
+use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
 use tokio::sync::OnceCell;
 
 use self::cost::cost_injection;
 use self::release::ProxyReservationRelease;
 use super::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
 use super::stream_generator::hooks::ProxyStreamHooks;
+use super::stream_generator::native::{ArmedStream, NativeLog};
 use super::stream_generator::proxy_stream_hooks;
 use crate::api::anthropic_messages_routes::state::MessagesStreams;
 use crate::app::agents::a2a::events::check_history;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
+use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::state::{callbacks, listed_callbacks};
 use crate::shared_stream::call::{SharedCall, StreamAbort};
 use crate::shared_stream::generator::{DEFAULT_LIMITS, SharedStreamGenerator};
@@ -44,13 +48,14 @@ const CALL_ID_KEY: &str = "litellm_call_id";
 
 // B9720's generator with the proxy's ports, built per stream since B8632's hooks read the callbacks when the stream starts
 pub(crate) async fn shared_stream_generator(
-    state: &ServerState,
+    ports: &ProxyMessagesStreams,
     cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
     reservation: Option<ReservationHandle>,
-    redactor: Option<Arc<Redactor>>,
+    parking: Option<Arc<RequestParking>>,
     cost: Option<Arc<dyn CostInjection>>,
 ) -> SharedStreamGenerator<UserAPIKeyAuth, ProxyStreamHooks> {
-    let hooks = proxy_stream_hooks(state, None).await;
+    let state = &ports.state;
+    let hooks = proxy_stream_hooks(state, parking).await;
     let release = ProxyReservationRelease {
         settlement: state.shared.budget.settlement(),
         tracker: state.shared.http.tracker.clone(),
@@ -61,7 +66,7 @@ pub(crate) async fn shared_stream_generator(
         reservation: Arc::new(release),
         cleanup,
         cost,
-        redactor,
+        redactor: ports.redactor.as_ref().map(Arc::clone),
         limits: DEFAULT_LIMITS,
         anthropic_ping: Some(state.config.sections.anthropic_sse_ping.interval.clone()),
     }
@@ -244,21 +249,40 @@ pub(crate) struct ProxyMessagesStreams {
 impl MessagesStreams for ProxyMessagesStreams {
     async fn serve(
         &self,
-        call: SharedCall<UserAPIKeyAuth>,
+        mut call: SharedCall<UserAPIKeyAuth>,
         client_model: Option<&str>,
     ) -> BoxStream<'static, Result<Emitted, StreamAbort>> {
-        let cleanup = call_cleanup(&self.state, &call.request_data);
         let reservation = call.request.as_ref().and_then(stamped_reservation);
-        let redactor = self.redactor.as_ref().map(Arc::clone);
-        // the server layers ChatCalls' one counter onto every request
+        let log = call
+            .request
+            .as_mut()
+            .and_then(|parts| parts.extensions.remove::<NativeLog>());
         let counter = call
             .request
             .as_ref()
             .and_then(|parts| parts.extensions.get::<Arc<Counter>>());
         let cost = cost_injection(&self.state, counter, self.ptu_cost_attribution);
-        let generator =
-            shared_stream_generator(&self.state, Arc::new(cleanup), reservation, redactor, cost)
-                .await;
+        let armed = match log {
+            Some(log) => {
+                log.arm(&self.state, counter, &call.key, &call.request_data)
+                    .await
+            }
+            None => None,
+        };
+        let (cleanup, parking) = match armed {
+            Some(ArmedStream { parking, cleanup }) => {
+                // Both the routed and direct iterators are already boxed. Bind only their polls to this request.
+                let context = Context::current_with_value(Arc::downgrade(&parking));
+                call.source.items = call.source.items.with_context(context).boxed();
+                (cleanup, Some(parking))
+            }
+            None => {
+                let fallback: Arc<dyn StreamCleanup<UserAPIKeyAuth>> =
+                    Arc::new(call_cleanup(&self.state, &call.request_data));
+                (fallback, None)
+            }
+        };
+        let generator = shared_stream_generator(self, cleanup, reservation, parking, cost).await;
         generator.messages_stream(call, client_model)
     }
 }

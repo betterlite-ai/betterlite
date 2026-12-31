@@ -9,7 +9,7 @@ mod messages_input;
 mod session;
 mod support;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
