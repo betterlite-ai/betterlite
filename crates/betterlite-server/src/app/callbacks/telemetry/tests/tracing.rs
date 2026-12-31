@@ -83,6 +83,8 @@ enum Recording {
     Unreachable,
     ExcludeChat,
     WithMaster,
+    SuccessOnly,
+    WithResolver,
 }
 
 fn settings(
@@ -102,13 +104,20 @@ fn settings(
         environment.insert("OTEL_EXPORTER".to_owned(), "otlp_http".to_owned());
         environment.insert("OTEL_ENDPOINT".to_owned(), ENDPOINT.to_owned());
     }
-    let master = if callback.is_empty() && !matches!(recording, Recording::WithMaster) {
+    let list = if matches!(recording, Recording::SuccessOnly) {
+        "success_callback"
+    } else {
+        "callbacks"
+    };
+    let master = if matches!(recording, Recording::WithResolver) {
+        "general_settings:\n  master_key: sk-master\n  database_url: postgresql://127.0.0.1:1/test\n"
+    } else if callback.is_empty() && !matches!(recording, Recording::WithMaster) {
         ""
     } else {
         "general_settings:\n  master_key: sk-master\n"
     };
     let yaml = format!(
-        "model_list:\n  - model_name: tracing-chat\n    litellm_params:\n      model: {model}\n      api_key: sk-test\n      api_base: http://{upstream}/v1\n{master}litellm_settings:\n  callbacks: [{callback}]\ncallback_settings:\n  otel:\n    exporter: otlp_http\n    endpoint: {ENDPOINT}\n    capture_message_content: {capture}\n"
+        "model_list:\n  - model_name: tracing-chat\n    litellm_params:\n      model: {model}\n      api_key: sk-test\n      api_base: http://{upstream}/v1\n{master}litellm_settings:\n  {list}: [{callback}]\ncallback_settings:\n  otel:\n    exporter: otlp_http\n    endpoint: {ENDPOINT}\n    capture_message_content: {capture}\n"
     );
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -898,7 +907,14 @@ impl MasterKeyResolver for VirtualKey {
 #[case::virtual_key("/v1/models", "sk-virtual", hash_token("sk-virtual"))]
 #[tokio::test]
 async fn authenticated_routes(#[case] path: &str, #[case] key: &str, #[case] identity: String) {
-    let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
+    let boot = launch(
+        MODEL,
+        "127.0.0.1:1",
+        "otel",
+        "NO_CONTENT",
+        Recording::WithResolver,
+    )
+    .await;
     *lock(&boot.state.master_database_auth.resolver) = Some(Arc::new(VirtualKey));
     let request = Request::get(path)
         .header("traceparent", REMOTE)

@@ -15,6 +15,8 @@ use axum::http::StatusCode;
 use axum::{body::Body, http::Request, response::IntoResponse as _};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
+use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_logging::otel::legacy_lifecycle::lifecycle::{LifecycleCall, LifecycleEvent};
 use betterlite_logging::otel::legacy_lifecycle::logger::LegacyOtelLogger;
@@ -70,7 +72,7 @@ enum ManagementMode {
 async fn management_legacy_only(#[case] failed: bool, #[case] mode: ManagementMode) {
     let v2 = matches!(mode, ManagementMode::V2);
     let explicit = !matches!(mode, ManagementMode::Ambient);
-    let (state, sink, _provider) = recording_legacy();
+    let (state, sink, _provider) = recording_legacy("callbacks");
     let transport = state.callback_loggers.management.as_deref().unwrap();
     let lifecycle = &transport.lifecycle;
     let now = Utc::now();
@@ -180,7 +182,11 @@ async fn legacy_auth_shares_tracer() {
     let _guard = Context::current()
         .with_value(Arc::downgrade(&request))
         .attach();
-    let headers = BTreeMap::from([("traceparent".to_owned(), REMOTE.to_owned())]);
+    let headers = BTreeMap::from([
+        ("traceparent".to_owned(), REMOTE.to_owned()),
+        ("tracestate".to_owned(), "vendor=opaque".to_owned()),
+        ("authorization".to_owned(), "Bearer secret".to_owned()),
+    ]);
     let span = adapter.start_request_span(Utc::now(), &headers);
     adapter.set_route_attributes(&span, "/key/123", Some("/key/{key}"));
     let live = request.legacy.get().unwrap();
@@ -195,6 +201,8 @@ async fn legacy_auth_shares_tracer() {
     assert_eq!(live.context.trace_id().to_string(), TRACE);
     let parent = serde_json::to_string(&span).unwrap();
     assert!(parent.contains(&live.context.span_id().to_string()));
+    assert!(parent.contains("vendor=opaque"));
+    assert!(!parent.contains("secret"));
     live.lock().end();
 }
 
@@ -440,12 +448,12 @@ async fn delayed_stream_success() {
     job.await.unwrap().await.unwrap();
 }
 
-fn recording_legacy() -> (Arc<ServerState>, InMemorySpanExporter, SdkTracerProvider) {
+fn recording_legacy(list: &str) -> (Arc<ServerState>, InMemorySpanExporter, SdkTracerProvider) {
     let environment = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
-    .load("litellm_settings:\n  callbacks: [otel]")
+    .load(&format!("litellm_settings:\n  {list}: [otel]"))
     .unwrap();
     let mut state = state_in(&config, environment);
     let sink = InMemorySpanExporter::default();
@@ -466,20 +474,40 @@ fn recording_legacy() -> (Arc<ServerState>, InMemorySpanExporter, SdkTracerProvi
     Arc::get_mut(&mut transport.lifecycle).unwrap().tracer = provider.tracer("test");
     transport.logger = Arc::new(LegacyOtelLogger::new(Arc::clone(&transport.lifecycle)));
     let gateway = Arc::get_mut(&mut state).unwrap();
+    gateway.auth_key_validation.has_database = true;
     gateway.callback_loggers.management = Some(adapter);
     auth::install(&mut gateway.virtual_key_auth, &gateway.callback_loggers);
     (state, sink, provider)
 }
 
-#[rstest]
-#[case::ordinary(r#"{"model":"tracing-chat","messages":[]}"#, StatusCode::UNAUTHORIZED)]
-#[case::deferred("{", StatusCode::BAD_REQUEST)]
-#[tokio::test]
-async fn legacy_missing_key(#[case] data: &'static str, #[case] status: StatusCode) {
-    let (state, sink, _provider) = recording_legacy();
+struct OverBudget(&'static str);
+
+#[async_trait]
+impl MasterKeyResolver for OverBudget {
+    async fn resolve(&self, _hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
+        Err(AuthFailure::BudgetExceeded {
+            message: "private budget details".to_owned(),
+            status_code: Some(422),
+            llm_provider: self.0.to_owned(),
+        })
+    }
+}
+
+async fn legacy_denial(
+    list: &str,
+    data: &'static str,
+    budget: Option<OverBudget>,
+    status: StatusCode,
+) -> Vec<SpanData> {
+    let (state, sink, _provider) = recording_legacy(list);
+    let mut builder = Request::post("/v1/chat/completions");
+    if let Some(resolver) = budget {
+        *state.master_database_auth.resolver.lock().unwrap() = Some(Arc::new(resolver));
+        builder = builder.header("authorization", "Bearer sk-virtual");
+    }
     auth_failure::install(&state);
     start(&state);
-    let request = Request::post("/v1/chat/completions")
+    let request = builder
         .header("content-type", "application/json")
         .extension(Arc::clone(&state))
         .body(Body::from(data))
@@ -493,8 +521,16 @@ async fn legacy_missing_key(#[case] data: &'static str, #[case] status: StatusCo
     })
     .await;
     assert_eq!(response.status(), status);
-    // The failure lifecycle finishes the legacy root before the body is dropped.
-    let spans = sink.get_finished_spans().unwrap();
+    // Rejected requests close at the failure hook or the global exception handler, before the body drops.
+    sink.get_finished_spans().unwrap()
+}
+
+#[rstest]
+#[case::ordinary(r#"{"model":"tracing-chat","messages":[]}"#, StatusCode::UNAUTHORIZED)]
+#[case::deferred("{", StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn legacy_missing_key(#[case] data: &'static str, #[case] status: StatusCode) {
+    let spans = legacy_denial("callbacks", data, None, status).await;
     let [failed, server] = spans.as_slice() else {
         panic!("expected the failure child and its legacy parent")
     };
@@ -536,4 +572,70 @@ fn assert_legacy_rejection(server: &SpanData) {
             .any(|attr| attr.key.as_str() == "exception.type"
                 && attr.value.to_string() == "Exception")
     );
+}
+
+#[rstest]
+#[case::success_only("success_callback", "{}", StatusCode::UNAUTHORIZED)]
+#[case::failure_only("failure_callback", "{}", StatusCode::UNAUTHORIZED)]
+#[case::deferred("success_callback", "{", StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn legacy_event_only(
+    #[case] list: &str,
+    #[case] data: &'static str,
+    #[case] status: StatusCode,
+) {
+    let spans = legacy_denial(list, data, None, status).await;
+    let [server] = spans.as_slice() else {
+        panic!("event-only registration must not emit a failure child")
+    };
+    assert_eq!(server.status, Status::error(""));
+    assert!(server.events.events.is_empty());
+    assert!(
+        server
+            .attributes
+            .contains(&KeyValue::new("error.type", "ProxyException"))
+    );
+    assert!(
+        server
+            .attributes
+            .contains(&KeyValue::new("error.code", status.as_str().to_owned()))
+    );
+    assert!(server.attributes.contains(&KeyValue::new(
+        "http.response.status_code",
+        i64::from(status.as_u16())
+    )));
+}
+
+#[rstest]
+#[case::attributed("", "litellm_proxy")]
+#[case::existing("openai", "openai")]
+#[tokio::test]
+async fn legacy_budget_provider(#[case] provider: &'static str, #[case] expected: &'static str) {
+    let spans = legacy_denial(
+        "callbacks",
+        r#"{"model":"tracing-chat"}"#,
+        Some(OverBudget(provider)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let [child, server] = spans.as_slice() else {
+        panic!("expected the failure child and its legacy parent")
+    };
+    assert_eq!(child.name, FAILED_REQUEST_SPAN_NAME);
+    assert!(
+        server
+            .attributes
+            .contains(&KeyValue::new("error.type", "BudgetExceededError"))
+    );
+    assert!(
+        server
+            .attributes
+            .contains(&KeyValue::new("error.code", "422"))
+    );
+    assert!(
+        server
+            .attributes
+            .contains(&KeyValue::new("error.llm_provider", expected))
+    );
+    assert!(!format!("{spans:?}").contains("private budget details"));
 }

@@ -1,7 +1,8 @@
 use super::{
-    CHAT, ENDPOINT, MODEL, Mask, REMOTE, Recording, Source, add_proxy_callbacks, assert_rejection,
-    launch, lock, root,
+    CHAT, ENDPOINT, LANGFUSE, MODEL, Mask, REMOTE, Recording, Source, add_proxy_callbacks,
+    assert_rejection, launch, lock, root,
 };
+use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -10,6 +11,7 @@ use betterlite_auth::jwt_permissions::scope::check_scope_based_access;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::jwt_settings::records::ScopeMapping;
+use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use rstest::rstest;
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -22,6 +24,9 @@ const ORIGINAL: &str = "ModelAccessDeniedHTTPException";
 enum Denial {
     Typed,
     Backend,
+    RestrictedKey,
+    SearchTool,
+    OtherGrant,
     OtherDetail,
     OtherType,
     OtherStatus,
@@ -30,7 +35,7 @@ enum Denial {
 
 #[async_trait]
 impl MasterKeyResolver for Denial {
-    async fn resolve(&self, _token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
+    async fn resolve(&self, hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
         let mapping = ScopeMapping {
             scope: "chat".to_owned(),
             models: Some(vec!["private-model".to_owned()]),
@@ -44,6 +49,20 @@ impl MasterKeyResolver for Denial {
         match self {
             Self::Typed | Self::Transformed => return Err(*denied),
             Self::Backend => {}
+            Self::RestrictedKey => {
+                return Ok(build_auth(&format!(
+                    r#"{{"token":"{hashed_token}","user_id":"user-1","models":["private-model"]}}"#
+                )));
+            }
+            Self::SearchTool | Self::OtherGrant => {
+                exception.error_type = ProxyErrorTypes::KeyModelAccessDenied.to_string();
+                if matches!(self, Self::SearchTool) {
+                    exception.param = Some("search_tool_name".to_owned());
+                } else {
+                    exception.param = Some("model".to_owned());
+                    "unrelated".clone_into(&mut exception.message);
+                }
+            }
             Self::OtherDetail => "unrelated".clone_into(&mut exception.message),
             Self::OtherType => "bad_request_error".clone_into(&mut exception.error_type),
             Self::OtherStatus => "400".clone_into(&mut exception.code),
@@ -56,6 +75,9 @@ impl MasterKeyResolver for Denial {
 }
 
 #[rstest]
+#[case::virtual_key(Denial::RestrictedKey, CHAT, StatusCode::FORBIDDEN, DENIED, "otel")]
+#[case::search_permission(Denial::SearchTool, CHAT, StatusCode::FORBIDDEN, PROXY, "otel")]
+#[case::unrelated_grant(Denial::OtherGrant, CHAT, StatusCode::FORBIDDEN, PROXY, "otel")]
 #[case::typed(Denial::Typed, CHAT, StatusCode::FORBIDDEN, DENIED, "otel")]
 #[case::jwt_backend(Denial::Backend, CHAT, StatusCode::FORBIDDEN, DENIED, "otel")]
 #[case::different_message(Denial::OtherDetail, CHAT, StatusCode::FORBIDDEN, PROXY, "otel")]
@@ -77,7 +99,7 @@ async fn model_scope_denial(
         "127.0.0.1:1",
         callback,
         "NO_CONTENT",
-        Recording::WithMaster,
+        Recording::WithResolver,
     )
     .await;
     *lock(&boot.state.master_database_auth.resolver) = Some(Arc::new(denial));
@@ -95,11 +117,21 @@ async fn model_scope_denial(
         .unwrap();
     let response = boot.router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), status);
-    let _body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    if matches!(denial, Denial::RestrictedKey) {
+        let wire = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(wire.contains("key_model_access_denied"), "{wire}");
+        assert!(!wire.contains("private-model"));
+    }
     let spans = boot.spans(ENDPOINT);
     assert!(!format!("{spans:?}").contains("private-model"));
     let event = match denial {
-        Denial::OtherDetail | Denial::OtherType | Denial::OtherStatus => PROXY,
+        Denial::RestrictedKey => DENIED,
+        Denial::SearchTool
+        | Denial::OtherGrant
+        | Denial::OtherDetail
+        | Denial::OtherType
+        | Denial::OtherStatus => PROXY,
         Denial::Typed if callback.is_empty() => final_class,
         Denial::Typed | Denial::Transformed | Denial::Backend => ORIGINAL,
     };
@@ -109,4 +141,29 @@ async fn model_scope_denial(
         .find(|span| span.name == "auth /v1/chat/completions")
         .unwrap();
     assert_rejection(phase, final_class, final_class, status);
+}
+
+#[rstest]
+#[case::generic("otel", "NO_CONTENT", ENDPOINT)]
+#[case::wrapped("langfuse_otel", "NO_CONTENT", LANGFUSE)]
+#[case::content("langfuse_otel", "SPAN_AND_EVENT", LANGFUSE)]
+#[tokio::test]
+async fn event_only_missing_key(
+    #[case] callback: &str,
+    #[case] capture: &str,
+    #[case] endpoint: &str,
+) {
+    let boot = launch(
+        MODEL,
+        "127.0.0.1:1",
+        callback,
+        capture,
+        Recording::SuccessOnly,
+    )
+    .await;
+    let response = boot.request("/v1/chat/completions", CHAT, false).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let _body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let spans = boot.spans(endpoint);
+    assert_rejection(root(&spans), PROXY, PROXY, StatusCode::UNAUTHORIZED);
 }
