@@ -1,10 +1,11 @@
 mod mapping;
 use super::super::fields::{http_headers, opt_text, text_at};
 use super::super::{RequestMap, convert, error::upstream, text_options::names};
-use super::{Answer, ChatDeployment, ErrorClass, Errors, GenericError, GenericOutcome};
+use super::{Answer, ChatDeployment, ErrorBody, ErrorClass, Errors, GenericError, GenericOutcome};
 use super::{Json, StreamBudget, assembly, context, loads_stream_duration_settings, object_field};
 use super::{PreparedText, TextSession, TextStream, internal, mid_stream_failure};
 use crate::moderation::text::global_drop;
+use crate::router_call::streams::{carry_cause, sse_code};
 use betterlite_context::non_default_params::filters;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::stream::BodyStream;
@@ -162,6 +163,18 @@ fn request_headers(
     }
     http_headers(headers)
 }
+// A chat SSE error body, read whatever JSON type its code has.
+#[derive(serde::Deserialize)]
+struct SseError {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    param: Option<String>,
+    #[serde(default)]
+    code: Option<Json>,
+    #[serde(default)]
+    message: Option<String>,
+}
 pub(super) struct Chat {
     bytes: Option<BodyStream>,
     parser: SseParser,
@@ -226,7 +239,7 @@ impl Chat {
             let class = errors.classify(message, None, body);
             let partial = state.decode.complete_response.clone();
             let caught = mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
-            GenericError::from(caught.class)
+            GenericError::from(carry_cause(caught))
         };
         while let Some(bytes) = &mut self.bytes {
             if self.events.is_empty()
@@ -248,7 +261,14 @@ impl Chat {
             if let Some(raw) = fields.get("error")
                 && let Some((message, _)) = extract_error_from_chunk(&convert(raw)?)
             {
-                return Err(fail(message, convert(raw).ok(), stream));
+                let body = convert::<SseError, _>(raw).ok().map(|sent| ErrorBody {
+                    kind: sent.kind,
+                    param: sent.param,
+                    code: sse_code(sent.code),
+                    message: sent.message,
+                    error: None,
+                });
+                return Err(fail(message, body, stream));
             }
             let chunk = ProviderChunk::Json(Box::new(JsonValue::Object(fields)));
             let shaped = stream.push(&chunk);

@@ -20,6 +20,9 @@ class ErrorPayload(TypedDict):
     sdk_body: NotRequired[dict[str, JsonValue]]
     headers: NotRequired[dict[str, str] | None]
     response_headers: NotRequired[dict[str, str]]
+    original: NotRequired["ErrorPayload"]
+    generated_content: NotRequired[str]
+    is_pre_first_chunk: NotRequired[bool]
 
 
 ERROR_PAYLOAD: Final[TypeAdapter[ErrorPayload]] = TypeAdapter(ErrorPayload)
@@ -30,7 +33,7 @@ class SdkAPIError(exceptions.APIError):
 
 
 # B5659's NativeError JSON carries the exception class name as `type`, so the table maps that name
-EXCEPTION_TYPES: Final[dict[str, type[BaseException]]] = {
+EXCEPTION_TYPES: Final[dict[str, type[Exception]]] = {
     error.__name__: error
     for error in (
         exceptions.AuthenticationError, exceptions.NotFoundError,
@@ -114,7 +117,7 @@ def _apply_sdk_body(error: BaseException, response: Response, body: dict[str, Js
 
 
 # one dispatch over the native error types: each class is built with its own constructor's fields
-def _build_error(payload: ErrorPayload) -> BaseException:
+def _build_error(payload: ErrorPayload) -> Exception:
     message = _text_value(payload.get("message"))
     model = _text_value(payload.get("model"))
     provider = _text_value(payload.get("llm_provider"))
@@ -122,7 +125,7 @@ def _build_error(payload: ErrorPayload) -> BaseException:
     headers = payload.get("headers")
     response = _response(payload)
     upstream = response if "response_headers" in payload else None
-    error: BaseException | None = None
+    error: Exception | None = None
     match payload["type"]:
         case "AuthenticationError":
             error = exceptions.AuthenticationError(message, provider, model, response)
@@ -186,7 +189,14 @@ def _build_error(payload: ErrorPayload) -> BaseException:
         case "JSONSchemaValidationError":
             error = exceptions.JSONSchemaValidationError(model, provider, message, "")
         case "MidStreamFallbackError":
-            error = exceptions.MidStreamFallbackError(message, model, provider)
+            cause = _build_error(payload["original"]) if "original" in payload else None
+            error = exceptions.MidStreamFallbackError(
+                message, model, provider, original_exception=cause,
+                generated_content=(
+                    payload["generated_content"] if "generated_content" in payload else ""
+                ),
+                is_pre_first_chunk="is_pre_first_chunk" in payload and payload["is_pre_first_chunk"],
+            )
         case "Exception":
             error = Exception(message)
         case "APIConnectionError":

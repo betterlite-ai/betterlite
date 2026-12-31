@@ -1,17 +1,89 @@
 use std::sync::{Arc, Mutex as StdMutex};
 
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::chat_stream_fallback::ports::StreamFailure;
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream, SyncChunkStream};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
+use serde::Serialize;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::convert::{ConvertError, NativeErrorPayload};
-use super::error::native;
+use crate::completion::error::NativeError;
 
 mod tests;
+
+// A chat SSE error code that is not a string travels in the class's text code behind this tag.
+pub(in crate::router_call) const SSE_JSON_CODE: &str = "\u{0}sse-json:";
+
+// The class code of a chat SSE error body: a string as sent, any other JSON value tagged with its text.
+pub(in crate::router_call) fn sse_code(code: Option<Json>) -> Option<String> {
+    match code? {
+        Json::Null => None,
+        Json::Text(text) => Some(text),
+        other @ (Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            let text = serde_json::to_string(&other).ok()?;
+            Some(format!("{SSE_JSON_CODE}{text}"))
+        }
+    }
+}
+
+// The router keeps only the class, so a fallback envelope carries its cause in the body code its wire fields never read.
+pub(in crate::router_call) fn carry_cause(caught: StreamFailure) -> ErrorClass {
+    let mut class = caught.class;
+    if let ErrorClass::MidStreamFallback(details) = &mut class {
+        let cause = caught.original.as_ref();
+        details.context.body_code = cause.and_then(|original| serde_json::to_string(original).ok());
+    }
+    class
+}
+
+// The native error a stream read raises: a fallback envelope adds its mapped cause and the stream state.
+#[derive(Debug, Serialize)]
+struct StreamError {
+    #[serde(flatten)]
+    payload: NativeErrorPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original: Option<NativeErrorPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generated_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_pre_first_chunk: Option<bool>,
+}
+
+fn typed_payload(error: &RouterError) -> NativeErrorPayload {
+    let mut payload = NativeErrorPayload::from_router_error(error);
+    if let Some(Json::Object(fields)) = &mut payload.body
+        && let Some(Json::Text(code)) = fields.get("code")
+        && let Some(encoded) = code.strip_prefix(SSE_JSON_CODE)
+        && let Ok(value) = serde_json::from_str::<Json>(encoded)
+    {
+        fields.insert(String::from("code"), value);
+    }
+    payload
+}
+
+fn stream_error(error: &RouterError) -> StreamError {
+    let mut raised = StreamError {
+        payload: typed_payload(error),
+        original: None,
+        generated_content: None,
+        is_pre_first_chunk: None,
+    };
+    if error.original.is_none()
+        && let ErrorClass::MidStreamFallback(details) = &error.class
+    {
+        let cause = details.context.body_code.as_deref();
+        let original = cause.and_then(|text| serde_json::from_str::<ErrorClass>(text).ok());
+        raised.original = original.map(|class| typed_payload(&RouterError::from(class)));
+        raised.generated_content = Some(details.generated_content.clone());
+        raised.is_pre_first_chunk = Some(details.is_pre_first_chunk);
+    }
+    raised
+}
 
 // The two stream shapes B6020 hands back: the wrapped async stream, or the sync fallback wrapper.
 pub(crate) enum ChatSource {
@@ -164,7 +236,9 @@ fn chunk_text(outcome: Result<Option<Json>, RouterError>) -> PyResult<Option<Str
         Ok(None) => return Ok(None),
         Ok(Some(chunk)) => chunk,
         Err(error) => {
-            return Err(native(NativeErrorPayload::from_router_error(&error)));
+            let text = serde_json::to_string(&stream_error(&error))
+                .map_err(|source| PyErr::from(ConvertError::Encode { source }))?;
+            return Err(NativeError::new_err(text));
         }
     };
     serde_json::to_string(&chunk)
