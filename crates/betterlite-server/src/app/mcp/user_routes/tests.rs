@@ -55,6 +55,15 @@ pub(super) async fn send(
     bytes
 }
 
+pub(super) async fn install(mcp: &McpState, servers: Vec<MCPServer>) {
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *mcp.core.registry.servers.write().await = ServerRegistry::new(settings, servers, Vec::new());
+}
+
 pub(super) struct Mounted {
     pub(super) app: Router,
     pub(super) mcp: Arc<McpState>,
@@ -70,13 +79,7 @@ impl Mounted {
         let stores = RoutedStores::writer_only(Arc::new(database.store()));
         let state = state_over(&loaded, Some(stores));
         let mcp = McpState::shared(&state);
-        let settings = RegistrySettings {
-            public_mcp_servers: Vec::new(),
-            public_hub_strict: false,
-            internal_ip_ranges: None,
-        };
-        *mcp.core.registry.servers.write().await =
-            ServerRegistry::new(settings, vec![server], Vec::new());
+        install(&mcp, vec![server]).await;
         Self {
             app: router(state, Router::new(), Router::new()),
             mcp,

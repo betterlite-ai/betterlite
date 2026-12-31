@@ -1,14 +1,17 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_server_mcp::mcp_user_env_routes::ports::UserEnvVarsStore as _;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 
+use crate::app::mcp::user_routes::Rows;
 use crate::app::mcp::user_routes::tests::{ADMIN_USER, Mounted, send};
 
 const ENV_PATH: &str = "/v1/mcp/server/docs/user-env-vars";
@@ -71,6 +74,19 @@ async fn env_writes_drop_the_gateway_cache_entry() {
         cached_token(&mounted, &server).await.as_deref(),
         Some("first")
     );
+    let rows = Rows {
+        credentials: Arc::clone(&mounted.mcp.tokens.credentials),
+    };
+    let ids = ["docs".to_owned(), "absent".to_owned()];
+    let bulk = rows.get_user_env_vars_bulk(ADMIN_USER, &ids).await.unwrap();
+    let stored: Vec<(&str, Option<&str>)> = bulk
+        .iter()
+        .map(|(server_id, values)| {
+            let token = values.get("USER_TOKEN").map(|value| value.expose_secret());
+            (server_id.as_str(), token)
+        })
+        .collect();
+    assert_eq!(stored, [("docs", Some("first"))]);
     let second = status(&mounted, "POST", r#"{"values":{"USER_TOKEN":"second"}}"#).await;
     assert_eq!(second.missing_count, 0);
     assert_eq!(
