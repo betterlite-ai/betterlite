@@ -24,9 +24,9 @@ use betterlite_sdk::router_completion::types::{
 };
 use chrono::{DateTime, Utc};
 
-use super::fallback_helpers::AttemptKind;
+use super::fallback_helpers::{Answer, AttemptKind};
 use super::fallback_support::{into_async, into_sync};
-use super::fallbacks::{AsyncWalkOptions, FallbacksAdapter};
+use super::fallbacks::{AsyncWalkOptions, BoxedRun, FallbacksAdapter, WalkResult};
 
 mod tests;
 
@@ -95,6 +95,20 @@ fn timeout_at(state: &LoggingState, now: DateTime<Utc>) -> Option<TimeoutFacts> 
 }
 
 impl LoggedFallbacks {
+    async fn execute(&self, run: FallbackRun, kind: AttemptKind) -> WalkResult<Answer> {
+        let handle = match &kind {
+            AttemptKind::Async(attempt) => attempt.logging(),
+            AttemptKind::Sync(attempt) => attempt.logging(),
+        };
+        let cooldown = FallbackCooldowns {
+            walks: self,
+            logging: handle.cloned(),
+        };
+        self.walk
+            .execute(run, kind, AsyncWalkOptions::default(), Some(&cooldown))
+            .await
+    }
+
     async fn trigger(&self, call: &FallbackFailure<'_>) {
         let pending = {
             let Ok(router) = self.walk.source.current() else {
@@ -115,34 +129,18 @@ impl FallbackRuns for LoggedFallbacks {
         self.walk.update(model, request)
     }
 
-    async fn run(
-        &self,
-        run: Box<FallbackRun>,
-        attempt: Arc<dyn AsyncAttempt>,
-    ) -> Result<AsyncAnswer, RouterError> {
-        let cooldown = FallbackCooldowns {
-            walks: self,
-            logging: attempt.logging().cloned(),
-        };
-        let kind = AttemptKind::Async(attempt);
-        self.walk
-            .execute(*run, kind, AsyncWalkOptions::default(), Some(&cooldown))
+    async fn run(&self, run: BoxedRun, attempt: Arc<dyn AsyncAttempt>) -> WalkResult<AsyncAnswer> {
+        self.execute(*run, AttemptKind::Async(attempt))
             .await
             .and_then(into_async)
     }
 
     async fn run_sync(
         &self,
-        run: Box<FallbackRun>,
+        run: BoxedRun,
         attempt: Arc<dyn SyncAttempt>,
-    ) -> Result<SyncAnswer, RouterError> {
-        let cooldown = FallbackCooldowns {
-            walks: self,
-            logging: attempt.logging().cloned(),
-        };
-        let kind = AttemptKind::Sync(attempt);
-        self.walk
-            .execute(*run, kind, AsyncWalkOptions::default(), Some(&cooldown))
+    ) -> WalkResult<SyncAnswer> {
+        self.execute(*run, AttemptKind::Sync(attempt))
             .await
             .and_then(into_sync)
     }

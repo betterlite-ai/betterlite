@@ -61,8 +61,8 @@ pub struct FallbacksAdapter {
     pub config: Arc<FallbacksConfig>,
 }
 
-type BoxedRun = Box<FallbackRun>;
-type WalkResult<T> = Result<T, RouterError>;
+pub(super) type BoxedRun = Box<FallbackRun>;
+pub(super) type WalkResult<T> = Result<T, RouterError>;
 
 #[derive(Default)]
 pub(crate) struct AsyncWalkOptions {
