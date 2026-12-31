@@ -9,6 +9,7 @@ use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
+use crate::app::pass_through::routes::aws_speech;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
@@ -82,6 +83,13 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         .ok_or(RouteMatchError::Unrecognized)
 }
 
+fn method_error(route: &str, request: &Request) -> Option<Response> {
+    search_method_error(route, request.method())
+        .or_else(|| credential_routes::method_error(route, request.method()))
+        .or_else(|| agents::method_error(route, request.method()))
+        .or_else(|| vgw::method_error(route, request))
+}
+
 pub(crate) async fn stage(request: Request, next: Next) -> Response {
     let Some(route) = decoded_route_path(request.uri().path()) else {
         return RouteMatchError::Unrecognized.into_response();
@@ -89,10 +97,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
     }
-    if let Some(response) = search_method_error(&route, request.method())
-        .or_else(|| credential_routes::method_error(&route, request.method()))
-        .or_else(|| vgw::method_error(&route, &request))
-    {
+    if let Some(response) = method_error(&route, &request) {
         return response;
     }
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
@@ -100,10 +105,8 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
-    let server = request.extensions().get::<Arc<ServerState>>();
-    let table = server.map(|state| &state.shared.config_sync.pass_through.routes);
-    if let Some(found) = table.and_then(|routes| pass_through::configured_route(routes, &request)) {
-        return Box::pin(admit_configured(found, request, next, &route)).await;
+    if let Some(admission) = pass_through_admission(&request) {
+        return Box::pin(admit_pass_through(admission, request, next, &route)).await;
     }
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
@@ -125,29 +128,53 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     dispatch_admitted(request, next, &route, &method, deadline).await
 }
 
-async fn admit_configured(
-    found: RouteMatch,
+fn method_error(route: &str, request: &Request) -> Option<Response> {
+    search_method_error(route, request.method())
+        .or_else(|| credential_routes::method_error(route, request.method()))
+        .or_else(|| vgw::method_error(route, request))
+}
+
+enum Intake {
+    Accepted,
+    WrongMethod(String),
+}
+
+fn pass_through_admission(request: &Request) -> Option<Intake> {
+    if let Some(path) = request.extensions().get::<MatchedPath>() {
+        let allowed = aws_speech::methods(path)?;
+        return Some(if allowed.contains(&request.method().as_str()) {
+            Intake::Accepted
+        } else {
+            Intake::WrongMethod(allowed.join(", "))
+        });
+    }
+    let server = request.extensions().get::<Arc<ServerState>>()?;
+    let table = &server.shared.config_sync.pass_through.routes;
+    match pass_through::configured_route(table, request)? {
+        RouteMatch::WrongMethod { allow } => Some(Intake::WrongMethod(allow.join(", "))),
+        RouteMatch::Missing
+        | RouteMatch::Unregistered { .. }
+        | RouteMatch::UnregisteredMethod { .. }
+        | RouteMatch::Found { .. } => Some(Intake::Accepted),
+    }
+}
+
+async fn admit_pass_through(
+    admission: Intake,
     mut request: Request,
     next: Next,
     route: &str,
 ) -> Response {
-    match found {
-        RouteMatch::WrongMethod { allow } => {
-            let refusal = detail_response(405, "Method Not Allowed");
-            ([(ALLOW, allow.join(", "))], refusal).into_response()
-        }
-        RouteMatch::Missing
-        | RouteMatch::Unregistered { .. }
-        | RouteMatch::UnregisteredMethod { .. }
-        | RouteMatch::Found { .. } => {
-            let method = request.method().as_str().to_owned();
-            let done = Arc::new(Notify::new());
-            let mark = pass_through::IntakeDone(Arc::clone(&done));
-            request.extensions_mut().insert(mark);
-            let serving = dispatch_admitted(request, next, route, &method, false);
-            pass_through::within_intake(serving, &done).await
-        }
+    if let Intake::WrongMethod(allow) = admission {
+        let refusal = detail_response(405, "Method Not Allowed");
+        return ([(ALLOW, allow)], refusal).into_response();
     }
+    let method = request.method().as_str().to_owned();
+    let done = Arc::new(Notify::new());
+    let mark = pass_through::IntakeDone(Arc::clone(&done));
+    request.extensions_mut().insert(mark);
+    let serving = dispatch_admitted(request, next, route, &method, false);
+    pass_through::within_intake(serving, &done).await
 }
 
 async fn dispatch_admitted(
@@ -198,13 +225,20 @@ fn mark_admitted(mut request: Request) -> Request {
     request
 }
 
+fn invalid_vector_key(failure: Option<&StageFailure>, status: StatusCode) -> bool {
+    let exception = failure.and_then(raised_exception);
+    // A database outage also answers no_db_connection, but with the 503 LiteLLM's handler derives from its code.
+    matches!(failure, Some(StageFailure::Authentication(_)))
+        || status == StatusCode::UNAUTHORIZED
+        || exception
+            .is_some_and(|error| error.error_type == "no_db_connection" && error.code == "400")
+}
+
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
 async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str) -> Response {
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
-    if matches!(
-        Operation::resolve(path, method),
-        Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))
-    ) {
+    let operation = Operation::resolve(path, method);
+    if let Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_)) = operation {
         *request.body_mut() = Body::empty();
     }
     let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
@@ -222,14 +256,7 @@ async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str)
             if matches!(failure, Some(StageFailure::AuthRequestPolicy(_))) {
                 return *denial.response;
             }
-            let exception = failure.and_then(raised_exception);
-            // A database outage also answers no_db_connection, but with the 503 LiteLLM's handler derives from its code.
-            if matches!(failure, Some(StageFailure::Authentication(_)))
-                || denial.response.status() == StatusCode::UNAUTHORIZED
-                || exception.is_some_and(|error| {
-                    error.error_type == "no_db_connection" && error.code == "400"
-                })
-            {
+            if invalid_vector_key(failure, denial.response.status()) {
                 return json_error(
                     StatusCode::UNAUTHORIZED,
                     "the API key is not valid",

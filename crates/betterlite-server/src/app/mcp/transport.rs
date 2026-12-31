@@ -27,6 +27,20 @@ pub(super) fn build_transport(
     (Arc::new(McpTransport::new(ports)), backend)
 }
 
+impl Ports {
+    pub(in crate::app::mcp) fn share(self) -> Arc<Self> {
+        let slot = Arc::clone(&self.mcp.backend);
+        let mut current = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ports) = current.as_ref().and_then(|lookup| lookup()) {
+            return ports;
+        }
+        let ports = Arc::new(self);
+        let weak = Arc::downgrade(&ports);
+        *current = Some(Arc::new(move || weak.upgrade()));
+        ports
+    }
+}
+
 fn mounted_backend(slot: &BackendSlot) -> Option<Arc<Ports>> {
     slot.0
         .lock()

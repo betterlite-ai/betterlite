@@ -21,8 +21,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
 
-use super::LiveStrategies;
-use super::adaptive::prepare;
+use super::{LiveStrategies, adaptive::prepare, participation::participates};
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
 
@@ -61,7 +60,7 @@ struct Document<Rows> {
     model_list: Rows,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Default, Serialize)]
 struct Row<'spec> {
     model_name: Cow<'spec, str>,
     litellm_params: Cow<'spec, JsonObject>,
@@ -186,9 +185,10 @@ where
         .map_err(CatalogError::from)
 }
 
-// Diagnose just the failing adaptive view. The complete loader still owns all other keys and paths.
+// Diagnose just the failing adaptive view, behind blank rows so its paths keep the row's catalog index.
 pub(super) fn adaptive_error(
     spec: &DeploymentSpec,
+    index: usize,
     router: bool,
 ) -> Result<Option<ConfigError>, CatalogError> {
     let empty = JsonObject::new();
@@ -198,11 +198,12 @@ pub(super) fn adaptive_error(
     } else {
         (Cow::Borrowed(&empty), &spec.model_info)
     };
-    let model_list = [Row {
+    let mut model_list = vec![Row::default(); index];
+    model_list.push(Row {
         model_name: Cow::Borrowed(spec.model_name.as_str()),
         litellm_params,
         model_info: Cow::Borrowed(model_info),
-    }];
+    });
     let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
     Ok(Raw::parse(&text)
         .and_then(|(raw, _)| raw.convert(&lookup))
@@ -252,18 +253,20 @@ impl Admission {
         }
         // CatalogUpdater removes only the indexed predecessor and appends the candidate, even on restore.
         let replaced = spec.id().and_then(|id| published.id_index.get(id));
-        let others = published
+        let rows = published
             .models
             .iter()
             .enumerate()
-            .filter_map(|(index, row)| (Some(&index) != replaced).then_some(row));
+            .filter(|(index, _)| Some(index) != replaced)
+            .chain([(replaced.copied().unwrap_or(published.models.len()), spec)]);
         let current = live.registration.published.load_full();
-        let declared = prepare(others.chain([spec]), &current.adaptive)?.checked()?;
+        let active = participates(published, spec, replaced).then_some(&current.adaptive);
+        let declared = prepare(rows, active)?.checked()?;
         let Some(candidate) = declared.markers.last() else {
             return Ok(());
         };
         drop(live.registration.upsert(None, candidate, &declared.facts)?);
-        *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = Some(declared);
+        *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = active.and(Some(declared));
         Ok(())
     }
 
@@ -281,7 +284,7 @@ impl Admission {
         let declared = match staged {
             Some(prepared) => prepared,
             // An ordinary deployment replacing an adaptive one also triggers this pass.
-            None => prepare(&catalog.models, &before.adaptive)?.checked()?,
+            None => prepare((0_usize..).zip(&catalog.models), Some(&before.adaptive))?.checked()?,
         };
         live.registration
             .finalize_adaptive(&declared.markers, &declared.facts)?;

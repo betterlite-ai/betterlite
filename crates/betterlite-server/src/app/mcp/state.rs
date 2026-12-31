@@ -1,8 +1,20 @@
 mod tests;
 
+use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
+use betterlite_mcp::discovery_slots::clock::TokioClock;
+use betterlite_sdk::mcp_loop::{GatewayRuntime, error::McpLoopSetupError};
+use betterlite_server_mcp::mcp::{
+    tool_call::limits::CallLimits,
+    tool_listing::alerts::CatalogAlerts,
+    upstream_discovery::{Discovery, Lists, client::LiveClients},
+};
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use chrono::{DateTime, Utc};
 use std::borrow::Borrow;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio_util::task::LocalPoolHandle;
+use uuid::Uuid;
 
 use betterlite_mcp::config_loader::ports::InstructionsCache;
 use betterlite_server_mcp::mcp::startup_diagnostics::check_separator;
@@ -21,6 +33,12 @@ use betterlite_server_mcp::mcp::transport_handler::McpTransport;
 pub struct McpServices {
     pub transport: Arc<McpTransport<ProdPorts>>,
     pub backend: Arc<BackendSlot>,
+    pub now: fn() -> DateTime<Utc>,
+    pub id: fn() -> Uuid,
+    pub chat: Result<GatewayRuntime, McpLoopSetupError>,
+    pub limits: Arc<CallLimits>,
+    pub alerts: Arc<CatalogAlerts>,
+    pub discovery: Mutex<Option<Arc<Discovery<LiveClients>>>>,
     pub core: McpCore,
     pub identity: McpIdentity,
     pub tokens: McpTokens,
@@ -51,6 +69,49 @@ impl McpState {
         Arc::clone(held)
     }
 
+    pub(super) fn shared_discovery(
+        &self,
+        state: &ServerState,
+        upstream: &McpUpstream,
+    ) -> Option<Arc<Discovery<LiveClients>>> {
+        // The REST mount and model calls must share one local worker and discovery cache.
+        let mut slot = self
+            .discovery
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(active) = slot.as_ref() {
+            return Some(Arc::clone(active));
+        }
+        let lists = Lists::new(&state.config.sections.mcp_discovery, Arc::new(TokioClock)).ok()?;
+        let registry = &self.core.registry;
+        let clients = LiveClients {
+            upstream: Arc::clone(&upstream.clients),
+            runtime: Arc::clone(&upstream.runtime),
+            tasks: registry.parts.tasks.clone(),
+            shutdown: self.core.health_sources.cancel.clone(),
+            resources: ResourceSettings {
+                listing_timeout: upstream.listing.timeout,
+            },
+            local: LocalPoolHandle::new(1),
+        };
+        Some(Arc::clone(slot.insert(Arc::new(Discovery {
+            clients,
+            lists,
+            prefixes: registry.prefixes.clone(),
+        }))))
+    }
+
+    fn chat_runtime() -> Result<GatewayRuntime, McpLoopSetupError> {
+        CollectedCounter::bundled()
+            .map(|counter| GatewayRuntime {
+                counter,
+                clock: || Utc::now().timestamp(),
+                id: Uuid::new_v4,
+            })
+            .ok_or(McpLoopSetupError::Counter)
+            .inspect_err(|error| tracing::error!(%error))
+    }
+
     fn build(state: &Arc<ServerState>) -> Self {
         let core = McpCore::build(&state.config, &state.shared);
         let instructions: Arc<dyn InstructionsCache> = Arc::<McpHealth>::clone(&core.health);
@@ -74,6 +135,12 @@ impl McpState {
         Self(Box::new(McpServices {
             transport,
             backend,
+            now: Utc::now,
+            id: Uuid::new_v4,
+            chat: Self::chat_runtime(),
+            limits: Arc::default(),
+            alerts: Arc::default(),
+            discovery: Mutex::default(),
             core,
             identity,
             tokens,

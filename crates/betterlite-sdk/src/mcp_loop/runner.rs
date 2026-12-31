@@ -9,10 +9,12 @@ use betterlite_config::sections::responses_mcp_execute::Settings as ExecuteSetti
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::{ApiLimits, JsonBoundary};
 use betterlite_core::api::chat_mcp_loop::ChatMcpLoop;
+use betterlite_core::api::chat_mcp_loop::records::CompletionTransport;
 use betterlite_core::api::chat_mcp_loop::records::{
     ChatMcpLoopInput, ChatMcpLoopResult, Completion, ExecutionContext,
 };
 use betterlite_core::api::chat_mcp_plans::ChatMcpPlans;
+use betterlite_core::api::chat_mcp_plans::records::ChatMcpPlansInput;
 use betterlite_core::api::chat_mcp_plans::records::{
     ChatMcpPlansResult, InitialAction, InitialCall, InitialReply,
 };
@@ -27,6 +29,7 @@ use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_models::decisions::Json;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
+use futures_util::TryFutureExt as _;
 use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
@@ -42,6 +45,8 @@ use super::outcome::{attach_metadata, convert_outcome, execute_context, outcome_
 use super::runner_support::plan_error;
 use super::service::{McpService, McpTransports};
 use super::transport::{TargetProxy, TargetTransport, drive_target_task};
+use super::{CallContext as Context, Catalog, Execute, Grants, Listing, Log, PortRunner, Registry};
+use super::{GatewayCaller, gateway_context};
 
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -54,7 +59,6 @@ pub struct ChatMcpRunner {
     clock: fn() -> i64,
     pub(super) plan_timeout: Duration,
     loop_timeout: Duration,
-    owns_shutdown: bool,
 }
 
 impl ChatMcpRunner {
@@ -78,15 +82,15 @@ impl ChatMcpRunner {
             clock,
             plan_timeout: PLAN_TIMEOUT,
             loop_timeout: LOOP_TIMEOUT,
-            owns_shutdown: true,
         })
     }
+}
 
-    async fn plan(
+impl<P: Clone + Listing<Auth = Json> + Catalog + Grants + Registry + Execute + Log> PortRunner<P> {
+    pub async fn plan(
         &self,
-        call: &PreparedCall,
+        input: &ChatMcpPlansInput<Json>,
     ) -> Result<ChatMcpPlansResult<Json>, CompletionCallError> {
-        let input = plan_input(call)?;
         let known_bytes = serde_json::to_vec(&(&input.messages, &input.tools, &input.parameters))
             .map_err(CompletionCallError::from)?
             .len();
@@ -97,7 +101,7 @@ impl ChatMcpRunner {
             .ok_or(CompletionCallError::Clock { value: seconds })?;
         let context = CallContext::start(CallInputs {
             now: || planned_at,
-            id: Uuid::new_v4,
+            id: self.id,
             deadline: None,
             privacy: false,
         });
@@ -106,35 +110,35 @@ impl ChatMcpRunner {
                 self.service.clone(),
                 self.service.clone(),
                 self.service.clone(),
-                DiscoverySettings {
-                    header_name: MCP_AUTH_HEADER.to_owned(),
-                    tags: SelectionSettings::default(),
-                },
+                self.discovery.clone(),
                 self.limits,
             ),
             catalog: self.service.clone(),
             timeout: self.plan_timeout,
         };
         plans
-            .prepare::<(), ()>(&input, &context, JsonBoundary { known_bytes })
+            .prepare::<(), ()>(input, &context, JsonBoundary { known_bytes })
             .await
-            .map_err(plan_error)
+            .map_err(self.error)
     }
 
-    async fn run_loop(
-        &self,
-        plan: &ChatMcpPlansResult<Json>,
+    pub async fn run_loop<'call>(
+        &'call self,
+        plan: &'call ChatMcpPlansResult<Json>,
         initial: ChatMcpLoopResult<'static>,
-        transport: &TargetTransport<'_>,
-    ) -> Result<CallOutcome, CompletionCallError> {
+        transport: &'call dyn CompletionTransport,
+        context: &'call Context,
+    ) -> Result<ChatMcpLoopResult<'call>, CompletionCallError> {
+        if plan.follow_up.is_none() {
+            return Ok(initial);
+        }
         let (follow_up, discovery) = plan_calls(plan)?;
-        let context = execute_context(plan);
         let executor = ResponsesMcpExecute {
             port: &self.service,
             logging: &self.service,
-            settings: ExecuteSettings::default(),
+            settings: self.settings,
             limits: self.limits,
-            prefixes: PrefixPolicy::default(),
+            prefixes: self.prefixes.clone(),
             timeout: self.loop_timeout,
         };
         let gateway = ChatMcpLoop {
@@ -144,7 +148,7 @@ impl ChatMcpRunner {
             clock: self.clock,
             timeout: self.loop_timeout,
         };
-        let result = gateway
+        gateway
             .run(ChatMcpLoopInput {
                 initial,
                 follow_up,
@@ -152,21 +156,23 @@ impl ChatMcpRunner {
                 execution: ExecutionContext {
                     tool_server_map: &discovery.tool_server_map,
                     headers: &discovery.context.headers,
-                    context: &context,
+                    context,
                 },
             })
-            .await;
-        match result {
-            Ok(value) => outcome_of_loop(value).await,
-            Err(error) => Err(CompletionCallError::McpLoop(Box::new(error))),
-        }
+            .await
+            .map_err(|error| CompletionCallError::McpLoop(Box::new(error)))
     }
-    async fn execute(
+    pub async fn execute(
         &self,
         call: &PreparedCall,
         target: &dyn CallTarget,
+        caller: Option<GatewayCaller>,
     ) -> Result<CallOutcome, CompletionCallError> {
-        let plan = self.plan(call).await?;
+        let mut input = plan_input(call)?;
+        if let Some(GatewayCaller { key, .. }) = &caller {
+            input.request.user_api_key_auth = key.as_ref().map(|_| Json::Object(RequestMap::new()));
+        }
+        let plan = self.plan(&input).await?;
         let request: RequestMap = serde_json::from_value(serde_json::to_value(&plan.initial)?)?;
         let mut outcome = target
             .call(request, None)
@@ -185,7 +191,12 @@ impl ChatMcpRunner {
                     failure: Mutex::new(None),
                 };
                 let initial = convert_outcome::<CompletionCallError>(outcome)?;
-                let result = self.run_loop(&plan, initial, &transport).await;
+                let context = match caller {
+                    Some(gateway) => gateway_context(&plan, gateway)?,
+                    None => execute_context(&plan),
+                };
+                let follow_up = self.run_loop(&plan, initial, &transport, &context);
+                let result = follow_up.and_then(outcome_of_loop).await;
                 // A follow-up model call failed inside the loop, and the loop can only report its own error type.
                 let failure = transport
                     .failure
@@ -231,9 +242,6 @@ fn plan_calls(
 // Every call task is tracked until its sessions have registered and finished their cleanup.
 impl Drop for ChatMcpRunner {
     fn drop(&mut self) {
-        if !self.owns_shutdown {
-            return;
-        }
         self.service.cancelled.cancel();
         self.service.tracker.close();
     }
@@ -253,20 +261,26 @@ impl McpLoopRunner for ChatMcpRunner {
         let cleanup = service.tracker.clone();
         let (sender, receiver) = mpsc::channel(1);
         let proxy = TargetProxy { requests: sender };
-        let worker = Self {
+        let worker = PortRunner {
+            discovery: DiscoverySettings {
+                header_name: MCP_AUTH_HEADER.to_owned(),
+                tags: SelectionSettings::default(),
+            },
+            prefixes: PrefixPolicy::default(),
+            settings: ExecuteSettings::default(),
+            error: plan_error,
             service,
-            runtime: self.runtime.clone(),
             counter: self.counter.clone(),
+            id: Uuid::new_v4,
             limits: self.limits,
             clock: self.clock,
             plan_timeout: self.plan_timeout,
             loop_timeout: self.loop_timeout,
-            owns_shutdown: false,
         };
         let prepared = call.clone();
         let task = self.service.tracker.spawn_on(
             async move {
-                let result = worker.execute(&prepared, &proxy).await;
+                let result = Box::pin(worker.execute(&prepared, &proxy, None)).await;
                 drop(proxy);
                 cleanup.close();
                 cleanup.wait().await;

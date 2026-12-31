@@ -100,11 +100,8 @@ async fn list(
     call: &ResponsesCreateCall,
 ) -> Result<Vec<McpTool>, CreateError> {
     let header = &ports.state.config.sections.mcp_client_side_auth.header_name;
-    let headers = extract_mcp_headers(
-        call.kwargs.get("secret_fields"),
-        Some(&[transcode(config)?]),
-        header,
-    )?;
+    let secrets = call.kwargs.get("secret_fields");
+    let headers = extract_mcp_headers(secrets, Some(&[transcode(config)?]), header)?;
     let raw: Vec<_> = headers
         .raw_headers
         .unwrap_or_default()
@@ -128,6 +125,7 @@ async fn list(
         tracing::warn!(%error, "MCP app discovery failed");
         InterceptionError {
             message: "MCP app discovery failed".to_owned(),
+            source: None,
         }
     })?;
     Ok(transcode(&result.tools)?)

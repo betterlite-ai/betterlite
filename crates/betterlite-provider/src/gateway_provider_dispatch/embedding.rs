@@ -1,21 +1,24 @@
 use betterlite_models::identity::provider_id::ProviderId;
 
 use super::call::EmbeddingCall;
-use super::chat::{Gateway, OPENROUTER_REFERER, OPENROUTER_TITLE, Which, chains};
-use super::context::{DispatchSettings, first_nonempty, first_secret, referer_headers};
+use super::chat::{Chains, Which};
+use super::context::{DispatchSettings, referer_headers};
+use super::error::DispatchError;
+use crate::provider::credentials::{Passed, Purpose};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 // main.py's embedding arms; the skip keeps the exhaustive no-op arm within clippy's line limit
 #[rustfmt::skip]
-#[must_use]
-pub fn dispatch(
+pub async fn dispatch(
     provider: ProviderId,
     call: &EmbeddingCall,
     settings: DispatchSettings<'_>,
-) -> Option<EmbeddingCall> {
+    secrets: &LiveSecrets,
+) -> Option<Result<EmbeddingCall, DispatchError>> {
     match provider {
-        ProviderId::Edenai => Some(call.clone()),
-        ProviderId::Openrouter => Some(resolve(call, settings, &Gateway::OPENROUTER)),
-        ProviderId::VercelAiGateway => Some(resolve(call, settings, &Gateway::VERCEL)),
+        ProviderId::Edenai => Some(Ok(call.clone())),
+        ProviderId::Openrouter => Some(resolve(call, settings, secrets, &Chains::OPENROUTER).await),
+        ProviderId::VercelAiGateway => Some(resolve(call, settings, secrets, &Chains::VERCEL).await),
         ProviderId::FireworksAi | ProviderId::Openai | ProviderId::Chatgpt | ProviderId::OpenaiLike | ProviderId::JinaAi | ProviderId::Xai | ProviderId::Zai | ProviderId::CustomOpenai | ProviderId::TextCompletionOpenai | ProviderId::Cohere | ProviderId::CohereChat | ProviderId::Clarifai | ProviderId::Anthropic
         | ProviderId::AnthropicText | ProviderId::Bytez | ProviderId::Replicate | ProviderId::Reducto | ProviderId::AwsTextract | ProviderId::Runwayml | ProviderId::AwsPolly | ProviderId::Transcribe | ProviderId::Huggingface | ProviderId::TogetherAi | ProviderId::Datarobot
         | ProviderId::VertexAi | ProviderId::VertexAiBeta | ProviderId::Gemini | ProviderId::Ai21 | ProviderId::Baseten | ProviderId::BlackForestLabs | ProviderId::Azure | ProviderId::AzureText | ProviderId::AzureAi | ProviderId::Sagemaker | ProviderId::SagemakerChat | ProviderId::SagemakerNova
@@ -34,41 +37,28 @@ pub fn dispatch(
 }
 
 // the chat base and key chains, then the arm's own header rule
-fn resolve(
+async fn resolve(
     call: &EmbeddingCall,
     settings: DispatchSettings<'_>,
-    gateway: &Gateway,
-) -> EmbeddingCall {
-    let values = chains(settings, gateway.which);
+    secrets: &LiveSecrets,
+    gateway: &Chains,
+) -> Result<EmbeddingCall, DispatchError> {
+    let passed = Passed {
+        api_base: call.api_base.as_deref(),
+        api_key: call.api_key.as_ref(),
+    };
+    let credentials = gateway
+        .credentials(passed, settings, secrets, Purpose::Embedding)
+        .await?;
     let mut resolved = call.clone();
-    resolved.api_base = Some(
-        first_nonempty([call.api_base.as_deref(), settings.api_base, values.api_base])
-            .unwrap_or_else(|| String::from(gateway.default_api_base)),
-    );
-    resolved.api_key = match gateway.which {
-        Which::Openrouter => first_secret([
-            call.api_key.as_ref(),
-            settings.api_key,
-            values.first_key,
-            values.second_key,
-            values.third_key,
-        ]),
-        Which::Vercel => first_secret([
-            call.api_key.as_ref(),
-            settings.api_key,
-            values.first_key,
-            settings.vercel_oidc_token,
-        ]),
-    };
-    resolved.headers = match gateway.which {
-        Which::Openrouter => Some(referer_headers(
-            call.headers.as_ref(),
-            settings.headers,
-            (OPENROUTER_REFERER, OPENROUTER_TITLE),
-            values.site_url,
-            values.app_name,
-        )),
-        Which::Vercel => call.headers.clone(),
-    };
-    resolved
+    resolved.api_base = credentials.api_base;
+    resolved.api_key = credentials.api_key;
+    match gateway.which {
+        Which::Openrouter => {
+            resolved.headers =
+                Some(referer_headers(secrets, call.headers.as_ref(), settings.headers).await?);
+        }
+        Which::Vercel => {}
+    }
+    Ok(resolved)
 }

@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use super::chat::BridgedReply;
 use super::continuation::Continuation;
+use super::mcp_calls;
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
@@ -12,6 +14,7 @@ use betterlite_core::api::responses_compact_http::service::{ClientSource, Shared
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::deps::ResponsesCreateDeps;
+use betterlite_core::api::responses_create::interception::CreateInterception;
 use betterlite_core::api::responses_create_call::aresponses;
 use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateExecution};
 use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
@@ -21,7 +24,6 @@ use betterlite_core::api::responses_hook_policy::callbacks::{
 };
 use betterlite_core::api::responses_provider_selection::resolution::ModelResolver;
 use betterlite_core::api::responses_routes::configs::ResponsesConfigs;
-use betterlite_core::api::responses_routes::interception::RefusingInterception;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
@@ -55,6 +57,7 @@ mod volcengine;
 #[derive(Clone)]
 pub(super) struct Provider {
     pub(super) caller: Option<Arc<Caller>>,
+    pub(super) auth: UserAPIKeyAuth,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
@@ -119,13 +122,23 @@ type RouteDeps<'call> =
     ResponsesCreateDeps<'call, Provider, RouteConfigs<'call>, Provider, Continuation, ()>;
 
 impl Provider {
+    pub(super) fn mcp_round(&self) -> Self {
+        Self {
+            bridged: BridgedReply::default(),
+            ..self.clone()
+        }
+    }
+
     pub(super) async fn invoke(
         &self,
         call: &ResponsesCreateCall,
         log: &mut LogContext<'_, '_>,
     ) -> Result<Created<()>, AsyncCreateError> {
+        let gateway = mcp_calls::interception(self).await;
+        let admitted = mcp_calls::admitted(call, &gateway);
+        let request = admitted.as_ref().unwrap_or(call);
         let caller = self.caller.as_deref();
-        let discovery = discover(&self.server, call, caller, Uuid::new_v4)
+        let discovery = discover(&self.server, request, caller, Uuid::new_v4)
             .boxed()
             .await
             .map_err(|error| AsyncCreateError {
@@ -133,6 +146,20 @@ impl Provider {
                 provider: call.custom_llm_provider.clone().unwrap_or_default(),
                 model: call.model.clone(),
             })?;
+        let prepared = discovery.as_ref().map_or(request, |app| &app.call);
+        let answer = self.invoke_prepared(prepared, log, &gateway).await?;
+        Ok(match discovery {
+            Some(app) => app.interleave(answer),
+            None => answer,
+        })
+    }
+
+    async fn invoke_prepared(
+        &self,
+        call: &ResponsesCreateCall,
+        log: &mut LogContext<'_, '_>,
+        gateway: &dyn CreateInterception<()>,
+    ) -> Result<Created<()>, AsyncCreateError> {
         // LiteLLM consults the gate only for a github_copilot provider; every other provider stays false
         let copilot_native = self.deployment.litellm_model.starts_with("github_copilot/")
             && self
@@ -146,23 +173,19 @@ impl Provider {
             call_id: log.state.litellm_call_id.clone(),
         };
         let policy = policy_callbacks(&self.sdk);
-        let deps = self.create_deps(&configs, &continuation, &policy);
-        let answer = aresponses(
+        let deps = self.create_deps(&configs, &continuation, &policy, gateway);
+        aresponses(
             &AsyncCreateDeps {
                 resolver: self,
                 lookup: &configs,
                 prompts: None,
             },
             &CreateExecution { deps: &deps },
-            discovery.as_ref().map_or(call, |app| &app.call),
+            call,
             (),
             log,
         )
-        .await?;
-        Ok(match discovery {
-            Some(app) => app.interleave(answer),
-            None => answer,
-        })
+        .await
     }
 
     fn route_configs(&self, copilot_native: bool) -> RouteConfigs<'_> {
@@ -190,6 +213,7 @@ impl Provider {
         configs: &'call RouteConfigs<'call>,
         continuation: &'call Continuation,
         policy: &'call [CallbackValue],
+        interception: &'call dyn CreateInterception<()>,
     ) -> RouteDeps<'call> {
         ResponsesCreateDeps {
             resolver: self,
@@ -210,7 +234,7 @@ impl Provider {
                 executor: continuation,
                 logging: None,
             },
-            interception: &RefusingInterception,
+            interception,
             bridge: self,
             drop_params: self
                 .server

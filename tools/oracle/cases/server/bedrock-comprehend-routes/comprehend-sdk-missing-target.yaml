@@ -1,0 +1,20 @@
+name: bedrock-comprehend-sdk-missing-target
+# The SDK-shaped route without an X-Amz-Target header answers 400 with the expected header form.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /comprehendmedical
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    Text: no target
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

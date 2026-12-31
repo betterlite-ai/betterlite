@@ -19,9 +19,8 @@ use betterlite_router::strategy_registration::declarations::{
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registry};
 
-use super::catalog::{
-    COMPLEXITY_CONFIG, CatalogError, adaptive_error, catalog_config, strategy_model,
-};
+use super::catalog::{COMPLEXITY_CONFIG, CatalogError, catalog_config, strategy_model};
+use super::deferral::{defer, relabel};
 
 pub(super) struct Prepared {
     pub declared: Declarations,
@@ -39,24 +38,35 @@ impl Prepared {
 
 #[derive(Default)]
 struct Deferred {
+    origin: Vec<usize>,
     routers: BTreeMap<usize, ConfigError>,
     preferences: BTreeMap<usize, ConfigError>,
 }
 
+// None skips the adaptive pass, so vacant slots stay unresolved and Prepared holds no failure.
 pub(super) fn prepare<'spec, Specs>(
     specs: Specs,
-    active: &Registry<AdaptiveEntry>,
+    adaptive: Option<&Registry<AdaptiveEntry>>,
 ) -> Result<Prepared, CatalogError>
 where
-    Specs: IntoIterator<Item = &'spec DeploymentSpec>,
+    Specs: IntoIterator<Item = (usize, &'spec DeploymentSpec)>,
 {
-    let rows: Vec<_> = specs.into_iter().collect();
-    let mut deferred = Deferred::default();
-    let mut loaded = deferred.load(&rows)?;
+    let (origin, rows): (Vec<_>, Vec<_>) = specs.into_iter().unzip();
+    let mut deferred = Deferred {
+        origin,
+        routers: BTreeMap::new(),
+        preferences: BTreeMap::new(),
+    };
+    let mut loaded = deferred
+        .load(&rows)
+        .map_err(|error| relabel(error, &deferred.origin))?;
     // The global resolver validates every row. Only a new slot needs its adaptive settings.
     let settings = mem::take(&mut loaded.sections.adaptive_classification);
     let mut declared = declarations(&loaded)?;
     let mut failures = BTreeMap::new();
+    let Some(active) = adaptive else {
+        return Ok(Prepared { declared, failures });
+    };
     let mut occupied = BTreeSet::new();
     // Dedicated routers claim their slots before complexity placements, regardless of catalog order.
     let (dedicated, rest): (Vec<_>, Vec<_>) = rows
@@ -84,6 +94,7 @@ where
 pub(super) fn config_failures(
     specs: &[DeploymentSpec],
     original: CatalogError,
+    origin: &[usize],
 ) -> Result<BTreeMap<usize, CatalogError>, CatalogError> {
     let mut probe = specs.to_vec();
     let mut failures = BTreeMap::new();
@@ -102,7 +113,9 @@ pub(super) fn config_failures(
             return Err(error);
         }
         // Later conversions can still report unsupported keys. Keep every row at its original index.
-        result = Deferred::default().load(&probe.iter().collect::<Vec<_>>());
+        result = Deferred::default()
+            .load(&probe.iter().collect::<Vec<_>>())
+            .map_err(|error| relabel(error, origin));
     }
     Ok(failures)
 }
@@ -175,23 +188,18 @@ impl Deferred {
             )) => error,
             result => return result,
         };
-        // Defer only malformed database settings. Reload all rows so unsupported paths keep their indices.
+        // Defer only malformed database settings, each error naming its row's original index. Reload all rows.
         let mut catalog: Vec<_> = specs.iter().copied().cloned().collect();
         for (index, probe) in catalog.iter_mut().enumerate() {
             if probe.model_info.get("db_model") != Some(&Json::Bool(true)) {
                 continue;
             }
-            if probe.litellm_params.contains_key("adaptive_router_config")
-                && let Some(error) = adaptive_error(probe, true)?
-            {
+            let label = self.origin.get(index).copied().unwrap_or(index);
+            if let Some(error) = defer(probe, label, true)? {
                 self.routers.insert(index, error);
-                probe.litellm_params.shift_remove("adaptive_router_config");
             }
-            if probe.model_info.contains_key("adaptive_router_preferences")
-                && let Some(error) = adaptive_error(probe, false)?
-            {
+            if let Some(error) = defer(probe, label, false)? {
                 self.preferences.insert(index, error);
-                probe.model_info.shift_remove("adaptive_router_preferences");
             }
         }
         if self.routers.is_empty() && self.preferences.is_empty() {

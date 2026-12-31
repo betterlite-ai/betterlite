@@ -2,30 +2,31 @@ use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
-use betterlite_core::api::video_generation_call::VideoGenerationRequest;
 use betterlite_core::api::video_generation_call::call::VideoGenerationCaller;
 use betterlite_core::api::video_generation_call::handler::TransportGenerationHandler;
+use betterlite_core::api::video_generation_call::{DEFAULT_MODEL, VideoGenerationRequest};
 use betterlite_core::api::video_list_call::{ListRequest, VideoListCall, avideo_list};
 use betterlite_core::api::video_remix_call::config::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::video_remix_list_transport::VideoRemixListTransport;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoUpload};
 use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, RequestFiles, VideoEnvironment,
+    Headers, Params, VideoEnvironment,
 };
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::controls::json_value::JsonValue as Metadata;
 use betterlite_models::decisions::Json;
-use betterlite_models::resolution::CatalogTables;
+use betterlite_models::resolution::{CatalogTables, ResolutionContext, ResolutionRequest, resolve};
+use betterlite_openai::edenai_common::PROVIDER;
 use betterlite_openai::videos::VideoOptions;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use super::creation::Creators;
+use super::Calls;
 use super::queue::Eden;
-use super::sdk::{Calls, call_failure, rejected};
+use super::sdk::{call_failure, rejected};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_remix_call::config::VideoConfigLookup;
@@ -38,25 +39,6 @@ use betterlite_core::api::video_remix_list_transport::{
 use betterlite_core::api::video_selection::VideoConfigTag;
 use betterlite_openai::edenai_videos;
 use betterlite_openai::error::ProviderError;
-use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
-
-use super::openai::{Failure, form_parts};
-
-impl Eden {
-    pub(super) fn video_form(
-        &self,
-        model: &str,
-        prompt: &str,
-        base: &str,
-        params: &Params,
-    ) -> Result<(Params, RequestFiles, String), Failure> {
-        let options = transcode(params)?;
-        let upload = self.openai.upload.as_ref();
-        let media = upload.map(|clip| MediaBody::Bytes(&clip.bytes));
-        let form = edenai_videos::create_request(model, prompt, base, &options, media);
-        form_parts(&form.fields, form.files, form.api_base)
-    }
-}
 
 // video_generation's declared arguments; every other key is one of its loose keywords
 #[derive(Deserialize)]
@@ -137,6 +119,23 @@ impl From<Listing> for VideoListCall {
     }
 }
 
+pub(super) fn eden_generation(
+    request: &VideoGenerationRequest,
+    resolution: &ResolutionContext<'_>,
+) -> bool {
+    let target = ResolutionRequest {
+        model: request
+            .model
+            .as_deref()
+            .filter(|model| !model.is_empty())
+            .unwrap_or(DEFAULT_MODEL),
+        custom_llm_provider: request.custom_llm_provider.as_deref(),
+        api_base: None,
+        api_key: None,
+    };
+    resolve(&target, resolution).is_ok_and(|found| found.provider.slug() == PROVIDER)
+}
+
 pub(super) async fn generation(
     calls: &Calls,
     args: VideoCallArgs,
@@ -144,18 +143,20 @@ pub(super) async fn generation(
     let (input, mut logging) = calls.prepare::<Generation>(args.fields)?;
     let upload = args.uploads.into_iter().next();
     let request = input.request(upload.as_ref());
-    let mut hosted = calls.hosted.clone();
-    hosted.openai.upload = upload;
+    let tables = CatalogTables::new(Arc::clone(&calls.state.shared.model_cost));
+    let snapshot = tables.model_cost.load();
+    let resolution = tables.context(&snapshot);
+    let selected = eden_generation(&request, &resolution);
+    let mock = request.kwargs.get("mock_response");
+    let eden = calls.eden(selected, &request.kwargs, None, mock).await?;
+    let policy = &calls.state.config.sections.drop_params.policy;
     let caller = VideoGenerationCaller {
-        providers: Creators::for_call(hosted, calls.now.timestamp(), &request.kwargs),
+        providers: calls.creators(eden, &request.kwargs, upload),
         handler: TransportGenerationHandler,
         redactor: calls.caller.redactor.clone(),
         request_timeout: calls.caller.request_timeout,
-        drop_params: calls.drop_params,
+        drop_params: policy.global_drop_params,
     };
-    let tables = CatalogTables::new(Arc::clone(&calls.model_cost));
-    let snapshot = tables.model_cost.load();
-    let resolution = tables.context(&snapshot);
     let env = calls.env();
     let context = LogContext {
         state: logging.state()?,
@@ -177,17 +178,27 @@ pub(super) async fn list(
     fields: VideoOptions,
 ) -> Result<JsonValue, VideoRouterError> {
     let (input, mut logging) = calls.prepare::<Listing>(fields)?;
+    let call = VideoListCall::from(input);
+    let selected = call.custom_llm_provider.as_deref() == Some(PROVIDER);
+    let eden = calls
+        .eden(
+            selected,
+            &call.extra,
+            call.api_key.as_ref(),
+            call.mock_response.as_ref(),
+        )
+        .await?;
     let transport = VideoRemixListTransport {
         source: calls.caller.providers.clone(),
     };
     let env = calls.env();
-    let tables = CatalogTables::new(Arc::clone(&calls.model_cost));
+    let tables = CatalogTables::new(Arc::clone(&calls.state.shared.model_cost));
     let snapshot = tables.model_cost.load();
     let resolution = tables.context(&snapshot);
     let request = ListRequest {
         transport: &transport,
-        deps: calls.deps(&calls.hosted.eden, logging.state()?, &env),
-        call: &VideoListCall::from(input),
+        deps: calls.deps(&eden, logging.state()?, &env),
+        call: &call,
         client: None,
     };
     let page = avideo_list(request, &resolution)
@@ -220,21 +231,22 @@ impl VideoRemixListConfig for Eden {
     fn get_complete_url(
         &self,
         model: &str,
-        base: Option<&str>,
-        params: &Params,
+        api_base: Option<&str>,
+        litellm_params: &Params,
     ) -> Result<String, ConfigFailure> {
-        self.url(model, base, params).map_err(config_failure)
+        self.url(model, api_base, litellm_params)
+            .map_err(config_failure)
     }
 
     fn transform_video_remix_request(
         &self,
-        id: &str,
+        video_id: &str,
         prompt: &str,
-        body: Option<&Params>,
+        extra_body: Option<&Params>,
         context: remix::VideoRequestContext<'_>,
     ) -> Result<(String, Params), ConfigFailure> {
         self.openai
-            .transform_video_remix_request(id, prompt, body, context)
+            .transform_video_remix_request(video_id, prompt, extra_body, context)
     }
 
     fn transform_video_remix_response(
@@ -261,7 +273,12 @@ impl VideoRemixListConfig for Eden {
         transcode(&list).map_err(config_failure)
     }
 
-    fn get_error_class(&self, message: &str, status: u16, headers: ErrorHeaders) -> ProviderError {
-        self.openai.get_error_class(message, status, headers)
+    fn get_error_class(
+        &self,
+        message: &str,
+        status_code: u16,
+        headers: ErrorHeaders,
+    ) -> ProviderError {
+        self.openai.get_error_class(message, status_code, headers)
     }
 }

@@ -1,15 +1,14 @@
-use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_provider::api::speech_http::{SpeechCall, SpeechParams};
 use betterlite_provider::api::speech_provider_contract::{SpeechHeaders, SpeechRequestInput};
-use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
+use betterlite_provider::gateway_provider_dispatch::context::EdenLookup;
 use betterlite_provider::gateway_provider_dispatch::speech::{Prepared, prepare};
 use secrecy::SecretString;
 use serde_json::json;
 
-use super::fixtures::{environment, section_settings};
+use super::fixtures::inputs;
 use super::input::{Case, Provider};
 use super::input_failure;
 
@@ -20,20 +19,21 @@ pub(super) fn run(case: &Case) -> HelperResult {
             case.provider.slug()
         )));
     }
-    let settings = section_settings(case, &environment(case));
-    let env = EdenAiEnv::from(DispatchSettings::from(&settings));
+    let (runtime, secrets, settings) = inputs(case)?;
     let params = SpeechParams {
         api_key: case.api_key.clone().map(SecretString::from),
         api_base: case.api_base.clone(),
         ssl_verify: None,
     };
-    let mut optional = Object::new();
-    if let Some(format) = &case.response_format {
-        optional.insert(String::from("response_format"), json!(format));
-    }
-    if let Some(speed) = case.speed {
-        optional.insert(String::from("speed"), json!(speed));
-    }
+    let env = runtime
+        .block_on(EdenLookup::Authenticated.environment(
+            &secrets,
+            params.api_key.as_ref(),
+            settings.api_key.as_ref(),
+            params.api_base.as_deref(),
+        ))
+        .or_value_error()?;
+    let optional = options(case);
     let call = SpeechCall {
         model: &case.model,
         input: case
@@ -80,4 +80,15 @@ fn view(prepared: &Prepared<'_>) -> HelperResult {
         "request": {"url": url, "headers": {"authorization": headers.get("Authorization")}},
         "body": body.dict_body,
     }))
+}
+
+fn options(case: &Case) -> Object {
+    let mut optional = Object::new();
+    if let Some(format) = &case.response_format {
+        optional.insert(String::from("response_format"), json!(format));
+    }
+    if let Some(speed) = case.speed {
+        optional.insert(String::from("speed"), json!(speed));
+    }
+    optional
 }

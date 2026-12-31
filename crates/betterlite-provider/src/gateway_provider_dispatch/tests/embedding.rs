@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
+use tokio::runtime::Builder;
 
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::embedding::EmbeddingInput;
@@ -12,7 +13,7 @@ use crate::gateway_provider_dispatch::embedding::dispatch;
 
 use super::support::{Fixture, object, secret, secret_text};
 
-fn call() -> EmbeddingCall {
+pub(super) fn call() -> EmbeddingCall {
     EmbeddingCall {
         model: String::from("text-embedding-3-small"),
         input: EmbeddingInput::Text(String::from("hello")),
@@ -26,9 +27,21 @@ fn call() -> EmbeddingCall {
     }
 }
 
-fn resolve(provider: ProviderId, call: &EmbeddingCall, fixture: &Fixture) -> EmbeddingCall {
-    dispatch(provider, call, DispatchSettings::from(&fixture.settings))
+pub(super) fn resolve(
+    provider: ProviderId,
+    call: &EmbeddingCall,
+    fixture: &Fixture,
+) -> EmbeddingCall {
+    let runtime = Builder::new_current_thread().build().unwrap();
+    runtime
+        .block_on(dispatch(
+            provider,
+            call,
+            DispatchSettings::from(&fixture.settings),
+            &fixture.secrets,
+        ))
         .expect("the embedding table has this provider")
+        .unwrap()
 }
 
 fn resolved_key(
@@ -45,15 +58,25 @@ fn resolved_key(
 #[case::cohere(ProviderId::Cohere)]
 fn dispatch_leaves_other_embedding_providers_alone(#[case] provider: ProviderId) {
     let fixture = Fixture::new();
-    assert!(dispatch(provider, &call(), DispatchSettings::from(&fixture.settings)).is_none());
+    let runtime = Builder::new_current_thread().build().unwrap();
+    assert!(
+        runtime
+            .block_on(dispatch(
+                provider,
+                &call(),
+                DispatchSettings::from(&fixture.settings),
+                &fixture.secrets
+            ))
+            .is_none()
+    );
 }
 
 #[test]
 fn openrouter_embedding_resolves_the_chat_base_and_key_chains() {
     let mut fixture = Fixture::new();
     fixture.settings.api_base = Some(String::from("http://global"));
-    fixture.settings.environment.openrouter_api_base = Some(String::from("http://env"));
-    fixture.settings.environment.openrouter_api_key = Some(secret("sk-env"));
+    fixture.set("OPENROUTER_API_BASE", "http://env");
+    fixture.set("OPENROUTER_API_KEY", "sk-env");
     let mut request = call();
     request.api_base = Some(String::from("http://passed"));
     request.api_key = Some(secret("sk-passed"));
@@ -81,8 +104,8 @@ fn openrouter_embedding_key_falls_through_the_openrouter_and_or_values() {
     let mut fixture = Fixture::new();
     fixture.settings.api_key = Some(secret(""));
     fixture.settings.openrouter_key = Some(secret("sk-litellm"));
-    fixture.settings.environment.openrouter_api_key = Some(secret("sk-env"));
-    fixture.settings.environment.or_api_key = Some(secret("sk-or"));
+    fixture.set("OPENROUTER_API_KEY", "sk-env");
+    fixture.set("OR_API_KEY", "sk-or");
     assert_eq!(
         resolved_key(ProviderId::Openrouter, &call(), &fixture),
         Some(String::from("sk-litellm"))
@@ -94,13 +117,13 @@ fn openrouter_embedding_key_falls_through_the_openrouter_and_or_values() {
         Some(String::from("sk-env"))
     );
 
-    fixture.settings.environment.openrouter_api_key = None;
+    fixture.set("OPENROUTER_API_KEY", "");
     assert_eq!(
         resolved_key(ProviderId::Openrouter, &call(), &fixture),
         Some(String::from("sk-or"))
     );
 
-    fixture.settings.environment.or_api_key = None;
+    fixture.set("OR_API_KEY", "");
     assert_eq!(
         resolved_key(ProviderId::Openrouter, &call(), &fixture),
         None
@@ -130,8 +153,8 @@ fn openrouter_embedding_defaults_the_base_and_adds_the_referer_headers() {
 #[test]
 fn openrouter_embedding_headers_read_the_environment_and_the_request_wins() {
     let mut fixture = Fixture::new();
-    fixture.settings.environment.or_site_url = Some(String::from("https://or.example"));
-    fixture.settings.environment.or_app_name = Some(String::from("or-app"));
+    fixture.set("OR_SITE_URL", "https://or.example");
+    fixture.set("OR_APP_NAME", "or-app");
     let mut request = call();
     request.headers = Some(BTreeMap::from([(
         String::from("X-Title"),
@@ -153,9 +176,9 @@ fn openrouter_embedding_headers_read_the_environment_and_the_request_wins() {
 #[test]
 fn vercel_embedding_resolves_the_base_and_reads_the_oidc_token_last() {
     let mut fixture = Fixture::new();
-    fixture.settings.environment.vercel_ai_gateway_api_base = Some(String::from("http://env"));
-    fixture.settings.environment.vercel_ai_gateway_api_key = Some(secret("sk-vercel"));
-    fixture.settings.environment.vercel_oidc_token = Some(secret("oidc"));
+    fixture.set("VERCEL_AI_GATEWAY_API_BASE", "http://env");
+    fixture.set("VERCEL_AI_GATEWAY_API_KEY", "sk-vercel");
+    fixture.set("VERCEL_OIDC_TOKEN", "oidc");
     let mut request = call();
     request.api_base = Some(String::from("http://passed"));
 
@@ -166,14 +189,14 @@ fn vercel_embedding_resolves_the_base_and_reads_the_oidc_token_last() {
         Some(String::from("sk-vercel"))
     );
 
-    fixture.settings.environment.vercel_ai_gateway_api_key = Some(secret(""));
+    fixture.set("VERCEL_AI_GATEWAY_API_KEY", "");
     assert_eq!(
         resolved_key(ProviderId::VercelAiGateway, &request, &fixture),
         Some(String::from("oidc")),
         "an empty gateway key falls through to VERCEL_OIDC_TOKEN"
     );
 
-    fixture.settings.environment.vercel_oidc_token = None;
+    fixture.set("VERCEL_OIDC_TOKEN", "");
     assert_eq!(
         resolved_key(ProviderId::VercelAiGateway, &request, &fixture),
         None
@@ -239,7 +262,7 @@ fn the_embedding_arms_hand_the_request_fields_through_unchanged() {
 fn edenai_embedding_passes_credentials_and_headers_unchanged() {
     let mut fixture = Fixture::new();
     fixture.settings.api_key = Some(secret("global"));
-    fixture.settings.environment.edenai_api_base = Some("https://env".to_owned());
+    fixture.set("EDENAI_API_BASE", "https://env");
     fixture.settings.headers = Some(BTreeMap::new());
     let mut request = call();
     let bare = resolve(ProviderId::Edenai, &request, &fixture);

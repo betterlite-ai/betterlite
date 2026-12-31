@@ -165,6 +165,28 @@ fn plan<'state>(
     // built before the call, so a logging wiring that fails to start costs no provider call
     let exit =
         SuccessExit::for_server(server).map_err(|error| Box::new(internal(&error.to_string())))?;
+    let (provider, hooks) = plan_provider(state, deployment, caller, source_key)?;
+    let planned = Planned {
+        create,
+        provider,
+        exit,
+        hooks,
+        failure: CreateExit {
+            exit: failure,
+            server: Arc::clone(server),
+            polled: caller.polled,
+        },
+    };
+    Ok((planned, deployment))
+}
+
+fn plan_provider(
+    state: &CreateState,
+    deployment: &ChatDeployment,
+    caller: &CreateCaller,
+    source_key: Option<&UserAPIKeyAuth>,
+) -> Result<(Provider, RouteHooks), Box<Response>> {
+    let server = &state.server;
     let key = default_management_auth(source_key)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let hooks = RouteHooks::for_key(server, key, &caller.headers, CallType::Aresponses);
@@ -178,6 +200,7 @@ fn plan<'state>(
                 address: caller.address.clone(),
             })
         }),
+        auth: hooks.key.clone(),
         server: Arc::clone(server),
         deployment: deployment.clone(),
         chat: state.chat.clone(),
@@ -185,18 +208,7 @@ fn plan<'state>(
         bridged: BridgedReply::default(),
         sdk: Arc::new(sdk),
     };
-    let planned = Planned {
-        create,
-        provider,
-        exit,
-        hooks,
-        failure: CreateExit {
-            exit: failure,
-            server: Arc::clone(server),
-            polled: caller.polled,
-        },
-    };
-    Ok((planned, deployment))
+    Ok((provider, hooks))
 }
 
 fn prepare_call<'state>(

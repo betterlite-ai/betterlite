@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::stream_facts::StreamFacts;
@@ -11,16 +11,14 @@ use crate::proxy_logging::state::ProxyLogging;
 use crate::server::ServerError;
 use crate::server::error::ChatCallsError;
 use crate::state::sdk_callbacks::Slot as CallbackSlot;
+use crate::state::shared::Shared;
 use async_trait::async_trait;
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
-use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::{
     BehaviorSettings, CallSettings, MessagesForwardCall,
 };
-use betterlite_core::api::messages_native_call::seams::MessagesNativeCallSeams;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
@@ -38,7 +36,7 @@ use betterlite_router_ports::call_ports::{
     MessagesDispatchResult as RouterDispatch, MessagesDispatcher,
 };
 use betterlite_sdk::call_wrapper::error::class_name;
-use betterlite_sdk::router_generic::ports::MessagesCallAnswer;
+use betterlite_sdk::router_generic::ports::{MessagesCallAnswer, MessagesLog};
 use betterlite_tokenizer::count::error::CountError;
 use thiserror::Error;
 
@@ -59,6 +57,7 @@ mod render;
 mod selector;
 mod service;
 mod standins;
+pub(crate) mod stream_logging;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
 pub(crate) use selector::{GatewayMessagesConfig, gateway_selector};
@@ -101,6 +100,8 @@ pub(super) struct GatewayParts {
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
     pub(super) cache: cache::GatewayCache,
     pub(super) redactor: Arc<Redactor>,
+    // weak, so a dispatcher held anywhere under Shared never keeps Shared alive
+    pub(super) shared: Weak<Shared>,
 }
 
 // litellm.anthropic_messages under its client wrapper: the deployment hooks of one list read run around the send
@@ -140,57 +141,85 @@ fn call_settings(config: &Config) -> CallSettings {
 }
 
 // The router's anthropic_messages executor: B1134's native dispatch over the route's own seams, without the route's entry pipeline
+#[derive(Clone)]
 pub(crate) struct GatewayRouterMessages {
     parts: Arc<GatewayParts>,
     host: Arc<host::GatewayHost>,
 }
 
-#[async_trait]
-impl MessagesDispatcher for GatewayRouterMessages {
-    async fn dispatch(
+impl GatewayRouterMessages {
+    async fn dispatch_native(
         &self,
         mut input: MessagesDispatchInput,
+        log: Option<&MessagesLog>,
     ) -> Result<RouterDispatch, MessagesFailure> {
         // the router builds its input with the default settings; litellm.anthropic_messages reads the proxy's globals on this path too
         input.settings = self.parts.settings;
-        let provider = &self.host.anthropic;
         let bound = input.request.as_ref();
         let model = bound.map_or_else(String::new, |request| request.model.clone());
-        let catalogs = CatalogSources {
-            patterns: &provider.patterns,
-            runtime: &provider.source,
-            packaged: &provider.source,
-        };
-        let cost = policies::GatewayMetadata {
-            cost: &provider.map,
-        };
-        let bridge = policies::GatewayBridge {
-            capabilities: policies::GatewayBridgeCapabilities { metadata: &cost },
-        };
-        let native = MessagesNativeCallSeams {
-            selector: &self.parts.selector,
-            provider,
-            bridge: &bridge,
-            cache: &self.parts.cache,
-            mcp: &policies::GatewayMcp,
-            catalogs: &catalogs,
-        };
         let context = FailureContext {
             model: &model,
             provider: bound.and_then(|request| request.custom_llm_provider.as_deref()),
             redactor: self.redactor(),
         };
-        let native_port = port::GatewayNativePort {
-            host: Ok(Arc::clone(&self.host)),
+        let native = port::NativeRequest {
+            host: Arc::clone(&self.host),
+            logging: log.map(|binding| Arc::clone(&binding.logging.state)),
+            superseded: log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
+            shared: Weak::clone(&self.parts.shared),
         };
-        let dispatched = MessagesPublicDispatch { native: &native }
-            .dispatch::<GatewayMessagesConfig, port::GatewayNativePort>(&input, &native_port)
+        let result = native
+            .dispatch(&self.parts, &policies::GatewayMcp, &input)
             .await
             .map_err(|error| context.dispatch(&error))?;
         Ok(RouterDispatch {
-            result: dispatched.outcome,
+            result,
             source: Arc::new(StreamFacts { model }),
         })
+    }
+}
+
+struct LoggedMessages {
+    gateway: GatewayRouterMessages,
+    log: MessagesLog,
+}
+
+#[async_trait]
+impl MessagesDispatcher for LoggedMessages {
+    async fn dispatch(
+        &self,
+        input: MessagesDispatchInput,
+    ) -> Result<RouterDispatch, MessagesFailure> {
+        self.gateway.dispatch_native(input, Some(&self.log)).await
+    }
+
+    async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
+        self.gateway.chat(call).await
+    }
+
+    fn redactor(&self) -> &Redactor {
+        self.gateway.redactor()
+    }
+}
+
+#[async_trait]
+impl MessagesDispatcher for GatewayRouterMessages {
+    fn bind_logging(
+        &self,
+        log: MessagesLog,
+    ) -> Result<Arc<dyn MessagesDispatcher>, MessagesFailure> {
+        stream_logging::replay::clear_cache_hit(&log.logging.state);
+        Ok(Arc::new(LoggedMessages {
+            gateway: self.clone(),
+            log,
+        }))
+    }
+
+    async fn dispatch(
+        &self,
+        input: MessagesDispatchInput,
+    ) -> Result<RouterDispatch, MessagesFailure> {
+        self.dispatch_native(input, None).await
     }
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
