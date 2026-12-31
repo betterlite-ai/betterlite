@@ -3,6 +3,7 @@ mod azure_router;
 mod caller_keys;
 mod live;
 mod loader;
+mod native;
 mod vertex_deps;
 
 mod tests;
@@ -11,11 +12,12 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{Uri, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::any;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::route_match::canonical::decoded_route_path;
 use betterlite_server_passthrough::passthrough_vertex_live::LIVE_ENDPOINT;
 use tower::ServiceExt as _;
 
@@ -23,10 +25,13 @@ use self::azure_deps::azure_router;
 use self::live::live_router;
 use self::vertex_deps::vertex_deps;
 use super::deps::PassThroughState;
+use crate::api::vector_file_routes::failure::detail_response;
 use crate::app::pass_through::IntakeDone;
 use crate::app::pass_through::ports::vertex::RelayAdapter;
-use crate::passthrough_saas_routes::body::request_body_bytes;
+use crate::auth::failures::stage_failure_response;
+use crate::state::ServerState;
 use crate::vertex_passthrough_routes::vertex_routes_router;
+use crate::virtual_key_auth::authorize;
 
 // LiteLLM includes the batch and file routers ahead of the pass-through router, so /{provider}/v1/... still reaches them under these prefixes
 const PREFIXES: [&str; 5] = ["/vertex_ai", "/vertex-ai", "/azure", "/azure_ai", "/milvus"];
@@ -60,54 +65,65 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
             mounted = mounted.route(&path, any(move |request| rerouted(target, request)));
         }
     }
-    let routes = mounted.route_layer(from_fn_with_state(router.clone(), family_front));
+    let front = (router.clone(), Arc::clone(&ps.routes.server));
+    // The edge mapper replaces default method fallbacks and would advertise Axum's implicit HEAD.
+    let routes = mounted
+        .route_layer(from_fn_with_state(front, family_front))
+        .method_not_allowed_fallback(refused);
     router.merge(routes)
 }
 
 // FastAPI declares the five methods without HEAD, and axum's GET would answer it
 async fn family_front(
-    State(provider): State<Router>,
+    State((provider, server)): State<(Router, Arc<ServerState>)>,
     mut request: Request,
     next: Next,
 ) -> Response {
     if !METHODS.contains(&request.method().as_str()) {
-        return (
-            StatusCode::METHOD_NOT_ALLOWED,
-            [(header::ALLOW, METHODS.join(", "))],
-        )
-            .into_response();
+        return refused(request.uri().clone()).await;
     }
+    let Some(route) = decoded_route_path(request.uri().path()) else {
+        return detail_response(404, "Not Found");
+    };
     if let Some(IntakeDone(done)) = request.extensions_mut().remove::<IntakeDone>() {
-        // Public routes skip key auth, so their upload can still be in progress.
-        if request.extensions().get::<UserAPIKeyAuth>().is_none()
-            && let Err(response) = request_body_bytes(&mut request).await
-        {
-            return *response;
+        // Configured public routes skip the outer key check. Resolve their public principal while the upload is still bounded.
+        if request.extensions().get::<UserAPIKeyAuth>().is_none() {
+            let master = server.config.general_settings.master_key.clone();
+            request =
+                match Box::pin(authorize(server, master, request, stage_failure_response)).await {
+                    Ok(authorized) => authorized,
+                    Err(denial) => return *denial.response,
+                };
         }
         done.notify_one();
     }
-    if provider_route(request.method().as_str(), request.uri().path()) {
+    if let Some(target) = native::resolve(&route)
+        && target.methods.contains(&request.method().as_str())
+    {
+        if target.prepare(&mut request).is_none() {
+            return detail_response(404, "Not Found");
+        }
         return rerouted(provider, request).await;
     }
     next.run(request).await
 }
 
-// Starlette tries the next route on a method mismatch, so only these methods leave the pass-through catch-all
-fn provider_route(method: &str, path: &str) -> bool {
-    let Some(tail) = PREFIXES
-        .into_iter()
-        .find_map(|prefix| path.strip_prefix(prefix)?.strip_prefix("/v1/"))
-    else {
-        return false;
+pub(crate) fn allow_header(route: &str, methods: &[&str]) -> String {
+    native::resolve(route)
+        .and_then(|target| target.methods.first())
+        .map_or_else(|| methods.join(", "), |method| (*method).to_owned())
+}
+
+async fn refused(uri: Uri) -> Response {
+    let Some(route) = decoded_route_path(uri.path()) else {
+        return detail_response(404, "Not Found");
     };
-    match (method, tail.split_once('/')) {
-        ("GET" | "POST", None) => matches!(tail, "batches" | "files"),
-        ("GET", Some(("batches" | "files", id))) | ("DELETE", Some(("files", id))) => {
-            !id.is_empty()
-        }
-        ("POST", Some(("batches", id))) => id.ends_with("/cancel"),
-        (_method, _shape) => false,
-    }
+    let allow = allow_header(&route, METHODS);
+    (
+        [(header::ALLOW, allow)],
+        detail_response(405, "Method Not Allowed"),
+    )
+        .into_response()
 }
 
 // the inner router appends its template to a MatchedPath it finds, so the outer one goes first

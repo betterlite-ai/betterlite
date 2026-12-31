@@ -105,7 +105,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
-    if let Some(admission) = pass_through_admission(&request) {
+    if let Some(admission) = pass_through_admission(&request, &route) {
         return Box::pin(admit_pass_through(admission, request, next, &route)).await;
     }
     if matched.is_none() && route.starts_with("/project/") {
@@ -133,13 +133,13 @@ enum Intake {
     WrongMethod(String),
 }
 
-fn pass_through_admission(request: &Request) -> Option<Intake> {
+fn pass_through_admission(request: &Request, route: &str) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
         let allowed = aws_speech::methods(path).or_else(|| vertex_azure::methods(path))?;
         return Some(if allowed.contains(&request.method().as_str()) {
             Intake::Accepted
         } else {
-            Intake::WrongMethod(allowed.join(", "))
+            Intake::WrongMethod(vertex_azure::allow_header(route, allowed))
         });
     }
     let server = request.extensions().get::<Arc<ServerState>>()?;

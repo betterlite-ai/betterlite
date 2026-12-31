@@ -1,5 +1,8 @@
 task: B8608
 deviations:
+  - what: An empty batch or file ID under a pass-through prefix receives the native router's 404 for a read or file deletion.
+    why: LiteLLM accepts empty path captures. Axum's native catch-all requires a nonempty ID, so the proxy delegates to that router and keeps these requests away from the provider.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L528
   - what: Vertex AI, Azure and Milvus uploads and key authentication have a shared 90-second deadline. Expiry returns HTTP 408 with type invalid_request_error and code "408".
     why: A stalled upload can otherwise hold the proxy open indefinitely. The deadline ends before provider dispatch so slow first bytes and streams keep their own time limits.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L224
