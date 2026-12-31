@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::SecretValue;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
@@ -13,7 +14,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::Value;
 
+use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use tokio::runtime::Builder;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,9 +64,11 @@ impl DefaultValue {
 struct NoOidcHttp;
 
 impl OidcHttp for NoOidcHttp {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "the oracle helper has no OIDC network".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "the oracle helper has no OIDC network".to_owned(),
+            })
         })
     }
 }
@@ -71,9 +76,14 @@ impl OidcHttp for NoOidcHttp {
 struct NoAzureTokens;
 
 impl AzureOidcTokens for NoAzureTokens {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Err(AzureOidcError::Provider {
-            message: "the oracle helper has no Azure token provider".to_owned(),
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move {
+            Err(AzureOidcError::Provider {
+                message: "the oracle helper has no Azure token provider".to_owned(),
+            })
         })
     }
 }
@@ -114,27 +124,45 @@ impl Helper for Op {
             oidc_cache: OidcTokenCache::default(),
         };
         let fallback = input.default_value.as_ref();
-        let result = match input.function {
-            Function::GetSecret => lookup.get_secret(
-                &input.environment,
-                &input.secret_name,
-                fallback.map(DefaultValue::to_secret_value),
-            ),
-            Function::Str => lookup
-                .get_secret_str(
-                    &input.environment,
-                    &input.secret_name,
-                    fallback.map(DefaultValue::to_secret_value),
-                )
-                .map(|value| value.map(SecretValue::Text)),
-            Function::Bool => lookup
-                .get_secret_bool(
-                    &input.environment,
-                    &input.secret_name,
-                    fallback.and_then(DefaultValue::as_bool),
-                )
-                .map(|value| value.map(SecretValue::Bool)),
-        };
+        let runtime = Builder::new_current_thread().build().map_err(|error| {
+            Box::new(HelperError {
+                class: "RuntimeError".to_owned(),
+                status: None,
+                error_type: None,
+                param: None,
+                code: None,
+                message: error.to_string(),
+            })
+        })?;
+        let result = runtime.block_on(async {
+            match input.function {
+                Function::GetSecret => {
+                    lookup
+                        .get_secret(
+                            &input.environment,
+                            &input.secret_name,
+                            fallback.map(DefaultValue::to_secret_value),
+                        )
+                        .await
+                }
+                Function::Str => lookup
+                    .get_secret_str(
+                        &input.environment,
+                        &input.secret_name,
+                        fallback.map(DefaultValue::to_secret_value),
+                    )
+                    .await
+                    .map(|value| value.map(SecretValue::Text)),
+                Function::Bool => lookup
+                    .get_secret_bool(
+                        &input.environment,
+                        &input.secret_name,
+                        fallback.and_then(DefaultValue::as_bool),
+                    )
+                    .await
+                    .map(|value| value.map(SecretValue::Bool)),
+            }
+        });
         Ok(output(result))
     }
 }
