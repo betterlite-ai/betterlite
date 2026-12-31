@@ -185,9 +185,12 @@ async fn tagged_feedback_is_isolated_and_expires() {
     };
     let blue = live.observations(&key, &tagged[1].strategy).unwrap();
     assert!(live.observations(&key, &tagged[0].strategy).is_none());
-    let observation=CallObservation {
+    let observation = CallObservation {
         litellm_params: Some(serde_json::from_str(r#"{"litellm_session_id":"turn","metadata":{"adaptive_router_chosen_model":"fast"}}"#).unwrap()),
-        messages: Vec::new(), response:None,response_status:Some(500),exception_status:None,
+        messages: Vec::new(),
+        response: None,
+        response_status: Some(500),
+        exception_status: None,
     };
     blue.feedback
         .lock()

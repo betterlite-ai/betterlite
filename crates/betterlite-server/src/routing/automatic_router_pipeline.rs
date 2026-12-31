@@ -1,5 +1,204 @@
 pub mod cache_host;
+mod complexity;
+mod compression;
 pub mod error;
+mod messages;
 pub(crate) mod transforms;
 
 mod tests;
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::request_intake::parse_turn_off_message_logging;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_error::error::ErrorClass;
+use betterlite_logging::logging_privacy::PrivacyContext;
+use betterlite_models::decisions::Json;
+use betterlite_prompts::message_content::Message;
+use betterlite_router::automatic_router_pipeline::error::HookError;
+use betterlite_router::automatic_router_pipeline::seams::{CompactionArm, HookPorts};
+use betterlite_router::automatic_router_pipeline::{HookCall, PreRouting};
+use betterlite_router::cache_cost_routing::PreRoutingResponse;
+use betterlite_router::complexity_placement_gates::eligibility::GroupEligibility;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::pre_routing_registry::Snapshot;
+use betterlite_router::pre_routing_registry::bindings::Bindings;
+use betterlite_router::router_predicates::JsonMap;
+use betterlite_router::routing_plugins::PluginMessages;
+use betterlite_router::routing_plugins::pipeline::run_routing_plugins;
+use betterlite_router::semantic_router::service::AutoRouter;
+use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
+use betterlite_router::tag_routing::request::metadata_variable_name;
+use betterlite_sdk::router_completion::ports::CallCompaction;
+
+use self::error::{failure, internal};
+use self::messages::caller_request;
+use crate::app::inference::router_calls::route_embedder::RouterRouteEmbedder;
+use crate::proxy_router::router::ProxyRouter;
+use crate::routes::router_preview_validation::{Check, check};
+use crate::routing::semantic_router::decide;
+use crate::routing::strategy_registration::LiveStrategies;
+use crate::state::ServerState;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Surface {
+    Chat,
+    Responses,
+    Messages,
+}
+
+// One attempt borrows its authenticated context and the same compaction handle selection will use.
+pub struct ServerHook<'call> {
+    pub state: &'call Arc<ServerState>,
+    pub router: &'call Arc<ProxyRouter>,
+    pub caller: Option<&'call UserAPIKeyAuth>,
+    pub eligibility: &'call dyn GroupEligibility,
+    pub surface: Surface,
+    pub compaction: Option<&'call dyn CallCompaction>,
+    pub model_hop_armed: bool,
+}
+
+struct Attempt<'call> {
+    service: &'call ServerHook<'call>,
+    live: &'call LiveStrategies,
+    snapshot: Snapshot<RouterRouteEmbedder>,
+    privacy: PrivacyContext,
+}
+
+impl ServerHook<'_> {
+    pub async fn hook(
+        &self,
+        call: HookCall<'_>,
+        arm: Option<&dyn CompactionArm>,
+    ) -> Result<Option<PreRoutingResponse>, HookError> {
+        let shared = &self.state.shared;
+        let Some(live) = shared.strategies.get() else {
+            return Ok(None);
+        };
+        let sections = &self.state.config.sections;
+        let snapshot = Snapshot {
+            strategies: live.registration.published.load_full(),
+            catalog: self.router.catalog_snapshot(),
+            aliases: self.router.indexes_snapshot().aliases.clone(),
+            settings: sections.tag_routing.clone(),
+        };
+        let local = live.bindings.as_ref().map_err(internal)?;
+        let bindings = live
+            .claims
+            .as_ref()
+            .and_then(|claims| claims.shared.as_ref())
+            .map_or(Bindings::Local(local), Bindings::Redis);
+        let disabled = shared.config_sync.runtime_overrides.current(
+            "turn_off_message_logging",
+            &sections.logging_privacy.turn_off_message_logging,
+            |value| parse_turn_off_message_logging(value, &shared.environment),
+        );
+        let attempt = Attempt {
+            service: self,
+            snapshot,
+            live,
+            privacy: PrivacyContext {
+                message_logging_disabled: disabled,
+            },
+        };
+        PreRouting {
+            snapshot: &attempt.snapshot,
+            bindings: &bindings,
+            ports: &attempt,
+            global_redaction: disabled,
+        }
+        .hook(call, arm)
+        .await
+    }
+}
+
+#[async_trait]
+impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
+    async fn run_plugins(&self, model: &str, call: &mut HookCall<'_>) -> Result<(), ErrorClass> {
+        let router = self.service.router;
+        if router.routing_plugins.is_empty() {
+            return Ok(());
+        }
+        let candidates = router
+            .catalog_queries(&self.snapshot.catalog, &router.indexes_snapshot())
+            .resolved_litellm_models(model, None)
+            .map_err(internal)?;
+        let structured = messages::resolve(self.service, call).await?;
+        let messages = PluginMessages {
+            raw_messages: transcode(call.messages.unwrap_or_default()).map_err(internal)?,
+            structured_messages: transcode(&structured).map_err(internal)?,
+        };
+        let key = metadata_variable_name(&transcode(call.request_kwargs).map_err(internal)?);
+        let slot = call
+            .request_kwargs
+            .entry(key.to_owned())
+            .or_insert_with(|| Json::Object(JsonMap::new()));
+        let Json::Object(metadata) = slot else {
+            return Err(failure(400, "invalid routing metadata".to_owned()));
+        };
+        run_routing_plugins(&router.routing_plugins, candidates, messages, metadata)
+            .await
+            .map_err(internal)?;
+        Ok(())
+    }
+
+    async fn authorize(
+        &self,
+        marker: Option<&DeploymentSpec>,
+        kwargs: &JsonMap,
+    ) -> Result<(), ErrorClass> {
+        let Some(selected) = marker
+            .filter(|row| row.model_info.get("member_auto_router") == Some(&Json::Bool(true)))
+        else {
+            return Ok(());
+        };
+        check(
+            self.service.state,
+            Check::Inference(&selected.to_json(), kwargs),
+        )
+        .await
+        .map_err(|error| failure(error.rejection().status.as_u16(), error.to_string()))
+    }
+
+    async fn routing_messages(
+        &self,
+        model: &str,
+        call: &HookCall<'_>,
+    ) -> Result<Option<Vec<Message>>, ErrorClass> {
+        compression::routing(self, model, call).await
+    }
+
+    async fn semantic(
+        &self,
+        router: &AutoRouter<RouterRouteEmbedder>,
+        call: HookCall<'_>,
+    ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
+        let messages = messages::resolve(self.service, &call).await?;
+        let routed = decide(
+            router,
+            Some(&messages),
+            &caller_request(call.request_kwargs),
+            self.privacy,
+        )
+        .await
+        .map_err(internal)?;
+        Ok(routed.map(|decision| PreRoutingResponse {
+            model: decision.model,
+            messages: call.messages.map(<[Message]>::to_vec),
+            routing_decision: None,
+            session_affinity_ttl_seconds: None,
+            litellm_params: None,
+        }))
+    }
+
+    async fn complexity(
+        &self,
+        strategy: &ComplexityStrategy,
+        marker: Option<&DeploymentSpec>,
+        call: HookCall<'_>,
+    ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
+        complexity::route(self, strategy, marker, call).await
+    }
+}

@@ -9,7 +9,7 @@ use super::error::HookError;
 use super::seams::HookPorts;
 use crate::adaptive_selection::pre_routing::PreRoutingRequest;
 use crate::cache_cost_routing::PreRoutingResponse;
-use crate::pre_routing_registry::Strategy;
+use crate::pre_routing_registry::{Choice, Strategy};
 use crate::router_predicates::JsonMap;
 use crate::semantic_router::service::RouteEmbedder;
 use crate::strategy_registration::registry::AdaptiveEntry;
@@ -17,21 +17,25 @@ use crate::strategy_registration::registry::AdaptiveEntry;
 // the selected strategy's own async_pre_routing_hook; the quality and adaptive routers decide in process
 pub(super) async fn route<E>(
     ports: &dyn HookPorts<E>,
-    strategy: &Strategy<'_, E>,
+    choice: &Choice<'_, E>,
     call: HookCall<'_>,
 ) -> Result<Option<PreRoutingResponse>, HookError>
 where
     E: RouteEmbedder + 'static,
 {
     let messages = call.messages;
-    match strategy {
+    let marker = choice.marker.as_ref();
+    match &choice.strategy {
         Strategy::Semantic(entry) => ports
             .semantic(&entry.router, call)
             .await
             .map_err(HookError::from),
-        Strategy::Complexity(found) => ports.complexity(found, call).await.map_err(HookError::from),
+        Strategy::Complexity(found) => ports
+            .complexity(found, marker, call)
+            .await
+            .map_err(HookError::from),
         Strategy::Adaptive(AdaptiveEntry::Complexity(found)) => ports
-            .complexity(found.as_ref(), call)
+            .complexity(found.as_ref(), marker, call)
             .await
             .map_err(HookError::from),
         Strategy::Adaptive(AdaptiveEntry::Standalone(router)) => {

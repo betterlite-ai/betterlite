@@ -53,6 +53,7 @@ where
     async fn complexity(
         &self,
         strategy: &ComplexityStrategy,
+        _marker: Option<&DeploymentSpec>,
         call: HookCall<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass>;
 }

@@ -52,30 +52,51 @@ pub async fn decide(
     ports: &ComplexityPorts<'_>,
     call: ComplexityCall<'_>,
 ) -> Result<Option<ComplexityDecision>, PipelineError> {
-    let context = ContextPlacement {
-        config: &strategy.context_window,
-        deployments: ports.deployments,
-        model_info: ports.model_info,
-        counter: ports.counter,
-    };
-    let placement = TierPlacement {
-        config: &strategy.placement,
-        tiers: &strategy.resolved.tiers,
-        default_model: Some(strategy.default_model.as_str()),
-        context: &context,
-        claims: ports.claims,
-        model_name: &strategy.model_name,
-        tier_affinity_config: &strategy.tier_affinity_config,
-        deployment_pin: strategy.sessions.uses_deployment_pin(),
-        session_affinity_ttl_seconds: strategy.sessions.session_affinity_ttl_seconds,
-    };
-    let picker = PlacementTierPicker {
-        placement: &placement,
-    };
+    let context = ports.context(strategy);
+    let placement = ports.placement(strategy, &context);
+    decide_placed(strategy, ports, call, &placement).await
+}
+
+impl ComplexityPorts<'_> {
+    pub fn context<'run>(&'run self, strategy: &'run ComplexityStrategy) -> ContextPlacement<'run> {
+        ContextPlacement {
+            config: &strategy.context_window,
+            deployments: self.deployments,
+            model_info: self.model_info,
+            counter: self.counter,
+        }
+    }
+
+    pub fn placement<'run>(
+        &'run self,
+        strategy: &'run ComplexityStrategy,
+        context: &'run ContextPlacement<'run>,
+    ) -> TierPlacement<'run> {
+        TierPlacement {
+            config: &strategy.placement,
+            tiers: &strategy.resolved.tiers,
+            default_model: Some(strategy.default_model.as_str()),
+            context,
+            claims: self.claims,
+            model_name: &strategy.model_name,
+            tier_affinity_config: &strategy.tier_affinity_config,
+            deployment_pin: strategy.sessions.uses_deployment_pin(),
+            session_affinity_ttl_seconds: strategy.sessions.session_affinity_ttl_seconds,
+        }
+    }
+}
+
+pub async fn decide_placed(
+    strategy: &ComplexityStrategy,
+    ports: &ComplexityPorts<'_>,
+    call: ComplexityCall<'_>,
+    placement: &TierPlacement<'_>,
+) -> Result<Option<ComplexityDecision>, PipelineError> {
+    let picker = PlacementTierPicker { placement };
     let gates = PlacementGates {
         config: strategy.gates,
         scoring: &strategy.scoring,
-        placement: &placement,
+        placement,
         deployments: ports.deployments,
         vision: ports.vision,
         turn_settings: &strategy.turns,

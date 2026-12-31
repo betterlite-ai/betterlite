@@ -5,7 +5,7 @@ use crate::affinity_claims::identity::SESSION_TTL_MARKER_KEY;
 use crate::cache_cost_routing::PreRoutingResponse;
 use crate::pre_routing_registry::attempt::{record, stamp};
 use crate::pre_routing_registry::bindings::Bindings;
-use crate::pre_routing_registry::{Request, Snapshot, Strategy};
+use crate::pre_routing_registry::{Choice, Request, Snapshot};
 use crate::router_predicates::JsonMap;
 use crate::semantic_router::service::RouteEmbedder;
 use crate::tag_routing::request::CONSUMED_REQUEST_TAGS_KEY;
@@ -76,7 +76,7 @@ where
         self.ports
             .authorize(choice.marker.as_ref(), call.request_kwargs)
             .await?;
-        let response = self.routed(&name, &choice.strategy, &mut call).await?;
+        let response = self.routed(&name, &choice, &mut call).await?;
         let forwarded = record(
             call.request_kwargs,
             Some(&choice),
@@ -94,7 +94,7 @@ where
     async fn routed(
         &self,
         name: &str,
-        strategy: &Strategy<'_, E>,
+        choice: &Choice<'_, E>,
         call: &mut HookCall<'_>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
         let compressed = self.ports.routing_messages(name, call).await?;
@@ -106,7 +106,7 @@ where
             specific_deployment: call.specific_deployment,
             request: call.request,
         };
-        let mut routed = strategies::route(self.ports, strategy, routing).await?;
+        let mut routed = strategies::route(self.ports, choice, routing).await?;
         // routing-only compression never reaches the model call, which reads the answer's messages
         if let (Some(found), Some(rows)) = (routed.as_mut(), compressed)
             && found.messages.as_ref() == Some(&rows)

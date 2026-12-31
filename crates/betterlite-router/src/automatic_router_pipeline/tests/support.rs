@@ -160,6 +160,7 @@ impl HookPorts<Offline> for Ports {
     async fn complexity(
         &self,
         strategy: &ComplexityStrategy,
+        _marker: Option<&DeploymentSpec>,
         call: HookCall<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
         let line = format!("complexity {} {}", strategy.model_name, call.model);

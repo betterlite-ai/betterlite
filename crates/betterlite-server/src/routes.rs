@@ -93,7 +93,7 @@ pub(crate) mod responses;
 mod responses_input_tokens;
 mod responses_read;
 mod responses_ws_auth;
-mod router_preview_validation;
+pub(crate) mod router_preview_validation;
 mod router_settings;
 mod shadow_eval_lifecycle;
 mod shadow_eval_results;

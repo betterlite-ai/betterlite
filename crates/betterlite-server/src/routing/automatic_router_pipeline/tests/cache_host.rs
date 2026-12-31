@@ -1,3 +1,4 @@
+use crate::routing::automatic_router_pipeline::{ServerHook, Surface};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -256,4 +257,72 @@ async fn automatic_router_pipeline_boundaries(
     assert_eq!(names(listed), found);
     let served = host.healthy_deployments(model, None, &kwargs).await;
     assert_eq!(names(served.unwrap()), healthy);
+}
+
+#[rstest]
+#[case::chat(Surface::Chat)]
+#[case::responses(Surface::Responses)]
+#[case::messages(Surface::Messages)]
+#[tokio::test]
+async fn live_hook_routes_each_surface(#[case] surface: Surface) {
+    use crate::routes::tests::state_for;
+    use crate::routing::strategy_registration::start;
+    use betterlite_prompts::message_content::Message;
+    use betterlite_router::automatic_router_pipeline::HookCall;
+    use betterlite_router::pre_routing_registry::Request;
+
+    let yaml = "model_list:
+  - model_name: smart
+    litellm_params:
+      model: auto_router/complexity_router
+      complexity_router_config: {tiers: {SIMPLE: fast, MEDIUM: big}, max_tokens_from_tier_model: false}
+  - model_name: fast
+    litellm_params: {model: openai/gpt-4o-mini}
+  - model_name: big
+    litellm_params: {model: openai/gpt-4o}
+";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let state = state_for(&config);
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_from_config(&config, false))
+    );
+    start(&state).await.unwrap();
+    let router = state.shared.router.get().unwrap();
+    let hook = ServerHook {
+        state: &state,
+        router: &router,
+        caller: None,
+        eligibility: &Probe(Some(true)),
+        surface,
+        compaction: None,
+        model_hop_armed: false,
+    };
+    let mut kwargs = serde_json::from_str(r#"{"metadata":{}}"#).unwrap();
+    let messages =
+        serde_json::from_str::<Vec<Message>>(r#"[{"role":"user","content":"hello"}]"#).unwrap();
+    let input = Json::Text("hello".to_owned());
+    let responses = matches!(surface, Surface::Responses);
+    let request = Request::default();
+    let call = HookCall {
+        model: "smart",
+        request_kwargs: &mut kwargs,
+        messages: (!responses).then_some(&messages),
+        input: responses.then_some(&input),
+        specific_deployment: false,
+        request: &request,
+    };
+    let selected = hook.hook(call, None).await.unwrap().unwrap();
+    assert_eq!(selected.model, "fast");
+    assert_eq!(
+        selected.routing_decision.unwrap()["tier"],
+        Json::Text("SIMPLE".to_owned())
+    );
+    assert_eq!(selected.messages, (!responses).then_some(messages));
 }
