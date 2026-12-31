@@ -12,7 +12,7 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Extra;
 use betterlite_models::params::ParameterError;
-use betterlite_models::resolution::{CatalogTables, ProviderIdentity, inferred::inferred_provider};
+use betterlite_models::resolution::{CatalogTables, ResolutionRequest, resolve};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
@@ -197,18 +197,24 @@ pub(crate) fn validate_without_adapter(
     row: EmbeddingRow,
 ) -> Result<EmbeddingRequest, CallError<EmbeddingError>> {
     let deployment = &call.deployment;
-    // Adapter::select resolves a bare name against the current catalog before choosing a family.
-    let inferred = match &deployment.provider {
+    // get_llm_provider checks a bare model's API base before the catalog.
+    let resolved = match &deployment.provider {
         DeploymentProvider::Unsupported { model } if !model.contains('/') => {
             let catalog = &executor.model_cost;
             let tables = CatalogTables::new(Arc::clone(catalog));
-            inferred_provider(model, &tables.context(&catalog.load()))
+            let lookup = ResolutionRequest {
+                model,
+                custom_llm_provider: None,
+                api_base: Some(&deployment.api_base),
+                api_key: None,
+            };
+            resolve(&lookup, &tables.context(&catalog.load())).ok()
         }
         DeploymentProvider::OpenAi { .. } | DeploymentProvider::Unsupported { .. } => None,
     };
-    let slug = inferred
+    let slug = resolved
         .as_ref()
-        .map_or_else(|| Provider::slug(deployment), ProviderIdentity::slug);
+        .map_or_else(|| Provider::slug(deployment), |found| found.provider.slug());
     let inputs = Deployment::from_chat(deployment);
     embedding_operation(slug, &inputs, call.request, row, true).map(|(sent, _)| sent.request)
 }

@@ -331,11 +331,9 @@ async fn post_to(
 
 // main.py's Azure embedding branch reads api_version, azure_ad_token and both header maps from the deployment the router spread in
 #[rstest]
-#[case::startup(false)]
-#[case::catalog(true)]
 #[tokio::test]
 async fn a_token_only_azure_row_embeds_with_its_own_version_token_and_headers(
-    #[case] routed: bool,
+    #[values(false, true)] routed: bool,
 ) {
     let upstream = json_server(AZURE_ANSWER);
     let list = format!(
@@ -365,10 +363,10 @@ const BASE64_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","e
 
 // router.py spreads the row's litellm_params under the call before main.py builds the OpenAI request
 #[rstest]
-#[case::startup(false)]
-#[case::catalog(true)]
 #[tokio::test]
-async fn an_openai_row_sends_its_own_dimensions_format_and_headers(#[case] routed: bool) {
+async fn an_openai_row_sends_its_own_dimensions_format_and_headers(
+    #[values(false, true)] routed: bool,
+) {
     let upstream = json_server(BASE64_ANSWER);
     let list = format!(
         "- model_name: emb\n  litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: sk-test, dimensions: 8, encoding_format: base64, user: row-user, extra_body: {{custom: 1}}, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
@@ -414,9 +412,7 @@ async fn an_older_openai_row_with_dimensions_is_refused_before_any_answer(
         "- model_name: emb\n  litellm_params: {{model: openai/text-embedding-ada-002, api_base: 'http://127.0.0.1:9/v1', api_key: sk-test, dimensions: 8{mock}}}\n"
     );
     let response = posted(&list, routed, r#"{"model":"emb","input":"hello"}"#).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let text = to_bytes(response.into_body(), 4096).await.unwrap();
-    assert!(String::from_utf8_lossy(&text).contains("dimensions"));
+    assert_refused(response, "dimensions").await;
 }
 
 #[derive(Deserialize)]
@@ -430,6 +426,17 @@ struct Refused {
     kind: String,
     param: Option<String>,
     code: String,
+    message: String,
+}
+
+async fn assert_refused(response: Response, field: &str) {
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let text = to_bytes(response.into_body(), 4096).await.unwrap();
+    let refusal: Refusal = serde_json::from_slice(&text).unwrap();
+    assert_eq!(refusal.error.kind, "invalid_request_error");
+    assert_eq!(refusal.error.param, None);
+    assert_eq!(refusal.error.code, "400");
+    assert!(refusal.error.message.contains(field));
 }
 
 fn older_row(address: SocketAddr, extra: &str) -> String {
@@ -448,12 +455,7 @@ async fn a_call_with_dimensions_on_an_older_model_gets_the_full_refusal(
     let list = older_row(upstream.address, "");
     let body = r#"{"model":"emb","input":"hello","dimensions":8}"#;
     let response = posted(&list, routed, body).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let text = to_bytes(response.into_body(), 4096).await.unwrap();
-    let refusal: Refusal = serde_json::from_slice(&text).unwrap();
-    assert_eq!(refusal.error.kind, "invalid_request_error");
-    assert_eq!(refusal.error.param, None);
-    assert_eq!(refusal.error.code, "400");
+    assert_refused(response, "dimensions").await;
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
@@ -570,7 +572,7 @@ fn selected_startup_row_reads_client_settings_from_its_loaded_parameters() {
         panic!("the loaded client settings convert");
     };
     assert_eq!(row.allowed_openai_params.unwrap(), ["dimensions"]);
-    assert_eq!(row.default_headers.unwrap().get("x-default").unwrap(), "1");
+    assert_eq!(&row.default_headers.unwrap()["x-default"], "1");
     assert_eq!(row.max_retries, Some(3));
     assert!(!row.passthrough.contains_key("api_key"));
 }
@@ -625,24 +627,17 @@ fn studio_embeddings_keep_the_explicit_key_and_prefer_the_settings_base() {
 }
 
 #[rstest]
-#[case::startup(false)]
-#[case::catalog(true)]
 #[tokio::test]
 async fn deployment_dimensions_permission_yields_to_an_explicit_empty_call_list(
-    #[case] routed: bool,
+    #[values(false, true)] routed: bool,
 ) {
     let upstream = serve(reply("200 OK", &[], AZURE_ANSWER), Duration::ZERO).unwrap();
     let list = older_row(upstream.address, ", allowed_openai_params: [dimensions]");
     let denied = r#"{"model":"emb","input":"hello","dimensions":8,"allowed_openai_params":[]}"#;
-    assert_eq!(
-        posted(&list, routed, denied).await.status(),
-        StatusCode::BAD_REQUEST
-    );
+    assert_refused(posted(&list, routed, denied).await, "dimensions").await;
     let allowed = r#"{"model":"emb","input":"hello","dimensions":8}"#;
-    assert_eq!(
-        posted(&list, routed, allowed).await.status(),
-        StatusCode::OK
-    );
+    let response = posted(&list, routed, allowed).await;
+    assert_eq!(response.status(), StatusCode::OK);
     let body = upstream.finish().unwrap().body;
     assert!(body.contains(r#""dimensions":8"#), "{body}");
     assert!(!body.contains("allowed_openai_params"), "{body}");
@@ -650,6 +645,41 @@ async fn deployment_dimensions_permission_yields_to_an_explicit_empty_call_list(
 
 const COHERE_ANSWER: &str =
     r#"{"embeddings":{"float":[[0.1,0.2]]},"meta":{"billed_units":{"input_tokens":2}}}"#;
+
+async fn assert_mock_response(response: Response, expected: StatusCode, field: &str) {
+    if expected == StatusCode::BAD_REQUEST {
+        assert_refused(response, field).await;
+    } else {
+        assert_eq!(response.status(), expected);
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let text = str::from_utf8(&bytes).unwrap();
+        assert!(text.contains(r#""embedding":[0.1]"#), "{text}");
+    }
+}
+
+#[rstest]
+#[case::mistral("mistral-embed", StatusCode::OK)]
+#[case::before_catalog("amazon.titan-embed-text-v1", StatusCode::OK)]
+#[case::after_prefix("watsonx/mistral-embed", StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn mock_uses_the_api_base_before_the_model_catalog(
+    #[case] model: &str,
+    #[case] expected: StatusCode,
+    #[values(false, true)] routed: bool,
+    #[values(false, true)] inherited: bool,
+) {
+    let explicit = r#"{"model":"emb","input":"a","encoding_format":"float"}"#;
+    let (options, body) = if inherited {
+        (", encoding_format: float", r#"{"model":"emb","input":"a"}"#)
+    } else {
+        ("", explicit)
+    };
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: {model}, api_base: 'https://api.mistral.ai/v1', mock_response: [0.1]{options}}}\n"
+    );
+    let response = posted(&list, routed, body).await;
+    assert_mock_response(response, expected, "encoding_format").await;
+}
 
 #[rstest]
 #[case::bedrock("cohere.embed-english-v3", StatusCode::OK)]
@@ -666,14 +696,7 @@ async fn mock_checks_dimensions_against_the_inferred_provider(
         format!("- model_name: emb\n  litellm_params: {{model: {model}, mock_response: [0.1]}}\n");
     let body = r#"{"model":"emb","input":"a","dimensions":8}"#;
     let response = posted(&list, routed, body).await;
-    assert_eq!(response.status(), expected);
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    let text = str::from_utf8(&bytes).unwrap();
-    if expected == StatusCode::OK {
-        assert!(text.contains(r#""embedding":[0.1]"#), "{text}");
-    } else {
-        assert!(text.contains("dimensions"), "{text}");
-    }
+    assert_mock_response(response, expected, "dimensions").await;
 }
 
 #[rstest]
@@ -695,11 +718,7 @@ async fn mock_checks_named_parameters_before_returning_a_response(
         format!("- model_name: emb\n  litellm_params: {{model: {model}, mock_response: [0.1]}}\n");
     let body = format!(r#"{{"model":"emb","input":"a","{name}":"int8"{policy}}}"#);
     let response = posted(&list, routed, &body).await;
-    assert_eq!(response.status(), expected);
-    if expected == StatusCode::BAD_REQUEST {
-        let text = to_bytes(response.into_body(), 4096).await.unwrap();
-        assert!(String::from_utf8_lossy(&text).contains(name));
-    }
+    assert_mock_response(response, expected, name).await;
 }
 
 #[rstest]
@@ -718,14 +737,7 @@ async fn deployment_options_are_checked_before_answering_a_mock(
     );
     let body = r#"{"model":"emb","input":"hello"}"#;
     let response = posted(&list, routed, body).await;
-    assert_eq!(response.status(), expected);
-    if expected == StatusCode::BAD_REQUEST {
-        let text = to_bytes(response.into_body(), 4096).await.unwrap();
-        let refusal: Refusal = serde_json::from_slice(&text).unwrap();
-        assert_eq!(refusal.error.kind, "invalid_request_error");
-        assert_eq!(refusal.error.code, "400");
-        assert!(String::from_utf8_lossy(&text).contains("user"));
-    }
+    assert_mock_response(response, expected, "user").await;
 }
 
 #[rstest]
@@ -841,8 +853,8 @@ async fn nvidia_supplies_input_type_and_truncate_under_the_call(
     assert_eq!(posted(&list, routed, body).await.status(), StatusCode::OK);
     let sent = upstream.finish().unwrap().body;
     let fields: BTreeMap<String, String> = serde_json::from_str(&sent).unwrap();
-    assert_eq!(fields.get("input_type").unwrap(), input_type);
-    assert_eq!(fields.get("truncate").unwrap(), truncate);
+    assert_eq!(&fields["input_type"], input_type);
+    assert_eq!(&fields["truncate"], truncate);
     assert!(!fields.contains_key("extra_body"));
 }
 
@@ -856,18 +868,8 @@ async fn cohere_refuses_user_before_sending_or_returning_a_mock(
 ) {
     let upstream = serve(reply("200 OK", &[], COHERE_ANSWER), Duration::ZERO).unwrap();
     let list = cohere_row(upstream.address, mock);
-    let response = posted(
-        &list,
-        routed,
-        r#"{"model":"emb","input":"hello","user":"u"}"#,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let text = to_bytes(response.into_body(), 4096).await.unwrap();
-    let refusal: Refusal = serde_json::from_slice(&text).unwrap();
-    assert_eq!(refusal.error.kind, "invalid_request_error");
-    assert_eq!(refusal.error.code, "400");
-    assert!(String::from_utf8_lossy(&text).contains("user"));
+    let body = r#"{"model":"emb","input":"hello","user":"u"}"#;
+    assert_refused(posted(&list, routed, body).await, "user").await;
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
