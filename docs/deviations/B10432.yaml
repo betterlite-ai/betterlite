@@ -3,9 +3,9 @@ deviations:
   - what: The fastest_response winner's x-litellm-model-group is the model_name of the deployment that answered, looked up by its model_id, where LiteLLM's Router.make_call writes the model name the winning call asked for. The two differ only when the asked name reached the deployment through a wildcard or an alias.
     why: The SDK's router acompletion does not stamp the group on its answer and batch_fastest_response does not say which name won, so the deployment id is the one fact the route can read back.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7885
-  - what: A comma-separated model's batch calls run without the during-call hook, where LiteLLM gathers during_call_hook with route_request for every chat request.
-    why: The chat route answers a guardrail refusal through the typed ChatRequest, which a list of message lists cannot parse, and the hook is not in the code this task owns, so moderation and other during-call guardrails do not run for a comma-separated model until a task wires them in.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2601-L2612
+  - what: A comma-separated model asking for more than 100 calls (model names, times message lists for abatch_completion, or model names for fastest_response) answers HTTP 400 invalid_request_error with param model before any call, where LiteLLM starts one task per call however many there are.
+    why: A small request body would otherwise start a million provider calls and clone the request for each; 100 is the cap the SDK already puts on a model's deployment list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4227-L4240
 kept_bugs:
   - what: A streaming request with a comma-separated model answers HTTP 500 with error type "None", param "None" and code "500", since LiteLLM hands the answer list to the stream generator, which fails on it before the first chunk.
     why: A setup that sends stream with a list today gets this answer and nothing else, so betterlite answers the same and closes every stream the list held.
