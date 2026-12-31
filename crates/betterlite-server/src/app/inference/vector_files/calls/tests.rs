@@ -14,6 +14,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
+use chrono::Utc;
 use rstest::rstest;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
@@ -283,14 +284,14 @@ async fn shared_registry_values_take_precedence(#[case] route: FileRoute) {
         credential_name: "live".to_owned(),
         credential_values: serde_json::from_str(r#"{"api_key":"sk-live"}"#).unwrap(),
     };
-    let mut registry = VectorStoreRegistry {
-        credentials: Arc::new(CredentialSnapshot::new(vec![entry])),
-        ..VectorStoreRegistry::default()
-    };
-    registry.add_store(
+    let store =
         serde_json::from_str(r#"{"vector_store_id":"vs_a","litellm_credential_name":"live"}"#)
-            .unwrap(),
-    );
+            .unwrap();
+    let registry = VectorStoreRegistry {
+        stores: vec![store],
+        clock: Arc::new(Utc::now),
+        credentials: Arc::new(CredentialSnapshot::new(vec![entry])),
+    };
     *state.shared.vector_stores.stores.write().unwrap() = Some(registry);
     let args = serde_json::from_str(
         r#"{"vector_store_id":"vs_a","file_id":"f","attributes":{},"api_key":"sk-original"}"#,
