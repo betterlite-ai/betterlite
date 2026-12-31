@@ -19,8 +19,8 @@ use rstest::rstest;
 
 use super::clock;
 use super::{
-    GatewayMessagesDispatch, MESSAGE, anthropic_config, anthropic_request, chat_config, error_of,
-    no_interceptors, openai_request,
+    COMPLETION, GatewayMessagesDispatch, MESSAGE, answering, anthropic_config, anthropic_request,
+    chat_config, error_of, no_interceptors, openai_request,
 };
 use crate::api::anthropic_messages_routes::tests::support::{CALL_ID, logging_state};
 use crate::messages_call::outcome::MessagesDispatch as _;
@@ -215,4 +215,27 @@ async fn gateway_failure_log_a_bridge_starts_its_clock_after_the_outer_pre_hook(
     let logged = &details["standard_logging_object"];
     assert_eq!(logged["startTime"].as_f64(), Some(1_800_000_010.0_f64));
     assert_eq!(logged["endTime"].as_f64(), Some(1_800_000_010.0_f64));
+}
+
+#[tokio::test]
+async fn gateway_failure_log_a_rejected_bridge_reply_uses_the_outer_wrapper() {
+    let upstream = answering(COMPLETION);
+    let server = state_for(&chat_config(&format!("http://{}/v1", upstream.address)));
+    let (dispatch, seen, _now) = with_policy(&server, false);
+    let mut request = logging_state();
+    request.custom_llm_provider = Some("anthropic".to_owned());
+    request.deferred.defer_async_logging = true;
+    let state = Arc::new(Mutex::new(request));
+    let sent = dispatch
+        .dispatch(openai_request(""), Some(Arc::clone(&state)))
+        .await;
+    assert!(error_of(sent).to_string().contains("answer rejected"));
+    let provider = upstream.finish().unwrap();
+    assert!(provider.line.contains("/chat/completions"));
+    assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
+    let details = serde_json::to_value(&state.lock().unwrap().model_call_details).unwrap();
+    let logged = &details["standard_logging_object"];
+    assert_eq!(logged["startTime"].as_f64(), Some(f64::from(START)));
+    assert_eq!(logged["endTime"].as_f64(), Some(f64::from(SETTLED)));
+    assert_eq!(logged["error_information"]["llm_provider"], "anthropic");
 }

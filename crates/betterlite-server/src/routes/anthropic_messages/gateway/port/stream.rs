@@ -94,8 +94,6 @@ fn read_failure(error: &HttpError, status: &OnceCell<u16>) -> ReportedFailure {
             }
             if source.is_timeout() {
                 "ReadTimeout"
-            } else if source.is_body() || source.is_decode() {
-                "RemoteProtocolError"
             } else {
                 "ReadError"
             }

@@ -167,10 +167,13 @@ impl GatewayParts {
     }
 }
 
-pub(in super::super) async fn finish<T: Send>(
+pub(in super::super) async fn finish<T>(
     attempt: Option<Attempt<'_>>,
     outcome: Result<T, MessagesCallError>,
-) -> Result<T, MessagesCallError> {
+) -> Result<T, MessagesCallError>
+where
+    T: Send,
+{
     let Err(error) = outcome else {
         return outcome;
     };
@@ -213,12 +216,17 @@ pub(super) struct TimedChat<'call> {
 }
 
 impl TimedChat<'_> {
-    fn begin(&self) {
-        if let Some(attempt) = self.attempt {
-            let _started = attempt
-                .inner
-                .set(((attempt.log.clock)(), self.provider.to_owned()));
-        }
+    async fn timed<Call, Reply>(&self, call: Call) -> Result<Reply, GatewayChatError>
+    where
+        Call: Future<Output = Result<Reply, GatewayChatError>> + Send,
+    {
+        let Some(attempt) = self.attempt else {
+            return call.await;
+        };
+        let started = (attempt.log.clock)();
+        call.await.inspect_err(|_| {
+            let _recorded = attempt.inner.set((started, self.provider.to_owned()));
+        })
     }
 }
 
@@ -231,12 +239,10 @@ impl ChatCompletion for TimedChat<'_> {
         &self,
         arguments: &CompletionArguments,
     ) -> Result<ResponseRecord, Self::Error> {
-        self.begin();
-        self.chat.complete(arguments).await
+        self.timed(self.chat.complete(arguments)).await
     }
 
     async fn stream(&self, arguments: &CompletionArguments) -> Result<Self::Source, Self::Error> {
-        self.begin();
-        self.chat.stream(arguments).await
+        self.timed(self.chat.stream(arguments)).await
     }
 }

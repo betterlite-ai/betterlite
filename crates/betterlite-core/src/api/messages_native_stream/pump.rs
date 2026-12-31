@@ -125,12 +125,15 @@ where
         self.deliver(encoded, queue, registry).await
     }
 
-    async fn deliver<E: Send + Sync>(
+    async fn deliver<E>(
         &mut self,
         encoded: Vec<u8>,
         queue: &ClientQueue<E>,
         registry: &StreamRegistry,
-    ) -> Step {
+    ) -> Step
+    where
+        E: Send + Sync,
+    {
         if queue.client_detached.load(Ordering::SeqCst) {
             return self.detached_chunk(registry);
         }
