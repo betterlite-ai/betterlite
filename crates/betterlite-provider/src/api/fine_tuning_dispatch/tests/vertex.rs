@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod cookies;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::{Future, ready};
@@ -35,14 +37,11 @@ use betterlite_vertex::token_cache::state::TokenState;
 use betterlite_vertex::vertex_fine_tuning::execution::TuningExecutionError;
 use http::Method;
 use http::header::{HeaderMap, HeaderValue};
-use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
-use time::OffsetDateTime;
 use url::Url;
 
-use super::super::cookies::RedirectCookies;
 use super::super::failure::{ClassResponse, FailureView, dispatch_view};
 use super::super::provider_error::{masked_content, provider_error, response_headers};
 use super::super::requests::{WireCall, request_for};
@@ -909,44 +908,4 @@ async fn vertex_shared_transport_selects_sdk_cookies_by_scope_and_expiry() {
     };
     assert_eq!(request_header(get, "cookie"), Some("route=job; base=yes"));
     assert_eq!(request_header(next, "cookie"), Some("route=done"));
-}
-
-#[rstest]
-#[case::https(
-    "https://provider.test:8443",
-    "route=secret; Secure; Port=80,8443; Path=/",
-    true
-)]
-#[case::ipv6("https://[::1]:8443", "route=secret; Port=80; Path=/", true)]
-#[case::invalid_port("http://provider.test", "route=secret; Port=bad,80; Path=/", false)]
-#[case::default_path("https://provider.test", "route=secret", false)]
-#[case::expired("https://provider.test", "route=secret; Max-Age=0; Path=/", false)]
-fn vertex_shared_sdk_cookie_header_is_sensitive_and_respects_port_and_path(
-    #[case] origin: &str,
-    #[case] field: &'static str,
-    #[case] allowed: bool,
-) {
-    let source = Url::parse(&format!("{origin}/fine_tuning/jobs")).unwrap();
-    let mut next = OutboundRequest {
-        method: Method::GET,
-        url: source.join("/errors").unwrap(),
-        query: Vec::new(),
-        headers: HeaderMap::new(),
-        body: RequestBody::Empty,
-        deadline: Duration::ZERO,
-    };
-    let mut cookies = RedirectCookies {
-        entries: IndexMap::new(),
-        now: || OffsetDateTime::UNIX_EPOCH,
-    };
-    let mut headers = HeaderMap::new();
-    headers.insert("set-cookie", HeaderValue::from_static(field));
-    cookies.apply(&headers, &source, &mut next).unwrap();
-    let sent = next.headers.get("cookie");
-    assert_eq!(sent.is_some_and(HeaderValue::is_sensitive), allowed);
-    assert_eq!(
-        sent.map(HeaderValue::as_bytes),
-        allowed.then_some(b"route=secret".as_slice())
-    );
-    assert!(!format!("{next:?}").contains("route=secret"));
 }
