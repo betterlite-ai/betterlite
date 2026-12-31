@@ -16,7 +16,8 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server_passthrough::langfuse_passthrough::{
@@ -160,14 +161,19 @@ fn secret_adapter_keeps_the_lookup_error() {
 
 struct Vault(&'static str);
 
-impl SyncSecretReader for Vault {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        assert_eq!(secret_name, self.0);
-        Some(SecretString::from("pk-managed"))
+impl ManagerSecretReader for Vault {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            assert_eq!(secret_name, self.0);
+            Some(SecretString::from("pk-managed"))
+        })
     }
 }
 
-fn install_manager(lookup: &SecretLookup, reader: Arc<dyn SyncSecretReader>) {
+fn install_manager(lookup: &SecretLookup, reader: Arc<dyn ManagerSecretReader>) {
     let manager = ManagerState {
         client: SecretManagerClient::Vault(reader),
         settings: Some(SecretManagerSettings::default()),

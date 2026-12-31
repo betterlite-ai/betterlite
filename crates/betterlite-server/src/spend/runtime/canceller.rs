@@ -8,7 +8,7 @@ use secrecy::ExposeSecret as _;
 use tokio_postgres::NoTls;
 
 // A timed-out statement is cancelled over the connection's own TLS mode, so the canceller carries the same connector the pool uses.
-pub fn statement_canceller(
+pub async fn statement_canceller(
     config: &Config,
     environment: &BTreeMap<String, String>,
     secrets: &SecretLookup,
@@ -16,7 +16,8 @@ pub fn statement_canceller(
     let resolved = config
         .sections
         .database_urls
-        .cli_writer_url(environment, secrets);
+        .cli_writer_url(environment, secrets)
+        .await;
     let Ok(Some(url)) = resolved else {
         return Box::new(TlsCanceller { tls: NoTls });
     };

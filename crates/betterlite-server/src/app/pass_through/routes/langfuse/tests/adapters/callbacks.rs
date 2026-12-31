@@ -14,7 +14,8 @@ use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
@@ -228,10 +229,12 @@ fn team_secret_uses_the_configured_manager(
 #[derive(Default)]
 struct TeamVault(AtomicUsize);
 
-impl SyncSecretReader for TeamVault {
-    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        matches!(name, "BLUE_KEY" | "_blue2").then(|| SecretString::from("pk-blue"))
+impl ManagerSecretReader for TeamVault {
+    fn read_secret<'borrowed>(&'borrowed self, name: &'borrowed str) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            matches!(name, "BLUE_KEY" | "_blue2").then(|| SecretString::from("pk-blue"))
+        })
     }
 }
 

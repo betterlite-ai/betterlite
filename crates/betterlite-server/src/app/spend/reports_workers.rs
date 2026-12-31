@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use chrono::DateTime;
 use futures_util::FutureExt as _;
 use futures_util::future::join_all;
@@ -33,16 +34,20 @@ pub(super) struct WaitingVault {
     release: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
-impl SyncSecretReader for WaitingVault {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        assert_eq!(secret_name, self.name);
-        self.started.notify_one();
-        let mut gate = self.release.lock().unwrap();
-        if let Some(receiver) = gate.take() {
-            let _released = receiver.blocking_recv();
-        }
-        drop(gate);
-        Some(SecretString::from("true"))
+impl ManagerSecretReader for WaitingVault {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            assert_eq!(secret_name, self.name);
+            self.started.notify_one();
+            let gate = self.release.lock().unwrap().take();
+            if let Some(receiver) = gate {
+                let _released = receiver.await;
+            }
+            Some(SecretString::from("true"))
+        })
     }
 }
 

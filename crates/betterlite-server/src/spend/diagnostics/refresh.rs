@@ -51,13 +51,12 @@ pub struct PostgresViewRefresh {
 
 impl PostgresViewRefresh {
     // the refresh connection resolves the same URL the CLI wrote; a missing or unresolvable one leaves no refresh
-    #[must_use]
-    pub fn from_settings(
+    pub async fn from_settings(
         settings: &DatabaseUrlSettings,
         environment: &BTreeMap<String, String>,
         secrets: &SecretLookup,
     ) -> Option<Self> {
-        match settings.cli_writer_url(environment, secrets) {
+        match settings.cli_writer_url(environment, secrets).await {
             Ok(Some(url)) => Some(Self { url }),
             Ok(None) => None,
             Err(error) => {

@@ -14,7 +14,8 @@ use axum::response::Response;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_server_passthrough::langfuse_passthrough::route::langfuse_router;
 use futures_util::FutureExt as _;
 use rstest::rstest;
@@ -264,20 +265,22 @@ impl SlowManager {
     }
 }
 
-impl SyncSecretReader for SlowManager {
-    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
-        assert_ne!(thread::current().id(), self.runtime_thread);
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        if matches!(name, "LANGFUSE_PUBLIC_KEY" | "pk") {
-            self.started.notify_one();
-            self.resume
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap();
-            return Some(SecretString::from("pk-env"));
-        }
-        Some(SecretString::from("sk-env"))
+impl ManagerSecretReader for SlowManager {
+    fn read_secret<'borrowed>(&'borrowed self, name: &'borrowed str) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            assert_ne!(thread::current().id(), self.runtime_thread);
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if matches!(name, "LANGFUSE_PUBLIC_KEY" | "pk") {
+                self.started.notify_one();
+                self.resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                return Some(SecretString::from("pk-env"));
+            }
+            Some(SecretString::from("sk-env"))
+        })
     }
 }
 

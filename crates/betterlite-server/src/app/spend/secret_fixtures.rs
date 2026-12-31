@@ -5,15 +5,15 @@ use betterlite_config::sections::settings::{DbRow, JsonValue};
 use betterlite_config::spend_storage::ENV_STORE_PROMPTS;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use secrecy::SecretString;
-use tokio::runtime::Handle;
 
 use crate::state::shared::Shared;
 
-pub(super) fn install_vault(shared: &Shared, reader: Arc<dyn SyncSecretReader>) {
+pub(super) fn install_vault(shared: &Shared, reader: Arc<dyn ManagerSecretReader>) {
     let manager = ManagerState {
         client: SecretManagerClient::Vault(reader),
         settings: Some(SecretManagerSettings::default()),
@@ -30,11 +30,15 @@ pub(super) struct ColdVault {
     pub value: Option<&'static str>,
 }
 
-impl SyncSecretReader for ColdVault {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        assert_eq!(secret_name, self.name);
-        Handle::try_current().unwrap_err();
-        self.value.map(SecretString::from)
+impl ManagerSecretReader for ColdVault {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            assert_eq!(secret_name, self.name);
+            self.value.map(SecretString::from)
+        })
     }
 }
 
