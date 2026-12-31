@@ -1,5 +1,6 @@
 pub mod batch;
-mod completion;
+// the route's tests feed a router stream through router_answer
+pub(crate) mod completion;
 pub mod failure;
 mod tests;
 

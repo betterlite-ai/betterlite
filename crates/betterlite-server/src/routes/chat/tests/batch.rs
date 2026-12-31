@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::net::{SocketAddr, TcpListener as BlockingListener};
 use std::sync::Arc;
@@ -7,26 +8,37 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, StatusCode};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::read_request;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
+use crate::app::inference::router_routing::batch::tests::{chunk, scripted, throttled};
+use crate::app::inference::router_routing::completion::router_answer;
+use crate::app::inference::stream_generator::stream_generator;
+use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::messages_call::outcome::MessagesOutcome;
 use crate::proxy_logging::testing::TestProxyLogging;
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
+use crate::routes::completions::streaming::chunks::first_answer;
+use crate::sse_data_generator::types::{CleanupOutcome, StreamCleanup, StreamSource};
 use crate::state::ServerState;
 
 const REJECTED_TEXT: &str = "litellm.BadRequestError: litellm.RejectedRequestError: no";
 
 const ANSWER: &str = r#"{"id":"chatcmpl-oracle","object":"chat.completion","created":1700000000,"model":"oracle-model","choices":[{"index":0,"message":{"role":"assistant","content":"Hello!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
+const BAD_REQUEST: &str =
+    r#"{"error":{"message":"bad input","type":"invalid_request_error","param":null,"code":null}}"#;
 const PATH: &str = "/v1/chat/completions";
 // one chunk and no end, so the stream stays open until the gateway drops it
 const OPEN_STREAM: &str = concat!(
@@ -175,6 +187,58 @@ async fn a_list_item_fills_the_fields_of_each_token_detail_object_it_carries() {
     .map(|name| completion.get(name));
     assert_eq!(completion_filled, [Some(&null); 6], "{usage}");
     assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+// the wrapper sets each exception's timeout to the attempt's, which the router resolved from its settings
+#[tokio::test]
+async fn a_failed_item_carries_the_timeout_its_attempt_ran_with() {
+    let failure = reply("400 Bad Request", &JSON_HEADERS, BAD_REQUEST);
+    let upstream = serve_each(vec![failure.clone(), failure]).unwrap();
+    let (app, _state, _test) = limited_app(upstream.address, true, "  timeout: 7\n").await;
+    let got = answered(app, &chat("alpha,beta", "")).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.text);
+    assert_eq!(got.body[0]["status_code"], 400_u16, "{}", got.text);
+    assert_eq!(got.body[0]["timeout"], 7.0_f64, "{}", got.text);
+    assert_eq!(got.body[1]["timeout"], 7.0_f64, "{}", got.text);
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+struct Unlogged;
+
+impl StreamCleanup<UserAPIKeyAuth> for Unlogged {
+    fn finalize(&self, _outcome: CleanupOutcome<UserAPIKeyAuth>) {}
+}
+
+// create_response reads the first frame, so a 429 the router stream raises first answers as its JSON error
+#[tokio::test]
+async fn a_router_stream_that_raises_a_429_first_answers_the_429_error() {
+    let (_app, state) = routed_app(SocketAddr::from(([127, 0, 0, 1], 9)), true).await;
+    let (answer, _closed) = scripted(vec![Err(throttled()), chunk(r#"{"id":"never"}"#)]);
+    let outcome = router_answer(answer).await.unwrap();
+    let MessagesOutcome::Stream { source, .. } = outcome else {
+        panic!("a router stream answers a stream");
+    };
+    let generator = stream_generator(&state, Arc::new(Unlogged), None).await;
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str("{}").unwrap()));
+    let frames = generator.generate(GeneratorInput {
+        response: StreamSource {
+            items: source.items,
+            hidden: JsonObject::new(),
+            snapshot: None,
+        },
+        key: key.unwrap(),
+        request_data: BTreeMap::new(),
+        request: None,
+        responses_stream_errors: false,
+    });
+    let response = first_answer(frames, &HeaderMap::new(), false).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    let error = &body["error"];
+    assert_eq!(error["type"], "throttling_error", "{body}");
+    assert_eq!(error["param"], JsonValue::Null, "{body}");
+    assert_eq!(error["code"], "429", "{body}");
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
 mod failed;
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 

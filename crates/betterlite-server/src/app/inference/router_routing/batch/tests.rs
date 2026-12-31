@@ -442,7 +442,9 @@ impl RouterStream for ScriptedStream {
     }
 }
 
-fn scripted(chunks: Vec<Result<Option<Json>, RouterError>>) -> (AsyncAnswer, Arc<AtomicBool>) {
+pub(crate) fn scripted(
+    chunks: Vec<Result<Option<Json>, RouterError>>,
+) -> (AsyncAnswer, Arc<AtomicBool>) {
     let closed = Arc::new(AtomicBool::new(false));
     let stream = ScriptedStream {
         chunks: VecDeque::from(chunks),
@@ -451,7 +453,7 @@ fn scripted(chunks: Vec<Result<Option<Json>, RouterError>>) -> (AsyncAnswer, Arc
     (AsyncAnswer::Stream(Box::new(stream)), closed)
 }
 
-fn chunk(text: &str) -> Result<Option<Json>, RouterError> {
+pub(crate) fn chunk(text: &str) -> Result<Option<Json>, RouterError> {
     Ok(Some(serde_json::from_str(text).unwrap()))
 }
 
@@ -504,9 +506,9 @@ async fn a_router_stream_ends_on_a_bad_chunk_and_closes(
     assert!(closed.load(Ordering::SeqCst));
 }
 
-#[test]
-fn a_router_stream_failure_keeps_the_status_type_and_param_of_its_class() {
-    let class = ErrorClass::RateLimit(Box::new(RateLimitDetails {
+// the 429 a provider raises, with no type, param or code of its own
+pub(crate) fn throttled() -> RouterError {
+    RouterError::from(ErrorClass::RateLimit(Box::new(RateLimitDetails {
         context: ErrorContext {
             message: "slow down".to_owned(),
             model: Some("oracle-model".to_owned()),
@@ -520,8 +522,12 @@ fn a_router_stream_failure_keeps_the_status_type_and_param_of_its_class() {
         category: RateLimitCategory::VendorRateLimit,
         dimension: None,
         headers: BTreeMap::new(),
-    }));
-    let limited = router_stream_failure(&RouterError::from(class));
+    })))
+}
+
+#[test]
+fn a_router_stream_failure_keeps_the_status_type_and_param_of_its_class() {
+    let limited = router_stream_failure(&throttled());
     assert_eq!(limited.status_code, Some(429));
     assert_eq!(
         limited.error_type,

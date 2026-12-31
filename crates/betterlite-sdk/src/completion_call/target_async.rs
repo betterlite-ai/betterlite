@@ -126,13 +126,7 @@ impl AsyncCompletionTarget<'_> {
         }
         Ok(outcome)
     }
-}
-#[async_trait]
-impl CallTarget for AsyncCompletionTarget<'_> {
-    fn name(&self) -> &'static str {
-        "acompletion"
-    }
-    async fn call(
+    async fn answer(
         &self,
         request: RequestMap,
         logging: Option<&LoggingHandle>,
@@ -177,12 +171,28 @@ impl CallTarget for AsyncCompletionTarget<'_> {
             .await
             .map_err(|error| self.async_error(&error, &model, provider.as_deref()))
     }
+}
+#[async_trait]
+impl CallTarget for AsyncCompletionTarget<'_> {
+    fn name(&self) -> &'static str {
+        "acompletion"
+    }
+    async fn call(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        let timeout = request.get("timeout").cloned();
+        retry::stamped(timeout, self.answer(request, logging)).await
+    }
     async fn retry(
         &self,
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        retry::with_retries(&self.inner, request, logging, self.inner.sleeper).await
+        let timeout = request.get("timeout").cloned();
+        let retried = retry::with_retries(&self.inner, request, logging, self.inner.sleeper);
+        retry::stamped(timeout, retried).await
     }
 }
 fn is_text_completion_body(json: &Json) -> bool {
