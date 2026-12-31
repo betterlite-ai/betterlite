@@ -206,10 +206,10 @@ impl Deferred {
             if probe.model_info.get("db_model") != Some(&Json::Bool(true)) {
                 continue;
             }
-            if let Some(error) = defer(probe, true)? {
+            if let Some(error) = defer(probe, index, true)? {
                 self.routers.insert(index, error);
             }
-            if let Some(error) = defer(probe, false)? {
+            if let Some(error) = defer(probe, index, false)? {
                 self.preferences.insert(index, error);
             }
         }

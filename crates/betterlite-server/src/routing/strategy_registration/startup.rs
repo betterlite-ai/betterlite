@@ -26,39 +26,37 @@ pub(super) fn register<Embedder: RouteEmbedder + 'static>(
     catalog: Option<&DeploymentCatalog>,
 ) -> Result<Rejected, CatalogError> {
     let Some(installed) = catalog else {
-        return register_configured(registration, &declarations(config)?, &[], &BTreeMap::new());
+        let indexed = register_configured(registration, &declarations(config)?, &[], true)?;
+        return rejected_rows(indexed, Vec::new());
     };
     let models = &installed.models;
     if !models.iter().any(|spec| strategy_model(spec).is_some()) {
         return Ok(Rejected::new());
     }
     let current = registration.published.load_full();
-    let failures = match prepare(models, Some(&current.adaptive)) {
-        // LiteLLM builds the other strategies while it indexes the catalog, before adaptive routers read it.
-        Ok(prepared) => {
-            let declared = &prepared.declared;
-            let rejected = register_configured(registration, declared, models, &prepared.failures)?;
-            if prepared.failures.is_empty() || !rejected.is_empty() {
-                return Ok(rejected);
-            }
-            prepared.failures
-        }
-        Err(error) => config_failures(models, error)?,
+    let (declared, failures) = match prepare(models, Some(&current.adaptive)) {
+        Ok(prepared) => (Some(prepared.declared), prepared.failures),
+        Err(error) => (None, config_failures(models, error)?),
     };
-    rejected_rows(
-        failures
-            .into_iter()
-            .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
-            .collect(),
-    )
+    let deferred: Vec<_> = failures
+        .into_iter()
+        .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
+        .collect();
+    // LiteLLM builds the other strategies while it indexes the catalog, before adaptive routers read it.
+    let indexed = match declared {
+        Some(loaded) => register_configured(registration, &loaded, models, deferred.is_empty())?,
+        None => Vec::new(),
+    };
+    rejected_rows(indexed, deferred)
 }
 
-fn register_configured<Embedder: RouteEmbedder + 'static>(
+// Adaptive routers wait while another one failed, since their backends may still change.
+fn register_configured<'row, Embedder: RouteEmbedder + 'static>(
     registration: &StrategyRegistration<Embedder>,
     declared: &Declarations,
-    models: &[DeploymentSpec],
-    unresolved: &BTreeMap<usize, CatalogError>,
-) -> Result<Rejected, CatalogError> {
+    models: &'row [DeploymentSpec],
+    adaptive: bool,
+) -> Result<Vec<Failure<'row>>, CatalogError> {
     let mut rows = models
         .iter()
         .enumerate()
@@ -71,19 +69,20 @@ fn register_configured<Embedder: RouteEmbedder + 'static>(
         .partition(|(deployment, _)| matches!(deployment.marker, Marker::Adaptive(_)));
     let duplicates = quality_conflicts(&others);
     if !duplicates.is_empty() {
-        return rejected_rows(duplicates);
+        return Ok(duplicates);
     }
     let facts = &declared.facts;
     let retry = !registration.published.load().semantic.entries.is_empty();
     let mut failures = Vec::new();
     for (deployment, row) in dedicated.into_iter().chain(others) {
+        let standalone = matches!(deployment.marker, Marker::Adaptive(_));
         if (retry && matches!(deployment.marker, Marker::Semantic(_)))
-            || row.is_some_and(|(index, _)| unresolved.contains_key(&index))
+            || (standalone && !adaptive)
             || pending(deployment)
         {
             continue;
         }
-        let result = if matches!(deployment.marker, Marker::Adaptive(_)) {
+        let result = if standalone {
             registration.finalize_adaptive(slice::from_ref(deployment), facts)
         } else {
             registration.upsert(None, deployment, facts).map(drop)
@@ -92,10 +91,10 @@ fn register_configured<Embedder: RouteEmbedder + 'static>(
             failures.push((row, CatalogError::from(error)));
         }
     }
-    if failures.is_empty() && unresolved.is_empty() {
+    if adaptive && failures.is_empty() {
         registration.finalize_adaptive(&declared.markers, facts)?;
     }
-    rejected_rows(failures)
+    Ok(failures)
 }
 
 // LiteLLM reserves quality slots before lazily building indexes over the surviving model list.
@@ -140,15 +139,21 @@ fn pending(deployment: &MarkerDeployment) -> bool {
     false
 }
 
-fn rejected_rows(failures: Vec<Failure<'_>>) -> Result<Rejected, CatalogError> {
-    // Quality indexes read every matching row. Retry those errors once the other invalid rows are gone.
-    let (quality, other): (Vec<_>, Vec<_>) = failures.into_iter().partition(|(_, error)| {
+fn rejected_rows<'row>(
+    indexed: Vec<Failure<'row>>,
+    deferred: Vec<Failure<'row>>,
+) -> Result<Rejected, CatalogError> {
+    // Quality indexes and adaptive routers read every matching row, so retry them once invalid rows are gone.
+    let (quality, other): (Vec<_>, Vec<_>) = indexed.into_iter().partition(|(_, error)| {
         matches!(
             error,
             CatalogError::Registration(RegistrationError::Quality(_))
         )
     });
-    let relevant = if other.is_empty() { quality } else { other };
+    let relevant = [other, deferred, quality]
+        .into_iter()
+        .find(|group| !group.is_empty())
+        .unwrap_or_default();
     let mut rejected = Rejected::new();
     for (row, error) in relevant {
         let Some((index, id)) = row.and_then(|(index, spec)| {

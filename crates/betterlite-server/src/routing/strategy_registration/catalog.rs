@@ -61,7 +61,7 @@ struct Document<Rows> {
     model_list: Rows,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Default, Serialize)]
 struct Row<'spec> {
     model_name: Cow<'spec, str>,
     litellm_params: Cow<'spec, JsonObject>,
@@ -186,9 +186,10 @@ where
         .map_err(CatalogError::from)
 }
 
-// Diagnose just the failing adaptive view. The complete loader still owns all other keys and paths.
+// Diagnose just the failing adaptive view, behind blank rows so its paths keep the row's catalog index.
 pub(super) fn adaptive_error(
     spec: &DeploymentSpec,
+    index: usize,
     router: bool,
 ) -> Result<Option<ConfigError>, CatalogError> {
     let empty = JsonObject::new();
@@ -198,11 +199,12 @@ pub(super) fn adaptive_error(
     } else {
         (Cow::Borrowed(&empty), &spec.model_info)
     };
-    let model_list = [Row {
+    let mut model_list = vec![Row::default(); index];
+    model_list.push(Row {
         model_name: Cow::Borrowed(spec.model_name.as_str()),
         litellm_params,
         model_info: Cow::Borrowed(model_info),
-    }];
+    });
     let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
     Ok(Raw::parse(&text)
         .and_then(|(raw, _)| raw.convert(&lookup))
@@ -264,9 +266,7 @@ impl Admission {
             return Ok(());
         };
         drop(live.registration.upsert(None, candidate, &declared.facts)?);
-        if active.is_some() {
-            *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = Some(declared);
-        }
+        *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = active.and(Some(declared));
         Ok(())
     }
 

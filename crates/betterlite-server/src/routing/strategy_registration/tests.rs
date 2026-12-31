@@ -27,6 +27,7 @@ use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::SharedStateError;
 use crate::state::ServerState;
 
+mod catalog_retries;
 mod classifier_registration;
 mod live_strategies;
 
@@ -948,6 +949,18 @@ async fn catalog_start_preference_path() {
 #[case::malformed_strengths(
     unused_backend(r#"{"strengths":"coding","confidence":0.9}"#),
     "model_list.1.model_info.adaptive_router_preferences.?.confidence"
+)]
+#[case::malformed_models(
+    duplicate_router(
+        r#"{"available_models":"small","weights":{"quality":0.6,"cost":0.4,"bias":1}}"#
+    ),
+    "model_list.1.litellm_params.adaptive_router_config.?.weights.?.bias"
+)]
+#[case::unresolved_weight(
+    duplicate_router(
+        r#"{"weights":{"quality":"os.environ/BETTERLITE_B10716_UNSET_WEIGHT","cost":0.4,"bias":1}}"#
+    ),
+    "model_list.1.litellm_params.adaptive_router_config.?.weights.?.bias"
 )]
 #[tokio::test]
 async fn catalog_start_deferred_unknown_key(#[case] row: String, #[case] path: &str) {
