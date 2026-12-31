@@ -96,7 +96,9 @@ const DROP_TOP_P: &str = ", additional_drop_params: [top_p]";
 #[rstest]
 #[case::router(DROP_TEMPERATURE, "", "", Some("0.4"), false)]
 #[case::router_drop("", DROP_TOP_P, "", None, true)]
+#[case::drop_caller_value("", DROP_TOP_P, r#","top_p":0.6"#, None, true)]
 #[case::replace_drop_list(DROP_TEMPERATURE, DROP_TOP_P, "", None, true)]
+#[case::explicit_zero("", "", r#","top_p":0"#, Some("0"), true)]
 #[case::caller(
     DROP_TEMPERATURE,
     DROP_TOP_P,
@@ -123,6 +125,8 @@ async fn generation_router_sampling(
       top_p: 0.8
       temperature: 0.25
       {deployment}
+general_settings:
+  master_key: sk-test
 router_settings:
   num_retries: 0
   default_litellm_params: {{top_p: 0.4{policy}}}
@@ -133,6 +137,7 @@ router_settings:
     assert!(install_router(&server, false));
     let payload = format!(r#"{{"model":"image-model","prompt":"paint"{caller}}}"#);
     let request = Request::post("/v1/images/generations")
+        .header("authorization", "Bearer sk-test")
         .header("content-type", "application/json")
         .body(Body::from(payload))
         .unwrap();
@@ -140,7 +145,8 @@ router_settings:
     let sent = serving.finish().unwrap();
     let fields = serde_json::from_str::<ImageParams>(&sent.body).unwrap();
     assert_eq!(fields.get("top_p"), expected.map(body).as_ref());
-    assert_eq!(fields.contains_key("temperature"), keep_temperature);
+    let temperature = keep_temperature.then(|| body("0.25"));
+    assert_eq!(fields.get("temperature"), temperature.as_ref());
 }
 
 // an unknown quality adds no image_size and a reply without usage reports no cost

@@ -16,9 +16,11 @@ a trailing slash should produce a single `/api/v1/chat/completions` suffix.
 The defaults deployment keeps `/gateway?route=/chat/completions` intact on
 both routes. It supplies `n: 2` unless the caller overrides it, removes
 `quality` before mapping and drops the unsupported `response_format`.
-Generation also inherits `seed`, `temperature`, `top_p`, `presence_penalty`
-and `frequency_penalty`. The second lighthouse request overrides all five,
-including an explicit zero for `presence_penalty`.
+Generation inherits `seed`, `temperature`, `presence_penalty` and
+`frequency_penalty` from the deployment. The router supplies `top_p: 0.4`
+over the deployment's `0.8`. The next request overrides all five, including
+an explicit zero for `presence_penalty`. A caller drop list of `[top_p]`
+then suppresses the router default and lets `quality` reach the mapper.
 The captures require image data or usage on each success so two matching
 error responses cannot pass.
 

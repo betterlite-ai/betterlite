@@ -58,6 +58,8 @@ config: |-
     master_key: sk-test
   router_settings:
     num_retries: 0
+    default_litellm_params:
+      top_p: 0.4
 env: {}
 steps:
   # size and quality become image_config; generation sends one plain user message and no modalities
@@ -150,6 +152,7 @@ steps:
       body: whole
       ignore:
         - {pointer: /created, why: each side stamps the image reply from its own clock}
+  # The router's top_p of 0.4 wins over the deployment's 0.8. The deployment still drops quality.
   - name: generation-uses-deployment-count-drops-options-and-reads-header-price
     request:
       method: POST
@@ -188,6 +191,15 @@ steps:
         frequency_penalty: -0.2
     upstream: *generation_reply
     capture: [{name: override_count_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-drops-router-sampling-default
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-defaults, prompt: a lighthouse, quality: high, additional_drop_params: [top_p]}
+    upstream: *generation_reply
+    capture: [{name: dropped_sampling_image, pointer: /body/data/0/b64_json}]
     compare: *generation_compare
   - name: generation-uses-deployment-price-without-provider-cost
     request:
