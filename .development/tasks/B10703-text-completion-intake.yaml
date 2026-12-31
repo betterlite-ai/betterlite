@@ -141,5 +141,5 @@ out_of_scope:
 pitfalls:
   - On main the options macro also builds EmbeddingDefaults. Keep text fields in RawParams and move conversion code to a submodule to stay within 300 lines.
   - A full JSON value or a vector built solely to check its length already incurs the allocation. A final 400 alone cannot prove early rejection.
-budget: {max_changed_lines: 350, max_new_expects: 0}
+budget: {max_changed_lines: 400, max_new_expects: 0}
 review_level: standard
