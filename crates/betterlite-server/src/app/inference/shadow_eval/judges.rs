@@ -6,6 +6,7 @@ use betterlite_config::sections::openai_credentials::DEFAULT_API_BASE;
 use betterlite_http::user_url::httpx_url::HttpxUrl;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -26,16 +27,15 @@ use betterlite_server_inference::judge_targets::router::JudgeRouter;
 use betterlite_server_inference::judge_targets::sdk::JudgeSdk;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::leg_logging::LegLogging;
-use super::router_call::routed_body;
-use super::{ShadowRoutersError, build_logging};
+use super::ShadowRoutersError;
+use super::router_call::{leg_handle, routed_body};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
-use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::RouterPortError;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
-use crate::server::chat_setup::entry::RowInputs;
+use crate::app::inference::router_completion::chat_target::ChatTarget;
+use crate::app::inference::suggest_model::direct_target;
 use crate::state::ServerState;
 
 const ROUTER_STREAM: &str = "the judge router call answered a stream";
@@ -46,7 +46,7 @@ const ASYNC_CALL: &str = "acompletion";
 pub struct RouterJudge {
     pub(crate) router: Arc<ProxyRouter>,
     pub(crate) completion: RouterCompletion,
-    pub(crate) logging: Arc<LegLogging>,
+    pub(crate) logging: Arc<OwnCallLogging>,
 }
 
 // litellm.acompletion for a public model name no deployment serves
@@ -54,7 +54,7 @@ pub struct SdkJudge {
     target: ChatTarget,
     metadata: AttemptMetadata,
     runtime: Runtime,
-    logging: Arc<LegLogging>,
+    logging: Arc<OwnCallLogging>,
 }
 
 enum JudgeArm<'arm> {
@@ -64,25 +64,14 @@ enum JudgeArm<'arm> {
 
 pub fn judge_sdk(state: &Arc<ServerState>) -> Result<SdkJudge, ShadowRoutersError> {
     let calls = state.chat_calls().map_err(RouterPortError::Calls)?;
-    let rows = RowInputs::new(
-        &state.config,
-        state.shared.environment.clone(),
-        Arc::clone(&calls.executor.model_cost),
-        Arc::clone(&state.azure_runtime.composition),
-    );
-    let target = ChatTarget {
-        client: Arc::new(Client::over_calls(state, calls)),
-        rows: Arc::new(rows),
-        leg: Leg::Async,
-    };
     Ok(SdkJudge {
-        target,
+        target: direct_target(state, calls),
         metadata: router_metadata(state)
             .map_err(|error| ShadowRoutersError::Metadata(Box::new(error)))?,
         runtime: Runtime {
             start: Instant::now(),
         },
-        logging: build_logging(state)?,
+        logging: Arc::new(OwnCallLogging::for_server(state)?),
     })
 }
 
@@ -97,7 +86,7 @@ async fn judge_dispatch(arm: JudgeArm<'_>, call: JudgeCall) -> Result<Json, Judg
                 Err(error) => error.to_string(),
             }
         }
-        JudgeArm::Sdk(judge) => match judge.logging.start_dispatch(&mut arguments) {
+        JudgeArm::Sdk(judge) => match leg_handle(&judge.logging, &mut arguments) {
             Ok(handle) => return judge.dispatch(&handle, &arguments).await,
             Err(error) => error.to_string(),
         },
@@ -269,14 +258,18 @@ impl SdkJudge {
                     answer: None,
                 };
                 update_answer(&self.metadata, &mut body, update).await;
-                return Ok(self.logging.served(handle, body, times.end));
+                let result = SuccessResult::Chat(body.clone());
+                self.logging.served(handle, result, times.end);
+                return Ok(body);
             }
             Ok(CallOutcome::ChatStream(_) | CallOutcome::ResponsesStream(_)) => {
                 CallError::from(plain_error(SDK_STREAM))
             }
             Err(error) => error,
         };
-        self.logging.failed(handle, &error, times).await;
+        self.logging
+            .failed(handle, &error, times.start, times.end)
+            .await;
         Err(JudgeDispatchError {
             message: error.to_string(),
         })

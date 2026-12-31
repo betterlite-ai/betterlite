@@ -9,10 +9,6 @@ use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::logging_privacy::internal::{Forwarding, Origin, forward};
-use betterlite_logging::registry::Registration;
-use betterlite_logging::registry::identity::CallbackIdentity;
-use betterlite_logging::registry::phases::CallbackList;
-use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_server_inference::judge_targets::call::JudgeCall;
 use betterlite_server_inference::judge_targets::sdk::JudgeSdk as _;
@@ -30,7 +26,9 @@ use super::support::{
     json_reply, routed_state, upstream,
 };
 use super::{UNUSED_BASE, judge_call, judge_sdk, shadow_call};
+use crate::app::inference::own_call_logging::tests::register;
 use crate::app::inference::shadow_eval::judges::JudgeBase;
+use crate::app::inference::shadow_eval::router_call::leg_handle;
 use crate::app::inference::shadow_eval::shadow_routers;
 use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
@@ -113,20 +111,9 @@ impl Recorder {
     }
 }
 
-// The success wiring and the failure runtime both read the server's registry.
 fn record(state: &ServerState) -> Arc<Recorder> {
     let seen = Arc::new(Recorder::default());
-    let identity = CallbackIdentity {
-        class_name: seen.callback_name().to_owned(),
-        attributes: IndexMap::new(),
-    };
-    let logger: Arc<dyn CallbackLogger> = Arc::<Recorder>::clone(&seen);
-    let registration = state.shared.callbacks.write().unwrap().register(
-        identity,
-        CallbackSink::Logger(logger),
-        CallbackList::Callbacks,
-    );
-    assert_eq!(registration, Registration::Registered);
+    register(state, &seen);
     seen
 }
 
@@ -254,7 +241,7 @@ fn assert_failed<'event>(events: &'event [Delivery], origin: &str) -> &'event Lo
 }
 
 #[tokio::test]
-async fn shared_logging_start_preserves_the_request_and_dispatch_stamps_a_fresh_id() {
+async fn shared_logging_start_keeps_the_callers_id_and_a_leg_gets_a_fresh_one() {
     let state = bare_state(&SDK_BASES, UNUSED_BASE);
     let routers = shadow_routers(&state).unwrap();
     let parent = Json::Text("parent-call".to_owned());
@@ -264,14 +251,14 @@ async fn shared_logging_start_preserves_the_request_and_dispatch_stamps_a_fresh_
     let request = call.arguments().unwrap();
 
     let shared = routers.logging.start(&request).unwrap();
-    let first = shared.state.lock().unwrap().litellm_call_id.clone();
-    assert_eq!(Uuid::parse_str(&first).unwrap().get_version_num(), 4_usize);
+    assert_eq!(shared.state.lock().unwrap().litellm_call_id, "parent-call");
     assert_eq!(request.get("litellm_call_id"), Some(&parent));
 
     let mut detached = request;
-    let handle = routers.logging.start_dispatch(&mut detached).unwrap();
+    let handle = leg_handle(&routers.logging, &mut detached).unwrap();
     let logged = handle.state.lock().unwrap();
-    assert_ne!(logged.litellm_call_id, first);
+    let fresh = Uuid::parse_str(&logged.litellm_call_id).unwrap();
+    assert_eq!(fresh.get_version_num(), 4_usize);
     let own = Json::Text(logged.litellm_call_id.clone());
     assert_ne!(own, parent);
     assert_eq!(detached.get("litellm_call_id"), Some(&own));
