@@ -74,22 +74,29 @@ impl EdenLookup {
         api_base: Option<&str>,
     ) -> Result<EdenAiEnv, SecretTextError> {
         let mut env = EdenAiEnv::default();
-        if matches!(self, Self::Chat) {
-            env.api_base = eden_base(secrets, api_base).await?;
-        }
         let passed = api_key.filter(|key| !key.expose_secret().is_empty());
         if passed.is_none() {
             env.global_api_key = first_secret([global_key]);
         }
-        if passed.or(env.global_api_key.as_ref()).is_none() {
-            env.api_key = read_str(secrets, "EDENAI_API_KEY").await?;
-            // Leave the missing-key error to the provider's existing authentication check.
-            if env.api_key.is_none() {
-                return Ok(env);
-            }
+        let base = eden_base(secrets, api_base);
+        if passed.or(env.global_api_key.as_ref()).is_some() {
+            env.api_base = base.await?;
+            return Ok(env);
         }
-        if matches!(self, Self::Authenticated) {
-            env.api_base = eden_base(secrets, api_base).await?;
+        let key = read_str(secrets, "EDENAI_API_KEY");
+        match self {
+            Self::Chat => {
+                env.api_base = base.await?;
+                env.api_key = key.await?;
+            }
+            Self::Authenticated => {
+                env.api_key = key.await?;
+                // Leave the missing-key error to the provider's existing authentication check.
+                if env.api_key.is_none() {
+                    return Ok(env);
+                }
+                env.api_base = base.await?;
+            }
         }
         Ok(env)
     }

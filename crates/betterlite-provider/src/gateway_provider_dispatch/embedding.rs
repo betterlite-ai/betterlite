@@ -52,9 +52,12 @@ async fn resolve(
     resolved.api_key = gateway
         .key(call.api_key.as_ref(), settings, secrets, Purpose::Embedding)
         .await?;
-    if matches!(gateway.which, Which::Openrouter) {
-        resolved.headers =
-            Some(referer_headers(secrets, call.headers.as_ref(), settings.headers).await?);
+    match gateway.which {
+        Which::Openrouter => {
+            resolved.headers =
+                Some(referer_headers(secrets, call.headers.as_ref(), settings.headers).await?);
+        }
+        Which::Vercel => {}
     }
     Ok(resolved)
 }

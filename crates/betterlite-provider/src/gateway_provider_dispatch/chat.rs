@@ -123,13 +123,16 @@ impl Chains {
         if let Some(key) = first_secret([passed, settings.api_key, provider_key]) {
             return Ok(Some(key));
         }
-        if matches!((self.which, purpose), (Which::Vercel, Purpose::Chat)) {
-            return Ok(secrets.secret_text(self.key_name).await?);
+        match (self.which, purpose) {
+            (Which::Vercel, Purpose::Chat) => Ok(secrets.secret_text(self.key_name).await?),
+            (Which::Openrouter, Purpose::Chat | Purpose::Embedding)
+            | (Which::Vercel, Purpose::Embedding) => {
+                if let Some(key) = read_str(secrets, self.key_name).await? {
+                    return Ok(Some(key));
+                }
+                Ok(read_str(secrets, self.alias).await?)
+            }
         }
-        if let Some(key) = read_str(secrets, self.key_name).await? {
-            return Ok(Some(key));
-        }
-        Ok(read_str(secrets, self.alias).await?)
     }
 }
 

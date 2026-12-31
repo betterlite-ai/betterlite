@@ -13,7 +13,7 @@ use super::chat::{arm_call, run};
 use super::embedding;
 use super::support::{Fixture, Recorder, secret, secret_text};
 use crate::gateway_provider_dispatch::chat::resolve;
-use crate::gateway_provider_dispatch::context::DispatchContext;
+use crate::gateway_provider_dispatch::context::{DispatchContext, EdenLookup};
 use crate::gateway_provider_dispatch::error::DispatchError;
 use crate::gateway_provider_dispatch::models::{self, ModelsCatalog};
 
@@ -288,4 +288,36 @@ fn live_edenai_empty_values() {
     assert!(call.api_key.is_none());
     assert_eq!(call.api_base.as_deref(), Some("https://hosted"));
     assert_eq!(*reader.reads.lock().unwrap(), ["EDENAI_API_BASE", EDENAI]);
+}
+
+#[rstest]
+#[case::chat(EdenLookup::Chat, Some("own"), None)]
+#[case::chat_global(EdenLookup::Chat, None, Some("global"))]
+#[case::authenticated(EdenLookup::Authenticated, Some("own"), None)]
+#[case::authenticated_global(EdenLookup::Authenticated, Some(""), Some("global"))]
+#[tokio::test]
+async fn live_edenai_keyed_base(
+    #[case] lookup: EdenLookup,
+    #[case] key: Option<&str>,
+    #[case] expected_global: Option<&str>,
+) {
+    let (fixture, reader) = managed(None);
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert("EDENAI_API_BASE".to_owned(), "https://hosted".to_owned());
+    let passed = key.map(secret);
+    let global = secret("global");
+    let env = lookup
+        .environment(&fixture.secrets, passed.as_ref(), Some(&global), None)
+        .await
+        .unwrap();
+    assert_eq!(env.api_base.as_deref(), Some("https://hosted"));
+    assert_eq!(
+        secret_text(env.global_api_key.as_ref()).as_deref(),
+        expected_global
+    );
+    assert!(env.api_key.is_none());
+    assert_eq!(*reader.reads.lock().unwrap(), ["EDENAI_API_BASE"]);
 }
