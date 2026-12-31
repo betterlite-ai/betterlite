@@ -694,7 +694,7 @@ async fn mock_checks_parameters_normally_validated_by_the_live_adapter(
 #[case::drop(", drop_params: true", StatusCode::OK)]
 #[case::remove(", additional_drop_params: [user]", StatusCode::OK)]
 #[tokio::test]
-async fn mistral_checks_the_row_before_answering_a_mock(
+async fn mistral_and_gemini_check_the_row_before_answering_a_mock(
     #[case] policy: &str,
     #[case] expected: StatusCode,
     #[values("mistral/mistral-embed", "gemini/text-embedding-004")] model: &str,
@@ -706,6 +706,13 @@ async fn mistral_checks_the_row_before_answering_a_mock(
     let body = r#"{"model":"emb","input":"hello"}"#;
     let response = posted(&list, routed, body).await;
     assert_eq!(response.status(), expected);
+    if expected == StatusCode::BAD_REQUEST {
+        let text = to_bytes(response.into_body(), 4096).await.unwrap();
+        let refusal: Refusal = serde_json::from_slice(&text).unwrap();
+        assert_eq!(refusal.error.kind, "invalid_request_error");
+        assert_eq!(refusal.error.code, "400");
+        assert!(String::from_utf8_lossy(&text).contains("user"));
+    }
 }
 
 #[rstest]

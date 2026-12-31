@@ -343,6 +343,33 @@ fn the_calls_own_values_win_and_its_token_leaves_the_request() {
     );
 }
 
+#[rstest]
+#[case::inherit(r#"{"input":"hi","headers":{"x-api-key":"caller-key"}}"#, "END")]
+#[case::override_truncate(
+    r#"{"input":"hi","headers":{"x-api-key":"caller-key"},"truncate":"START"}"#,
+    "START"
+)]
+fn cohere_validation_keeps_native_options_separate_from_credentials(
+    #[case] body: &str,
+    #[case] truncate: &str,
+) {
+    let options = serde_json::from_str(
+        r#"{"input_type":"search_document","truncate":"END","extra_headers":{"x-auth-token":"row-token"}}"#,
+    )
+    .unwrap();
+    let (merged, transport) = merged_request(&request(body), options).unwrap();
+    let checked = checked_request(&merged, "cohere", &deployment("embed-v4.0")).unwrap();
+    let expected = request(&format!(
+        r#"{{"input":"hi","input_type":"search_document","truncate":"{truncate}"}}"#
+    ));
+    assert_eq!(checked.passthrough, expected.passthrough);
+    assert_eq!(transport.headers.get("x-api-key").unwrap(), "caller-key");
+    assert_eq!(transport.headers.get("x-auth-token").unwrap(), "row-token");
+    let debug = format!("{merged:?} {checked:?}");
+    assert!(!debug.contains("caller-key"));
+    assert!(!debug.contains("row-token"));
+}
+
 // A format outside the typed choices must survive until the selected provider handles it.
 #[rstest]
 #[case::none_on_openai("none", "openai")]
