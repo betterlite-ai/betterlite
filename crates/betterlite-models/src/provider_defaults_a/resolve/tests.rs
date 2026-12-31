@@ -249,7 +249,9 @@ fn catalog_model_sets() {
     assert_eq!(sets.openai_chat, only("gpt-4o"));
     assert_eq!(sets.openai_text_completion, only("gpt-3.5-turbo-instruct"));
     assert_eq!(sets.ai21_chat, only("jamba-1.5-mini"));
-    let policies = ProviderPolicies::from(Arc::new(sets));
+    let shared = Arc::new(sets);
+    let policies = ProviderPolicies::from(Arc::clone(&shared));
+    assert!(Arc::ptr_eq(&shared, &policies.models));
     let env = env_map(&[("AI21_API_KEY", "ai21-env-key")]);
     let registry = JSONProviderRegistry::load();
     let observe = |provider: ProviderId, model: &str, api_base: Option<&str>| {

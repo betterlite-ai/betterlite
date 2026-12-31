@@ -222,7 +222,7 @@ impl RowInputs {
             custom_providers: &self.providers,
             environment: &self.environment,
             registry: self.registry.clone(),
-            policies: ProviderPolicies::from(self.model_cost.model_sets()),
+            policies: ProviderPolicies::from(self.model_cost.model_sets(&snapshot)),
             globals: self.globals.clone(),
         })
     }
