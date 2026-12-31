@@ -29,7 +29,7 @@ use super::operations::{ProxyOperations, RerankContext};
 
 // The no-router branch: litellm.arerank runs directly with the request's model string
 pub(crate) struct DirectRerank {
-    server: Arc<ServerState>,
+    pub(crate) server: Arc<ServerState>,
     settings: RerankSettings,
     cohere: cohere_rerank_settings::Settings,
     host: jina_infinity_rerank::Settings,

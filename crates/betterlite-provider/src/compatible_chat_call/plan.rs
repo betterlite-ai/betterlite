@@ -34,6 +34,7 @@ pub struct ChatPlan<'source> {
     pub url: String,
     pub headers: Headers,
     pub body: IndexMap<String, Json>,
+    pub(super) recorded_body: IndexMap<String, Json>,
     pub messages: Json,
     pub reply: ReplySetup,
     // the timeout kwarg the source hands its send, if it hands one
