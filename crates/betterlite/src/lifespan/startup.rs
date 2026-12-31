@@ -233,9 +233,8 @@ impl Runner<'_> {
         if !self.inputs.config.sections.agent_tracing.enabled {
             return Ok(None);
         }
-        Ok(self
-            .inputs
-            .startup
+        let startup = &self.inputs.startup;
+        Ok(startup
             .start_tracing(&self.inputs.config, &shared.callbacks)
             .await?)
     }

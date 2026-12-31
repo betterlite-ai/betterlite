@@ -105,13 +105,9 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         buffer: booted.redis.buffer.clone(),
     });
     let proxy_state = Arc::clone(&first.proxy_state);
-    let stop = booted.stop;
-    let trace_receiver = stop
-        .tracing
-        .as_ref()
-        .map(|trace| Arc::clone(&trace.receiver));
+    let tracing = booted.stop.tracing.as_ref();
     Started {
-        trace_receiver,
+        trace_receiver: tracing.map(|trace| Arc::clone(&trace.receiver)),
         tasks: first.tasks.clone(),
         store_slot: Arc::clone(&first.store_slot),
         reader_slot: Arc::clone(&first.reader_slot),
@@ -169,6 +165,6 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         spend_runtime: Arc::clone(&first.spend_runtime),
         cleanup_scheduler: Arc::clone(&booted.loaded.values.cleanup_scheduler),
         roi: shared.roi,
-        stop,
+        stop: booted.stop,
     }
 }

@@ -189,6 +189,7 @@ impl ServerState {
         let callback_loggers = callback_loggers::Slot::new(config, &shared);
         let mut virtual_key_auth = virtual_key_auth::Slot::new(config, &shared);
         auth::install(&mut virtual_key_auth, &callback_loggers);
+        let runtime = callback_loggers.runtime.as_ref().ok().map(Arc::clone);
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
@@ -206,11 +207,7 @@ impl ServerState {
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
             anthropic_runtime,
             audit_sink: audit_sink::Slot::new(config, &shared),
-            auth_admission: auth_admission::Slot::new(
-                config,
-                &shared,
-                callback_loggers.runtime.as_ref().ok().map(Arc::clone),
-            ),
+            auth_admission: auth_admission::Slot::new(config, &shared, runtime),
             auth_backend_dispatch: auth_backend_dispatch::Slot::new(config, &shared),
             auth_cached_sessions: auth_cached_sessions::Slot::new(config, &shared),
             auth_common_checks: auth_common_checks::Slot::new(config, &shared),

@@ -1,5 +1,6 @@
 use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_guardrails::anthropic_sse::assemble_anthropic_sse_stream::{
     SseAssembler, assemble_anthropic_sse_stream,
 };
@@ -55,12 +56,8 @@ impl StreamOutputAssembler for LangfuseStreamAssembler {
         chunks: &[OtelModelValue],
         messages: Option<&[OtelModelValue]>,
     ) -> Option<OtelModelValue> {
-        let parsed: Vec<Chunk> = serde_json::to_value(chunks)
-            .and_then(serde_json::from_value)
-            .ok()?;
-        let prompts: Option<Vec<Message>> = serde_json::to_value(messages)
-            .and_then(serde_json::from_value)
-            .ok()?;
+        let parsed: Vec<Chunk> = transcode(chunks).ok()?;
+        let prompts: Option<Vec<Message>> = transcode(&messages).ok()?;
         let request = Request {
             chunks: Some(&parsed),
             messages: prompts.as_deref(),
@@ -77,8 +74,6 @@ impl StreamOutputAssembler for LangfuseStreamAssembler {
         else {
             return None;
         };
-        serde_json::to_value(chat)
-            .and_then(serde_json::from_value)
-            .ok()
+        transcode(&chat).ok()
     }
 }

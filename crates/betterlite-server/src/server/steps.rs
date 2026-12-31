@@ -41,11 +41,8 @@ pub(super) async fn build_state(
         Arc::clone(&executor),
         Arc::clone(shared),
     ));
-    state
-        .callback_loggers
-        .runtime
-        .as_ref()
-        .map_err(Arc::clone)?;
+    let runtime = &state.callback_loggers.runtime;
+    runtime.as_ref().map_err(Arc::clone)?;
     start_limits(&state, tasks).await;
     Ok((state, executor, vertex))
 }
