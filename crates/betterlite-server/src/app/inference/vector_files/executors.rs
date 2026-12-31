@@ -16,9 +16,8 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRunt
 use opentelemetry::{Context, context::FutureExt as _};
 use strum::VariantArray as _;
 
-use super::calls::catalog::ModelHint;
 use super::calls::destination::Destinations;
-use super::calls::{FileRoute, VectorFileCalls};
+use super::calls::{CheckedDestination, FileRoute, VectorFileCalls};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::CallExecutors;
@@ -30,8 +29,6 @@ pub(crate) struct FileRouting {
     pub(crate) engine: Arc<dyn Engine>,
     pub(crate) destinations: Destinations,
 }
-
-struct CheckedDestination(Option<ModelHint>);
 
 #[async_trait]
 impl Engine for FileRouting {
@@ -107,13 +104,7 @@ impl GenericCallExecutor for Executor {
                 .get::<AttemptScope>()
                 .and_then(|scope| scope.logging.as_ref())
         });
-        let checked = context.get::<CheckedDestination>();
-        let hint = checked.and_then(|entry| entry.0.as_ref());
-        let mut body = if checked.is_some() {
-            Box::pin(self.calls.invoke(self.route, &request.args, logging, hint)).await?
-        } else {
-            Box::pin(self.calls.call(self.route, &request.args, logging)).await?
-        };
+        let mut body = Box::pin(self.calls.call(self.route, &request.args, logging)).await?;
         if let Json::Object(fields) = &mut body {
             fields
                 .entry("_hidden_params".to_owned())
@@ -123,7 +114,9 @@ impl GenericCallExecutor for Executor {
         let update = MetadataUpdate {
             logging,
             call_type: &request.call_type,
-            model: hint
+            model: context
+                .get::<CheckedDestination>()
+                .and_then(|entry| entry.0.as_ref())
                 .and_then(|selected| selected.concrete_model.as_deref())
                 .or_else(|| text(&request.args, "model")),
             request: &request.args,

@@ -25,6 +25,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::fields::field;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use opentelemetry::Context;
 use secrecy::SecretString;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 use tokio::sync::OnceCell;
@@ -64,6 +65,8 @@ pub struct VectorFileCalls {
     timeout: f64,
     next_id: fn() -> Uuid,
 }
+
+pub(super) struct CheckedDestination(pub(super) Option<ModelHint>);
 
 impl VectorFileCalls {
     #[must_use]
@@ -116,24 +119,25 @@ impl VectorFileCalls {
         Ok(Mutex::new(log))
     }
 
+    fn arguments(&self, route: FileRoute, args: &RequestMap) -> Result<Arguments, GenericError> {
+        let context = Context::current();
+        let direct;
+        let hint = if let Some(checked) = context.get::<CheckedDestination>() {
+            checked.0.as_ref()
+        } else {
+            direct = self.destinations.resolve(args)?;
+            direct.as_ref()
+        };
+        arguments::parse(route, args, &self.credentials, hint)
+    }
+
     pub async fn call(
         &self,
         route_type: FileRoute,
         args: &RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<Json, GenericError> {
-        let hint = self.destinations.resolve(args)?;
-        self.invoke(route_type, args, logging, hint.as_ref()).await
-    }
-
-    pub(super) async fn invoke(
-        &self,
-        route_type: FileRoute,
-        args: &RequestMap,
-        logging: Option<&LoggingHandle>,
-        hint: Option<&ModelHint>,
-    ) -> Result<Json, GenericError> {
-        let mut input = arguments::parse(route_type, args, &self.credentials, hint)?;
+        let mut input = self.arguments(route_type, args)?;
         let registry = self.registry(&mut input)?;
         let local;
         let state = if let Some(handle) = logging {
