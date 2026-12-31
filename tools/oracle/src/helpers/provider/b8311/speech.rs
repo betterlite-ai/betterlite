@@ -3,7 +3,7 @@ use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_provider::api::speech_http::{SpeechCall, SpeechParams};
 use betterlite_provider::api::speech_provider_contract::{SpeechHeaders, SpeechRequestInput};
-use betterlite_provider::gateway_provider_dispatch::context::eden_environment;
+use betterlite_provider::gateway_provider_dispatch::context::EdenLookup;
 use betterlite_provider::gateway_provider_dispatch::speech::{Prepared, prepare};
 use secrecy::SecretString;
 use serde_json::json;
@@ -26,7 +26,7 @@ pub(super) fn run(case: &Case) -> HelperResult {
         ssl_verify: None,
     };
     let env = runtime
-        .block_on(eden_environment(
+        .block_on(EdenLookup::Authenticated.environment(
             &secrets,
             params.api_key.as_ref(),
             settings.api_key.as_ref(),
