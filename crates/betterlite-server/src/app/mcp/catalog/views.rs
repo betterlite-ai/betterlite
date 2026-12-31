@@ -21,7 +21,7 @@ use betterlite_server_mcp::mcp::ops_gateway::error::GatewayError;
 use chrono::{Local, NaiveDateTime};
 use thiserror::Error;
 
-use super::access::{Health, Teams};
+use super::access::Teams;
 use super::{Catalog, services};
 use crate::app::callbacks::catalog::prometheus::teams::team_lookup;
 use crate::app::mcp::identity::Callers;
@@ -38,18 +38,10 @@ pub(in crate::app::mcp) fn routes(state: &Arc<ServerState>, mcp: &Arc<McpState>)
     let config = &state.config;
     let sections = &config.sections;
     let settings = ResolverSettings::new(config, &state.shared);
-    let database: Option<Arc<dyn CatalogDatabase>> = state
-        .shared
-        .db
-        .as_ref()
-        .map(|_| -> Arc<dyn CatalogDatabase> { Arc::<Catalog>::clone(&catalog) });
+    let store: Arc<dyn CatalogDatabase> = Arc::<Catalog>::clone(&catalog);
     let teams = Teams {
         lookup: team_lookup(config, &state.shared, &settings),
         catalog: Arc::clone(&catalog),
-    };
-    let health = Health {
-        mcp: Arc::clone(mcp),
-        sources: Arc::clone(&callers.sources),
     };
     let auth = AuthSettings {
         master_key: config.general_settings.master_key.clone(),
@@ -57,8 +49,8 @@ pub(in crate::app::mcp) fn routes(state: &Arc<ServerState>, mcp: &Arc<McpState>)
     };
     catalog_views::routes(CatalogViews {
         registry: Arc::clone(&mcp.core.registry.servers),
-        health: Arc::new(health),
-        database,
+        health: Arc::<Catalog>::clone(&catalog),
+        database: state.shared.db.as_ref().map(|_| store),
         teams: Arc::new(teams),
         access: Arc::clone(&callers.server_access),
         sources: Arc::clone(&callers.sources),

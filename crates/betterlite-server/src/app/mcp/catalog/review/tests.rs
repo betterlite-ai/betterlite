@@ -1,35 +1,53 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use axum::middleware::from_fn;
+use axum::routing::get;
+use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp_stored_contracts::JsonValue;
+use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
+use betterlite_logging::otel::service::management::ManagementPayload;
+use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
+use betterlite_mcp::allowed_union::{CacheValue, ToolsetCache as _};
+use betterlite_mcp::registry::lookup::ServerLookups as _;
+use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use betterlite_server_management::management_effects::fixtures::harness::{
+    default_auth, parent_span,
+};
 use betterlite_server_mcp::mcp::catalog_guard::guard::{
     GuardrailCallContext, GuardrailCallType, GuardrailHook as _,
 };
-
-use axum::Router;
-use axum::body::{Body, Bytes, to_bytes};
-use axum::http::{Request, StatusCode, header};
-use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::managed_resource_rows::mcp::McpServerTable;
-use betterlite_mcp::registry::lookup::ServerLookups as _;
-use betterlite_server_ops::server_registries::mcp::{McpRegistry, McpRegistryInputs};
+use betterlite_server_mcp::mcp::catalog_views::ports::{CatalogDatabase as _, CatalogHealth as _};
+use betterlite_server_mcp::mcp::submission_review::{
+    CatalogFetchError, CatalogFetcher as _, DbReads as _, ManagementTracing as _,
+    RegistryReload as _, RegistryView as _,
+};
+use betterlite_server_mcp::mcp_toolsets_and_sessions::RequestParentSpan;
+use betterlite_server_mcp::mcp_toolsets_and_sessions::ports::{ManagementSpanHooks, SpanHookKind};
 use tower::ServiceExt as _;
 
-use crate::routes::tests::{executor_and_shared, router};
+use super::{Tracing, fetch_failure, routes, with_parent};
+use crate::api::mcp_rest_tools::error::ToolListError;
+use crate::app::mcp::catalog::services;
+use crate::app::mcp::rest::tools::{Ports, list_state};
+use crate::app::mcp::state::McpState;
+use crate::app::mcp::toolsets::cache::AuthToolsetCache;
+use crate::app::tests::master_key_config;
+use crate::routes::tests::{router, state_for, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::ServerState;
 
-use super::fetch_failure;
-use crate::api::mcp_rest_tools::error::ToolListError;
-use crate::app::mcp::rest::tools::{Ports, list_state};
-use crate::app::mcp::state::McpState;
-use crate::routes::tests::state_for;
-use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
-use betterlite_server_mcp::mcp::submission_review::CatalogFetchError;
+const DOCS: &str = r#"{"server_id":"docs","server_name":"docs_search","transport":"http","url":"https://mcp.example.test/mcp","allow_all_keys":true}"#;
 
 #[tokio::test]
 async fn pin_scan_uses_the_caller_and_shared_registry() {
@@ -70,12 +88,11 @@ async fn pin_scan_uses_the_caller_and_shared_registry() {
 
 #[tokio::test]
 async fn submissions_require_a_key_before_database_validation() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("general_settings: {master_key: sk-master}")
-    .unwrap();
-    let app = router(state_for(&config), Router::new(), Router::new());
+    let app = router(
+        state_for(&master_key_config()),
+        Router::new(),
+        Router::new(),
+    );
     let path = "/v1/mcp/server/submissions";
     let request = Request::get(path).body(Body::empty()).unwrap();
     let missing = app.clone().oneshot(request).await.unwrap();
@@ -95,28 +112,8 @@ async fn submissions_require_a_key_before_database_validation() {
 }
 
 fn database_state(db: &AgentDatabase) -> Arc<ServerState> {
-    let lookup = BTreeMap::from([("LITELLM_SALT_KEY".to_owned(), "review-salt".to_owned())]);
-    let config = ConfigLoader { lookup }
-        .load("general_settings: {master_key: sk-master}")
-        .unwrap();
     let stores = RoutedStores::writer_only(Arc::new(db.store()));
-    let (executor, mut shared) =
-        executor_and_shared(&config, BTreeMap::new(), Some(stores.clone()));
-    let registry = McpRegistry::new(McpRegistryInputs {
-        config: &config,
-        db: None,
-        http: Arc::new(shared.http.clone()),
-        environment: &shared.environment,
-        tasks: shared.http.tracker.clone(),
-    })
-    .unwrap();
-    registry.attach_database(stores).unwrap();
-    shared.mcp_registry = Arc::new(registry);
-    Arc::new(ServerState::new(
-        &config,
-        Arc::new(executor),
-        Arc::new(shared),
-    ))
+    state_over(&master_key_config(), Some(stores))
 }
 
 async fn review(app: &Router, method: &str, suffix: &str, body: &'static str) -> Bytes {
@@ -140,7 +137,7 @@ async fn review_writes_reload_the_registry_serving_the_catalog() {
     let state = database_state(&db);
     let registry = &state.shared.mcp_registry.servers;
     let app = router(Arc::clone(&state), Router::new(), Router::new());
-    review(&app,"POST","",r#"{"server_id":"docs","server_name":"docs_search","transport":"http","url":"https://mcp.example.test/mcp","allow_all_keys":true}"#).await;
+    review(&app, "POST", "", DOCS).await;
     review(&app, "GET", "/submissions", "").await;
     review(&app, "DELETE", "/docs/pin", "").await;
     let rejected = review(&app, "PUT", "/docs/reject", r#"{"review_notes":"revise"}"#).await;
@@ -164,11 +161,162 @@ fn pin_errors_retain_http_details_and_hide_internal_failures() {
         detail: RestDetail::Text("duplicate header".to_owned()),
     });
     assert!(
-        matches!(fetch_failure(exception),CatalogFetchError::Exception{ status: StatusCode::BAD_REQUEST,message,.. } if message=="duplicate header")
+        matches!(fetch_failure(exception), CatalogFetchError::Exception { status: StatusCode::BAD_REQUEST, message, .. } if message == "duplicate header")
     );
     let other = ToolListError::Access(RestAccessError::Port("internal".to_owned()));
     assert!(matches!(
         fetch_failure(other),
         CatalogFetchError::Failed { .. }
     ));
+}
+
+#[tokio::test]
+async fn registration_approval_evicts_the_submitters_cached_ids() {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let mcp = McpState::shared(&state);
+    let cache = AuthToolsetCache {
+        cache: Arc::clone(&state.shared.auth_cache),
+    };
+    let key = "byom_submitted_servers:alice";
+    cache
+        .set(key, CacheValue::Submitted(Vec::new()), 60)
+        .await
+        .unwrap();
+    let caller = caller_through_key_stage(
+        r#"{"user_id":"alice","team_id":"docs-team","user_role":"internal_user"}"#,
+    );
+    let registration = routes(&state, &mcp).layer(Extension(caller));
+    let created = review(&registration, "POST", "/register", DOCS).await;
+    let pending: McpServerTable = serde_json::from_slice(&created).unwrap();
+    assert_eq!(pending.approval_status.as_deref(), Some("pending_review"));
+    assert_eq!(pending.submitted_by.as_deref(), Some("alice"));
+    let catalog = services(&state, &mcp);
+    let summary = catalog.get_mcp_submissions().await.unwrap();
+    assert_eq!(summary.pending_review, 1);
+    assert_eq!(summary.items.first().unwrap().server_id, "docs");
+    assert_eq!(catalog.server_tables().await.unwrap().len(), 1);
+    assert!(catalog.server_by_id("docs").await.is_none());
+    assert_eq!(
+        cache.get(key).await.unwrap(),
+        Some(CacheValue::Submitted(Vec::new()))
+    );
+    let app = router(state, Router::new(), Router::new());
+    review(&app, "PUT", "/docs/approve", "").await;
+    assert!(catalog.server_by_id("docs").await.is_some());
+    assert_eq!(cache.get(key).await.unwrap(), None);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn credential_lookup_intersects_user_and_requested_servers() {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    review(&app, "POST", "", DOCS).await;
+    db.run(
+        r#"INSERT INTO "LiteLLM_MCPUserCredentials" (id,user_id,server_id,credential_b64)
+    VALUES ('one','alice','docs',encode('byok','base64'))"#,
+    )
+    .await;
+    let catalog = services(&state, &McpState::shared(&state));
+    let ids = ["docs".to_owned()];
+    let found = catalog.credential_server_ids("alice", &ids).await.unwrap();
+    assert_eq!(found, BTreeSet::from(["docs".to_owned()]));
+    assert!(
+        catalog
+            .credential_server_ids("bob", &ids)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        catalog
+            .credential_server_ids("alice", &["other".to_owned()])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn pin_uses_live_server_and_rejects_duplicate_authorization_before_fetch() {
+    let state = state_for(&master_key_config());
+    let catalog = services(&state, &McpState::shared(&state));
+    let mut row: McpServerTable = serde_json::from_str(DOCS).unwrap();
+    catalog.add_server(&row).await.unwrap();
+    let server = catalog.server_by_id("docs").await.unwrap();
+    let (parts, _body) = Request::post("/v1/mcp/server/docs/pin")
+        .header(header::AUTHORIZATION, "Bearer one")
+        .header(header::AUTHORIZATION, "Bearer two")
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let error = catalog
+        .fetch_pinnable(&server, &parts, &default_auth().unwrap())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CatalogFetchError::Exception { .. }));
+    row.approval_status = Some("rejected".to_owned());
+    catalog.update(&row).await.unwrap();
+    assert!(catalog.server_by_id("docs").await.is_none());
+}
+
+#[derive(Default)]
+struct Recorder(Mutex<Vec<SpanHookKind>>);
+
+#[async_trait]
+impl ManagementSpanHooks for Recorder {
+    async fn record(
+        &self,
+        kind: SpanHookKind,
+        payload: &ManagementPayload,
+        parent: Option<&LiveSpan>,
+    ) {
+        assert!(parent.is_some());
+        assert_eq!(payload.route, "register_mcp_server");
+        self.0.lock().unwrap().push(kind);
+    }
+}
+
+#[tokio::test]
+async fn legacy_hooks_see_the_request_parent_only_during_dispatch() {
+    let hooks = Arc::new(Recorder::default());
+    let tracing = Arc::new(Tracing(Some(Arc::<Recorder>::clone(&hooks))));
+    let parent = parent_span();
+    let expected = parent.context.clone();
+    let endpoint = get(move || async move {
+        let span = tracing.parent_span(&default_auth().unwrap()).unwrap();
+        assert_eq!(span.context, expected);
+        let payload = ManagementPayload {
+            route: "register_mcp_server".to_owned(),
+            request_data: BTreeMap::new(),
+            response: None,
+            exception: None,
+            start_time: SpanTime::Missing,
+            end_time: SpanTime::Missing,
+        };
+        tracing.emit_success(&payload, Some(&span)).await;
+        tracing.emit_failure(&payload, Some(&span)).await;
+    });
+    let app = Router::new()
+        .route("/", endpoint)
+        .route_layer(from_fn(with_parent));
+    let request = Request::get("/")
+        .extension(RequestParentSpan(parent))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
+    let seen = hooks.0.lock().unwrap();
+    assert_eq!(
+        seen.as_slice(),
+        [SpanHookKind::Success, SpanHookKind::Failure]
+    );
+    drop(seen);
+    assert!(
+        Tracing(None)
+            .parent_span(&default_auth().unwrap())
+            .is_none()
+    );
 }

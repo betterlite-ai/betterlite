@@ -24,8 +24,15 @@ use super::Catalog;
 
 impl Catalog {
     pub(super) fn table(&self) -> Result<McpTableStore<'_>, McpTableError> {
-        let stores = self.mcp.tokens.credentials.stores.as_ref();
-        McpTableStore::new(stores.map(RoutedStores::client), Arc::clone(&self.publish))
+        McpTableStore::new(
+            self.mcp
+                .tokens
+                .credentials
+                .stores
+                .as_ref()
+                .map(RoutedStores::client),
+            Arc::clone(&self.publish),
+        )
     }
 }
 

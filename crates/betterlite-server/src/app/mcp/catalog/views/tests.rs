@@ -3,20 +3,31 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::ready;
 use std::ptr;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_mcp::faults::list_outcomes::AggregateToolListing;
 use betterlite_prompts::arguments::json::Json;
+use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
+use betterlite_server_mcp::mcp::catalog_views::ports::{
+    CatalogConnections as _, CatalogHealth as _,
+};
 use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::list_catalog;
 use crate::app::mcp::catalog::access::health_targets;
-use crate::routes::tests::{router, state_for};
+use crate::app::mcp::catalog::services;
+use crate::app::mcp::state::McpState;
+use crate::app::tests::master_key_config;
+use crate::routes::tests::{router, state_for, state_over};
+use crate::shared_ports::tests::support::AgentDatabase;
 
 fn application() -> Router {
     let config = ConfigLoader {
@@ -108,5 +119,94 @@ fn health_targets_keep_requested_order_and_exclude_checked_and_denied() {
     assert_eq!(
         health_targets(&allowed, Some(&[]), &checked),
         ["one", "three"]
+    );
+}
+
+#[tokio::test]
+async fn health_batches_use_live_grants_and_skip_already_checked_servers() {
+    let state = state_for(&master_key_config());
+    let mcp = McpState::shared(&state);
+    let catalog = services(&state, &mcp);
+    let row=serde_json::from_str(r#"{"server_id":"docs","server_name":"docs","transport":"http","url":"http://127.0.0.1:9/docs"}"#).unwrap();
+    catalog.add_server(&row).await.unwrap();
+    let admin = master_caller().principal.source_key.0.unwrap();
+    let checked = BTreeSet::new();
+    let allowed = catalog
+        .with_health_and_teams(Some(&admin), None, &checked)
+        .await;
+    assert_eq!(allowed.first().unwrap().server_id, "docs");
+    let done = BTreeSet::from(["docs".to_owned()]);
+    assert!(
+        catalog
+            .with_health_and_teams(Some(&admin), None, &done)
+            .await
+            .is_empty()
+    );
+    assert!(
+        catalog
+            .with_health_and_teams(None, None, &checked)
+            .await
+            .is_empty()
+    );
+    let all = catalog.with_health_unfiltered(None).await;
+    assert_eq!(all.first().unwrap().server_id, "docs");
+    assert_eq!(
+        catalog.check_server("docs").await.unwrap().server_id,
+        "docs"
+    );
+}
+
+#[tokio::test]
+async fn team_grants_and_connected_apps_use_the_live_registry() {
+    let db = AgentDatabase::start().await;
+    db.run(
+        r#"INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id,mcp_servers)
+              VALUES ('docs-policy', ARRAY['docs']);
+              INSERT INTO "LiteLLM_UserTable" (user_id,user_role,object_permission_id)
+              VALUES ('alice','internal_user','docs-policy');
+              INSERT INTO "LiteLLM_TeamTable" (team_id,object_permission_id)
+              VALUES ('readers','docs-policy');"#,
+    )
+    .await;
+    let stores = RoutedStores::writer_only(Arc::new(db.store()));
+    let state = state_over(&master_key_config(), Some(stores));
+    let mcp = McpState::shared(&state);
+    let config = serde_json::from_str(
+        r#"{"docs":{"server_id":"docs","url":"https://docs.test/mcp","transport":"http"}}"#,
+    )
+    .unwrap();
+    state
+        .shared
+        .mcp_registry
+        .load_servers_from_config(&config, None)
+        .await
+        .unwrap();
+    check_reachability(&mcp).await;
+    let request = Request::get("/v1/mcp/server?team_id=readers")
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .body(Body::empty())
+        .unwrap();
+    let app = router(state, Router::new(), Router::new());
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let rows: Vec<McpServerTable> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(rows.first().unwrap().server_id, "docs");
+    db.close().await;
+}
+
+async fn check_reachability(mcp: &McpState) {
+    let callers = mcp.identity.callers.as_ref().unwrap();
+    let session = caller_through_key_stage(r#"{"user_id":"alice","team_id":"litellm-dashboard"}"#);
+    let key = session.principal.source_key.0.unwrap();
+    let connected = callers.reachable_server_ids(&key).await.unwrap();
+    assert_eq!(connected, BTreeSet::from(["docs".to_owned()]));
+    let admin = master_caller().principal.source_key.0.unwrap();
+    assert!(
+        callers
+            .reachable_server_ids(&admin)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }

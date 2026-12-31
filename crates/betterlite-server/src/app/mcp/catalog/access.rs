@@ -29,8 +29,6 @@ use betterlite_server_mcp::mcp::server_admin::ports::McpRegistryAdmin as _;
 
 use super::Catalog;
 use crate::app::mcp::identity::Callers;
-use crate::app::mcp::identity::access::LiveAccessibleSources;
-use crate::app::mcp::state::McpState;
 
 pub(super) struct Teams {
     pub(super) lookup: TeamLookup,
@@ -92,13 +90,8 @@ impl CatalogConnections for Callers {
     }
 }
 
-pub(super) struct Health {
-    pub(super) mcp: Arc<McpState>,
-    pub(super) sources: Arc<LiveAccessibleSources>,
-}
-
 #[async_trait]
-impl CatalogHealth for Health {
+impl CatalogHealth for Catalog {
     type Error = Infallible;
 
     async fn with_health_and_teams(
@@ -107,9 +100,11 @@ impl CatalogHealth for Health {
         server_ids: Option<&[String]>,
         checked: &BTreeSet<String>,
     ) -> Vec<McpServerTable> {
-        let Some(key) = auth else { return Vec::new() };
+        let (Some(key), Ok(callers)) = (auth, &self.mcp.identity.callers) else {
+            return Vec::new();
+        };
         // B6592's synchronous AllowedServers cannot await the live team and user grants.
-        let Ok(allowed) = Box::pin(self.sources.allowed_servers(key)).await else {
+        let Ok(allowed) = Box::pin(callers.sources.allowed_servers(key)).await else {
             return Vec::new();
         };
         let targets = health_targets(&allowed, server_ids, checked);
