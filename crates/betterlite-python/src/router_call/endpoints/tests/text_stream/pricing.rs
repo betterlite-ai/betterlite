@@ -512,7 +512,8 @@ const RELAY_TOKENS: &str = r#""prompt_tokens":3,"completion_tokens":9,"total_tok
 #[case::azure_info_key(("", r#""id":"azure/gpt-4o-mini","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "2.1")]
 #[case::azure_params_key((QUALIFIED_RATES, AZURE, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "2.1")]
 #[case::input_only_key(("", r#""id":"east","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller","input_cost_per_token":0.3"#), "", "gpt-4o", "", "2.1")]
-#[case::azure_constraint_key(("", r#""id":"east","litellm_provider":"azure","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "")]
+#[case::azure_constraint_key(("", r#""id":"east","litellm_provider":"azure","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "0.0000975")]
+#[case::lone_rate_key((TEXT_INPUT_RATE, r#""id":"east","output_cost_per_token":0.2"#, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "2.1")]
 #[tokio::test]
 async fn endpoint_text_stream_qualified(
     #[case] deployment: (&str, &str, &str),
@@ -521,8 +522,7 @@ async fn endpoint_text_stream_qualified(
     #[case] costs: &str,
     #[case] expected: &str,
 ) {
-    let charged = Some(expected).filter(|amount| !amount.is_empty());
-    qualified_stream(deployment, extra, (3, reported), costs, charged).await;
+    qualified_stream(deployment, extra, (3, reported), costs, Some(expected)).await;
 }
 
 // An unresolved backend and a per-second price both keep catalog token rates out.

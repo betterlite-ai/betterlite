@@ -413,7 +413,7 @@ class ErrorHeaders(BaseModel):
     (HTTPStatus.SERVICE_UNAVAILABLE, ServiceUnavailableError),
 ])
 def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusError]) -> None:
-    with closing(OpeningErrorServer({"message": REJECTED, "code": "sse:400"})) as server:
+    with closing(OpeningErrorServer({"error": {"message": REJECTED, "code": "sse:400"}})) as server:
         router = text_router(server, {"api_key": f"sk-rejected-{status.value}"})
         error = asyncio.run(read_opening_error(router, error_type))
         assert len(server.calls) == 1
