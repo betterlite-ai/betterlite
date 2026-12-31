@@ -1,6 +1,6 @@
-use super::provider::Providers;
+use super::provider::{Providers, scalar_timeout};
 use super::{AzureSettings, Call, Failure, Provider, internal};
-use crate::api::batch_create_route::access::{CredentialUse::Upload, ModelAccess};
+use crate::api::batch_create_route::access::ModelAccess;
 use crate::api::batch_list_route::credentials::NoProviders;
 use crate::api::file_content_route::catalog::{ConfigCatalog, failed};
 use crate::api::file_content_route::ports::CatalogSlot as _;
@@ -15,7 +15,9 @@ use betterlite_core::api::executed_batch_input::provider::HttpFilesApiProbe;
 use betterlite_core::api::file_azure_storage::AzureFileStorageDeps;
 use betterlite_core::api::file_credentials::routing::AuthorizedCredentialsError;
 use betterlite_core::api::file_provider_write::service::FileWrite;
-use betterlite_core::api::file_provider_write::{FileWriteError, UploadInput, WriteParams};
+use betterlite_core::api::file_provider_write::{
+    FileWriteError, UploadInput, WriteParams, WriteTimeout,
+};
 use betterlite_core::api::file_storage_service::error::StorageServiceError;
 use betterlite_core::api::file_storage_service::factory::StorageBackendDeps;
 use betterlite_core::api::file_storage_service::service::StorageUploadDeps;
@@ -26,11 +28,12 @@ use betterlite_core::api::file_upload_routing::executed::ExecutedProbe;
 use betterlite_core::api::file_upload_routing::passthrough::{
     DeploymentModels, PassthroughUpload, validate_passthrough_upload,
 };
-use betterlite_core::api::file_upload_routing::route::FILE_UPLOAD_CONTEXT;
 use betterlite_core::api::file_upload_routing::route::{
     RouteDeps, RouteRequest, RoutedFile, RouterFileCreate, apply_kwargs, route_create_file,
 };
+use betterlite_core::api::model_credentials::trusted_snapshot;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_db::auxiliary_repository::file_content::ManagedFileContentRepository;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::client_kind::ClientKind;
@@ -190,8 +193,10 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
         request: &UploadInput<(), ()>,
     ) -> Result<FileObject, Failure> {
         let access = ModelAccess::new(self.0.server);
+        let sections = &self.0.server.config.sections;
+        let timeouts = (&self.0.data, &sections.routing_timeouts);
         let credentials = access
-            .credentials_for(self.0.principal, model, FILE_UPLOAD_CONTEXT, Upload)
+            .upload_params(self.0.principal, model, self.1.resolution, timeouts)
             .await
             .map_err(|issue| match issue {
                 TuningError::Proxy(proxy) => Failure::Proxy(proxy),
@@ -205,13 +210,40 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
                 .map_err(|error| Failure::Proxy(error.exception()))?;
             upload.custom_llm_provider = Some(Some(name.clone()));
         }
-        apply_kwargs(&mut upload.params, &credentials);
+        upload_options(&mut upload, credentials)?;
         self.1
             .create_file(ClientKind::Asynchronous, &upload)
             .boxed()
             .await
-            .map_err(internal)
+            .map_err(|error| route_error(RouteError::Write(error)))
     }
+}
+
+fn upload_options(upload: &mut UploadInput<(), ()>, mut params: JsonObject) -> Result<(), Failure> {
+    apply_kwargs(&mut upload.params, &params);
+    if let Some(headers) = params.shift_remove("extra_headers") {
+        upload.extra_headers =
+            transcode(&headers).map_err(|_error| internal("Invalid extra_headers"))?;
+    }
+    upload.params.timeout = match params.shift_remove("timeout") {
+        Some(value @ Json::Object(_)) => Some(WriteTimeout::Structured(
+            transcode(&value).map_err(|_error| internal("Invalid timeout"))?,
+        )),
+        value => scalar_timeout("timeout", value)?.map(WriteTimeout::Value),
+    };
+    let fallback = params.shift_remove("request_timeout");
+    upload.params.request_timeout = scalar_timeout("request_timeout", fallback)?;
+    // The private snapshot takes text only, and apply_kwargs omits Vertex fields.
+    for field in ["vertex_credentials", "vertex_ai_credentials"] {
+        if let Some(value @ Json::Object(_)) = params.get_mut(field) {
+            *value = Json::Text(serde_json::to_string(value).map_err(internal)?);
+        }
+    }
+    if let Some(Json::Bool(flag)) = params.get("custom_endpoint") {
+        params.insert("custom_endpoint".to_owned(), Json::Text(flag.to_string()));
+    }
+    upload.params.credentials = Some(trusted_snapshot(&params));
+    Ok(())
 }
 
 fn storage(
@@ -244,6 +276,9 @@ fn route_error(error: RouteError<ProxyException, ProxyException, Failure, Failur
         RouteError::Policy(UploadPolicyError::Proxy(proxy))
         | RouteError::Storage(StorageServiceError::Proxy(proxy)) => Failure::Proxy(proxy),
         RouteError::Write(FileWriteError::Provider(issue)) | RouteError::Router(issue) => issue,
+        RouteError::Write(FileWriteError::TimeoutText { .. }) => {
+            internal("Invalid timeout or request_timeout")
+        }
         RouteError::Credentials(AuthorizedCredentialsError::Unauthorized(denial))
         | RouteError::Policy(UploadPolicyError::Unauthorized(denial)) => Failure::from(denial),
         other @ (RouteError::Credentials(_)
