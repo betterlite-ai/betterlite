@@ -120,7 +120,8 @@ pub fn into_call_error(
     call_error
 }
 // openai's _make_status_error: the error object of a JSON mapping, the whole decoded body without one, and the answer's text when it is no JSON
-fn sent_body(bytes: &[u8]) -> Json {
+#[must_use]
+pub fn sent_body(bytes: &[u8]) -> Json {
     match serde_json::from_slice(bytes) {
         Ok(Json::Object(mut fields)) => match fields.shift_remove("error") {
             Some(error) => error,

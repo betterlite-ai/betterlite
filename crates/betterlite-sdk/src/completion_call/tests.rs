@@ -31,7 +31,9 @@ use rstest::rstest;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::response_headers::ResponseHeaders;
-use crate::completion_call::error::{CompletionCallError, into_call_error, provider_body};
+use crate::completion_call::error::{
+    CompletionCallError, into_call_error, provider_body, sent_body,
+};
 use crate::router_completion::types::RouterError;
 
 const USER: &str = r#"{"role":"user","content":"hi"}"#;
@@ -257,6 +259,17 @@ fn replays_the_provider_body_corpus(#[files("fuzz/corpus/provider_body/*")] path
     assert!(provider_body(include_bytes!("../../fuzz/corpus/provider_body/not_json")).is_none());
     let bytes = fs::read(path).unwrap();
     let _body = provider_body(&bytes);
+    let _sent = sent_body(&bytes);
+    let array: Json = serde_json::from_str(r#"[{"error":"kept whole"}]"#).unwrap();
+    let kept = sent_body(include_bytes!("../../fuzz/corpus/provider_body/array"));
+    assert_eq!(kept, array);
+    let scalar: Json = serde_json::from_str("7").unwrap();
+    let number = sent_body(include_bytes!("../../fuzz/corpus/provider_body/scalar"));
+    assert_eq!(number, scalar);
+    let lossy = sent_body(include_bytes!(
+        "../../fuzz/corpus/provider_body/invalid_utf8"
+    ));
+    assert_eq!(lossy, Json::Text("\u{fffd}\u{fffd}down".to_owned()));
 }
 
 #[test]
