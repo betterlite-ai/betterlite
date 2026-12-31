@@ -123,6 +123,7 @@ async fn azure_maps_allowlisted_gpt5_tokens() {
 
 #[rstest]
 #[case::default_effort_none("gpt-5.1", "0.5")]
+#[case::bare_default("gpt-5.2", "0.5")]
 #[case::default_temperature("o3-mini", "1")]
 #[tokio::test]
 async fn azure_keeps_supported_reasoning_values(#[case] base: &str, #[case] temperature: &str) {
@@ -286,4 +287,103 @@ async fn azure_keeps_native_reasoning_options(#[case] model: &str, #[case] name:
     let (result, _test) =
         text_exchange("stepped", model, AZURE_SETTINGS, &body, HOSTED_CHAT_REPLY).await;
     assert_eq!(sent_json(result)[name], "low");
+}
+
+#[rstest]
+#[case::bare_disabled("gpt-5.2", "minimal", false)]
+#[case::provider_disabled("gpt-5.5-pro", "low", false)]
+#[case::provider_enabled("gpt-5.4", "minimal", true)]
+#[tokio::test]
+async fn azure_effort_uses_provider_then_bare_flags(
+    #[case] base: &str,
+    #[case] effort: &str,
+    #[case] supported: bool,
+) {
+    let extra = format!("      base_model: {base}\n{AZURE_SETTINGS}");
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","reasoning_effort":"{effort}","drop_params":true,"allowed_openai_params":[]}}"#
+    );
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(
+        payload.get("reasoning_effort"),
+        supported.then(|| JsonValue::from(effort)).as_ref()
+    );
+}
+
+#[tokio::test]
+async fn azure_chat_renames_max_tokens_without_reasoning() {
+    let extra = format!("      base_model: gpt-5-chat\n{AZURE_SETTINGS}");
+    let body = r#"{"model":"routed","prompt":"hello","max_tokens":42,"allowed_openai_params":[]}"#;
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["max_completion_tokens"], 42_i64);
+    assert!(payload.get("max_tokens").is_none());
+    assert!(payload.get("allowed_openai_params").is_none());
+}
+
+#[rstest]
+#[case::deployment_only("[]", None)]
+#[case::allowlisted(r#"["user"]"#, Some("alice"))]
+#[tokio::test]
+async fn azure_o_series_filters_deployment_only_names(
+    #[case] allowed: &str,
+    #[case] expected: Option<&str>,
+) {
+    let extra = format!("      base_model: azure/o3-mini\n{AZURE_SETTINGS}");
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","user":"alice","allowed_openai_params":{allowed}}}"#
+    );
+    let (result, _test) =
+        text_exchange("stepped", "azure/o3-mini", &extra, &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload.get("user"), expected.map(JsonValue::from).as_ref());
+    assert!(payload.get("allowed_openai_params").is_none());
+}
+
+#[rstest]
+#[case::filtered_copy(r#","reasoning_effort":"none""#, Some("0.5"))]
+#[case::consumed("", None)]
+#[tokio::test]
+async fn azure_restores_only_unconsumed_temperature(
+    #[case] supplied: &str,
+    #[case] expected: Option<&str>,
+) {
+    let extra = format!("      base_model: gpt-5\n{AZURE_SETTINGS}");
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","temperature":0.5,"drop_params":true,"allowed_openai_params":["temperature"]{supplied}}}"#
+    );
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    let temperature = expected.map(|value| serde_json::from_str::<JsonValue>(value).unwrap());
+    assert_eq!(payload.get("temperature"), temperature.as_ref());
+    assert!(payload.get("reasoning_effort").is_none());
+    assert!(payload.get("allowed_openai_params").is_none());
+}
+
+#[rstest]
+#[case::unsupported("2024-05-01-preview", None)]
+#[case::supported("2024-06-01", Some("required"))]
+#[tokio::test]
+async fn azure_base_mapping_uses_resolved_version(
+    #[case] version: &str,
+    #[case] expected: Option<&str>,
+) {
+    let extra = format!("litellm_settings:\n  api_version: '{version}'\n");
+    let body = r#"{
+        "model":"routed","prompt":"hello","drop_params":true,
+        "tools":[{"type":"function","function":{"name":"search"}}],
+        "tool_choice":"required"
+    }"#;
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["tools"][0_usize]["function"]["name"], "search");
+    assert_eq!(
+        payload.get("tool_choice"),
+        expected.map(JsonValue::from).as_ref()
+    );
 }

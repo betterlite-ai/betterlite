@@ -183,7 +183,7 @@ fn set_stream(params: &mut Map<String, Value>, request: &ChatRequest) {
 
 // The client's text prompt rebuilt as chat messages, one per string; typed messages cannot carry the token branch
 pub fn chat_request(request: &CompletionRequest) -> Result<ChatRequest, CompletionFailure> {
-    Ok(ChatRequest {
+    let chat = ChatRequest {
         model: request.model.clone(),
         messages: prompt_messages(request)?,
         stream: request.stream == Some(true),
@@ -215,7 +215,9 @@ pub fn chat_request(request: &CompletionRequest) -> Result<ChatRequest, Completi
         disable_fallbacks: None,
         retain_stream_usage: false,
         passthrough: passthrough_params(request)?,
-    })
+    };
+    overrides::apply_openai(request, chat)
+        .map_err(|error| failure(400, Some("invalid_request_error"), &error.to_string()))
 }
 
 fn prompt_messages(request: &CompletionRequest) -> Result<Vec<ChatMessage>, CompletionFailure> {
@@ -253,13 +255,7 @@ fn passthrough_params(
         let message = format!("the text request could not be read as its fields: {source}");
         failure(500, Some(INTERNAL_ERROR), &message)
     })?;
-    if let Some(Value::Object(raw)) = request.passthrough.get("extra_body") {
-        let mut extra = raw.clone();
-        if let Some(Value::Object(guided)) = params.remove("extra_body") {
-            extra.extend(guided);
-        }
-        params.insert("extra_body".to_owned(), Value::Object(extra));
-    }
+    overrides::merge_body(request, &mut params);
     let mut passthrough = IndexMap::new();
     for name in [
         "functions",
@@ -296,5 +292,6 @@ pub(super) fn failure(status: u16, error_type: Option<&str>, message: &str) -> C
 }
 
 pub mod answer;
+pub mod overrides;
 pub mod reasoning;
 mod tests;

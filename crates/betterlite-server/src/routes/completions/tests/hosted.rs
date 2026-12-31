@@ -16,6 +16,7 @@ use betterlite_http_fixture::{
 use betterlite_models::{decisions::Json, model_registration::JsonObject, source::CatalogStore};
 
 mod azure;
+mod overrides;
 
 const HOSTED_CHAT_STREAM: &str = concat!(
     "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n",

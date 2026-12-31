@@ -1,3 +1,4 @@
+use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::request::HeaderEntries;
 use std::collections::BTreeMap;
 
@@ -96,13 +97,17 @@ pub(crate) fn standard_parameters(
     deployment: &Deployment,
     supported: &[&'static str],
 ) -> Result<StandardParameters, OperationError> {
-    let fields = body::chat_request_fields(request)?;
+    let mut fields = body::chat_request_fields(request)?;
+    let extra = fields.params.shift_remove("extra_body");
     let (policy, call_drop) = body::parameter_policy(&fields.params, deployment)?;
     let mapping =
         body::listed_parameters(&fields.params, supported, &deployment.model, deployment)?;
+    let mut provider_fields = overrides::provider_fields(extra, &policy)
+        .map_err(|source| OperationError::Parameters { source })?;
+    provider_fields.extend(mapping.provider_fields);
     Ok(StandardParameters {
         standard: body::convert(mapping.standard)?,
-        provider_fields: body::convert(mapping.provider_fields)?,
+        provider_fields: body::convert(provider_fields)?,
         allowed_openai_params: policy.allowed_openai_params,
         additional_drop_params: policy.additional_drop_params,
         call_drop,

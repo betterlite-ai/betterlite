@@ -6,6 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
 use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
@@ -140,6 +141,11 @@ pub(super) fn fill(
             .shift_remove("base_model")
             .filter(JsonValue::is_string);
         let provider = Provider::slug(deployment);
+        overrides::stage_openai(
+            kwargs,
+            provider,
+            &deployment.drop_policy.additional_drop_params,
+        );
         if (provider == "azure" || HostedPlatform::from_slug(provider).is_some())
             && let Some(base) = direct.or_else(|| match &deployment.base_model {
                 Some(Json::Text(name)) => Some(JsonValue::from(name.clone())),
