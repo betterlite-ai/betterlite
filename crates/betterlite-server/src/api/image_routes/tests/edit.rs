@@ -467,23 +467,27 @@ async fn edit_deployment_headers() {
     let reply = http_reply("200 OK", &json, OPENROUTER_REPLY);
     let serving = serve(reply, Duration::ZERO).unwrap();
     let base = format!("http://{}/api/v1", serving.address);
-    let headers = ", headers: {X-Source: primary, X-Title: original}, extra_headers: {X-Title: override, X-View: custom}";
+    let headers = ", headers: {X-Source: Primary, X-Title: Original}, extra_headers: {X-Title: Override, X-View: Custom}";
     let router = image_proxy(&base, (headers, "")).await;
     let answered = answer(router.oneshot(image_request(true, &[])).await.unwrap()).await;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     let sent = serving.finish().unwrap();
-    let head = sent.head.to_ascii_lowercase();
-    assert_eq!(head_value(&head, "x-source"), "primary");
-    assert_eq!(head_value(&head, "x-title"), "override");
-    assert_eq!(head_value(&head, "x-view"), "custom");
+    let values = sent
+        .head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(key, value)| (key.to_ascii_lowercase(), value.trim()))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(values["x-source"], "Primary");
+    assert_eq!(values["x-title"], "Override");
+    assert_eq!(values["x-view"], "Custom");
 }
 
 async fn fallback_proxy(base: &str) -> Router {
     let yaml = format!(
         r#"model_list:
   - model_name: openrouter-image
-    litellm_params: {{model: openrouter/google/primary, api_base: "{base}/primary", api_key: first}}
-    model_info: {{id: primary-id}}
+    litellm_params: {{model: openrouter/google/primary, api_base: "{base}/primary", api_key: first, "n": 2}}
   - model_name: alternate
     litellm_params: {{model: openrouter/google/alternate, api_base: "{base}/alternate", api_key: second, output_cost_per_image: 0.19}}
     model_info: {{id: alternate-id}}
@@ -522,6 +526,11 @@ async fn edit_fallback_after_503() {
     let sent = serving.finish().unwrap();
     assert_eq!(sent[0].line, "POST /primary/chat/completions HTTP/1.1");
     assert_eq!(sent[1].line, "POST /alternate/chat/completions HTTP/1.1");
+    let primary = serde_json::from_str::<JsonMap>(&sent[0].body).unwrap();
+    let alternate = serde_json::from_str::<JsonMap>(&sent[1].body).unwrap();
+    assert_eq!(primary["n"], 2);
+    assert!(!alternate.contains_key("n"));
+    assert_eq!(primary["messages"], alternate["messages"]);
     assert_public_image(&answered);
     let result = &answered.headers;
     assert_eq!(result["x-litellm-attempted-retries"], "0");
