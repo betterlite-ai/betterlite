@@ -93,10 +93,16 @@ fn assert_vault_seed(case: HttpCase) {
 }
 
 fn assert_mcp_auth_seed(case: HttpCase) {
-    assert_eq!(case.request.method, "POST");
-    assert_eq!(case.request.path, "/mcp/");
-    assert_eq!(case.compare.headers_present, ["www-authenticate"]);
     assert_eq!(case.upstream.len(), 1);
+    let steps = case.steps.unwrap();
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0].request.path, "/mcp/");
+    assert_eq!(steps[0].compare.headers_present, ["www-authenticate"]);
+    assert!(steps[2].compare.headers_present.is_empty());
+    assert_eq!(
+        steps[2].request.headers.get("x-litellm-api-key"),
+        Some(&String::from("sk-not-a-key"))
+    );
 }
 
 fn assert_banner_seed(case: HttpCase) {
