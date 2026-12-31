@@ -45,6 +45,14 @@ use tokio::sync::OnceCell;
 
 // Only transport calls turn these failures into MCP tool results. REST needs the original headers.
 pub(super) fn tool_failure(error: ExecutionError<RestAccessError>) -> GatewayError {
+    if let ExecutionError::Internal { source, .. } = &error
+        && let Some(details) = missing_env(source)
+    {
+        return GatewayError::Other {
+            error_type: "MCPMissingUserEnvVarsError".to_owned(),
+            message: details.to_string(),
+        };
+    }
     let response = match error {
         ExecutionError::Http { response, .. } => response,
         ExecutionError::PreCheck(_) => {
@@ -62,16 +70,8 @@ pub(super) fn tool_failure(error: ExecutionError<RestAccessError>) -> GatewayErr
         ExecutionError::Access(access @ RestAccessError::Http { status, .. }) => {
             return http_failure(status, ToolCallFailure::from_access(access));
         }
-        ExecutionError::Internal { ref source, .. } => {
-            let Some(details) = missing_env(source) else {
-                return GatewayError::from(error);
-            };
-            return GatewayError::Other {
-                error_type: "MCPMissingUserEnvVarsError".to_owned(),
-                message: details.to_string(),
-            };
-        }
-        ExecutionError::UpstreamAuth(_)
+        ExecutionError::Internal { .. }
+        | ExecutionError::UpstreamAuth(_)
         | ExecutionError::Access(RestAccessError::Port(_))
         | ExecutionError::Cancelled
         | ExecutionError::Log(_) => return GatewayError::from(error),

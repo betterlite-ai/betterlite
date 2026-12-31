@@ -48,8 +48,8 @@ impl McpPathLookups for Ports {
         toolset_by_name_cached(&cache, &rows, name).await
     }
 
-    async fn servers_from_access_groups(&self, groups: &[String]) -> Vec<String> {
-        self.group_members(groups).await
+    async fn servers_from_access_groups(&self, access_groups: &[String]) -> Vec<String> {
+        self.group_members(access_groups).await
     }
 
     async fn cached_access_group(&self, key: &str) -> Option<bool> {

@@ -7,6 +7,7 @@ use axum::{
     routing::post,
 };
 use betterlite_auth::auth_key_validation::constructed_identity;
+use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::capabilities::versions::{HANDSHAKE_VERSIONS, SpecVersion};
 use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
 use betterlite_server_mcp::mcp::auth_challenge::preemptive::PreemptiveInput;
@@ -30,6 +31,7 @@ use crate::app::mcp::{
 };
 use crate::app::tests::master_key_config;
 use crate::routes::tests::{empty_config, state_for, state_in};
+use crate::state::ServerState;
 
 #[tokio::test]
 async fn probe_preserves_challenge() {
@@ -67,8 +69,15 @@ async fn probe_preserves_challenge() {
         Some("Bearer realm=test")
     );
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn refused_probe_answers_ok() {
+    let state = state_for(&empty_config());
+    let ports = ProdPorts::new(&state, Arc::default());
     let refused = RefusedPort::bind().unwrap();
     let unavailable = format!("http://{}/mcp", refused.address);
+    let token = SecretString::from("Bearer test");
     let failed = ports
         .probe(&unavailable, &token, Duration::from_secs(5))
         .await;
@@ -200,28 +209,24 @@ async fn invalid_version(#[case] invalid: &str) {
     assert!(ports.configured_versions().is_empty());
 }
 
-#[tokio::test]
-async fn challenge_ports() {
-    let state = state_for(&master_key_config());
-    let app = mount_public(Router::new(), &state);
-    let ports = ProdPorts::new(&state, Arc::clone(&McpState::shared(&state).backend));
-    install(&state).await;
+async fn discover(state: &ServerState, ports: &ProdPorts) -> MCPServer {
+    install(state).await;
     let server = ports
         .server_by_name("test_srv", None)
         .await
         .unwrap()
         .unwrap();
-    let discovered = ports.ensure_discovered(server).await.unwrap();
-    assert_eq!(discovered.fields.server_id, "inventory");
-    assert!(!ports.has_user_oauth_token(&discovered, None).await.unwrap());
-    let headers = HeaderMap::new();
-    let input = PreemptiveInput {
+    ports.ensure_discovered(server).await.unwrap()
+}
+
+fn preflight_input(headers: &HeaderMap) -> PreemptiveInput<'_> {
+    PreemptiveInput {
         view: RequestView {
             base_url: "https://gateway.example/gateway",
             route_path: "/mcp/test_srv",
             root_path: "",
             effective_root_path: "/gateway",
-            headers: &headers,
+            headers,
         },
         scope: RequestScope {
             auth: None,
@@ -232,7 +237,19 @@ async fn challenge_ports() {
         server_auth_headers: None,
         allowed_server_ids: None,
         raw_headers: None,
-    };
+    }
+}
+
+#[tokio::test]
+async fn challenge_ports() {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    let ports = ProdPorts::new(&state, Arc::clone(&McpState::shared(&state).backend));
+    let discovered = discover(&state, &ports).await;
+    assert_eq!(discovered.fields.server_id, "inventory");
+    assert!(!ports.has_user_oauth_token(&discovered, None).await.unwrap());
+    let headers = HeaderMap::new();
+    let input = preflight_input(&headers);
     ports
         .preflight_token_exchange(&discovered, &input)
         .await
@@ -244,6 +261,17 @@ async fn challenge_ports() {
     assert!(challenge.headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case("www-authenticate") && value.contains("resource_metadata")
     }));
+    drop(app);
+}
+
+#[tokio::test]
+async fn challenge_ports_without_backend() {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    let ports = ProdPorts::new(&state, Arc::clone(&McpState::shared(&state).backend));
+    let discovered = discover(&state, &ports).await;
+    let headers = HeaderMap::new();
+    let input = preflight_input(&headers);
     let warming = ports.cache_instructions(&discovered);
     drop(app);
     assert_eq!(warming.await.unwrap_err().status, 503);

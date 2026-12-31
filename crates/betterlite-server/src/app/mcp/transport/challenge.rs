@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{future::ready, sync::Arc, time::Duration};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -116,10 +116,14 @@ impl ChallengePorts for ProdPorts {
             .map_err(|error| McpHttpError::from(error.response()))
     }
 
-    async fn token_exchange_challenge(&self, server: &MCPServer, root_path: &str) -> McpHttpError {
-        McpHttpError::from(raise_token_exchange_challenge(
+    fn token_exchange_challenge(
+        &self,
+        server: &MCPServer,
+        root_path: &str,
+    ) -> impl Future<Output = McpHttpError> + Send {
+        ready(McpHttpError::from(raise_token_exchange_challenge(
             server, root_path, &self.root, None,
-        ))
+        )))
     }
 
     async fn allowed_servers(
@@ -170,12 +174,15 @@ impl ChallengePorts for ProdPorts {
         .await
     }
 
-    async fn merge_instructions(
+    fn merge_instructions(
         &self,
         allowed: &[MCPServer],
-    ) -> Result<Option<String>, McpHttpError> {
-        let health = &self.tools()?.mcp.core.health;
-        Ok(health.with_cached_instructions(|cached| merge_instructions(allowed, cached)))
+    ) -> impl Future<Output = Result<Option<String>, McpHttpError>> + Send {
+        let merged = self.tools().map(|tools| {
+            let health = &tools.mcp.core.health;
+            health.with_cached_instructions(|cached| merge_instructions(allowed, cached))
+        });
+        ready(merged)
     }
 
     async fn probe(
