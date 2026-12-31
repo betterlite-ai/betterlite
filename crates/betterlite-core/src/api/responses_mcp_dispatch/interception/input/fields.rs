@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
 
 use crate::api::response_id_traversal::response_id::transcode;
-use crate::api::responses_create::error::InterceptionError;
+use crate::api::responses_create::error::{InterceptionCause, InterceptionError};
 use crate::api::responses_create_http::config::Headers;
 use crate::api::responses_json::{decision_json, prompt_decision};
 use crate::api::responses_mcp_discovery::records::{
@@ -38,9 +38,11 @@ pub(super) fn auth(value: &JsonValue) -> Result<UserAPIKeyAuth, InterceptionErro
     let fields: BTreeMap<String, JsonData> =
         transcode(&decision_json(value)).map_err(|error| InterceptionError {
             message: error.to_string(),
+            source: Some(Box::new(InterceptionCause::from(error))),
         })?;
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).map_err(|error| InterceptionError {
         message: error.to_string(),
+        source: Some(Box::new(InterceptionCause::from(error))),
     })
 }
 
@@ -90,6 +92,7 @@ pub(super) fn secret_fields(
             .map(Some)
             .map_err(|error| InterceptionError {
                 message: error.to_string(),
+                source: Some(Box::new(InterceptionCause::from(error))),
             }),
     }
 }
@@ -111,6 +114,7 @@ where
             .map(Some)
             .map_err(|error| InterceptionError {
                 message: error.to_string(),
+                source: Some(Box::new(InterceptionCause::from(error))),
             }),
     }
 }

@@ -1,13 +1,14 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::ModelDeployment;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
 use betterlite_models::provider_defaults_a::policies::{ModelSets, ProviderPolicies};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
@@ -249,11 +250,82 @@ fn http_boundaries_url_boundary_tests_behavior(#[case] api_base: &str, #[case] e
     assert_eq!(boundary_observation(api_base), expected);
 }
 
+#[derive(Default)]
+struct Variables {
+    asked: Mutex<Vec<String>>,
+    values: BTreeMap<String, String>,
+}
+
+impl EnvironmentLookup for Variables {
+    fn lookup(&self, name: &str) -> Option<String> {
+        self.asked.lock().unwrap().push(name.to_owned());
+        self.values.get(name).cloned()
+    }
+}
+
+#[test]
+fn openai_chain_settings_stop_all_three_reads() {
+    let vars = Variables::default();
+    let mut settings = defaults();
+    settings.api_keys.insert(0, SecretString::from(""));
+    settings.api_keys.push(SecretString::from("later-key"));
+    let entry = "{model_name: g, litellm_params: {model: openai/m}}";
+    let resolved = resolved_with(entry, &settings, None, &vars);
+    assert_eq!(resolved.api_base, "http://settings/v2/");
+    assert_eq!(resolved.organization.as_deref(), Some("org-1"));
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "settings-key");
+    assert!(vars.asked.into_inner().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::row_key("openai/m, api_key: own",
+    &[("OPENAI_BASE_URL", ""), ("OPENAI_API_BASE", "https://second/v1")],
+    ("https://second/v1", Some("own"), None),
+    &["OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_ORGANIZATION"])]
+#[case::organization("openai/m, api_key: own, api_base: 'https://own/v1'",
+    &[("OPENAI_ORGANIZATION", "team")], ("https://own/v1", Some("own"), Some("team")),
+    &["OPENAI_ORGANIZATION"])]
+#[case::first_base("openai/m",
+    &[("OPENAI_BASE_URL", "https://first/v1"), ("OPENAI_API_KEY", "managed")],
+    ("https://first/v1", Some("managed"), None),
+    &["OPENAI_BASE_URL", "OPENAI_ORGANIZATION", "OPENAI_API_KEY"])]
+#[case::provider_defaults("litellm_proxy/m",
+    &[("LITELLM_PROXY_API_BASE", "https://proxy/v1"), ("LITELLM_PROXY_API_KEY", "proxy")],
+    ("https://proxy/v1", Some("proxy"), None),
+    &["LITELLM_PROXY_API_BASE", "LITELLM_PROXY_API_KEY", "OPENAI_ORGANIZATION"])]
+#[case::empty("openai/m",
+    &[("OPENAI_API_KEY", ""), ("OPENAI_ORGANIZATION", ""), ("OPENAI_API_BASE", "")],
+    ("https://api.openai.com/v1", None, None),
+    &["OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_ORGANIZATION", "OPENAI_API_KEY"])]
+#[case::explicit_endpoint("user-model, api_base: 'https://api.groq.com/openai/v1', api_key: own",
+    &[], ("https://api.groq.com/openai/v1", Some("own"), None), &[])]
+fn openai_chain_lookup_order(
+    #[case] params: &str,
+    #[case] values: &[(&str, &str)],
+    #[case] expected: (&str, Option<&str>, Option<&str>),
+    #[case] names: &[&str],
+) {
+    let vars = Variables {
+        asked: Mutex::default(),
+        values: values
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+    };
+    let entry = format!("{{model_name: g, litellm_params: {{model: {params}}}}}");
+    let resolved = resolved_with(&entry, &OpenAiDefaults::default(), None, &vars);
+    let key = resolved.api_key.as_ref().map(ExposeSecret::expose_secret);
+    let base = resolved.api_base.as_str();
+    let organization = resolved.organization.as_deref();
+    assert_eq!((base, key, organization), expected);
+    assert_eq!(vars.asked.into_inner().unwrap(), names);
+}
+
 fn resolved_with(
     entry: &str,
     defaults: &OpenAiDefaults,
     custom_llm_provider: Option<&str>,
-    environment: &BTreeMap<String, String>,
+    environment: &dyn EnvironmentLookup,
 ) -> ChatDeployment {
     let catalog = ModelCatalog::default();
     let names = BTreeSet::new();
@@ -532,64 +604,87 @@ fn merged_request_carries_the_deployment_oauth_flag(
     assert_eq!(written, expected);
 }
 
-// main.py dispatches on the renamed provider, so the stored model carries the slug get_llm_provider returned
-#[test]
-fn model_set_renames() {
-    let catalog = BundledCatalog::default().get();
-    let mut sets = ModelSets::default();
-    sets.add_known_models(&catalog);
+fn observe_model(
+    catalog: &ModelCatalog,
+    entry: &str,
+    custom: Option<&str>,
+    policies: &ProviderPolicies,
+) -> (String, String) {
     let names = BTreeSet::new();
     let environment = BTreeMap::new();
-    let observe = |entry: &str, custom: Option<&str>, policies: &ProviderPolicies| {
-        let context = ResolutionContext {
-            catalog: &catalog,
-            known_model_names: &names,
-            custom_providers: &names,
-            environment: &environment,
-            registry: JSONProviderRegistry::default(),
-            policies: policies.clone(),
-            globals: GlobalCredentials::default(),
-        };
-        let defaults = OpenAiDefaults::default();
-        let resolved =
-            ChatDeployment::resolve_with(&deployment(entry), &defaults, custom, &context).unwrap();
-        let Provider::Unsupported { model } = resolved.provider else {
-            panic!("{entry} has no OpenAI identity");
-        };
-        (model, resolved.api_base)
+    let context = ResolutionContext {
+        catalog,
+        known_model_names: &names,
+        custom_providers: &names,
+        environment: &environment,
+        registry: JSONProviderRegistry::default(),
+        policies: policies.clone(),
+        globals: GlobalCredentials::default(),
     };
-    let filled = ProviderPolicies::from(Arc::new(sets));
-    let empty = ProviderPolicies::default();
+    let defaults = OpenAiDefaults::default();
+    let resolved =
+        ChatDeployment::resolve_with(&deployment(entry), &defaults, custom, &context).unwrap();
+    let Provider::Unsupported { model } = resolved.provider else {
+        panic!("{entry} has no OpenAI identity");
+    };
+    (model, resolved.api_base)
+}
+
+fn check_azure_renames(
+    catalog: &ModelCatalog,
+    filled: &ProviderPolicies,
+    empty: &ProviderPolicies,
+) {
     let base = "https://res.openai.azure.com/";
     let azure_ai = format!(
         "{{model_name: g, litellm_params: {{model: azure_ai/gpt-4o, api_base: '{base}'}}}}"
     );
     let declared =
         format!("{{model_name: g, litellm_params: {{model: openai/gpt-4o, api_base: '{base}'}}}}");
-    let jamba = "{model_name: g, litellm_params: {model: ai21/jamba-1.5-mini}}";
-    let cohere = "{model_name: g, litellm_params: {model: cohere/command-r}}";
     assert_eq!(
-        observe(&azure_ai, None, &filled),
+        observe_model(catalog, &azure_ai, None, filled),
         ("azure/gpt-4o".to_owned(), base.to_owned())
     );
-    assert_eq!(observe(&azure_ai, None, &empty).0, "azure_ai/gpt-4o");
     assert_eq!(
-        observe(&declared, Some("azure_ai"), &filled).0,
+        observe_model(catalog, &azure_ai, None, empty).0,
+        "azure_ai/gpt-4o"
+    );
+    assert_eq!(
+        observe_model(catalog, &declared, Some("azure_ai"), filled).0,
         "azure/openai/gpt-4o"
     );
     assert_eq!(
-        observe(&declared, Some("azure_ai"), &empty).0,
+        observe_model(catalog, &declared, Some("azure_ai"), empty).0,
         "openai/gpt-4o"
     );
+}
+
+// main.py dispatches on the renamed provider, so the stored model carries the slug get_llm_provider returned
+#[test]
+fn model_set_renames() {
+    let catalog = BundledCatalog::default().get();
+    let mut sets = ModelSets::default();
+    sets.add_known_models(&catalog);
+    let filled = ProviderPolicies::from(Arc::new(sets));
+    let empty = ProviderPolicies::default();
+    check_azure_renames(&catalog, &filled, &empty);
+    let jamba = "{model_name: g, litellm_params: {model: ai21/jamba-1.5-mini}}";
+    let cohere = "{model_name: g, litellm_params: {model: cohere/command-r}}";
     let studio = "https://api.ai21.com/studio/v1".to_owned();
     assert_eq!(
-        observe(jamba, None, &filled),
+        observe_model(&catalog, jamba, None, &filled),
         ("ai21_chat/jamba-1.5-mini".to_owned(), studio)
     );
     assert_eq!(
-        observe(jamba, None, &empty),
+        observe_model(&catalog, jamba, None, &empty),
         ("ai21/jamba-1.5-mini".to_owned(), String::new())
     );
-    assert_eq!(observe(cohere, None, &filled).0, "cohere/command-r");
-    assert_eq!(observe(cohere, None, &empty).0, "cohere/command-r");
+    assert_eq!(
+        observe_model(&catalog, cohere, None, &filled).0,
+        "cohere/command-r"
+    );
+    assert_eq!(
+        observe_model(&catalog, cohere, None, &empty).0,
+        "cohere/command-r"
+    );
 }

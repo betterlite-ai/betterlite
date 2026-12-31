@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::extract::{MatchedPath, Request};
+use axum::extract::Request;
 use axum::response::Response;
 use betterlite_server_passthrough::passthrough_openai_routes::socket::SocketServePort;
 use betterlite_server_passthrough::passthrough_vertex_live::registration::{
@@ -11,8 +11,8 @@ use betterlite_server_passthrough::passthrough_vertex_live::registration::{
 use betterlite_server_passthrough::passthrough_vertex_live::{
     LiveFailurePort, LiveModelPort, VertexLiveDeps,
 };
-use tower::ServiceExt as _;
 
+use super::rerouted;
 use crate::app::pass_through::ports::live::{LiveFailureAdapter, LiveModelAdapter};
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::app::pass_through::routes::sockets::SocketPorts;
@@ -24,14 +24,8 @@ pub(super) struct LiveHttpAdapter {
 
 #[async_trait]
 impl LiveHttpPort for LiveHttpAdapter {
-    // the Vertex router matches the path again and sets its own MatchedPath, which axum wants absent before
-    async fn forward(&self, mut request: Request) -> Response {
-        request.extensions_mut().remove::<MatchedPath>();
-        self.vertex
-            .clone()
-            .oneshot(request)
-            .await
-            .unwrap_or_else(|never| match never {})
+    async fn forward(&self, request: Request) -> Response {
+        rerouted(self.vertex.clone(), request).await
     }
 }
 

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use betterlite_openai::embedding::EmbeddingInput;
-use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::gateway_provider_dispatch::call::EmbeddingCall;
@@ -9,7 +9,7 @@ use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
 use betterlite_provider::gateway_provider_dispatch::embedding::dispatch;
 use serde_json::json;
 
-use super::fixtures::{environment, section_settings};
+use super::fixtures::{environment, inputs};
 use super::input::{Case, PreResolved, as_object, pre_resolved};
 use super::input_failure;
 use super::wire::request_view;
@@ -37,7 +37,7 @@ fn request(case: &Case, pre: PreResolved) -> Result<EmbeddingCall, Box<HelperErr
 
 pub(super) fn run(case: &Case) -> HelperResult {
     let env = environment(case);
-    let settings = section_settings(case, &env);
+    let (runtime, secrets, settings) = inputs(case)?;
     let call = request(
         case,
         pre_resolved(
@@ -47,17 +47,20 @@ pub(super) fn run(case: &Case) -> HelperResult {
             &env,
         ),
     )?;
-    let resolved = dispatch(
-        case.provider.provider_id(),
-        &call,
-        DispatchSettings::from(&settings),
-    )
-    .ok_or_else(|| {
-        input_failure(format!(
-            "{} has no embedding arm of its own",
-            case.provider.slug()
+    let resolved = runtime
+        .block_on(dispatch(
+            case.provider.provider_id(),
+            &call,
+            DispatchSettings::from(&settings),
+            &secrets,
         ))
-    })?;
+        .ok_or_else(|| {
+            input_failure(format!(
+                "{} has no embedding arm of its own",
+                case.provider.slug()
+            ))
+        })?
+        .or_value_error()?;
     let base = resolved
         .api_base
         .as_deref()
