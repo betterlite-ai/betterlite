@@ -1,12 +1,16 @@
+use axum::Extension;
 use axum::http::header::AUTHORIZATION;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_openai::api::image_contracts::records::ImageParams;
 use rstest::rstest;
 
+use super::super::{edit::routed_field, read};
 use super::*;
 use crate::app::inference::chat_stream::tests::booted;
+use crate::routing::simple_shuffle::pick_deployment;
 
 #[tokio::test]
 async fn image_edit_form() {
@@ -696,6 +700,41 @@ const GEMINI_USAGE: &str =
     r#","usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}"#;
 const INPUT_RATE: &str = ", input_cost_per_token: 0.01";
 const OUTPUT_RATES: &str = ", output_cost_per_token: 0.02, output_cost_per_image_token: 0.02";
+
+#[rstest]
+#[case::prompt("prompt", true)]
+#[case::option("quality", true)]
+#[case::headers("extra_headers", true)]
+#[case::drop("additional_drop_params", true)]
+#[case::secret("api_key", false)]
+#[case::deployment("model_info", false)]
+fn edit_router_fields(#[case] key: &str, #[case] routed: bool) {
+    assert_eq!(routed_field(key), routed);
+}
+
+#[rstest]
+#[case::studio_edit(GEMINI_MODEL, true, Some("1024x1024"))]
+#[case::studio_generation(GEMINI_MODEL, false, None)]
+#[case::other_edit("openai/gpt-image-1", true, None)]
+#[tokio::test]
+async fn defaults_by_provider(#[case] model: &str, #[case] edit: bool, #[case] size: Option<&str>) {
+    let config = load(&format!(
+        r#"model_list:
+  - model_name: openrouter-image
+    litellm_params: {{model: {model}, api_base: "http://127.0.0.1:1", api_key: dummy, size: 1024x1024}}
+"#
+    ));
+    let calls = executor(&config);
+    let deployment = pick_deployment(&calls, "openrouter-image").unwrap();
+    let request = image_request(edit, &[]);
+    let incoming = read(None, Extension(TaskTracker::new()), request, 10_000)
+        .await
+        .unwrap();
+    let mut options = ImageParams::new();
+    incoming.apply_defaults(deployment, &mut options, edit);
+    let expected = size.map(|value| Json::Text(value.to_owned()));
+    assert_eq!(options.get("size"), expected.as_ref());
+}
 
 fn gemini_replies(usage: &str, price: Option<&str>) -> Vec<Vec<u8>> {
     let mut headers = vec![("content-type", "application/json")];
