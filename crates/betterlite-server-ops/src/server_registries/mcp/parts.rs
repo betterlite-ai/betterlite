@@ -9,6 +9,7 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_mcp::config_loader::config::McpServerConfig;
 use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::DiscoverySlots;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
@@ -18,6 +19,7 @@ use betterlite_mcp::openapi_tools::transport::ProxiedTransport;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::registry_reload::WarnedIds;
+use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::registry_reload::ports::SharedToolOwners;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
@@ -27,15 +29,16 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 // ast-grep-ignore: no-long-names
 use betterlite_server_management::sso_identity_bridge::provider::id_jag_assertion_capture_gap_at_startup as id_jag_gap;
 use betterlite_server_mcp::mcp::upstream_discovery::Lists;
+use indexmap::IndexMap;
 use tokio::sync::{OnceCell, RwLock as AsyncRwLock};
 use tokio_util::task::TaskTracker;
 
-use super::McpRegistryInputs;
 use super::error::McpRegistryError;
 use super::ports::{
     DatabaseSlot, DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, McpSlots,
     RegistryToolSink,
 };
+use super::{ConfigBatch, ConfigLoad, McpRegistry, McpRegistryInputs};
 use crate::cache_settings_read::route::stored_cipher;
 
 // RegistryMutator and ConfigLoader borrow these, so the registry owns them and lends them per call
@@ -136,6 +139,19 @@ where
         warned_capturing: WarnedIds::default(),
         id_jag_gap: id_jag_gap(&load_bridge_settings(inputs.environment)),
     }
+}
+
+pub(super) fn prepare_load<'load>(
+    live: &'load McpRegistry,
+    config: &IndexMap<String, McpServerConfig>,
+    aliases: Option<&IndexMap<String, String>>,
+) -> ConfigLoad<'load> {
+    let batch = Mutex::new(ConfigBatch {
+        origins: ConfigOrigin::from_config(config, aliases).into_iter(),
+        staged: None,
+        accepted: Vec::new(),
+    });
+    ConfigLoad { live, batch }
 }
 
 // DcrHydration owns its cipher, so it gets its own copy of the stored cipher settings

@@ -8,13 +8,19 @@ use betterlite_mcp::config_loader::error::ConfigError;
 use betterlite_mcp::discovery_slots::settings::ON_STARTUP_VARIABLE;
 use betterlite_mcp::server_utils::prefixes::compute_short_server_prefix;
 use futures_util::FutureExt as _;
+use rstest::rstest;
 
 use super::error::McpRegistryError;
 
-#[derive(Clone, Copy)]
+const SEARCH_SPEC: &str =
+    r#"{"paths":{"/tool":{"get":{"operationId":"read"},"post":{"operationId":"search"}}}}"#;
+
+#[derive(Clone, Copy, Debug)]
 enum Document {
     OpenApi,
+    Search,
     RefreshedSpec,
+    EmptyRefresh,
     OAuth,
 }
 
@@ -25,20 +31,39 @@ struct PendingDocument {
 }
 
 impl PendingDocument {
-    fn delayed_reply(&self, body: String, refresh: Option<&'static str>) -> MethodRouter {
+    fn delayed_reply(
+        &self,
+        body: String,
+        initial: Option<&'static str>,
+        refresh: Option<&'static str>,
+    ) -> MethodRouter {
         let started = Arc::clone(&self.started);
         let resume = Arc::clone(&self.resume);
         let requested = Arc::new(AtomicBool::new(false));
         get(move || async move {
-            if let Some(updated) = refresh
-                && requested.swap(true, Ordering::SeqCst)
-            {
-                return updated.to_owned();
+            let immediate = if requested.swap(true, Ordering::SeqCst) {
+                refresh
+            } else {
+                initial
+            };
+            if let Some(response) = immediate {
+                return response.to_owned();
             }
             started.notify_one();
             resume.notified().await;
             body
         })
+    }
+
+    fn spec_routes(
+        &mut self,
+        body: &str,
+        initial: Option<&'static str>,
+        refresh: Option<&'static str>,
+    ) -> Router {
+        let path = "/spec.json";
+        self.url.push_str(path);
+        Router::new().route(path, self.delayed_reply(body.to_owned(), initial, refresh))
     }
 
     fn oauth_routes(&self) -> Router {
@@ -49,13 +74,14 @@ impl PendingDocument {
         );
         Router::new()
             .route("/", get(|| async { "ok" }))
+            .route("/tool", get(|| async { "new" }))
             .route(
                 "/.well-known/oauth-protected-resource",
                 get(move || async move { resource }),
             )
             .route(
                 "/.well-known/oauth-authorization-server",
-                self.delayed_reply(endpoints, None),
+                self.delayed_reply(endpoints, None, None),
             )
     }
 }
@@ -67,15 +93,13 @@ async fn delayed_document(tasks: &mut JoinSet<()>, kind: Document) -> PendingDoc
         started: Arc::new(Notify::new()),
         resume: Arc::new(Notify::new()),
     };
+    let read = r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"#;
+    let write = r#"{"paths":{"/tool":{"get":{"operationId":"write"}}}}"#;
     let app = match kind {
-        Document::OpenApi | Document::RefreshedSpec => {
-            let path = "/spec.json";
-            pending.url.push_str(path);
-            let spec = r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"#;
-            let refresh = matches!(kind, Document::RefreshedSpec)
-                .then_some(r#"{"paths":{"/tool":{"get":{"operationId":"write"}}}}"#);
-            Router::new().route(path, pending.delayed_reply(spec.to_owned(), refresh))
-        }
+        Document::OpenApi => pending.spec_routes(read, None, None),
+        Document::Search => pending.spec_routes(SEARCH_SPEC, None, None),
+        Document::RefreshedSpec => pending.spec_routes(read, None, Some(write)),
+        Document::EmptyRefresh => pending.spec_routes(r#"{"paths":{}}"#, Some(read), None),
         Document::OAuth => pending.oauth_routes(),
     };
     tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -212,30 +236,27 @@ async fn newer_spec_at_same_url_wins() {
 
 #[tokio::test]
 async fn reversed_config_invalidations() {
-    let mut live = registry(&config());
-    live.parts.spec_fetcher.validation = false;
+    let live = startup_registry();
     let mut tasks = JoinSet::new();
     let dir = TempDir::new().unwrap();
     let path = operation_spec(&dir, "read").await;
     let (old, old_calls) = upstream(&mut tasks, "old").await;
-    let (new, _) = upstream(&mut tasks, "new").await;
     let first = docs_config("docs", &old, &path);
-    live.load_servers_from_config(&first, None).await.unwrap();
-    let revisions = &live.parts.sink.latest;
-    let previous = Arc::clone(&revisions.lock().unwrap()["id"]);
-    let pending = delayed_document(&mut tasks, Document::OpenApi).await;
-    let replacement = docs_config("docs", &new, &pending.url);
+    let provider = delayed_document(&mut tasks, Document::OAuth).await;
+    let replacement = oauth_config(&provider.url, &path);
     let reversed = async {
-        pending.started.notified().await;
-        // The last invalidation can precede the other load's registry write.
-        revisions.lock().unwrap().insert("id".to_owned(), previous);
-        pending.resume.notify_one();
+        provider.started.notified().await;
+        // The second load installs first because the first is still discovering endpoints.
+        live.load_servers_from_config(&first, None).await.unwrap();
+        assert_eq!(registered_urls(&live).await, [Some(old)]);
+        assert_routes(&live, "id", "docs", "read").await;
+        provider.resume.notify_one();
     };
     run_overlapping(&live, &replacement, reversed)
         .await
         .unwrap();
-    assert_eq!(registered_urls(&live).await, [Some(new)]);
-    let current = Arc::clone(&revisions.lock().unwrap()["id"]);
+    assert_eq!(registered_urls(&live).await, [Some(provider.url)]);
+    let current = Arc::clone(&live.parts.sink.latest.lock().unwrap()["id"]);
     let registered = snapshot(&live).await;
     assert!(current.installed(&registered, "id").is_some());
     assert_routes(&live, "id", "docs", "read").await;
@@ -565,6 +586,13 @@ async fn load_discovery_claim(live: &McpRegistry, servers: &JsonValue) {
     assert_eq!(live.owners.read().unwrap().mapping["foo-read"], "archive");
 }
 
+fn archive_and_docs(writer: &str, archive_spec: &str, docs_spec: &str) -> JsonValue {
+    serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"writer","transport":"http","url":"{writer}","spec_path":"{archive_spec}"}},
+        "docs":{{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":"{docs_spec}"}}
+    }}"#)).unwrap()
+}
+
 #[tokio::test]
 async fn ready_spec_precedes_next_fetch() {
     let mut live = registry(&config());
@@ -574,11 +602,7 @@ async fn ready_spec_precedes_next_fetch() {
     let pending = delayed_document(&mut tasks, Document::OpenApi).await;
     let (writer, _) = upstream(&mut tasks, "writer").await;
     let write = operation_spec(&dir, "write").await;
-    let spec = &pending.url;
-    let servers = serde_json::from_str(&format!(r#"{{
-        "archive":{{"server_id":"writer","transport":"http","url":"{writer}","spec_path":"{write}"}},
-        "docs":{{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":"{spec}"}}
-    }}"#)).unwrap();
+    let servers = archive_and_docs(&writer, &write, &pending.url);
     let dispatch = async {
         pending.started.notified().await;
         assert_routes(&live, "writer", "archive", "write").await;
@@ -591,64 +615,29 @@ async fn ready_spec_precedes_next_fetch() {
     tasks.shutdown().await;
 }
 
+#[rstest]
+#[case::new_operation(Document::OpenApi)]
+#[case::empty_refresh(Document::EmptyRefresh)]
 #[tokio::test]
-async fn queued_writer_keeps_ready_spec() {
+async fn queued_writer_keeps_ready_spec(#[case] kind: Document) {
     let mut live = registry(&config());
     live.parts.spec_fetcher.validation = false;
     let mut tasks = JoinSet::new();
-    let first = delayed_document(&mut tasks, Document::OpenApi).await;
+    let empty = matches!(kind, Document::EmptyRefresh);
+    let first = delayed_document(&mut tasks, kind).await;
     let second = delayed_document(&mut tasks, Document::OpenApi).await;
     let (writer, _) = upstream(&mut tasks, "writer").await;
-    let (archive, docs) = (&first.url, &second.url);
-    let servers = serde_json::from_str(&format!(r#"{{
-        "archive":{{"server_id":"writer","transport":"http","url":"{writer}","spec_path":"{archive}"}},
-        "docs":{{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":"{docs}"}}
-    }}"#)).unwrap();
-    let contention = publish_with_writer(&live, &servers, &first, &second);
+    let servers = archive_and_docs(&writer, &first.url, &second.url);
+    if empty {
+        let archive = servers.get("archive").unwrap();
+        let initial = serde_json::to_value(BTreeMap::from([("archive", archive)])).unwrap();
+        live.load_servers_from_config(&initial, None).await.unwrap();
+        assert_routes(&live, "writer", "archive", "read").await;
+    }
+    let contention = publish_with_writer(&live, &servers, &first, &second, empty);
     timeout(Duration::from_secs(10), contention).await.unwrap();
     assert_routes(&live, "reader", "docs", "read").await;
     tasks.shutdown().await;
-}
-
-async fn publish_with_writer(
-    live: &McpRegistry,
-    servers: &JsonValue,
-    first: &PendingDocument,
-    second: &PendingDocument,
-) {
-    let mut load = Box::pin(live.load_servers_from_config(servers, None));
-    let mut started = Box::pin(first.started.notified());
-    poll_fn(|context| {
-        assert!(load.as_mut().poll(context).is_pending());
-        started.as_mut().poll(context)
-    })
-    .await;
-    first.resume.notify_one();
-    let mut admin = Box::pin(live.servers.write());
-    poll_fn(|context| {
-        let reading = live.servers.try_read().unwrap();
-        assert!(load.as_mut().poll(context).is_pending());
-        // Tokio refuses new readers only once the docs writer is queued.
-        if live.servers.try_read().is_ok() {
-            return Poll::Pending;
-        }
-        assert!(admin.as_mut().poll(context).is_pending());
-        drop(reading);
-        Poll::Ready(())
-    })
-    .await;
-    let inspect = async {
-        let held = admin.await;
-        assert!(held.is_config_declared_server("reader"));
-        assert!(live.tools.get_tool("archive-read").is_some());
-        drop(held);
-        second.started.notified().await;
-        assert_routes(live, "writer", "archive", "read").await;
-        assert_eq!(invoke(live, "archive-read").await, "writer");
-        second.resume.notify_one();
-    };
-    let (result, ()) = tokio::join!(load, inspect);
-    result.unwrap();
 }
 
 #[tokio::test]
@@ -745,15 +734,7 @@ async fn database_row_keeps_discovery() {
 
 #[tokio::test]
 async fn startup_fetch_keeps_database_row() {
-    let environment = BTreeMap::from([(ON_STARTUP_VARIABLE.to_owned(), "true".to_owned())]);
-    let live = McpRegistry::new(McpRegistryInputs {
-        config: &config(),
-        db: None,
-        http: client(),
-        environment: &environment,
-        tasks: TaskTracker::new(),
-    })
-    .unwrap();
+    let live = startup_registry();
     let mut tasks = JoinSet::new();
     let provider = delayed_document(&mut tasks, Document::OAuth).await;
     let servers = oauth_config(&provider.url, "");
