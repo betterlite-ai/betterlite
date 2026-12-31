@@ -336,6 +336,18 @@ async fn startup_pattern_resolves_again_only_for_azure_ai_and_ai21() {
     assert_eq!(renamed, Provider::Unsupported { model: chat });
 }
 
+// A pattern call that names the row's own provider resolves to the same adapter, so the startup row and its limits serve it.
+#[tokio::test]
+async fn startup_pattern_keeps_its_row_for_its_own_provider() {
+    let source = "model_list:
+  - model_name: 'openai/*'
+    model_info: {id: pinned}
+    litellm_params: {model: 'openai/*', custom_llm_provider: openai, api_key: trusted, rpm: 7}";
+    let state = state_from(source, &BTreeMap::new());
+    let request = attempt(r#","model_info":{"id":"pinned"},"custom_llm_provider":"openai""#);
+    assert_eq!(target(&state).picker.pick(&request).unwrap().rpm, 7);
+}
+
 fn pattern_pick(provider: &str, requested: &str) -> Provider {
     let source = format!(
         "model_list:
