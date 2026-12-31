@@ -37,12 +37,15 @@ where
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
         let (mut response, wire) =
             follow(self.transport, request, self.transport.body_limit(), None).await?;
-        if !(200..300).contains(&response.status) {
+        if response.status == 200 {
+            return Ok(response);
+        }
+        if (201..300).contains(&response.status) {
+            response.body = masked_content(&response.body);
+        } else {
             let _first = self
                 .failure
                 .set(provider_error(&response, ResponseOrigin::Vertex, wire));
-        } else if response.status != 200 {
-            response.body = masked_content(&response.body);
         }
         Ok(response)
     }

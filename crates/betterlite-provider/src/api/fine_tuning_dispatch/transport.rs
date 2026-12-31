@@ -114,12 +114,15 @@ fn redirect(
 }
 
 // ProxiedClient::send_following returns the final URL but loses whether a redirect changed POST to GET.
-pub(super) async fn follow<Client: HopClient>(
+pub(super) async fn follow<Client>(
     client: &Client,
     mut request: OutboundRequest,
     limit: usize,
     mut cookies: Option<RedirectCookies>,
-) -> Result<(UpstreamResponse, WireResponse), TransportError> {
+) -> Result<(UpstreamResponse, WireResponse), TransportError>
+where
+    Client: HopClient,
+{
     merge_query(&mut request.url, &request.query);
     request.query.clear();
     let mut current =

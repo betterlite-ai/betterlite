@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::str::from_utf8;
 
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_http::proxy::limits::body_text::{decode_value, header_encoding};
+use betterlite_http::proxy::limits::body_text::{HeaderEncoding, decode_value, header_encoding};
 use betterlite_http::proxy::outbound::{OutboundRequest, merge_query};
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_models::decisions::Json;
@@ -151,10 +151,22 @@ fn masked_json(mut rest: &str, classifier: &SensitiveDataMasker) -> Option<Vec<u
 
 #[must_use]
 pub fn masked_content(bytes: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(bytes);
+    if let Ok(text) = from_utf8(bytes) {
+        return masked_text(text);
+    }
+    // Latin-1 maps bytes one to one for inspection only. Never return re-encoded binary data.
+    let latin = decode_value(bytes, HeaderEncoding::Latin1);
+    if masked_text(&latin) == latin.as_bytes() {
+        bytes.to_vec()
+    } else {
+        REDACTED.as_bytes().to_vec()
+    }
+}
+
+fn masked_text(text: &str) -> Vec<u8> {
     let classifier = credential_names();
-    if serde_json::from_str::<&RawValue>(&text).is_ok() {
-        return masked_json(&text, &classifier).unwrap_or_else(|| REDACTED.as_bytes().to_vec());
+    if serde_json::from_str::<&RawValue>(text).is_ok() {
+        return masked_json(text, &classifier).unwrap_or_else(|| REDACTED.as_bytes().to_vec());
     }
     let start = text
         .trim_start()
@@ -164,11 +176,7 @@ pub fn masked_content(bytes: &[u8]) -> Vec<u8> {
     if start.starts_with(['{', '[']) && start.contains('"') && start.contains(':') {
         return REDACTED.as_bytes().to_vec();
     }
-    let sanitized = mask_keys(&text, &classifier);
-    if sanitized == text.as_ref() {
-        return bytes.to_vec();
-    }
-    sanitized.into_bytes()
+    mask_keys(text, &classifier).into_bytes()
 }
 
 pub(super) fn response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {

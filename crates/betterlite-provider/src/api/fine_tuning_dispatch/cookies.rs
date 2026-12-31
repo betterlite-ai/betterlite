@@ -49,7 +49,9 @@ impl RedirectCookies {
                 groups
                     .get_mut(&cookie.domain)
                     .and_then(|group| group.shift_remove(&scope));
-            } else if allows_port(ports.as_deref(), url) {
+                continue;
+            }
+            if allows_port(ports.as_deref(), url) {
                 let secure = cookie.secure() == Some(true);
                 let stored = Stored {
                     pair: SecretString::from(cookie.stripped().to_string()),

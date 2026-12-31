@@ -309,10 +309,16 @@ async fn vertex_provider_error_preserves_status_body_and_headers(
     assert_eq!(status, expected);
     assert_eq!(wire.url, TUNING_URL);
     assert_eq!(wire.method, "POST");
-    assert_eq!(headers.get("set-cookie").unwrap(), "REDACTED");
-    assert_eq!(headers.get("x-debug").unwrap(), "one, two");
+    assert_eq!(
+        headers.get("set-cookie").map(String::as_str),
+        Some("REDACTED")
+    );
+    assert_eq!(headers.get("x-debug").map(String::as_str), Some("one, two"));
     assert_eq!(body, body_of(body_text.as_bytes()));
-    assert_eq!(headers.get("x-request-id").unwrap(), "vertex-42");
+    assert_eq!(
+        headers.get("x-request-id").map(String::as_str),
+        Some("vertex-42")
+    );
     upstream.finish().unwrap();
 }
 
@@ -405,11 +411,17 @@ fn vertex_headers_decode_all_values_and_mask_secrets(
     secret.set_sensitive(sensitive);
     raw.insert(name, secret);
     let headers = response_headers(&raw);
-    assert_eq!(headers.get(name).unwrap(), "REDACTED");
-    assert_eq!(headers.get("x-note").unwrap(), "\u{e9}, again");
+    assert_eq!(headers.get(name).map(String::as_str), Some("REDACTED"));
+    assert_eq!(
+        headers.get("x-note").map(String::as_str),
+        Some("\u{e9}, again")
+    );
     raw.append("x-note", HeaderValue::from_bytes(b"\xff").unwrap());
     let latin = response_headers(&raw);
-    assert_eq!(latin.get("x-note").unwrap(), "\u{c3}\u{a9}, again, \u{ff}");
+    assert_eq!(
+        latin.get("x-note").map(String::as_str),
+        Some("\u{c3}\u{a9}, again, \u{ff}")
+    );
 }
 
 #[test]
@@ -480,6 +492,12 @@ fn vertex_wire_request_omits_userinfo_fragment_and_sensitive_query_values() {
 fn vertex_unmodified_error_content_keeps_binary_data() {
     let body = b"invalid byte: \xff";
     assert_eq!(masked_content(body).as_slice(), body);
+}
+
+#[test]
+fn vertex_invalid_utf8_cannot_hide_a_credential() {
+    let body = b"\xff?accessToken=private-value&retry=1";
+    assert_eq!(masked_content(body), b"REDACTED");
 }
 
 #[rstest]
@@ -699,7 +717,8 @@ fn vertex_replays_the_vertex_error_content_corpus() {
         .inspect(|path| {
             let input = fs::read(path).unwrap();
             let sanitized = masked_content(&input);
-            assert!(!String::from_utf8_lossy(&sanitized).contains("private-value"));
+            let marker = b"private-value";
+            assert!(!sanitized.windows(marker.len()).any(|part| part == marker));
         })
         .count();
     assert!(count >= 3_usize);
@@ -737,8 +756,8 @@ fn vertex_shared_error_capture_masks_signed_location_headers(#[case] name: &str)
         panic!("expected response headers on the provider error");
     };
     assert_eq!(
-        masked.get("location").unwrap(),
-        &format!("/errors?{name}=*****&next=1")
+        masked.get("location"),
+        Some(&format!("/errors?{name}=*****&next=1"))
     );
 }
 
