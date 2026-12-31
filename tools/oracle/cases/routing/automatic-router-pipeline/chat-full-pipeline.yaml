@@ -1,38 +1,33 @@
-# A chat call through the quality router answers its tier model, stamps one decision and forwards the marker's params.
-kind: helper
+# A chat call through the quality router stamps one decision and forwards the marker's params.
+kind: probe
 name: automatic-router-pipeline-chat-full-pipeline
-call:
-  b021:
-      model_list:
-        - model_name: plain
-          litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
-          model_info: {id: plain}
-        - model_name: smart
-          litellm_params:
-            model: auto_router/quality_router
-            aws_region_name: eu-west-1
-            quality_router_config:
-              available_models: [cheap, strong]
-              complexity_to_quality: {SIMPLE: 1, MEDIUM: 1, COMPLEX: 3, REASONING: 3}
-              default_model: strong
-          model_info: {id: quality}
-        - model_name: team-router
-          litellm_params:
-            model: auto_router/quality_router
-            quality_router_config: {available_models: [cheap], default_model: cheap}
-          model_info: {id: member, member_auto_router: true, team_id: team-a}
-        - model_name: cheap
-          litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
-          model_info:
-            id: cheap
-            litellm_routing_preferences: {quality_tier: 1}
-        - model_name: strong
-          litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
-          model_info:
-            id: strong
-            litellm_routing_preferences: {quality_tier: 3}
-      mode: sequential
-      turns:
-        - {"model": "smart", "request_kwargs": {"metadata": {}}, "messages": [{"role": "user", "content": "hi"}], "input": null}
-env: {}
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0, 0, 0, 0]
+    operation:
+      automatic_router_pipeline:
+        model_list:
+          - model_name: plain
+            litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+            model_info: {id: plain}
+          - model_name: smart
+            litellm_params:
+              model: auto_router/quality_router
+              aws_region_name: eu-west-1
+              quality_router_config:
+                available_models: [cheap, strong]
+                complexity_to_quality: {SIMPLE: 1, MEDIUM: 1, COMPLEX: 3, REASONING: 3}
+                default_model: strong
+            model_info: {id: quality}
+          - model_name: cheap
+            litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+            model_info:
+              id: cheap
+              litellm_routing_preferences: {quality_tier: 1}
+          - model_name: strong
+            litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+            model_info:
+              id: strong
+              litellm_routing_preferences: {quality_tier: 3}
+        turn: {"model": "smart", "request_kwargs": {"metadata": {}}, "messages": [{"role": "user", "content": "hi"}], "input": null}
 compare: {ignore: []}

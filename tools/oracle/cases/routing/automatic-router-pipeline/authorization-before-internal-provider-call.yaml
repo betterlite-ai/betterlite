@@ -1,38 +1,40 @@
-# A member router refuses an anonymous caller with 403 before its strategy runs or stamps anything.
+# A member marker denies an anonymous caller before the classifier. Its public sibling makes the control call.
 kind: helper
 name: automatic-router-pipeline-authorization-before-internal-provider-call
 call:
   b021:
-      model_list:
-        - model_name: plain
-          litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
-          model_info: {id: plain}
-        - model_name: smart
-          litellm_params:
-            model: auto_router/quality_router
-            aws_region_name: eu-west-1
-            quality_router_config:
-              available_models: [cheap, strong]
-              complexity_to_quality: {SIMPLE: 1, MEDIUM: 1, COMPLEX: 3, REASONING: 3}
-              default_model: strong
-          model_info: {id: quality}
-        - model_name: team-router
-          litellm_params:
-            model: auto_router/quality_router
-            quality_router_config: {available_models: [cheap], default_model: cheap}
-          model_info: {id: member, member_auto_router: true, team_id: team-a}
-        - model_name: cheap
-          litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
-          model_info:
-            id: cheap
-            litellm_routing_preferences: {quality_tier: 1}
-        - model_name: strong
-          litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
-          model_info:
-            id: strong
-            litellm_routing_preferences: {quality_tier: 3}
-      mode: sequential
-      turns:
-        - {"model": "team-router", "request_kwargs": {"metadata": {}}, "messages": [{"role": "user", "content": "hi"}], "input": null}
+    surface: chat
+    model_list:
+      - model_name: smart
+        model_info: {id: smart}
+        litellm_params:
+          model: auto_router/complexity_router
+          complexity_router_config:
+            tiers: {SIMPLE: fast, MEDIUM: strong}
+            classifier_type: llm
+            classifier_llm_config: {model: judge, timeout_ms: 10000}
+            session_affinity: true
+      - model_name: member
+        model_info: {id: member, member_auto_router: true, team_id: team-a}
+        litellm_params:
+          model: auto_router/complexity_router
+          complexity_router_config:
+            tiers: {SIMPLE: fast, MEDIUM: strong}
+            classifier_type: llm
+            classifier_llm_config: {model: judge, timeout_ms: 10000}
+            session_affinity: true
+      - model_name: fast
+        model_info: {id: fast}
+        litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+      - model_name: strong
+        model_info: {id: strong}
+        litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+      - model_name: judge
+        model_info: {id: judge}
+        litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+    mode: sequential
+    turns:
+      - {"model": "member", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "Refused."}], "input": null}
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}, "proxy_server_request": {"body": {"model": "smart", "messages": [{"role": "user", "content": "Allowed."}]}}}, "messages": [{"role": "user", "content": "Allowed."}], "input": null}
 env: {}
 compare: {ignore: []}

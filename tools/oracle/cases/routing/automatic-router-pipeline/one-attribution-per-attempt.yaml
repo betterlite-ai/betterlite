@@ -3,6 +3,7 @@ kind: helper
 name: automatic-router-pipeline-one-attribution-per-attempt
 call:
   b021:
+      surface: chat
       model_list:
         - model_name: plain
           litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
@@ -16,11 +17,6 @@ call:
               complexity_to_quality: {SIMPLE: 1, MEDIUM: 1, COMPLEX: 3, REASONING: 3}
               default_model: strong
           model_info: {id: quality}
-        - model_name: team-router
-          litellm_params:
-            model: auto_router/quality_router
-            quality_router_config: {available_models: [cheap], default_model: cheap}
-          model_info: {id: member, member_auto_router: true, team_id: team-a}
         - model_name: cheap
           litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
           model_info:

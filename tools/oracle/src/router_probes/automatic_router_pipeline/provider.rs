@@ -1,0 +1,55 @@
+use std::future::pending;
+use std::sync::{Mutex, PoisonError};
+
+use async_trait::async_trait;
+use betterlite_models::decisions::Json;
+use betterlite_router::llm_classifier::call::{
+    ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
+};
+use betterlite_router::router_predicates::JsonMap;
+use serde::Serialize;
+use tokio::sync::Notify;
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct Recorded {
+    model: String,
+    metadata: JsonMap,
+    proxy_server_request: Json,
+    turn_off_message_logging: Option<bool>,
+    session: JsonMap,
+}
+
+#[derive(Default)]
+pub(super) struct Provider {
+    pub(super) sent: Mutex<Vec<Recorded>>,
+    pub(super) cancel: bool,
+    pub(super) started: Notify,
+}
+
+#[async_trait]
+impl ClassifierCompletion for Provider {
+    async fn complete(
+        &self,
+        call: &ClassifierCall,
+    ) -> Result<ClassifierReply, ClassifierCallError> {
+        let first = {
+            let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+            sent.push(Recorded {
+                model: call.model.clone(),
+                metadata: call.metadata.clone(),
+                proxy_server_request: call.proxy_server_request.clone(),
+                turn_off_message_logging: call.turn_off_message_logging,
+                session: call.session.clone(),
+            });
+            sent.len() == 1
+        };
+        if first && self.cancel {
+            self.started.notify_one();
+            return pending().await;
+        }
+        Ok(ClassifierReply {
+            content: r#"{"tier":"SIMPLE"}"#.to_owned(),
+            cost: None,
+        })
+    }
+}

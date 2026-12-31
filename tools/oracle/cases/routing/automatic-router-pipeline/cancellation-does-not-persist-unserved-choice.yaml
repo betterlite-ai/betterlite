@@ -1,39 +1,32 @@
-# A turn dropped before it runs leaves its request untouched, and the next turn of the session routes fresh.
+# Cancel inside the first classifier call. The retry must reach the judge and the third request must reuse its pin.
 kind: helper
 name: automatic-router-pipeline-cancellation-does-not-persist-unserved-choice
 call:
   b021:
-      model_list:
-        - model_name: plain
-          litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
-          model_info: {id: plain}
-        - model_name: smart
-          litellm_params:
-            model: auto_router/quality_router
-            aws_region_name: eu-west-1
-            quality_router_config:
-              available_models: [cheap, strong]
-              complexity_to_quality: {SIMPLE: 1, MEDIUM: 1, COMPLEX: 3, REASONING: 3}
-              default_model: strong
-          model_info: {id: quality}
-        - model_name: team-router
-          litellm_params:
-            model: auto_router/quality_router
-            quality_router_config: {available_models: [cheap], default_model: cheap}
-          model_info: {id: member, member_auto_router: true, team_id: team-a}
-        - model_name: cheap
-          litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
-          model_info:
-            id: cheap
-            litellm_routing_preferences: {quality_tier: 1}
-        - model_name: strong
-          litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
-          model_info:
-            id: strong
-            litellm_routing_preferences: {quality_tier: 3}
-      mode: cancel_first
-      turns:
-        - {"model": "smart", "request_kwargs": {"metadata": {"litellm_session_id": "session-2"}}, "messages": [{"role": "user", "content": "Design a fault tolerant distributed consensus protocol, prove its safety step by step, then implement it in Rust with tests and benchmarks."}], "input": null}
-        - {"model": "smart", "request_kwargs": {"metadata": {"litellm_session_id": "session-2"}}, "messages": [{"role": "user", "content": "hi"}], "input": null}
+    surface: chat
+    model_list:
+      - model_name: smart
+        model_info: {id: smart}
+        litellm_params:
+          model: auto_router/complexity_router
+          complexity_router_config:
+            tiers: {SIMPLE: fast, MEDIUM: strong}
+            classifier_type: llm
+            classifier_llm_config: {model: judge, timeout_ms: 10000}
+            session_affinity: true
+      - model_name: fast
+        model_info: {id: fast}
+        litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+      - model_name: strong
+        model_info: {id: strong}
+        litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+      - model_name: judge
+        model_info: {id: judge}
+        litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+    mode: cancel_first
+    turns:
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "First attempt."}], "input": null}
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "Retry."}], "input": null}
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "Replay."}], "input": null}
 env: {}
 compare: {ignore: []}
