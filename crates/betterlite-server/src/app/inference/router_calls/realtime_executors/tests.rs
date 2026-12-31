@@ -300,6 +300,35 @@ fn malformed_deployment_headers_name_the_field_without_exposing_values(#[case] r
     let message = GenericError::from(error).to_string();
     assert!(message.contains("extra_headers"));
     assert!(!message.contains("private-value"));
+    assert!(!message.contains("Authorization"));
+}
+
+#[rstest]
+#[case::missing_model(r#"{"api_key":"private-value"}"#, "model")]
+#[case::bad_timeout(r#"{"model":"voice","timeout":"private-value"}"#, "timeout")]
+#[test]
+fn realtime_deployment_errors_identify_the_invalid_field(#[case] raw: &str, #[case] field: &str) {
+    let fields: JsonObject = serde_json::from_str(raw).unwrap();
+    let Err(error) = Chosen::try_from(&fields) else {
+        panic!("invalid deployment was accepted");
+    };
+    let message = GenericError::from(error).to_string();
+    assert!(message.contains(field));
+    assert!(!message.contains("private-value"));
+}
+
+#[rstest]
+#[case::null("null", None)]
+#[case::empty("{}", Some(BTreeMap::new()))]
+#[test]
+fn realtime_deployment_headers_keep_null_and_empty_distinct(
+    #[case] raw: &str,
+    #[case] expected: Option<BTreeMap<String, String>>,
+) {
+    let encoded = format!(r#"{{"model":"voice","extra_headers":{raw}}}"#);
+    let fields: JsonObject = serde_json::from_str(&encoded).unwrap();
+    let chosen = Chosen::try_from(&fields).unwrap();
+    assert_eq!(chosen.extra_headers, expected);
 }
 
 #[tokio::test]
