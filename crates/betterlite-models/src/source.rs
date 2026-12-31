@@ -59,8 +59,10 @@ pub struct CatalogSnapshot {
 impl CatalogSnapshot {
     #[must_use]
     pub fn packaged() -> Arc<Self> {
-        let mut bundled = BundledCatalog::default();
-        Arc::new(Self::bundled(&mut bundled, CatalogProvenance::default()))
+        Arc::new(Self::bundled(
+            &mut BundledCatalog::default(),
+            CatalogProvenance::default(),
+        ))
     }
 
     // BundledCatalog::get turns an asset error into an empty catalog without a revision, so the raw map stays empty too

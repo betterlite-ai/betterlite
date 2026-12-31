@@ -226,10 +226,15 @@ async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut 
         },
         new_id: &|| (input.runtime.sources.clock.next_id)().to_string(),
     };
-    #[rustfmt::skip]
     let lookup = CatalogLookup(env.metadata.model_cost);
-    let mut sources = TransformSources { environment: env, catalogs, prompts: &prompts,
-        matrix: &matrix, lookup: &lookup, packaged: template.catalog };
+    let mut sources = TransformSources {
+        environment: env,
+        catalogs,
+        prompts: &prompts,
+        matrix: &matrix,
+        lookup: &lookup,
+        packaged: template.catalog,
+    };
     if input.call.tag == Tag::Mantle {
         return convert(
             request::transform_request(&template, &mut sources)
