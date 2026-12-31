@@ -190,71 +190,61 @@ async fn an_unrelated_write_forwards_the_reloaded_environment_header() {
     fixture.close_async().await.unwrap();
 }
 
-struct Stalled(Notify);
+const OIDC_ENDPOINT: &str = r#"{"path":"/slow","target":"http://127.0.0.1:9","headers":{"Authorization":"Bearer os.environ/oidc/google/relay"}}"#;
 
-impl OidcHttp for Stalled {
+enum OidcReply {
+    Token,
+    Stalled(Arc<Notify>),
+}
+
+impl OidcHttp for OidcReply {
     fn get(&self, request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
         Box::pin(async move {
-            self.0.notify_one();
-            sleep(request.timeouts.read.min(Duration::from_secs(8))).await;
-            Err(OidcHttpError::Request {
-                message: "deadline".to_owned(),
-            })
+            match self {
+                Self::Token => Ok(OidcResponse {
+                    status: 200,
+                    body: b"relay-token".to_vec(),
+                }),
+                Self::Stalled(started) => {
+                    started.notify_one();
+                    sleep(request.timeouts.read.min(Duration::from_secs(8))).await;
+                    Err(OidcHttpError::Request {
+                        message: "deadline".to_owned(),
+                    })
+                }
+            }
         })
     }
 }
 
-const STALLED: &str = r#"{"path":"/slow","target":"http://127.0.0.1:9","headers":{"Authorization":"Bearer os.environ/oidc/google/relay"}}"#;
-
-struct RelayToken;
-
-impl OidcHttp for RelayToken {
-    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-        Box::pin(async {
-            Ok(OidcResponse {
-                status: 200,
-                body: b"relay-token".to_vec(),
-            })
-        })
-    }
+fn oidc_writer(store: &Arc<PostgresStore>, reply: OidcReply) -> Writer {
+    let state = configured_state(store, |shared| {
+        let mut lookup = SecretLookup::environment_only();
+        lookup.oidc_http = Arc::new(reply);
+        shared.live_secrets.lookup = Arc::new(lookup);
+    });
+    Writer::new(state)
 }
 
 #[tokio::test]
 async fn a_completed_header_lookup_caches_its_token_for_later_writes() {
     let (fixture, store) = database().await;
-    let state = configured_state(&store, |shared| {
-        let mut lookup = SecretLookup::environment_only();
-        lookup.oidc_http = Arc::new(RelayToken);
-        shared.live_secrets.lookup = Arc::new(lookup);
-    });
-    let writer = Arc::new(Writer::new(Arc::clone(&state)));
+    let writer = Arc::new(oidc_writer(&store, OidcReply::Token));
     let response = routes(Arc::clone(&writer))
-        .oneshot(create_request(STALLED))
+        .oneshot(create_request(OIDC_ENDPOINT))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     drained(&writer).await;
-    let cache = &state.shared.live_secrets.lookup.oidc_cache;
+    let cache = &writer.state.shared.live_secrets.lookup.oidc_cache;
     assert!(cache.lock().unwrap().contains_key("oidc/google/relay"));
     fixture.close_async().await.unwrap();
-}
-
-fn stalled_writer(store: &Arc<PostgresStore>) -> (Arc<Writer>, Arc<Stalled>) {
-    let stalled = Arc::new(Stalled(Notify::new()));
-    let state = configured_state(store, |shared| {
-        let mut lookup = SecretLookup::environment_only();
-        lookup.oidc_http = Arc::<Stalled>::clone(&stalled);
-        shared.live_secrets.lookup = Arc::new(lookup);
-    });
-    let mut base = Writer::new(state);
-    base.lookup_wait = Duration::from_secs(2);
-    (Arc::new(base), stalled)
 }
 
 async fn stalled_body(client: &mut Client, publishing: bool) -> &'static str {
     if publishing {
         let seed = client.transaction().await.unwrap();
-        let entries = JsonValue::Array(vec![value(STALLED)]);
+        let entries = JsonValue::Array(vec![value(OIDC_ENDPOINT)]);
         let row = BTreeMap::from([(FIELD.to_owned(), entries)]);
         seed.write_values(Section::GeneralSettings, &row)
             .await
@@ -262,7 +252,7 @@ async fn stalled_body(client: &mut Client, publishing: bool) -> &'static str {
         seed.commit().await.unwrap();
         SECOND
     } else {
-        STALLED
+        OIDC_ENDPOINT
     }
 }
 
@@ -272,12 +262,15 @@ async fn stalled_body(client: &mut Client, publishing: bool) -> &'static str {
 #[tokio::test]
 async fn a_stalled_lookup_releases_the_row_and_drains_on_shutdown(#[case] publishing: bool) {
     let (fixture, store) = database().await;
-    let (writer, stalled) = stalled_writer(&store);
+    let started = Arc::new(Notify::new());
+    let mut base = oidc_writer(&store, OidcReply::Stalled(Arc::clone(&started)));
+    base.lookup_wait = Duration::from_secs(2);
+    let writer = Arc::new(base);
     let mut client = store.session().await.unwrap();
     let body = stalled_body(&mut client, publishing).await;
     let sent = routes(Arc::clone(&writer)).oneshot(create_request(body));
     assert!(sent.now_or_never().is_none());
-    timeout(Duration::from_secs(3), stalled.0.notified())
+    timeout(Duration::from_secs(3), started.notified())
         .await
         .unwrap();
     let tx = client.transaction().await.unwrap();
