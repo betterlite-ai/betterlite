@@ -8,18 +8,25 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::RouterCompletion;
 use chrono::NaiveDateTime;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde_json::Number;
 use tracing::Level;
 
 use super::provenance::named_request;
 use super::selection::assert_bedrock_stream;
+use super::target;
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::identity::{STARTUP_INDEX, attempt_calls};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::health_readiness::tests::support::capture_logs;
+use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_handoff};
+use crate::state::ServerState;
 
 const EVENTS: &str =
     "data: {\"choices\":[{\"delta\":{\"content\":\"bedrock-stream\"}}]}\n\ndata: [DONE]\n\n";
@@ -163,6 +170,62 @@ fn assert_row_private(texts: &[String], sent: &[Request], row: (&str, &str, &str
     );
 }
 
+// The stream handoff for one row, built from the router's own attempt calls: the merged kwargs carry the row's keys,
+// the client body does not, and only the provider deployment may hold them, as typed secrets.
+async fn assert_handoff_private(state: &ServerState, index: usize, row: (&str, &str, &str, &str)) {
+    let (group, access, secret, token) = row;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let mut kwargs = named_request(group);
+    kwargs.extend(catalog.models[index].litellm_params.clone());
+    kwargs.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(index)));
+    let startup = &state.executor.deployments[index];
+    let calls = attempt_calls(&target(state).picker, startup, &kwargs)
+        .await
+        .unwrap();
+    let mut deployment = startup.clone();
+    calls.apply_bedrock_key(&mut deployment);
+    let route = StreamRoute {
+        usage: StreamUsage::Chat,
+        runtimes: calls.runtimes(None),
+        aws_keys: calls.bedrock_keys.as_ref(),
+    };
+    let Ok(provider) = Provider::from_deployment(&deployment, route.runtimes.azure) else {
+        panic!("the row is a Bedrock deployment");
+    };
+    let body = br#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+    let (inputs, chat) = provider_handoff(
+        &deployment,
+        &ChatRequest::parse(body).unwrap(),
+        route,
+        &provider,
+    );
+    for name in [
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "aws_session_token",
+    ] {
+        assert!(!chat.passthrough.contains_key(name), "{name}");
+    }
+    let exposed = [serde_json::to_string(&chat).unwrap(), format!("{inputs:?}")];
+    for (_, any_access, any_secret, any_token) in ROWS {
+        for text in &exposed {
+            assert!(
+                !text.contains(any_access)
+                    && !text.contains(any_secret)
+                    && !text.contains(any_token),
+                "{text}"
+            );
+        }
+    }
+    let keys = inputs
+        .aws_environment
+        .and_then(|read| read.attempt_keys)
+        .unwrap();
+    assert_eq!(keys.access_key_id.unwrap().expose_secret(), access);
+    assert_eq!(keys.secret_access_key.unwrap().expose_secret(), secret);
+    assert_eq!(keys.session_token.unwrap().expose_secret(), token);
+}
+
 #[tokio::test]
 async fn signs_with_selected_row() {
     let answers = vec![reply("200 OK", &[("content-type", "text/event-stream")], EVENTS); 2];
@@ -252,4 +315,6 @@ async fn keeps_credentials_private() {
     let texts = exposed_texts(logged, logs.contents(), &sent);
     assert_row_private(&texts, &sent, first_row);
     assert_row_private(&texts, &sent, second_row);
+    assert_handoff_private(&state, 0, first_row).await;
+    assert_handoff_private(&state, 1, second_row).await;
 }

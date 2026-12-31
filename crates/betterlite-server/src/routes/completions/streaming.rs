@@ -25,6 +25,7 @@ use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as
 use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationRequest, OperationResult,
 };
+use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use futures_util::StreamExt as _;
@@ -77,6 +78,24 @@ fn attempt_environment(keys: Option<&AttemptKeys>) -> Option<AwsEnvironment> {
     })
 }
 
+// What a stream hands its provider: the call's deployment, which alone carries the attempt's keys, and the merged request
+pub(crate) fn provider_handoff(
+    deployment: &ChatDeployment,
+    request: &ChatRequest,
+    route: StreamRoute<'_>,
+    provider: &Provider,
+) -> (Deployment, ChatRequest) {
+    let mut inputs = route.runtimes.inputs(deployment);
+    inputs.aws_environment = attempt_environment(route.aws_keys);
+    let mut chat = merged_request(deployment, request);
+    // atext_completion names its route, which native Lemonade's text_completion flag reads
+    if matches!(route.usage, StreamUsage::Text) && matches!(provider, Provider::SelfHosted(_)) {
+        chat.passthrough
+            .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
+    }
+    (inputs, chat)
+}
+
 // The chat endpoint reached for a chat-catalog deployment; routes/chat.rs keeps its streaming module private
 pub(crate) async fn provider_stream(
     executor: &ChatExecutor,
@@ -85,9 +104,7 @@ pub(crate) async fn provider_stream(
     control: ControlOptions,
     route: StreamRoute<'_>,
 ) -> Result<(OperationResult, HeaderMap), CallError<ChatError>> {
-    let StreamRoute {
-        usage, runtimes, ..
-    } = route;
+    let runtimes = route.runtimes;
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
         Ok(provider) => provider,
         Err(missing) => {
@@ -95,14 +112,7 @@ pub(crate) async fn provider_stream(
             return answered.map(|(result, headers, _)| (result, headers));
         }
     };
-    let mut inputs = runtimes.inputs(deployment);
-    inputs.aws_environment = attempt_environment(route.aws_keys);
-    let mut chat = merged_request(deployment, request);
-    // atext_completion names its route, which native Lemonade's text_completion flag reads
-    if matches!(usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
-        chat.passthrough
-            .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
-    }
+    let (mut inputs, chat) = provider_handoff(deployment, request, route, &provider);
     #[rustfmt::skip] // one line for the fallback keeps this dispatch within clippy's line limit
     let operation = match vertex_operation(executor, deployment, &chat, inputs.model.clone()) {
         Some(vertex) => vertex,
