@@ -1,9 +1,10 @@
+use crate::operation::embedding::Transport;
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind,
 };
 use crate::prepared::body::chat_request_fields;
-use crate::prepared::body::headers::sources::{mark_sensitive, supplied_error};
+use crate::prepared::body::headers::sources::mark_sensitive;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -11,7 +12,6 @@ use crate::transform_retry::{TransformOnUnprocessable, send_with_retry};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
-use betterlite_openai::request::passthrough_headers;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
 use error::AzureProviderError;
@@ -84,21 +84,19 @@ impl Adapter for Azure {
     }
 }
 impl TransformOnUnprocessable for Azure {}
-// the live prepare of an embedding whose azure_ad_token travels beside the request, so no Debug type holds it
+// the live prepare of an embedding whose azure_ad_token and header maps travel beside the request, so no Debug type holds them
 pub async fn prepare_with_deployment(
     azure: &Azure,
     request: &OperationRequest,
     deployment: &Deployment,
-    token: Option<SecretString>,
+    transport: Transport,
 ) -> Result<PreparedRequest, OperationError> {
-    if let OperationRequest::Embedding(embedding) = request {
-        // the chat route's count and byte caps hold for the two maps Azure merges
-        passthrough_headers(&embedding.request.passthrough).map_err(supplied_error)?;
-    }
     let mut call = call_request(request, deployment)?;
     if let call::Request::Embedding(embedding) = &mut call {
         let given = &mut embedding.credentials;
-        given.azure_ad_token = given.azure_ad_token.take().or(token);
+        given.azure_ad_token = given.azure_ad_token.take().or(transport.token);
+        given.headers = given.headers.take().or(transport.headers);
+        given.extra_headers = given.extra_headers.take().or(transport.extra_headers);
     }
     let composition = azure.call_composition(&call).await?;
     let mut sent = prepared(&composition, call)?;

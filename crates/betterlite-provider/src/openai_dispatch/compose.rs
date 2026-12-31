@@ -216,9 +216,11 @@ pub(crate) fn embedding_prepared(
             fields.shift_remove("encoding_format");
         }
     }
-    // the SDK merges extra_body over the body it built, so its keys win over the typed ones
+    // the SDK merges extra_body over the body it built, so its keys win over the typed ones; utils.py's EXTRA_BODY_ROUTING_KEYS keep the selected model
     match fields.shift_remove("extra_body") {
-        Some(JsonValue::Object(extra)) => fields.extend(extra),
+        Some(JsonValue::Object(extra)) => {
+            fields.extend(extra.into_iter().filter(|(name, _value)| name != "model"));
+        }
         Some(other) => {
             fields.insert(String::from("extra_body"), other);
         }

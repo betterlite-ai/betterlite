@@ -92,33 +92,26 @@ fn row_options() -> RowOptions {
     }
 }
 
-// the server's order: the row under the call, the parameter check, then the live prepare with the token beside the request
-async fn deployed(
-    body: &str,
-    row: RowOptions,
-) -> (Result<PreparedRequest, OperationError>, String) {
+// the server's order: the row under the call, the parameter check, then the live prepare with the token and header maps beside the request
+async fn deployed_embedding(body: &str, row: RowOptions) -> (PreparedChat, String) {
     let adapter = Azure {
         composition: AdapterComposition(Arc::new(support::composition(&[]))),
     };
     let deployment = token_only_deployment();
     let given: EmbeddingRequest = serde_json::from_str(body).expect("an embedding request");
-    let (merged, token) = merged_request(&given, row).expect("the row merges");
+    let (merged, transport) = merged_request(&given, row).expect("the row merges");
     let checked = checked_request(&merged, "azure", &deployment).expect("the params pass");
+    let printed = format!("{merged:?} {checked:?}");
     let request = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: String::from("embed-up"),
         request: checked,
     }));
-    let printed = format!("{request:?}");
-    let prepared = prepare_with_deployment(&adapter, &request, &deployment, token).await;
-    (prepared, printed)
-}
-
-async fn deployed_embedding(body: &str, row: RowOptions) -> (PreparedChat, String) {
-    let (prepared, printed) = deployed(body, row).await;
+    let operation = format!("{request:?}");
+    let prepared = prepare_with_deployment(&adapter, &request, &deployment, transport).await;
     let Ok(PreparedRequest::Embedding(embedding)) = prepared else {
         panic!("the embedding prepares");
     };
-    (*embedding, printed)
+    (*embedding, format!("{printed} {operation}"))
 }
 
 fn sent_header<'chat>(chat: &'chat PreparedChat, name: &str) -> Option<&'chat str> {
@@ -155,7 +148,7 @@ async fn a_token_only_deployment_sends_its_token_version_and_both_header_maps() 
     assert!(!debug.contains("row-secret"), "{debug}");
     assert!(!printed.contains("deployment-token"), "{printed}");
     assert!(!printed.contains("row-secret"), "{printed}");
-    assert!(printed.contains(r#""extra_headers""#), "{printed}");
+    assert!(!printed.contains("x-row"), "{printed}");
 }
 
 // the router spreads the deployment's litellm_params first, so each argument the call sent replaces the deployment's
@@ -228,8 +221,7 @@ async fn an_extra_body_wins_over_typed_fields_and_cannot_move_the_destination() 
 #[rstest]
 #[case::count(1025, 1)]
 #[case::bytes(1, 0xF001)]
-#[tokio::test]
-async fn header_maps_over_the_chat_caps_are_refused(#[case] count: usize, #[case] width: usize) {
+fn header_maps_over_the_chat_caps_are_refused(#[case] count: usize, #[case] width: usize) {
     let value = "v".repeat(width);
     let entries: Vec<String> = (0..count)
         .map(|index| format!(r#""x-{index}":"{value}""#))
@@ -238,6 +230,9 @@ async fn header_maps_over_the_chat_caps_are_refused(#[case] count: usize, #[case
         r#"{{"input":"a","extra_headers":{{{}}}}}"#,
         entries.join(",")
     );
-    let (prepared, _) = deployed(&body, RowOptions::default()).await;
-    assert!(matches!(prepared, Err(OperationError::Parameters { .. })));
+    let given: EmbeddingRequest = serde_json::from_str(&body).expect("an embedding request");
+    let Err(refused) = merged_request(&given, RowOptions::default()) else {
+        panic!("a header map over the caps is refused");
+    };
+    assert!(matches!(refused, OperationError::Parameters { .. }));
 }

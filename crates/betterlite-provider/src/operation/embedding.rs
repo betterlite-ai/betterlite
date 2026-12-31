@@ -11,6 +11,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::request::passthrough_headers;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::de::Error as _;
@@ -18,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Error as JsonError;
 
 use super::OperationError;
+use crate::prepared::PreparedRequest;
+use crate::prepared::body::headers::{insert_headers, supplied_error};
 use crate::prepared::body::{convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
 
@@ -58,11 +61,30 @@ pub struct RowOptions {
     pub azure_ad_token: Option<SecretString>,
 }
 
-// The call's azure_ad_token leaves the request here, so no Debug print of the operation carries it.
+// The azure_ad_token and both header maps travel beside the request, so no Debug print of a request carries a credential.
+#[derive(Default)]
+pub struct Transport {
+    pub token: Option<SecretString>,
+    pub headers: Option<Headers>,
+    pub extra_headers: Option<Headers>,
+}
+
+impl Transport {
+    // main.py hands the OpenAI SDK the headers with extra_headers merged over them, which replace the SDK's own
+    pub fn apply(&self, mut prepared: PreparedRequest) -> Result<PreparedRequest, OperationError> {
+        if let PreparedRequest::Embedding(chat) = &mut prepared {
+            let mut merged = self.headers.clone().unwrap_or_default();
+            merged.extend(self.extra_headers.clone().unwrap_or_default());
+            insert_headers(&mut chat.http.headers, Some(&merged))?;
+        }
+        Ok(prepared)
+    }
+}
+
 pub fn merged_request(
     request: &EmbeddingRequest,
     row: RowOptions,
-) -> Result<(EmbeddingRequest, Option<SecretString>), OperationError> {
+) -> Result<(EmbeddingRequest, Transport), OperationError> {
     let spread = serde_json::to_value(&row).map_err(|source| OperationError::Encode { source })?;
     let mut merged = request.clone();
     let token = merged.passthrough.shift_remove("azure_ad_token");
@@ -80,21 +102,41 @@ pub fn merged_request(
             merged.passthrough.insert(name.clone(), value.clone());
         }
     }
-    Ok((merged, given.map(SecretString::from).or(row.azure_ad_token)))
+    // the chat route's count and byte caps hold for the two maps together
+    passthrough_headers(&merged.passthrough).map_err(supplied_error)?;
+    let mut maps = [None, None];
+    for (map, name) in maps.iter_mut().zip(["headers", "extra_headers"]) {
+        let single: IndexMap<String, _> = merged
+            .passthrough
+            .shift_remove_entry(name)
+            .into_iter()
+            .collect();
+        *map = passthrough_headers(&single).map_err(supplied_error)?;
+    }
+    let [headers, extra_headers] = maps;
+    let transport = Transport {
+        token: given.map(SecretString::from).or(row.azure_ad_token),
+        headers,
+        extra_headers,
+    };
+    Ok((merged, transport))
 }
 
 // The row's typed fields under the call's; a format text the typed field cannot hold, such as none, still reaches main.py's format resolution.
 fn fill_typed(merged: &mut EmbeddingRequest, row: &RowOptions) -> Result<(), OperationError> {
-    let sized = row.dimensions.map(|value| {
-        u32::try_from(value).map_err(|_error| OperationError::Parameters {
+    // router.py spreads the call over the row before anything reads it, so a row value the call replaced is never checked
+    if merged.dimensions.is_none()
+        && let Some(value) = row.dimensions
+    {
+        let sized = u32::try_from(value).map_err(|_error| OperationError::Parameters {
             source: ParameterError::Encode {
                 source: JsonError::custom(format!(
                     "model_list dimensions {value} is outside 0 to 4294967295"
                 )),
             },
-        })
-    });
-    merged.dimensions = merged.dimensions.or(sized.transpose()?);
+        })?;
+        merged.dimensions = Some(sized);
+    }
     merged.user = merged.user.take().or_else(|| row.user.clone());
     let typed = match row.encoding_format.as_deref() {
         Some("float") => Some(EncodingFormat::Float),
@@ -161,7 +203,37 @@ pub fn checked_request(
         supported: None,
     })
     .map_err(|error| params_error(error, &deployment.model))?;
-    sent_request(request, provider, returned)
+    let mut sent = sent_request(request, provider, returned)?;
+    if provider == "openai" {
+        configured_format(&mut sent, deployment)?;
+    }
+    Ok(sent)
+}
+
+// LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT as read at startup, which only main.py's OpenAI branch reads, after the request's own format
+fn configured_format(
+    sent: &mut EmbeddingRequest,
+    deployment: &Deployment,
+) -> Result<(), OperationError> {
+    let carried = sent
+        .passthrough
+        .get("encoding_format")
+        .and_then(|value| value.as_str())
+        .is_some_and(|text| !text.is_empty());
+    let configured = deployment
+        .regional
+        .as_deref()
+        .and_then(|runtime| runtime.hosted.embedding_format.as_deref());
+    if !carried
+        && sent.encoding_format.is_none()
+        && let Some(text) = configured
+    {
+        let wire =
+            serde_json::to_value(text).map_err(|source| OperationError::Encode { source })?;
+        sent.passthrough
+            .insert(String::from("encoding_format"), wire);
+    }
+    Ok(())
 }
 
 // The body takes the values the mapping returned; extra_body travels on for the SDK-style merge over the finished body.

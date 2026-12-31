@@ -211,9 +211,13 @@ fn bare() -> RowOptions {
     }
 }
 
+fn header_map(name: &str, value: &str) -> Option<Headers> {
+    Some(Headers::from([(name.to_owned(), value.to_owned())]))
+}
+
 #[test]
 fn the_row_fills_what_the_call_left_out() {
-    let (merged, token) =
+    let (merged, transport) =
         merged_request(&request(r#"{"input":"a","headers":null}"#), row()).unwrap();
     assert_eq!(merged.dimensions, Some(8));
     assert_eq!(merged.encoding_format, Some(EncodingFormat::Base64));
@@ -222,22 +226,78 @@ fn the_row_fills_what_the_call_left_out() {
         merged.passthrough.get("extra_body"),
         Some(&json!({"custom": 1}))
     );
-    assert!(merged.passthrough.contains_key("headers"));
-    assert!(merged.passthrough.contains_key("extra_headers"));
+    assert!(!merged.passthrough.contains_key("headers"));
+    assert!(!merged.passthrough.contains_key("extra_headers"));
+    assert_eq!(transport.headers, header_map("x-row", "1"));
+    assert_eq!(transport.extra_headers, header_map("x-extra", "1"));
     assert_eq!(
         merged.passthrough.get("api_version"),
         Some(&json!("2024-02-01"))
     );
     assert_eq!(
-        token.as_ref().map(ExposeSecret::expose_secret),
+        transport.token.as_ref().map(ExposeSecret::expose_secret),
         Some("row-token")
     );
+}
+
+// the header maps leave the request with the token, so neither the merged nor the checked request prints a credential
+#[test]
+fn no_request_debug_text_carries_a_deployment_or_caller_credential() {
+    let mut options = row();
+    options.extra_headers = header_map("x-api-key", "row-secret");
+    let body = r#"{"input":"a","headers":{"authorization":"Bearer caller-secret"}}"#;
+    let (merged, transport) = merged_request(&request(body), options).unwrap();
+    let checked = checked_request(&merged, "openai", &deployment(NEWER)).unwrap();
+    let printed = format!("{merged:?} {checked:?}");
+    assert!(!printed.contains("row-secret"), "{printed}");
+    assert!(!printed.contains("caller-secret"), "{printed}");
+    assert!(!printed.contains("row-token"), "{printed}");
+    assert_eq!(
+        transport.headers,
+        header_map("authorization", "Bearer caller-secret")
+    );
+    assert_eq!(
+        transport.extra_headers,
+        header_map("x-api-key", "row-secret")
+    );
+}
+
+// each map alone fits the caps; the row's extra entry pushes the merged map one entry or six bytes over
+#[rstest]
+#[case::count(1024, 1)]
+#[case::bytes(1, 0xEFFD)]
+fn header_maps_over_the_chat_caps_together_are_refused(#[case] count: usize, #[case] width: usize) {
+    let value = "v".repeat(width);
+    let entries: Vec<String> = (0..count)
+        .map(|index| format!(r#""x-{index}":"{value}""#))
+        .collect();
+    let body = format!(r#"{{"input":"a","headers":{{{}}}}}"#, entries.join(","));
+    let mut options = bare();
+    options.extra_headers = header_map("x-row", "1");
+    let Err(OperationError::Parameters {
+        source: ParameterError::Encode { .. },
+    }) = merged_request(&request(&body), options)
+    else {
+        panic!("header maps over the caps are refused");
+    };
+}
+
+#[test]
+fn header_maps_inside_the_caps_are_kept() {
+    let entries: Vec<String> = (0..1023)
+        .map(|index| format!(r#""x-{index}":"v""#))
+        .collect();
+    let body = format!(r#"{{"input":"a","headers":{{{}}}}}"#, entries.join(","));
+    let mut options = bare();
+    options.extra_headers = header_map("x-row", "1");
+    let (_merged, transport) = merged_request(&request(&body), options).unwrap();
+    assert_eq!(transport.headers.unwrap_or_default().len(), 1023);
 }
 
 #[test]
 fn the_calls_own_values_win_and_its_token_leaves_the_request() {
     let body = r#"{"input":"a","dimensions":4,"user":"call-user","extra_body":{"other":2},"encoding_format":"float","extra_headers":{"x-call":"2"},"api_version":"2025-01-01","azure_ad_token":"call-token"}"#;
-    let (merged, token) = merged_request(&request(body), row()).unwrap();
+    let (merged, transport) = merged_request(&request(body), row()).unwrap();
     assert_eq!(merged.dimensions, Some(4));
     assert_eq!(merged.user.as_deref(), Some("call-user"));
     assert_eq!(
@@ -245,9 +305,8 @@ fn the_calls_own_values_win_and_its_token_leaves_the_request() {
         Some(&json!({"other": 2}))
     );
     assert_eq!(merged.encoding_format, Some(EncodingFormat::Float));
-    let extra = merged.passthrough.get("extra_headers").unwrap();
-    assert_eq!(extra.get("x-call"), Some(&json!("2")));
-    assert_eq!(extra.get("x-extra"), None);
+    assert_eq!(transport.extra_headers, header_map("x-call", "2"));
+    assert_eq!(transport.headers, header_map("x-row", "1"));
     assert_eq!(
         merged.passthrough.get("api_version"),
         Some(&json!("2025-01-01"))
@@ -255,7 +314,7 @@ fn the_calls_own_values_win_and_its_token_leaves_the_request() {
     assert!(!merged.passthrough.contains_key("azure_ad_token"));
     assert!(!format!("{merged:?}").contains("call-token"));
     assert_eq!(
-        token.as_ref().map(ExposeSecret::expose_secret),
+        transport.token.as_ref().map(ExposeSecret::expose_secret),
         Some("call-token")
     );
 }
@@ -272,13 +331,13 @@ fn a_row_format_outside_float_and_base64_travels_as_text(
 ) {
     let mut options = bare();
     options.encoding_format = Some(format.to_owned());
-    let (merged, token) = merged_request(&request(r#"{"input":"a"}"#), options).unwrap();
+    let (merged, transport) = merged_request(&request(r#"{"input":"a"}"#), options).unwrap();
     assert_eq!(merged.encoding_format, None);
     assert_eq!(
         merged.passthrough.get("encoding_format"),
         Some(&json!(format))
     );
-    assert!(token.is_none());
+    assert!(transport.token.is_none());
     let sent = checked_request(&merged, provider, &deployment(NEWER)).unwrap();
     assert_eq!(sent.passthrough.contains_key("encoding_format"), kept);
 }
@@ -310,6 +369,15 @@ fn row_dimensions_outside_u32_fail_by_name(#[case] value: i64) {
     assert!(source.to_string().contains("dimensions"), "{source}");
 }
 
+// router.py spreads the call over the row first, so a row value the call replaced is never read
+#[test]
+fn a_calls_dimensions_replace_an_out_of_range_row_value() {
+    let mut options = bare();
+    options.dimensions = Some(-1);
+    let (merged, _) = merged_request(&request(r#"{"input":"a","dimensions":8}"#), options).unwrap();
+    assert_eq!(merged.dimensions, Some(8));
+}
+
 #[test]
 fn row_dimensions_at_the_u32_bounds_are_kept() {
     let mut options = bare();
@@ -320,9 +388,8 @@ fn row_dimensions_at_the_u32_bounds_are_kept() {
 
 #[test]
 fn a_token_that_is_not_text_is_refused() {
-    merged_request(
-        &request(r#"{"input":"a","azure_ad_token":1}"#),
-        RowOptions::default(),
-    )
-    .unwrap_err();
+    let given = request(r#"{"input":"a","azure_ad_token":1}"#);
+    let Err(_refused) = merged_request(&given, RowOptions::default()) else {
+        panic!("a token that is not text is refused");
+    };
 }

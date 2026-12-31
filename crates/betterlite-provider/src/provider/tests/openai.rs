@@ -21,8 +21,10 @@ use secrecy::SecretString;
 use tokio::runtime::Builder as RuntimeBuilder;
 use url::Url;
 
+use crate::compatible_providers::Compatible;
 use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::openai_dispatch::OpenAi;
+use crate::operation::embedding::checked_request;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult,
@@ -32,6 +34,7 @@ use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::{Adapter as _, Provider};
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use crate::xai_mistral::XaiMistral;
 
 const STREAM_GIVEN: &str = r#"{"model":"g","messages":[],"stream":true}"#;
 
@@ -334,17 +337,10 @@ fn regional_deployment(configured: Option<&str>) -> Deployment {
     entry
 }
 
-// carried is a row's format text the typed field cannot hold, which merged_request leaves in the passthrough
-fn gateway_embedding(
+fn prepared_embedding(
     entry: &Deployment,
-    body: &str,
-    carried: Option<&str>,
+    request: EmbeddingRequest,
 ) -> (HeaderMap, IndexMap<String, JsonValue>) {
-    let mut request: EmbeddingRequest = serde_json::from_str(body).expect("an embedding request");
-    if let Some(text) = carried {
-        let format = String::from("encoding_format");
-        request.passthrough.insert(format, serde_json::json!(text));
-    }
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: String::from("text-embedding-3-small"),
         request,
@@ -357,6 +353,33 @@ fn gateway_embedding(
     };
     let sent = serde_json::from_slice(&embedding.http.body).expect("body");
     (embedding.http.headers, sent)
+}
+
+// the transport alone, as Mistral, Nebius and Wandb reach it
+fn gateway_embedding(entry: &Deployment, body: &str) -> (HeaderMap, IndexMap<String, JsonValue>) {
+    let request: EmbeddingRequest = serde_json::from_str(body).expect("an embedding request");
+    prepared_embedding(entry, request)
+}
+
+// the server's OpenAI order; carried is a row's format text the typed field cannot hold, which merged_request leaves in the passthrough
+fn checked_embedding(entry: &Deployment, body: &str, carried: Option<&str>) -> Option<String> {
+    let mut request: EmbeddingRequest = serde_json::from_str(body).expect("an embedding request");
+    if let Some(text) = carried {
+        let format = String::from("encoding_format");
+        request.passthrough.insert(format, serde_json::json!(text));
+    }
+    let checked = checked_request(&request, "openai", entry).expect("the params pass");
+    let (_headers, sent) = prepared_embedding(entry, checked);
+    sent_format(&sent)
+}
+
+fn sent_format(sent: &IndexMap<String, JsonValue>) -> Option<String> {
+    sent.get("encoding_format").map(|value| {
+        let JsonValue::Text(text) = value else {
+            panic!("the format is text");
+        };
+        text.clone()
+    })
 }
 
 // embedding()'s OpenAI branch: the request's format, then LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT, and a none sentinel sends no field
@@ -391,41 +414,74 @@ fn the_gateway_embedding_resolves_the_encoding_format(
     #[case] expected: Option<&str>,
 ) {
     let entry = regional_deployment(configured);
-    let (_headers, sent) = gateway_embedding(&entry, body, carried);
-    let format = sent.get("encoding_format").map(|value| {
-        let JsonValue::Text(text) = value else {
-            panic!("the format is text");
-        };
-        text.as_str()
-    });
-    assert_eq!(format, expected);
+    let format = checked_embedding(&entry, body, carried);
+    assert_eq!(format.as_deref(), expected);
 }
 
-// main.py's mistral branch never reads LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT, though Mistral sends through this transport
+// only main.py's openai branch reads LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT, whatever the upstream model is called
 #[rstest]
-#[case::mistral("mistral/mistral-embed", None)]
-#[case::openai("text-embedding-3-small", Some("base64"))]
-fn only_the_openai_branch_takes_the_configured_format(
-    #[case] model: &str,
-    #[case] expected: Option<&str>,
-) {
+#[case::openai("text-embedding-3-small")]
+#[case::openai_named_like_mistral("mistral/mistral-embed")]
+fn an_openai_deployment_takes_the_configured_format(#[case] model: &str) {
     let mut entry = regional_deployment(Some("base64"));
     model.clone_into(&mut entry.model);
-    let (_headers, sent) = gateway_embedding(&entry, r#"{"input":"a"}"#, None);
-    let format = sent.get("encoding_format").map(|value| {
-        let JsonValue::Text(text) = value else {
-            panic!("the format is text");
-        };
-        text.as_str()
-    });
-    assert_eq!(format, expected);
+    let format = checked_embedding(&entry, r#"{"input":"a"}"#, None);
+    assert_eq!(format.as_deref(), Some("base64"));
+}
+
+fn compatible_embedding(slug: &str, body: &str) -> IndexMap<String, JsonValue> {
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("embed-model"),
+        request: serde_json::from_str(body).expect("an embedding request"),
+    }));
+    let adapter = Compatible::from_slug(slug).expect("a compatible host");
+    let entry = regional_deployment(Some("base64"));
+    let prepared = adapter
+        .prepare(&operation, &entry, &catalog())
+        .expect("prepared");
+    let PreparedRequest::Embedding(embedding) = prepared else {
+        panic!("an embedding request prepares the embedding request");
+    };
+    serde_json::from_slice(&embedding.http.body).expect("body")
+}
+
+// main.py's nebius and wandb branches never read the configured format, and utils.py keeps extra_body from naming another model
+#[rstest]
+#[case::nebius("nebius")]
+#[case::wandb("wandb")]
+fn the_openai_compatible_hosts_skip_the_default_and_keep_their_model(#[case] slug: &str) {
+    let sent = compatible_embedding(
+        slug,
+        r#"{"input":"a","extra_body":{"model":"other","custom":1}}"#,
+    );
+    assert_eq!(sent_format(&sent), None);
+    assert!(matches!(sent.get("model"), Some(JsonValue::Text(model)) if model == "embed-model"));
+    assert!(sent.contains_key("custom"));
+}
+
+#[test]
+fn mistral_never_takes_the_configured_format() {
+    let mut entry = regional_deployment(Some("base64"));
+    entry.model = String::from("mistral/mistral-embed");
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("mistral-embed"),
+        request: serde_json::from_str(r#"{"input":"a"}"#).expect("an embedding request"),
+    }));
+    let prepared = XaiMistral
+        .prepare(&operation, &entry, &catalog())
+        .expect("prepared");
+    let PreparedRequest::Embedding(embedding) = prepared else {
+        panic!("a mistral embedding prepares the embedding request");
+    };
+    let sent = serde_json::from_slice(&embedding.http.body).expect("body");
+    assert_eq!(sent_format(&sent), None);
 }
 
 // the SDK merges extra_body over the body it built, so its keys win over the typed fields
 #[test]
 fn the_extra_body_wins_over_the_typed_fields_on_the_openai_body() {
     let body = r#"{"input":"a","dimensions":4,"user":"call","extra_body":{"dimensions":8,"user":"extra"}}"#;
-    let (_headers, sent) = gateway_embedding(&deployment(), body, None);
+    let (_headers, sent) = gateway_embedding(&deployment(), body);
     let dimensions = sent
         .get("dimensions")
         .map(|value| serde_json::to_string(value).unwrap());
@@ -435,8 +491,9 @@ fn the_extra_body_wins_over_the_typed_fields_on_the_openai_body() {
 }
 
 #[test]
-fn a_gateway_embedding_without_a_regional_runtime_sends_only_the_requested_format() {
-    let (_headers, sent) = gateway_embedding(&deployment(), r#"{"input":"a"}"#, None);
+fn the_transport_alone_sends_only_the_requested_format() {
+    let (_headers, sent) =
+        gateway_embedding(&regional_deployment(Some("base64")), r#"{"input":"a"}"#);
     assert!(!sent.contains_key("encoding_format"));
 }
 
@@ -445,7 +502,6 @@ fn the_gateway_embedding_sends_both_header_maps_as_headers_with_the_extra_map_wi
     let (headers, sent) = gateway_embedding(
         &deployment(),
         r#"{"input":"a","headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","x-extra":"2"},"default_headers":{"x-default":"3"}}"#,
-        None,
     );
     assert_eq!(header(&headers, "x-shared"), Some("extra"));
     assert_eq!(header(&headers, "x-base"), Some("1"));

@@ -273,23 +273,16 @@ fn embedding_request(
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
     let headers = passthrough_headers(&embedding.request.passthrough).map_err(supplied_error)?;
-    // LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT as read at startup; main.py's mistral branch never reads it
-    let mistral = deployment.model.starts_with("mistral/");
-    let configured = deployment
-        .regional
-        .as_deref()
-        .and_then(|runtime| runtime.hosted.embedding_format.as_deref())
-        .filter(|_| !mistral);
     let body = EmbeddingBody {
         model: &embedding.model,
         request: &embedding.request,
-        // a row's format text the typed field cannot hold, which merged_request carried here
+        // a row's format text the typed field cannot hold, or the configured default checked_request gave only the OpenAI branch
         explicit_format: embedding
             .request
             .passthrough
             .get("encoding_format")
             .and_then(|value| value.as_str()),
-        configured_format: configured,
+        configured_format: None,
         headers: headers.as_ref(),
         client_model: embedding.request.model.clone(),
     };

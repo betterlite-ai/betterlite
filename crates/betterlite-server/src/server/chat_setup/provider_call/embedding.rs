@@ -16,7 +16,9 @@ use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingRe
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::azure_dispatch::prepare_with_deployment;
-use betterlite_provider::operation::embedding::{RowOptions, checked_request, merged_request};
+use betterlite_provider::operation::embedding::{
+    RowOptions, Transport, checked_request, merged_request,
+};
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -148,14 +150,15 @@ pub(crate) async fn provider_embedding_with(
     if matches!(&provider, Provider::Gemini(_)) {
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     }
-    let (operation, token) = embedding_operation(deployment, &inputs, request, row)?;
+    let (operation, transport) = embedding_operation(deployment, &inputs, request, row)?;
     let prepared = if let Provider::Azure(adapter) = &provider {
-        prepare_with_deployment(adapter, &operation, &inputs, token).await
+        prepare_with_deployment(adapter, &operation, &inputs, transport).await
     } else {
         let catalog = &executor.catalog;
         provider
             .prepare_with_secrets(&operation, &mut inputs, catalog)
             .await
+            .and_then(|sent| transport.apply(sent))
     }
     .map_err(embedding_error)?;
     let started = Instant::now();
@@ -174,9 +177,9 @@ pub(crate) async fn provider_embedding_with(
     Ok((*response, upstream_headers, upstream_time))
 }
 
-pub(crate) type Checked = (OperationRequest, Option<SecretString>);
+pub(crate) type Checked = (OperationRequest, Transport);
 
-// The openai and azure arms take the row's options under the call, then get_optional_params_embeddings; the other adapters map their own options once.
+// The openai and azure arms take the row's options under the call, then get_optional_params_embeddings; the other adapters map their own options and headers once.
 pub(crate) fn embedding_operation(
     deployment: &ChatDeployment,
     inputs: &Deployment,
@@ -184,19 +187,18 @@ pub(crate) fn embedding_operation(
     row: RowOptions,
 ) -> Result<Checked, CallError<EmbeddingError>> {
     let slug = Provider::slug(deployment);
-    let checked = matches!(slug, "openai" | "azure");
-    let spread = if checked { row } else { RowOptions::default() };
-    let (merged, token) = merged_request(request, spread).map_err(embedding_error)?;
-    let sent = if checked {
-        checked_request(&merged, slug, inputs).map_err(embedding_error)?
+    let (sent, transport) = if matches!(slug, "openai" | "azure") {
+        let (merged, beside) = merged_request(request, row).map_err(embedding_error)?;
+        let checked = checked_request(&merged, slug, inputs).map_err(embedding_error)?;
+        (checked, beside)
     } else {
-        merged
+        (request.clone(), Transport::default())
     };
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: inputs.model.clone(),
         request: sent,
     }));
-    Ok((operation, token))
+    Ok((operation, transport))
 }
 
 // main.py checks the optional params before it answers with a mock, which carries the model without its provider

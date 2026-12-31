@@ -231,12 +231,19 @@ fn a_provider_outside_the_check_gets_the_request_unchanged() {
 #[test]
 fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_body() {
     let (executor, inputs) = loaded(&BTreeMap::new(), &format!("{OPENAI_EMBEDDING}{NEWER}"));
-    let body = r#"{"input":"a","headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra"},"default_headers":{"x-default":"1"}}"#;
-    let Ok(checked) = operation(&executor, &inputs, body) else {
+    let body = r#"{"input":"a","headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","authorization":"Bearer caller-secret"},"default_headers":{"x-default":"1"}}"#;
+    let request: EmbeddingRequest = serde_json::from_str(body).unwrap();
+    let deployment = &executor.deployments[0];
+    let Ok((checked, transport)) =
+        embedding_operation(deployment, &inputs, &request, RowOptions::default())
+    else {
         panic!("the request passes the parameter check");
     };
+    let printed = format!("{checked:?}");
+    assert!(!printed.contains("caller-secret"), "{printed}");
     let prepared = Provider::OpenAi(OpenAi)
         .prepare(&checked, &inputs, &executor.catalog)
+        .and_then(|sent| transport.apply(sent))
         .unwrap();
     let PreparedRequest::Embedding(embedding) = prepared else {
         panic!("an embedding prepares the embedding request");
@@ -244,7 +251,12 @@ fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_bod
     let headers = &embedding.http.headers;
     assert_eq!(headers.get("x-shared").unwrap(), "extra");
     assert_eq!(headers.get("x-base").unwrap(), "1");
-    assert_eq!(headers.get("authorization").unwrap(), "Bearer sk-test");
+    assert_eq!(headers.get("x-default"), None);
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer caller-secret"
+    );
+    assert!(!format!("{embedding:?}").contains("caller-secret"));
     let sent_body: BTreeMap<String, IgnoredAny> =
         serde_json::from_slice(&embedding.http.body).unwrap();
     assert_eq!(
@@ -255,12 +267,18 @@ fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_bod
 
 const AZURE_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"embed-up","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 
-// the row is served from the startup config, or from the router catalog the way a database row is
 async fn posted(list: &str, routed: bool, body: &str) -> Response {
+    posted_with("", list, routed, body).await
+}
+
+// the row is served from the startup config, or from the router catalog the way a database row is
+async fn posted_with(settings: &str, list: &str, routed: bool, body: &str) -> Response {
     let loader = ConfigLoader {
         lookup: BTreeMap::new(),
     };
-    let config = loader.load(&format!("model_list:\n{list}")).unwrap();
+    let config = loader
+        .load(&format!("{settings}model_list:\n{list}"))
+        .unwrap();
     let state = if routed {
         let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
         let entries = serde_saphyr::from_str(list).unwrap();
@@ -297,7 +315,8 @@ async fn a_token_only_azure_row_embeds_with_its_own_version_token_and_headers(
         "- model_name: emb\n  litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: row-token, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
         upstream.address
     );
-    let response = posted(&list, routed, r#"{"model":"emb","input":"hello"}"#).await;
+    let body = r#"{"model":"emb","input":"hello","default_headers":{"x-default":"1"}}"#;
+    let response = posted(&list, routed, body).await;
     assert_eq!(response.status(), StatusCode::OK);
     let sent = upstream.finish().unwrap();
     let head = sent.head.to_lowercase();
@@ -305,6 +324,7 @@ async fn a_token_only_azure_row_embeds_with_its_own_version_token_and_headers(
         head.starts_with("post /openai/deployments/embed-up/embeddings?api-version=2024-02-01 "),
         "{head}"
     );
+    assert!(!head.contains("x-default"), "{head}");
     assert!(head.contains("authorization: bearer row-token"), "{head}");
     assert!(head.contains("x-row: 1"), "{head}");
     assert!(head.contains("x-base: 1"), "{head}");
@@ -456,6 +476,27 @@ async fn allowed_or_dropped_dimensions_reach_the_provider_as_the_policy_says(
     assert_eq!(sent.contains(r#""dimensions":8"#), kept, "{sent}");
     assert!(!sent.contains("drop_params"), "{sent}");
     assert!(!sent.contains("allowed_openai_params"), "{sent}");
+}
+
+// litellm.drop_params alone drops the dimensions an older model refuses, with no flag on the row or the call
+#[rstest]
+#[tokio::test]
+async fn the_global_drop_flag_drops_dimensions_before_the_provider_call(
+    #[values(false, true)] routed: bool,
+) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        AZURE_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let list = older_row(upstream.address, "");
+    let settings = "litellm_settings:\n  drop_params: true\n";
+    let body = r#"{"model":"emb","input":"hello","dimensions":8}"#;
+    let response = posted_with(settings, &list, routed, body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap().body;
+    assert!(!sent.contains("dimensions"), "{sent}");
 }
 
 // the row's map and the call's map are capped together, and an oversized pair is the caller's 400
