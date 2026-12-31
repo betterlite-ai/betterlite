@@ -1,7 +1,8 @@
 use betterlite_models::decisions::Json;
-use betterlite_redact::structured::SensitiveDataMasker;
+use betterlite_redact::structured::{REDACTED, SensitiveDataMasker, mask_credentials_in_payload};
 use indexmap::IndexMap;
 use percent_encoding::percent_decode_str;
+use serde::Serialize;
 
 const API_BASE_MASK: &str = "*****";
 const URL_IGNORED: [char; 3] = ['\t', '\r', '\n'];
@@ -199,4 +200,83 @@ pub fn masked_headers(
         return headers.clone();
     }
     mask_level(headers, 0)
+}
+
+fn masked_payload<Entry>(entry: &Entry) -> Result<Json, serde_json::Error>
+where
+    Entry: Serialize,
+{
+    let encoded = serde_json::to_value(entry)?;
+    // decoding through text keeps an integer past u64 that the untagged enum refuses from a value
+    let masked = mask_credentials_in_payload(&encoded);
+    serde_json::from_str(&serde_json::to_string(&masked)?)
+}
+
+// serde_json sorts the keys of what the payload masker returns, so an entry with no credential keeps its own order
+fn mask_entry(entry: &mut Json) -> Result<(), serde_json::Error> {
+    let masked = masked_payload(entry)?;
+    if masked != *entry {
+        *entry = masked;
+    }
+    Ok(())
+}
+
+pub(super) fn masked_extra_field(name: &str, value: &Json) -> Result<Json, serde_json::Error> {
+    // Include the name for top-level credentials. Past the work limit the whole wrapper is redacted.
+    if let Json::Object(mut fields) = masked_payload(&IndexMap::from([(name, value)]))?
+        && let Some(shown) = fields.shift_remove(name)
+    {
+        return Ok(shown);
+    }
+    Ok(Json::Text(REDACTED.to_owned()))
+}
+
+// Providers merge extra_body before logging, so use the original names but the final values.
+pub fn mask_extra_fields<'name, Names>(
+    body: &mut IndexMap<String, Json>,
+    names: Names,
+) -> Result<(), serde_json::Error>
+where
+    Names: IntoIterator<Item = &'name String>,
+{
+    for name in names {
+        if let Some(value) = body.get_mut(name) {
+            let shown = masked_extra_field(name, value)?;
+            if shown != *value {
+                *value = shown;
+            }
+        }
+    }
+    Ok(())
+}
+
+// Function tools carry deep schemas rather than credentials, and the masker collapses anything past depth 10
+pub fn masked_tool_credentials(
+    params: &IndexMap<String, Json>,
+) -> Result<IndexMap<String, Json>, serde_json::Error> {
+    let mut masked = params.clone();
+    let mcp = Json::Text("mcp".to_owned());
+    for (name, value) in &mut masked {
+        if name == "extra_body" {
+            mask_entry(value)?;
+            continue;
+        }
+        let Json::List(entries) = value else {
+            continue;
+        };
+        for entry in entries {
+            let Json::Object(fields) = &*entry else {
+                continue;
+            };
+            let credential_entry = match name.as_str() {
+                "tools" => fields.get("type") == Some(&mcp),
+                "mcp_servers" => true,
+                _ => false,
+            };
+            if credential_entry {
+                mask_entry(entry)?;
+            }
+        }
+    }
+    Ok(masked)
 }

@@ -52,6 +52,37 @@ async fn gateway_logging_records_the_sent_request_and_full_response() {
 }
 
 #[tokio::test]
+async fn native_input_masks_mcp_authorization() {
+    let upstream = answering(MESSAGE);
+    let base = format!("http://{}", upstream.address);
+    let server = state_for(&anthropic_config(&base));
+    let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
+    let logging = Arc::new(Mutex::new(logging_state()));
+    let data = anthropic_request(
+        &base,
+        r#","mcp_servers":[{"type":"url","name":"docs","url":"https://mcp.example.test/sse","authorization_token":"sentinel-0015"}]"#,
+    );
+    let answer = dispatch
+        .dispatch(data, Some(Arc::clone(&logging)))
+        .await
+        .unwrap();
+    assert_eq!(text_of(&answer_of(answer)), Some("hello"));
+    let sent = upstream.finish().unwrap();
+    assert!(sent.body.contains("sentinel-0015"));
+    let held = logging.lock().unwrap();
+    let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
+    let message = &details["input"][0];
+    assert_eq!(message["role"], "user");
+    let content: JsonValue = serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        content["mcp_servers"][0]["authorization_token"],
+        "sent*****0015"
+    );
+    assert_eq!(content, details["additional_args"]["complete_input_dict"]);
+    assert!(!details.to_string().contains("sentinel"));
+}
+
+#[tokio::test]
 async fn gateway_logging_keeps_the_request_when_transport_fails() {
     let refused = RefusedPort::bind().unwrap();
     let base = format!("http://{}", refused.address);
