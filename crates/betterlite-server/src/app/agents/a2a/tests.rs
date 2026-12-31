@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode};
-use axum::middleware::{Next, from_fn};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use betterlite_a2a::agentcore_transform::{AgentCoreError, TransformError};
 use betterlite_a2a::completion_bridge::EventSource as _;
@@ -60,11 +60,12 @@ mod streaming;
 use super::hooks::{A2aLogging, hook_failure};
 use super::lookup::A2aAccess;
 use super::reservation::StreamBudget;
+use super::reservation::hold_for_stream;
 use super::runtime::a2a_runtime;
 use super::send::{A2aSend, EntryError, port_failure};
 use super::state::route_state;
 use super::stream::{A2aUpstream, raised, stream_call};
-use super::{mounted, routes, routes_with_budget};
+use super::{routes, routes_with_budget};
 use crate::app::agents::a2a_ports::error::A2aProviderError;
 use crate::app::agents::mount;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
@@ -364,7 +365,10 @@ async fn a_slow_send_keeps_the_agent_reply(#[case] seconds: u64) {
         releaser: settlements,
         tracker: state.shared.http.tracker.clone(),
     };
-    let application = with_key_auth(mounted(built, budget), &state);
+    let streams = (Arc::new(budget), Arc::clone(&built.generator.hooks));
+    let mounted =
+        a2a_routes::routes(built).route_layer(from_fn_with_state(streams, hold_for_stream));
+    let application = with_key_auth(mounted, &state);
     let response = application.oneshot(send_request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
