@@ -45,9 +45,9 @@ pub enum ShadowWiringError {
     #[error("the central auth ports did not build, so the advisory budget gate has no readers")]
     Budgets,
     #[error("the shadow price map's cost service could not be built: {0}")]
-    Prices(#[source] SlotError),
+    Prices(#[source] Box<SlotError>),
     #[error("the shadow price map's token counter could not be built: {0}")]
-    Counter(#[source] CountError),
+    Counter(#[source] Box<CountError>),
     #[error("the judge position coin could not be seeded: {0}")]
     Coin(#[source] SysError),
 }
@@ -160,13 +160,13 @@ fn shadow_prices(state: &ServerState) -> Result<B068Costs, ShadowWiringError> {
         overrides: &shared.config_sync.runtime_overrides,
     };
     let service = build_cost_service(&state.config, inputs, TimeZoneDatabase::from_env())
-        .map_err(ShadowWiringError::Prices)?;
+        .map_err(|error| ShadowWiringError::Prices(Box::new(error)))?;
     let counter = runtime_counter(
         &state.config,
         &Arc::new(shared.http.clone()),
         &state.executor.model_cost.load().catalog,
     )
-    .map_err(ShadowWiringError::Counter)?;
+    .map_err(|error| ShadowWiringError::Counter(Box::new(error)))?;
     Ok(B068Costs {
         service: Arc::new(service),
         counter: Arc::new(TokenizerCounter {
