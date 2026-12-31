@@ -1,12 +1,14 @@
 #![cfg(test)]
 
 use super::{
-    Arc, ChatResponse, Engine, Moment, ProxyRouter, Registered, RequestMap, Route, TextSession,
+    Arc, ChatResponse, Engine, Json, Moment, ProxyRouter, Registered, RequestMap, Route,
+    TextSession,
 };
 use crate::cost::settings::SettingsWire;
 use crate::router_call::endpoints::provider::resources::cost_engine;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_models::model_registration::merge::update_dictionary;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
@@ -116,20 +118,24 @@ async fn duration_requested_model_fallback() {
 
 const LOW: &str = r#""input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
 const HIGH: &str = r#""input_cost_per_token":0.3,"output_cost_per_token":0.4"#;
+const INPUT_UPDATE: &str = r#""input_cost_per_token":0.5"#;
 
 fn register_east(router: &ProxyRouter, rates: &str) {
     let entry = format!(r#"{{"litellm_provider":"openai","mode":"chat",{rates}}}"#);
     let parsed = serde_json::from_str(&entry).unwrap();
     let mut registry = router.registry.lock().unwrap();
-    registry.model_cost.insert("east".to_owned(), parsed);
+    let east = registry
+        .model_cost
+        .entry("east".to_owned())
+        .or_insert_with(|| Json::Object(RequestMap::new()));
+    let Json::Object(prices) = east else {
+        panic!("expected a deployment entry")
+    };
+    update_dictionary(prices, &parsed);
     router.refresh_cost_map(&registry).unwrap();
 }
 
-#[rstest]
-#[case::registered("", "east")]
-#[case::custom(LOW, "gpt-4o")]
-#[tokio::test]
-async fn registered_rates_are_read_at_the_charge(#[case] rates: &str, #[case] reported: &str) {
+fn registered_route(rates: &str) -> (Arc<ProxyRouter>, Route, Arc<Engine>) {
     let loader = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     };
@@ -152,13 +158,44 @@ async fn registered_rates_are_read_at_the_charge(#[case] rates: &str, #[case] re
     let route = Route::take(&mut args, &session, &registered, Utc::now)
         .unwrap()
         .unwrap();
-    let engine = shared(&session);
-    let opened = route.cost(&engine, &response(reported)).await.unwrap();
-    assert_eq!(opened, "2.1".parse().unwrap());
-    // A set_model_list after the stream opened replaces the request's own rates, as litellm.model_cost does.
-    register_east(&router, HIGH);
-    let updated = route.cost(&engine, &response(reported)).await.unwrap();
-    assert_eq!(updated, "4.5".parse().unwrap());
-    let kept = engine.settings.lookup.model_cost.load();
-    assert!(Arc::ptr_eq(&kept.cost_map, &router.cost_map_snapshot()));
+    (router, route, shared(&session))
+}
+
+#[rstest]
+#[case::registered("", "east", HIGH, "2.1", "4.5")]
+#[case::custom(LOW, "gpt-4o", HIGH, "2.1", "4.5")]
+#[case::partial_update(HIGH, "gpt-4o", INPUT_UPDATE, "4.5", "5.1")]
+#[tokio::test]
+async fn registered_rates_are_read_at_the_charge(
+    #[case] rates: &str,
+    #[case] reported: &str,
+    #[case] update: &str,
+    #[case] initial: &str,
+    #[case] expected: &str,
+) {
+    let (router, route, engine) = registered_route(rates);
+    let answer = response(reported);
+    let opened = route.cost(&engine, &answer).await.unwrap();
+    assert_eq!(opened, initial.parse().unwrap());
+    register_east(&router, update);
+    let updated = route.cost(&engine, &answer).await.unwrap();
+    assert_eq!(updated, expected.parse().unwrap());
+}
+
+#[rstest]
+#[case::deployment_update(HIGH, "4.5")]
+#[tokio::test]
+async fn concurrent_stream_charges(#[case] update: &str, #[case] expected: &str) {
+    let (router, route, engine) = registered_route("");
+    let answer = response("east");
+    let store = &engine.settings.lookup.model_cost;
+    let original = store.load();
+    let older = route.cost(&engine, &answer);
+    register_east(&router, update);
+    let newer = route.cost(&engine, &answer);
+    // Poll the newer charge first so a delayed reader would pick up its rates.
+    let (updated, opened) = tokio::join!(biased; newer, older);
+    assert_eq!(updated.unwrap(), expected.parse().unwrap());
+    assert_eq!(opened.unwrap(), "2.1".parse().unwrap());
+    assert!(Arc::ptr_eq(&original, &store.load()));
 }

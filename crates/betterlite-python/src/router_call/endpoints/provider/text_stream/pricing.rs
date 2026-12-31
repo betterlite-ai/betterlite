@@ -1,7 +1,8 @@
 use super::super::{EndpointError, convert, fields::text_at, text_options};
-use super::{GenericError, Json, RequestMap, TextSession, chat, internal, object_field};
+use super::{GenericError, Json, RequestMap, TextSession, chat, internal};
 use crate::cost::engine::Engine;
 use crate::cost::settings::Settings;
+use betterlite_core::cost::completion::args::CompletionArgs;
 use betterlite_core::cost::context::response_time::ResponseTiming;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
@@ -11,9 +12,11 @@ use betterlite_core::cost::recording::{
 };
 use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
-use betterlite_logging::datadog_llm_obs::values::as_text;
+use betterlite_logging::datadog_llm_obs::values::{as_text, mapping_field};
 use betterlite_logging::fields::timestamps::Moment;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::request_pricing::fields::same_value;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_streaming::streamed_response_assembly::response::ChatResponse;
 use chrono::{DateTime, Utc};
@@ -56,12 +59,9 @@ impl Route {
         };
         let requested = args.get("model").and_then(as_text).unwrap_or_default();
         let supplied = text_at(args, "custom_llm_provider")?;
-        let (selected, unprefixed) = text_options::target(requested, supplied.as_deref(), session);
-        let provider = selected.to_owned();
-        let model = unprefixed.to_owned();
-        let info = args
-            .get("model_info")
-            .and_then(|data| object_field(data, "id"));
+        let (selected, bare) = text_options::target(requested, supplied.as_deref(), session);
+        let (provider, model) = (selected.to_owned(), bare.to_owned());
+        let info = mapping_field(args, "model_info").and_then(|row| row.get("id"));
         let deployment = info.and_then(as_text).map(str::to_owned);
         let rate = |key: &str| args.get(key).is_some_and(|value| *value != Json::Null);
         // LiteLLM registers the call's provider over the deployment's entry only for these rates.
@@ -71,14 +71,13 @@ impl Route {
             prices.insert("litellm_provider".to_owned(), Json::Text(provider.clone()));
         }
         let router = Weak::clone(&registered.0.lock().unwrap_or_else(PoisonError::into_inner));
-        let live = router.upgrade();
         Ok(Some(Self {
             custom: uses_custom_pricing(args).map_err(EndpointError::Invalid)?,
             base: base_model(args).map_err(EndpointError::Invalid)?,
             chat: (provider == "openai")
                 .then(|| chat::policy(session, args, &model))
                 .transpose()?,
-            opened: live.as_deref().map(ProxyRouter::cost_map_snapshot),
+            opened: router.upgrade().map(|live| live.cost_map_snapshot()),
             router,
             model,
             provider,
@@ -90,70 +89,70 @@ impl Route {
         }))
     }
 
-    fn engine(&self, shared: &Arc<Engine>) -> Result<Arc<Engine>, GenericError> {
-        let current = self
+    fn catalog(&self, engine: &Engine) -> Result<Arc<CatalogSnapshot>, GenericError> {
+        let mut catalog = engine.settings.lookup.model_cost.load();
+        let latest = self
             .router
             .upgrade()
-            .as_deref()
-            .map(ProxyRouter::cost_map_snapshot);
-        let store = &shared.settings.lookup.model_cost;
-        let mut catalog = store.load();
-        if let Some(map) = current.filter(|map| !Arc::ptr_eq(map, &catalog.cost_map)) {
-            // Every stream of a router prices over its current registered map, as LiteLLM reads litellm.model_cost.
-            Arc::make_mut(&mut catalog).cost_map = map;
-            store.store(Arc::clone(&catalog));
+            .map(|router| router.cost_map_snapshot());
+        if let Some(map) = latest.as_ref().or(self.opened.as_ref()) {
+            Arc::make_mut(&mut catalog).cost_map = Arc::clone(map);
         }
-        let entry =
-            |map: &ModelCostMap, name: &str| map.entries.get(name).map(|raw| raw.get().to_owned());
-        // The request's own registration holds until the router registers the deployment again.
-        let overlay = self.deployment.as_ref().filter(|name| {
-            let kept =
-                |opened: &ModelCostMap| entry(opened, name) == entry(&catalog.cost_map, name);
-            self.custom && self.opened.as_deref().is_none_or(kept)
-        });
-        let Some(name) = overlay else {
-            return Ok(Arc::clone(shared));
+        let (true, Some(name)) = (self.custom, &self.deployment) else {
+            return Ok(catalog);
         };
+        let mut prices = self.prices.clone();
+        if let Some(opened) = &self.opened {
+            let initial = entry(opened, name)?;
+            let mut current = entry(&catalog.cost_map, name)?;
+            // A later registration supersedes only the request fields it changed.
+            prices.retain(|key, value| {
+                let previous = initial.get(key);
+                let changed = |rate: &Json| previous.is_none_or(|old| !same_value(old, rate));
+                changed(value) && !current.get(key).is_some_and(changed)
+            });
+            if prices.is_empty() {
+                return Ok(catalog);
+            }
+            current.extend(prices);
+            prices = current;
+        }
         let mut entries = catalog.cost_map.entries.clone();
-        entries.insert(name.clone(), to_raw_value(&self.prices).map_err(internal)?);
+        entries.insert(name.clone(), to_raw_value(&prices).map_err(internal)?);
         let vertex = catalog.cost_map.vertex.clone();
         Arc::make_mut(&mut catalog).cost_map = Arc::new(ModelCostMap { entries, vertex });
-        // A caller's override stays in this charge's own lookup, built from the shared settings without parsing them again.
-        let settings = &shared.settings;
-        let local = Settings {
-            lookup: settings.lookup.over(catalog),
-            pattern: SizePattern::new().map_err(internal)?,
-            models: settings.models.clone(),
-            database: settings.database.clone(),
-            discount: settings.discount.clone(),
-            margin: settings.margin.clone(),
-        };
-        Ok(Arc::new(Engine { settings: local }))
+        Ok(catalog)
     }
 
-    pub(super) async fn cost(
+    pub(super) fn cost(
         &self,
-        shared: &Arc<Engine>,
+        engine: &Engine,
         answer: &ChatResponse,
-    ) -> Result<Decimal, GenericError> {
-        let usage = convert(&answer.usage)?;
-        let mut hidden: IndexMap<String, Json> = convert(&answer.hidden_params)?;
-        // The stream wrapper writes the deployment's provider over the one the transport reported.
-        let provider = Json::Text(self.provider.clone());
-        hidden.insert("custom_llm_provider".to_owned(), provider);
-        let response = ResponseView::Typed(TypedResponse {
-            kind: ResponseKind::TextCompletion,
-            model: Some(&answer.model),
-            usage: BillingUsage::Mapping(&usage),
-            service_tier: answer.service_tier.as_deref(),
-            hidden_params: Some(&hidden),
-        });
-        self.calculate(shared, &response, (self.clock)()).await
+    ) -> impl Future<Output = Result<Decimal, GenericError>> {
+        let catalog = self.catalog(engine);
+        async move {
+            let snapshot = catalog?;
+            let usage = convert(&answer.usage)?;
+            let mut hidden: IndexMap<String, Json> = convert(&answer.hidden_params)?;
+            // The stream wrapper writes the deployment's provider over the one the transport reported.
+            let provider = Json::Text(self.provider.clone());
+            hidden.insert("custom_llm_provider".to_owned(), provider);
+            let response = ResponseView::Typed(TypedResponse {
+                kind: ResponseKind::TextCompletion,
+                model: Some(&answer.model),
+                usage: BillingUsage::Mapping(&usage),
+                service_tier: answer.service_tier.as_deref(),
+                hidden_params: Some(&hidden),
+            });
+            self.calculate(engine, snapshot, &response, (self.clock)())
+                .await
+        }
     }
 
     async fn calculate(
         &self,
-        shared: &Arc<Engine>,
+        engine: &Engine,
+        catalog: Arc<CatalogSnapshot>,
         response: &ResponseView<'_>,
         now: DateTime<Utc>,
     ) -> Result<Decimal, GenericError> {
@@ -185,11 +184,37 @@ impl Route {
             logging,
             response,
         };
-        let engine = self.engine(shared)?;
         let parts = AnswerParts::read(&request).map_err(internal)?;
         let args = parts.completion_args(&request);
-        engine
-            .charge(&args, &mut || SystemTime::from(now), None::<&mut Capture>)
+        engine.charge_at(catalog, &args, now).await
+    }
+}
+
+fn entry(map: &ModelCostMap, name: &str) -> Result<RequestMap, GenericError> {
+    let Some(raw) = map.entries.get(name) else {
+        return Ok(RequestMap::new());
+    };
+    serde_json::from_str(raw.get()).map_err(internal)
+}
+
+impl Engine {
+    async fn charge_at(
+        &self,
+        catalog: Arc<CatalogSnapshot>,
+        args: &CompletionArgs<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Decimal, GenericError> {
+        let settings = &self.settings;
+        let local = Settings {
+            lookup: settings.lookup.over(catalog),
+            pattern: SizePattern::new().map_err(internal)?,
+            models: settings.models.clone(),
+            database: settings.database.clone(),
+            discount: settings.discount.clone(),
+            margin: settings.margin.clone(),
+        };
+        Self { settings: local }
+            .charge(args, &mut || SystemTime::from(now), None::<&mut Capture>)
             .await
             .map_err(internal)
     }

@@ -3,7 +3,7 @@ import json
 from contextlib import closing
 from http import HTTPStatus
 from threading import Event
-from typing import ClassVar, Final
+from typing import ClassVar, Final, TypedDict
 
 import pytest
 import test_text_completion as text
@@ -554,21 +554,36 @@ async def adjusted_usage(server: text.TextServer, rates: dict[str, JsonValue]) -
     return await final_usage(require_text_stream(answer))
 
 
-def test_stream_rerated_deployment() -> None:
+class RequestRates(TypedDict, total=False):
+    input_cost_per_token: float
+    output_cost_per_token: float
+
+
+@pytest.mark.parametrize(("overrides", "update", "expected"), [
+    ({}, {"input_cost_per_token": 0.3, "output_cost_per_token": 0.4}, 4.5),
+    (
+        {"input_cost_per_token": 0.3, "output_cost_per_token": 0.4},
+        {"input_cost_per_token": 0.5}, 5.1,
+    ),
+])
+def test_stream_rerated_deployment(
+    overrides: RequestRates, update: dict[str, JsonValue], expected: float,
+) -> None:
     with closing(text.TextServer()) as server:
         server.RequestHandlerClass = AdjustedUsageHandler
-        usage = asyncio.run(updated_usage(server))
+        usage = asyncio.run(updated_usage(server, overrides, update))
     assert (usage.prompt_tokens, usage.completion_tokens) == (3, 9)
-    assert usage.cost == pytest.approx(4.5)
+    assert usage.cost == pytest.approx(expected)
 
 
-async def updated_usage(server: text.TextServer) -> Usage:
+async def updated_usage(
+    server: text.TextServer, overrides: RequestRates, update: dict[str, JsonValue],
+) -> Usage:
     low: dict[str, JsonValue] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
     router = Router(model_list=[priced_deployment(server, low)], num_retries=0)
-    answer = await router.atext_completion("public", "hello", stream=True)
+    answer = await router.atext_completion("public", "hello", stream=True, **overrides)
     stream = require_text_stream(answer)
     first = await anext(stream)
     assert first.choices[0].text == "hi"
-    high: dict[str, JsonValue] = {"input_cost_per_token": 0.3, "output_cost_per_token": 0.4}
-    router.set_model_list([priced_deployment(server, high)])
+    router.set_model_list([priced_deployment(server, update)])
     return await final_usage(stream)
