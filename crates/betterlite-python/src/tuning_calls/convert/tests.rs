@@ -210,6 +210,7 @@ with (
     messages = f'{error} {error.__cause__}'
     check.assertNotIn('private-cookie', messages)
     check.assertNotIn('private-value', messages)
+    check.assertNotIn('private%26value', messages)
     check.assertEqual(error.status_code, status)
     check.assertEqual(error.response.status_code, status)
     check.assertEqual(error.response.headers['x-request-id'], 'vertex-42')
@@ -218,6 +219,7 @@ with (
     if status == 401:
         check.assertEqual(error.response.headers['location'], '/errors?next=*****&retry=1')
         check.assertEqual(error.response.headers['content-location'], '/errors?next=*****&retry=1')
+        check.assertEqual(error.response.headers['x-callback'], '*****')
         challenge = 'Bearer AUTHORIZATION_URI=\"https://login.example/tenant\", scope=\"fine_tuning\"'
         check.assertEqual(error.response.headers['www-authenticate'], challenge)
     else:
@@ -229,6 +231,10 @@ with (
         content = text.replace('private-value', 'REDACTED')
     if text.startswith(('invalid api_key_value=', 'invalid cost_api_token=')):
         content = text.replace('private-value', '*****')
+    if text.startswith('/errors?next='):
+        content = '/errors?next=*****&retry=1'
+    if text.startswith('/callback?'):
+        content = '*****'
     if data.startswith(b'\\xef\\xbb\\xbf'):
         content = 'REDACTED'
     if status == 503 and text.startswith('{') and 'invalid key=' in text:
@@ -290,8 +296,10 @@ fn fail(status: u16, data: &[u8]) -> PyResult<()> {
         let challenge =
             r#"Bearer AUTHORIZATION_URI="https://login.example/tenant", scope="fine_tuning""#;
         headers.insert("www-authenticate", HeaderValue::from_static(challenge));
-        let callback = "/errors?next=https%3A%2F%2Fuser%3Aprivate-value%40login.example%2F&retry=1";
+        let callback = "/errors?next=%2Fcallback%23https%3A%2F%2Fuser%3Aprivate%26value%40login.example%2F&retry=1";
         headers.insert("content-location", HeaderValue::from_static(callback));
+        let bare = "/callback?https://user:private-value=%40login.example/";
+        headers.insert("x-callback", HeaderValue::from_static(bare));
         "/errors?next=%2Fcallback%3Fhttps%3A%2F%2Fuser%3Aprivate-value%40login.example%2F&retry=1"
     } else {
         "/errors?accessToken=private-value&bearer%54%6F%6B%65%6E=private-value&next=%2Fcallback%3FaccessToken%3Dprivate-value&retry=1"
@@ -349,6 +357,11 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
 #[case::vertex_text(503, "busy")]
 #[case::vertex_suffix(503, "invalid api_key_value=private-value")]
 #[case::vertex_cost_token(503, "invalid cost_api_token=private-value")]
+#[case::vertex_callback(
+    503,
+    "/errors?next=%2Fcallback%23https%3A%2F%2Fuser%3Aprivate%26value%40login.example%2F&retry=1"
+)]
+#[case::vertex_bare(503, "/callback?https://user:private-value=%40login.example/")]
 #[case::vertex_pricing(
     503,
     r#"{"input_cost_per_audio_token_priority":0.002,"input_cost_per_token_above_32k_tokens":0.005,"cost_api_token":"private-value"}"#

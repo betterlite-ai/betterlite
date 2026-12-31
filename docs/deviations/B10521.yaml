@@ -1,6 +1,6 @@
 task: B10521
 deviations:
-  - what: Fine-tuning exceptions mask credential assignments such as api_key_value and cost_api_token while preserving pricing fields. They redact callback parameters containing URL user information, even in bare nested URLs. They withhold credential-bearing JSON with invalid bytes after leading UTF-8 byte-order marks or Unicode whitespace.
+  - what: Fine-tuning exceptions mask credential assignments such as api_key_value and cost_api_token while preserving catalog pricing fields. They redact callbacks containing URL user information, including bare nested URLs with ampersands or equals signs in passwords and percent-encoded authority separators. They withhold credential-bearing JSON with invalid bytes after leading UTF-8 byte-order marks or Unicode whitespace.
     why: LiteLLM copies the original response content and headers into the exception. Both can expose credentials even when the message is masked.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L568-L599
   - what: Fine-tuning provider exceptions redact credential-bearing headers and signed URLs before logging or serialization. Encoded parameters that contain a signed URL are masked as a unit. Values still encoded after four decoding passes are withheld.

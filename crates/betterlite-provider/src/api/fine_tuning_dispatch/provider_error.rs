@@ -11,13 +11,14 @@ use betterlite_openai::aleph_alpha::adapter::mask_sensitive_info;
 use betterlite_openai::request::is_credential_header;
 use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use http::header::{HeaderMap, HeaderValue};
-use percent_encoding::percent_decode_str;
 use serde_json::Deserializer;
 use serde_json::value::RawValue;
 
+use self::authority::{DECODE_LIMIT, has_userinfo, layers, query_fields, safe_assignment};
 use self::names::{credential_names, sensitive};
 use super::error::{FineTuningDispatchError, ResponseOrigin, WireResponse};
 
+mod authority;
 mod names;
 
 impl From<&OutboundRequest> for WireResponse {
@@ -82,17 +83,10 @@ fn credential_prefix<'text>(
 
 // Decode only for inspection. Bound repeated encoding work and withhold deeper nesting.
 fn encoded_credentials(value: &str, classifier: &SensitiveDataMasker) -> bool {
-    let mut current = Cow::Borrowed(value);
-    for _ in 0..4_u8 {
-        let Cow::Owned(decoded) = percent_decode_str(&current).decode_utf8_lossy() else {
-            return false;
-        };
-        if has_userinfo(&decoded) || credential_prefix(&decoded, classifier).is_some() {
-            return true;
-        }
-        current = Cow::Owned(decoded);
-    }
-    current.contains('%')
+    layers(value).enumerate().skip(1).any(|(depth, decoded)| {
+        credential_prefix(&decoded, classifier).is_some()
+            || (depth == DECODE_LIMIT && decoded.contains('%'))
+    })
 }
 
 fn mask_location(text: &str) -> Cow<'_, str> {
@@ -109,41 +103,25 @@ fn mask_location(text: &str) -> Cow<'_, str> {
     }
 }
 
-// A callback can have its own return URL. Inspect each authority without rescanning the remaining query.
-fn has_userinfo(value: &str) -> bool {
-    if !value.contains('@') {
-        return false;
-    }
-    mask_location(value) != value
-        || value.split(['?', '&', '#']).any(|field| {
-            // A bare URL may itself have an equals sign in its password.
-            mask_location(field) != field
-                || field
-                    .split_once('=')
-                    .is_some_and(|(_, target)| mask_location(target) != target)
-        })
-}
-
 fn mask_keys(text: &str, classifier: &SensitiveDataMasker) -> String {
     let base = mask_location(text);
     if !base.contains(['=', '%', '@']) {
         return base.into_owned();
     }
     let mut output = String::with_capacity(base.len());
-    for (index, field) in base.split('&').enumerate() {
+    for (index, field) in query_fields(&base).enumerate() {
         if index != 0 {
             output.push('&');
         }
+        // Decode the complete field first. An equals sign can be part of the password itself.
+        let userinfo = layers(field).any(|part| has_userinfo(&part));
         let (name, value) = field.split_once('=').unwrap_or((field, ""));
-        if has_userinfo(name) || encoded_credentials(name, classifier) {
+        if encoded_credentials(name, classifier) || (userinfo && !safe_assignment(name, value)) {
             output.push_str("*****");
             continue;
         }
-        if has_userinfo(value) || encoded_credentials(value, classifier) {
+        if userinfo || encoded_credentials(value, classifier) {
             output.push_str(&mask_sensitive_info(&format!("{name}=*****")));
-        } else if has_userinfo(field) {
-            // The first '=' may have split a bare URL inside its password.
-            output.push_str("*****");
         } else if let Some(prefix) = credential_prefix(field, classifier) {
             output.push_str(&mask_sensitive_info(&format!("{prefix}*****")));
         } else {

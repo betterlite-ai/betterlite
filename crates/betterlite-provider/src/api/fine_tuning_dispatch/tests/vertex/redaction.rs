@@ -17,6 +17,25 @@ use crate::api::fine_tuning_dispatch::provider_error::{masked_content, provider_
 #[case::bare_url("%2Fcallback%3Fhttps%3A%2F%2Fuser%3Aprivate-value%40login.example%2F")]
 #[case::bare_authority("/callback?//user:private-value@login.example/")]
 #[case::bare_fragment("%2Fcallback%23https%3A%2F%2Fuser%3Aprivate-value%40login.example%2F")]
+#[case::fragment_ampersand("%2Fcallback%23https%3A%2F%2Fuser%3Aprivate%26value%40login.example%2F")]
+#[case::fragment_backslashes(
+    "%2Fcallback%23https%3A%5C%5Cuser%3Aprivate%26value%40login.example%2F"
+)]
+#[case::query_ampersand(
+    "%2Fcallback%3Fid%3D1%26next%3Dhttps%3A%2F%2Fuser%3Aprivate-value%26more%40login.example%2F"
+)]
+#[case::nested_delimiters(
+    "%2Fcallback%23https%3A%2F%2Fuser%3Aprivate-value%2526more%253D%2540login.example%2F"
+)]
+#[case::raw_ampersand("/callback#https://user:private-value&more@login.example/")]
+#[case::mixed_ampersand("/callback#https://user:private-value&more%40login.example/")]
+#[case::several_ampersands(
+    "/callback?next=https://user:private-value&extra&again%2540login.example/"
+)]
+#[case::mixed_after_parameter(
+    "/callback?first=test%26next=https://user:private-value%26more@login.example/"
+)]
+#[case::encoded_separator("/callback?https://user:private-value=%40login.example/")]
 #[case::bare_after_field(
     "%2Fcallback%3Fid%3D1%26https%3A%2F%2Fuser%3Aprivate-value%3D%40login.example%2F"
 )]
@@ -40,7 +59,7 @@ fn vertex_masks_encoded_redirect_values_in_the_dispatch_error(#[case] next: &str
         headers,
     };
     let error = provider_error(&response, ResponseOrigin::Sdk, WireResponse::default());
-    assert!(!format!("{error:?}").contains("private-value"));
+    assert!(!format!("{error:?}").contains("private"));
     let FineTuningDispatchError::Provider {
         headers: masked,
         wire,
@@ -108,6 +127,14 @@ fn vertex_sdk_401_preserves_the_authentication_challenge(#[case] challenge: &str
 #[case::metadata("/errors?promptTokenCount=17&retry=1")]
 #[case::auth_endpoint("authorization_uri=https://login.example/tenant")]
 #[case::auth_path("authorization_uri=https://login.example/tenant/name@example.test")]
+#[case::path_email("/errors?next=/callback#https://login.example/one&two@example.test&retry=1")]
+#[case::encoded_separator("/callback?https://login.example/name=%40login.example/")]
+#[case::plain_email("/callback?https://login.example/path?user=name%40example.test&retry=1")]
+#[case::double_slash_email("/callback?https://login.example/path//name%40example.test&retry=1")]
+#[case::host("/errors?next=https://login.example&retry=1")]
+#[case::separate_url(
+    "/errors?next=https://login.example&return=https://other.example/path/name@example.test"
+)]
 #[case::token_count("/errors?prompt_token_count=17&owner=name@example.test")]
 #[case::cost_metrics("/errors?input_cost_per_token=1&cache_read_input_token_cost=2&token_cost=3")]
 #[case::actual(
@@ -173,6 +200,16 @@ fn vertex_masks_an_encoded_url_without_an_outer_assignment() {
 #[case::bare("/callback?https://user:private-value@login.example/")]
 #[case::equals("/callback?https://user:private-value=@login.example/")]
 #[case::authority("/callback?//user:private-value=@login.example/")]
+#[case::encoded_separator("/callback?https://user:private-value=%40login.example/")]
+#[case::twice_encoded("/callback?https://user:private-value=%2540login.example/")]
+#[case::mixed_delimiters("/callback?https://user:private-value&more=%40login.example/")]
+#[case::partial_authority("/callback?https%3A%2F%2Fuser%3Aprivate-value=%40login.example/")]
+#[case::also_in_value(
+    "/callback?https://user:private-value=%40login.example/?to=https://u:p@other.example/"
+)]
+#[case::also_in_name(
+    "/callback?https://user:private-value@login.example/=https://u:p@other.example/"
+)]
 fn vertex_masks_a_bare_return_url_without_a_query_assignment(#[case] text: &str) {
     assert_eq!(masked_content(text.as_bytes()), b"*****");
 }
