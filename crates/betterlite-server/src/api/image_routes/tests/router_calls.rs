@@ -715,6 +715,32 @@ async fn google_image_headers_follow_the_operation(
 }
 
 #[rstest]
+#[case::exact("x-goog-api-key: custom, Content-Type: application/custom")]
+#[case::mixed_case("X-Goog-Api-Key: custom, content-type: application/custom")]
+#[case::newline_in_content_type(r#"Content-Type: "application/custom\n""#)]
+#[case::newline_in_key(r#"x-goog-api-key: "custom\n""#)]
+#[case::multiple_spellings(r#"x-goog-api-key: custom, X-Goog-Api-Key: "other\n", Content-Type: application/custom, content-type: "other\n""#)]
+#[tokio::test]
+async fn gemini_generation_replaces_protected_headers_before_http_conversion(
+    #[case] supplied: &str,
+) {
+    let extra = format!("extra_headers: {{x-probe: forwarded, {supplied}}}");
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, GOOGLE_REPLY)]).unwrap();
+    let fixture = fixture(
+        upstream.address,
+        Provider("gemini/gemini-2.5-flash-image", &extra),
+    );
+    let response = send(&fixture, art_generation()).await;
+    assert_eq!(response.status, 200, "{:?}", response.body);
+    let head = upstream.finish().unwrap()[0].head.to_ascii_lowercase();
+    assert_eq!(head.matches("\r\nx-goog-api-key:").count(), 1);
+    assert!(head.contains("\r\nx-goog-api-key: sk-test-key\r\n"));
+    assert_eq!(head.matches("\r\ncontent-type:").count(), 1);
+    assert!(head.contains("\r\ncontent-type: application/json\r\n"));
+    assert!(head.contains("\r\nx-probe: forwarded\r\n"));
+}
+
+#[rstest]
 #[case::gemini("gemini/gemini-2.5-flash-image", "extra_headers", false)]
 #[case::vertex("vertex_ai/gemini-2.5-flash-image", "extra_headers", false)]
 #[case::other_option("gemini/gemini-2.5-flash-image", "size", true)]
@@ -788,6 +814,11 @@ fn full_base_headers() -> String {
 #[rstest]
 #[case::above_count("gemini/gemini-2.5-flash-image", with_headers(&counted_headers(257)), String::new())]
 #[case::above_bytes("gemini/gemini-2.5-flash-image", with_headers(&byte_headers(65_537)), String::new())]
+#[case::protected_header_above_bytes(
+    "gemini/gemini-2.5-flash-image",
+    with_headers(&BTreeMap::from([("Content-Type".to_owned(), "x".repeat(65_525))])),
+    String::new()
+)]
 #[case::above_http_capacity("vertex_ai/gemini-2.5-flash-image", with_headers(&counted_headers(32_769)), String::new())]
 #[case::openai_generation("openai/gpt-image-1", with_headers(&counted_headers(257)), String::new())]
 #[case::merged_edit("gemini/gemini-2.5-flash-image", media_edit(), full_base_headers())]
