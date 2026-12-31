@@ -10,10 +10,13 @@ use betterlite_http_fixture::server::serve;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor as _, GenericOutcome, GenericRequest,
 };
+use betterlite_vertex::token_cache::key::CredentialKey;
+use betterlite_vertex::token_cache::record::{CacheRecord, CredentialSnapshot};
+use betterlite_vertex::token_cache::state::TokenState;
 
 use super::{EMBED_CONFIG, installed, json_request, proxy_seam};
-use crate::app::inference::router_calls::audio_executors::audio_executors;
 use crate::app::inference::router_calls::audio_executors::handoff::UploadHandoff;
+use crate::app::inference::router_calls::audio_executors::{AudioExecutor, audio_executors};
 
 #[tokio::test]
 async fn audio_executors_use_startup_id() {
@@ -99,5 +102,25 @@ fn audio_executors_release_slot() {
 impl UploadHandoff {
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.lock().unwrap().is_empty()
+    }
+}
+
+impl AudioExecutor {
+    pub(crate) fn seed_vertex(&self) {
+        let key = CredentialKey {
+            credential: Some(SecretString::from("audio-account")),
+            project: Some("audio-project".to_owned()),
+        };
+        let credential = Arc::new(CredentialSnapshot {
+            token: Some(SecretString::from("audio-token")),
+            state: Some(TokenState::Fresh),
+            expires_at: None,
+            expired: Some(false),
+            valid: Some(true),
+            quota_project_id: None,
+            project_id: None,
+        });
+        self.mint
+            .store_record(key, CacheRecord::Legacy { credential });
     }
 }
