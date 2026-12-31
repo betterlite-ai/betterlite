@@ -68,8 +68,7 @@ fn agent_request<'data>(
     }
 }
 
-// Keep the concrete fixture across the await. Only the synchronous token step
-// needs the request that borrows a dyn CredentialSources.
+// Build the request after awaiting secrets because dyn CredentialSources is not Sync.
 pub(super) async fn agent_token(
     params: &Object,
     environment: &BTreeMap<String, String>,
