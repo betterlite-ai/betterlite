@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use betterlite_core::api::realtime_http_calls::RealtimeHttpCalls;
@@ -28,6 +28,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::app::inference::google_sdk_call::converted;
+use crate::state::ServerState;
 
 use super::dispatch::{DispatchFailure, ServerDispatch};
 use super::errors::Raised;
@@ -41,6 +42,7 @@ pub(crate) struct Chosen {
     pub(crate) api_base: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) api_version: Option<String>,
+    pub(crate) extra_headers: Option<BTreeMap<String, String>>,
     #[serde(rename = "timeout")]
     pub(crate) timeout_seconds: Option<f64>,
 }
@@ -62,7 +64,7 @@ pub(crate) async fn send(
     call_type: &str,
     operation: Operation<'_>,
 ) -> Result<UpstreamResponse, Raised> {
-    let mut logging = logging_state(state, &chosen.litellm_model, call_type, data)?;
+    let mut logging = logging_state(&state.server, &chosen.litellm_model, call_type, data)?;
     let dispatch = ServerDispatch {
         state: &state.server,
     };
@@ -95,7 +97,7 @@ pub(crate) async fn send(
         api_base: chosen.api_base.as_deref(),
         api_key: chosen.api_key.as_ref(),
         api_version: chosen.api_version.as_deref(),
-        extra_headers: None,
+        extra_headers: chosen.extra_headers.as_ref(),
         client: None,
         kwargs: data,
     };
@@ -151,8 +153,8 @@ impl TryFrom<&JsonObject> for Chosen {
     }
 }
 
-fn logging_state(
-    state: &RouteState,
+pub(crate) fn logging_state(
+    state: &ServerState,
     model: &str,
     call_type: &str,
     data: &JsonObject,
@@ -163,14 +165,10 @@ fn logging_state(
         context: &mut correlation,
         settings: CorrelationSettings::default(),
     };
-    let next_trace_id = || (state.server.executor.next_id)().to_string();
-    LoggingState::new(
-        init,
-        setup,
-        &state.server.executor.redactor,
-        next_trace_id,
-        || Duration::ZERO,
-    )
+    let next_trace_id = || (state.executor.next_id)().to_string();
+    LoggingState::new(init, setup, &state.executor.redactor, next_trace_id, || {
+        Duration::ZERO
+    })
     .map_err(|error| Raised::internal(&error))
 }
 

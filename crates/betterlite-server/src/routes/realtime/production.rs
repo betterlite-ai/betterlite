@@ -2,14 +2,13 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use betterlite_core::api::api_boundaries::ApiLimits;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_intake::input::{
     IntakePrincipal, RequestFacts, RequestIntakeInput, RequestIntakeResult,
 };
 use betterlite_core::api::request_setup::input::{ClientAddress, RequestSetupInput};
 use betterlite_models::decisions::Json;
-use betterlite_provider::api::realtime_http_transport::decode::decode_realtime_sdp;
 use indexmap::IndexMap;
 
 use crate::api::realtime_routes::{
@@ -136,14 +135,13 @@ impl RealtimeCallsDispatch for Routing {
         &self,
         exchange: RealtimeCallsExchange<'_>,
     ) -> Result<UpstreamAnswer, RealtimeFailure> {
-        let sdp = decode_realtime_sdp(&exchange.data.sdp_body, ApiLimits::default())
-            .map_err(|error| RealtimeFailure::internal(error.to_string()))?;
+        let sdp = STANDARD.encode(&exchange.data.sdp_body);
         let mut data = exchange.data.fields.clone();
         data.insert(
             String::from("model"),
             Json::Text(exchange.routed.litellm_model.clone()),
         );
-        data.insert(String::from("sdp_body"), Json::Text(sdp.to_owned()));
+        data.insert(String::from("sdp_body"), Json::Text(sdp));
         realtime::send(&self.state, CALLS, &data, None)
             .await
             .map_err(|error| RealtimeFailure {

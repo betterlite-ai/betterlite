@@ -18,7 +18,6 @@ mod tests;
 mod vector;
 
 use self::assistants::AssistantAdapter;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
@@ -32,10 +31,11 @@ use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::resolution::CatalogTables;
+use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_sdk::router_container::container_executors;
 use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
@@ -55,6 +55,7 @@ use self::realtime_executors::realtime_executors;
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::completion_target::Client;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
 use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
@@ -70,6 +71,7 @@ use crate::server::chat_setup::entry::RowInputs;
 use crate::shared_ports::cache::embedding::CacheEmbedding;
 use crate::shared_ports::cache::embedding::direct::DirectEmbedding;
 use crate::state::ServerState;
+use crate::state::request_setup::snapshot;
 
 // The call types a generic or single call can name, in lookup order.
 pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
@@ -88,29 +90,25 @@ pub struct RouterCalls {
     pub genai: Arc<GoogleSdkCall>,
     pub generic: Arc<RouterGeneric>,
     pub call_types: Arc<RouterCallTypes>,
+    pub(crate) realtime_failure: Arc<FailureExit>,
     pub single: Arc<RouterSingleCalls>,
     // The cache has a single-text executor and shares the live router's clients and limits.
     pub semantic: Arc<dyn RoutedEmbeddings>,
     pub embedding: Arc<dyn GenericCallExecutor>,
 }
 
-// Standalone utility routes skip the gateway startup that normally initializes RouterCalls.
-pub(crate) async fn utility_router(state: &Arc<ServerState>) -> Result<(), RouterError> {
-    let server = Arc::clone(state);
-    let task = state.shared.client.tracker.spawn_blocking(move || {
-        let shared = &server.shared;
-        if shared.router.get().is_none() && !server.config.model_list.is_empty() {
-            let construction = RouterConstruction::read(&shared.secrets, &shared.environment);
-            shared
-                .router
-                .install_from_config(&server.config, false, construction)
-                .map_err(|error| RouterError::from(error.to_string()))?;
-        }
-        router_calls(&server).map_err(|error| RouterError::from(error.to_string()))?;
-        Ok(())
-    });
-    task.await
-        .map_err(|error| RouterError::from(error.to_string()))?
+// A credential can change between attempts, and explicit deployment values take precedence.
+pub(crate) fn load_credentials(state: &ServerState, fields: &mut RequestMap) {
+    let Some(name) = text(fields, "litellm_credential_name") else {
+        return;
+    };
+    let Some(item) = state.shared.credentials.find_credential(name) else {
+        tracing::warn!(credential_name = name, "no matching credential found");
+        return;
+    };
+    for (key, value) in snapshot(&[item]).values(name) {
+        fields.entry(key).or_insert(value);
+    }
 }
 
 // built once per process, so every route shares one router with its counters and scheduler
@@ -145,7 +143,6 @@ pub(crate) fn calls_over(
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
-    executors.extend(realtime_executors(state));
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
@@ -159,16 +156,15 @@ fn assemble(
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let AssembledCompletion {
-        completion,
-        summary,
-    } = assembled;
+    let completion = assembled.completion;
     let ports = call_ports(state, seam, &completion)?;
     let containers = container_sdk(state);
     let mut listed = container_executors(&containers);
     listed.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     listed.extend(decisions_executors(&decisions));
+    let (realtime, realtime_failure) = realtime_executors(state)?;
+    listed.extend(realtime);
     listed.extend(executors);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
@@ -176,7 +172,7 @@ fn assemble(
             .map_err(RouterCallsError::Executors)?,
     );
     // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    summary.bind_generic(&generic);
+    assembled.summary.bind_generic(&generic);
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let embedding = cache_executor(state, seam);
@@ -194,6 +190,7 @@ fn assemble(
         genai,
         generic,
         call_types: table,
+        realtime_failure,
         single,
         semantic,
         embedding,

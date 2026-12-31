@@ -21,6 +21,8 @@ use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
 
 use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
@@ -154,7 +156,11 @@ impl MessagesRouting for RouterRouting {
             caller: None,
         };
         let outcome = match &self.backend {
-            Backend::Realtime(table) => Box::pin(table.call(self.route_type, request)).await,
+            Backend::Realtime(table) => {
+                // The call table binds a fresh GenericRequest, so carry the scope across that boundary.
+                let context = Context::current_with_value(scope);
+                Box::pin(table.call(self.route_type, request).with_context(context)).await
+            }
             Backend::Generic(generic) => {
                 generic
                     .dispatch_generic_call_type(self.route_type, request, &scope)

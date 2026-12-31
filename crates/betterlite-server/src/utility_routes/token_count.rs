@@ -22,9 +22,8 @@ use super::internal;
 use super::local_count::count_local;
 use super::provider_counter::provider_token_counter;
 use super::token_counter as route_token_counter;
-use crate::app::inference::router_calls::utility_router;
+use crate::app::inference::router_calls::{load_credentials, router_calls};
 use crate::state::ServerState;
-use crate::state::request_setup::snapshot;
 
 const DISABLED_MESSAGE: &str = "Token counting is disabled and no provider API result available";
 
@@ -71,7 +70,7 @@ pub(super) async fn token_counter(
 // _try_provider_token_count: the provider answers only when it says it counts, and an error result falls through
 async fn provider_answer(
     state: &ServerState,
-    mut picked: Picked,
+    picked: Picked,
     request: &TokenCountRequest,
     model_to_use: &mut String,
 ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
@@ -128,10 +127,14 @@ fn selection_error(error: &RouterError) {
 }
 
 async fn select(state: &ServerState, model: &str) -> Result<Picked, RouterError> {
-    let calls = state.shared.router_calls.get().ok_or("no router")?;
+    if state.shared.router.get().is_none() {
+        return Err(RouterError::from("no router"));
+    }
+    let calls = state.shared.router_calls.get().ok_or("no router calls")?;
     let request = RequestMap::new();
     let selection = Selection(model, &ModelJson::Null, None, &request, None, None);
-    let row = calls.completion.parts.routing.select(&selection).await?;
+    let mut row = calls.completion.parts.routing.select(&selection).await?;
+    load_credentials(state, &mut row.litellm_params);
     let full = text(&row.litellm_params, "model").unwrap_or_default();
     let cut = full.split_once('/').map_or(full, |(_provider, rest)| rest);
     let litellm_model_name = (!cut.is_empty()).then(|| cut.to_owned());
@@ -144,17 +147,7 @@ async fn select(state: &ServerState, model: &str) -> Result<Picked, RouterError>
 }
 
 impl Picked {
-    fn provider_params(
-        &mut self,
-        state: &ServerState,
-    ) -> Result<ModelDeployment, UtilityRouteError> {
-        if let Some(name) = text(&self.litellm_params, "litellm_credential_name")
-            && let Some(item) = state.shared.credentials.find_credential(name)
-        {
-            for (key, value) in snapshot(&[item]).values(name) {
-                self.litellm_params.entry(key).or_insert(value);
-            }
-        }
+    fn provider_params(&self, state: &ServerState) -> Result<ModelDeployment, UtilityRouteError> {
         let source =
             SecretString::from(serde_json::to_string(self).map_err(|error| internal(&error))?);
         parse_deployment(source.expose_secret(), &state.shared.environment)
@@ -191,10 +184,11 @@ pub(super) async fn token_counter_route(
     Query(query): Query<TokenCounterQuery>,
     Json(body): Json<TokenCountRequest>,
 ) -> Response {
-    if state.shared.router_calls.get().is_none()
-        && let Err(error) = utility_router(&state).await
+    if state.shared.router.get().is_some()
+        && state.shared.router_calls.get().is_none()
+        && let Err(error) = router_calls(&state)
     {
-        selection_error(&error);
+        selection_error(&RouterError::from(error.to_string()));
     }
     let call_endpoint = call_endpoint_flag(query.call_endpoint.as_deref());
     match route_token_counter(&state, &body, call_endpoint).await {

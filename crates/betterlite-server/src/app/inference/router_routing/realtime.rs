@@ -12,6 +12,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use bytes::Bytes;
 
@@ -22,11 +23,13 @@ use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception,
 };
 use crate::api::realtime_routes::{RealtimeFailure, UpstreamAnswer};
+use crate::api::realtime_secret_routes::call::logging_state;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::realtime_executors::Reply;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
+use crate::route_read_through::route_with_read_through;
 use crate::router_views::RouterViews;
 use crate::state::ServerState;
 
@@ -40,12 +43,16 @@ impl MessagesDispatch for Direct {
     async fn dispatch(
         &self,
         data: JsonMap,
-        _logging: Option<Arc<Mutex<LoggingState>>>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let request = GenericRequest {
             call_type: self.route_type.to_owned(),
             args: converted(data).map_err(|class| class_failure(&class))?,
-            logging: None,
+            logging: logging.map(|state| LoggingHandle {
+                state,
+                correlation: Arc::default(),
+                deferred: Arc::default(),
+            }),
             caller: None,
         };
         let outcome = self.executor.call(request).await.map_err(generic_failure)?;
@@ -83,9 +90,9 @@ fn steps(
             executor,
         }),
         routing,
-        read_through: state.model_read_through.read_through.clone(),
+        read_through: None,
         mock: state.config.sections.mock_testing_params,
-        user_model: None,
+        user_model: state.shared.cli.user_model.clone(),
     };
     Ok(MessagesCallSteps::new(route_type, parts))
 }
@@ -107,11 +114,26 @@ pub(crate) async fn send(
             &minimal
         }
     };
-    match attempt(state, route_type, &data, auth).await {
+    let model = data.get("model").and_then(JsonValue::as_str);
+    let initial = logging_state(
+        state,
+        model.unwrap_or_default(),
+        route_type,
+        &RequestMap::new(),
+    )
+    .map_err(|error| Box::new(RealtimeFailure::internal(error.to_string()).proxy_exception()))?;
+    let logging = Arc::new(Mutex::new(initial));
+    let reader = state.model_read_through.read_through.as_deref();
+    // A read-through can install the first router, so rebuild the steps on the retry.
+    let answer = route_with_read_through(model, reader, async || {
+        attempt(state, route_type, &data, auth, &logging).await
+    })
+    .await;
+    match answer {
         Ok(answer) => Ok(answer),
         Err(error) => {
             let caught = RouteCallError { route_type, error };
-            Err(failed(state, auth, data, caught).await)
+            Err(failed(state, auth, data, caught, &logging).await)
         }
     }
 }
@@ -121,20 +143,26 @@ async fn failed(
     auth: &UserAPIKeyAuth,
     mut data: JsonMap,
     caught: RouteCallError,
+    logging: &Arc<Mutex<LoggingState>>,
 ) -> Box<ProxyException> {
     data.remove("openai_ephemeral_key");
     data.remove("sdp_body");
     let failure = LlmApiFailure::from(caught);
+    let http_error = matches!(&failure, LlmApiFailure::Http { .. });
     let call = FailureCall {
         key: auth,
         data,
         call_id: None,
         model_id: None,
-        version: Some(env!("CARGO_PKG_VERSION")),
+        version: None,
         redactor: &state.redactor,
         notices: &state.proxy_diagnostics.notices,
         timing: state.config.sections.detailed_timing,
-        logging: None,
+        logging: state
+            .shared
+            .router_calls
+            .get()
+            .map(|calls| calls.realtime_failure.logging(logging)),
     };
     match Box::pin(handle_llm_api_exception(
         failure,
@@ -143,7 +171,12 @@ async fn failed(
     ))
     .await
     {
-        LlmApiAnswer::Proxy(proxy) => proxy,
+        LlmApiAnswer::Proxy(mut proxy) => {
+            if http_error {
+                proxy.headers.clear();
+            }
+            proxy
+        }
         LlmApiAnswer::Status(status) => Box::new(
             RealtimeFailure::http(status.status, status.detail.to_string()).proxy_exception(),
         ),
@@ -155,10 +188,11 @@ async fn attempt(
     route_type: &'static str,
     data: &JsonMap,
     auth: &UserAPIKeyAuth,
+    logging: &Arc<Mutex<LoggingState>>,
 ) -> Result<UpstreamAnswer, MessagesCallError> {
     let steps = steps(state, route_type)?;
     let outcome = steps
-        .call(data.clone(), auth_is_proxy_admin(auth), None)
+        .call(data.clone(), auth_is_proxy_admin(auth), Some(logging))
         .await?;
     let MessagesOutcome::Message { body, .. } = outcome else {
         return Err(class_failure(&plain_error(
