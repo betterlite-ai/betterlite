@@ -689,16 +689,23 @@ async fn deployment_allowlist(#[case] supplied: &str) {
     }
 }
 
+#[rstest]
+#[case::named(r#"["echo"]"#, r#"{"hidden":3,"kept":4}"#)]
+#[case::nested(r#"["echo","extra_body.details.hidden"]"#, r#"{"kept":4}"#)]
 #[tokio::test]
-async fn named_text_drops() {
-    let body = r#"{"model":"routed","prompt":"hello","additional_drop_params":["echo"]}"#;
+async fn named_text_drops(#[case] drops: &str, #[case] details: &str) {
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","additional_drop_params":{drops},"extra_body":{{"details":{{"hidden":3,"kept":4}}}}}}"#
+    );
     let extra = "      best_of: 2\n      echo: true\n";
     let (result, _test) =
-        text_exchange("stepped", TEXT_OPENAI, extra, body, HOSTED_TEXT_REPLY).await;
+        text_exchange("stepped", TEXT_OPENAI, extra, &body, HOSTED_TEXT_REPLY).await;
     let payload = sent_json(result);
     assert_eq!(payload["best_of"], 2);
     assert!(payload.get("echo").is_none(), "{payload}");
     assert!(payload.get("additional_drop_params").is_none(), "{payload}");
+    let expected: JsonValue = serde_json::from_str(details).unwrap();
+    assert_eq!(payload["details"], expected, "{payload}");
 }
 
 // text_completion hands the deployment's best_of and echo to a chat model's call, where the caller's echo or drop names still apply

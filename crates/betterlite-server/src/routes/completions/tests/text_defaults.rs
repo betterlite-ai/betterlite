@@ -1,10 +1,21 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::ready;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use axum::Router;
+use axum::body::to_bytes;
+use axum::http::StatusCode;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_http_fixture::{reply::reply, server::serve as serve_http};
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::future::BoxFuture;
+use futures_util::stream::{self, StreamExt as _};
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::hosted::{HOSTED_TEXT_REPLY, TEXT_OPENAI, exchange, sent_json};
-use super::*;
 use crate::app::inference::evals::tests::capture;
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::failure_hook::hook::FailureHookInput;
@@ -13,11 +24,7 @@ use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
-use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_http_fixture::{reply::reply, server::serve as serve_http};
-use betterlite_openai::openai_base_config::Object as JsonMap;
-use futures_util::future::BoxFuture;
+use crate::state::ServerState;
 
 // a local cache on the booted gateway, and the router built again over it
 fn with_local_cache(state: &ServerState) {

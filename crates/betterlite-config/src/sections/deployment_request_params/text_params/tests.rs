@@ -23,6 +23,10 @@ fn kwargs(json: &str) -> IndexMap<String, JsonValue> {
     r#"{"best_of":3,"echo":false,"allowed_openai_params":[]}"#,
     r#"{"best_of":3,"echo":false,"allowed_openai_params":[]}"#
 )]
+#[case::zero(
+    r#"{"best_of":0}"#,
+    r#"{"best_of":0,"echo":true,"allowed_openai_params":["temperature"]}"#
+)]
 #[case::mixed(
     r#"{"echo":false,"prompt":"hi"}"#,
     r#"{"echo":false,"prompt":"hi","best_of":2,"allowed_openai_params":["temperature"]}"#
