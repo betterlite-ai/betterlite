@@ -5,8 +5,9 @@ from betterlite._settings.callbacks import callback_settings
 from betterlite._settings.vertex_config import (
     VertexAITextEmbeddingConfig as vertexAITextEmbeddingConfig,
 )
+from betterlite.types.secret_managers.main import KeyManagementSettings
 
-_key_management_settings: JsonValue = None
+_key_management_settings: KeyManagementSettings = KeyManagementSettings()
 # ast-grep-ignore: no-long-names
 _async_client_cleanup_registered = False
 adapters: list[JsonValue] = []

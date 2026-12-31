@@ -11,6 +11,9 @@ from typing import Final, TypeAlias, get_args, get_type_hints
 
 import litellm
 import pytest
+from litellm.types.secret_managers.main import (
+    KeyManagementSettings as LiteLLMKeyManagementSettings,
+)
 from pydantic import JsonValue, TypeAdapter
 
 import betterlite
@@ -24,7 +27,7 @@ from betterlite._settings.params import CacheReference, ProxyAuthReference
 from betterlite.types.integrations import datadog, newrelic, pointfive, zerobus
 from betterlite.types.integrations.datadog_llm_obs import DatadogLLMObsInitParams
 from betterlite.types.proxy.management_endpoints import ui_sso
-from betterlite.types.secret_managers.main import KeyManagementSystem
+from betterlite.types.secret_managers.main import KeyManagementSettings, KeyManagementSystem
 from betterlite.types.utils import BudgetConfig
 from betterlite.types.utils.base import ModelValue
 
@@ -195,11 +198,12 @@ NOT_COMPARED: tuple[str, ...] = (
 PLACEHOLDER_SETTINGS: dict[str, str] = {
     "CALLBACK_TYPES": "a typing alias over CustomLogger, which its own task builds",
     "in_memory_llm_clients_cache": "an LLMClientCache instance from LiteLLM's caching code",
-    "_key_management_settings": "a KeyManagementSettings instance from the key management code",
     "vertexAITextEmbeddingConfig": "a class holding the Vertex embedding config",
 }
 
 NOT_BUILT: tuple[str, ...] = ("_AGENT_EXPORTS",)
+
+MODEL_SETTINGS: tuple[str, ...] = ("_key_management_settings",)
 
 ASSIGNMENT_GROUPS: tuple[tuple[str, ...], ...] = (
     SETTING_NAMES,
@@ -207,6 +211,7 @@ ASSIGNMENT_GROUPS: tuple[tuple[str, ...], ...] = (
     NOT_COMPARED,
     tuple(PLACEHOLDER_SETTINGS),
     NOT_BUILT,
+    MODEL_SETTINGS,
 )
 
 DECLARED_ARGUMENTS: Final[dict[str, tuple[type, ...]]] = {
@@ -370,6 +375,15 @@ def test_setting_defaults_match_litellm() -> None:
     assert ours["_async_client_cleanup_registered"] is False
     differing = [name for name in names if ours[name] != theirs[name]]
     assert differing == []
+
+
+def test_model_settings_dump_as_litellm_does() -> None:
+    ours = _members(betterlite)
+    theirs = _members(litellm)
+    for name in MODEL_SETTINGS:
+        our_model = TypeAdapter(KeyManagementSettings).validate_python(ours[name])
+        their_model = TypeAdapter(LiteLLMKeyManagementSettings).validate_python(theirs[name])
+        assert our_model.model_dump() == their_model.model_dump(), name
 
 
 # ast-grep-ignore: no-long-names
