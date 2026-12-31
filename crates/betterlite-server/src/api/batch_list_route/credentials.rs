@@ -42,16 +42,13 @@ pub(super) struct RouteCatalog<'state> {
 impl CredentialSource for RouteCatalog<'_> {
     type Error = ProxyException;
 
-    // the installed router selects the deployment; with none, only a startup row of a provider the transport serves answers
     fn credentials_with_provider(
         &self,
         model_id: &str,
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, ProxyException> {
         let Some(router) = self.server.shared.router.get() else {
-            let row = self.deployment(model_id);
-            let served = row.filter(|startup| provider_name(&startup.provider) != "vertex_ai");
-            return Ok(served.map(credentials_for_deployment));
+            return Ok(None);
         };
         let snapshot = router.catalog_snapshot();
         let found = credential_deployment(&snapshot, model_id, team_id);
@@ -62,7 +59,7 @@ impl CredentialSource for RouteCatalog<'_> {
 
 impl RouteCatalog<'_> {
     // a Vertex row lists with its own live credentials, any other with the startup transport row it came from
-    pub(super) fn selected_fields(
+    fn selected_fields(
         &self,
         catalog: &DeploymentCatalog,
         selected: &SelectedDeployment,
@@ -114,23 +111,8 @@ impl RouteCatalog<'_> {
         }
         Ok(Some(fields))
     }
-
-    fn deployment(&self, model_id: &str) -> Option<&ChatDeployment> {
-        self.server
-            .executor
-            .deployments
-            .iter()
-            .find(|deployment| deployment.model_id == model_id)
-            .or_else(|| {
-                self.server
-                    .executor
-                    .deployments
-                    .iter()
-                    .find(|deployment| deployment.model_group == model_id)
-            })
-    }
 }
-pub(super) fn credentials_for_deployment(deployment: &ChatDeployment) -> JsonObject {
+fn credentials_for_deployment(deployment: &ChatDeployment) -> JsonObject {
     let mut credentials: JsonObject = [
         ("model", Json::Text(deployment.litellm_model.clone())),
         (

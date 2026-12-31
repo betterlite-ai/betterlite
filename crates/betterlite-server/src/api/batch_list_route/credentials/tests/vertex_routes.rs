@@ -22,6 +22,7 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use futures_util::future::join;
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,7 +31,7 @@ use tokio::time::sleep;
 
 use self::support::{FILES, Scenario, boot, call, finish_upstream, upstream};
 use crate::api::batch_list_route::credentials::text_field;
-use crate::routes::tests::router;
+use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
 const CREDENTIALS: &str = "
@@ -229,6 +230,39 @@ async fn live_batch_targets() {
     assert!(signer(&named).contains("named@named.iam"));
     let unused = finish_upstream(inactive).await;
     assert!(matches!(unused, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::model("model=fleet")]
+#[case::target("target_model_names=fleet")]
+#[tokio::test]
+async fn live_batch_missing_router(#[case] query: &str) {
+    let unused = serve(page("named-project", "800"), Duration::ZERO).unwrap();
+    let base = format!("http://{}", unused.address);
+    let row = vertex(
+        "fleet",
+        "configured",
+        &base,
+        "litellm_credential_name: named",
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&account(&format!("{CREDENTIALS}{row}"), "NAMED", "named"))
+    .unwrap();
+    let server = state_for(&config);
+    assert_eq!(server.executor.deployments.len(), 1);
+    assert!(server.shared.router.get().is_none());
+    let gateway = router(server, Router::new(), Router::new());
+    let body = list(gateway, query, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert!(body.contains("No LLM router configured"), "{body}");
+    assert!(body.contains(r#""type":"internal_server_error""#), "{body}");
+    assert!(body.contains(r#""param":null"#), "{body}");
+    assert!(body.contains(r#""code":"500""#), "{body}");
+    assert!(matches!(
+        finish_upstream(unused).await,
+        Err(FixtureError::NoRequest)
+    ));
 }
 
 #[tokio::test]

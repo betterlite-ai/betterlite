@@ -86,12 +86,7 @@ fn target_rows(state: &BatchListRouteState, model: &str) -> Result<Vec<JsonObjec
         server: &state.server,
     };
     let Some(router) = state.server.shared.router.get() else {
-        let rows = state.server.executor.deployments.iter();
-        let group = rows.filter(|deployment| deployment.model_group == model);
-        return Ok(group
-            .filter(|deployment| credentials::provider_name(&deployment.provider) == "openai")
-            .map(credentials::credentials_for_deployment)
-            .collect());
+        return Err(Box::new(response::no_router_failure()));
     };
     let (snapshot, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
     let lookup = router.catalog_queries(&snapshot, &indexes).lookup;

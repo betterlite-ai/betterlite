@@ -77,7 +77,7 @@ pub(crate) async fn list(
         .limit
         .map_or_else(|| String::from("None"), |value| value.to_string());
     tracing::debug!("GET /v1/batches after={after} limit={limit}");
-    if state.server.executor.deployments.is_empty() && state.server.shared.router.get().is_none() {
+    if state.server.shared.router.get().is_none() {
         return response::no_router_failure();
     }
     Box::pin(prepare_authenticated_request(
