@@ -104,7 +104,7 @@ impl TransportPorts for ProdPorts {
 
     async fn admit(&self, request: AdmitRequest<'_>) -> Result<Admitted, Failure> {
         let tools = self.tools().map_err(Failure::Http)?;
-        admission::admit(self, &tools, request).await
+        admission::admit(self, &tools, request).boxed().await
     }
 
     fn client_ip(&self, parts: &Parts) -> Option<String> {
@@ -148,6 +148,7 @@ impl TransportPorts for ProdPorts {
         let data = tools
             .sources
             .snapshot()
+            .boxed()
             .await
             .map_err(|error| ToolsetScopeError::Port(error.to_string()))?;
         let models = data.models();

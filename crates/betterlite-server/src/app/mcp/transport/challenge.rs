@@ -62,6 +62,7 @@ impl ChallengePorts for ProdPorts {
             .registry
             .slots
             .ensure_discovered(&server)
+            .boxed()
             .await
             .map_err(|error| McpHttpError::from(ClientError::Discovery(error).response()))
     }
@@ -82,6 +83,7 @@ impl ChallengePorts for ProdPorts {
             .upstream
             .clients
             .has_user_oauth_token(server, &caller)
+            .boxed()
             .await
             .map_err(|error| McpHttpError::from(error.response()))
     }
@@ -131,7 +133,7 @@ impl ChallengePorts for ProdPorts {
         scope: &RequestScope<'_>,
     ) -> Result<Vec<MCPServer>, McpHttpError> {
         let (tools, call) = scoped_backend(self, scope)?;
-        tools.request_scope(call).await.map_err(|error| {
+        tools.request_scope(call).boxed().await.map_err(|error| {
             tracing::error!(%error, "MCP scope resolution failed");
             McpHttpError {
                 status: 500,
@@ -198,7 +200,7 @@ impl ChallengePorts for ProdPorts {
         let Some(post) = probe_post(url, authorization, timeout) else {
             return fallback;
         };
-        let Ok(stream) = self.http.send(post).await else {
+        let Ok(stream) = self.http.send(post).boxed().await else {
             return fallback;
         };
         let challenge = stream

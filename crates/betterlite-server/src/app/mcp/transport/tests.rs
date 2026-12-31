@@ -228,9 +228,10 @@ async fn denied_scoped_listing() {
             r#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}"#,
         ))
         .unwrap();
-    let response = app.oneshot(request).await.unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let payload = text(response).await;
+    drop(app);
     assert!(payload.contains(r#""code":-32600"#), "{payload}");
     assert!(
         payload.contains("The key is not allowed to access the requested MCP servers: private"),

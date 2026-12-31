@@ -2,7 +2,7 @@
 
 use axum::{
     Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{ConnectInfo, OriginalUri},
     routing::post,
 };
@@ -11,9 +11,14 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::capabilities::versions::{HANDSHAKE_VERSIONS, SpecVersion};
 use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
 use betterlite_server_mcp::mcp::auth_challenge::ChallengePorts as _;
-use betterlite_server_mcp::mcp::auth_challenge::preemptive::PreemptiveInput;
+use betterlite_server_mcp::mcp::auth_challenge::preemptive::{
+    PreemptiveInput, preemptive_challenge,
+};
+use betterlite_server_mcp::mcp::auth_challenge::probe::check_passthrough_auth;
 use betterlite_server_mcp::mcp::auth_challenge::{RequestScope, RequestView};
-use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
+use betterlite_server_mcp::mcp::transport_handler::{
+    AdmitRequest, McpForwardScope, TransportPorts as _,
+};
 use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
 use betterlite_test_ports::refused_port::RefusedPort;
 use http::{HeaderMap, Request, StatusCode, header};
@@ -334,4 +339,89 @@ async fn empty_initialize() {
     );
     scope.auth = None;
     ports.refuse_empty_initialize(&[], &scope).await.unwrap();
+}
+
+fn future_size<Make, Fut>(_make: &Make) -> usize
+where
+    Make: FnOnce() -> Fut,
+    Fut: Future,
+{
+    size_of::<Fut>()
+}
+
+// clippy's large_futures threshold: debug builds overflowed the test stack on bigger transport futures
+fn assert_small(sizes: &[(&str, usize)]) {
+    let oversized = sizes.iter().any(|(_, size)| *size > 16_384);
+    assert!(!oversized, "{sizes:?}");
+}
+
+#[tokio::test]
+async fn transport_futures_stay_small() {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    let shared = McpState::shared(&state);
+    let ports = ProdPorts::new(&state, Arc::clone(&shared.backend));
+    let headers = HeaderMap::new();
+    let input = preflight_input(&headers);
+    let (http_parts, ()) = Request::post("/mcp/").body(()).unwrap().into_parts();
+    let transport = &shared.transport;
+    let request = || Request::new(Body::empty());
+    let admit = AdmitRequest {
+        parts: &http_parts,
+        route: "/mcp/",
+    };
+    assert_small(&[
+        (
+            "handle",
+            future_size(&|| transport.handle(request(), "/mcp/", None, McpForwardScope::None)),
+        ),
+        (
+            "handle_sse",
+            future_size(&|| transport.handle_sse(request())),
+        ),
+        ("admit", future_size(&|| ports.admit(admit))),
+        (
+            "preemptive",
+            future_size(&|| preemptive_challenge(&ports, &input)),
+        ),
+        (
+            "passthrough",
+            future_size(&|| check_passthrough_auth(&ports, &input.view, &input.scope)),
+        ),
+    ]);
+    drop(app);
+}
+
+#[tokio::test]
+async fn port_futures_stay_small() {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    let ports = ProdPorts::new(&state, Arc::clone(&McpState::shared(&state).backend));
+    let server = discover(&state, &ports).await;
+    let headers = HeaderMap::new();
+    let input = preflight_input(&headers);
+    let token = SecretString::from("Bearer test");
+    let url = "https://host.example/mcp";
+    let wait = Duration::from_secs(5);
+    assert_small(&[
+        (
+            "allowed",
+            future_size(&|| ports.allowed_servers(&input.scope)),
+        ),
+        (
+            "discovered",
+            future_size(&|| ports.ensure_discovered(server.clone())),
+        ),
+        (
+            "token",
+            future_size(&|| ports.has_user_oauth_token(&server, None)),
+        ),
+        (
+            "preflight",
+            future_size(&|| ports.preflight_token_exchange(&server, &input)),
+        ),
+        ("probe", future_size(&|| ports.probe(url, &token, wait))),
+        ("toolset", future_size(&|| ports.toolset_server_ids("id"))),
+    ]);
+    drop(app);
 }
