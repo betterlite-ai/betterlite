@@ -94,8 +94,10 @@ pub(super) async fn fetch<H: GuardrailHook + Send + Sync>(
     let pairs: Vec<_> = request
         .headers
         .iter()
-        .filter(|(name, _)| credentials::metadata(name.as_str(), &state.scan))
-        .map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes()))
+        .filter_map(|(name, value)| {
+            let safe = credentials::metadata(name, value, &state.scan)?;
+            Some((name.as_str().as_bytes(), safe))
+        })
         .collect();
     let input = ToolListRequest {
         extensions: Some(&request.extensions),

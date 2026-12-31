@@ -7,14 +7,16 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, Method, Request as HttpRequest};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request as HttpRequest};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp_stored_contracts::{JsonValue, MCPAuth};
+use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use betterlite_server_base::credential_headers::REDACTED_VALUE;
 use betterlite_server_mcp::mcp::catalog_guard::guard::{
     GuardrailCallContext, GuardrailFailure, GuardrailHook,
 };
@@ -32,10 +34,11 @@ use rmcp::{
     },
 };
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::{net::TcpListener, task::JoinSet};
 
 use super::{credentials, fetch, pin_state};
+use crate::api::mcp_rest_tools::ports::{ServerToolsRequest, ToolListPorts as _};
 use crate::api::mcp_rest_tools::{ScanSettings, ToolListState};
 use crate::app::mcp::catalog::{Catalog, services};
 use crate::app::mcp::state::McpState;
@@ -119,26 +122,39 @@ enum Scenario {
     Rotated,
     Stored,
     Static,
+    NoExtras,
+    Redacted,
 }
 
 fn pin_request(scenario: Scenario) -> Request {
     let mut request = HttpRequest::post("/v1/mcp/server/docs/pin")
-        .header("authorization", "Bearer admission")
         .header("x-proxy-key", "admission")
         .header("x-mcp-auth", "unused")
-        .header("x-docs-token", "forwarded")
         .header("x-trace", "visible");
+    if scenario != Scenario::Redacted {
+        request = request.header("authorization", "Bearer admission");
+    }
+    if !matches!(scenario, Scenario::NoExtras | Scenario::Redacted) {
+        request = request.header("x-docs-token", "forwarded");
+    }
     if scenario != Scenario::Stored {
         request = request.header("x-docs-auth", "shared");
     }
     let prepared = match scenario {
         Scenario::Configured | Scenario::Stored | Scenario::Static => request,
         Scenario::Repeated => request.header("X-Docs-Auth", "second"),
-        Scenario::Specific => request.header("x-mcp-docs-authorization", "Bearer override"),
+        Scenario::Specific => request
+            .header("x-mcp-docs-authorization", "Bearer first")
+            .header("X-MCP-Docs-Authorization", "Bearer override"),
         Scenario::Collision | Scenario::MixedCase => request
             .header("x-mcp-docs-authorization", "Bearer override")
             .header("x-mcp-docs-x-docs-token", "specific"),
         Scenario::Rotated => request.header("x-live-token", "new-credential"),
+        Scenario::NoExtras => request.header("x-api-key", "other-key"),
+        Scenario::Redacted => request
+            .header("authorization", "Bearer sk-ant-oat-example")
+            .header("cookie", "session=private")
+            .header("proxy-authorization", "Basic private"),
     };
     prepared.body(Body::empty()).unwrap()
 }
@@ -148,6 +164,9 @@ async fn register_docs(
     mut row: McpServerTable,
     scenario: Scenario,
 ) -> MCPServer {
+    if matches!(scenario, Scenario::NoExtras | Scenario::Redacted) {
+        row.extra_headers.clear();
+    }
     if matches!(scenario, Scenario::Collision | Scenario::Static) {
         row.extra_headers = vec!["x-docs-token".to_owned()];
     }
@@ -183,6 +202,8 @@ async fn register_docs(
 #[case::rotated(Scenario::Rotated, "Bearer shared", None)]
 #[case::configured_over_cached_byok(Scenario::Stored, "Bearer configured", None)]
 #[case::static_over_caller(Scenario::Static, "Bearer shared", Some("configured-static"))]
+#[case::no_extra_headers(Scenario::NoExtras, "Bearer shared", None)]
+#[case::redacted_placeholders(Scenario::Redacted, "Bearer shared", None)]
 #[tokio::test]
 async fn pin_forwards_credentials_only_to_upstream(
     #[case] scenario: Scenario,
@@ -218,10 +239,11 @@ async fn pin_forwards_credentials_only_to_upstream(
     let result = fetch(&listing, &server, &parts, &auth).await.unwrap();
     tasks.shutdown().await;
     assert!(result.contains_key("lookup"));
-    check_headers(&seen, &listing.hook, authorization, token);
+    check_headers(&seen, authorization, token);
+    check_metadata(&listing.hook, scenario);
 }
 
-fn check_headers(seen: &Upstream, hook: &Scan, authorization: &str, token: Option<&str>) {
+fn check_headers(seen: &Upstream, authorization: &str, token: Option<&str>) {
     let requests = seen.lock().unwrap();
     let headers = requests.last().unwrap();
     assert_eq!(headers["authorization"], authorization);
@@ -240,12 +262,57 @@ fn check_headers(seen: &Upstream, hook: &Scan, authorization: &str, token: Optio
     assert!(!headers.contains_key("x-proxy-key"));
     assert!(!headers.contains_key("x-mcp-auth"));
     assert!(!headers.contains_key("x-docs-auth"));
-    drop(requests);
+    assert!(!headers.contains_key("x-api-key"));
+    assert!(!headers.contains_key("cookie"));
+    assert!(!headers.contains_key("proxy-authorization"));
+}
+
+fn check_metadata(hook: &Scan, scenario: Scenario) {
     let metadata = hook.0.lock().unwrap().take().unwrap();
-    assert_eq!(
-        metadata,
-        BTreeMap::from([("x-trace".to_owned(), "visible".to_owned())])
-    );
+    let mut expected = BTreeMap::from([("x-trace".to_owned(), "visible".to_owned())]);
+    if scenario == Scenario::Redacted {
+        expected.insert("authorization".to_owned(), REDACTED_VALUE.to_owned());
+        expected.insert("cookie".to_owned(), REDACTED_VALUE.to_owned());
+        expected.insert("proxy-authorization".to_owned(), REDACTED_VALUE.to_owned());
+    }
+    assert_eq!(metadata, expected);
+}
+
+#[tokio::test]
+async fn pin_listing_uses_stored_oauth_extras_from_the_rest_port() {
+    let state = state_for(&master_key_config());
+    let catalog = services(&state, &McpState::shared(&state));
+    let seen = Upstream::default();
+    let mut tasks = JoinSet::new();
+    let row = docs_server(Arc::clone(&seen), &mut tasks).await;
+    let server = register_docs(&catalog, row, Scenario::Configured).await;
+    let caller = caller_through_key_stage(r#"{"user_id":"reviewer"}"#);
+    let auth = caller.principal.source_key.0.unwrap();
+    let incoming = HttpRequest::post("/")
+        .header("authorization", "Bearer admission")
+        .header("x-docs-token", "caller")
+        .body(Body::empty())
+        .unwrap();
+    let active = pin_state(&catalog, &server, &auth, incoming.headers())
+        .await
+        .unwrap();
+    let request = ServerToolsRequest {
+        root: None,
+        server: &server,
+        server_auth_header: None,
+        extra_headers: Some(BTreeMap::from([(
+            "Authorization".to_owned(),
+            "Bearer oauth".to_owned(),
+        )])),
+        raw_headers: &BTreeMap::new(),
+        client_ip: None,
+        user_auth: Some(&auth),
+        guardrails: false,
+    };
+    let tools = active.ports.list_server_tools(request).await.unwrap();
+    tasks.shutdown().await;
+    assert_eq!(tools.first().unwrap().name, "lookup");
+    check_headers(&seen, "Bearer oauth", None);
 }
 
 #[rstest]
@@ -259,6 +326,7 @@ fn check_headers(seen: &Upstream, hook: &Scan, authorization: &str, token: Optio
 #[case::host("host", true)]
 #[case::forwarded_host("x-forwarded-host", true)]
 #[case::forwarded_proto("x-forwarded-proto", true)]
+#[case::forwarded_port("x-forwarded-port", true)]
 fn pin_metadata_preserves_identity_and_network_inputs(#[case] field: &str, #[case] retained: bool) {
     let scan = ScanSettings {
         identity_header_names: vec!["X-User".to_owned()],
@@ -272,11 +340,76 @@ fn pin_metadata_preserves_identity_and_network_inputs(#[case] field: &str, #[cas
                 "Host",
                 "X-Forwarded-Host",
                 "X-Forwarded-Proto",
+                "X-Forwarded-Port",
             ]
             .map(str::to_owned),
         ),
     };
-    assert_eq!(credentials::metadata(field, &scan), retained, "{field}");
+    let name = HeaderName::from_bytes(field.as_bytes()).unwrap();
+    let value = HeaderValue::from_static("trace");
+    let observed = credentials::metadata(&name, &value, &scan);
+    assert_eq!(observed, retained.then_some(value.as_bytes()), "{field}");
+}
+
+#[rstest]
+#[case::bearer("Authorization")]
+#[case::api_key("api-key")]
+#[case::x_api_key("x-api-key")]
+#[case::google("x-goog-api-key")]
+#[case::subscription("ocp-apim-subscription-key")]
+#[case::litellm("x-litellm-api-key")]
+fn pin_omits_standard_credentials_before_rest_even_without_extras(#[case] field: &str) {
+    let name = HeaderName::from_bytes(field.as_bytes()).unwrap();
+    let value = HeaderValue::from_static("Bearer admission");
+    let scan = ScanSettings::default();
+    assert!(scan.upstream_credential_names.is_empty());
+    assert_eq!(credentials::metadata(&name, &value, &scan), None);
+}
+
+#[rstest]
+#[case::cookie("cookie")]
+#[case::proxy("proxy-authorization")]
+fn pin_redacts_before_rest_copies_metadata(#[case] field: &str) {
+    let name = HeaderName::from_bytes(field.as_bytes()).unwrap();
+    let value = HeaderValue::from_static("private");
+    let scan = ScanSettings::default();
+    assert_eq!(
+        credentials::metadata(&name, &value, &scan),
+        Some(REDACTED_VALUE.as_bytes())
+    );
+}
+
+#[rstest]
+#[case::bare("sk-ant-oat-example")]
+#[case::bearer("Bearer sk-ant-oat-example")]
+fn pin_keeps_only_the_oauth_type_for_the_guardrail_sanitizer(#[case] input: &str) {
+    let name = HeaderName::from_static("authorization");
+    let value = HeaderValue::from_bytes(input.as_bytes()).unwrap();
+    let mut scan = ScanSettings::default();
+    assert_eq!(
+        credentials::metadata(&name, &value, &scan),
+        Some(b"sk-ant-oat".as_slice())
+    );
+    scan.client_side_auth_header_name = "Authorization".to_owned();
+    assert_eq!(credentials::metadata(&name, &value, &scan), None);
+}
+
+#[test]
+fn pin_decodes_server_credentials_as_latin1_and_canonicalizes_authorization() {
+    let server = serde_json::from_str(
+        r#"{"server_id":"docs","name":"docs","server_name":"docs","transport":"http"}"#,
+    )
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-mcp-docs-authorization",
+        HeaderValue::from_bytes(b"Bearer caf\xe9").unwrap(),
+    );
+    let selected = credentials::resolve(&headers, &server, "x-mcp-auth").unwrap();
+    let Some(AuthValue::Headers(fields)) = selected else {
+        panic!("missing server credentials");
+    };
+    assert_eq!(fields["Authorization"].expose_secret(), "Bearer caf\u{e9}");
 }
 
 #[test]

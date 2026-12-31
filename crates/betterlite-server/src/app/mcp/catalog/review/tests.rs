@@ -25,6 +25,7 @@ use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_mcp::allowed_union::{CacheValue, ToolsetCache as _};
 use betterlite_mcp::registry::lookup::ServerLookups as _;
+use betterlite_mcp::request_headers::raw_headers::DuplicateAuthorization;
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
 use betterlite_mcp::wire_compat::errors::ServerListError;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
@@ -432,7 +433,20 @@ async fn pin_uses_live_server_and_rejects_duplicate_authorization_before_fetch()
         .fetch_pinnable(&server, &parts, &default_auth().unwrap())
         .await
         .unwrap_err();
-    assert!(matches!(error, CatalogFetchError::Exception { .. }));
+    let CatalogFetchError::Exception {
+        status,
+        message,
+        source,
+    } = error
+    else {
+        panic!("expected duplicate Authorization to fail before discovery");
+    };
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message, "Multiple Authorization headers are not allowed");
+    assert!(
+        successors(source.source(), |&cause| cause.source())
+            .any(|cause| cause.is::<DuplicateAuthorization>())
+    );
     row.approval_status = Some("rejected".to_owned());
     catalog.update(&row).await.unwrap();
     assert!(catalog.server_by_id("docs").await.is_none());
