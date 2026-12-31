@@ -5,7 +5,7 @@ use super::{Answer, ChatDeployment, ErrorBody, ErrorClass, Errors, GenericError,
 use super::{Json, StreamBudget, assembly, context, loads_stream_duration_settings, object_field};
 use super::{PreparedText, TextSession, TextStream, internal, mid_stream_failure};
 use crate::moderation::text::global_drop;
-use crate::router_call::streams::{carry_cause, sse_code};
+use crate::router_call::streams::{TextFailure, redact};
 use betterlite_context::non_default_params::filters;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::stream::BodyStream;
@@ -31,10 +31,8 @@ use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue,
 use futures_util::StreamExt as _;
 use http::Method;
 use secrecy::SecretString;
-use std::{
-    collections::{BTreeMap, VecDeque},
-    time::Instant,
-};
+use std::collections::{BTreeMap, VecDeque};
+use std::{sync::PoisonError, time::Instant};
 use uuid::Uuid;
 type Checked<T> = Result<T, GenericError>;
 pub(in crate::router_call::endpoints) struct Policy {
@@ -166,13 +164,10 @@ fn request_headers(
 // A chat SSE error body, read whatever JSON type its code has.
 #[derive(serde::Deserialize)]
 struct SseError {
-    #[serde(default, rename = "type")]
+    #[serde(rename = "type")]
     kind: Option<String>,
-    #[serde(default)]
     param: Option<String>,
-    #[serde(default)]
     code: Option<Json>,
-    #[serde(default)]
     message: Option<String>,
 }
 pub(super) struct Chat {
@@ -235,18 +230,22 @@ impl Chat {
     }
     pub(super) async fn next(&mut self, errors: &Errors, first: bool) -> Checked<Option<Chunk>> {
         let stream = &mut self.wrapper;
-        let fail = |message, body, state: &StreamWrapper| {
+        let fail = |message, body, sent: Option<Json>, state: &StreamWrapper| {
             let class = errors.classify(message, None, body);
             let partial = state.decode.complete_response.clone();
             let caught = mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
-            GenericError::from(carry_cause(caught))
+            let cause = caught.original;
+            let stash = &errors.failure;
+            *stash.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(TextFailure { cause, body: sent });
+            GenericError::from(caught.class)
         };
         while let Some(bytes) = &mut self.bytes {
             if self.events.is_empty()
                 && let Some(frame) = bytes.next().await
             {
                 let events = self.parser.push(&frame.map_err(internal)?);
-                let parsed = events.map_err(|error| fail(error.to_string(), None, stream))?;
+                let parsed = events.map_err(|error| fail(error.to_string(), None, None, stream))?;
                 self.events.extend(parsed);
                 continue;
             }
@@ -257,28 +256,32 @@ impl Chat {
             };
             self.budget.charge(payload.len()).map_err(internal)?;
             let fields = serde_json::from_slice::<JsonObject>(&payload)
-                .map_err(|error| fail(error.to_string(), None, stream))?;
+                .map_err(|error| fail(error.to_string(), None, None, stream))?;
             if let Some(raw) = fields.get("error")
                 && let Some((message, _)) = extract_error_from_chunk(&convert(raw)?)
             {
-                let body = convert::<SseError, _>(raw).ok().map(|sent| ErrorBody {
-                    kind: sent.kind,
-                    param: sent.param,
-                    code: sse_code(sent.code),
-                    message: sent.message,
+                let mut sent: Json = convert(raw)?;
+                redact(&mut sent, None, &errors.redactor);
+                let body = convert::<SseError, _>(raw).ok().map(|decoded| ErrorBody {
+                    kind: decoded.kind,
+                    param: decoded.param,
+                    code: decoded.code.as_ref().and_then(as_text).map(str::to_owned),
+                    message: decoded.message,
                     error: None,
                 });
-                return Err(fail(message, body, stream));
+                return Err(fail(message, body, Some(sent), stream));
             }
             let chunk = ProviderChunk::Json(Box::new(JsonValue::Object(fields)));
             let shaped = stream.push(&chunk);
-            if let Some(item) = shaped.map_err(|error| fail(error.to_string(), None, stream))? {
+            if let Some(item) =
+                shaped.map_err(|error| fail(error.to_string(), None, None, stream))?
+            {
                 remember_content(stream, &item);
                 return Ok(Some(item));
             }
         }
         let end = stream.finish().transpose();
-        end.map_err(|error| fail(error.to_string(), None, stream))
+        end.map_err(|error| fail(error.to_string(), None, None, stream))
     }
     pub(super) fn history(self) -> (Vec<Chunk>, i64) {
         let mut shaper = self.wrapper.shaper;

@@ -1,46 +1,57 @@
 use std::sync::{Arc, Mutex as StdMutex};
 
 use betterlite_error::error::ErrorClass;
+use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::chat_stream_fallback::ports::StreamFailure;
+use betterlite_redact::secret::Redactor;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream, SyncChunkStream};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::convert::{ConvertError, NativeErrorPayload};
+use super::endpoints::provider::text_stream::caller_error;
 use crate::completion::error::NativeError;
 
 mod tests;
 
-// A chat SSE error code that is not a string travels in the class's text code behind this tag.
-pub(in crate::router_call) const SSE_JSON_CODE: &str = "\u{0}sse-json:";
-
-// The class code of a chat SSE error body: a string as sent, any other JSON value tagged with its text.
-pub(in crate::router_call) fn sse_code(code: Option<Json>) -> Option<String> {
-    match code? {
-        Json::Null => None,
-        Json::Text(text) => Some(text),
-        other @ (Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            let text = serde_json::to_string(&other).ok()?;
-            Some(format!("{SSE_JSON_CODE}{text}"))
+// The key of the frame a routed text stream sends right before its error, since the router keeps only the error's class.
+pub(in crate::router_call) const TEXT_FAILURE: &str = "_router_text_failure";
+// A fallback envelope's mapped cause and the provider's error body, which belongs to the cause when there is one.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(in crate::router_call) struct TextFailure {
+    pub(in crate::router_call) cause: Option<ErrorClass>,
+    pub(in crate::router_call) body: Option<Json>,
+}
+impl TextFailure {
+    // The SDK's body for a status error: the answer's "error" member when it has one, else the answer.
+    pub(in crate::router_call) fn answered(sent: Json) -> Self {
+        let error = object_field(&sent, "error").cloned();
+        let body = error.or_else(|| (sent != Json::Null).then_some(sent));
+        Self { cause: None, body }
+    }
+}
+// A provider's error body keeps its shape with every text value redacted.
+pub(in crate::router_call) fn redact(value: &mut Json, key: Option<&str>, redactor: &Redactor) {
+    match value {
+        Json::Text(text) => *text = redactor.redact_structured_value(key, text),
+        Json::Object(fields) => {
+            for (name, item) in fields {
+                redact(item, Some(name.as_str()), redactor);
+            }
         }
+        Json::List(items) => {
+            for item in items {
+                redact(item, key, redactor);
+            }
+        }
+        Json::Null | Json::Bool(_) | Json::Number(_) => {}
     }
 }
-
-// The router keeps only the class, so a fallback envelope carries its cause in the body code its wire fields never read.
-pub(in crate::router_call) fn carry_cause(caught: StreamFailure) -> ErrorClass {
-    let mut class = caught.class;
-    if let ErrorClass::MidStreamFallback(details) = &mut class {
-        let cause = caught.original.as_ref();
-        details.context.body_code = cause.and_then(|original| serde_json::to_string(original).ok());
-    }
-    class
-}
-
 // The native error a stream read raises: a fallback envelope adds its mapped cause and the stream state.
 #[derive(Debug, Serialize)]
 struct StreamError {
@@ -53,67 +64,109 @@ struct StreamError {
     #[serde(skip_serializing_if = "Option::is_none")]
     is_pre_first_chunk: Option<bool>,
 }
-
-fn typed_payload(error: &RouterError) -> NativeErrorPayload {
+// LiteLLM's openai mapping hands the provider's body to these four exceptions only.
+fn with_body(error: &RouterError, body: Option<Json>) -> NativeErrorPayload {
     let mut payload = NativeErrorPayload::from_router_error(error);
-    if let Some(Json::Object(fields)) = &mut payload.body
-        && let Some(Json::Text(code)) = fields.get("code")
-        && let Some(encoded) = code.strip_prefix(SSE_JSON_CODE)
-        && let Ok(value) = serde_json::from_str::<Json>(encoded)
+    if body.is_some()
+        && matches!(
+            error.class,
+            ErrorClass::BadRequest(_)
+                | ErrorClass::RateLimit(_)
+                | ErrorClass::InternalServer(_)
+                | ErrorClass::ContentPolicyViolation(_)
+        )
     {
-        fields.insert(String::from("code"), value);
+        payload.body = body;
     }
     payload
 }
-
-fn stream_error(error: &RouterError) -> StreamError {
-    let mut raised = StreamError {
-        payload: typed_payload(error),
-        original: None,
-        generated_content: None,
-        is_pre_first_chunk: None,
-    };
+fn stream_error(error: &RouterError, failure: TextFailure) -> StreamError {
+    let TextFailure { cause, body } = failure;
     if error.original.is_none()
         && let ErrorClass::MidStreamFallback(details) = &error.class
     {
-        let cause = details.context.body_code.as_deref();
-        let original = cause.and_then(|text| serde_json::from_str::<ErrorClass>(text).ok());
-        raised.original = original.map(|class| typed_payload(&RouterError::from(class)));
-        raised.generated_content = Some(details.generated_content.clone());
-        raised.is_pre_first_chunk = Some(details.is_pre_first_chunk);
+        return StreamError {
+            payload: NativeErrorPayload::from_router_error(error),
+            original: cause.map(|class| with_body(&RouterError::from(class), body)),
+            generated_content: Some(details.generated_content.clone()),
+            is_pre_first_chunk: Some(details.is_pre_first_chunk),
+        };
     }
-    raised
+    StreamError {
+        payload: with_body(error, body),
+        original: None,
+        generated_content: None,
+        is_pre_first_chunk: None,
+    }
 }
-
-// The two stream shapes B6020 hands back: the wrapped async stream, or the sync fallback wrapper.
+// A routed text stream: chunks arrive as JSON text, and a failure frame comes right before its error.
+pub(crate) struct TextSource(pub(crate) Box<dyn RouterStream>, pub(crate) Redactor);
+impl TextSource {
+    async fn next(&mut self) -> Result<Option<Json>, StreamError> {
+        let raised = |error: RouterError| stream_error(&error, TextFailure::default());
+        let frame = match self.0.next_chunk().await {
+            Ok(Some(Json::Text(text))) => {
+                let chunk = serde_json::from_str(&text).map_err(RouterError::from);
+                return chunk.map(Some).map_err(raised);
+            }
+            Ok(Some(Json::Object(mut fields))) if fields.contains_key(TEXT_FAILURE) => {
+                fields.shift_remove(TEXT_FAILURE)
+            }
+            Err(error) => return Err(self.mapped(error, TextFailure::default())),
+            item @ Ok(_) => return item.map_err(raised),
+        };
+        let text = serde_json::to_string(&frame);
+        let encoded = text.and_then(|sent| serde_json::from_str::<TextFailure>(&sent));
+        let failure = encoded.map_err(|source| raised(RouterError::from(source)))?;
+        let error = match self.0.next_chunk().await {
+            Err(error) => error,
+            Ok(_) => RouterError::from(String::from("a failure frame came without its error")),
+        };
+        Err(self.mapped(error, failure))
+    }
+    // The deployment saw the original iteration failure; the caller sees its exception mapping.
+    fn mapped(&self, mut error: RouterError, failure: TextFailure) -> StreamError {
+        error.class = caller_error(GenericError::from(error.class), &self.1).class();
+        stream_error(&error, failure)
+    }
+}
+// A routed text stream reaches Python as a chat stream whose reads decode failure frames.
+pub(in crate::router_call) fn text_answer(py: Python<'_>, text: TextSource) -> PyResult<Py<PyAny>> {
+    let stream = NativeRouterChatStream::from(ChatSource::Text(Box::new(text)));
+    Ok(Py::new(py, stream)?.into_any())
+}
+// The stream shapes Python reads: B6020's wrapped async stream or sync fallback wrapper, and a routed text stream.
 pub(crate) enum ChatSource {
     Async(Box<dyn RouterStream>),
     Sync(Box<dyn SyncChunkStream>),
+    Text(Box<TextSource>),
 }
-
 impl ChatSource {
     #[cfg_attr(test, mutants::skip)]
     fn hidden_params(&self) -> JsonObject {
         match self {
             Self::Async(stream) => stream.hidden_params(),
             Self::Sync(stream) => stream.hidden_params(),
+            Self::Text(stream) => stream.0.hidden_params(),
         }
     }
 }
 
 #[cfg_attr(test, mutants::skip)]
-async fn next_of(source: &mut ChatSource) -> Result<Option<Json>, RouterError> {
+async fn next_of(source: &mut ChatSource) -> Result<Option<Json>, StreamError> {
+    let raised = |error: RouterError| stream_error(&error, TextFailure::default());
     match source {
-        ChatSource::Async(stream) => stream.next_chunk().await,
-        ChatSource::Sync(stream) => stream.next_chunk().transpose(),
+        ChatSource::Async(stream) => stream.next_chunk().await.map_err(raised),
+        ChatSource::Sync(stream) => stream.next_chunk().transpose().map_err(raised),
+        ChatSource::Text(stream) => stream.next().await,
     }
 }
-
 #[cfg_attr(test, mutants::skip)]
 async fn close_source(source: &mut ChatSource) {
     match source {
         ChatSource::Async(stream) => stream.close().await,
         ChatSource::Sync(stream) => stream.close(),
+        ChatSource::Text(stream) => stream.0.close().await,
     }
 }
 
@@ -218,7 +271,7 @@ async fn next_json(
     source: &Mutex<Option<ChatSource>>,
     hidden: &StdMutex<JsonObject>,
     cancel: &CancellationToken,
-) -> Result<Option<Json>, RouterError> {
+) -> Result<Option<Json>, StreamError> {
     let mut guard = source.lock().await;
     let Some(stream) = guard.as_mut() else {
         return Ok(None);
@@ -231,12 +284,12 @@ async fn next_json(
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn chunk_text(outcome: Result<Option<Json>, RouterError>) -> PyResult<Option<String>> {
+fn chunk_text(outcome: Result<Option<Json>, StreamError>) -> PyResult<Option<String>> {
     let chunk = match outcome {
         Ok(None) => return Ok(None),
         Ok(Some(chunk)) => chunk,
         Err(error) => {
-            let text = serde_json::to_string(&stream_error(&error))
+            let text = serde_json::to_string(&error)
                 .map_err(|source| PyErr::from(ConvertError::Encode { source }))?;
             return Err(NativeError::new_err(text));
         }

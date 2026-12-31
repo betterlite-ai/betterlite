@@ -530,14 +530,11 @@ fn endpoint_text_stream_registered_schedules(#[case] id: &str, #[case] inherited
     );
     let (assembled, _caches) = assemble_endpoints(&settings);
     let registry = assembled.router.registry.lock().unwrap();
-    let Some(Json::Object(entry)) = registry.model_cost.get(id) else {
-        panic!("{id} was not registered")
-    };
-    assert!(entry.contains_key("off_peak_pricing"));
-    let input = entry.get("input_cost_per_token");
-    let output = entry.get("output_cost_per_token");
-    assert_eq!(matches!(input, Some(Json::Number(_))), inherited);
-    assert_eq!(matches!(output, Some(Json::Number(_))), inherited);
+    let entry = registry.model_cost.get(id).unwrap();
+    assert!(object_field(entry, "off_peak_pricing").is_some());
+    let rates = ["input_cost_per_token", "output_cost_per_token"];
+    let priced = rates.map(|key| matches!(object_field(entry, key), Some(Json::Number(_))));
+    assert_eq!(priced, [inherited; 2]);
 }
 
 #[tokio::test]
@@ -762,11 +759,14 @@ fn endpoint_text_stream_first_error(#[case] partial: &str, #[case] error: &str) 
     let GenericOutcome::Stream(mut stream) = dispatch("atext_completion", args).unwrap() else {
         panic!("expected a live chat stream")
     };
+    let runtime = get_runtime();
     if !partial.is_empty() {
-        let delivered = get_runtime().block_on(stream.next_chunk()).unwrap();
+        let delivered = runtime.block_on(stream.next_chunk()).unwrap();
         assert!(!delivered.unwrap().is_empty());
     }
-    let failure = get_runtime().block_on(stream.next_chunk()).unwrap_err();
+    let frame = runtime.block_on(stream.next_chunk()).unwrap().unwrap();
+    assert!(frame.starts_with(br#"{"_router_text_failure":{"cause":{"family""#));
+    let failure = runtime.block_on(stream.next_chunk()).unwrap_err();
     assert_eq!(failure.class().metadata().status_code, 500);
     let ErrorClass::MidStreamFallback(details) = failure.class() else {
         panic!("expected a stream failure")

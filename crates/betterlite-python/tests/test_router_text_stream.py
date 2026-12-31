@@ -375,6 +375,13 @@ async def check_late_usage(server: LateUsageServer) -> None:
             assert usage.cost == pytest.approx(0.25)
 
 
+class OpeningErrorServer(text.TextServer):
+    def __init__(self, code: JsonValue) -> None:
+        self.code = code
+        super().__init__()
+        self.RequestHandlerClass = OpeningErrorHandler
+
+
 class OpeningErrorHandler(text.TextHandler):
     @override
     def reply(self, status: int, encoded: bytes) -> None:
@@ -382,9 +389,13 @@ class OpeningErrorHandler(text.TextHandler):
         if rejected is None or not rejected.startswith("Bearer sk-rejected-"):
             super().reply(status, encoded)
             return
-        code = int(rejected.rsplit("-", 1)[1])
-        body = b'{"error":{"message":"provider rejected request","code":"sse:400"}}'
-        self.send_response(code)
+        match self.owner:
+            case OpeningErrorServer(code=code):
+                sent = {"error": {"message": "provider rejected request", "code": code}}
+            case text.TextServer():
+                raise AssertionError("expected an opening error server")
+        body = json.dumps(sent).encode()
+        self.send_response(int(rejected.rsplit("-", 1)[1]))
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Retry-After", "7")
@@ -405,8 +416,7 @@ class ErrorHeaders(BaseModel):
     (HTTPStatus.SERVICE_UNAVAILABLE, ServiceUnavailableError),
 ])
 def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusError]) -> None:
-    with closing(text.TextServer()) as server:
-        server.RequestHandlerClass = OpeningErrorHandler
+    with closing(OpeningErrorServer("sse:400")) as server:
         router = text_router(server, {"api_key": f"sk-rejected-{status.value}"})
         error = asyncio.run(read_opening_error(router, error_type))
         assert len(server.calls) == 1
@@ -429,13 +439,14 @@ async def read_opening_error(
     return raised.value
 
 
-def test_text_literal_error_code() -> None:
-    with closing(text.TextServer()) as server:
-        server.RequestHandlerClass = OpeningErrorHandler
+@pytest.mark.parametrize("code", ["sse:400", "\u0000sse-json:400", 400])
+def test_text_literal_error_code(code: JsonValue) -> None:
+    with closing(OpeningErrorServer(code)) as server:
         router = text_router(server, {"api_key": f"sk-rejected-{HTTPStatus.BAD_REQUEST.value}"})
         error = asyncio.run(read_opening_error(router, BadRequestError))
     assert error.status_code == HTTPStatus.BAD_REQUEST
-    assert json.dumps(error.code) == json.dumps("sse:400")
+    assert json.dumps(error.code) == json.dumps(code)
+    assert error.body == {"message": "provider rejected request", "code": code}
 
 
 def test_chat_server_error_code() -> None:
@@ -445,9 +456,10 @@ def test_chat_server_error_code() -> None:
     assert error.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
     assert (error.generated_content, error.is_pre_first_chunk) == ("", True)
     match error.original_exception:
-        case InternalServerError(status_code=status, code=code):
+        case InternalServerError(status_code=status, code=code, body=body):
             assert status == HTTPStatus.INTERNAL_SERVER_ERROR
             assert code == "server_error"
+            assert body == failure["error"]
         case object():
             pytest.fail("expected an InternalServerError cause")
 
@@ -455,7 +467,9 @@ def test_chat_server_error_code() -> None:
 @pytest.mark.parametrize(("parts", "first"), [([], True), (["hi"], False)])
 def test_chat_rate_limit_cause(parts: list[str], *, first: bool) -> None:
     frames = [text.chat_frame(part, None) for part in parts]
-    failure: dict[str, JsonValue] = {"error": {"message": "Rate limit reached"}}
+    failure: dict[str, JsonValue] = {"error": {
+        "message": "Rate limit reached", "type": "rate_limit_error", "code": "over_quota",
+    }}
     with closing(ChatFailureServer([*frames, failure])) as server:
         error = asyncio.run(read_chat_failure(server, parts))
     assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
@@ -463,13 +477,15 @@ def test_chat_rate_limit_cause(parts: list[str], *, first: bool) -> None:
     assert error.response.status_code == HTTPStatus.TOO_MANY_REQUESTS
     assert (error.generated_content, error.is_pre_first_chunk) == ("".join(parts), first)
     match error.original_exception:
-        case RateLimitError(status_code=status):
+        case RateLimitError(status_code=status, body=body, code=code, type=kind):
             assert status == HTTPStatus.TOO_MANY_REQUESTS
+            assert body == failure["error"]
+            assert (code, kind) == ("429", "throttling_error")
         case object():
             pytest.fail("expected a RateLimitError cause")
 
 
-@pytest.mark.parametrize("code", [400, "400"])
+@pytest.mark.parametrize("code", [400, "400", "\u0000sse-json:400"])
 def test_chat_bad_request_fields(code: int | str) -> None:
     failure: dict[str, JsonValue] = {"error": {
         "message": BAD_TOKENS, "type": "invalid_request_error", "param": "max_tokens", "code": code,
@@ -480,6 +496,7 @@ def test_chat_bad_request_fields(code: int | str) -> None:
     assert error.status_code == HTTPStatus.BAD_REQUEST
     assert (error.type, error.param) == ("invalid_request_error", "max_tokens")
     assert json.dumps(error.code) == json.dumps(code)
+    assert error.body == failure["error"]
 
 
 async def read_bad_request(server: ChatFailureServer) -> BadRequestError:

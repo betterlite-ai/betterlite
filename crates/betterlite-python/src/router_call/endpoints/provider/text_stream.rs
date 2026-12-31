@@ -4,6 +4,7 @@ use crate::cost::engine::Engine;
 use crate::images::error::context;
 use crate::moderation::text::{collect_stream, stream};
 use crate::moderation::{session::TextSession, text::StreamBudget};
+use crate::router_call::streams::{TEXT_FAILURE, TextFailure};
 use async_trait::async_trait;
 use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
 use betterlite_error::{
@@ -27,12 +28,12 @@ use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::{GenericStream, error::FailureCause};
-use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{InvalidChunk, Shape};
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
-use std::{cell::Cell, mem, sync::Arc, time::Instant};
+use std::sync::{Mutex, PoisonError};
+use std::{cell::Cell, collections::BTreeMap, mem, sync::Arc, time::Instant};
 
 mod assembly;
 pub(in super::super) mod chat;
@@ -47,12 +48,12 @@ pub(super) struct Output {
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
 }
-
+// The failure stash holds what the next error's frame carries past the router.
 struct Errors {
     model: String,
     redactor: Redactor,
+    failure: Mutex<Option<TextFailure>>,
 }
-
 impl Errors {
     fn classify(&self, text: String, status: Option<u16>, body: Option<ErrorBody>) -> ErrorClass {
         let input = DispatchInput::Raw(Box::new(RawException {
@@ -67,7 +68,6 @@ impl Errors {
         }));
         dispatch(&input, &self.redactor)
     }
-
     fn send(&self, error: TextCompletionFailure) -> GenericError {
         let (message, status, body, headers) = match error {
             TextCompletionFailure::Wrapped(wrapped) => {
@@ -84,7 +84,9 @@ impl Errors {
                 (wrapped.message, code, None, headers)
             }
             TextCompletionFailure::Raw(SdkError::Status(mut details)) => {
-                let _body = details.response(&self.redactor);
+                let (_, sent) = details.response(&self.redactor);
+                *self.failure.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(TextFailure::answered(sent));
                 let headers = ResponseHeaders::from(&details.headers);
                 let body = ErrorBody {
                     kind: details.error_type,
@@ -103,7 +105,6 @@ impl Errors {
             _ => failure,
         }
     }
-
     fn iteration(&self, error: TextCompletionError, first: bool) -> GenericError {
         let details = || {
             let message = self.redactor.redact_string(&error.message);
@@ -139,7 +140,6 @@ impl Errors {
         GenericError::from(self.classify(class_message(&caught.class), status, None))
     }
 }
-
 // The deployment sees the original iteration failure before the caller's exception mapping.
 pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redactor) -> GenericError {
     if let GenericError::Failed(failure) = &err
@@ -151,6 +151,7 @@ pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redacto
         let errors = Errors {
             model: model.clone(),
             redactor: redactor.clone(),
+            failure: Mutex::default(),
         };
         if matches!(class, ErrorClass::InternalServer(_)) {
             return errors.mapped(class.clone(), false);
@@ -176,9 +177,11 @@ pub(super) async fn open(
     let errors = Errors {
         model: deployment.litellm_model.clone(),
         redactor: session.redactor.clone(),
+        failure: Mutex::default(),
     };
     let lazy = prepared.request.acompletion;
     let mut stream = Box::new(TextStream {
+        raised: None,
         pending: None,
         pump: None,
         duration: None,
@@ -198,35 +201,24 @@ pub(super) async fn open(
         .map_err(|error| stream.errors.send(error))?;
     assembly::start(session, stream, send).await
 }
-
-pub(crate) struct Live(pub(crate) Box<dyn RouterStream>, pub(crate) Redactor);
-#[async_trait]
-impl RouterStream for Live {
-    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
-        match self.0.next_chunk().await {
-            Ok(Some(Json::Text(text))) => Ok(Some(serde_json::from_str(&text)?)),
-            Err(mut error) => {
-                error.class = caller_error(GenericError::from(error.class), &self.1).class();
-                Err(error)
-            }
-            item => item,
-        }
-    }
-    async fn close(&mut self) {
-        self.0.close().await;
-    }
-    fn hidden_params(&self) -> HiddenParams {
-        self.0.hidden_params()
-    }
-}
 #[async_trait]
 impl GenericStream for TextStream {
+    // A routed stream sends the stashed failure as a frame and raises the error on the next read.
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        if let Some((send, limit)) = self.pending.take() {
-            assembly::open(self, send).await?;
-            self.duration = limit.map(|seconds| (Instant::now(), seconds));
+        if let Some(error) = self.raised.take() {
+            return Err(error);
         }
-        self.relay_chunk().await
+        let error = match self.read().await {
+            Err(error) if self.output.route.is_some() && !self.output.complete => error,
+            read => return read,
+        };
+        let stash = self.errors.failure.get_mut();
+        let Some(failure) = stash.unwrap_or_else(PoisonError::into_inner).take() else {
+            return Err(error);
+        };
+        self.raised = Some(error);
+        let frame = BTreeMap::from([(TEXT_FAILURE, failure)]);
+        serde_json::to_vec(&frame).map(Some).map_err(internal)
     }
     async fn close(&mut self) {
         self.pending = None;
@@ -252,6 +244,7 @@ impl GenericStream for TextStream {
 }
 
 pub(in crate::router_call::endpoints) struct TextStream {
+    raised: Option<GenericError>,
     pending: Option<(http::PendingStream, Option<f64>)>,
     pump: Option<assembly::Pump>,
     duration: Option<(Instant, f64)>,
@@ -265,6 +258,13 @@ pub(in crate::router_call::endpoints) struct TextStream {
 }
 
 impl TextStream {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        if let Some((send, limit)) = self.pending.take() {
+            assembly::open(self, send).await?;
+            self.duration = limit.map(|seconds| (Instant::now(), seconds));
+        }
+        self.relay_chunk().await
+    }
     async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let Some(mut pump) = self.pump.take() else {
             if mem::take(&mut self.exhaustion_pending) {
