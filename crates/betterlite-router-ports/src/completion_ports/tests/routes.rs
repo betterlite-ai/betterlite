@@ -25,6 +25,8 @@ use crate::completion_ports::routing::{RoutingAdapter, RoutingConfig};
 use crate::completion_ports::routing_helpers::{RoutingView, routing_scope, skipped_ids};
 use crate::proxy_router::router::ProxyRouter;
 
+mod pre_routing_hook;
+
 pub(super) async fn pick(
     router: Arc<ProxyRouter>,
     config: RoutingConfig,
