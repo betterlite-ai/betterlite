@@ -9,7 +9,6 @@ use betterlite_core::api::chat_agentic_loop::{
     ChatContinuation, ChatLoopCall, ChatLoopResult, LoggingHandle as LoopLog, LoopPorts,
     entry::maybe_run_chat_agentic_loop, fake_stream::FakeStreamPort,
 };
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Adapter};
@@ -26,12 +25,14 @@ use betterlite_sdk::call_setup::hooks::{
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use futures_util::{StreamExt as _, stream};
-use serde_json::value::{RawValue, to_raw_value};
+use serde_json::value::RawValue;
 
-use super::SdkHooks;
+use super::{SdkHooks, selected::replay};
 use crate::app::inference::completion_target::targets::Attempt;
+use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
 
+type ChatAnswer = Result<CallOutcome, CallError>;
 pub(crate) const CALL: &str = "acompletion";
 
 pub(crate) struct GatewayContinuation {
@@ -40,7 +41,6 @@ pub(crate) struct GatewayContinuation {
     pub(crate) deployment: ChatDeployment,
     pub(crate) logging: Option<LoggingHandle>,
 }
-
 impl GatewayContinuation {
     pub(crate) async fn pre_call(&self, request: &RequestMap) -> Result<RequestMap, CallError> {
         let modified = pre_call_deployment_hook(&self.hooks.deployment, request, CALL).await?;
@@ -49,33 +49,15 @@ impl GatewayContinuation {
         }
         Ok(modified)
     }
-
-    fn sync_stream(&self, stream: bool) {
+    pub(crate) fn sync_stream(&self, stream: bool) {
         if let Some(handle) = &self.logging {
             let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.stream = Some(stream);
         }
     }
-
-    pub(crate) async fn send(
-        &self,
-        request: RequestMap,
-        attempt: Attempt,
-    ) -> Result<CallOutcome, CallError> {
+    pub(crate) async fn send(&self, request: RequestMap, attempt: Attempt) -> ChatAnswer {
         let mut deployment = self.deployment.clone();
-        deployment.request_params = DeploymentRequestParams::default();
-        if let Some(model) =
-            text(&request, "model").filter(|name| *name != deployment.litellm_model)
-        {
-            model.clone_into(&mut deployment.litellm_model);
-            match &mut deployment.provider {
-                Adapter::OpenAi { model: wire } => model
-                    .strip_prefix("openai/")
-                    .unwrap_or(model)
-                    .clone_into(wire),
-                Adapter::Unsupported { model: wire } => model.clone_into(wire),
-            }
-        }
+        apply_model(&mut deployment, &request);
         let mut dispatch = request.clone();
         dispatch.entry("model_info".to_owned()).or_insert_with(|| {
             let id = Json::Text(deployment.model_id.clone());
@@ -87,18 +69,9 @@ impl GatewayContinuation {
             .await;
         self.settle(&request, sent).await
     }
-
-    pub(super) async fn settle(
-        &self,
-        request: &RequestMap,
-        sent: Result<CallOutcome, CallError>,
-    ) -> Result<CallOutcome, CallError> {
-        let result = match sent {
-            Ok(answer) => self.completion(request, answer).await,
-            Err(error) => Err(error),
-        };
+    pub(super) async fn settle(&self, request: &RequestMap, sent: ChatAnswer) -> ChatAnswer {
         let hooks = &self.hooks.deployment;
-        match result {
+        match self.completion(request, sent).await {
             Err(error) => {
                 failure_deployment_hook(hooks, request, &error.class, CALL).await;
                 Err(error)
@@ -110,27 +83,28 @@ impl GatewayContinuation {
             Ok(mut other @ (CallOutcome::ChatStream(_) | CallOutcome::ResponsesStream(_))) => {
                 self.sync_stream(true);
                 run_success_hook_on_stream(hooks, &mut other, request, CALL).await?;
+                if let CallOutcome::ChatStream(stream) = &mut other
+                    && stream.converted_from_mock
+                {
+                    stream.model_response = replay(&stream.model_response, &self.deployment)
+                        .await
+                        .map_err(|error| plain_error(&error.to_string()))?;
+                }
                 Ok(other)
             }
         }
     }
-
-    async fn completion(
-        &self,
-        request: &RequestMap,
-        sent: CallOutcome,
-    ) -> Result<CallOutcome, CallError> {
+    async fn completion(&self, request: &RequestMap, outcome: ChatAnswer) -> ChatAnswer {
+        let sent = outcome?;
         let CallOutcome::Response(body) = &sent else {
             return Ok(sent);
         };
-        let response = to_raw_value(body).map_err(|error| plain_error(&error.to_string()))?;
+        let response: Box<RawValue> = converted(body)?;
         if serde_json::from_str::<ChatResponse>(response.get()).is_err() {
             return Ok(sent);
         }
-        let kwargs: JsonMap =
-            transcode(request).map_err(|error| plain_error(&error.to_string()))?;
-        let messages: Vec<FollowupMessage> =
-            transcode(&request.get("messages")).map_err(|error| plain_error(&error.to_string()))?;
+        let kwargs: JsonMap = converted(request)?;
+        let messages: Vec<FollowupMessage> = converted(request.get("messages"))?;
         let log = self.logging.as_ref().map(|handle| {
             let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
             AgenticLogging {
@@ -150,12 +124,7 @@ impl GatewayContinuation {
         };
         self.looped(&call, sent).await
     }
-
-    async fn looped(
-        &self,
-        call: &ChatLoopCall<'_>,
-        sent: CallOutcome,
-    ) -> Result<CallOutcome, CallError> {
+    async fn looped(&self, call: &ChatLoopCall<'_>, sent: CallOutcome) -> ChatAnswer {
         let fake = GatewayFakeStream::default();
         let ports = LoopPorts {
             continuation: self,
@@ -168,8 +137,7 @@ impl GatewayContinuation {
         let model_response = match result {
             None => return Ok(sent),
             Some(ChatLoopResult::Response(raw)) => {
-                let body = serde_json::from_str(raw.get())
-                    .map_err(|error| plain_error(&error.to_string()))?;
+                let body = converted(raw)?;
                 if !converted_from_mock {
                     return Ok(CallOutcome::Response(body));
                 }
@@ -177,7 +145,7 @@ impl GatewayContinuation {
             }
             Some(ChatLoopResult::Stream(chunks)) => {
                 let batch: Vec<_> = chunks.collect().await;
-                transcode(&batch).map_err(|error| plain_error(&error.to_string()))?
+                converted(&batch)?
             }
         };
         Ok(CallOutcome::ChatStream(ChatStream {
@@ -188,7 +156,19 @@ impl GatewayContinuation {
         }))
     }
 }
-
+pub(super) fn apply_model(deployment: &mut ChatDeployment, request: &RequestMap) {
+    deployment.request_params = DeploymentRequestParams::default();
+    if let Some(model) = text(request, "model").filter(|name| *name != deployment.litellm_model) {
+        model.clone_into(&mut deployment.litellm_model);
+        match &mut deployment.provider {
+            Adapter::OpenAi { model: wire } => model
+                .strip_prefix("openai/")
+                .unwrap_or(model)
+                .clone_into(wire),
+            Adapter::Unsupported { model: wire } => model.clone_into(wire),
+        }
+    }
+}
 fn optional_params(kwargs: &JsonMap) -> JsonMap {
     let mut params = kwargs.clone();
     params.retain(|name, value| {
@@ -200,7 +180,6 @@ fn optional_params(kwargs: &JsonMap) -> JsonMap {
     });
     params
 }
-
 #[async_trait]
 impl ChatContinuation for GatewayContinuation {
     type Error = CallError;
@@ -214,20 +193,16 @@ impl ChatContinuation for GatewayContinuation {
     ) -> Result<ChatLoopResult, CallError> {
         let mut fields = params.clone();
         fields.extend(kwargs.clone());
-        let mut data: RequestMap =
-            transcode(&fields).map_err(|error| plain_error(&error.to_string()))?;
-        let patched = transcode(messages).map_err(|error| plain_error(&error.to_string()))?;
-        data.insert("messages".to_owned(), patched);
+        let mut data: RequestMap = converted(fields)?;
+        data.insert("messages".to_owned(), converted(messages)?);
         data.insert("model".to_owned(), Json::Text(model.to_owned()));
         let request = self.pre_call(&data).await?;
         match self.send(request, Attempt::Call).await? {
             CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => {
-                let raw = to_raw_value(&body).map_err(|error| plain_error(&error.to_string()))?;
-                Ok(ChatLoopResult::Response(raw))
+                Ok(ChatLoopResult::Response(converted(body)?))
             }
             CallOutcome::ChatStream(answer) => {
-                let chunks: Vec<Chunk> = transcode(&answer.model_response)
-                    .map_err(|error| plain_error(&error.to_string()))?;
+                let chunks: Vec<Chunk> = converted(&answer.model_response)?;
                 Ok(ChatLoopResult::Stream(stream::iter(chunks).boxed()))
             }
         }

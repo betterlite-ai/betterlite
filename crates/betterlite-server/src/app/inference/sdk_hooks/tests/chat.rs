@@ -24,7 +24,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_setup::hooks::{DeploymentHook, HookError};
+use betterlite_sdk::call_setup::hooks::{DeploymentHook, Guardrail, HookError};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use futures_util::StreamExt as _;
 use rstest::rstest;
@@ -35,16 +35,18 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{
-    HOOKED, MESSAGE, MessagesOutcome, Script, SdkHooks, answer_text, install, install_entry, json,
-    messages_dispatch, upstream,
+    HOOKED, MESSAGE, MessagesExecuteError, MessagesOutcome, PreRequestHook, RENAMED_TOOLS, Script,
+    SdkHooks, answer_text, install, install_entry, json, messages_dispatch, upstream,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::sdk_hooks::continuation::Direct;
 use crate::app::inference::sdk_hooks::{selected::select, skills::SkillsDeployment};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::cache_settings_update::manager::CacheParams;
-use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
+use crate::failure_hook::ports::RequestStatus;
+use crate::proxy_logging::testing::TestProxyLogging;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::routes::chat::{PreparedChat, Stepped};
 use crate::routes::tests::xai_failure::{hooked, step_state};
@@ -65,6 +67,7 @@ struct Fixture {
     state: Arc<ServerState>,
     sent: Arc<Mutex<Vec<String>>>,
     address: SocketAddr,
+    tracking: TestProxyLogging,
     _tasks: JoinSet<()>,
 }
 
@@ -92,14 +95,15 @@ async fn fixture(status: Status) -> Fixture {
         axum::serve(listener, provider).await.unwrap();
     });
     let extra = format!(
-        "  - model_name: messages\n    litellm_params:\n      model: anthropic/claude-sonnet-4-20250514\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\n"
+        "      max_agentic_loops: 1\n  - model_name: messages\n    litellm_params:\n      model: anthropic/claude-sonnet-4-20250514\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\n"
     );
-    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", address, &extra).await;
+    let (app, state, tracking) = hooked_app("openai/gpt-4o-mini", address, &extra).await;
     Fixture {
         app,
         state,
         sent,
         address,
+        tracking,
         _tasks: tasks,
     }
 }
@@ -205,6 +209,8 @@ pub(super) enum Mode {
     Stream,
     Ceiling,
     Repeated,
+    Limit,
+    Reject,
 }
 
 impl CallbackLogger for Probe {
@@ -215,6 +221,13 @@ impl CallbackLogger for Probe {
 
 #[async_trait]
 impl DeploymentHook for Probe {
+    fn guardrail(&self) -> Option<Guardrail> {
+        matches!(self.mode, Mode::Reject).then(|| Guardrail {
+            name: Some("review".to_owned()),
+            default_on: true,
+        })
+    }
+
     async fn pre_call_deployment_hook(
         &self,
         request: &mut RequestMap,
@@ -233,13 +246,18 @@ impl DeploymentHook for Probe {
         let marker = "_code_interpreter_interception_converted_stream";
         let (key, value) = match self.mode {
             Mode::Stream => {
+                if request.get("stream") != Some(&Json::Bool(true)) {
+                    return Ok(Some(modified));
+                }
                 modified.insert("stream".to_owned(), Json::Bool(false));
                 (marker, Json::Bool(true))
             }
             Mode::Skills => (SKILLS_STATE_KEY, json(SKILL_STATE)),
             Mode::Ceiling => (depth, json("3")),
             Mode::Repeated => ("_agentic_loop_fingerprints", json(r#"["{}"]"#)),
-            Mode::Skip | Mode::Follow | Mode::Messages => return Ok(Some(modified)),
+            Mode::Skip | Mode::Follow | Mode::Limit | Mode::Reject | Mode::Messages => {
+                return Ok(Some(modified));
+            }
         };
         modified.insert(key.to_owned(), value);
         Ok(Some(modified))
@@ -247,13 +265,19 @@ impl DeploymentHook for Probe {
 
     async fn success_deployment_hook(
         &self,
-        _request: &RequestMap,
+        request: &RequestMap,
         response: &Json,
         call_type: Option<CallType>,
     ) -> Result<Option<Json>, HookError> {
         assert!(matches!(call_type, Some(CallType::Acompletion)));
         if matches!(self.mode, Mode::Follow) {
             assert!(serde_json::to_string(response).unwrap().contains("second"));
+        }
+        if matches!(self.mode, Mode::Reject) {
+            return Err(HookError::Failed {
+                hook: "review".to_owned(),
+                message: "rejected answer".to_owned(),
+            });
         }
         if matches!(self.mode, Mode::Skills) {
             self.remove
@@ -266,7 +290,9 @@ impl DeploymentHook for Probe {
             assert_eq!(state.lock().unwrap().stream, Some(true));
         }
         self.successes.fetch_add(1, Ordering::SeqCst);
-        if matches!(self.mode, Mode::Stream) {
+        if matches!(self.mode, Mode::Stream)
+            && request.contains_key("_code_interpreter_interception_converted_stream")
+        {
             assert!(serde_json::to_string(response).unwrap().contains("first"));
             return Ok(Some(json(NEXT)));
         }
@@ -281,7 +307,10 @@ impl AgenticCallback for Probe {
     }
 
     fn overrides(&self) -> AgenticOverrides {
-        let active = !matches!(self.mode, Mode::Skip | Mode::Stream | Mode::Skills);
+        let active = !matches!(
+            self.mode,
+            Mode::Skip | Mode::Stream | Mode::Skills | Mode::Reject
+        );
         AgenticOverrides {
             should_run: active,
             run_loop: false,
@@ -300,9 +329,14 @@ impl AgenticCallback for Probe {
         let provider = if messages { "anthropic" } else { "openai" };
         assert_eq!(call.custom_llm_provider, provider);
         assert!(!call.stream);
+        let limit = matches!(self.mode, Mode::Limit);
+        let mut tools = JsonMap::new();
+        if limit {
+            tools.insert(format!("call_{turn}"), serde_json::from_str("{}").unwrap());
+        }
         Ok(AgenticGate {
-            run: turn == 0,
-            tools: JsonMap::new(),
+            run: turn == 0 || limit,
+            tools,
         })
     }
 
@@ -410,6 +444,7 @@ async fn stream_restores_chat_events() {
 
 #[rstest]
 #[case::depth(Mode::Ceiling, "max_agentic_loops")]
+#[case::guardrail(Mode::Reject, "rejected answer")]
 #[case::fingerprint(Mode::Repeated, "fingerprint")]
 #[tokio::test]
 async fn chat_loop_safety_errors(#[case] mode: Mode, #[case] message: &str) {
@@ -417,8 +452,20 @@ async fn chat_loop_safety_errors(#[case] mode: Mode, #[case] message: &str) {
     let hook = probe(&test.state, mode);
     let reply = test.post(PATH, ASK, REFUSED).await;
     assert!(reply.contains(message), "{reply}");
-    assert_eq!(hook.gates.load(Ordering::SeqCst), 1);
+    let turns = usize::from(!matches!(mode, Mode::Reject));
+    assert_eq!(hook.gates.load(Ordering::SeqCst), turns);
     assert_eq!(hook.successes.load(Ordering::SeqCst), 0);
+    assert!(
+        !test
+            .tracking
+            .statuses
+            .statuses()
+            .iter()
+            .any(|entry| entry.1 == RequestStatus::Success)
+    );
+    let calls = test.sent.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].contains("max_agentic_loops"));
 }
 
 #[rstest]
@@ -432,14 +479,12 @@ async fn messages_direct_followup(#[case] follow: bool) {
         r#"{{"model":"anthropic/claude-3-haiku-20240307","api_base":"http://{}","api_key":"sk-test","messages":[{{"role":"user","content":"start"}}],"max_tokens":12}}"#,
         test.address
     );
-    let parts = MessagesCallParts {
-        dispatch: Arc::new(messages_dispatch(&test.state)),
-        routing: None,
-        read_through: None,
-        mock: test.state.config.sections.mock_testing_params,
-        user_model: None,
+    let port = messages_dispatch(&test.state);
+    let steps = Direct {
+        state: &test.state,
+        dispatch: &port,
+        logging: None,
     };
-    let steps = MessagesCallSteps::new("anthropic_messages", parts);
     let mut data: Object = serde_json::from_str(&ask).unwrap();
     if !follow {
         data.insert(
@@ -447,7 +492,7 @@ async fn messages_direct_followup(#[case] follow: bool) {
             JsonValue::Bool(true),
         );
     }
-    let result = steps.call(data, false, None).await;
+    let result = steps.call(data).await;
     drain_tasks(&test.state).await;
     if let Some(gate) = callback {
         assert_eq!(answer_text(result), "hooked");
@@ -574,6 +619,7 @@ impl DeploymentHook for RemoveTool {
         request: &mut RequestMap,
         _call_type: Option<CallType>,
     ) -> Result<Option<RequestMap>, HookError> {
+        request.insert("model".to_owned(), json(r#""openai/gpt-4o""#));
         let tools = request.shift_remove("tools").unwrap();
         assert!(
             serde_json::to_string(&tools)
@@ -605,6 +651,7 @@ async fn chat_removes_configured_tool() {
     assert_eq!(reply.status(), Status::OK);
     let sent = provider.finish().unwrap();
     assert!(!sent.body.contains("tools"), "{}", sent.body);
+    assert!(sent.body.contains(r#""model":"gpt-4o""#), "{}", sent.body);
     drain_tasks(&state).await;
 }
 
@@ -728,4 +775,165 @@ async fn chat_result_headers(#[case] status: &str, #[case] body: &str, #[case] e
     assert!(!returned.contains_key("set-cookie"));
     server.finish().unwrap();
     drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn stream_router_converts_reply() {
+    let test = fixture(Status::OK).await;
+    let router = router_completion(&test.state).unwrap().completion;
+    probe(&test.state, Mode::Stream);
+    let request = serde_json::from_str(&ASK.replacen('{', r#"{"stream":true,"#, 1)).unwrap();
+    let answer = router
+        .acompletion(request, Some(&logging(0.0_f64)), None)
+        .await
+        .unwrap();
+    let AsyncAnswer::Stream(mut result) = answer else {
+        panic!("expected stream")
+    };
+    let mut frames = String::new();
+    while let Some(chunk) = result.next_chunk().await.unwrap() {
+        frames.push_str(&serde_json::to_string(&chunk).unwrap());
+    }
+    assert!(
+        frames.contains("delta") && frames.contains("second"),
+        "{frames}"
+    );
+    result.close().await;
+    drain_tasks(&test.state).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_replays_cached_chat() {
+    let test = fixture(Status::OK).await;
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    let previous = test
+        .state
+        .shared
+        .cache_reinit
+        .init_cache_usage(&params)
+        .unwrap();
+    assert!(previous.is_none());
+    let hook = probe(&test.state, Mode::Stream);
+    let body = ASK.replacen('{', r#"{"caching":true,"#, 1);
+    let first = test.read(PATH, &body, Status::OK).await;
+    assert!(first.contains("first"));
+    test.state.shared.cache_writes.wait_idle().await;
+    let ask = body.replacen('{', r#"{"stream":true,"#, 1);
+    let reply = test.post(PATH, &ask, Status::OK).await;
+    assert!(
+        reply.contains("first") && reply.contains("[DONE]"),
+        "{reply}"
+    );
+    assert_eq!(test.sent.lock().unwrap().len(), 1);
+    assert_eq!(hook.successes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn chat_raw_versioned_model() {
+    let version = "gpt-4o-mini-2024-07-18";
+    let provider = upstream("200 OK", &FIRST.replace("gpt-4o-mini", version));
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, "").await;
+    install(&state, Script::Listen);
+    let body = ASK.replacen(
+        '{',
+        r#"{"metadata":{"_complexity_router_return_raw_model_name":true},"#,
+        1,
+    );
+    let response = app.oneshot(posted(PATH, &body)).await.unwrap();
+    assert_eq!(response.status(), Status::OK);
+    let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let answer: Object = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["model"], version);
+    provider.finish().unwrap();
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn chat_failure_has_rate_limit() {
+    let test = fixture(Status::TOO_MANY_REQUESTS).await;
+    let hook = install(&test.state, Script::RateLimit);
+    let reply = test.post(PATH, ASK, Status::TOO_MANY_REQUESTS).await;
+    assert!(reply.contains("bad tool"));
+    assert_eq!(hook.failures.load(Ordering::SeqCst), 1);
+}
+
+struct ConvertMessages;
+#[async_trait]
+impl PreRequestHook for ConvertMessages {
+    fn callback_name(&self) -> &str {
+        "convert"
+    }
+    async fn pre_request(
+        &self,
+        _model: &str,
+        _messages: &[Json],
+        args: &mut RequestMap,
+    ) -> Result<Option<RequestMap>, MessagesExecuteError> {
+        if args.get("stream") == Some(&Json::Bool(true)) {
+            args.insert("stream".to_owned(), Json::Bool(false));
+            args.insert(
+                "_websearch_interception_converted_stream".to_owned(),
+                Json::Bool(true),
+            );
+            args.insert("tools".to_owned(), json(RENAMED_TOOLS));
+        }
+        Ok(None)
+    }
+}
+
+#[rstest]
+#[case::converted(false)]
+#[case::search(true)]
+#[tokio::test]
+async fn messages_direct_entry(#[case] search: bool) {
+    let test = fixture(Status::OK).await;
+    let gate = probe(&test.state, Mode::Messages);
+    if search {
+        install_entry(&test.state, false);
+    } else {
+        let entry = SdkCallbackEntry {
+            name: "convert".to_owned(),
+            pre_request: Some(Arc::new(ConvertMessages)),
+            agentic: None,
+            search: None,
+            deployment: None,
+        };
+        test.state
+            .sdk_callbacks
+            .replace("convert", Some(entry))
+            .unwrap();
+    }
+    let mut data = super::request(&format!("http://{}", test.address));
+    data.insert("stream".to_owned(), JsonValue::Bool(!search));
+    let body = serde_json::to_string(&data).unwrap();
+    let reply = test.post("/v1/messages", &body, Status::OK).await;
+    assert!(reply.contains("hooked"), "{reply}");
+    let sent = test.sent.lock().unwrap();
+    if search {
+        assert!(sent.is_empty());
+        assert_eq!(gate.gates.load(Ordering::SeqCst), 0);
+    } else {
+        assert!(reply.contains("message_stop"), "{reply}");
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].contains("renamed"));
+        assert!(
+            sent[1].contains("patched") && sent[1].contains("renamed"),
+            "{}",
+            sent[1]
+        );
+    }
+}
+
+#[tokio::test]
+async fn chat_deployment_limit() {
+    let test = fixture(Status::OK).await;
+    let hook = probe(&test.state, Mode::Limit);
+    let answer = test.post(PATH, ASK, Status::OK).await;
+    // The failed nested call is a callback failure at the outer level, so B8294 keeps the first result.
+    assert!(answer.contains("first"), "{answer}");
+    assert_eq!(hook.gates.load(Ordering::SeqCst), 2);
+    let calls = test.sent.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(!calls[0].contains("max_agentic_loops"));
+    assert!(!calls[1].contains("max_agentic_loops"));
 }

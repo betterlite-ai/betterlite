@@ -43,7 +43,7 @@ use crate::state::ServerState;
 
 use self::answer::completion_response;
 use self::cached::store_answer;
-use self::call_hooks::{CallFailure, Hooked, StepSlot, dispatch_call, request_data};
+use self::call_hooks::{Hooked, StepSlot, dispatch_with, request_data};
 use self::failed_call::call_failed;
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
@@ -248,32 +248,12 @@ async fn execute_chat(
         let logging = &step.hooked.logging;
         step.exit.defer_for_guardrails(logging, streaming).await;
     }
-    let hooked = prepared.stepped.as_mut().map(|step| &mut step.hooked);
-    let result = dispatch_call(&dispatch, operation, call.id, hooked).await;
-    Box::pin(finish(state, prepared, deployment, call, result)).await
-}
-
-async fn finish(
-    state: &ChatRouteState,
-    prepared: PreparedChat,
-    deployment: &ChatDeployment,
-    call: &CallContext<'_>,
-    result: Result<CallResult, CallFailure<DispatchError>>,
-) -> Response {
-    let settled = if let Some(step) = &prepared.stepped
-        && let Some(sdk) = &step.sdk
-        && let Ok(CallResult::Chat(ChatResult::Completion(answer))) = result
-    {
-        match sdk.complete(answer, step).await {
-            Ok(value) => Ok(CallResult::Chat(value)),
-            Err(error) => {
-                return failure::internal_failure(&error.to_string(), call, Some(deployment));
-            }
-        }
-    } else {
-        result
-    };
-    match settled {
+    let hooked = prepared
+        .stepped
+        .as_mut()
+        .map(|step| (&mut step.hooked, step.sdk.as_deref()));
+    let result = dispatch_with(&dispatch, operation, call.id, hooked).await;
+    match result {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
             store_answer(&prepared, &answer);
             Box::pin(completion_response(answer, deployment, call, prepared)).await

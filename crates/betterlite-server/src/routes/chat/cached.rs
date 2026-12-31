@@ -80,6 +80,9 @@ async fn hit_response(
             Err(error) => internal_failure(&error.to_string(), call, Some(deployment)),
         },
         AnswerShape::Chunks(chunks) => {
+            if let Some(sdk) = prepared.stepped.as_ref().and_then(|step| step.sdk.as_ref()) {
+                sdk.gateway.sync_stream(true);
+            }
             let replayed = ChatStreamAnswer {
                 body: replayed_frames(&chunks),
                 upstream_headers: HeaderMap::new(),

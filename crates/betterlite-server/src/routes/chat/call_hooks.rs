@@ -38,6 +38,7 @@ use crate::proxy_logging::state::route_hooks::{
 use crate::state::ServerState;
 
 use self::error::HookSetupError;
+use super::Selected;
 
 // what ended a hooked call: the during-call hook, or the call itself
 pub(crate) enum CallFailure<E> {
@@ -72,20 +73,38 @@ pub(crate) async fn dispatch_call(
     call_id: &str,
     hooked: Option<&mut Hooked>,
 ) -> Result<CallResult, CallFailure<DispatchError>> {
+    dispatch_with(
+        dispatch,
+        operation,
+        call_id,
+        hooked.map(|step| (step, None)),
+    )
+    .await
+}
+
+pub(super) async fn dispatch_with(
+    dispatch: &Dispatch,
+    operation: Operation,
+    call_id: &str,
+    hooked: Option<(&mut Hooked, Option<&Selected>)>,
+) -> Result<CallResult, CallFailure<DispatchError>> {
     let context = DispatchContext::start(CallInputs {
         now: SystemTime::now,
         id: Uuid::new_v4,
         deadline: None,
         privacy: false,
     });
-    if let (Operation::Chat(_), Some(step)) = (&operation, &hooked) {
+    if let (Operation::Chat(_), Some((step, _))) = (&operation, &hooked) {
         step.prepare_chat_log();
     }
     let call = dispatch.execute(operation, &context);
     match hooked {
-        Some(step) => {
+        Some((step, sdk)) => {
             let stamped = async {
-                let answer = call.await;
+                let answer = match (sdk, call.await) {
+                    (Some(selected), Ok(result)) => selected.complete(result).await,
+                    (_, other) => other,
+                };
                 step.answered_at = Utc::now().fixed_offset();
                 answer
             };

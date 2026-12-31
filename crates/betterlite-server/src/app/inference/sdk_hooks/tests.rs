@@ -62,6 +62,7 @@ enum Script {
     Refuse,
     Replace,
     Listen,
+    RateLimit,
 }
 
 // one scripted behaviour per hook, with a count of the failure and success calls it saw
@@ -123,10 +124,20 @@ impl DeploymentHook for Scripted {
     async fn failure_deployment_hook(
         &self,
         _request_data: &RequestMap,
-        _error: &ErrorClass,
+        error: &ErrorClass,
         _call_type: Option<CallType>,
         _fallback_depth: Option<i64>,
     ) -> Result<(), HookError> {
+        if matches!(self.script, Script::RateLimit) {
+            let ErrorClass::RateLimit(limit) = error else {
+                panic!("expected rate limit")
+            };
+            assert_eq!(limit.context.body_param.as_deref(), Some("messages"));
+            assert_eq!(
+                limit.context.body_type.as_deref(),
+                Some("invalid_request_error")
+            );
+        }
         let earlier = self.failures.fetch_add(1, Ordering::SeqCst);
         Err(HookError::Failed {
             hook: "scripted".to_owned(),
