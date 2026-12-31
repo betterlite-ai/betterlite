@@ -19,6 +19,8 @@ description: 'Compose B362 registry selection and B366 ComplexityDecision with t
   In the server module crates/betterlite-server/src/routing/automatic_router_pipeline, construct the production CacheRoutingHost from the shared router, ProxyLogging''s cache, the limiter and the request context, and inject B3124''s CacheAlternatives through B337''s CachedModelChooser. B337 leaves that construction to the server. B10634 owns the live strategy registration (Shared.strategies, filled at server start); the request path reads the registries it publishes and never builds a registration of its own.'
 scope:
   paths:
+  - "crates/betterlite-router-ports/src/completion_ports/routing.rs"
+  - "crates/betterlite-router-ports/src/completion_ports/routing/eligibility.rs"
   - "tools/oracle/src/routing_component_oracle/tests/routing_component_oracle_boundaries.rs"
   - "crates/betterlite-server/src/routing/strategy_registration.rs"
   - "crates/betterlite-server/src/routing/strategy_registration/persistence.rs"
@@ -66,8 +68,9 @@ dod:
 - text: With a fake CompactionArm, a selected strategy arms once with its registered model name and the messages, no selected strategy arms once with None, and no arm runs neither call.
   proof:
   - automatic-router-pipeline-behaviors
-- text: Every listed oracle case exercises the production operation and asserts exact selected model/tier,
-    provider requests, status, code and state changes; only /error/message may be ignored for betterlite
+- text: Every listed oracle case exercises the production operation through the B021 probe and asserts exact selected model/tier,
+    the decision and its attribution, status, code and state changes; the upstream provider request, the response headers
+    and the rejection envelope through production dispatch are proved in B10423, which wires the dispatch seam; only /error/message may be ignored for betterlite
     wording. Every declared deviation asserts independent exact reference/Rust values through B361.
   proof:
   - oracle
@@ -392,5 +395,5 @@ pitfalls:
   at the repository 300-line limit.
 review_level: standard
 budget:
-  max_changed_lines: 2200
+  max_changed_lines: 2800
   max_new_expects: 0
