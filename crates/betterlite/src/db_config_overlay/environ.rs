@@ -175,7 +175,6 @@ impl Resolver<'_> {
     where
         Values: IntoIterator<Item = &'value mut JsonValue>,
     {
-        // Collect the slots first so the async reads follow the same walk as the config loader.
         let mut references = Vec::new();
         walk_entries(&mut ReferenceVisit::Resolve(&mut references), values, depth);
         for value in references {

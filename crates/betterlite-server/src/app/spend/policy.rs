@@ -65,7 +65,6 @@ impl LivePolicy {
         }
         let lookup = Arc::clone(&self.secrets.lookup);
         let environment = self.secrets.environment.lock().await;
-        // an environment-only lookup reads the variable as runtime_store_prompts parses it
         let managed = lookup
             .manager
             .read()
@@ -79,7 +78,6 @@ impl LivePolicy {
         }
         let snapshot = environment.clone();
         drop(environment);
-        // the server's tracker keeps a manager read through shutdown
         let read = self.tasks.track_future(async move {
             lookup
                 .get_secret_bool(&snapshot, ENV_STORE_PROMPTS, None)

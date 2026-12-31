@@ -15,7 +15,6 @@ use crate::spend::runtime::canceller::statement_canceller;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 
-// Route assembly is synchronous. Share the connector once the first cancellation needs it.
 struct DeferredCanceller(Shared<BoxFuture<'static, Arc<dyn StatementCanceller>>>);
 
 impl StatementCanceller for DeferredCanceller {

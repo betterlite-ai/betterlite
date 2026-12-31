@@ -44,7 +44,6 @@ impl CallbackVarsDecryption for &Decryption {
     }
 }
 
-// Only default_team_settings consult the environment. Preserve the literals until selection finishes.
 #[derive(Default)]
 struct TeamDefaultsUsed(Cell<bool>);
 
@@ -93,7 +92,6 @@ impl LoggingSettings for Setup {
                 if !is_secret_name(name) {
                     continue;
                 }
-                // Bare names can be literal credentials. Suppress manager traces on every poll.
                 let secret = self
                     .secrets
                     .get_secret(name)

@@ -32,7 +32,6 @@ impl HttpReader {
     }
 }
 
-// Use the current writer and its cache for the lifetime of this speech request.
 pub(super) fn http_reader(secrets: &LiveSecrets) -> Option<LiveSecrets> {
     let mut manager = secrets
         .lookup

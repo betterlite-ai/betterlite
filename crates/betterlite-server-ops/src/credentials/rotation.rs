@@ -88,7 +88,6 @@ where
         if rows.is_empty() {
             return Ok(());
         }
-        // a secret reference reads a token file or waits on an OIDC provider, so the server's tracker keeps the decryption through shutdown
         let decrypt =
             self.tasks.spawn({
                 let cipher = Arc::clone(self.cipher);

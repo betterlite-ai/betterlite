@@ -257,7 +257,6 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
-    // the references read through the async lookup before the sandbox provider looks a tool up
     pub async fn resolved(&self) -> ResolvedTools {
         let tools = ConfiguredTools::resolve_tool_entries(
             &self.entries,

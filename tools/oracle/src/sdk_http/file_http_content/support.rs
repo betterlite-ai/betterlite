@@ -142,7 +142,6 @@ impl FileContentConfig for ProviderContent {
         mut headers: Headers,
         params: &ContentParams,
     ) -> Result<Headers, ContentError> {
-        // the case environment holds every value, so the async secret read finishes without waiting
         self.provider
             .validate_environment(&mut headers, params.api_key.as_ref())
             .now_or_never()

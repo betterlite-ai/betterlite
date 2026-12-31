@@ -119,7 +119,6 @@ pub(super) fn probes(
     let secrets = secret_lookup();
     let mut found = Vec::with_capacity(cases.len());
     for case in cases {
-        // the case environment holds every value, so the async secret reads finish without waiting
         let value = probe(operation, case, &secrets, environment, sdk)
             .now_or_never()
             .unwrap_or_else(|| json!({"pending": true}));

@@ -8,7 +8,6 @@ use super::local;
 use super::settings::SecretManagerSettings;
 use crate::aws_secret_reads::parse_primary_secret;
 
-// AWSSecretsManagerV2 also reads the primary name through the bootstrap check.
 const BOOTSTRAP_NAMES: [&str; 5] = [
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",

@@ -44,7 +44,6 @@ pub enum SecretManagerClient {
     GoogleSecretManager(Arc<dyn GoogleSecretManagerClient>),
     Vault(Arc<dyn ManagerSecretReader>),
     CyberArk(Arc<dyn ManagerSecretReader>),
-    // B4419's trait carries the sync read LiteLLM's handler calls, so it is the protocol
     Custom(Arc<dyn CustomSecretManager>),
     Infisical(Arc<dyn InfisicalClient>),
     Uninitialized,

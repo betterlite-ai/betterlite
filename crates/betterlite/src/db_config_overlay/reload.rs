@@ -54,7 +54,6 @@ fn reload_store(
     Ok(())
 }
 
-// The manager must start before its references resolve.
 pub async fn prepare_reload(
     secrets: &mut RawSecretManager,
     staged: &ProxyConfigState,

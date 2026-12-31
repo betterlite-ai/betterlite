@@ -42,7 +42,6 @@ pub enum ConnectorError {
     Missing,
 }
 
-// The TLS builder can load identity files and the system trust store.
 pub(crate) async fn connection_options(
     url: SecretString,
 ) -> Result<NativeConnectionOptions, ConnectorError> {

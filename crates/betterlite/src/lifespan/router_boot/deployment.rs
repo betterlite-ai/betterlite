@@ -185,7 +185,6 @@ impl Resolver<'_> {
     ) -> Result<ResolvedValue, RouterBootError> {
         let mut output = Vec::with_capacity(entries.len());
         for (key, value) in entries {
-            // resolve enters resolve_object again for nested mappings.
             let child = Box::pin(self.resolve(value, self.child_context(context, key))).await?;
             output.push((key.clone(), child));
         }

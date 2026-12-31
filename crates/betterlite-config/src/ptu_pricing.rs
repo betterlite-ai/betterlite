@@ -21,7 +21,6 @@ pub async fn load_ptu_cost_flag(
     )
 }
 
-// Synchronous SDK sessions have a fixed environment and no manager.
 #[must_use]
 pub fn environment_ptu_cost_flag(environment: &BTreeMap<String, String>) -> bool {
     environment

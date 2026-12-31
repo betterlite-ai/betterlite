@@ -41,7 +41,6 @@ pub async fn environment(
     Ok(environment)
 }
 
-// the IAM URL, the keys and the base, split off so one function holds few awaits
 async fn read_credentials(
     source: &EnvironmentSource<'_>,
     environment: &mut WatsonxEnvironment,
