@@ -5029,6 +5029,7 @@ dependencies = [
  "betterlite-bedrock",
  "betterlite-billing",
  "betterlite-cache",
+ "betterlite-compression",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
