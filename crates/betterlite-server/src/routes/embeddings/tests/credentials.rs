@@ -362,14 +362,16 @@ async fn live_foundry_keys_rotate_before_grants() {
     let issuer = Arc::new(Issuer::default());
     Arc::get_mut(&mut state).unwrap().azure_runtime.sources = Some(Arc::<Issuer>::clone(&issuer));
     let app = routes(Arc::clone(&state));
-    for value in ["first", "second"] {
+    let send_with_key = async |value: &str| {
         let live = &state.shared.live_secrets;
         live.environment
             .lock()
             .await
             .insert(API_KEY.to_owned(), value.to_owned());
         let _answer = post(app.clone(), TEXT, StatusCode::OK).await;
-    }
+    };
+    send_with_key("first").await;
+    send_with_key("second").await;
     assert_eq!(issuer.calls.load(Ordering::SeqCst), 0);
     check_tokens(mock.finish().unwrap(), &["first", "second"]);
 }
@@ -402,14 +404,16 @@ async fn inherited_token_rotates_and_disappears() {
     shared.live_secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
     let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
     let app = routes(Arc::new(state));
-    for value in ["from-manager", "rotated"] {
+    let send_with_token = async |value: &str| {
         reader
             .answers
             .lock()
             .unwrap()
             .insert(AD_TOKEN.to_owned(), value.to_owned());
         let _answer = post(app.clone(), TEXT, StatusCode::OK).await;
-    }
+    };
+    send_with_token("from-manager").await;
+    send_with_token("rotated").await;
     let _pinned = post(app.clone(), &TEXT.replace("emb", "pinned"), StatusCode::OK).await;
     reader.answers.lock().unwrap().clear();
     let _missing = post(app, TEXT, StatusCode::UNAUTHORIZED).await;
@@ -631,17 +635,16 @@ async fn production_tokens_reuse_isolate_and_expire(#[case] first: &str, #[case]
         ("SECOND".to_owned(), "second".to_owned()),
     ]);
     let app = routes(state);
-    for (name, now, posts) in [
-        ("emb", 1, 1),
-        ("emb", 2, 1),
-        ("next", 3, 2),
-        ("emb", 4, 2),
-        ("emb", 3602, 3),
-    ] {
+    let send_at = async |name: &str, now: u32, posts: usize| {
         endpoint.now.store(now, Ordering::SeqCst);
         let _answer = post(app.clone(), &TEXT.replace("emb", name), StatusCode::OK).await;
         assert_eq!(endpoint.posts.load(Ordering::SeqCst), posts);
-    }
+    };
+    send_at("emb", 1, 1).await;
+    send_at("emb", 2, 1).await;
+    send_at("next", 3, 2).await;
+    send_at("emb", 4, 2).await;
+    send_at("emb", 3602, 3).await;
     check_tokens(
         mock.finish().unwrap(),
         &["first-0", "first-0", "second-1", "first-0", "first-2"],
@@ -678,12 +681,15 @@ async fn grant_timeout_retains_capacity_until_exit() {
     assert_eq!(slots.available_permits(), 4);
     let _others = slots.try_acquire_many(3).unwrap();
     let app = routes(Arc::clone(&state));
-    for _attempt in 0..2_u8 {
+    let expect_timeout = async || {
         let call = post(app.clone(), TEXT, StatusCode::REQUEST_TIMEOUT);
         let _error = timeout(Duration::from_secs(3), call).await.unwrap();
         assert_eq!(endpoint.posts.load(Ordering::SeqCst), 1);
         assert_eq!(slots.available_permits(), 0);
-    }
+    };
+    expect_timeout().await;
+    // The next request must time out in the queue while the first grant still owns its slot.
+    expect_timeout().await;
     release.send(()).unwrap();
     let _free = timeout(Duration::from_secs(3), slots.acquire())
         .await
