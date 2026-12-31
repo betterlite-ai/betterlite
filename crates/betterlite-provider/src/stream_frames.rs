@@ -20,6 +20,7 @@ use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRe
 use futures_util::stream::{self, BoxStream, Stream, StreamExt as _};
 use uuid::Uuid;
 
+use crate::bedrock_dispatch::frames::projection::root_fields::StreamIdentity;
 use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, typed_frame};
 
 mod reasoning;
@@ -250,11 +251,12 @@ pub(crate) struct Projected {
     pub(crate) extensions: Vec<JsonObject>,
     pub(crate) provider_fields: Option<JsonObject>,
     pub(crate) root: JsonObject,
+    pub(crate) identity: StreamIdentity,
 }
 
 impl Projected {
     pub(crate) fn render(&mut self, mode: UsageMode) -> Result<JsonObject, ChunkError> {
-        let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&self.chunk)?)?;
+        let mut reply = self.identity.render(&self.chunk)?;
         let Some(Json::List(choices)) = reply.get_mut("choices") else {
             return Ok(reply);
         };

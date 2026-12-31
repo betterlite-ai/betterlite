@@ -6,10 +6,7 @@ deviations:
   - what: A provider_specific_fields entry named object, model, choices, usage, service_tier or provider_specific_fields stays nested and doesn't replace the typed root field. LiteLLM's setattr would overwrite it.
     why: Those keys carry the chunk's own wire shape and the gateway's model restamp, and a provider extension replacing them would corrupt the chunk.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L814-L816
-  - what: Deciding whether a chunk carries output, betterlite ignores the delta's provider_specific_fields and counts a delta role only when the choice has no finish_reason. LiteLLM counts any delta provider_specific_fields and counts a role only before the first chunk was sent.
+  - what: Deciding whether a chunk carries output, a delta provider_specific_fields counts only when it is empty or holds a key other than mcp_list_tools, mcp_tool_calls and mcp_call_results, and a delta role counts only when the choice has no finish_reason. LiteLLM counts any delta provider_specific_fields and counts a role only before the first chunk was sent.
     why: The gateway's MCP loop has already added its metadata to the delta's provider_specific_fields when the shared projection runs, and the projection reads one event at a time with no record of the earlier ones.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L847-L860
-  - what: A usage-only chunk with no choices keeps the provider's other root keys. LiteLLM returns that chunk before it copies the upstream extra attributes.
-    why: The projection preserves upstream root keys on every chunk it relays, and a key the provider sent on its usage chunk adds data without changing any field LiteLLM sends.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1496-L1499
 kept_bugs: []

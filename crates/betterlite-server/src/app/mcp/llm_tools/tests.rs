@@ -59,7 +59,7 @@ use betterlite_core::api::{
     responses_mcp_selection::ports::{McpServerRegistry as _, ToolsetCatalog},
 };
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
-use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::{openai_base_config::Object as JsonMap, stream::SseParser};
 use futures_util::future::BoxFuture;
 use rand::{SeedableRng as _, rngs::StdRng};
 use rmcp::{
@@ -411,19 +411,22 @@ async fn chat_auto_executes() {
 // The first provider event gets different root and nested fingerprints, so the client sees which one wins.
 async fn fingerprinted(reply: Response) -> Response {
     let bytes = to_bytes(reply.into_body(), 0x0010_0000).await.unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
-    let (first, rest) = text.split_once("\n\n").unwrap();
-    let mut event: JsonValue = serde_json::from_str(first.strip_prefix("data: ").unwrap()).unwrap();
+    let mut events = SseParser::default().push(&bytes).unwrap();
+    let mut event: JsonValue = serde_json::from_slice(&events[0]).unwrap();
     event["system_fingerprint"] = json!("fp_root");
     event["provider_specific_fields"]["system_fingerprint"] = json!("fp_nested");
-    let body = format!("data: {event}\n\n{rest}");
+    events[0] = serde_json::to_vec(&event).unwrap();
+    let joined = events.join(b"\n\ndata: ".as_slice());
+    let body = [b"data: ".as_slice(), joined.as_slice(), b"\n\n".as_slice()].concat();
     ([("content-type", "text/event-stream")], body).into_response()
 }
 
 fn terminal_citations(_first: &JsonValue, end: &JsonValue, _events: &[JsonValue]) {
-    let nested = &end["provider_specific_fields"];
     assert_eq!(end["citations"], json!(["source"]));
-    assert_eq!(end["citations"], nested["citations"]);
+    assert_eq!(
+        end["citations"],
+        end["provider_specific_fields"]["citations"]
+    );
 }
 
 fn tool_citations(first: &JsonValue, _end: &JsonValue, _events: &[JsonValue]) {
@@ -459,18 +462,17 @@ type StreamCheck = fn(&JsonValue, &JsonValue, &[JsonValue]);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_auto_streams(#[case] scenario: Scenario, #[case] check: StreamCheck) {
     let record = Arc::new(Record {
-        actions: Mutex::default(),
-        requests: Mutex::default(),
         scenario,
+        ..Record::default()
     });
     let body = exchange("/v1/chat/completions", true, &record).await;
-    assert!(body.trim_end().ends_with("data: [DONE]"), "{body}");
-    let events: Vec<JsonValue> = body
-        .lines()
-        .filter_map(|line| line.strip_prefix("data:"))
-        .filter(|event| event.trim() != "[DONE]")
-        .map(|event| serde_json::from_str(event).unwrap())
-        .collect();
+    let raw = SseParser::default().push(body.as_bytes()).unwrap();
+    let (done, data) = raw.split_last().unwrap();
+    assert_eq!(done.as_slice(), b"[DONE]");
+    let parsed = data
+        .iter()
+        .map(|event| serde_json::from_slice(event).unwrap());
+    let events: Vec<JsonValue> = parsed.collect();
     let first = events.first().unwrap();
     let tools = &first["choices"][0]["delta"]["provider_specific_fields"]["mcp_list_tools"];
     assert_eq!(tools[0]["function"]["name"], "alpha-echo");
@@ -483,7 +485,6 @@ async fn chat_auto_streams(#[case] scenario: Scenario, #[case] check: StreamChec
     assert!(body.contains("finished"));
     let later = serde_json::to_string(&events[2..]).unwrap();
     assert!(!later.contains("mcp_list_tools"));
-    assert_eq!(body.matches("data: [DONE]").count(), 1);
     assert_eq!(*record.actions.lock().unwrap(), CHAT_ACTIONS);
     check(first, end, &events);
 }
