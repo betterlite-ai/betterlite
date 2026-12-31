@@ -644,3 +644,29 @@ fn router_missing_param_keeps_the_raised_class(#[case] body: &str) {
     assert_eq!(message, "bad job");
     assert_eq!(code, Some(400));
 }
+
+#[test]
+fn router_malformed_hidden_params_raise_a_conversion_error() {
+    let outcome = GenericOutcome::Json(serde_json::from_str(r#"{"_hidden_params":7}"#).unwrap());
+    let Err(error) = split_outcome("aretrieve_fine_tuning_job", &outcome) else {
+        panic!("a numeric hidden map must fail");
+    };
+    let (class, message, status) = failure(TuningError::from(error));
+    assert_eq!(class, "Exception");
+    assert!(
+        message.starts_with("the response fields are invalid"),
+        "{message}"
+    );
+    assert_eq!(status, None);
+}
+
+#[test]
+fn router_job_decode_error_keeps_the_json_message() {
+    let invalid = serde_json::from_str::<JsonMap>("false").unwrap_err();
+    let expected = invalid.to_string();
+    let raised = Raised::from(invalid);
+    let (class, message, status) = failure(TuningError::from(raised));
+    assert_eq!(class, "Exception");
+    assert_eq!(message, expected);
+    assert_eq!(status, None);
+}
