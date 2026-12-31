@@ -10,13 +10,15 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::aleph_alpha::adapter::mask_sensitive_info;
 use betterlite_openai::request::is_credential_header;
 use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
-use betterlite_vertex::google_native_content::map::camel_to_snake;
 use http::header::{HeaderMap, HeaderValue};
 use percent_encoding::percent_decode_str;
 use serde_json::Deserializer;
 use serde_json::value::RawValue;
 
+use self::names::{credential_names, sensitive};
 use super::error::{FineTuningDispatchError, ResponseOrigin, WireResponse};
+
+mod names;
 
 impl From<&OutboundRequest> for WireResponse {
     fn from(request: &OutboundRequest) -> Self {
@@ -59,39 +61,6 @@ pub fn provider_error(
     }
 }
 
-fn credential_names() -> SensitiveDataMasker {
-    SensitiveDataMasker::with_patterns(
-        [
-            "apikey",
-            "sig",
-            "signature",
-            "accesstoken",
-            "refreshtoken",
-            "clientsecret",
-            "idtoken",
-            "bearertoken",
-        ],
-        Vec::<String>::new(),
-    )
-}
-
-fn sensitive(name: &str, classifier: &SensitiveDataMasker) -> bool {
-    let clean = name.replace(['\t', '\r', '\n'], "");
-    let decoded = percent_decode_str(&clean).decode_utf8_lossy();
-    let normalized = camel_to_snake(&decoded).replace('-', "_");
-    // Usage counters and challenge endpoints describe the request and do not carry a credential.
-    if matches!(
-        normalized.as_str(),
-        "token_count" | "authorization_uri" | "authorization_url" | "authorization_endpoint"
-    ) {
-        return false;
-    }
-    if let Some(prefix) = normalized.strip_suffix("_token_count") {
-        return classifier.is_sensitive_key(prefix, &[]);
-    }
-    classifier.is_sensitive_key(&decoded, &[]) || classifier.is_sensitive_key(&normalized, &[])
-}
-
 // A field can hold a nested URL. Preserve the original spelling up to the credential value.
 fn credential_prefix<'text>(
     field: &'text str,
@@ -129,7 +98,9 @@ fn encoded_credentials(value: &str, classifier: &SensitiveDataMasker) -> bool {
 fn mask_location(text: &str) -> Cow<'_, str> {
     // Use the URL masker for user information. Query classification also accounts for usage metadata.
     let (location, query) = text.split_at(text.find('?').unwrap_or(text.len()));
-    if location.contains('@') {
+    // A component beginning with a parameter assignment is not itself a URL authority.
+    let head = location.split('=').next().unwrap_or_default();
+    if location.contains('@') && head.contains([':', '/', '\\']) {
         let mut stripped = mask_api_base(location);
         stripped.push_str(query);
         Cow::Owned(stripped)
@@ -144,15 +115,18 @@ fn has_userinfo(value: &str) -> bool {
         return false;
     }
     mask_location(value) != value
-        || value
-            .split(['?', '&', '#'])
-            .filter_map(|field| field.split_once('='))
-            .any(|(_, target)| mask_location(target) != target)
+        || value.split(['?', '&', '#']).any(|field| {
+            // A bare URL may itself have an equals sign in its password.
+            mask_location(field) != field
+                || field
+                    .split_once('=')
+                    .is_some_and(|(_, target)| mask_location(target) != target)
+        })
 }
 
 fn mask_keys(text: &str, classifier: &SensitiveDataMasker) -> String {
     let base = mask_location(text);
-    if !base.contains(['=', '%']) {
+    if !base.contains(['=', '%', '@']) {
         return base.into_owned();
     }
     let mut output = String::with_capacity(base.len());
@@ -161,12 +135,15 @@ fn mask_keys(text: &str, classifier: &SensitiveDataMasker) -> String {
             output.push('&');
         }
         let (name, value) = field.split_once('=').unwrap_or((field, ""));
-        if encoded_credentials(name, classifier) {
+        if has_userinfo(name) || encoded_credentials(name, classifier) {
             output.push_str("*****");
             continue;
         }
         if has_userinfo(value) || encoded_credentials(value, classifier) {
             output.push_str(&mask_sensitive_info(&format!("{name}=*****")));
+        } else if has_userinfo(field) {
+            // The first '=' may have split a bare URL inside its password.
+            output.push_str("*****");
         } else if let Some(prefix) = credential_prefix(field, classifier) {
             output.push_str(&mask_sensitive_info(&format!("{prefix}*****")));
         } else {
@@ -211,14 +188,19 @@ fn masked_json(mut rest: &str, classifier: &SensitiveDataMasker) -> Option<Vec<u
 
 #[must_use]
 pub fn masked_content(bytes: &[u8]) -> Vec<u8> {
-    if let Ok(text) = from_utf8(bytes) {
-        return masked_text(text);
+    let Some(first) = bytes.utf8_chunks().next() else {
+        return Vec::new();
+    };
+    let prefix = first.valid();
+    if first.invalid().is_empty() {
+        return masked_text(prefix);
     }
-    // Latin-1 would hide the UTF-8 mark from the malformed JSON check.
-    let mut payload = bytes;
-    while let Some(rest) = payload.trim_ascii_start().strip_prefix(b"\xef\xbb\xbf") {
-        payload = rest;
-    }
+    // Latin-1 would turn a UTF-8 mark or Unicode whitespace into non-whitespace before the JSON.
+    let start = prefix.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+    let skipped = prefix.len().saturating_sub(start.len());
+    let Some(payload) = bytes.get(skipped..) else {
+        return REDACTED.as_bytes().to_vec();
+    };
     // Latin-1 maps bytes one to one for inspection only. Never return re-encoded binary data.
     let latin = decode_value(payload, HeaderEncoding::Latin1);
     if masked_text(&latin) == latin.as_bytes() {

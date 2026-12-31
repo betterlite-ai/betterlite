@@ -217,7 +217,8 @@ with (
     check.assertNotIn('private-value', str(error.response.headers))
     if status == 401:
         check.assertEqual(error.response.headers['location'], '/errors?next=*****&retry=1')
-        challenge = 'Bearer authorization_uri=\"https://login.example/tenant\", scope=\"fine_tuning\"'
+        check.assertEqual(error.response.headers['content-location'], '/errors?next=*****&retry=1')
+        challenge = 'Bearer AUTHORIZATION_URI=\"https://login.example/tenant\", scope=\"fine_tuning\"'
         check.assertEqual(error.response.headers['www-authenticate'], challenge)
     else:
         check.assertEqual(error.response.headers['location'], '/errors?accessToken=*****&bearer%54%6F%6B%65%6E=*****&next=*****&retry=1')
@@ -226,8 +227,8 @@ with (
     content = text.replace('\"private-value\"', 'private-value').replace('private-value', '[REDACTED_API_KEY]')
     if 'api_key' in text or 'idToken' in text or 'bearerToken' in text or 'accessToken' in text:
         content = text.replace('private-value', 'REDACTED')
-    if text.startswith('invalid api_key_value='):
-        content = 'invalid api_key_value=*****'
+    if text.startswith(('invalid api_key_value=', 'invalid cost_api_token=')):
+        content = text.replace('private-value', '*****')
     if data.startswith(b'\\xef\\xbb\\xbf'):
         content = 'REDACTED'
     if status == 503 and text.startswith('{') and 'invalid key=' in text:
@@ -236,7 +237,7 @@ with (
     check.assertNotIn(b'private-value', error.response.content)
     check.assertEqual(error.response.content, content.encode())
     if status == 503:
-        check.assertEqual(error.request.url, 'https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/tuningJobs?key=[REDACTED_API_KEY]&apiKey=*****&s%69G=*****&Signature=*****')
+        check.assertEqual(error.request.url, 'https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/tuningJobs?key=[REDACTED_API_KEY]&apiKey=*****&s%69G=*****&Signature=*****&cost_api_token=*****&input_cost_per_token=1')
         check.assertNotIn('content-encoding', error.response.headers)
         check.assertEqual(int(error.response.headers.get('content-length', 0)), len(content.encode()))
     if status == 429:
@@ -287,9 +288,11 @@ fn fail(status: u16, data: &[u8]) -> PyResult<()> {
     headers.insert("x-request-id", HeaderValue::from_static("vertex-42"));
     let location = if status == 401 {
         let challenge =
-            r#"Bearer authorization_uri="https://login.example/tenant", scope="fine_tuning""#;
+            r#"Bearer AUTHORIZATION_URI="https://login.example/tenant", scope="fine_tuning""#;
         headers.insert("www-authenticate", HeaderValue::from_static(challenge));
-        "/errors?next=https%3A%2F%2Fuser%3Aprivate-value%40login.example%2F&retry=1"
+        let callback = "/errors?next=https%3A%2F%2Fuser%3Aprivate-value%40login.example%2F&retry=1";
+        headers.insert("content-location", HeaderValue::from_static(callback));
+        "/errors?next=%2Fcallback%3Fhttps%3A%2F%2Fuser%3Aprivate-value%40login.example%2F&retry=1"
     } else {
         "/errors?accessToken=private-value&bearer%54%6F%6B%65%6E=private-value&next=%2Fcallback%3FaccessToken%3Dprivate-value&retry=1"
     };
@@ -317,7 +320,7 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
         503 => (
             ResponseOrigin::Vertex,
             Method::POST,
-            "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/tuningJobs?key=private-value&apiKey=private-value&s%69G=private-value&Signature=private-value",
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/tuningJobs?key=private-value&apiKey=private-value&s%69G=private-value&Signature=private-value&cost_api_token=private-value&input_cost_per_token=1",
         ),
         429 => (
             ResponseOrigin::Sdk,
@@ -345,6 +348,7 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
 #[case::vertex_json(503, r#"{"param": "ignored", "error": {"message": "try later"}}"#)]
 #[case::vertex_text(503, "busy")]
 #[case::vertex_suffix(503, "invalid api_key_value=private-value")]
+#[case::vertex_cost_token(503, "invalid cost_api_token=private-value")]
 #[case::vertex_member(503, r#"{"?key=private-value":"denied"}"#)]
 #[case::vertex_repeated(503, r#"{"message":"key=private-value","message":"denied"}"#)]
 #[case::vertex_identity(503, r#"{"error":{"idToken":"private-value"}}"#)]
@@ -379,9 +383,10 @@ fn vertex_503_rebuilds_the_python_exception_with_its_response(
     run_python(REBUILD, (status, text.as_bytes()));
 }
 
-#[test]
-fn vertex_hides_invalid_bom_json() {
-    let body = b"\xef\xbb\xbf{\"api_key\":\"private-value\",\"detail\":\"\xff\"}";
+#[rstest]
+#[case::marked(b"\xef\xbb\xbf{\"api_key\":\"private-value\",\"detail\":\"\xff\"}")]
+#[case::nonbreaking(b"\xef\xbb\xbf\xc2\xa0{\"api_key\":\"private-value\",\"detail\":\"\xff\"}")]
+fn vertex_hides_invalid_bom_json(#[case] body: &[u8]) {
     run_python(REBUILD, (503, body));
 }
 

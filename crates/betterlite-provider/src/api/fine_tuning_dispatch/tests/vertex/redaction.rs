@@ -14,6 +14,13 @@ use crate::api::fine_tuning_dispatch::provider_error::{masked_content, provider_
 #[case::userinfo("https%3A%2F%2Fuser%3Aprivate-value%40login.example%2F")]
 #[case::plain_userinfo("https://user:private-value@login.example/")]
 #[case::nested_userinfo("/callback?continue=https://user:private-value@login.example/")]
+#[case::bare_url("%2Fcallback%3Fhttps%3A%2F%2Fuser%3Aprivate-value%40login.example%2F")]
+#[case::bare_authority("/callback?//user:private-value@login.example/")]
+#[case::bare_fragment("%2Fcallback%23https%3A%2F%2Fuser%3Aprivate-value%40login.example%2F")]
+#[case::bare_after_field(
+    "%2Fcallback%3Fid%3D1%26https%3A%2F%2Fuser%3Aprivate-value%3D%40login.example%2F"
+)]
+#[case::encoded_cost_token("%2Fcallback%3Fcost_api_token%3Dprivate-value")]
 #[case::encoded_nested_userinfo(
     "%2Fcallback%3Fid%3D1%26continue%3Dhttps%253A%252F%252Fuser%253Aprivate-value%2540login.example%252F"
 )]
@@ -49,6 +56,14 @@ fn vertex_masks_encoded_redirect_values_in_the_dispatch_error(#[case] next: &str
 
 #[rstest]
 #[case::endpoint(r#"Bearer authorization_uri="https://login.example/tenant", scope="fine_tuning""#)]
+#[case::upper(r#"Bearer AUTHORIZATION_URI="https://login.example/tenant", scope="fine_tuning""#)]
+#[case::encoded(
+    r#"Bearer AUTHORIZATION%5FURI="https://login.example/tenant", scope="fine_tuning""#
+)]
+#[case::mixed(r#"Bearer Authorization_Url="https://login.example/tenant", scope="fine_tuning""#)]
+#[case::alternate(
+    r#"Bearer AUTHORIZATION_ENDPOINT="https://login.example/tenant", scope="fine_tuning""#
+)]
 #[case::other_order(
     r#"Bearer scope="fine_tuning", authorization_uri="https://login.example/tenant""#
 )]
@@ -83,13 +98,23 @@ fn vertex_sdk_401_preserves_the_authentication_challenge(#[case] challenge: &str
 #[rstest]
 #[case::nested_safe("/errors?next=%2Fcallback%3Fscope%3Dfine_tuning&retry=1")]
 #[case::encoded_email("/errors?next=https%3A%2F%2Flogin.example%2Fname%40example.test&retry=1")]
+#[case::bare_email(
+    "/errors?next=%2Fcallback%3Fhttps%3A%2F%2Flogin.example%2Fname%40example.test&retry=1"
+)]
 #[case::nested_email(
     "/errors?next=%2Fcallback%3Fcontinue%3Dhttps%3A%2F%2Flogin.example%2Fname%40example.test&retry=1"
 )]
 #[case::at_limit("/errors?next=%2525252Fcallback%2525253Fscope%2525253Dfine_tuning&retry=1")]
 #[case::metadata("/errors?promptTokenCount=17&retry=1")]
 #[case::auth_endpoint("authorization_uri=https://login.example/tenant")]
+#[case::auth_path("authorization_uri=https://login.example/tenant/name@example.test")]
 #[case::token_count("/errors?prompt_token_count=17&owner=name@example.test")]
+#[case::cost_metrics("/errors?input_cost_per_token=1&cache_read_input_token_cost=2&token_cost=3")]
+#[case::actual(
+    "/errors?actual_token_cost=1&input_dbu_cost_per_token=2&output_dbu_cost_per_token=3"
+)]
+#[case::metric_case("/errors?INPUT_COST_PER_TOKEN=1&outputCostPerToken=2&cost_per_token=3")]
+#[case::cost_json(r#"{"input_cost_per_token":0.1,"outputCostPerReasoningToken":2,"token_cost":3}"#)]
 #[case::scalar("progress=50%25")]
 fn vertex_preserves_non_secret_assignments(#[case] text: &str) {
     assert_eq!(masked_content(text.as_bytes()), text.as_bytes());
@@ -99,6 +124,12 @@ fn vertex_preserves_non_secret_assignments(#[case] text: &str) {
 #[case::upper("API_KEY")]
 #[case::suffix("api_key_value")]
 #[case::hyphenated_suffix("api-key-value")]
+#[case::cost("cost_api_token")]
+#[case::cost_suffix("cost_api_token_value")]
+#[case::camel_cost("costApiToken")]
+#[case::signed_cost("COST-SIGNATURE")]
+#[case::cost_password("cost_password")]
+#[case::cost_key("COST_API_KEY")]
 #[case::camel("serviceAccountToken")]
 #[case::signature("X-Goog-Signature")]
 fn vertex_still_masks_genuine_credentials_in_prose(#[case] name: &str) {
@@ -108,9 +139,24 @@ fn vertex_still_masks_genuine_credentials_in_prose(#[case] name: &str) {
 }
 
 #[test]
+fn vertex_masks_cost_credentials_beside_pricing_fields() {
+    let text = br#"{"cost_api_token":"private-value","costApiToken":"private-value","input_cost_per_token":0.1,"token_cost":2}"#;
+    let expected = br#"{"cost_api_token":"REDACTED","costApiToken":"REDACTED","input_cost_per_token":0.1,"token_cost":2}"#;
+    assert_eq!(masked_content(text), expected);
+}
+
+#[test]
 fn vertex_masks_an_encoded_url_without_an_outer_assignment() {
     let text = b"%2Fcallback%3FaccessToken%3Dprivate-value&retry=1";
     assert_eq!(masked_content(text), b"*****&retry=1");
+}
+
+#[rstest]
+#[case::bare("/callback?https://user:private-value@login.example/")]
+#[case::equals("/callback?https://user:private-value=@login.example/")]
+#[case::authority("/callback?//user:private-value=@login.example/")]
+fn vertex_masks_a_bare_return_url_without_a_query_assignment(#[case] text: &str) {
+    assert_eq!(masked_content(text.as_bytes()), b"*****");
 }
 
 #[rstest]
@@ -118,6 +164,15 @@ fn vertex_masks_an_encoded_url_without_an_outer_assignment() {
 #[case::padded(b" \xef\xbb\xbf\xef\xbb\xbf{\"api_key\":\"private-value\",\"detail\":\"\xff\"}")]
 #[case::truncated(b"\xef\xbb\xbf \n\xef\xbb\xbf{\"api_key\":\"private-value\",\"detail\":\"\xff")]
 #[case::spaced_marks(b"\xef\xbb\xbf \n\xef\xbb\xbf{\"api_key\":\"private-value\"}")]
+#[case::nonbreaking(b"\xef\xbb\xbf\xc2\xa0{\"api_key\":\"private-value\",\"detail\":\"\xff\"}")]
+#[case::unicode_space(b"\xe2\x80\x83\xef\xbb\xbf\xc2\xa0\xef\xbb\xbf[{\"api_key\":\"private-value\",\"detail\":\"\xff\"}]")]
+#[case::unicode_only(b"\xe3\x80\x80{\"api_key\":\"private-value\",\"detail\":\"\xff\"}")]
 fn vertex_masks_invalid_bom_json(#[case] body: &[u8]) {
     assert_eq!(masked_content(body), b"REDACTED");
+}
+
+#[test]
+fn vertex_keeps_the_prefix_of_non_secret_binary_content() {
+    let text = b"\xef\xbb\xbf\xc2\xa0unavailable \xff";
+    assert_eq!(masked_content(text), text);
 }
