@@ -1,6 +1,7 @@
 mod adaptive;
 pub mod catalog;
 mod deferral;
+mod participation;
 pub mod pending_classifier;
 mod persistence;
 mod startup;

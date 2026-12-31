@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
+use betterlite_config::sections::quality_router::Deployment as QualityRow;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -50,11 +51,14 @@ where
         .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
         .collect();
     // LiteLLM builds the other strategies while it indexes the catalog, before adaptive routers read it.
-    let indexed = match declared {
-        Some(loaded) => register_configured(registration, &loaded, models, deferred.is_empty())?,
+    let indexed = match &declared {
+        Some(loaded) => register_configured(registration, loaded, models, deferred.is_empty())?,
         None => Vec::new(),
     };
-    rejected_rows(indexed, deferred, models)
+    let quality = declared
+        .as_ref()
+        .map(|loaded| loaded.facts.quality.as_slice());
+    rejected_rows(indexed, deferred, quality.unwrap_or_default())
 }
 
 fn strategy_rows(models: &[DeploymentSpec]) -> impl Iterator<Item = (usize, &DeploymentSpec)> {
@@ -165,7 +169,7 @@ fn pending(deployment: &MarkerDeployment) -> bool {
 fn rejected_rows<'row>(
     indexed: Vec<Failure<'row>>,
     deferred: Vec<Failure<'row>>,
-    models: &[DeploymentSpec],
+    quality: &[QualityRow],
 ) -> Result<Rejected, CatalogError> {
     let failing: BTreeSet<usize> = indexed
         .iter()
@@ -174,7 +178,7 @@ fn rejected_rows<'row>(
         .collect();
     let (waiting, independent): (Vec<_>, Vec<_>) = indexed
         .into_iter()
-        .partition(|failure| waits(models, &failing, failure));
+        .partition(|failure| waits(quality, &failing, failure));
     let relevant = [independent, deferred, waiting]
         .into_iter()
         .find(|group| !group.is_empty())
@@ -193,25 +197,24 @@ fn rejected_rows<'row>(
     Ok(rejected)
 }
 
-// A quality index missing preferences waits, like adaptive routers, only when every row of that name lacking them is another failing row.
-fn waits(models: &[DeploymentSpec], failing: &BTreeSet<usize>, failure: &Failure<'_>) -> bool {
+// A quality index missing preferences waits, like adaptive routers, only when every listed row lacking them is another failing row.
+fn waits(quality: &[QualityRow], failing: &BTreeSet<usize>, failure: &Failure<'_>) -> bool {
     let (row, error) = failure;
-    let CatalogError::Registration(RegistrationError::Quality(
-        QualityRouterError::MissingPreferences { model },
-    )) = error
+    let (Some((own, _)), CatalogError::Registration(RegistrationError::Quality(source))) =
+        (*row, error)
     else {
         return false;
     };
-    let own = row.map(|(index, _)| index);
-    models
-        .iter()
-        .enumerate()
-        .filter(|(_, spec)| {
-            spec.model_name == *model
-                && !matches!(
-                    spec.model_info.get("litellm_routing_preferences"),
-                    Some(Json::Object(_))
-                )
-        })
-        .all(|(index, _)| Some(index) != own && failing.contains(&index))
+    let Some(config) = quality.get(own).and_then(|router| router.config.as_ref()) else {
+        return false;
+    };
+    matches!(source, QualityRouterError::MissingPreferences { .. })
+        && quality
+            .iter()
+            .enumerate()
+            .filter(|(_, deployment)| {
+                deployment.preferences.is_none()
+                    && config.available_models.contains(&deployment.model_name)
+            })
+            .all(|(index, _)| index != own && failing.contains(&index))
 }

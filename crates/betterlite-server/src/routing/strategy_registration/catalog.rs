@@ -21,7 +21,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
 
-use super::{LiveStrategies, adaptive::prepare, deferral::participates};
+use super::{LiveStrategies, adaptive::prepare, participation::participates};
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
 

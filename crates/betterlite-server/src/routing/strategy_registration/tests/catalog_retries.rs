@@ -47,16 +47,21 @@ async fn catalog_start_backend_error_index(#[case] rows: &[&str], #[case] index:
 }
 
 // It lists itself without routing preferences, so removing the other failing rows cannot fix its index.
-const SELF_LISTED: &str = r#"{"model_name":"small","model_info":{"id":"quality","db_model":true,
-    "adaptive_router_preferences":{"quality_tier":4}},
-    "litellm_params":{"model":"auto_router/quality_router",
-      "quality_router_config":{"available_models":["small"],"default_model":"small"}}}"#;
+fn self_listed(models: &str) -> String {
+    format!(
+        r#"{{"model_name":"small","model_info":{{"id":"quality","db_model":true,
+    "adaptive_router_preferences":{{"quality_tier":4}}}},
+    "litellm_params":{{"model":"auto_router/quality_router",
+      "quality_router_config":{{"available_models":{models},"default_model":"small"}}}}}}"#
+    )
+}
 
 #[rstest]
-#[case::absent_model(QUALITY_SMALL)]
-#[case::self_listed(SELF_LISTED)]
+#[case::absent_model(QUALITY_SMALL.to_owned())]
+#[case::self_listed(self_listed(r#"["small"]"#))]
+#[case::failing_consumer_listed_first(self_listed(r#"["choice","small"]"#))]
 #[tokio::test]
-async fn catalog_start_next_quality(#[case] quality: &str) {
+async fn catalog_start_next_quality(#[case] quality: String) {
     let state = with_catalog(&format!(
         r#"[{{"model_name":"choice","model_info":{{"id":"consumer","db_model":true}},
               "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{{"available_models":["small"]}}}}}},
