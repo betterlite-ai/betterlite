@@ -10,6 +10,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_sdk::router_passthrough::RouterPassthroughCalls;
 use betterlite_server_passthrough::passthrough_processor::{
     BaseProcessCall, LlmRequestProcessor as _, ProcessedReply,
@@ -24,6 +25,7 @@ use super::support::{
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::app::inference::router_calls::executors::passthrough_ports;
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::user_router::UserRouterSource;
 use crate::app::pass_through::llm_pipeline::errors::PassthroughFailure;
 use crate::app::pass_through::llm_pipeline::hooks::ReplyHooksAdapter;
 use crate::app::pass_through::llm_pipeline::pipeline::LlmPipeline;
@@ -121,6 +123,9 @@ pub(super) fn pipeline(state: &Arc<ServerState>, step: &Arc<FakePreCall>) -> Llm
         }),
         hooks: Arc::new(ReplyHooksAdapter {
             proxy_logging: Arc::clone(&state.shared.proxy_logging),
+        }),
+        users: Arc::new(UserRouterSource {
+            state: Arc::clone(state),
         }),
     }
 }
@@ -231,6 +236,33 @@ async fn pipeline_a_streaming_request_answers_the_relayed_stream() {
     assert_eq!(answer.headers()["x-litellm-call-id"], "call-1");
     let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
     assert_eq!(body, FRAMES.as_bytes());
+}
+
+#[tokio::test]
+async fn pipeline_user_config_refusal_reaches_no_upstream() {
+    let primary = upstream("200 OK", &JSON_HEADERS, ANSWER);
+    let backup = upstream("200 OK", &JSON_HEADERS, ANSWER);
+    let state = installed(&two_deployments(primary.address, backup.address));
+    let step = pre_call(None, false);
+    let fields = record(
+        r#"{
+            "method": "POST",
+            "endpoint": "chat/completions",
+            "model": "primary",
+            "json": {"model": "primary", "messages": []},
+            "user_config": []
+        }"#,
+    );
+    let Err(failure) = processed(&pipeline(&state, &step), &fields, None).await else {
+        panic!("a user_config that is no object is refused");
+    };
+    let LlmApiFailure::Other(plain) = failure.kind else {
+        panic!("the refusal is a plain failure");
+    };
+    assert_eq!(plain.status, Some(400));
+    assert_eq!(plain.param.as_deref(), Some("user_config"));
+    assert!(matches!(primary.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
