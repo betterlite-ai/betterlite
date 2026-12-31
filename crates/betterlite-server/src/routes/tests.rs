@@ -7,12 +7,15 @@ use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
 use crate::server::shared_state::tests::shared_for;
 use crate::state::ServerState;
+use crate::state::sdk_callbacks::code_interpreter::sandbox::ToolRegistry;
 use crate::state::shared::Shared;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_context::agentic_callback::AgenticLoopCall;
+use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::database_tls::options::native_connection_options;
@@ -21,7 +24,9 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::sandbox_lifecycle::resolution::resolve_sandbox_tool;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_management::access_group_read::types::AccessGroupResource;
 use clap::Parser;
@@ -31,6 +36,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -385,4 +391,68 @@ async fn the_state_builds_its_chat_calls_once() {
         &first.subscription,
         &state.subscription_runtime
     ));
+}
+
+fn sandbox_state() -> (Arc<ServerState>, Arc<RecordingReader>) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings:\n  callbacks: [code_interpreter_interception]\nsandbox_tools:\n  - sandbox_tool_name: local\n    litellm_params: {sandbox_provider: test, api_key: os.environ/TOOL_KEY}\n")
+    .unwrap();
+    let state = state_for(&config);
+    let reader = Arc::new(RecordingReader::default());
+    let live = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    *state.shared.secrets.manager.write().unwrap() = live.lookup.manager.write().unwrap().take();
+    state.sdk_callbacks.install(&config, &state.shared).unwrap();
+    (state, reader)
+}
+
+#[tokio::test]
+async fn the_server_reads_rotated_sandbox_credentials_after_installation() {
+    let (state, reader) = sandbox_state();
+    let registry = ToolRegistry {
+        entries: state.config.sections.sandbox_dispatch.sandbox_tools.clone(),
+        secrets: Arc::clone(&state.shared.secrets),
+        environment: state.shared.environment.clone(),
+    };
+    for key in ["original", "rotated"] {
+        reader
+            .answers
+            .lock()
+            .unwrap()
+            .insert("TOOL_KEY".to_owned(), key.to_owned());
+        let tools = registry.resolved().await;
+        let found = resolve_sandbox_tool(Some("local"), &tools).unwrap();
+        assert_eq!(found.api_key.unwrap().expose_secret(), key);
+        assert!(resolve_sandbox_tool(Some("unknown"), &tools).is_none());
+    }
+}
+
+#[tokio::test]
+async fn installed_sandbox_hooks_consult_the_manager_at_each_phase() {
+    let (state, reader) = sandbox_state();
+    let callbacks = state.sdk_callbacks.snapshot().unwrap();
+    let hook = callbacks.agentic_callbacks().pop().unwrap();
+    let empty = JsonMap::new();
+    let response = RawValue::from_string("{}".to_owned()).unwrap();
+    let call = AgenticLoopCall {
+        tools: &empty,
+        model: "test",
+        messages: &[],
+        response: &response,
+        optional_params: &empty,
+        logging: None,
+        stream: false,
+        kwargs: &empty,
+    };
+    // Without a selected provider the plan fails before any container is created.
+    hook.build_agentic_loop_plan(&call).await.unwrap_err();
+    let plan = AgenticLoopPlan::default();
+    let reply = hook
+        .post_agentic_loop_response(response, &plan, &empty)
+        .await
+        .unwrap();
+    assert_eq!(reply.get(), "{}");
+    hook.agentic_loop_cleanup(&plan, &empty).await.unwrap();
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["TOOL_KEY"; 3]);
 }
