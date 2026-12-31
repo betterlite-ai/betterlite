@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::error::Error as _;
 use std::future::{Future, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -64,8 +63,8 @@ use super::reservation::StreamBudget;
 use super::runtime::a2a_runtime;
 use super::send::{A2aSend, EntryError, port_failure};
 use super::state::route_state;
-use super::stream::{A2aUpstream, StreamIssue, stream_call};
-use super::{routes, routes_with_budget};
+use super::stream::{A2aUpstream, raised, stream_call};
+use super::{mounted, routes, routes_with_budget};
 use crate::app::agents::a2a_ports::error::A2aProviderError;
 use crate::app::agents::mount;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
@@ -230,7 +229,7 @@ async fn key_auth_times_out_an_incomplete_upload(#[case] method: &str, #[case] p
         .header("authorization", format!("Bearer {MASTER_KEY}"))
         .body(Body::from_stream(partial))
         .unwrap();
-    let response = timeout(Duration::from_secs(31), application.oneshot(request))
+    let response = timeout(Duration::from_secs(91), application.oneshot(request))
         .await
         .unwrap()
         .unwrap();
@@ -317,7 +316,9 @@ fn success_hook_failures_keep_the_route_answer(
     assert_eq!(format!("{:?}", hook_failure(error)), expected);
 }
 
-struct AnsweringAgent;
+struct AnsweringAgent {
+    delay: Duration,
+}
 
 #[async_trait]
 impl AgentSend for AnsweringAgent {
@@ -326,6 +327,7 @@ impl AgentSend for AnsweringAgent {
         _request: SendRequest,
         _logging: &mut LoggingState,
     ) -> Result<LiteLLMSendMessageResponse, PortFailure> {
+        sleep(self.delay).await;
         Ok(
             serde_json::from_str(r#"{"jsonrpc":"2.0","id":"reply","result":{"kind":"message"}}"#)
                 .unwrap(),
@@ -335,12 +337,49 @@ impl AgentSend for AnsweringAgent {
     fn enqueue_deferred(&self, _logging: &mut LoggingState) {}
 }
 
+fn send_request() -> Request<Body> {
+    Request::post("/a2a/helper/message/send")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {MASTER_KEY}"))
+        .body(Body::from(format!(
+            r#"{{"jsonrpc":"2.0","id":"original","method":"message/send","params":{PARAMS}}}"#
+        )))
+        .unwrap()
+}
+
+#[rstest]
+#[case::past_the_auth_deadline(31)]
+#[case::past_the_intake_deadline(91)]
+#[tokio::test(start_paused = true)]
+async fn a_slow_send_keeps_the_agent_reply(#[case] seconds: u64) {
+    let state = keyed_state();
+    state.shared.agents.registry.register_agent(agent(AGENT));
+    let mut built = route_state(&state).unwrap();
+    built.send = Arc::new(AnsweringAgent {
+        delay: Duration::from_secs(seconds),
+    });
+    let settlements = Arc::new(Settlements::default());
+    let budget = StreamBudget {
+        settlement: Arc::<Settlements>::clone(&settlements),
+        releaser: settlements,
+        tracker: state.shared.http.tracker.clone(),
+    };
+    let application = with_key_auth(mounted(built, budget), &state);
+    let response = application.oneshot(send_request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let answer: AgentJson = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["result"]["kind"], "message");
+}
+
 #[tokio::test]
 async fn a_post_call_guardrail_runs_the_failure_hook_and_keeps_the_request_id() {
     let state = keyed_state();
     state.shared.agents.registry.register_agent(agent(AGENT));
     let mut built = route_state(&state).unwrap();
-    built.send = Arc::new(AnsweringAgent);
+    built.send = Arc::new(AnsweringAgent {
+        delay: Duration::ZERO,
+    });
     let hooks = Arc::new(RecordingProxyHooks::default());
     hooks.set_success(Err(ProxyHookError::GuardrailRaised {
         message: "blocked".to_owned(),
@@ -352,15 +391,8 @@ async fn a_post_call_guardrail_runs_the_failure_hook_and_keeps_the_request_id() 
         &state.shared.proxy_logging,
         Arc::<RecordingProxyHooks>::clone(&hooks),
     );
-    let request = Request::post("/a2a/helper/message/send")
-        .header("content-type", "application/json")
-        .header("authorization", format!("Bearer {MASTER_KEY}"))
-        .body(Body::from(format!(
-            r#"{{"jsonrpc":"2.0","id":"original","method":"message/send","params":{PARAMS}}}"#
-        )))
-        .unwrap();
     let application = with_key_auth(a2a_routes::routes(built), &state);
-    let response = application.oneshot(request).await.unwrap();
+    let response = application.oneshot(send_request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let answer: AgentJson = serde_json::from_slice(&bytes).unwrap();
@@ -630,36 +662,17 @@ async fn push_urls_follow_the_allowed_hosts(#[case] yaml: &str, #[case] allowed:
     assert_eq!(validated.is_ok(), allowed);
 }
 
-#[tokio::test]
-async fn stream_errors_travel_as_agent_errors() {
-    let state = keyed_state();
-    let issue = StreamIssue::from(SendEntryError::Call(SendCallError::MissingClient));
-    let failure = issue.wire(&AgentJson::Null, &state.redactor).unwrap_err();
-    let StreamError::Agent(failed) = failure else {
-        panic!("a send failure travels as StreamError::Agent");
+#[rstest]
+#[case::native(SendEntryError::Call(SendCallError::MissingClient), MISSING_CLIENT)]
+#[case::bridge(
+    SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::Delivery)),
+    "the A2A provider config failed"
+)]
+fn stream_failures_are_raised_with_their_text(#[case] error: EntryError, #[case] text: &str) {
+    let StreamError::Agent(failed) = raised(error) else {
+        panic!("a stream failure travels as StreamError::Agent");
     };
-    assert_eq!(failed.to_string(), MISSING_CLIENT);
-}
-
-#[tokio::test]
-async fn a_bridge_stream_error_keeps_the_provider_cause_until_framing() {
-    let state = keyed_state();
-    let error = SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::Delivery));
-    let issue = StreamIssue::from(error);
-    let StreamIssue::Bridge(source) = &issue else {
-        panic!("the bridge error must retain its cause");
-    };
-    assert!(matches!(
-        **source,
-        BridgeError::Provider(A2aProviderError::Delivery)
-    ));
-    assert_eq!(issue.source().unwrap().to_string(), source.to_string());
-    let event = issue
-        .wire(&AgentJson::from(42_i64), &state.redactor)
-        .unwrap();
-    assert_eq!(event["error"]["code"], -32_603_i64);
-    assert_eq!(event["error"]["message"], "the A2A provider config failed");
-    assert_eq!(event["id"], 42_i64);
+    assert_eq!(failed.to_string(), text);
 }
 
 fn text(value: &str) -> StreamItem {
@@ -812,6 +825,7 @@ async fn reserved_response(
     settlements: &Arc<Settlements>,
     reservation: &ReservationHandle,
     listener: &TcpListener,
+    params: &str,
 ) -> Response {
     let agent_url = format!("http://{}/agent", listener.local_addr().unwrap());
     let registered = format!(
@@ -838,10 +852,25 @@ async fn reserved_response(
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {MASTER_KEY}"))
         .body(Body::from(format!(
-            r#"{{"jsonrpc":"2.0","id":"req-5","method":"message/stream","params":{PARAMS}}}"#
+            r#"{{"jsonrpc":"2.0","id":"req-5","method":"message/stream","params":{params}}}"#
         )))
         .unwrap();
     application.oneshot(request).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_unread_invalid_params_stream_leaves_the_reservation_to_the_edge() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = keyed_state();
+    let settlements = Arc::new(Settlements::default());
+    let reservation = ReservationHandle::new(Decimal::from(5_i64), Vec::new(), Decimal::ONE);
+    let invalid = r#"{"message":5}"#;
+    let response = reserved_response(&state, &settlements, &reservation, &listener, invalid).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    drop(response);
+    drain_tasks(&state).await;
+    assert_eq!(settlements.released.load(Ordering::SeqCst), 1);
+    assert!(settlements.reconciled.lock().unwrap().is_empty());
 }
 
 #[rstest]
@@ -854,7 +883,7 @@ async fn a_stream_dropped_before_its_first_event_releases_the_reservation_once(#
     let settlements = Arc::new(Settlements::default());
     let input = Decimal::new(213, 2);
     let reservation = ReservationHandle::new(Decimal::from(5_i64), Vec::new(), input);
-    let response = reserved_response(&state, &settlements, &reservation, &listener).await;
+    let response = reserved_response(&state, &settlements, &reservation, &listener, PARAMS).await;
     assert_eq!(response.status(), StatusCode::OK);
     let mut frames = response.into_body().into_data_stream();
     let _socket = if poll {

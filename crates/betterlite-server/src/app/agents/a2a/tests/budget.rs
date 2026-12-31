@@ -1,4 +1,4 @@
-use std::convert::Infallible;
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -31,7 +31,7 @@ fn budget_route(
     state: &Arc<ServerState>,
     settlements: &Arc<Settlements>,
     media: &'static str,
-    event: Option<&'static str>,
+    event: Option<Result<&'static str, &'static str>>,
 ) -> Router {
     let budget = StreamBudget {
         settlement: Arc::<Settlements>::clone(settlements),
@@ -44,7 +44,7 @@ fn budget_route(
         let body = Body::from_stream(stream! {
             sleep(Duration::from_secs(31)).await;
             if let Some(frame) = event {
-                yield Ok::<_, Infallible>(Bytes::from_static(frame.as_bytes()));
+                yield frame.map(|text| Bytes::from_static(text.as_bytes())).map_err(io::Error::other);
             }
         });
         ([("content-type", media)], body)
@@ -56,12 +56,13 @@ fn budget_route(
 }
 
 #[rstest]
-#[case::keepalive(Some(PING), 1, 0)]
-#[case::delivered(Some("data: {}\n\n"), 0, 1)]
+#[case::keepalive(Some(Ok(PING)), 1, 0)]
+#[case::delivered(Some(Ok("data: {}\n\n")), 0, 1)]
+#[case::hook_rejected(Some(Err("rejected by the first hook")), 0, 1)]
 #[case::complete(None, 0, 1)]
 #[tokio::test(start_paused = true)]
 async fn only_an_undelivered_stream_cancels_after_the_header_deadline(
-    #[case] event: Option<&'static str>,
+    #[case] event: Option<Result<&'static str, &'static str>>,
     #[case] cancellations: usize,
     #[case] releases: usize,
 ) {
@@ -83,8 +84,12 @@ async fn only_an_undelivered_stream_cancels_after_the_header_deadline(
     assert_eq!(response.status(), StatusCode::OK);
     assert!(slot.0.lock().unwrap().is_none());
     let mut frames = response.into_body().into_data_stream();
-    let first = frames.next().await.transpose().unwrap();
-    assert_eq!(first.as_deref(), event.map(str::as_bytes));
+    let first = frames.next().await;
+    match event {
+        Some(Ok(text)) => assert_eq!(first.unwrap().unwrap(), text.as_bytes()),
+        Some(Err(text)) => assert_eq!(first.unwrap().unwrap_err().to_string(), text),
+        None => assert!(first.is_none()),
+    }
     drop(frames);
     drain_tasks(&state).await;
     assert_eq!(settlements.reconciled.lock().unwrap().len(), cancellations);
