@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::future::pending;
+use std::io;
 use std::time::Duration;
 
 use betterlite_error::envelope::WireField;
@@ -47,6 +48,14 @@ fn text_failure_keeps_the_status(#[case] status: ErrorStatus, #[case] expected: 
         matches!(&read, StreamReadError::Provider(got) if **got == failure),
         "{read:?}"
     );
+}
+
+#[test]
+fn text_encoding_stays_local() {
+    let source = serde_json::Error::io(io::Error::other("encoding failed"));
+    let error = text_error(ErrorStatus::Missing, ErrorSource::Serialize(source));
+    let read = text_failure(error);
+    assert!(matches!(read, StreamReadError::Encode(cause) if cause.is_io()));
 }
 
 // a broken body read and a read timeout stay transport failures, and an oversized event is still the provider's

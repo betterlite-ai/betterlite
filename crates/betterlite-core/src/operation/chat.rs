@@ -118,6 +118,9 @@ pub fn text_failure(error: TextCompletionError) -> StreamReadError {
         ErrorStatus::Code(status) => Some(status),
         ErrorStatus::Missing | ErrorStatus::Null => None,
     };
+    if let ErrorSource::Serialize(source) = *error.source {
+        return StreamReadError::Encode(source);
+    }
     if let ErrorSource::Sdk(sdk) = *error.source
         && let SdkError::Sse(read) = *sdk
     {
