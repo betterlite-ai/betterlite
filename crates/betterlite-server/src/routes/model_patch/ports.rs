@@ -100,7 +100,6 @@ impl<'db> Ports<'db> {
             .await
             .map(|row| row.map(|param| param.param_value));
         let mut reload = SyncReload {
-            router: &state.server.shared.router,
             sync: state.server.shared.model_sync.deployment_sync.as_ref(),
         };
         let write_access = self.write_access(state);
