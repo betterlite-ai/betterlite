@@ -13,6 +13,7 @@ use betterlite_logging::logging_state::events::{LoggingEvent, should_run_logging
 use betterlite_models::decisions::Json;
 use betterlite_router::cooldown_policy::failed_call::CallWindow;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router_ports::completion_ports::fallback_cooldown::LoggedFallbacks;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_sdk::call_setup::RequestMap;
@@ -28,8 +29,9 @@ use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
-use tokio::net::TcpListener;
-use tokio::time::timeout;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::MutexGuard;
+use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
 use super::cooldown_selection::cooldown_state;
@@ -42,6 +44,7 @@ use crate::app::inference::completion_target::targets::Attempt;
 use crate::app::inference::router_completion::assemble_completion;
 use crate::app::inference::router_completion::chat_target::LoggedTarget;
 use crate::app::inference::router_completion::chat_target::tests::target as logged_target;
+use crate::app::inference::router_completion::identity::TLS_INITIALIZATION;
 use crate::state::ServerState;
 
 const SERVER_ERROR: &str = r#"{"error":{"message":"failed","type":"server_error"}}"#;
@@ -348,6 +351,70 @@ async fn intake_request(state: &ServerState, header: Option<&str>) -> RequestMap
     let intake = request_intake::run(state, &caller, &serde_json::to_vec(&body).unwrap()).unwrap();
     assert_eq!(intake.backend.client_side_timeout, header.is_some());
     intake.data
+}
+
+async fn stall_backup(
+    handle: &LoggingHandle,
+    guard: MutexGuard<'_, ()>,
+    listener: TcpListener,
+) -> (Instant, BufReader<TcpStream>) {
+    loop {
+        let selected = {
+            let state = handle.state.lock().unwrap();
+            model_info_id(&state.litellm_params) == Some("dep-backup")
+        };
+        if selected {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    sleep(Duration::from_millis(400)).await;
+    drop(guard);
+    let released = Instant::now();
+    let (socket, _peer) = listener.accept().await.unwrap();
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    assert!(line.starts_with("POST /v1/chat/completions "));
+    // Keep the socket open without answering until the provider transport expires.
+    (released, reader)
+}
+
+#[tokio::test]
+async fn fallback_cooldown_tls_setup_leaves_the_full_caller_timeout_for_transport() {
+    let primary = serve_each(vec![reply(
+        "500 Internal Server Error",
+        &HEADERS,
+        SERVER_ERROR,
+    )])
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let backup = format!("api_base: 'http://{address}/v1', ssl_verify: true");
+    let target = "{model: backup, ssl_verify: false}";
+    let groups = config_with_backup(primary.address, &backup, target);
+    let state = cooldown_state(&format!("{groups}  allowed_fails: 0\n  timeout: 10\n"));
+    let completion = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0_f64);
+    let request = intake_request(&state, Some("1")).await;
+    let guard = TLS_INITIALIZATION.lock().await;
+    let delayed = stall_backup(&handle, guard, listener);
+    let call = completion.acompletion(request, Some(&handle), None);
+    let (result, observed) = tokio::join!(call, timeout(Duration::from_secs(5), delayed));
+    let (released, _connection) = observed.unwrap();
+    assert_eq!(result.err().unwrap().class.metadata().status_code, 500);
+    assert_eq!(primary.finish().unwrap().len(), 1);
+    assert!(released.elapsed() >= Duration::from_secs(1));
+    let runtime = state.token_limits.as_ref().unwrap();
+    assert_eq!(runtime.counters.failures_for_minute("dep-backup"), 0);
+    let ids = [String::from("dep-backup")];
+    assert!(
+        runtime
+            .cooldowns
+            .local_cooling_ids(&ids)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 fn assert_deadline(handle: &LoggingHandle, header: bool, attempts: &TimedAttempts) {

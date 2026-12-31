@@ -221,7 +221,8 @@ impl ChatTarget {
         }
         let usage = calls.executor.mock.usage;
         let bridge = self.client.bridge();
-        let deadline = Deadline(deployment.timeout.saturating_sub(started.elapsed()));
+        // Client initialization is bounded separately. Each provider send gets the selected timeout.
+        let deadline = Deadline(deployment.timeout);
         let (provider, logging) = handoff::provider_calls(calls, log);
         let prepared = Prepared(logging);
         let mut inner = self
