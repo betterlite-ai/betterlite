@@ -349,8 +349,15 @@ impl ImdsTransport for IdentityEndpoint {
 }
 
 impl HostedTransport for IdentityEndpoint {
-    fn send(&self, _request: &HostedRequest) -> io::Result<HostedResponse> {
-        panic!("unexpected hosted identity request")
+    fn send(&self, request: &HostedRequest) -> io::Result<HostedResponse> {
+        self.posts.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(request.url, "http://hosted.test/token");
+        assert_eq!(request.headers[0].0, "X-IDENTITY-HEADER");
+        assert_eq!(request.headers[0].1.expose_secret(), "hosted-header");
+        Ok(HostedResponse {
+            content_type: Some("application/json".to_owned()),
+            body: SecretString::from(r#"{"access_token":"hosted-token","expires_on":3600}"#),
+        })
     }
 }
 
