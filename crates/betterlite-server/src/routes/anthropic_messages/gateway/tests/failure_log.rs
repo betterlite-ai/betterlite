@@ -1,10 +1,12 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::to_bytes;
 use axum::http::{Method, StatusCode};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
@@ -30,7 +32,7 @@ use super::bridge_log::{fixture, streamed, summary_fixture};
 use super::pending::register_pending;
 use super::{
     COMPLETION, GatewayMessagesDispatch, answer_of, answering, anthropic_config, anthropic_request,
-    chat_config, clock, error_of, no_interceptors, object, openai_request, text_of,
+    anthropic_yaml, chat_config, clock, error_of, no_interceptors, object, openai_request, text_of,
 };
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::tests::support::{
@@ -42,8 +44,9 @@ use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::messages_call::{Context, MessagesCallError};
 use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_in};
 use crate::sse_data_generator::types::FailureType;
+use crate::state::ServerState;
 
 const ANTHROPIC_ERROR: &str =
     r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad input"}}"#;
@@ -202,20 +205,53 @@ async fn gateway_failure_log_routed_chat_uses_only_its_bound_state(
     }
 }
 
+fn stream_server(base: &str, settings: &str, variable: Option<(&str, &str)>) -> Arc<ServerState> {
+    let environment = variable
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    let loader = ConfigLoader {
+        lookup: environment.clone(),
+    };
+    let mut yaml = anthropic_yaml(base);
+    yaml.push_str(settings);
+    state_in(&loader.load(&yaml).unwrap(), environment)
+}
+
+#[rstest]
+#[case::default_aiohttp("", None, "ReadError")]
+#[case::empty_flag("", Some(("LITELLM_HTTP2", "")), "ReadError")]
+#[case::http2_disabled("", Some(("LITELLM_HTTP2", "false")), "ReadError")]
+#[case::http2_enabled("", Some(("LITELLM_HTTP2", "true")), "RemoteProtocolError")]
+#[case::http2_config("litellm_settings: {http2: true}", Some(("LITELLM_HTTP2", "false")), "RemoteProtocolError")]
+#[case::aiohttp_disabled(
+    "litellm_settings: {disable_aiohttp_transport: true}",
+    None,
+    "RemoteProtocolError"
+)]
+#[case::environment_override("environment_variables: {LITELLM_HTTP2: 'false'}", Some(("LITELLM_HTTP2", "true")), "ReadError")]
+#[case::httpx_transport("", Some(("DISABLE_AIOHTTP_TRANSPORT", "true")), "RemoteProtocolError")]
+#[case::aiohttp_restored(
+    "environment_variables: {DISABLE_AIOHTTP_TRANSPORT: 'false'}",
+    Some(("DISABLE_AIOHTTP_TRANSPORT", "true")),
+    "ReadError"
+)]
 #[tokio::test]
-async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage() {
+async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
+    #[case] settings: &str,
+    #[case] variable: Option<(&str, &str)>,
+    #[case] class: &str,
+) {
     let upstream = broken_stream();
     let base = format!("http://{}", upstream.address);
-    let server = state_for(&anthropic_config(&base));
+    let server = stream_server(&base, settings, variable);
     let runtime = shared_runtime(&server).unwrap();
     let seen = record_failures(&server);
     let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
     let state = Arc::new(Mutex::new(logging_state()));
+    let data = anthropic_request(&base, r#","stream":true"#);
     let answer = dispatch
-        .dispatch(
-            anthropic_request(&base, r#","stream":true"#),
-            Some(Arc::clone(&state)),
-        )
+        .dispatch(data, Some(Arc::clone(&state)))
         .await
         .unwrap();
     let MessagesOutcome::Stream { source, .. } = answer else {
@@ -241,7 +277,7 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
     let held = state.lock().unwrap();
     let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
     let information = &details["standard_logging_object"]["error_information"];
-    assert_eq!(information["error_class"], "ReadError");
+    assert_eq!(information["error_class"], class);
     assert_eq!(information["error_code"], "");
 }
 

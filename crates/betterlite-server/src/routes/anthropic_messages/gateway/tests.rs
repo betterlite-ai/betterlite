@@ -218,9 +218,13 @@ fn text_of(body: &JsonMap) -> Option<&str> {
 }
 
 fn anthropic_config(api_base: &str) -> Config {
-    load(&format!(
+    load(&anthropic_yaml(api_base))
+}
+
+fn anthropic_yaml(api_base: &str) -> String {
+    format!(
         "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {api_base}\n      api_key: sk-upstream\n"
-    ))
+    )
 }
 
 fn minimax_config(api_base: &str) -> Config {

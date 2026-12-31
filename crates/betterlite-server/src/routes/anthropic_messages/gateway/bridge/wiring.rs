@@ -1,8 +1,10 @@
 use std::borrow::Borrow;
 use std::sync::Arc;
 
+use crate::api::rerank_routes::direct::environment;
 use crate::app::inference::router_completion::RouterSeam;
 use crate::state::ServerState;
+use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::messages_native_stream::RelayLimits;
@@ -62,6 +64,19 @@ fn summary_target(
     })
 }
 
+// LiteLLM chooses HTTPX before negotiating a protocol with the provider.
+fn uses_httpx(state: &ServerState) -> Result<bool, TlsPolicyError> {
+    let variables = environment(state);
+    let tls = TlsPolicy::resolve(&state.config, &variables, None)?;
+    let toggle = "DISABLE_AIOHTTP_TRANSPORT";
+    // This projection keeps the global YAML switch separate from the environment that YAML can override.
+    let disabled = state.config.sections.speech_call.disable_aiohttp_transport;
+    Ok(tls.http2
+        || disabled
+        || betterlite_env::flag(toggle, variables.get(toggle).map_or("", String::as_str))?
+            .unwrap_or(false))
+}
+
 impl GatewayParts {
     fn wire(mut self, server: &dyn GatewayServer, rows: &Config, clock: host::Clock) -> Self {
         self.polyfill = self.polyfill.and_then(|mut polyfill| {
@@ -85,6 +100,7 @@ impl GatewayParts {
                         failure: Arc::clone(&failure),
                         registry: Arc::default(),
                         limits,
+                        httpx: uses_httpx(state)?,
                         next_id: Uuid::new_v4,
                     }),
                     success,

@@ -215,7 +215,7 @@ fn stream_port(
 pub(super) struct StreamLog {
     logging: MessagesStreamLogging<GatewayStreamSeams>,
     pub(super) seams: Arc<GatewayStreamSeams>,
-    services: Arc<StreamServices>,
+    pub(super) services: Arc<StreamServices>,
     limits: RelayLimits,
     superseded: Arc<AtomicBool>,
     boundaries: ApiLimits,

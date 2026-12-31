@@ -13,6 +13,7 @@ use crate::server::error::ChatCallsError;
 use crate::state::sdk_callbacks::Slot as CallbackSlot;
 use crate::state::shared::Shared;
 use async_trait::async_trait;
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
@@ -78,6 +79,8 @@ pub(crate) enum GatewaySetupError {
     Chat(#[source] Arc<ChatCallsError>),
     #[error("the logging state is invalid")]
     Logging(#[source] LoggingStateError),
+    #[error(transparent)]
+    Transport(#[from] TlsPolicyError),
     #[error("the success logger could not be built: {0}")]
     Success(#[source] Box<ServerError>),
     #[error("the Vertex deployment settings are invalid")]

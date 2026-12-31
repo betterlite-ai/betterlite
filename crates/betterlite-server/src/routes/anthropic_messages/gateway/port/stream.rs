@@ -1,3 +1,6 @@
+use std::error::Error as _;
+use std::io::{Error as IoError, ErrorKind};
+use std::iter::successors;
 use std::str::from_utf8;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -33,6 +36,7 @@ pub(in super::super) struct StreamServices {
     pub(in super::super) failure: Arc<FailureExit>,
     pub(in super::super) registry: Arc<StreamRegistry>,
     pub(in super::super) limits: Result<RelayLimits, RelayConfigError>,
+    pub(in super::super) httpx: bool,
     pub(in super::super) next_id: fn() -> Uuid,
 }
 
@@ -60,6 +64,7 @@ type Reads = BoxStream<'static, Result<Vec<u8>, HttpError>>;
 
 struct Upstream {
     inner: Reads,
+    httpx: bool,
     status: Arc<OnceCell<u16>>,
     first: Option<Arc<GatewayStreamSeams>>,
 }
@@ -76,7 +81,7 @@ impl MessagesProviderStream for Upstream {
             .next()
             .await
             .transpose()
-            .map_err(|error| read_failure(&error, &self.status))?;
+            .map_err(|error| read_failure(&error, &self.status, self.httpx))?;
         if bytes.is_some()
             && let Some(seams) = self.first.take()
         {
@@ -87,7 +92,7 @@ impl MessagesProviderStream for Upstream {
 }
 
 // A failed body read can have no status even when the response head was successful.
-fn read_failure(error: &HttpError, status: &OnceCell<u16>) -> ReportedFailure {
+fn read_failure(error: &HttpError, status: &OnceCell<u16>, httpx: bool) -> ReportedFailure {
     let class = match error {
         HttpError::Timeout => "ReadTimeout",
         HttpError::Request(source) => {
@@ -96,6 +101,12 @@ fn read_failure(error: &HttpError, status: &OnceCell<u16>) -> ReportedFailure {
             }
             if source.is_timeout() {
                 "ReadTimeout"
+            } else if httpx
+                && successors(source.source(), |&cause| cause.source())
+                    .filter_map(|cause| cause.downcast_ref::<IoError>())
+                    .any(|cause| cause.kind() == ErrorKind::UnexpectedEof)
+            {
+                "RemoteProtocolError"
             } else {
                 "ReadError"
             }
@@ -121,6 +132,7 @@ pub(in super::super) fn host_stream(
 ) -> Box<dyn MessagesExecuteStream> {
     let source = Upstream {
         inner,
+        httpx: log.as_ref().is_some_and(|logging| logging.services.httpx),
         status: log.as_ref().map_or_else(Arc::default, |logging| {
             Arc::clone(&logging.seams.failure_status)
         }),
