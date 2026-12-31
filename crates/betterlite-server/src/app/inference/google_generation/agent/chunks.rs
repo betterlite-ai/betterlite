@@ -1,7 +1,6 @@
 use std::future::ready;
 
 use betterlite_http::proxy::stream::BodyStream;
-use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
 use betterlite_provider::a2a_chat::stream::chunk_parser;
@@ -17,7 +16,6 @@ pub(super) fn chunk(
     model: String,
     delta: Delta,
     finish_reason: Option<String>,
-    usage: Option<ChatUsage>,
 ) -> Chunk {
     Chunk {
         id,
@@ -30,7 +28,7 @@ pub(super) fn chunk(
             finish_reason,
             logprobs: None,
         }],
-        usage,
+        usage: None,
         system_fingerprint: None,
         service_tier: None,
     }
@@ -71,7 +69,7 @@ pub(super) fn agent_chunks(body: BodyStream, id: String, name: &str) -> BoxStrea
                 ..Delta::default()
             };
             let finish = kept.is_finished.then_some(kept.finish_reason);
-            chunk(id.clone(), created, model.clone(), delta, finish, None)
+            chunk(id.clone(), created, model.clone(), delta, finish)
         }))
     })
     .boxed()

@@ -59,9 +59,7 @@ pub(super) async fn stepped_chat(
     }
     let (hooks, failure) = match route_parts(state, server, caller).await {
         Ok(parts) => parts,
-        Err(error) => {
-            return exception_response(&exception(error.to_string(), 500), None, include);
-        }
+        Err(error) => return exception_response(&exception(error.to_string(), 500), None, include),
     };
     let step = state
         .step

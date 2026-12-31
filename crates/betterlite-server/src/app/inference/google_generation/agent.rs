@@ -15,7 +15,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_header
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::compatible_wire::header_map;
-use betterlite_openai::stream::chunk::Delta;
+use betterlite_openai::stream::chunk::{Chunk, Delta};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
 use betterlite_provider::a2a_chat::auth::EntraResolver;
@@ -89,33 +89,7 @@ impl A2aCompletion {
         let tokens = counter.count(&request).await?;
         u64::try_from(tokens).ok().ok_or(CountError::Overflow)
     }
-}
 
-#[async_trait]
-impl TokenCounter for A2aCompletion {
-    async fn count_messages(&self, model: &str, messages: &[Message]) -> Result<u64, CountError> {
-        let encoded = serde_json::to_vec(messages).map_err(|source| CountError::Json { source })?;
-        let counted: Vec<CountedMessage> =
-            serde_json::from_slice(&encoded).map_err(|source| CountError::Json { source })?;
-        self.count(model, None, Some(&counted)).await
-    }
-
-    async fn count_response_tokens(&self, model: &str, text: &str) -> Result<u64, CountError> {
-        let input = TextInput::One(text.to_owned());
-        self.count(model, Some(&input), None).await
-    }
-}
-
-// ModelResponse's own object and created next to the fields A2AConfig.transform_response fills
-#[derive(Serialize)]
-struct Completed<'reply> {
-    #[serde(flatten)]
-    reply: &'reply A2aReply,
-    object: &'static str,
-    created: u64,
-}
-
-impl A2aCompletion {
     // A2AConfig.transform_request posted to the agent's URL, and whether the mapped params ask the agent for a stream
     async fn send(
         &self,
@@ -187,6 +161,30 @@ impl A2aCompletion {
     }
 }
 
+#[async_trait]
+impl TokenCounter for A2aCompletion {
+    async fn count_messages(&self, model: &str, messages: &[Message]) -> Result<u64, CountError> {
+        let encoded = serde_json::to_vec(messages).map_err(|source| CountError::Json { source })?;
+        let counted: Vec<CountedMessage> =
+            serde_json::from_slice(&encoded).map_err(|source| CountError::Json { source })?;
+        self.count(model, None, Some(&counted)).await
+    }
+
+    async fn count_response_tokens(&self, model: &str, text: &str) -> Result<u64, CountError> {
+        let input = TextInput::One(text.to_owned());
+        self.count(model, Some(&input), None).await
+    }
+}
+
+// ModelResponse's own object and created next to the fields A2AConfig.transform_response fills
+#[derive(Serialize)]
+struct Completed<'reply> {
+    #[serde(flatten)]
+    reply: &'reply A2aReply,
+    object: &'static str,
+    created: u64,
+}
+
 // fake_stream: an agent whose card turns streaming off answers the whole reply as one chunk
 fn one_chunk(response: ChatResponse) -> CompletionOutput {
     let usage = Some(response.usage.clone());
@@ -199,14 +197,10 @@ fn one_chunk(response: ChatResponse) -> CompletionOutput {
         ..Delta::default()
     };
     let finish = first.and_then(|choice| choice.finish_reason);
-    let piece = chunk(
-        response.id,
-        response.created,
-        response.model,
-        delta,
-        finish,
+    let piece = Chunk {
         usage,
-    );
+        ..chunk(response.id, response.created, response.model, delta, finish)
+    };
     CompletionOutput::Stream(stream::iter([piece]).boxed())
 }
 

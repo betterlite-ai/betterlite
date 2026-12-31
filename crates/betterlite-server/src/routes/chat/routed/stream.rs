@@ -38,9 +38,7 @@ pub(super) async fn routed_answer(
     mut prepared: PreparedChat,
 ) -> Result<Response, RoutedError> {
     let step = prepared.stepped.as_mut().ok_or(RoutedError::Unstepped)?;
-    if let MessagesOutcome::Stream { source, hidden } = &mut outcome {
-        refresh(source, hidden).await?;
-    }
+    refresh(&mut outcome).await?;
     let params = outcome.hidden_mut();
     let (mut headers, group) = routed_headers(step, params, call.id)?;
     let model = step.hooked.data.get("model").and_then(JsonValue::as_str);
@@ -80,7 +78,10 @@ pub(super) async fn routed_answer(
 }
 
 // A fallback can replace the deployment, billing slot and response headers on the first read.
-async fn refresh(source: &mut SharedSource, hidden: &mut JsonMap) -> Result<(), RoutedError> {
+async fn refresh(outcome: &mut MessagesOutcome) -> Result<(), RoutedError> {
+    let MessagesOutcome::Stream { source, hidden } = outcome else {
+        return Ok(());
+    };
     let rest = mem::replace(&mut source.items, stream::empty().boxed());
     let mut items = Box::pin(rest.peekable());
     if let Some(Ok(StreamItem::Chunk(chunk))) = items.as_mut().peek().await
