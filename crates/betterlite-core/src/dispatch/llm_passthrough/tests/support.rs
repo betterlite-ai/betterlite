@@ -261,10 +261,10 @@ impl UserRouterPorts<dyn PassthroughCallPort> for FakeUsers {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(user_config);
-        match &self.refusal {
-            Some(refusal) => Err(refusal.clone()),
-            None => Ok(Arc::clone(&self.port)),
-        }
+        self.refusal.as_ref().map_or_else(
+            || Ok(Arc::clone(&self.port)),
+            |refusal| Err(refusal.clone()),
+        )
     }
 }
 
