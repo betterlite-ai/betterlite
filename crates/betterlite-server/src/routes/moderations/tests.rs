@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod handler_hooks;
+mod routed_failures;
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
@@ -605,7 +606,7 @@ async fn model_required() {
     assert_eq!(error.code, "moderation_model_required");
 }
 
-// route_request hands a model outside the router to router.amoderation, whose litellm.amoderation cannot name a provider for it
+// route_request hands a model outside the router to router.amoderation; the openai fallback for an unnamed provider is B015's
 async fn unknown_model() {
     let reply = call(
         "",
