@@ -184,12 +184,13 @@ fn transfer(
 pub(super) struct StreamLog {
     pub(super) logging: MessagesStreamLogging<GatewayStreamSeams>,
     pub(super) chunks: Vec<Vec<u8>>,
+    pub(super) superseded: Arc<AtomicBool>,
     seams: Arc<GatewayStreamSeams>,
     budget: Option<RetentionBudget>,
 }
 
 impl StreamLog {
-    // A call without the request's state, like the router's, has nothing to log.
+    // Advisor subcalls run without the parent's logging state.
     pub(super) fn start(request: &NativeRequest) -> Option<Self> {
         let state = request.logging.as_ref()?;
         let server = request.shared.upgrade()?;
@@ -219,6 +220,7 @@ impl StreamLog {
         Some(Self {
             logging: MessagesStreamLogging::new(deps, logging_obj, sent_body(state)),
             chunks: Vec::new(),
+            superseded: Arc::clone(&request.superseded),
             seams,
             budget: Some(RetentionBudget {
                 max_bytes: limits.max_json_bytes,

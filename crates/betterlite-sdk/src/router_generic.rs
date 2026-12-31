@@ -110,15 +110,20 @@ impl RouterGeneric {
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
         let executor = self.executors.executor(call_type)?;
-        if call_type == ANTHROPIC_MESSAGES {
-            return self.anthropic_messages(request).await;
-        }
         let call = GenericRequest {
             call_type: call_type.to_owned(),
             args: request,
             logging: scope.logging.clone(),
             caller: scope.caller.clone(),
         };
+        if call_type == ANTHROPIC_MESSAGES {
+            let entry = MessagesEntryCall {
+                router: self,
+                executor,
+                request: call,
+            };
+            return self.parts.entry.with_streaming_fallbacks(entry).await;
+        }
         self.generic_call_with_fallbacks(executor, None, call).await
     }
 
@@ -127,19 +132,8 @@ impl RouterGeneric {
         &self,
         request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
-        let executor = self.executors.executor(ANTHROPIC_MESSAGES)?;
-        // the messages route hands the walk no request state yet (B10282)
-        let call = MessagesEntryCall {
-            router: self,
-            executor,
-            request: GenericRequest {
-                call_type: String::from(ANTHROPIC_MESSAGES),
-                args: request,
-                logging: None,
-                caller: None,
-            },
-        };
-        self.parts.entry.with_streaming_fallbacks(call).await
+        self.dispatch_generic_call_type(ANTHROPIC_MESSAGES, request, &AttemptScope::default())
+            .await
     }
 
     // every attempt of the walk, retries and fallback hops included, hands its executor the call's handle and caller

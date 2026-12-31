@@ -6,6 +6,7 @@ use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::sdk_hooks::messages::{pre_call, settle, status_class};
 use crate::messages_call::MessagesCallError;
+use crate::messages_call::cached::routed::MessagesLog;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::proxy_logging::state::ProxyLogging;
 use crate::server::ServerError;
@@ -13,15 +14,12 @@ use crate::server::error::ChatCallsError;
 use crate::state::sdk_callbacks::Slot as CallbackSlot;
 use crate::state::shared::Shared;
 use async_trait::async_trait;
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
-use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::{
     BehaviorSettings, CallSettings, MessagesForwardCall,
 };
-use betterlite_core::api::messages_native_call::seams::MessagesNativeCallSeams;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
@@ -41,6 +39,7 @@ use betterlite_router_ports::call_ports::{
 use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::router_generic::ports::MessagesCallAnswer;
 use betterlite_tokenizer::count::error::CountError;
+use opentelemetry::Context;
 use thiserror::Error;
 
 mod bridge;
@@ -157,42 +156,27 @@ impl MessagesDispatcher for GatewayRouterMessages {
     ) -> Result<RouterDispatch, MessagesFailure> {
         // the router builds its input with the default settings; litellm.anthropic_messages reads the proxy's globals on this path too
         input.settings = self.parts.settings;
-        let provider = &self.host.anthropic;
         let bound = input.request.as_ref();
         let model = bound.map_or_else(String::new, |request| request.model.clone());
-        let catalogs = CatalogSources {
-            patterns: &provider.patterns,
-            runtime: &provider.source,
-            packaged: &provider.source,
-        };
-        let cost = policies::GatewayMetadata {
-            cost: &provider.map,
-        };
-        let bridge = policies::GatewayBridge {
-            capabilities: policies::GatewayBridgeCapabilities { metadata: &cost },
-        };
-        let native = MessagesNativeCallSeams {
-            selector: &self.parts.selector,
-            provider,
-            bridge: &bridge,
-            cache: &self.parts.cache,
-            mcp: &policies::GatewayMcp,
-            catalogs: &catalogs,
-        };
         let context = FailureContext {
             model: &model,
             provider: bound.and_then(|request| request.custom_llm_provider.as_deref()),
             redactor: self.redactor(),
         };
-        let native_port = port::GatewayNativePort {
-            host: Ok(Arc::clone(&self.host)),
+        let binding = Context::map_current(|current| current.get::<MessagesLog>().cloned())
+            .unwrap_or_default();
+        let native = port::NativeRequest {
+            host: Arc::clone(&self.host),
+            logging: binding.state.upgrade(),
+            superseded: binding.superseded,
+            shared: Weak::clone(&self.parts.shared),
         };
-        let dispatched = MessagesPublicDispatch { native: &native }
-            .dispatch::<GatewayMessagesConfig, port::GatewayNativePort>(&input, &native_port)
+        let result = native
+            .dispatch(&self.parts, &policies::GatewayMcp, &input)
             .await
             .map_err(|error| context.dispatch(&error))?;
         Ok(RouterDispatch {
-            result: dispatched.outcome,
+            result,
             source: Arc::new(StreamFacts { model }),
         })
     }

@@ -1,22 +1,18 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use super::entry_error::{GatewayEntryError, failure_outcome};
-use super::host::GatewayHost;
-use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata};
-use super::port::{GatewayNativePort, NativeRequest};
-use super::{GatewayMessagesConfig, GatewayParts, bridge, projection, render};
+use super::port::NativeRequest;
+use super::{GatewayParts, bridge, projection, render};
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
-use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::error::MessagesNativeCallError;
 use betterlite_core::api::messages_native_call::records::{
     MessagesNativeCallResult, MessagesNativeRequest,
 };
-use betterlite_core::api::messages_native_call::seams::{McpExpansion, MessagesNativeCallSeams};
+use betterlite_core::api::messages_native_call::seams::McpExpansion;
 use betterlite_core::api::messages_native_execute::dispatch::{
     MessagesDispatchOutcome, MessagesDispatchRequest,
 };
@@ -36,8 +32,7 @@ use serde::Serialize;
 // the gateway pieces one /v1/messages call reaches, with the pre-call state its chat bridge posts a failure on
 struct GatewayCall<'call> {
     parts: &'call GatewayParts,
-    host: &'call GatewayHost,
-    logging: Option<Arc<Mutex<LoggingState>>>,
+    native: NativeRequest,
 }
 
 // the hooks one call's entry runs: the route's interceptors and the deployment callbacks' pre-request and search hooks
@@ -78,8 +73,12 @@ pub(super) async fn dispatch_with(
     };
     let call = GatewayCall {
         parts,
-        host,
-        logging,
+        native: NativeRequest {
+            host: Arc::clone(host),
+            logging,
+            superseded: Arc::default(),
+            shared: Weak::clone(&parts.shared),
+        },
     };
     let dispatch_result = dispatch_outcome(&call, mcp, &context, &continuation.dispatch).await?;
     let resumed = continuation
@@ -122,46 +121,17 @@ async fn native_entry(
     context: &FailureContext<'_>,
     dispatch: &MessagesDispatchRequest,
 ) -> Result<MessagesEntryResult, GatewayEntryError> {
-    let (parts, host) = (call.parts, call.host);
-    let input = dispatch_input(dispatch, parts)?;
-    let port = GatewayNativePort {
-        host: parts.host.clone().map(|ready| NativeRequest {
-            host: ready,
-            logging: call.logging.clone(),
-            shared: Weak::clone(&parts.shared),
-        }),
-    };
-    let catalogs = CatalogSources {
-        patterns: &host.anthropic.patterns,
-        runtime: &host.anthropic.source,
-        packaged: &host.anthropic.source,
-    };
-    let metadata = GatewayMetadata {
-        cost: &host.anthropic.map,
-    };
-    let bridge = GatewayBridge {
-        capabilities: GatewayBridgeCapabilities {
-            metadata: &metadata,
-        },
-    };
-    let native_seams = MessagesNativeCallSeams {
-        selector: &parts.selector,
-        provider: &host.anthropic,
-        bridge: &bridge,
-        cache: &parts.cache,
-        mcp,
-        catalogs: &catalogs,
-    };
-    let answered = MessagesPublicDispatch {
-        native: &native_seams,
-    }
-    .dispatch::<GatewayMessagesConfig, GatewayNativePort<NativeRequest>>(&input, &port)
-    .await
-    .map_err(|error| dispatch_failure(context, error))?;
-    outcome_entry(call, answered.outcome)
+    let input = dispatch_input(dispatch, call.parts)?;
+    let outcome = call
+        .native
+        .dispatch(call.parts, mcp, &input)
+        .await
+        .map_err(|error| dispatch_failure(context, error))?;
+    outcome_entry(call, outcome)
         .await
         .map_err(GatewayEntryError::Classified)
 }
+
 fn dispatch_failure(
     context: &FailureContext<'_>,
     error: MessagesDispatchError,
@@ -193,8 +163,8 @@ async fn outcome_entry(
         }
         MessagesNativeCallResult::Native(result) => Ok(*result),
         MessagesNativeCallResult::Chat(chat) => {
-            let logging = call.logging.clone();
-            bridge::chat_entry(call.parts, call.host, *chat, logging).await
+            let logging = call.native.logging.clone();
+            bridge::chat_entry(call.parts, &call.native.host, *chat, logging).await
         }
         MessagesNativeCallResult::Responses(_) => {
             let error = DispatchError::NotBuilt {

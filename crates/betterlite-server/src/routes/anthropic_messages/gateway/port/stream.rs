@@ -1,5 +1,6 @@
 use std::str::from_utf8;
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
@@ -56,7 +57,10 @@ impl MessagesExecuteStream for HostSseStream {
 // A client that leaves first is still billed from what was collected
 impl Drop for HostSseStream {
     fn drop(&mut self) {
-        if let Some(log) = self.log.take() {
+        // A primary replaced by a fallback also drops before EOF. Only the live source owns the bill.
+        if let Some(log) = self.log.take()
+            && !log.superseded.load(Ordering::Acquire)
+        {
             let _billed = log.logging.bill_collected_chunks(log.chunks, true);
         }
     }

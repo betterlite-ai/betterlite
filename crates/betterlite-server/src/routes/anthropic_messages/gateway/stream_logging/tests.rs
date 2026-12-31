@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::{HeaderMap, Method, StatusCode};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream as _;
@@ -12,7 +13,8 @@ use betterlite_core::api::messages_stream_logging::Logged;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::server::{Serving, serve_each};
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamRequest};
@@ -23,6 +25,7 @@ use betterlite_logging::passthrough_stream_logging::types::{
 };
 use betterlite_logging::worker::Admission;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -37,13 +40,15 @@ use super::super::port::stream::HostSseStream;
 use super::StreamLog;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::tests::support::{
-    CALL_ID, DispatchReply, Harness, harness, hidden, logging_state, message_body, messages_body,
-    request, send,
+    CALL_ID, DispatchReply, Harness, config, harness, hidden, logging_state, message_body,
+    messages_body, request, send,
 };
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::passthrough_runtime::tests::base;
 use crate::passthrough_runtime::{PassThroughRuntime, RuntimeInputs};
+use crate::routes::anthropic_messages::messages_routing;
+use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 const MODEL: &str = "claude-haiku-4-5-20251001";
@@ -145,6 +150,7 @@ fn native_request(server: &Arc<ServerState>, model: &str) -> NativeRequest {
     NativeRequest {
         host: gateway(server).parts.host.clone().unwrap(),
         logging: Some(Arc::new(Mutex::new(state))),
+        superseded: Arc::default(),
         shared: Arc::downgrade(&server.shared),
     }
 }
@@ -153,19 +159,50 @@ fn logged_response(call: &SuccessCall) -> JsonValue {
     serde_json::to_value(&call.response).unwrap()
 }
 
+fn stream_reply(body: &str) -> Vec<u8> {
+    reply("200 OK", &[("content-type", "text/event-stream")], body)
+}
+
+async fn assert_native_success(
+    fixture: &Harness,
+    server: &Arc<ServerState>,
+    data: &JsonMap,
+    provider: Serving<Vec<Request>>,
+) {
+    let (runtime, recorder) = logged(server);
+    let incoming = request(Method::POST, MESSAGES_PATH, Some(data), true);
+    let answer = send(&fixture.router(), incoming).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
+    assert!(answer.text().contains("hello world"), "{}", answer.text());
+    let url = format!("http://{}/v1/messages", provider.address);
+    let mut finishing = JoinSet::new();
+    finishing.spawn_blocking(move || provider.finish());
+    let requests = finishing.join_next().await.unwrap().unwrap().unwrap();
+    let sent = requests.last().unwrap();
+    assert_eq!(sent.line, "POST /v1/messages HTTP/1.1");
+    runtime.stop_workers().await;
+    assert_eq!(runtime.messages_worker.stats().accepted, 1);
+    let (event, call) = recorder.only_call();
+    assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
+    assert_eq!(event.payload.prompt_tokens, 10);
+    assert_eq!(event.payload.completion_tokens, 5);
+    let pair = call.upstream.as_ref().unwrap();
+    assert_eq!(pair.request.url.as_str(), url);
+    assert_eq!(pair.request.body, sent.body.as_bytes());
+    assert_eq!(pair.status_code, 200);
+    assert!(call.call_details.contains_key("first_api_call_start_time"));
+    let response = logged_response(&call);
+    assert_eq!(response["choices"][0]["message"]["content"], "hello world");
+    assert_eq!(response["id"], "msg_1");
+}
+
 #[tokio::test]
 async fn stream_logging_a_native_stream_logs_success_once_on_the_request_state() {
-    let body = format!("{HEAD}{TAIL}");
-    let provider = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], &body),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let provider = serve_each(vec![stream_reply(&format!("{HEAD}{TAIL}"))]).unwrap();
     let mut fixture = fixture();
-    let server = Arc::clone(&fixture.server);
-    let (runtime, recorder) = logged(&server);
+    let server = &fixture.server;
     let services = Arc::get_mut(&mut fixture.services).unwrap();
-    Arc::get_mut(&mut services.pipeline).unwrap().calls.dispatch = Arc::new(gateway(&server));
+    Arc::get_mut(&mut services.pipeline).unwrap().calls.dispatch = Arc::new(gateway(server));
     let mut data = messages_body(Some(true));
     let routed = format!("anthropic/{MODEL}");
     data.insert("model".to_owned(), JsonValue::String(routed));
@@ -173,26 +210,55 @@ async fn stream_logging_a_native_stream_logs_success_once_on_the_request_state()
     data.insert("api_base".to_owned(), JsonValue::String(base));
     let key = "sk-provider".to_owned();
     data.insert("api_key".to_owned(), JsonValue::String(key));
-    let incoming = request(Method::POST, MESSAGES_PATH, Some(&data), true);
-    let answer = send(&fixture.router(), incoming).await;
-    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
-    assert!(answer.text().contains("hello world"));
-    let mut finishing = JoinSet::new();
-    finishing.spawn_blocking(move || provider.finish());
-    let sent = finishing.join_next().await.unwrap().unwrap().unwrap();
-    runtime.messages_worker.flush().await;
-    assert_eq!(runtime.messages_worker.stats().accepted, 1);
-    let (event, call) = recorder.only_call();
-    assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
-    assert_eq!(event.payload.prompt_tokens, 10);
-    assert_eq!(event.payload.completion_tokens, 5);
-    let pair = call.upstream.as_ref().unwrap();
-    assert_eq!(pair.request.body, sent.body.as_bytes());
-    assert_eq!(pair.status_code, 200);
-    assert!(call.call_details.contains_key("first_api_call_start_time"));
-    let response = logged_response(&call);
-    assert_eq!(response["choices"][0]["message"]["content"], "hello world");
-    assert_eq!(response["id"], "msg_1");
+    assert_native_success(&fixture, server, &data, provider).await;
+}
+
+fn routed_server(fixture: &mut Harness, yaml: &str) -> Arc<ServerState> {
+    let loaded = config(yaml);
+    let server = state_for(&loaded);
+    assert!(
+        server
+            .shared
+            .router
+            .install_from_config(&loaded, false, RouterConstruction::default())
+            .unwrap()
+    );
+    let services = Arc::get_mut(&mut fixture.services).unwrap();
+    let calls = &mut Arc::get_mut(&mut services.pipeline).unwrap().calls;
+    calls.routing = Some(messages_routing(&server).unwrap());
+    server
+}
+
+fn deployment(group: &str, provider: &Serving<Vec<Request>>) -> String {
+    format!(
+        "  - model_name: {group}\n    model_info: {{id: {group}-one}}\n    litellm_params:\n      model: anthropic/{MODEL}\n      api_base: http://{}\n      api_key: sk-provider\n",
+        provider.address
+    )
+}
+
+#[tokio::test]
+async fn stream_logging_a_routed_stream_keeps_the_request_state() {
+    let provider = serve_each(vec![stream_reply(&format!("{HEAD}{TAIL}"))]).unwrap();
+    let mut fixture = fixture();
+    let row = deployment("messages-test", &provider);
+    let server = routed_server(&mut fixture, &format!("model_list:\n{row}"));
+    assert_native_success(&fixture, &server, &messages_body(Some(true)), provider).await;
+}
+
+#[tokio::test]
+async fn stream_logging_a_streaming_fallback_bills_only_the_adopted_source() {
+    let first = stream_reply(
+        "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n",
+    );
+    let provider = serve_each(vec![first, stream_reply(&format!("{HEAD}{TAIL}"))]).unwrap();
+    let mut fixture = fixture();
+    let primary = deployment("messages-test", &provider);
+    let backup = deployment("backup", &provider);
+    let yaml = format!(
+        "model_list:\n{primary}{backup}router_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  fallbacks: [{{messages-test: [backup]}}]\n"
+    );
+    let server = routed_server(&mut fixture, &yaml);
+    assert_native_success(&fixture, &server, &messages_body(Some(true)), provider).await;
 }
 
 #[tokio::test]
