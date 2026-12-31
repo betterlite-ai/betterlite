@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::sync::{Arc, Mutex};
@@ -45,7 +44,6 @@ use tower::ServiceExt as _;
 
 use super::super::GatewayRouterMessages;
 use super::super::bridge::logging::message_exception;
-use super::super::bridge::wiring::GatewayServer;
 use super::super::port::stream::host_stream;
 use super::bridge_log::{fixture, streamed, summary_fixture};
 use super::pending::register_pending;
@@ -578,20 +576,6 @@ async fn gateway_failure_log_httpx_gzip_crc_failure_over_http1() {
         .unwrap();
 }
 
-struct Supplied(Arc<ServerState>);
-
-impl Borrow<ServerState> for Supplied {
-    fn borrow(&self) -> &ServerState {
-        &self.0
-    }
-}
-
-impl GatewayServer for Supplied {
-    fn logging_server(&self) -> Option<&Arc<ServerState>> {
-        Some(&self.0)
-    }
-}
-
 #[tokio::test]
 async fn gateway_failure_log_http2_uses_the_supplied_stream_transport() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -607,9 +591,8 @@ async fn gateway_failure_log_http2_uses_the_supplied_stream_transport() {
         .build()
         .unwrap();
     Arc::get_mut(&mut state.executor).unwrap().client.client = client;
-    let supplied = Supplied(server);
     let first = Notify::new();
-    let request = assert_stream_failure(&supplied, &base, "InvalidBodyLengthError", &first);
+    let request = assert_stream_failure(&server, &base, "InvalidBodyLengthError", &first);
     let upstream = async {
         let (socket, _peer) = listener.accept().await.unwrap();
         end_after_chunk(socket, &first, &Http2End::ShortGzip).await;
@@ -619,16 +602,10 @@ async fn gateway_failure_log_http2_uses_the_supplied_stream_transport() {
         .unwrap();
 }
 
-async fn assert_stream_failure(
-    gateway: &dyn GatewayServer,
-    base: &str,
-    class: &str,
-    first: &Notify,
-) {
-    let server = gateway.logging_server().unwrap();
+async fn assert_stream_failure(server: &Arc<ServerState>, base: &str, class: &str, first: &Notify) {
     let runtime = shared_runtime(server).unwrap();
     let seen = record_failures(server);
-    let dispatch = GatewayMessagesDispatch::new(gateway, no_interceptors(), clock());
+    let dispatch = GatewayMessagesDispatch::new(server, no_interceptors(), clock());
     let state = Arc::new(Mutex::new(logging_state()));
     let data = anthropic_request(base, r#","stream":true"#);
     let answer = dispatch
