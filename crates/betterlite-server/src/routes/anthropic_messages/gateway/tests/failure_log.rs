@@ -116,6 +116,10 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
 #[rstest]
 #[case::upstream("", true)]
 #[case::before_the_upstream(r#","model_info":"invalid""#, false)]
+#[case::context_trigger_too_low(
+    r#","context_management":{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":10}}]}"#,
+    false
+)]
 #[tokio::test]
 async fn gateway_failure_log_a_failed_bridged_call_logs_once_on_the_requests_state(
     #[case] extra: &str,
