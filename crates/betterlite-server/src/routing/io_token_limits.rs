@@ -25,7 +25,7 @@ use tokio_util::task::TaskTracker;
 
 use super::least_busy;
 use super::model_rate_limits::{ModelRateLimitInputs, ModelRateLimitStores, build};
-use super::router_core::strategy_state::{StrategyState, needed};
+use super::router_core::strategy_state::{self, StrategyState, needed};
 use super::routing_state::RoutingState;
 use super::routing_value_store::{shared_store, wall_clock};
 use crate::proxy_router::handle::RouterHandle;
@@ -103,7 +103,7 @@ impl Runtime {
         )
         .map(Arc::new);
         let caches = RouterCaches::new(config, remote.clone(), wall_clock())?;
-        let state = StrategyState::build(config, strategies, busy, &caches, remote.clone());
+        let state = strategy_state::build(config, strategies, busy, &caches, remote.clone());
         caches
             .cooldowns
             .applied

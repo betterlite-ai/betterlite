@@ -43,12 +43,12 @@ pub struct StrategyState {
     latency_settings: Settings,
     accounting: Resolved,
     phase: Mutex<Phase>,
-    pub least_busy: OnceCell<Arc<LeastBusy>>,
-    pub latency: OnceCell<Arc<LatencyObservations>>,
-    pub usage: OnceCell<Arc<RoutingValueStore>>,
-    pub usage_v2: OnceCell<Arc<UsageV2>>,
-    pub cost: OnceCell<Arc<StoredCosts>>,
-    pub checks: Vec<Arc<dyn DeploymentPreCallCheck>>,
+    pub(crate) least_busy: OnceCell<Arc<LeastBusy>>,
+    pub(crate) latency: OnceCell<Arc<LatencyObservations>>,
+    pub(crate) usage: OnceCell<Arc<RoutingValueStore>>,
+    pub(crate) usage_v2: OnceCell<Arc<UsageV2>>,
+    pub(crate) cost: OnceCell<Arc<StoredCosts>>,
+    pub(crate) checks: Vec<Arc<dyn DeploymentPreCallCheck>>,
 }
 
 pub(crate) fn needed(config: &Config) -> BTreeSet<RoutingStrategy> {
@@ -69,43 +69,41 @@ pub(crate) fn needed(config: &Config) -> BTreeSet<RoutingStrategy> {
     strategies
 }
 
-impl StrategyState {
-    pub(crate) fn build(
-        config: &Config,
-        strategies: &BTreeSet<RoutingStrategy>,
-        least_busy: Option<Arc<LeastBusy>>,
-        caches: &RouterCaches,
-        remote: Option<Arc<RoutingStateStore>>,
-    ) -> Self {
-        let sections = &config.sections;
-        let mut state = Self {
-            caches: caches.clone(),
-            remote,
-            busy: least_busy,
-            latency_settings: latency_settings(&sections.latency_observations),
-            accounting: resolve(&sections.usage_v2_accounting, &sections.routing_state),
-            phase: Mutex::new(Phase::Startup),
-            least_busy: OnceCell::new(),
-            latency: OnceCell::new(),
-            usage: OnceCell::new(),
-            usage_v2: OnceCell::new(),
-            cost: OnceCell::new(),
-            checks: Vec::new(),
-        };
-        for strategy in strategies {
-            state.install(*strategy, Phase::Startup);
-        }
-        if strategy_from_config(config.router_settings.routing_strategy)
-            == RoutingStrategy::UsageBasedRoutingV2
-            && let Some(accounting) = state.usage_v2.get()
-        {
-            state.checks.push(Arc::new(UsageV2PreCall {
-                accounting: Arc::clone(accounting),
-                clock: Utc::now,
-            }));
-        }
-        state
+pub(crate) fn build(
+    config: &Config,
+    strategies: &BTreeSet<RoutingStrategy>,
+    least_busy: Option<Arc<LeastBusy>>,
+    caches: &RouterCaches,
+    remote: Option<Arc<RoutingStateStore>>,
+) -> StrategyState {
+    let sections = &config.sections;
+    let mut state = StrategyState {
+        caches: caches.clone(),
+        remote,
+        busy: least_busy,
+        latency_settings: latency_settings(&sections.latency_observations),
+        accounting: resolve(&sections.usage_v2_accounting, &sections.routing_state),
+        phase: Mutex::new(Phase::Startup),
+        least_busy: OnceCell::new(),
+        latency: OnceCell::new(),
+        usage: OnceCell::new(),
+        usage_v2: OnceCell::new(),
+        cost: OnceCell::new(),
+        checks: Vec::new(),
+    };
+    for strategy in strategies {
+        state.install(*strategy, Phase::Startup);
     }
+    if strategy_from_config(config.router_settings.routing_strategy)
+        == RoutingStrategy::UsageBasedRoutingV2
+        && let Some(accounting) = state.usage_v2.get()
+    {
+        state.checks.push(Arc::new(UsageV2PreCall {
+            accounting: Arc::clone(accounting),
+            clock: Utc::now,
+        }));
+    }
+    state
 }
 
 struct UsageV2PreCall {
