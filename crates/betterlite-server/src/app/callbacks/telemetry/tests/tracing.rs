@@ -10,6 +10,8 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::proxy_logging::state::callbacks::{self, add_proxy_callbacks};
 use async_trait::async_trait;
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -26,9 +28,10 @@ use opentelemetry::{
     trace::{TraceContextExt as _, Tracer as _, TracerProvider as _},
 };
 use opentelemetry::{global, trace::Span as _};
-use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use opentelemetry_sdk::trace::SpanExporter;
+use opentelemetry_sdk::trace::{Span as SdkSpan, SpanProcessor};
 use std::collections::BTreeMap;
 use std::future::pending;
 use std::future::poll_fn;
@@ -36,7 +39,9 @@ use std::pin::Pin;
 use std::str;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::mpsc;
 use std::time::Duration;
+use tokio::sync::Notify;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -221,17 +226,19 @@ async fn remote_chat_span_graph(#[case] callback: &str) {
     .await
     .unwrap();
     let server = root(&spans);
-    if callback.is_empty() {
-        let digest = hash_token("sk-master");
-        assert!(
-            server
-                .attributes
-                .iter()
-                .any(|entry| entry.key.as_str() == "litellm.api_key.hash"
-                    && entry.value.to_string() == digest)
-        );
-        assert!(!format!("{spans:?}").contains("sk-master"));
-    }
+    let identity = if callback.is_empty() {
+        hash_token("sk-master")
+    } else {
+        "litellm_proxy_master_key".to_owned()
+    };
+    assert!(
+        server
+            .attributes
+            .iter()
+            .any(|entry| entry.key.as_str() == "litellm.api_key.hash"
+                && entry.value.to_string() == identity)
+    );
+    assert!(!format!("{spans:?}").contains("sk-master"));
     let children: Vec<_> = spans
         .iter()
         .filter(|span| span.span_kind == SpanKind::Client)
@@ -270,6 +277,8 @@ async fn remote_chat_span_graph(#[case] callback: &str) {
 #[rstest]
 #[case::missing_key(false, CHAT, StatusCode::UNAUTHORIZED, "otel")]
 #[case::malformed(true, "{", StatusCode::BAD_REQUEST, "otel")]
+#[case::deferred(false, "{", StatusCode::BAD_REQUEST, "otel")]
+#[case::wrapped_deferred(false, "{", StatusCode::BAD_REQUEST, "langfuse_otel")]
 #[case::wrapped_missing(false, CHAT, StatusCode::UNAUTHORIZED, "langfuse_otel")]
 #[case::wrapped_malformed(true, "{", StatusCode::BAD_REQUEST, "langfuse_otel")]
 #[tokio::test]
@@ -291,7 +300,15 @@ async fn rejected_before_provider(
     assert!(!spans.iter().any(|span| span.span_kind == SpanKind::Client));
     let server = root(&spans);
     assert!(matches!(server.status, Status::Error { .. }));
-    let class = if authorized {
+    assert_eq!(
+        server
+            .events
+            .iter()
+            .filter(|event| event.name == "exception")
+            .count(),
+        1
+    );
+    let class = if status == StatusCode::BAD_REQUEST {
         "ProxyException"
     } else {
         "Exception"
@@ -770,4 +787,93 @@ async fn abandoned_registered_root() {
     assert!(callback.roots.get(id).is_some());
     drop(span);
     assert!(callback.roots.get(id).is_none());
+}
+
+struct VirtualKey;
+#[async_trait]
+impl MasterKeyResolver for VirtualKey {
+    async fn resolve(&self, hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
+        use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
+        assert_eq!(hashed_token, hash_token("sk-virtual"));
+        Ok(build_auth(&format!(
+            r#"{{"token":"{hashed_token}","user_id":"user-1"}}"#
+        )))
+    }
+}
+
+#[rstest]
+#[case::master("/v1/access_group", "sk-master", "litellm_proxy_master_key".to_owned())]
+#[case::virtual_key("/v1/models", "sk-virtual", hash_token("sk-virtual"))]
+#[tokio::test]
+async fn authenticated_routes(#[case] path: &str, #[case] key: &str, #[case] identity: String) {
+    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    *lock(&boot.state.master_database_auth.resolver) = Some(Arc::new(VirtualKey));
+    let request = Request::get(path)
+        .header("traceparent", REMOTE)
+        .header("authorization", format!("Bearer {key}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = boot.router.clone().oneshot(request).await.unwrap();
+    assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
+    let _body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let spans = boot.spans(ENDPOINT);
+    let server = root(&spans);
+    let name = format!("auth {path}");
+    assert!(
+        spans.iter().any(|span| span.name.as_ref() == name
+            && span.parent_span_id == server.span_context.span_id())
+    );
+    assert!(
+        server
+            .attributes
+            .iter()
+            .any(|entry| entry.key.as_str() == "litellm.api_key.hash"
+                && entry.value.to_string() == identity)
+    );
+    assert!(!format!("{spans:?}").contains(key));
+}
+
+#[derive(Debug)]
+struct SlowDrain {
+    started: Arc<Notify>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+impl SpanProcessor for SlowDrain {
+    fn on_start(&self, _span: &mut SdkSpan, _context: &Context) {}
+    fn on_end(&self, _span: SpanData) {}
+    fn force_flush(&self) -> OTelSdkResult {
+        Ok(())
+    }
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        assert_eq!(timeout, Duration::from_secs(5));
+        self.started.notify_one();
+        lock(&self.release).recv_timeout(timeout).unwrap();
+        Err(OTelSdkError::Timeout(timeout))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_slow_shutdown() {
+    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
+    let started = Arc::new(Notify::new());
+    let (release, rx) = mpsc::channel();
+    let processor = SlowDrain {
+        started: Arc::clone(&started),
+        release: Mutex::new(rx),
+    };
+    *lock(&runtime.published) = Some(
+        SdkTracerProvider::builder()
+            .with_span_processor(processor)
+            .build(),
+    );
+    let state = Arc::clone(&boot.state);
+    let drain = tokio::spawn(async move { telemetry::published::stop(&state).await });
+    started.notified().await;
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(6)).await;
+    tokio::task::yield_now().await;
+    assert!(!drain.is_finished());
+    release.send(()).unwrap();
+    drain.await.unwrap();
 }

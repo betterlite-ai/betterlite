@@ -101,6 +101,10 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(response) = method_error(&route, &request) {
         return response;
     }
+    mount(request, |incoming| admit_request(incoming, next, route)).await
+}
+
+async fn admit_request(request: Request, next: Next, route: String) -> Response {
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
@@ -126,10 +130,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
         server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
     });
-    mount(request, |incoming| {
-        dispatch_admitted(incoming, next, &route, &method, deadline)
-    })
-    .await
+    dispatch_admitted(request, next, &route, &method, deadline).await
 }
 
 enum Intake {

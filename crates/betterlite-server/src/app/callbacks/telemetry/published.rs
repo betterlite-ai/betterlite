@@ -136,8 +136,8 @@ pub(crate) async fn stop(state: &ServerState) {
     let Some(provider) = active else { return };
     let timeout = Duration::from_secs(5);
     let worker = tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(timeout));
-    match tokio::time::timeout(timeout, worker).await {
-        Ok(Ok(Ok(()))) => {}
+    match worker.await {
+        Ok(Ok(())) => {}
         outcome => tracing::warn!(?outcome, "OpenTelemetry shutdown did not finish cleanly"),
     }
 }

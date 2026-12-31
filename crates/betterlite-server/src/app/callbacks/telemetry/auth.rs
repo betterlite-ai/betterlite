@@ -6,6 +6,7 @@ use std::sync::{Arc, PoisonError, Weak};
 use super::request::{ATTACHED, Observation, Phase};
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::auth_errors::request_state::RequestTelemetry;
+use betterlite_auth::master_database_auth::is_master_record;
 use betterlite_auth::resolved_key::auth::{ParentOtelSpan, UserAPIKeyAuth};
 use betterlite_auth::source_auth::source_identity;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -20,7 +21,6 @@ use betterlite_logging::otel::proxy_runtime::slot::anchor_request_root;
 use betterlite_logging::otel::v2_callback::identity::IdentitySeed;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_logging::otel::v2_callback::phase::PhaseSpan;
-use betterlite_logging::otel::v2_callback::proxy;
 use betterlite_models::key_digest::{hashing::hash_token, is_valid_sha256_hash};
 use chrono::{DateTime, Utc};
 use opentelemetry::baggage::BaggageExt as _;
@@ -97,17 +97,10 @@ impl RequestTelemetry for RequestParent {
                 }
                 parent
             }
-            Self::V2(runtime) => {
-                let mut trace = runtime.trace.trace_context();
-                let current = Context::current();
-                let id = current.span().span_context().span_id();
-                if let Some(callback) = runtime.registered.registered_v2_logger()
-                    && let Some(live) = callback.roots.get(id)
-                {
-                    proxy::mark_request_root_span(&callback, &live, None, &mut trace);
-                }
-                carrier(&trace, current.span().span_context())
-            }
+            Self::V2(runtime) => carrier(
+                &runtime.trace.trace_context(),
+                Context::current().span().span_context(),
+            ),
         }
     }
     fn has_route_setter(&self) -> bool {
@@ -177,7 +170,7 @@ impl IdentitySeal for V2 {
         projected.key_hash = if source_identity(auth).via_virtual_key {
             key_identity(auth)
                 .token_hash
-                .filter(|token| is_valid_sha256_hash(token))
+                .filter(|token| is_master_record(auth) || is_valid_sha256_hash(token))
                 .map(str::to_owned)
         } else {
             let raw = projected.key_hash.as_deref().unwrap_or_default();
