@@ -146,10 +146,10 @@ impl Publication {
         backing: &ConfigFieldDatabase,
     ) -> Result<Option<Vec<String>>, GroupWriteError> {
         let settings = object_entries(loaded.get(SECTION.name()))?;
-        let groups = listed_groups(settings.get(PUBLIC_AGENT_GROUPS))?;
-        if self.append.is_none() || groups.is_none() {
+        let listed = listed_groups(settings.get(PUBLIC_AGENT_GROUPS))?;
+        let (Some(_), Some(groups)) = (&self.append, listed) else {
             return Ok(None);
-        }
+        };
         let present = match store.resolution(PUBLIC_AGENT_GROUPS) {
             Resolution::Db(_) => true,
             Resolution::Config(_) | Resolution::Unset => {
@@ -159,7 +159,7 @@ impl Publication {
                 row.is_some_and(|values| values.get(PUBLIC_AGENT_GROUPS).is_some())
             }
         };
-        Ok(groups.filter(|_| present))
+        Ok(present.then_some(groups))
     }
 
     fn merge(&mut self, current: Option<Vec<String>>) -> Result<(), GroupWriteError> {
