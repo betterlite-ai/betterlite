@@ -23,7 +23,6 @@ use crate::api::responses_read_routes::processor::ResponsesProcessor;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::routes::tests::state_for;
-use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
 
 async fn fake_exchange(
@@ -501,8 +500,12 @@ fn assert_success_result(answer: &Answer, server: &Arc<ServerState>, route: Succ
                 answer.json().get("status").and_then(JsonValue::as_str),
                 Some("completed")
             );
-            let deployment =
-                pick_deployment(server.executor.as_ref(), "mock-model").expect("deployment");
+            let deployment = server
+                .executor
+                .deployments
+                .iter()
+                .find(|row| row.model_group == "mock-model")
+                .expect("deployment");
             assert_eq!(
                 answer.header("x-litellm-model-id").as_deref(),
                 Some(deployment.model_id.as_str())
@@ -649,8 +652,9 @@ async fn run_provider_error_routes(
             method: Method::DELETE,
             status: 400,
             reply: DELETE_REJECTED,
-            error_type: JsonValue::Null,
-            error_code: JsonValue::Null,
+            // _handle_llm_api_exception's ProxyException: the status names the type and the code
+            error_type: JsonValue::String(String::from("invalid_request_error")),
+            error_code: JsonValue::String(String::from("400")),
         },
     )
     .await;

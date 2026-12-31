@@ -16,8 +16,8 @@ use betterlite_openai::response_resources::request::InputItemsOrder;
 use betterlite_redact::secret::Redactor;
 
 use super::{
-    ProviderBody, ProviderFailure, ProviderOperation, ProviderOutcome, ProviderRequest,
-    ProxiedSource, ServerProcessor, answered, extra_headers, provider_label, text,
+    ProviderBody, ProviderCalls, ProviderFailure, ProviderOperation, ProviderRequest,
+    ProxiedSource, ServerProcessor, extra_headers, provider_label, text,
 };
 
 type ReadLifecycle =
@@ -29,10 +29,10 @@ enum ReadCall {
 }
 
 pub(super) async fn read(
-    processor: &ServerProcessor,
+    calls: &ProviderCalls,
     request: ProviderRequest,
     deployment: &ChatDeployment,
-) -> Result<ProviderOutcome, Box<ProviderFailure>> {
+) -> Result<ProviderBody, Box<ProviderFailure>> {
     let call = match request.operation {
         ProviderOperation::Get => ReadCall::Retrieve(ResponsesRetrieveCall {
             identity: read_identity(&request.data, deployment),
@@ -50,16 +50,15 @@ pub(super) async fn read(
             )));
         }
     };
-    let lifecycle = read_lifecycle(processor, deployment);
-    run_read_call(lifecycle, call, request.logging, deployment).await
+    let lifecycle = read_lifecycle(calls, deployment);
+    run_read_call(lifecycle, call, request.logging).await
 }
 
 async fn run_read_call(
     lifecycle: ReadLifecycle,
     call: ReadCall,
     mut logging: LoggingState,
-    deployment: &ChatDeployment,
-) -> Result<ProviderOutcome, Box<ProviderFailure>> {
+) -> Result<ProviderBody, Box<ProviderFailure>> {
     let env = ServerProcessor::env(&lifecycle.redactor);
     let log = LifecycleLog {
         state: &mut logging,
@@ -71,22 +70,19 @@ async fn run_read_call(
                 .aget_responses(&retrieve_call, log)
                 .await
                 .map_err(|error| Box::new(ProviderFailure::from_lifecycle(error.as_ref())))?;
-            Ok(answered(
-                deployment,
-                ProviderBody::Response(Box::new(reply.response)),
-            ))
+            Ok(ProviderBody::Response(Box::new(reply.response)))
         }
         ReadCall::InputItems(items_call) => {
             let items = lifecycle
                 .alist_input_items(items_call, log)
                 .await
                 .map_err(|error| Box::new(ProviderFailure::from_lifecycle(error.as_ref())))?;
-            Ok(answered(deployment, ProviderBody::InputItems(items)))
+            Ok(ProviderBody::InputItems(items))
         }
     }
 }
 
-fn read_lifecycle(processor: &ServerProcessor, deployment: &ChatDeployment) -> ReadLifecycle {
+fn read_lifecycle(calls: &ProviderCalls, deployment: &ChatDeployment) -> ReadLifecycle {
     let config = OpenAiReadConfig::new(
         LiteLlmGlobals::default(),
         ReadEnvironment {
@@ -99,11 +95,11 @@ fn read_lifecycle(processor: &ServerProcessor, deployment: &ChatDeployment) -> R
     ResponsesLifecycle {
         executor: HttpReadExecutor {
             config,
-            source: processor.proxied(),
+            source: calls.proxied(),
         },
-        default_timeout: processor.default_timeout,
+        default_timeout: calls.default_timeout,
         facts: ResponsesModelFacts::default(),
-        redactor: Redactor::clone(&processor.state.redactor),
+        redactor: Redactor::clone(&calls.redactor),
     }
 }
 

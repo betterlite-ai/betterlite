@@ -1,0 +1,6 @@
+task: B10430
+deviations:
+- what: A moderation score Decimal cannot hold exactly (B015's 502 bad_gateway, param category_scores) now answers code "502", the status as text, instead of decimal_out_of_range.
+  why: The failure now travels through the router's moderation call, which carries the status, type and param to the handler's except, and the handler writes ProxyException's code from the status as LiteLLM's does; the 502 itself stays B015's deviation, since LiteLLM rounds the score instead of failing.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12500-L12507
+kept_bugs: []

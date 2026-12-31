@@ -9,8 +9,11 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -35,8 +38,7 @@ use tower::ServiceExt as _;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_read_routes::handler;
 use crate::api::responses_read_routes::processor::{
-    ProviderBody, ProviderFailure, ProviderOperation, ProviderOutcome, ProviderRequest,
-    ResponsesProcessor, ServerProcessor,
+    ProviderBody, ProviderOperation, ProviderOutcome, ResponsesProcessor, ServerProcessor,
 };
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::auth::auth_identity::AuthContext;
@@ -66,11 +68,24 @@ pub(super) fn config(text: &str) -> Config {
     .expect("the test config")
 }
 
+// the router retries nothing, so each case answers from the one provider reply it scripts
 fn live_config(base: &str) -> Config {
     let source = format!(
-        "model_list:\n  - model_name: mock-model\n    litellm_params: {{model: openai/mock-model, api_base: '{base}', api_key: sk-upstream}}\ngeneral_settings:\n  master_key: sk-master\n"
+        "model_list:\n  - model_name: mock-model\n    litellm_params: {{model: openai/mock-model, api_base: '{base}', api_key: sk-upstream}}\ngeneral_settings:\n  master_key: sk-master\nrouter_settings:\n  num_retries: 0\n"
     );
     config(&source)
+}
+
+// the proxy builds llm_router from the model_list at startup, which state_for leaves out
+pub(super) fn routed_state(source: &Config) -> Arc<ServerState> {
+    let server = state_for(source);
+    let installed = server
+        .shared
+        .router
+        .install_from_config(&server.config, false, RouterConstruction::default())
+        .expect("the router installs");
+    assert!(installed, "the config has a model_list");
+    server
 }
 
 pub(super) fn master_config() -> Config {
@@ -235,11 +250,10 @@ impl FakeProcessor {
 impl ResponsesProcessor for FakeProcessor {
     async fn invoke(
         &self,
-        request: ProviderRequest,
-    ) -> Result<ProviderOutcome, Box<ProviderFailure>> {
-        let ProviderRequest {
-            operation, data, ..
-        } = request;
+        operation: ProviderOperation,
+        data: JsonMap,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<ProviderOutcome, Box<Response>> {
         self.calls
             .lock()
             .expect("the processor log")
@@ -254,6 +268,7 @@ impl ResponsesProcessor for FakeProcessor {
             body,
             model_id: String::from("fake-model-id"),
             api_base: String::from("http://fake.example/v1"),
+            hidden: JsonMap::new(),
         })
     }
 }
@@ -680,8 +695,10 @@ pub(super) async fn live_rig() -> (TcpListener, Arc<ServerState>, Router, Arc<Re
         .expect("the provider listener");
     let address = listener.local_addr().expect("the provider address");
     let base = format!("http://{address}/v1");
-    let server = state_for(&live_config(&base));
-    let processor: Arc<dyn ResponsesProcessor> = Arc::new(ServerProcessor::new(&server));
+    let server = routed_state(&live_config(&base));
+    let processor: Arc<dyn ResponsesProcessor> = Arc::new(ServerProcessor {
+        state: Arc::clone(&server),
+    });
     let (state, recorder) = read_state(&server, completion_default(), processor, no_cache_store());
     (listener, server, router_for(state), recorder)
 }

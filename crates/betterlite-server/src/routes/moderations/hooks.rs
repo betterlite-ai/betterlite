@@ -45,7 +45,7 @@ impl Call<'_> {
         let mut request = ModerationRequest::parse(body).map_err(|error| {
             Failure::Call(route_error(
                 &ModerationError::Request(error),
-                &state.calls.executor.redactor,
+                &state.server.redactor,
             ))
         })?;
         self.attach(state, caller, &request)?;
@@ -56,7 +56,7 @@ impl Call<'_> {
             None,
             InferenceModelKind::Moderation,
         )
-        .ok_or_else(|| Failure::Call(refusal(None)))?;
+        .ok_or_else(|| Failure::Call(refusal()))?;
         self.data
             .insert(String::from("model"), JsonValue::String(model));
         state

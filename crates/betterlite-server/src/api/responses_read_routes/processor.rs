@@ -2,10 +2,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::response::Response;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::sections::openai_credentials::Settings as OpenAiCredentialsSettings;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::responses_lifecycle_call::error::LifecycleFailure;
+use betterlite_core::api::responses_lifecycle_call::error::{LifecycleError, LifecycleFailure};
+use betterlite_core::api::responses_read_http::error::ReadError;
 use betterlite_core::api::responses_write_http::service::ClientSource as WriteClientSource;
 use betterlite_core::api::responses_write_http::service::SharedSession;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
@@ -24,13 +27,15 @@ use betterlite_openai::api::responses_shapes::DeleteResponseResult;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use chrono::Utc;
 use std::collections::BTreeMap;
 
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
 mod read;
+mod routed;
 mod write;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +44,20 @@ pub(crate) enum ProviderOperation {
     Delete,
     Cancel,
     InputItems,
+}
+
+impl ProviderOperation {
+    pub(crate) const ALL: [Self; 4] = [Self::Get, Self::Delete, Self::Cancel, Self::InputItems];
+
+    // the route type the endpoint hands route_request, which is also the router's call type
+    pub(crate) const fn route_type(self) -> RouteType {
+        match self {
+            Self::Get => RouteType::GetResponses,
+            Self::Delete => RouteType::DeleteResponses,
+            Self::Cancel => RouteType::CancelResponses,
+            Self::InputItems => RouteType::ListInputItems,
+        }
+    }
 }
 
 pub(crate) struct ProviderRequest {
@@ -57,6 +76,8 @@ pub(crate) struct ProviderOutcome {
     pub(crate) body: ProviderBody,
     pub(crate) model_id: String,
     pub(crate) api_base: String,
+    // the answer's _hidden_params, which get_custom_headers reads
+    pub(crate) hidden: JsonMap,
 }
 
 pub(crate) struct ProviderFailure {
@@ -65,20 +86,30 @@ pub(crate) struct ProviderFailure {
     pub(crate) error_type: WireField,
     pub(crate) param: WireField,
     pub(crate) code: WireField,
+    // the provider's response headers, when a provider answered the failure
+    pub(crate) headers: Option<Box<ResponseHeaders>>,
 }
 
 impl ProviderFailure {
     pub(crate) fn from_lifecycle(failure: &LifecycleFailure) -> Self {
+        let headers = if let LifecycleError::Read(read) = &failure.error
+            && let ReadError::Provider(provider) = read.as_ref()
+        {
+            Some(Box::new(ResponseHeaders::from(&provider.headers)))
+        } else {
+            None
+        };
         Self {
             message: failure.message.clone(),
             status: failure.status,
             error_type: failure.kind.clone(),
             param: failure.param.clone(),
             code: failure.code.clone(),
+            headers,
         }
     }
 
-    pub(crate) fn from_class(class: &ErrorClass) -> Self {
+    pub(crate) fn from_class(class: &ErrorClass, headers: Option<Box<ResponseHeaders>>) -> Self {
         let metadata = class.metadata();
         Self {
             message: class_message(class),
@@ -88,15 +119,8 @@ impl ProviderFailure {
             code: metadata
                 .openai_code
                 .map_or(WireField::Null, WireField::Text),
+            headers,
         }
-    }
-
-    pub(crate) fn deployment(model: Option<&str>) -> Self {
-        let shown = model.unwrap_or("None");
-        Self::status(
-            400,
-            format!("You passed in model={shown}. There are no healthy deployments for this model"),
-        )
     }
 
     pub(crate) fn status(status: u16, message: String) -> Self {
@@ -113,16 +137,20 @@ impl ProviderFailure {
             error_type: WireField::Text(error_type.to_owned()),
             param: WireField::Null,
             code: WireField::Text(status.to_string()),
+            headers: None,
         }
     }
 }
 
 #[async_trait]
 pub(crate) trait ResponsesProcessor: Send + Sync {
+    // the provider's answer, or the route's failure answer
     async fn invoke(
         &self,
-        request: ProviderRequest,
-    ) -> Result<ProviderOutcome, Box<ProviderFailure>>;
+        operation: ProviderOperation,
+        data: JsonMap,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<ProviderOutcome, Box<Response>>;
 }
 
 pub(crate) struct ProxiedSource {
@@ -149,40 +177,12 @@ impl WriteClientSource for ProxiedSource {
     }
 }
 
+// the route's processor: route_request over the router's call types, a failure through _handle_llm_api_exception
 pub(crate) struct ServerProcessor {
-    state: Arc<ServerState>,
-    credentials: OpenAiCredentialsSettings,
-    request_timeout: RequestTimeout,
-    default_timeout: Duration,
+    pub(crate) state: Arc<ServerState>,
 }
 
 impl ServerProcessor {
-    pub(crate) fn new(state: &Arc<ServerState>) -> Self {
-        let configured = state.config.litellm_settings.request_timeout;
-        let request_timeout = RequestTimeout {
-            seconds: configured.unwrap_or(RequestTimeout::DEFAULT_SECONDS),
-            explicitly_set: configured.is_some(),
-        };
-        Self {
-            state: Arc::clone(state),
-            credentials: state.config.sections.openai_credentials.clone(),
-            request_timeout,
-            default_timeout: Duration::try_from_secs_f64(request_timeout.seconds)
-                .unwrap_or_default(),
-        }
-    }
-
-    fn deployment(&self, model: &str) -> Result<&ChatDeployment, Box<ProviderFailure>> {
-        pick_deployment(self.state.executor.as_ref(), model)
-            .map_err(|_error| Box::new(ProviderFailure::deployment(Some(model))))
-    }
-
-    fn proxied(&self) -> ProxiedSource {
-        ProxiedSource {
-            client: self.state.shared.client.clone(),
-        }
-    }
-
     pub(crate) fn env(redactor: &Redactor) -> PrePostEnv<'_> {
         PrePostEnv {
             debug: DebugSettings::default(),
@@ -201,17 +201,43 @@ impl ServerProcessor {
     }
 }
 
-#[async_trait]
-impl ResponsesProcessor for ServerProcessor {
-    async fn invoke(
+// litellm.aget_responses and its siblings once a deployment is known; the router's executors run them
+pub(crate) struct ProviderCalls {
+    client: ProxiedClient,
+    redactor: Arc<Redactor>,
+    credentials: OpenAiCredentialsSettings,
+    request_timeout: RequestTimeout,
+    default_timeout: Duration,
+}
+
+impl ProviderCalls {
+    pub(crate) fn new(state: &ServerState) -> Self {
+        let configured = state.config.litellm_settings.request_timeout;
+        let request_timeout = RequestTimeout {
+            seconds: configured.unwrap_or(RequestTimeout::DEFAULT_SECONDS),
+            explicitly_set: configured.is_some(),
+        };
+        Self {
+            client: state.shared.client.clone(),
+            redactor: Arc::clone(&state.redactor),
+            credentials: state.config.sections.openai_credentials.clone(),
+            request_timeout,
+            default_timeout: Duration::try_from_secs_f64(request_timeout.seconds)
+                .unwrap_or_default(),
+        }
+    }
+
+    fn proxied(&self) -> ProxiedSource {
+        ProxiedSource {
+            client: self.client.clone(),
+        }
+    }
+
+    pub(crate) async fn call(
         &self,
         request: ProviderRequest,
-    ) -> Result<ProviderOutcome, Box<ProviderFailure>> {
-        let requested = text(&request.data, "model");
-        let Some(model) = requested else {
-            return Err(Box::new(ProviderFailure::deployment(None)));
-        };
-        let deployment = self.deployment(&model)?;
+        deployment: &ChatDeployment,
+    ) -> Result<ProviderBody, Box<ProviderFailure>> {
         match request.operation {
             ProviderOperation::Get | ProviderOperation::InputItems => {
                 read::read(self, request, deployment).await
@@ -261,13 +287,5 @@ pub(super) fn provider_label(deployment: &ChatDeployment) -> String {
             || String::from("openai"),
             |(label, _model)| label.to_owned(),
         ),
-    }
-}
-
-pub(super) fn answered(deployment: &ChatDeployment, body: ProviderBody) -> ProviderOutcome {
-    ProviderOutcome {
-        body,
-        model_id: deployment.model_id.clone(),
-        api_base: deployment.api_base.clone(),
     }
 }

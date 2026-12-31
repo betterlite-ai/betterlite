@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::Request;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_id_security::ADDRESSED_RESPONSE_ID_FIELD;
 use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
@@ -9,14 +10,12 @@ use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 
-use super::{responses_call, route_type};
+use super::responses_call;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::request_payload::{RequestJson, request_json};
-use crate::api::responses_read_routes::error::{
-    denial_response, failure_response, internal, pre_call_failure,
-};
+use crate::api::responses_read_routes::error::{denial_response, internal, pre_call_failure};
 use crate::api::responses_read_routes::processor::{
-    ProviderBody, ProviderOperation, ProviderOutcome, ProviderRequest,
+    ProviderBody, ProviderOperation, ProviderOutcome,
 };
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::auth::auth_identity::AuthContext;
@@ -36,16 +35,21 @@ pub(super) async fn provider_flow(
     request: Request,
     operation: ProviderOperation,
 ) -> Response {
-    let (data, parts, key, client_model) =
-        match prepare_request(state, &context, response_id, request).await {
-            Ok(prepared) => prepared,
-            Err(response) => return *response,
-        };
+    let Prepared {
+        data,
+        parts,
+        auth,
+        key,
+        client_model,
+    } = match prepare_request(state, &context, response_id, request).await {
+        Ok(prepared) => prepared,
+        Err(response) => return *response,
+    };
     let input = PreCallInput {
         data,
         request: &parts,
         key: &key,
-        route_type: route_type(operation),
+        route_type: operation.route_type(),
         version: Some(state.version.as_str()),
         model: None,
         skip_guardrails: false,
@@ -58,6 +62,7 @@ pub(super) async fn provider_flow(
         state,
         ProviderCompletion {
             context: &context,
+            auth: &auth,
             key: &key,
             operation,
             client_model,
@@ -67,12 +72,21 @@ pub(super) async fn provider_flow(
     .await
 }
 
+// the request data, the caller's key and the model the client named, once the body is read
+struct Prepared {
+    data: JsonMap,
+    parts: Parts,
+    auth: UserAPIKeyAuth,
+    key: MessagesKey,
+    client_model: Option<String>,
+}
+
 async fn prepare_request(
     state: &ResponsesReadState,
     context: &AuthContext,
     response_id: String,
     request: Request,
-) -> Result<(JsonMap, Parts, MessagesKey, Option<String>), Box<Response>> {
+) -> Result<Prepared, Box<Response>> {
     let source_key = context.principal.source_key.0.as_ref();
     let Ok(auth) = default_management_auth(source_key) else {
         return Err(Box::new(internal("the caller's key cannot be rebuilt")));
@@ -102,11 +116,18 @@ async fn prepare_request(
     };
     let client_model = model::client_model(&parts, &parsed);
     let data = request_data(parsed, &response_id, &parts);
-    Ok((data, parts, key, client_model))
+    Ok(Prepared {
+        data,
+        parts,
+        auth,
+        key,
+        client_model,
+    })
 }
 
 struct ProviderCompletion<'context> {
     context: &'context AuthContext,
+    auth: &'context UserAPIKeyAuth,
     key: &'context MessagesKey,
     operation: ProviderOperation,
     client_model: Option<String>,
@@ -119,6 +140,7 @@ async fn finish_provider(
 ) -> Response {
     let ProviderCompletion {
         context,
+        auth,
         key,
         operation,
         client_model,
@@ -131,14 +153,14 @@ async fn finish_provider(
         }
     };
     let header_data = routed.clone();
-    let provider_request = ProviderRequest {
-        operation,
-        data: routed,
-        logging: output.logging,
-    };
-    let outcome = match state.processor.invoke(provider_request).await {
+    let mut provider_data = routed;
+    // add_litellm_data_to_request writes litellm_call_id into data, which the failure answer reads
+    provider_data
+        .entry(String::from("litellm_call_id"))
+        .or_insert_with(|| JsonValue::String(call_id.clone()));
+    let outcome = match state.processor.invoke(operation, provider_data, auth).await {
         Ok(outcome) => outcome,
-        Err(failure) => return failure_response(&failure, Some(&call_id)),
+        Err(response) => return *response,
     };
     body_response(BodyResponse {
         state,
@@ -224,7 +246,7 @@ fn body_response(input: BodyResponse<'_>) -> Response {
         version: Some(state.version.clone()),
         model_region: None,
         response_cost: None,
-        hidden_params: JsonMap::new(),
+        hidden_params: outcome.hidden.clone(),
         fastest_batch: None,
         request_data,
         timeout: None,

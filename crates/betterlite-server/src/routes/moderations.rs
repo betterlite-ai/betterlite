@@ -1,51 +1,40 @@
 use std::mem;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
-use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
 use betterlite_core::api::request_destination::model::ModelDefaults;
-use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::dispatch::log::TracingCallLog;
-use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::moderation::{
-    ModerationCall, ModerationCallInput, ModerationFailure, ModerationRequest as DispatchRequest,
-    ModerationResult, route_error,
-};
-use betterlite_core::operation::{CallResult, Operation};
+use betterlite_core::operation::moderation::ModerationFailure;
 use betterlite_models::call_helpers::response_metadata::{
     RESPONSE_MS, ResponseStamp, TimingMetrics, stamp_response_metadata,
 };
 use betterlite_models::decisions::{HiddenParams, Json as HiddenJson};
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_openai::moderation_execution::send;
-use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::FutureExt as _;
-use uuid::Uuid;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::api::request_setup::{RoutePreparation, ServerPreparation};
 use crate::api::rerank_routes::success::object_of;
 use crate::app::inference::handler_hooks::HandlerHooks;
 use crate::app::inference::handler_hooks::moderation::ModerationHooks;
+use crate::app::inference::router_calls::responses_read_executors::route::route_request;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 use crate::management_effects::wrapper::default_management_auth;
+use crate::messages_call::outcome::MessagesOutcome;
 use crate::pre_call::rewrites::resolve_call_id;
-use crate::routing::router_weights;
+use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
 use self::hooks::{Call, Failure};
-use self::render::{dispatch_failure, refusal, render_failure};
+use self::render::{refusal, render_failure, routed_failure};
 
 mod hooks;
 mod render;
@@ -60,17 +49,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 
 impl From<&Arc<ServerState>> for ModerationState {
     fn from(state: &Arc<ServerState>) -> Self {
-        let executor = &state.executor;
-        let dispatch = Arc::new(Dispatch::new(
-            executor.deployments.clone(),
-            Arc::new(NoRules),
-            Arc::new(TracingCallLog),
-        ));
         Self {
-            calls: Arc::new(ModerationCalls {
-                executor: Arc::clone(executor),
-            }),
-            dispatch,
+            server: Arc::clone(state),
             preparation: Arc::new(ServerPreparation {
                 server: Arc::clone(state),
             }),
@@ -88,35 +68,12 @@ impl From<&Arc<ServerState>> for ModerationState {
 
 #[derive(Clone)]
 struct ModerationState {
-    calls: Arc<ModerationCalls>,
-    dispatch: Arc<Dispatch>,
+    server: Arc<ServerState>,
     preparation: Arc<dyn RoutePreparation>,
     hooks: Arc<dyn ModerationHooks>,
     defaults: ModelDefaults,
     include_call_id: bool,
     detailed_timing: DetailedTiming,
-}
-
-// the OpenAI moderation call sits behind the dispatch port, so the route keeps no provider code
-struct ModerationCalls {
-    executor: Arc<ChatExecutor>,
-}
-
-#[async_trait]
-impl ModerationCall for ModerationCalls {
-    async fn moderate(
-        &self,
-        call: ModerationCallInput<'_>,
-    ) -> Result<ModerationResult, ModerationFailure> {
-        send(&self.executor, &call.deployment, call.request)
-            .await
-            .map(|outcome| ModerationResult {
-                response: outcome.response,
-                upstream_headers: outcome.upstream.headers,
-                upstream_time: outcome.upstream_time,
-            })
-            .map_err(|error| route_error(&error, &self.executor.redactor))
-    }
 }
 
 async fn moderations(
@@ -170,68 +127,48 @@ async fn serve(
     body: &[u8],
 ) -> Result<Response, Failure> {
     let request = call.prepare(state, caller, body).await?;
-    let model = request
-        .model
-        .as_deref()
-        .ok_or_else(|| Failure::Call(refusal(None)))?;
-    let scope = router_weights::scope(caller, Some(model)).await;
-    let deployment = scope
-        .pick(&state.calls.executor)
-        .map_err(|_error| Failure::Call(refusal(Some(model))))?;
-    let result = execute(state, request, deployment, call.id)
+    if request.model.is_none() {
+        return Err(Failure::Call(refusal()));
+    }
+    let route_type = <&'static str>::from(RouteType::Moderation);
+    let admin = auth_is_proxy_admin(call.key);
+    let outcome = route_request(&state.server, route_type, call.data.clone(), admin)
         .boxed()
         .await
-        .map_err(Failure::Call)?;
+        .map_err(|error| Failure::Call(routed_failure(&error)))?;
     state.hooks.record_success(call.id);
-    answered(state, deployment, result, call)
+    answered(state, outcome, call)
 }
 
-async fn execute(
-    state: &ModerationState,
-    request: ModerationRequest,
-    deployment: &ChatDeployment,
-    call_id: &str,
-) -> Result<ModerationResult, ModerationFailure> {
-    let held: Arc<ModerationCalls> = Arc::clone(&state.calls);
-    let calls: Arc<dyn ModerationCall> = held;
-    let operation = Operation::Moderation(DispatchRequest {
-        call_id: call_id.to_owned(),
-        model_id: deployment.model_id.clone(),
-        request: Box::new(request),
-        dispatch: Arc::clone(&state.dispatch),
-        calls,
-    });
-    let context = DispatchContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    });
-    let redactor = &state.calls.executor.redactor;
-    let result = state
-        .dispatch
-        .execute(operation, &context)
-        .await
-        .map_err(|error| dispatch_failure(error, redactor))?;
-    let CallResult::Moderation(answer) = result else {
-        return Err(dispatch_failure(
-            DispatchError::NotBuilt {
-                entry: "moderation",
-            },
-            redactor,
-        ));
-    };
-    Ok(answer)
-}
-
-// proxy_server.py's moderation handler gives get_custom_headers the served model id, api base and the response's hidden params, but no cache key or logging object
+// proxy_server.py's moderation handler reads model_id and api_base off the response's _hidden_params for get_custom_headers
 fn answered(
     state: &ModerationState,
-    deployment: &ChatDeployment,
-    result: ModerationResult,
+    outcome: MessagesOutcome,
     call: &mut Call<'_>,
 ) -> Result<Response, Failure> {
-    let stamped = response_metadata(deployment, call);
+    let MessagesOutcome::Message { body, hidden } = outcome else {
+        return Err(Failure::Call(ModerationFailure::plain(
+            500,
+            Some("internal_server_error"),
+            "the moderation call answered a stream",
+        )));
+    };
+    let model_id = hidden
+        .get("model_id")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
+    let api_base = hidden
+        .get("api_base")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
+    let stamped = response_metadata(
+        Served {
+            model_id,
+            api_base,
+            model_name: hidden.get("litellm_model_name").and_then(JsonValue::as_str),
+        },
+        call,
+    );
     let key = KeyHeaderView::from_key(call.key).map_err(|error| {
         Failure::Call(ModerationFailure::plain(
             500,
@@ -243,9 +180,9 @@ fn answered(
         model_region: key.allowed_model_region.clone(),
         key,
         call_id: Some(call.id.to_owned()),
-        model_id: Some(deployment.model_id.clone()),
+        model_id: Some(model_id.to_owned()),
         cache_key: None,
-        api_base: Some(deployment.api_base.clone()),
+        api_base: Some(api_base.to_owned()),
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         response_cost: None,
         hidden_params: object_of(&stamped),
@@ -257,10 +194,17 @@ fn answered(
         extra: Vec::new(),
     };
     let headers = custom_headers(&input, state.detailed_timing);
-    Ok((headers, Json(result.response)).into_response())
+    Ok((headers, Json(body)).into_response())
 }
 
-fn response_metadata(deployment: &ChatDeployment, call: &Call<'_>) -> HiddenParams {
+// the served deployment as the response's _hidden_params name it
+struct Served<'hidden> {
+    model_id: &'hidden str,
+    api_base: &'hidden str,
+    model_name: Option<&'hidden str>,
+}
+
+fn response_metadata(served: Served<'_>, call: &Call<'_>) -> HiddenParams {
     let mut timing = TimingMetrics::new();
     let response_ms = call
         .started
@@ -274,12 +218,12 @@ fn response_metadata(deployment: &ChatDeployment, call: &Call<'_>) -> HiddenPara
         callback_duration_ms: 0.0_f64,
         phases: None,
         call_id: Some(call.id),
-        api_base: Some(HiddenJson::Text(deployment.api_base.clone())),
-        model_id: Some(HiddenJson::Text(deployment.model_id.clone())),
+        api_base: Some(HiddenJson::Text(served.api_base.to_owned())),
+        model_id: Some(HiddenJson::Text(served.model_id.to_owned())),
         // the handler reads no cost back and passes none to get_custom_headers
         response_cost: HiddenJson::Null,
         additional_headers: None,
-        model_name: Some(&deployment.litellm_model),
+        model_name: served.model_name,
     };
     let mut stamped = HiddenParams::new();
     stamp_response_metadata(&mut stamped, stamp);

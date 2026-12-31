@@ -1,0 +1,134 @@
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use betterlite_error::error::ErrorClass;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use rstest::rstest;
+
+use super::{JSON_HEADERS, installed, json_request};
+use crate::app::inference::router_calls::router_calls;
+
+const GET_BODY: &str = r#"{"id":"resp_read","model":"read-model","object":"response","created_at":1,"status":"completed","output":[]}"#;
+const CANCEL_BODY: &str = r#"{"id":"resp_read","model":"read-model","object":"response","created_at":2,"status":"cancelled","output":[]}"#;
+const DELETE_BODY: &str = r#"{"id":"resp_read","object":"response","deleted":true}"#;
+const ITEMS_BODY: &str = r#"{"object":"list","data":[{"id":"item_1"}],"has_more":false}"#;
+const REJECTED: &str = r#"{"error":{"message":"Invalid input","type":"invalid_request_error","param":"input","code":"invalid_input"}}"#;
+const READ_ARGS: &str =
+    r#"{"model":"read-group","response_id":"resp_read","litellm_call_id":"read-call"}"#;
+const MODERATION_ARGS: &str =
+    r#"{"model":"guard","input":"hello","litellm_call_id":"moderation-call"}"#;
+
+// one read group and one moderation group, both at the fixture upstream
+fn read_config(address: SocketAddr) -> String {
+    format!(
+        "model_list:\n  - model_name: read-group\n    model_info:\n      id: read-one\n    litellm_params:\n      model: openai/read-model\n      api_base: http://{address}/v1\n      api_key: deployment-key\n  - model_name: guard\n    model_info:\n      id: guard-one\n    litellm_params:\n      model: openai/omni-moderation-latest\n      api_base: http://{address}/v1\n      api_key: deployment-key\nrouter_settings:\n  num_retries: 0\n"
+    )
+}
+
+#[rstest]
+#[case::get("aget_responses", "GET /v1/responses/resp_read", GET_BODY)]
+#[case::delete("adelete_responses", "DELETE /v1/responses/resp_read", DELETE_BODY)]
+#[case::cancel(
+    "acancel_responses",
+    "POST /v1/responses/resp_read/cancel",
+    CANCEL_BODY
+)]
+#[case::input_items(
+    "alist_input_items",
+    "GET /v1/responses/resp_read/input_items",
+    ITEMS_BODY
+)]
+#[tokio::test]
+async fn read_executors_answer_from_the_routed_deployment(
+    #[case] name: &str,
+    #[case] line: &str,
+    #[case] body: &str,
+) {
+    let upstream = serve(reply("200 fixture", &JSON_HEADERS, body), Duration::ZERO).unwrap();
+    let address = upstream.address;
+    let state = installed(&read_config(address));
+    let calls = router_calls(&state).unwrap();
+    let outcome = Box::pin(calls.call_types.call(name, json_request(READ_ARGS)))
+        .await
+        .unwrap();
+    let GenericOutcome::Json(Json::Object(fields)) = outcome else {
+        panic!("{name} answered no JSON object");
+    };
+    let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
+        panic!("{name} answered no hidden params: {fields:?}");
+    };
+    assert_eq!(
+        hidden.get("model_id"),
+        Some(&Json::Text(String::from("read-one")))
+    );
+    assert_eq!(
+        hidden.get("api_base"),
+        Some(&Json::Text(format!("http://{address}/v1")))
+    );
+    let Json::Object(expected) = serde_json::from_str::<Json>(body).unwrap() else {
+        panic!("the fixture body is an object");
+    };
+    assert_eq!(fields.get("object"), expected.get("object"));
+    assert_eq!(fields.get("id"), expected.get("id"));
+    let sent = upstream.finish().unwrap();
+    assert!(sent.line.starts_with(line), "{}", sent.line);
+    assert!(sent.head.contains("deployment-key"), "{}", sent.head);
+}
+
+// each name the executors register is one the router's call type table finds
+#[test]
+fn read_executors_register_the_five_call_types() {
+    let unused: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let state = installed(&read_config(unused));
+    let calls = router_calls(&state).unwrap();
+    for name in [
+        "aget_responses",
+        "adelete_responses",
+        "acancel_responses",
+        "alist_input_items",
+        "moderation",
+    ] {
+        calls.call_types.executors.executor(name).unwrap();
+    }
+}
+
+// router.amoderation runs litellm.amoderation once, whose provider failure carries the body's type and param
+#[tokio::test]
+async fn read_executors_moderation_failure_keeps_the_provider_fields() {
+    let upstream = serve(
+        reply("400 fixture", &JSON_HEADERS, REJECTED),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = installed(&read_config(upstream.address));
+    let calls = router_calls(&state).unwrap();
+    let answer = Box::pin(
+        calls
+            .call_types
+            .call("moderation", json_request(MODERATION_ARGS)),
+    )
+    .await;
+    let Err(GenericError::Failed(failure)) = answer else {
+        panic!("the moderation call did not fail");
+    };
+    let FailureCause::Class(ErrorClass::Api(details)) = &failure.cause else {
+        panic!("the failure is no APIError: {:?}", failure.cause);
+    };
+    assert_eq!(details.status, 400);
+    assert_eq!(
+        details.context.body_type.as_deref(),
+        Some("invalid_request_error")
+    );
+    assert_eq!(details.context.body_param.as_deref(), Some("input"));
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/moderations HTTP/1.1");
+    assert!(
+        sent.body.contains(r#""model":"omni-moderation-latest""#),
+        "{}",
+        sent.body
+    );
+}

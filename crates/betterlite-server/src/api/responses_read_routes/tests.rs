@@ -5,6 +5,9 @@ mod failure_cases;
 mod harness;
 mod polling_cases;
 mod provider_cases;
+mod router_cases;
+
+use axum::http::Method;
 
 #[tokio::test]
 async fn route_aliases() {
@@ -64,4 +67,34 @@ async fn compatibility_deviations() {
 #[tokio::test]
 async fn failure_and_echo_cases() {
     failure_cases::failure_and_echo_cases().await;
+}
+
+#[tokio::test]
+async fn router_get_by_id_reaches_the_encoded_deployment() {
+    let answered = router_cases::by_id(Method::GET, "", 200, harness::GET_BODY).await;
+    router_cases::assert_served(&answered, &Method::GET);
+}
+
+#[tokio::test]
+async fn router_delete_by_id_reaches_the_encoded_deployment() {
+    let answered = router_cases::by_id(Method::DELETE, "", 200, harness::DELETE_BODY).await;
+    router_cases::assert_served(&answered, &Method::DELETE);
+}
+
+#[tokio::test]
+async fn router_cancel_by_id_reaches_the_encoded_deployment() {
+    let answered = router_cases::by_id(Method::POST, "/cancel", 200, harness::CANCEL_BODY).await;
+    router_cases::assert_served(&answered, &Method::POST);
+}
+
+#[tokio::test]
+async fn router_input_items_by_id_reaches_the_encoded_deployment() {
+    let answered = router_cases::by_id(Method::GET, "/input_items", 200, harness::ITEMS_BODY).await;
+    router_cases::assert_served(&answered, &Method::GET);
+}
+
+#[tokio::test]
+async fn router_read_failure_answers_the_proxy_exception() {
+    let answered = router_cases::by_id(Method::GET, "", 404, harness::PROVIDER_BUSY).await;
+    router_cases::assert_failed(&answered, 404);
 }

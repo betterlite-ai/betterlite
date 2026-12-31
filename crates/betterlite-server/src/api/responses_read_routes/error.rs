@@ -5,7 +5,6 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::rate_limit::ProxyRateLimitError;
 
-use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::vector_file_routes::failure::{
     detail_response, exception_response, internal_error,
 };
@@ -29,19 +28,6 @@ pub(crate) fn missing_key_response() -> Response {
             code: WireField::Text(String::from("401")),
         },
         None,
-    )
-}
-
-pub(crate) fn failure_response(failure: &ProviderFailure, call_id: Option<&str>) -> Response {
-    envelope(
-        failure.status,
-        failure.message.clone(),
-        ErrorFields {
-            error_type: failure.error_type.clone(),
-            param: failure.param.clone(),
-            code: failure.code.clone(),
-        },
-        call_id,
     )
 }
 
