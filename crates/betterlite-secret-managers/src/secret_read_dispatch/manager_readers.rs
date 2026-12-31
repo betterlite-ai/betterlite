@@ -31,10 +31,7 @@ impl<T: VaultTransport + 'static> ManagerSecretReader for HashicorpSecretManager
         TypeEq::<Arc<Self>, VaultProbe>::with_any().map(|same| same.to_right(self))
     }
 
-    fn read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-    ) -> ReaderFuture<'borrowed> {
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
         base_read(self, secret_name)
     }
 }
@@ -44,10 +41,7 @@ impl<T: ConjurTransport + 'static> ManagerSecretReader for CyberArkSecretManager
         TypeEq::<Arc<Self>, CyberArkProbe>::with_any().map(|same| same.to_right(self))
     }
 
-    fn read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-    ) -> ReaderFuture<'borrowed> {
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
         base_read(self, secret_name)
     }
 }

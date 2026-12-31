@@ -50,10 +50,7 @@ pub enum RawSecretManagerError {
         source: ConfigBootError,
     },
     #[error("the secret manager selection task failed")]
-    SelectionTask {
-        #[from]
-        source: JoinError,
-    },
+    SelectionTask(#[from] JoinError),
     #[error("the secret manager selection task did not start")]
     SelectionMissing,
 }

@@ -38,10 +38,7 @@ impl RecordingReader {
 }
 
 impl ManagerSecretReader for RecordingReader {
-    fn read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-    ) -> ReaderFuture<'borrowed> {
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
         Box::pin(ready(self.answer(secret_name)))
     }
 }

@@ -137,5 +137,5 @@ async fn custom_read_task_failure_is_an_error() {
         error.to_string(),
         "the custom secret manager read task failed"
     );
-    assert!(matches!(error, SecretDispatchError::CustomTask { .. }));
+    assert!(matches!(error, SecretDispatchError::CustomTask(_)));
 }

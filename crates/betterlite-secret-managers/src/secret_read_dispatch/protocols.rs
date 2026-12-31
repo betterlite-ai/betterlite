@@ -83,10 +83,7 @@ pub type ReaderFuture<'borrowed> =
 
 // Vault and CyberArk both swallow every read failure into None in LiteLLM
 pub trait ManagerSecretReader: Send + Sync {
-    fn read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-    ) -> ReaderFuture<'borrowed>;
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call>;
 
     fn vault_client(self: Arc<Self>) -> Option<VaultProbe> {
         None

@@ -31,10 +31,7 @@ pub(super) struct ColdVault {
 }
 
 impl ManagerSecretReader for ColdVault {
-    fn read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-    ) -> ReaderFuture<'borrowed> {
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
         Box::pin(async move {
             assert_eq!(secret_name, self.name);
             self.value.map(SecretString::from)

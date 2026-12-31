@@ -20,10 +20,7 @@ impl OidcHttp for NoOidcSources {
 }
 
 impl AzureOidcTokens for NoOidcSources {
-    fn token<'borrowed>(
-        &'borrowed self,
-        _scope: &'borrowed str,
-    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+    fn token(&self, _scope: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
         Box::pin(ready(Ok(None)))
     }
 }

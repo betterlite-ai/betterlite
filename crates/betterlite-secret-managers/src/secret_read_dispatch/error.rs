@@ -40,10 +40,7 @@ pub enum SecretDispatchError {
     #[error("Custom Secret Manager read failed")]
     Custom(#[source] CustomSecretError),
     #[error("the custom secret manager read task failed")]
-    CustomTask {
-        #[source]
-        source: JoinError,
-    },
+    CustomTask(#[from] JoinError),
     #[error("the custom secret manager read task never ran")]
     CustomTaskMissing,
     #[error("No secret found in Custom Secret Manager for {secret_name}")]

@@ -23,12 +23,10 @@ pub(super) async fn read(
     // LiteLLM's handler calls the user's sync_read_secret, and that code may block
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || manager.sync_read_secret(&name, optional_params.as_ref()));
-    let joined = tasks
+    let secret = tasks
         .join_next()
         .await
-        .ok_or(SecretDispatchError::CustomTaskMissing)?;
-    let secret = joined
-        .map_err(|source| SecretDispatchError::CustomTask { source })?
+        .ok_or(SecretDispatchError::CustomTaskMissing)??
         .map_err(SecretDispatchError::Custom)?;
     secret
         .map(Some)
