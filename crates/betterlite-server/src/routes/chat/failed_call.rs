@@ -12,12 +12,15 @@ use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::files::error::StatusError;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_provider::provider::Provider;
+use betterlite_sdk::call_setup::hooks::failure_deployment_hook;
+use betterlite_sdk::call_wrapper::error::plain_error;
 
 use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
 };
 use crate::app::inference::failure_logging::{HookStep, call_exception, hook_step};
+use crate::app::inference::sdk_hooks::chat::CALL;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallError;
 use crate::state::ServerState;
@@ -88,7 +91,8 @@ async fn logged_failure(
         plain.openai_code = status
             .code
             .map(|code| redactor.redact_internal_details(&code));
-        sdk.failure(&plain.message).await;
+        let class = plain_error(&plain.message);
+        failure_deployment_hook(&sdk.gateway.hooks.deployment, &sdk.request, &class, CALL).await;
     }
     let report = FailureReport {
         exception: Arc::new(call_exception(&plain.message, plain.status, &upstream)),

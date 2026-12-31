@@ -16,12 +16,11 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_setup::hooks::failure_deployment_hook;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 
 use super::SdkHooks;
-use super::chat::{CALL, GatewayContinuation};
+use super::chat::GatewayContinuation;
 use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
@@ -130,11 +129,6 @@ fn continuation(
 }
 
 impl Selected {
-    pub(crate) async fn failure(&self, message: &str) {
-        let class = plain_error(message);
-        failure_deployment_hook(&self.gateway.hooks.deployment, &self.request, &class, CALL).await;
-    }
-
     pub(crate) async fn complete(
         &self,
         mut answer: ChatCompletionAnswer,

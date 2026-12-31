@@ -32,7 +32,7 @@ use super::SdkHooks;
 use crate::app::inference::completion_target::targets::Attempt;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
 
-pub(super) const CALL: &str = "acompletion";
+pub(crate) const CALL: &str = "acompletion";
 
 pub(crate) struct GatewayContinuation {
     pub(crate) target: ChatTarget,
