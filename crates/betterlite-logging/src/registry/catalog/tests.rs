@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::callback_settings::names::CallbackName;
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use opentelemetry_sdk::trace::SdkTracerProvider;
@@ -21,11 +22,14 @@ use tracing_subscriber::fmt::MakeWriter;
 use super::otel::legacy;
 use super::otel::shared::SharedOtel;
 use super::otel::tests::support::catalog_inputs;
-use super::{BaseLogger, CatalogError, CatalogInputs, LoggerCatalog, logfire, otel};
+use super::{
+    BaseLogger, CatalogError, CatalogInputs, CatalogSources, LoggerCatalog, logfire, otel,
+};
 use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::resolver::LoggerResolver;
+use crate::logging_privacy::PrivacySource;
 use crate::otel::legacy_policy::config::OpenTelemetryConfig;
 use crate::otel::logger_runtime::LoggerRuntime;
 use crate::otel_provider_assembly::opentelemetry_legacy_provider::ProviderSlot as _;
@@ -201,6 +205,45 @@ fn an_enterprise_factory_name_builds_a_base_logger(#[case] name: &str) {
         .expect("the name is available")
         .expect("the factory builds a logger");
     assert_eq!(logger.callback_name(), name);
+}
+
+#[derive(Default)]
+pub(super) struct PrivacyReads(pub(super) AtomicUsize);
+
+impl PrivacySource for PrivacyReads {
+    fn current(&self) -> Settings {
+        Settings {
+            turn_off_message_logging: self.0.fetch_add(1, Ordering::SeqCst) == 0,
+            redact_user_api_key_info: false,
+        }
+    }
+}
+
+#[test]
+fn catalog_otel_uses_live_privacy() {
+    let reads = Arc::new(PrivacyReads::default());
+    let catalog = LoggerCatalog::new(CatalogSources {
+        inputs: catalog_inputs("", &[("OTEL_EXPORTER", "in_memory")]),
+        privacy: Arc::<PrivacyReads>::clone(&reads),
+    });
+    let logger = catalog.resolve_logger("otel").unwrap().unwrap();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 0);
+    let request = event(payload_with_messages(
+        r#"[{"role":"user","content":"live prompt"}]"#,
+    ));
+    logger.log_failure_event(&request).unwrap();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 1);
+    logger.log_success_event(&request).unwrap();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 2);
+    let spans = catalog
+        .shared()
+        .shared_exporter
+        .get_finished_spans()
+        .unwrap();
+    assert_eq!(spans.len(), 3);
+    assert!(!format!("{:?}", spans[0].attributes).contains("live prompt"));
+    assert!(format!("{:?}", spans[1].attributes).contains("live prompt"));
+    assert_eq!(spans[2].name, "raw_gen_ai_request");
 }
 
 #[test]

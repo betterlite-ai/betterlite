@@ -70,7 +70,7 @@ use betterlite_config::{loader::EnvironmentLookup, types::Config};
 use betterlite_http::proxy::ProxiedClient;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use self::otel::{legacy, maybe::push_once, shared::SharedOtel};
+use self::otel::{maybe::push_once, shared::SharedOtel};
 use super::error::RegistryError;
 use crate::aws_credentials::AwsCredentials;
 use crate::callback_config::family::{conflicting_span_scope_error, cross_entry_family_error};
@@ -325,7 +325,7 @@ macro_rules! dispatch_logger {
 dispatch_logger! {
     privacy {
         Arize => arize, ArizePhoenix => arize_phoenix, Newrelic => newrelic,
-        Otel => legacy, WeaveOtel => weave_otel,
+        Otel => otel, WeaveOtel => weave_otel,
     }
     arms {
         LangfuseOtel => langfuse_otel, Langtrace => langtrace, Levo => levo,

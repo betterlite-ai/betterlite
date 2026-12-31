@@ -7,8 +7,8 @@ use opentelemetry::logs::LoggerProvider as _;
 use super::super::{CatalogError, CatalogInputs, CatalogSources};
 use super::attributes::AttributeSettings;
 use super::env;
+use super::legacy_config;
 use super::shared::SharedOtel;
-use super::{build_v2, legacy_config, maybe};
 use crate::callback_logger::CallbackLogger;
 use crate::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
 use crate::otel::legacy_lifecycle::lifecycle::{LegacyLifecycle, LegacyLifecycleOptions};
@@ -18,7 +18,6 @@ use crate::otel::legacy_metrics::filter::{CallbackSettingsView, MetricFilterStat
 use crate::otel::legacy_metrics::recorder::LegacyMetricRecorder;
 use crate::otel::legacy_policy::config::OpenTelemetryConfig;
 use crate::otel::legacy_policy::semconv_attrs::semconv_latest_experimental;
-use crate::otel::logger_runtime::LoggerRuntime;
 use crate::otel::plumbing::events::SystemClock;
 use crate::otel_provider_assembly::legacy_otel_init::{
     InjectedProviders, LegacyOtel, LegacyOtelEnvironment, LegacyOtelInit, MetadataKeyOverrides,
@@ -124,15 +123,10 @@ impl Prepared<'_> {
     }
 }
 
-pub(crate) fn build(
+pub(super) fn build(
     sources: CatalogSources<&CatalogInputs>,
-    runtime: Option<&LoggerRuntime>,
     shared: &SharedOtel,
-    in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
 ) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-    if maybe::v2_enabled(sources.inputs)? {
-        return build_v2(sources.inputs, runtime, in_memory);
-    }
     let config = legacy_config(sources.inputs, shared);
     let mut prepared = prepare(sources.inputs, shared, config, None)?;
     let options = prepared.options()?;

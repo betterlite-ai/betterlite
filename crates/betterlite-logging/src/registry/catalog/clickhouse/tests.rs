@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::io::{Read as _, Result as IoResult, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -39,8 +39,8 @@ use crate::clickhouse::clickhouse_logging::settings::ClickHouseSettings;
 use crate::clickhouse::clickhouse_logging::spend_logger::ClickHouseSpendLogger;
 use crate::clickhouse::clickhouse_logging::storage::ClickHouseStorage;
 use crate::finops::metering::clock::UtcClock;
-use crate::logging_privacy::PrivacySource;
 use crate::registry::catalog::otel::tests::support::catalog_inputs;
+use crate::registry::catalog::tests::PrivacyReads;
 use crate::registry::catalog::{CatalogError, CatalogInputs, CatalogSources, LoggerCatalog};
 use crate::trace_types::SpendLogRecord;
 
@@ -185,18 +185,6 @@ fn adapter(storage: FakeStorage) -> ClickHouseAdapter<FakeStorage> {
         logger: ClickHouseSpendLogger { batch },
         lens: LensAnalysis::default(),
         privacy: Arc::new(Settings::default()),
-    }
-}
-
-#[derive(Default)]
-struct PrivacyReads(AtomicUsize);
-
-impl PrivacySource for PrivacyReads {
-    fn current(&self) -> Settings {
-        Settings {
-            turn_off_message_logging: self.0.fetch_add(1, Ordering::SeqCst) == 0,
-            redact_user_api_key_info: false,
-        }
     }
 }
 
