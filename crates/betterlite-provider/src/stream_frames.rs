@@ -142,11 +142,8 @@ fn frame(frames: &Frames, chunk: &StreamChunk, stage: &str) -> Result<Option<Vec
         UsageDelivery::AsReported => chunk.extra.get("service_tier").and_then(JsonValue::as_str),
         UsageDelivery::ClosingTotal => None,
     };
-    let projected = chat_chunk(
-        counted.as_ref().unwrap_or(chunk),
-        &frames.model,
-        frames.include_usage,
-    );
+    let source = counted.as_ref().unwrap_or(chunk);
+    let projected = chat_chunk(source, &frames.model, frames.include_usage);
     let encoded = projected.and_then(|frame| match served {
         Some(tier) => {
             let fields = frame.map(serde_json::from_value).transpose()?;
@@ -239,8 +236,12 @@ impl ProviderOrigin {
         model: &str,
         include_usage: bool,
     ) -> Result<Option<Json>, ChunkError> {
-        let mut usage = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-        typed_frame(event, model, include_usage, &mut usage)
+        typed_frame(
+            event,
+            model,
+            include_usage,
+            &mut self.usage.lock().unwrap_or_else(PoisonError::into_inner),
+        )
     }
 }
 
