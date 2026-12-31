@@ -14,5 +14,5 @@ deviations:
       Mounted Fal, AssemblyAI and TinyFish routes start a 90-second body intake deadline before key authentication. A stalled upload returns HTTP 408. The deadline ends before forwarding.
     why: >-
       A client could hold a request open indefinitely by stalling the body during authentication, creating a denial-of-service risk.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L481-L549
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L224
 kept_bugs: []

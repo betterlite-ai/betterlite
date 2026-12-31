@@ -10,16 +10,18 @@ use axum::http::{HeaderValue, Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::request_root_paths::Settings as RootPathSettings;
 use betterlite_models::price_lookup::PriceLookup as _;
+use futures_util::FutureExt as _;
 use futures_util::stream::pending;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
+use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 use tower::ServiceExt as _;
 
-use crate::app::pass_through::CONFIGURED_INTAKE;
 use crate::app::pass_through::routes::deps::PassThroughState;
-use crate::app::pass_through::routes::saas_vgw::saas_mount;
+use crate::app::pass_through::routes::saas_vgw::{saas_mount, saas_routes};
+use crate::app::pass_through::{CONFIGURED_INTAKE, IntakeDone};
 use crate::middleware::request_root_paths::RootPaths;
 use crate::passthrough::route_registration::{
     PassThroughEndpoint, initialize_pass_through_endpoints,
@@ -323,18 +325,23 @@ async fn stalled_post_stops_at_intake(#[case] path: &str, #[case] yaml: &str) {
     assert!(state.shared.pass_through_logging.get().is_none());
 }
 
-#[tokio::test(start_paused = true)]
-async fn tinyfish_outlives_intake() {
+// the handler reports intake done once the body is read, before the key lookup that may wait on the environment
+#[tokio::test]
+async fn tinyfish_reports_intake_before_the_key_lookup() {
     let state = plain();
-    let application = app(&state);
+    let shared = PassThroughState::new(&state).unwrap();
+    let service = state.cost_service.service.as_ref().unwrap();
+    let mounted = saas_routes(Arc::new(saas_mount(&shared, service)));
+    let done = Arc::new(Notify::new());
+    let mut run = keyed("POST", "/tinyfish/v1/automation/run");
+    run.extensions_mut().insert(IntakeDone(Arc::clone(&done)));
     let credentials = &state.shared.config_sync.pass_through.credentials;
     let live = credentials.read().unwrap().secrets.clone();
-    // Hold the first provider lookup past the upload deadline without making a network call.
-    let held = live.environment.lock().await;
-    let run = keyed("POST", "/tinyfish/v1/automation/run");
-    let mut serving = pin!(application.oneshot(run));
-    timeout(PAST_INTAKE, serving.as_mut()).await.unwrap_err();
+    let mut serving = pin!(mounted.oneshot(run));
+    let held = live.environment.try_lock().unwrap();
+    assert!(serving.as_mut().now_or_never().is_none());
     drop(held);
+    assert!(done.notified().now_or_never().is_some());
     let response = serving.await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
