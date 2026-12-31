@@ -1,28 +1,41 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
+use betterlite_auth::auth_pubsub::endpoint::{
+    AuthPubSub as _, AuthPubSubSubscription as _, RedisAuthPubSub,
+};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp_user_credentials::store::get_user_credential;
 use betterlite_mcp::byok_consent::store::AuthCodeStore;
-use betterlite_mcp::byok_token_exchange::ports::{AuthCodeLookup as _, AuthCodeRecord};
+use betterlite_mcp::byok_token_exchange::ports::{
+    AuthCodeLookup as _, AuthCodeRecord, ByokCredentialSink as _,
+};
+use betterlite_redis_fixture::server::RedisFixture;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use redis::cmd;
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
+use tokio::sync::Barrier;
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
 use url::Url;
 
-use super::Codes;
+use super::{Codes, Credentials};
 use crate::app::mcp::mount_public;
 use crate::app::mcp::oauth_routes::tests::configured;
 use crate::app::mcp::state::McpState;
+use crate::proxy_logging::v3_limiter::tests::support::{raw_connection, redis_cache};
 use crate::routes::tests::{state_for, state_over};
-use crate::shared_ports::tests::support::AgentDatabase;
+use crate::shared_ports::tests::support::{AgentDatabase, dead_store};
 use crate::state::ServerState;
 
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
@@ -90,6 +103,50 @@ async fn consent_code_works_once() {
     assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
     let bytes = to_bytes(replay.into_body(), 512).await.unwrap();
     assert_eq!(&bytes[..], br#"{"error":"invalid_grant"}"#);
+}
+
+#[rstest]
+#[case::at_limit(1_048_576, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::oversize(1_048_577, StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn form_read_limit(#[case] size: usize, #[case] status: StatusCode) {
+    let routes = mount_public(Router::new(), &state_for(&configured()));
+    let request = Request::post("/v1/mcp/oauth/token")
+        .header(header::CONTENT_TYPE, FORM)
+        .body(Body::from("a".repeat(size)))
+        .unwrap();
+    let reply = routes.oneshot(request).await.unwrap();
+    assert_eq!(reply.status(), status);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_redemption() {
+    let routes = mount_public(Router::new(), &state_for(&configured()));
+    let code = consent_code(&routes).await;
+    let wrong = format!("grant_type=authorization_code&code={code}&code_verifier=wrong");
+    let request = Request::post("/v1/mcp/oauth/token")
+        .header(header::CONTENT_TYPE, FORM)
+        .body(Body::from(wrong))
+        .unwrap();
+    let failed = routes.clone().oneshot(request).await.unwrap();
+    assert_eq!(failed.status(), StatusCode::BAD_REQUEST);
+
+    let barrier = Arc::new(Barrier::new(8));
+    let mut tasks = JoinSet::new();
+    for _ in 0..8_u8 {
+        let client = routes.clone();
+        let pending = code.clone();
+        let ready = Arc::clone(&barrier);
+        tasks.spawn(async move {
+            ready.wait().await;
+            redeem(&client, &pending).await.status()
+        });
+    }
+    let mut statuses = tasks.join_all().await;
+    statuses.sort_unstable();
+    let mut expected = [StatusCode::BAD_REQUEST; 8];
+    expected[0] = StatusCode::OK;
+    assert_eq!(statuses, expected);
 }
 
 #[test]
@@ -160,4 +217,100 @@ async fn failed_store_keeps_cached_miss() {
     let cache = &state.shared.mcp_registry.byok_credentials;
     assert!(cache.get_cached_byok_credential("amy", "docs").is_some());
     db.close().await;
+}
+
+#[tokio::test]
+async fn publishes_only_persisted_keys() {
+    let db = AgentDatabase::start().await;
+    let fixture = RedisFixture::start().await.unwrap();
+    let cache = redis_cache(&fixture).await;
+    let state = with_cache(&db);
+    state
+        .shared
+        .cache
+        .attach_redis_cache(Some(Arc::clone(&cache)), None);
+    let mut subscription = RedisAuthPubSub { cache }.subscribe().await.unwrap();
+    let routes = mount_public(Router::new(), &state);
+    let code = consent_code(&routes).await;
+    assert_eq!(redeem(&routes, &code).await.status(), StatusCode::OK);
+    let published = subscription
+        .next_message(Duration::from_secs(3))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        published.data.unwrap(),
+        br#"{"cache_key":"mcp_byok_credential:amy:docs"}"#
+    );
+
+    let retry = consent_code(&routes).await;
+    db.store().pool.unwrap().close();
+    let failed = redeem(&routes, &retry).await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let unexpected = subscription
+        .next_message(Duration::from_millis(250))
+        .await
+        .unwrap();
+    assert_eq!(unexpected, None);
+    subscription.close().await.unwrap();
+    state.shared.shutdown.start_shutdown();
+    state
+        .shared
+        .http
+        .drain(Duration::from_secs(3))
+        .await
+        .unwrap();
+    db.close().await;
+}
+
+async fn pause_publications(fixture: &RedisFixture) {
+    let mut connection = raw_connection(fixture).await;
+    cmd("CLIENT")
+        .arg("PAUSE")
+        .arg(30_000_u32)
+        .arg("ALL")
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
+}
+
+#[rstest]
+#[case::server(true)]
+#[case::http(false)]
+#[tokio::test]
+async fn drains_pending_publication(#[case] server_shutdown: bool) {
+    let fixture = RedisFixture::start().await.unwrap();
+    let cache = redis_cache(&fixture).await;
+    let stores = RoutedStores::writer_only(Arc::new(dead_store()));
+    let state = state_over(&configured(), Some(stores));
+    state.shared.cache.attach_redis_cache(Some(cache), None);
+    let mcp = McpState::shared(&state);
+    let sink = Credentials::from_state(&mcp, &state).unwrap();
+    let endpoint = sink.peers.endpoint.as_ref().unwrap();
+    pause_publications(&fixture).await;
+    sink.invalidate_cache("amy", "docs").await.unwrap();
+    assert_eq!(Arc::strong_count(endpoint), 2);
+    assert_eq!(Arc::strong_count(&sink.peers), 2);
+    if server_shutdown {
+        state.shared.shutdown.start_shutdown();
+    } else {
+        state.shared.http.tracker.close();
+    }
+    timeout(Duration::from_secs(2), async {
+        while Arc::strong_count(&sink.peers) > 1 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(Arc::strong_count(endpoint), 1);
+    // A write that finishes after the drain must not leave new work behind.
+    sink.invalidate_cache("amy", "docs").await.unwrap();
+    assert_eq!(Arc::strong_count(endpoint), 1);
+    state
+        .shared
+        .http
+        .drain(Duration::from_secs(3))
+        .await
+        .unwrap();
 }

@@ -3,7 +3,7 @@ mod tests;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::ConnectInfo;
+use axum::extract::{ConnectInfo, Request};
 use betterlite_auth::trusted_network::request::{
     NetworkRequest, get_mcp_client_ip, is_request_from_trusted_proxy,
 };
@@ -16,17 +16,39 @@ use betterlite_server_base::request_host::RequestHost;
 use betterlite_server_mcp::mcp::oauth_protected::{
     GatewayFacts, GetFailure, RequestFacts, UpstreamGet, UpstreamReply, documents::merge_issuers,
 };
-use http::{HeaderMap, HeaderValue, Method, header, request::Parts};
+use http::{HeaderMap, HeaderValue, Method, Uri, header, request::Parts};
 use url::Url;
 
 use crate::app::mcp::core::settings::McpSettings;
 use crate::app::mcp::oauth_flows::upstream::UpstreamOauthClient;
+use crate::server::listener::RequestScheme;
 use crate::state::ServerState;
 
 #[derive(Clone)]
 pub(super) struct Discovery {
     pub(super) server: Arc<ServerState>,
     pub(super) settings: Arc<McpSettings>,
+}
+
+// Supply the listener origin before all three routers resolve proxy settings and forwarded headers.
+pub(super) fn restore_scheme(request: &mut Request) {
+    let uri = request.uri();
+    let (None, Some(RequestScheme::Https), Some(path)) = (
+        uri.scheme(),
+        request.extensions().get::<RequestScheme>(),
+        uri.path_and_query(),
+    ) else {
+        return;
+    };
+    let host = RequestHost::read(uri, request.headers());
+    if let Ok(absolute) = Uri::builder()
+        .scheme("https")
+        .authority(host.authority)
+        .path_and_query(path.clone())
+        .build()
+    {
+        *request.uri_mut() = absolute;
+    }
 }
 
 impl GatewayFacts for Discovery {
@@ -148,6 +170,8 @@ fn fetch_error(error: &TransportError) -> GetFailure {
         TransportError::Connect(_)
             | TransportError::ConnectTimeout(_)
             | TransportError::Deadline(_)
+            | TransportError::Request(_)
+            | TransportError::Body(_)
     ) {
         GetFailure::Transport(error.to_string())
     } else {

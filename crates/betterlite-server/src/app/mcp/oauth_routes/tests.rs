@@ -11,8 +11,9 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_http_fixture::{reply::reply as http_reply, server::serve_each};
 use betterlite_mcp::oauth_metadata_cache::{CacheFill, CacheKey, TTL_SECONDS};
-use futures_util::stream;
+use futures_util::{FutureExt as _, stream};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -21,7 +22,9 @@ use tower::ServiceExt as _;
 
 use crate::app::mcp::mount_public;
 use crate::routes::tests::{empty_config, router, state_for, state_over};
+use crate::server::listener::RequestScheme;
 use crate::shared_ports::tests::support::{AgentDatabase, refused_port};
+use crate::state::ServerState;
 
 pub(super) fn configured() -> Config {
     let mut config = empty_config();
@@ -79,22 +82,172 @@ async fn byok_wins_at_the_app_root() {
     assert!(!document.contains("registration_endpoint"));
 }
 
+#[rstest]
+#[case::byok(
+    "/.well-known/oauth-authorization-server",
+    "https://gateway.test/v1/mcp/oauth/token"
+)]
+#[case::protected(
+    "/.well-known/oauth-protected-resource/mcp",
+    "https://gateway.test/mcp"
+)]
+#[case::openid(
+    "/.well-known/openid-configuration",
+    "https://gateway.test/docs/authorize"
+)]
+#[case::absolute(
+    "http://absolute.test/.well-known/oauth-protected-resource/mcp",
+    "http://absolute.test/mcp"
+)]
 #[tokio::test]
-async fn passthrough_uses_shared_cache() {
-    let state = state_for(&configured());
-    let refused = refused_port();
-    let url = format!("http://{}/mcp", refused.address);
+async fn discovery_over_tls(#[case] path: &str, #[case] expected: &str) {
+    let request = Request::get(path)
+        .extension(RequestScheme::Https)
+        .header(header::HOST, "gateway.test")
+        .body(Body::empty())
+        .unwrap();
+    let response = public_routes().await.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let document = text(response).await;
+    assert!(document.contains(expected), "{document}");
+}
+
+#[rstest]
+#[case::configured(Some("https://external.test/base"), "https://external.test/base")]
+#[case::trusted(None, "http://forwarded.test")]
+#[tokio::test]
+async fn proxy_overrides_tls_origin(#[case] proxy: Option<&str>, #[case] expected: &str) {
+    use std::net::SocketAddr;
+
+    use axum::extract::ConnectInfo;
+    let mut config = configured();
+    config.sections.proxy_base_url.proxy_base_url = proxy.map(str::to_owned);
+    let network = &mut config.sections.trusted_network;
+    network.use_x_forwarded_for = true;
+    network.mcp_trusted_proxy_ranges = Some(vec!["10.0.0.0/8".to_owned()]);
+    network.mcp_xff_num_trusted_hops = Some(1);
+    let routes = mount_public(Router::new(), &state_for(&config));
+    let peer = "10.0.0.8:443".parse::<SocketAddr>().unwrap();
+    let request = Request::get("/.well-known/oauth-authorization-server")
+        .extension(RequestScheme::Https)
+        .extension(ConnectInfo(peer))
+        .header(header::HOST, "gateway.test")
+        .header("x-forwarded-proto", "http")
+        .header("x-forwarded-host", "forwarded.test")
+        .body(Body::empty())
+        .unwrap();
+    let response = routes.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let document = text(response).await;
+    assert!(
+        document.contains(&format!(r#""issuer":"{expected}""#)),
+        "{document}"
+    );
+}
+
+async fn passthrough(state: &Arc<ServerState>, url: &str) -> Router {
     let servers: JsonValue = serde_json::from_str(&format!(
         r#"{{"docs":{{"server_id":"d1","url":"{url}","transport":"http",
         "auth_type":"true_passthrough","dcr_bridge":false}}}}"#
     ))
     .unwrap();
-    let registry = &state.shared.mcp_registry;
-    registry
+    state
+        .shared
+        .mcp_registry
         .load_servers_from_config(&servers, None)
         .await
         .unwrap();
-    let routes = mount_public(Router::new(), &state);
+    mount_public(Router::new(), state)
+}
+
+const DISCOVERY: &str = "/.well-known/oauth-protected-resource/mcp/docs";
+
+#[rstest]
+#[case::truncated(b"HTTP/1.1 200 OK\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{")]
+#[case::disconnected(b"")]
+#[tokio::test]
+async fn truncated_metadata_retries(#[case] interrupted: &[u8]) {
+    let metadata = r#"{"resource":"https://upstream.test/mcp"}"#;
+    let success = http_reply("200 OK", &[("content-type", "application/json")], metadata);
+    let server = serve_each(vec![interrupted.to_vec(), interrupted.to_vec(), success]).unwrap();
+    let url = format!("http://{}/mcp", server.address);
+    let routes = passthrough(&state_for(&configured()), &url).await;
+    assert_eq!(
+        get(&routes, DISCOVERY).await.status(),
+        StatusCode::BAD_GATEWAY
+    );
+    let retried = get(&routes, DISCOVERY).await;
+    assert_eq!(retried.status(), StatusCode::OK);
+    assert_eq!(text(retried).await, metadata);
+    let requests = server.finish().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .get(1)
+            .unwrap()
+            .line
+            .contains("oauth-protected-resource/mcp")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_fallback_gets_full_budget() {
+    use axum::middleware::from_fn_with_state;
+    use axum::routing::get as get_route;
+    use tokio::time::sleep;
+
+    let deadline = Duration::from_secs(32);
+    let attempt = Duration::from_secs(31);
+    let server = Router::new()
+        .route(
+            DISCOVERY,
+            get_route(move || async move {
+                sleep(attempt).await;
+                sleep(attempt).await;
+                StatusCode::OK
+            }),
+        )
+        .route("/stuck", get_route(std::future::pending::<StatusCode>))
+        .route_layer(from_fn_with_state(deadline, super::serve));
+    assert_eq!(get(&server, DISCOVERY).await.status(), StatusCode::OK);
+    let start = Instant::now();
+    let expired = timeout(Duration::from_secs(95), get(&server, "/stuck"))
+        .await
+        .unwrap();
+    assert_eq!(expired.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(start.elapsed(), Duration::from_secs(94));
+}
+
+#[tokio::test]
+async fn unreadable_introspection_body() {
+    let broken = stream::once(async { Err::<String, _>(io::Error::other("broken body")) });
+    let request = post("/introspect", "").map(|_body| Body::from_stream(broken));
+    let reply = public_routes().await.oneshot(request).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(reply.into_body(), 100).await.unwrap();
+    assert_eq!(&bytes[..], b"Failed to buffer the request body");
+}
+
+#[tokio::test]
+async fn oversized_introspection_body() {
+    let mut config = configured();
+    config.sections.request_size_limit.max_request_size_mb = Some(0.000_002_f64);
+    let routes = mount_public(Router::new(), &state_for(&config));
+    let request = post("/introspect", "token=abc");
+    let reply = routes.oneshot(request).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(text(reply).await.contains("request_too_large"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn passthrough_uses_shared_cache() {
+    let mut config = configured();
+    config.sections.routing_timeouts.global.explicitly_set = true;
+    config.sections.routing_timeouts.global.seconds = 32.0_f64;
+    let state = state_for(&config);
+    let refused = refused_port();
+    let url = format!("http://{}/mcp", refused.address);
+    let routes = passthrough(&state, &url).await;
     let key = CacheKey {
         server_id: "d1".to_owned(),
         resource_url: url.clone(),
@@ -104,11 +257,19 @@ async fn passthrough_uses_shared_cache() {
         payload: Some(serde_json::from_str(&document).unwrap()),
         ttl_seconds: TTL_SECONDS,
     };
-    let cache = &registry.oauth_metadata;
+    let cache = &state.shared.mcp_registry.oauth_metadata;
+    // Another request owns both discovery attempts. This request must still see its successful fallback.
+    let slot = cache.enter_fetch(&key).await;
+    let mut waiting = std::pin::pin!(get(&routes, DISCOVERY));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(63)).await;
+    assert!(waiting.as_mut().now_or_never().is_none());
     assert!(cache.store(&key, cache.generation("d1"), fill, Instant::now()));
-    let reply = get(&routes, "/.well-known/oauth-protected-resource/mcp/docs").await;
-    assert_eq!(reply.status(), StatusCode::OK);
-    assert_eq!(text(reply).await, document);
+    drop(slot);
+    let response = waiting.await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(text(response).await, document);
 }
 
 #[rstest]
@@ -225,6 +386,8 @@ async fn public_forms_reach_validation(#[case] path: &str, #[case] missing: &str
 
 #[rstest]
 #[case::byok("/v1/mcp/oauth/token")]
+#[case::consent("/v1/mcp/oauth/authorize")]
+#[case::token("/docs/token")]
 #[case::introspection("/introspect")]
 #[tokio::test(start_paused = true)]
 async fn stalled_forms_time_out(#[case] path: &str) {

@@ -23,7 +23,6 @@ use axum::middleware::from_fn_with_state;
 use betterlite_mcp::server_record::MCPServer;
 
 use self::state::McpState;
-use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
@@ -36,10 +35,15 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    let oauth = oauth_routes::router(&McpState::shared(state), state).route_layer(
-        from_fn_with_state(Arc::clone(state), oauth_routes::key_for_introspection),
-    );
-    router.merge(with_request_timeout(oauth))
+    let mcp = McpState::shared(state);
+    let deadline = mcp.oauth.flows.0.auth.form.deadline;
+    let oauth = oauth_routes::router(&mcp, state)
+        .route_layer(from_fn_with_state(
+            Arc::clone(state),
+            oauth_routes::key_for_introspection,
+        ))
+        .route_layer(from_fn_with_state(deadline, oauth_routes::serve));
+    router.merge(oauth)
 }
 
 pub async fn start(state: &Arc<ServerState>) {
