@@ -146,11 +146,19 @@ async fn deepgram_paths_reach_the_socket_port(#[case] path: &str) {
 
 // the global key auth knows no ?key= or x-goog-api-key credential, so a reached route proves the Gemini route sits outside it
 #[rstest]
-#[case::query_key(format!("/gemini/v1beta/models?key={MASTER_KEY}"), None)]
-#[case::header_key("/gemini/v1beta/models".to_owned(), Some(MASTER_KEY))]
+#[case::query_key(Method::GET, format!("/gemini/v1beta/models?key={MASTER_KEY}"), None)]
+#[case::header_key(Method::GET, "/gemini/v1beta/models".to_owned(), Some(MASTER_KEY))]
+#[case::post(Method::POST, format!("/gemini/v1beta/models?key={MASTER_KEY}"), None)]
+#[case::put(Method::PUT, "/gemini/v1beta/models".to_owned(), Some(MASTER_KEY))]
+#[case::delete(Method::DELETE, format!("/gemini/v1beta/models?key={MASTER_KEY}"), None)]
+#[case::patch(Method::PATCH, "/gemini/v1beta/models".to_owned(), Some(MASTER_KEY))]
 #[tokio::test]
-async fn gemini_authenticates_its_own_key(#[case] path: String, #[case] header: Option<&str>) {
-    let mut builder = HttpRequest::builder().uri(path);
+async fn gemini_authenticates_its_own_key(
+    #[case] method: Method,
+    #[case] path: String,
+    #[case] header: Option<&str>,
+) {
+    let mut builder = HttpRequest::builder().method(method).uri(path);
     if let Some(value) = header {
         builder = builder.header("x-goog-api-key", value);
     }
