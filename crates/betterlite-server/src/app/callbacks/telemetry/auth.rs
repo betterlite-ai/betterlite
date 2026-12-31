@@ -29,7 +29,7 @@ use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_logging::otel::v2_callback::phase::PhaseSpan;
 use betterlite_models::key_digest::{hashing::hash_token, is_valid_sha256_hash};
 use chrono::{DateTime, Utc};
-use opentelemetry::trace::{SpanContext, TraceContextExt as _, Tracer as _, TracerProvider as _};
+use opentelemetry::trace::{TraceContextExt as _, Tracer as _, TracerProvider as _};
 use opentelemetry::{Context, KeyValue};
 use tokio::sync::OnceCell;
 
@@ -79,23 +79,14 @@ pub(crate) fn install(slot: &mut virtual_key_auth::Slot, loggers: &callback_logg
     slot.telemetry = Some(Arc::new(parent));
 }
 
-// ParentOtelSpan::Opaque cannot cross the serde boundary in tenant admission.
-fn carrier(trace: &RequestTraceContext, span: &SpanContext) -> ParentOtelSpan {
-    let outgoing = inject_trace_context(trace, &BTreeMap::new(), Some(span));
-    let fields = outgoing
-        .into_iter()
-        .map(|(key, value)| (key, JsonData::String(value)))
-        .collect();
-    ParentOtelSpan::Json(JsonData::Object(fields))
-}
-
 impl RequestTelemetry for RequestParent {
     fn start_request_span(
         &self,
         start: DateTime<Utc>,
         headers: &BTreeMap<String, String>,
     ) -> ParentOtelSpan {
-        match self {
+        let trace = match self {
+            Self::V2(runtime) => runtime.trace.trace_context(),
             Self::Legacy(lifecycle) => {
                 let safe = headers
                     .iter()
@@ -103,26 +94,29 @@ impl RequestTelemetry for RequestParent {
                     .collect();
                 let at = SpanTime::DateTime(start);
                 let live = legacy::start_proxy_request_span(&lifecycle.tracer, at, 0, Some(&safe));
-                let parent = carrier(&RequestTraceContext::default(), &live.context);
+                let root = AnchoredSpan {
+                    context: live.context.clone(),
+                    http_route: None,
+                };
                 if let Some(state) = RequestState::current() {
                     lifecycle.live.register(&live);
-                    // The slot follows LoggingState to the tracked completion worker. Its last owner closes an unfinished span.
-                    let root = AnchoredSpan {
-                        context: live.context.clone(),
-                        http_route: None,
-                    };
+                    // LoggingState carries the slot to completion. The last context closes an unfinished span.
                     let context = Context::current_with_span(SharedSpan(live.clone()));
-                    anchor_request_root(root, context.clone());
+                    anchor_request_root(root.clone(), context.clone());
                     let _saved = state.sealed.set(context);
                     let _retained = state.legacy.set(live);
                 }
-                parent
+                let mut anchored = RequestTraceContext::default();
+                anchored.anchor_request_root(root);
+                anchored
             }
-            Self::V2(runtime) => carrier(
-                &runtime.trace.trace_context(),
-                Context::current().span().span_context(),
-            ),
-        }
+        };
+        // ParentOtelSpan::Opaque cannot cross the serde boundary in tenant admission.
+        let fields = inject_trace_context(&trace, &BTreeMap::new(), None)
+            .into_iter()
+            .map(|(key, value)| (key, JsonData::String(value)))
+            .collect();
+        ParentOtelSpan::Json(JsonData::Object(fields))
     }
     fn has_route_setter(&self) -> bool {
         matches!(self, Self::Legacy(_))

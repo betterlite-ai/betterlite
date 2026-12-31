@@ -13,7 +13,10 @@ use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_logging::otel::legacy_lifecycle::lifecycle::{LifecycleCall, LifecycleEvent};
 use betterlite_logging::otel::legacy_policy::capture::LoggingFlags;
-use betterlite_logging::otel::proxy_runtime::slot::enter_request_slot;
+use betterlite_logging::otel::plumbing::context::context_slots::AnchoredSpan;
+use betterlite_logging::otel::proxy_runtime::slot::{
+    anchor_request_root, enter_request_slot, request_slot_scope,
+};
 use betterlite_logging::otel::v2_callback::registry::V2Registry;
 use betterlite_models::model_registration::JsonObject;
 use futures_util::FutureExt as _;
@@ -265,13 +268,31 @@ async fn v2_uses_the_server_route() {
     let tracer = provider.tracer("test");
     let span = tracer.start("request");
     let id = span.span_context().span_id();
-    let _guard = Context::current_with_span(span).attach();
-    let parent = adapter.start_request_span(Utc::now(), &BTreeMap::new());
+    let server = Context::current_with_span(span);
+    let parent = {
+        let _attached = server.clone().attach();
+        adapter.start_request_span(Utc::now(), &BTreeMap::new())
+    };
     assert!(
         serde_json::to_string(&parent)
             .unwrap()
             .contains(&id.to_string())
     );
+    request_slot_scope(async {
+        let anchor = AnchoredSpan {
+            context: server.span().span_context().clone(),
+            http_route: Some("/v1/models".to_owned()),
+        };
+        anchor_request_root(anchor, server);
+        let nested = Context::current_with_span(tracer.start("nested"));
+        let _attached = nested.attach();
+        let anchored = adapter.start_request_span(Utc::now(), &BTreeMap::new());
+        assert_eq!(
+            serde_json::to_string(&anchored).unwrap(),
+            serde_json::to_string(&parent).unwrap()
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
