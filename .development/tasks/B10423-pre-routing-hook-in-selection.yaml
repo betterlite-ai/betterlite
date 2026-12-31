@@ -78,6 +78,12 @@ description: >-
   attribution per attempt across a retry.
 scope:
   paths:
+  - "crates/betterlite-router/src/prompt_dispatch/ports.rs"
+  - "crates/betterlite-router/src/prompt_dispatch/**"
+  - "crates/betterlite-sdk/src/router_call_types/ports.rs"
+  - "crates/betterlite-router/src/fallback_attempts/engine.rs"
+  - "crates/betterlite-router/src/fallback_attempts/engine/**"
+  - "crates/betterlite-sdk/src/router_batch_create.rs"
   - crates/betterlite-router/src/router_core/pipeline.rs
   - crates/betterlite-router/src/router_core/pipeline/pre_routing.rs
   - crates/betterlite-router/src/router_core/pipeline/select.rs
@@ -153,5 +159,5 @@ pitfalls:
 - 'Merge request_writes into the attempt''s request, never into the map B6020 keeps for the stream fallback; select is called from six sdk files, so change its answer type once and let the compiler list the callers.'
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
