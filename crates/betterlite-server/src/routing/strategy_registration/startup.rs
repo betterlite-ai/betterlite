@@ -197,7 +197,7 @@ fn rejected_rows<'row>(
     Ok(rejected)
 }
 
-// A quality index missing preferences waits, like adaptive routers, only when every listed row lacking them is another failing row.
+// The first missing preference can mask an absent model that removing failed rows cannot fix.
 fn waits(quality: &[QualityRow], failing: &BTreeSet<usize>, failure: &Failure<'_>) -> bool {
     let (row, error) = failure;
     let (Some((own, _)), CatalogError::Registration(RegistrationError::Quality(source))) =
@@ -209,6 +209,11 @@ fn waits(quality: &[QualityRow], failing: &BTreeSet<usize>, failure: &Failure<'_
         return false;
     };
     matches!(source, QualityRouterError::MissingPreferences { .. })
+        && config.available_models.iter().all(|name| {
+            quality.iter().any(|deployment| {
+                deployment.model_name == *name && deployment.preferences.is_some()
+            })
+        })
         && quality
             .iter()
             .enumerate()

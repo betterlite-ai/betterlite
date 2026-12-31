@@ -46,8 +46,7 @@ async fn catalog_start_backend_error_index(#[case] rows: &[&str], #[case] index:
     assert!(state.shared.strategies.get().is_none());
 }
 
-// It lists itself without routing preferences, so removing the other failing rows cannot fix its index.
-fn self_listed(models: &str) -> String {
+fn quality_with_models(models: &str) -> String {
     format!(
         r#"{{"model_name":"small","model_info":{{"id":"quality","db_model":true,
     "adaptive_router_preferences":{{"quality_tier":4}}}},
@@ -58,8 +57,9 @@ fn self_listed(models: &str) -> String {
 
 #[rstest]
 #[case::absent_model(QUALITY_SMALL.to_owned())]
-#[case::self_listed(self_listed(r#"["small"]"#))]
-#[case::failing_consumer_listed_first(self_listed(r#"["choice","small"]"#))]
+#[case::self_listed(quality_with_models(r#"["small"]"#))]
+#[case::failing_consumer_listed_first(quality_with_models(r#"["choice","small"]"#))]
+#[case::consumer_masks_absent_model(quality_with_models(r#"["choice","absent"]"#))]
 #[tokio::test]
 async fn catalog_start_next_quality(#[case] quality: String) {
     let state = with_catalog(&format!(
