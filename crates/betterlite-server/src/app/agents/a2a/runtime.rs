@@ -1,0 +1,89 @@
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use betterlite_a2a::watsonx_credentials::token_cache::BoundedTokenCache;
+use betterlite_config::tls::TlsPolicy;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_redact::secret::Redactor;
+use betterlite_tokenizer::count::Counter;
+use secrecy::SecretString;
+use tokio::time::Instant;
+
+use super::error::A2aStateError;
+use crate::app::agents::a2a_ports::agentcore::A2aAgentCore;
+use crate::app::agents::a2a_ports::clock::A2aClock;
+use crate::app::agents::a2a_ports::completion::A2aCompletion;
+use crate::app::agents::a2a_ports::providers::A2aProviders;
+use crate::app::agents::a2a_ports::transports::A2aHttp;
+use crate::app::inference::completion_target::Client;
+use crate::state::ServerState;
+
+const BEARER_TOKEN_NAME: &str = "AWS_BEARER_TOKEN_BEDROCK";
+// get_async_httpx_client's timeout when litellm_settings.request_timeout is unset
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
+// LiteLLM's watsonx _token_cache is an unbounded module dict; this bounds it to one entry per configured agent and then some
+const TOKEN_CACHE_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1023_usize);
+
+// What asend_message and asend_message_streaming read from the process, built once at mount and shared by both ports
+pub struct A2aRuntime {
+    pub http: ProxiedClient,
+    pub environment: BTreeMap<String, String>,
+    pub tls: TlsPolicy,
+    pub counter: Arc<Counter>,
+    pub redactor: Arc<Redactor>,
+    pub providers: A2aProviders,
+}
+
+pub(crate) fn a2a_runtime(state: &ServerState) -> Result<A2aRuntime, A2aStateError> {
+    let shared = &state.shared;
+    let calls = state.chat_calls().map_err(A2aStateError::Counter)?;
+    let tls =
+        TlsPolicy::resolve(&state.config, &shared.environment, None).map_err(A2aStateError::Tls)?;
+    Ok(A2aRuntime {
+        http: shared.http.clone(),
+        environment: shared.environment.clone(),
+        tls,
+        counter: Arc::clone(&calls.counter),
+        redactor: Arc::clone(&state.redactor),
+        providers: a2a_providers(state)?,
+    })
+}
+
+// B142's provider configs over the server's pool, AWS chain and the direct completion client
+fn a2a_providers(state: &ServerState) -> Result<A2aProviders, A2aStateError> {
+    let shared = &state.shared;
+    let client = Client::from_server(state).map_err(A2aStateError::Completion)?;
+    let configured_bearer = shared
+        .environment
+        .get(BEARER_TOKEN_NAME)
+        .filter(|token| !token.is_empty())
+        .map(|token| SecretString::from(token.clone()));
+    let timeout = state
+        .config
+        .litellm_settings
+        .request_timeout
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .unwrap_or(DEFAULT_TIMEOUT);
+    Ok(A2aProviders {
+        http: A2aHttp {
+            client: shared.http.clone(),
+        },
+        agentcore: A2aAgentCore {
+            client: shared.http.clone(),
+            credentials: shared.aws_credentials.clone(),
+            configured_bearer,
+            regions: state.config.sections.bedrock_aws_endpoints.clone(),
+            timeout,
+            now: SystemTime::now,
+        },
+        completion: Arc::new(A2aCompletion {
+            client: Arc::new(client),
+        }),
+        clock: A2aClock {
+            started: Instant::now(),
+        },
+        tokens: Arc::new(BoundedTokenCache::new(TOKEN_CACHE_SIZE)),
+    })
+}

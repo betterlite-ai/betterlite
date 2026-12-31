@@ -1,0 +1,97 @@
+use std::sync::Arc;
+
+use betterlite_config::tls::{Verification, VerifySetting};
+use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_server_base::custom_url::CustomUrls;
+use betterlite_server_base::keepalive_interval::coerce_keepalive_interval;
+use betterlite_server_management::shared_stream::generator::SharedStreamGenerator;
+use betterlite_server_management::shared_stream::passthrough::PassThroughHooks;
+use betterlite_server_mcp::agent_endpoints::a2a_routes::{A2aRouteState, A2aServices};
+
+use super::error::A2aStateError;
+use super::hooks::A2aLogging;
+use super::lookup::A2aAccess;
+use super::runtime::a2a_runtime;
+use super::send::A2aSend;
+use super::stream::A2aUpstream;
+use crate::app::agents::a2a_backend_auth::databricks::DatabricksAppAuth;
+use crate::app::agents::a2a_backend_auth::entra::EntraHopAuth;
+use crate::app::inference::pre_call::pre_call_step;
+use crate::state::ServerState;
+use crate::state::shared::Shared;
+
+// the collaborators B8589's handlers take by type: B4814's stream, B141's backend auth and the shared generator's hooks
+pub struct ServerA2a;
+
+impl A2aServices for ServerA2a {
+    type Upstream = A2aUpstream;
+    type App = DatabricksAppAuth;
+    type Hop = EntraHopAuth;
+    type Hooks = PassThroughHooks;
+}
+
+// LiteLLM's module globals for the A2A routes, read once when the routes mount
+pub(crate) fn route_state(
+    state: &Arc<ServerState>,
+) -> Result<A2aRouteState<ServerA2a>, A2aStateError> {
+    let shared = &state.shared;
+    let sections = &state.config.sections;
+    let services = &state.jwt_team_authorization.agents;
+    let runtime = Arc::new(a2a_runtime(state)?);
+    let logging = Arc::new(A2aLogging {
+        logging: Arc::clone(&shared.proxy_logging),
+    });
+    let (app_auth, hop_auth) = backend_auth(shared)?;
+    let keepalive = &sections
+        .assistant_keepalive
+        .sse_keepalive_ping_interval_seconds;
+    Ok(A2aRouteState {
+        agents: Arc::new(services.access_groups.clone()),
+        access: Arc::new(A2aAccess {
+            access: Arc::clone(&services.access),
+        }),
+        pre_call: pre_call_step(state),
+        send: Arc::new(A2aSend {
+            runtime: Arc::clone(&runtime),
+        }),
+        client: shared.http.clone(),
+        upstream: A2aUpstream { runtime },
+        app_auth,
+        hop_auth,
+        custom_urls: CustomUrls {
+            proxy_base_url: sections.proxy_base_url.proxy_base_url.clone(),
+        },
+        success: Arc::<A2aLogging>::clone(&logging),
+        failure: logging,
+        generator: Arc::new(SharedStreamGenerator::standalone(Some(Arc::clone(
+            &state.redactor,
+        )))),
+        push_urls: push_urls(state),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        keepalive_seconds: coerce_keepalive_interval(keepalive.as_ref())
+            .map(|interval| interval.as_secs_f64()),
+    })
+}
+
+// B141's adapters: the Databricks app OAuth token cache is the process's one, shared by every A2A call
+fn backend_auth(shared: &Shared) -> Result<(DatabricksAppAuth, EntraHopAuth), A2aStateError> {
+    let app_auth = DatabricksAppAuth::new(shared.http.clone(), shared.live_secrets.clone())
+        .map_err(A2aStateError::BackendAuth)?;
+    let hop_auth = EntraHopAuth {
+        secrets: shared.live_secrets.clone(),
+    };
+    Ok((app_auth, hop_auth))
+}
+
+// _validate_push_notification_url's validate_url, which pins HTTPS by the module flag even when SSL_VERIFY overrides the transport
+fn push_urls(state: &ServerState) -> UrlValidator<SystemResolver> {
+    let verification = match &state.config.litellm_settings.ssl_verify {
+        Some(VerifySetting::Bool(false)) => Verification::Disabled,
+        None | Some(VerifySetting::Bool(true) | VerifySetting::Path(_)) => Verification::Enabled,
+    };
+    UrlValidator::new(
+        SystemResolver,
+        &state.config.sections.user_url_policy.user_url_allowed_hosts,
+        &verification,
+    )
+}

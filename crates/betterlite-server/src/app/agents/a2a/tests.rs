@@ -1,0 +1,281 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::future::{Future, ready};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use betterlite_a2a::agentcore_transform::{AgentCoreError, TransformError};
+use betterlite_a2a::completion_bridge::dispatch::BridgeError;
+use betterlite_a2a::send::error::{SendCallError, SendEntryError};
+use betterlite_auth::agent_policy::AgentResponse;
+use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_core::agents::json::AgentJson;
+use betterlite_core::agents::provider::a2a::JsonRpcId;
+use betterlite_proxy::agent_endpoints::a2a_stream::error::StreamError;
+use betterlite_proxy::agent_endpoints::a2a_stream::ports::StreamOpen;
+use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{
+    AgentFinder as _, AgentGate as _, PortFailure,
+};
+use rstest::rstest;
+use tower::ServiceExt as _;
+
+use super::hooks::hook_failure;
+use super::lookup::A2aAccess;
+use super::routes;
+use super::send::{EntryError, port_failure, wire_request};
+use super::state::route_state;
+use super::stream::{stream_call, stream_error};
+use crate::app::agents::a2a_ports::error::A2aProviderError;
+use crate::app::agents::services::access_groups::ServerAccessGroupReads;
+use crate::app::agents::services::tests::{Groups, access_reads};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
+use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
+
+const AGENT: &str = r#"{"agent_id":"agent-1","agent_name":"helper","agent_card_params":{"name":"helper","url":"http://agent.test/a2a"}}"#;
+const MANAGED: &str = r#"{"agent_id":"agent-2","agent_name":"managed","agent_card_params":{},"identity_managed":true}"#;
+const PARAMS: &str =
+    r#"{"message":{"messageId":"m-1","role":"user","parts":[{"kind":"text","text":"hi"}]}}"#;
+
+fn agent(text: &str) -> AgentResponse {
+    serde_json::from_str(text).unwrap()
+}
+
+fn json(text: &str) -> AgentJson {
+    serde_json::from_str(text).unwrap()
+}
+
+// the read-through's resync: it counts its calls, and when it holds an agent it registers it and answers true
+struct CountingResync {
+    registry: Arc<AgentRegistry>,
+    loads: Option<AgentResponse>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Resync for CountingResync {
+    fn resync(&self, _key: &str) -> impl Future<Output = Result<bool, ResyncError>> + Send {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(loaded) = self.loads.clone() {
+            self.registry.register_agent(loaded);
+        }
+        ready(Ok(self.loads.is_some()))
+    }
+}
+
+fn counting_reads(
+    state: &ServerState,
+    loads: Option<AgentResponse>,
+    calls: &Arc<AtomicUsize>,
+) -> ServerAccessGroupReads<CountingResync> {
+    let shared = access_reads(state, &Arc::new(Groups::default()));
+    let resync = CountingResync {
+        registry: Arc::clone(&shared.registry),
+        loads,
+        calls: Arc::clone(calls),
+    };
+    ServerAccessGroupReads {
+        registry: Arc::clone(&shared.registry),
+        read_through: Arc::new(RegistryReadThrough::new(resync)),
+        has_database: true,
+        teams: Arc::clone(&shared.teams),
+    }
+}
+
+#[rstest]
+#[case::by_id("agent-1")]
+#[case::by_name("helper")]
+#[tokio::test]
+async fn lookup_finds_a_config_agent_without_the_read_through(#[case] key: &str) {
+    let state = state_for(&empty_config());
+    state.shared.agents.registry.register_agent(agent(AGENT));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reads = counting_reads(&state, None, &calls);
+    let found = reads.agent(key).await.unwrap();
+    assert_eq!(found.agent_id, "agent-1");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn lookup_asks_the_read_through_once_after_both_misses() {
+    let state = state_for(&empty_config());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reads = counting_reads(&state, None, &calls);
+    assert!(reads.agent("missing").await.is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn lookup_reads_the_registry_again_when_the_read_through_loaded_the_agent() {
+    let state = state_for(&empty_config());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reads = counting_reads(&state, Some(agent(AGENT)), &calls);
+    let found = reads.agent("helper").await.unwrap();
+    assert_eq!(found.agent_name, "helper");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn route_state_is_built_over_the_shared_registry_and_settings() {
+    let state = state_for(&empty_config());
+    state.shared.agents.registry.register_agent(agent(AGENT));
+    let built = route_state(&state).unwrap();
+    let found = built.agents.agent("helper").await.unwrap();
+    assert_eq!(found.agent_id, "agent-1");
+    assert_eq!(built.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(built.custom_urls.proxy_base_url, None);
+    assert_eq!(built.keepalive_seconds, None);
+}
+
+#[rstest]
+#[case::card("GET", "/a2a/agent-1/.well-known/agent-card.json")]
+#[case::legacy_card("GET", "/a2a/agent-1/.well-known/agent.json")]
+#[case::invoke("POST", "/a2a/agent-1")]
+#[case::send("POST", "/a2a/agent-1/message/send")]
+#[case::v1_send("POST", "/v1/a2a/agent-1/message/send")]
+#[tokio::test]
+async fn mounted_routes_refuse_a_request_without_a_key(#[case] method: &str, #[case] path: &str) {
+    let state = state_for(&empty_config());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = routes(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+fn key() -> UserAPIKeyAuth {
+    let fields = r#"{"api_key":"hashed-key-1","user_id":"user-1"}"#;
+    UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(fields).unwrap())).unwrap()
+}
+
+#[rstest]
+#[case::plain_agent(AGENT, "agent-1", true)]
+#[case::managed_without_identity_row(MANAGED, "agent-2", false)]
+#[tokio::test]
+async fn access_answers_through_the_shared_resolver(
+    #[case] registered: &str,
+    #[case] agent_id: &str,
+    #[case] allowed: bool,
+) {
+    let state = state_for(&empty_config());
+    state
+        .shared
+        .agents
+        .registry
+        .register_agent(agent(registered));
+    let gate = A2aAccess {
+        access: Arc::clone(&state.jwt_team_authorization.agents.access),
+    };
+    assert_eq!(gate.is_allowed(agent_id, &key()).await.unwrap(), allowed);
+}
+
+#[rstest]
+#[case::session_id(
+    SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::AgentCore(Box::new(
+        AgentCoreError::Transform(TransformError::SessionId { session_id: "short".to_owned() })
+    )))),
+    true
+)]
+#[case::missing_params(
+    SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::AgentCore(Box::new(
+        AgentCoreError::Transform(TransformError::MissingParams)
+    )))),
+    false
+)]
+#[case::provider_delivery(
+    SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::Delivery)),
+    false
+)]
+#[case::call(SendEntryError::Call(SendCallError::MissingClient), false)]
+fn send_failures_answer_bad_request_only_for_a_bad_request_error(
+    #[case] error: EntryError,
+    #[case] bad_request: bool,
+) {
+    let message = error.to_string();
+    let expected = if bad_request {
+        PortFailure::BadRequest { message }
+    } else {
+        PortFailure::Failed { message }
+    };
+    assert_eq!(
+        format!("{:?}", port_failure(error)),
+        format!("{expected:?}")
+    );
+}
+
+#[rstest]
+#[case::http(ProxyHookError::Http { status: 403, detail: "denied".to_owned() }, r#"Http { status: 403, detail: String("denied") }"#)]
+#[case::guardrail(
+    ProxyHookError::GuardrailRaised { message: "blocked".to_owned(), guardrail_name: None, status: 400, blocked_content: true },
+    r#"Http { status: 400, detail: String("blocked") }"#
+)]
+#[case::rejected(
+    ProxyHookError::RejectedRequest { message: "rejected".to_owned(), model: "m".to_owned() },
+    r#"BadRequest { message: "rejected" }"#
+)]
+#[case::provider_400(ProxyHookError::Provider { status: 400, message: "bad".to_owned() }, r#"BadRequest { message: "bad" }"#)]
+#[case::provider_429(ProxyHookError::Provider { status: 429, message: "slow".to_owned() }, r#"Failed { message: "slow" }"#)]
+#[case::other(ProxyHookError::Other("boom".to_owned()), r#"Failed { message: "boom" }"#)]
+fn success_hook_failures_keep_the_route_answer(
+    #[case] error: ProxyHookError,
+    #[case] expected: &str,
+) {
+    assert_eq!(format!("{:?}", hook_failure(error)), expected);
+}
+
+#[test]
+fn wire_request_carries_the_route_id_and_params() {
+    let params = serde_json::from_str(PARAMS).unwrap();
+    let request = wire_request(&json(r#""req-1""#), &params).unwrap();
+    assert_eq!(request.id, JsonRpcId::String("req-1".to_owned()));
+    let sent = serde_json::to_value(&request.params).unwrap();
+    assert_eq!(sent["message"]["messageId"], "m-1");
+}
+
+#[test]
+fn stream_call_converts_the_open_request() {
+    let open = StreamOpen {
+        request_id: json(r#""req-2""#),
+        params: serde_json::from_str(PARAMS).unwrap(),
+        api_base: Some("http://agent.test/a2a".to_owned()),
+        litellm_params: None,
+        agent_id: Some("agent-1".to_owned()),
+        metadata: Some(json(r#"{"tags":["a"]}"#)),
+        proxy_server_request: None,
+        agent_extra_headers: Some(vec![("X-Trace".to_owned(), "t-1".to_owned())]),
+    };
+    let call = stream_call(open).unwrap();
+    assert_eq!(call.request.id, JsonRpcId::String("req-2".to_owned()));
+    assert_eq!(call.api_base.as_deref(), Some("http://agent.test/a2a"));
+    assert!(call.litellm_params.is_empty());
+    assert_eq!(call.agent_id.as_deref(), Some("agent-1"));
+    assert_eq!(
+        serde_json::to_value(&call.metadata).unwrap(),
+        json(r#"{"tags":["a"]}"#)
+    );
+    assert!(call.proxy_server_request.is_none());
+    let headers = BTreeMap::from([("X-Trace".to_owned(), "t-1".to_owned())]);
+    assert_eq!(call.agent_extra_headers, Some(headers));
+}
+
+#[rstest]
+#[case::call(
+    SendEntryError::Call(SendCallError::MissingClient),
+    "Either a2a_client or api_base is required for standard A2A flow"
+)]
+#[case::bridge(
+    SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::Delivery)),
+    "the A2A client could not be created"
+)]
+fn stream_errors_travel_as_agent_errors(#[case] error: EntryError, #[case] expected: &str) {
+    let StreamError::Agent(failed) = stream_error(error) else {
+        panic!("a send failure travels as StreamError::Agent");
+    };
+    assert_eq!(failed.to_string(), expected);
+}
