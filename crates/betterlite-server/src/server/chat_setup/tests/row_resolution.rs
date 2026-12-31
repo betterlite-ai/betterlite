@@ -171,10 +171,13 @@ fn assert_model_set_slugs(deployments: &[ChatDeployment]) {
     let azure = Provider::Unsupported {
         model: String::from("azure/gpt-4o"),
     };
-    assert_eq!(deployments[0].provider, azure);
-    assert_eq!(deployments[1].provider, azure);
-    assert_eq!(deployments[4].api_base, "https://api.ai21.com/studio/v1");
-    let jamba_key = deployments[4]
+    let [prefixed, explicit, _, _, jamba, _] = deployments else {
+        panic!("expected six model set deployments");
+    };
+    assert_eq!(prefixed.provider, azure);
+    assert_eq!(explicit.provider, azure);
+    assert_eq!(jamba.api_base, "https://api.ai21.com/studio/v1");
+    let jamba_key = jamba
         .api_key
         .as_ref()
         .map(|key| key.expose_secret().to_owned());

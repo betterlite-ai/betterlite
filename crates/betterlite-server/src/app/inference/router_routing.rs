@@ -12,6 +12,7 @@ use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
@@ -127,20 +128,27 @@ impl MessagesRouting for RouterRouting {
         })
     }
 
-    // the generic router call carries only the JSON request, so the route's state does not reach its provider call
     async fn route_call(
         &self,
         data: JsonMap,
         specific_deployment: bool,
-        _logging: Option<Arc<Mutex<LoggingState>>>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
         }
+        let scope = AttemptScope {
+            logging: logging.map(|state| LoggingHandle {
+                state,
+                correlation: Arc::default(),
+                deferred: Arc::default(),
+            }),
+            caller: None,
+        };
         let outcome = self
             .generic
-            .dispatch_generic_call_type(self.route_type, request, &AttemptScope::default())
+            .dispatch_generic_call_type(self.route_type, request, &scope)
             .await
             .map_err(generic_failure)?;
         routed(outcome)
