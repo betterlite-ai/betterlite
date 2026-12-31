@@ -1,4 +1,5 @@
 mod assistants;
+mod attempt_executor;
 pub(crate) mod audio_executors;
 mod batch_calls;
 pub mod batch_cancel;
@@ -24,6 +25,7 @@ use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
+use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
@@ -43,6 +45,7 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
+use self::attempt_executor::attempt_executors;
 use self::audio_executors::{AudioExecutor, audio_executors};
 use self::batch_calls::batch_calls;
 use self::containers::container_sdk;
@@ -59,7 +62,7 @@ use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
 use crate::app::inference::route_ports::rerank_executor;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, attempt_logging};
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
@@ -139,25 +142,17 @@ fn assemble(
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let completion = assembled.completion;
-    let ports = call_ports(state, seam, &completion)?;
+    let ports = call_ports(state, seam, &assembled.completion)?;
     let containers = container_sdk(state);
-    let mut listed = container_executors(&containers);
-    listed.extend(video_executors(video_client(state)?.entries()));
+    let mut unwrapped = container_executors(&containers);
+    unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    listed.extend(decisions_executors(&decisions));
+    unwrapped.extend(decisions_executors(&decisions));
     let (audio, media) = audio_executors(state, seam)?;
-    listed.extend(media);
-    listed.extend(executors);
+    unwrapped.extend(media);
+    let listed = attempt_executors(unwrapped, executors, &attempt_logging(state, seam)?);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
-    let generic = Arc::new(
-        RouterGeneric::new(ports.generic.clone(), listed.clone())
-            .map_err(RouterCallsError::Executors)?,
-    );
-    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    assembled.summary.bind_generic(&generic);
-    let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
-        .map_err(RouterCallsError::Agents)?;
+    let (generic, agents) = generic_and_agents(state, &ports, listed.clone(), &assembled.summary)?;
     let embedding = cache_executor(state, seam, &audio.picker);
     let semantic = single_calls(
         &ports,
@@ -167,7 +162,7 @@ fn assemble(
     Ok(RouterCalls {
         audio,
         batch: Arc::new(batch),
-        completion: Arc::new(completion),
+        completion: Arc::new(assembled.completion),
         containers,
         agents: Arc::new(agents),
         decisions,
@@ -178,6 +173,23 @@ fn assemble(
         semantic,
         embedding,
     })
+}
+
+fn generic_and_agents(
+    state: &Arc<ServerState>,
+    ports: &CallPorts,
+    executors: CallExecutors,
+    summary: &RouterSummary,
+) -> Result<(Arc<RouterGeneric>, GoogleAgents), RouterCallsError> {
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic.clone(), executors)
+            .map_err(RouterCallsError::Executors)?,
+    );
+    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
+    summary.bind_generic(&generic);
+    let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
+        .map_err(RouterCallsError::Agents)?;
+    Ok((generic, agents))
 }
 
 fn deployment_target(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<ChatTarget> {

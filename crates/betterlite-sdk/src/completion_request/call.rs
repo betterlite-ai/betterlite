@@ -66,15 +66,32 @@ impl fmt::Debug for PreparedCall {
             .finish_non_exhaustive()
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FallbackCall {
     pub fallbacks: Vec<Json>,
     pub args: CompletionArgs,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ModelListCall {
     pub deployments: Vec<JsonObject>,
     pub args: CompletionArgs,
+}
+// Fallback entries and deployments hold api keys, so only their count is shown.
+impl fmt::Debug for FallbackCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FallbackCall")
+            .field("fallbacks", &self.fallbacks.len())
+            .field("args", &self.args)
+            .finish()
+    }
+}
+impl fmt::Debug for ModelListCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelListCall")
+            .field("deployments", &self.deployments.len())
+            .field("args", &self.args)
+            .finish()
+    }
 }
 #[derive(Clone, Debug)]
 pub struct MockCall {

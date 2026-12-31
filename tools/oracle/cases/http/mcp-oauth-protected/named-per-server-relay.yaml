@@ -1,0 +1,28 @@
+name: mcp-oauth-protected-named-per-server-relay
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    docs:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      client_id: oracle-client
+      authorization_url: https://idp.example.test/authorize
+      token_url: https://idp.example.test/token
+      scopes: [read, write]
+      oauth2_flow: authorization_code
+      per_server_oauth_discovery: true
+env: {}
+request:
+  method: GET
+  path: /.well-known/oauth-protected-resource/mcp/docs
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
