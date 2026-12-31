@@ -24,17 +24,21 @@ use axum::http::Method;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{any, delete_service};
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_server_mcp::mcp_toolsets_and_sessions::{SessionState, session_routes};
 use tower::ServiceExt as _;
 
 use self::state::McpState;
+use self::toolsets::span_hooks::span_effects;
 use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let mcp = McpState::shared(state);
+    let sessions = SessionState::over(mcp.transport.registry(), span_effects(state));
     let keyed = [
         server_management(state, &mcp),
         rest::router(&mcp, state),
         toolsets::routes(state),
+        session_routes(sessions),
         user_routes::routes(&mcp, state),
     ];
     keyed.into_iter().fold(router, Router::merge)
