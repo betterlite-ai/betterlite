@@ -84,7 +84,7 @@ impl Layout {
 
 impl Scan<'_> {
     fn walk(&mut self, root: Place) -> Scanned<()> {
-        let mut frames = vec![Frame(Place::Skip, false, Some(root))];
+        let mut frames = vec![Frame(Skip, false, Some(root))];
         while let Some(&byte) = self.bytes.next()
             && let Some(frame) = frames.last_mut()
         {
@@ -103,7 +103,7 @@ impl Scan<'_> {
                     self.value(byte, place)?
                 }
                 (b'"', None) => {
-                    let header = (frame.0 == Place::Headers).then_some(Collection::Scopes);
+                    let header = (frame.0 == Headers).then_some(Collection::Scopes);
                     let key = self.string(header, KEY_ROOM)?;
                     frame.2 = Some(frame.0.field(&key));
                     None
