@@ -1,4 +1,3 @@
-mod by_id;
 pub mod failure;
 mod tests;
 
@@ -15,7 +14,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
@@ -23,7 +22,6 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use self::by_id::by_id_read;
 use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
@@ -215,7 +213,6 @@ impl MessagesRouting for RouterRouting {
 }
 
 impl RouterRouting {
-    // moderation's handler hands route_request no logging object, so only a by-id read needs the caller's handle the table's call drops
     async fn dispatch(
         &self,
         request: RequestMap,
@@ -230,11 +227,15 @@ impl RouterRouting {
             RouterTarget::Table {
                 call_type,
                 call_types,
-            } if *call_type == "moderation" => Box::pin(call_types.call(call_type, request)).await,
-            RouterTarget::Table {
-                call_type,
-                call_types,
-            } => Box::pin(by_id_read(call_types, call_type, request, scope)).await,
+            } => {
+                let call = GenericRequest {
+                    call_type: (*call_type).to_owned(),
+                    args: request,
+                    logging: scope.logging.clone(),
+                    caller: None,
+                };
+                Box::pin(call_types.call_with(call)).await
+            }
         }
     }
 }

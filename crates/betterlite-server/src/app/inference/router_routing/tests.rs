@@ -22,7 +22,6 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
-use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
@@ -31,7 +30,6 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 
-use super::by_id::by_id_read;
 use super::failure::{class_failure, generic_failure, stream_failure};
 use super::{routed, router_routing, stream_items, take_hidden_params};
 use crate::app::inference::google_sdk_call::executors::SourceStream;
@@ -60,7 +58,6 @@ const CHAT: &str = include_str!("fixtures/chat.yaml");
 const CHAT_GENERATED: &str = include_str!("fixtures/chat_generated.yaml");
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const SSE_HEADERS: [(&str, &str); 1] = [("content-type", "text/event-stream")];
-const BY_ID_READ: &str = "model_list:\n  - model_name: read-group\n    model_info:\n      id: read-one\n    litellm_params:\n      model: openai/read-model\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n";
 const COOLDOWN_MESSAGE: &str = "No deployments available for selected model, Try again in 12.5 seconds. Passed model=primary. pre-call-checks=true, cooldown_list=[]";
 
 fn configured(source: &str) -> Arc<ServerState> {
@@ -653,32 +650,4 @@ fn take_hidden_params_takes_only_an_object(#[case] text: &str, #[case] model_id:
     assert_eq!(hidden.is_empty(), model_id.is_none());
     assert!(!fields.contains_key("_hidden_params"));
     assert!(fields.contains_key("id"));
-}
-
-// RouterCallTypes::call's argument checks, which the by-id read repeats before the router's call with fallbacks
-#[rstest]
-#[case::provider(
-    r#"{"model":"read-group","response_id":"resp_read","custom_llm_provider":5}"#,
-    "custom_llm_provider"
-)]
-#[case::response_id(r#"{"model":"read-group","response_id":5}"#, "response_id")]
-#[tokio::test]
-async fn by_id_read_rejects_a_non_string_argument(#[case] args: &str, #[case] field: &str) {
-    let state = installed(BY_ID_READ);
-    let calls = router_calls(&state).unwrap();
-    let answer = Box::pin(by_id_read(
-        &calls.call_types,
-        "aget_responses",
-        serde_json::from_str(args).unwrap(),
-        &AttemptScope::default(),
-    ))
-    .await;
-    let Err(GenericError::Failed(failure)) = answer else {
-        panic!("the read did not fail");
-    };
-    let FailureCause::Argument { key, expected } = &failure.cause else {
-        panic!("the failure is no argument error: {:?}", failure.cause);
-    };
-    assert_eq!(key, field);
-    assert_eq!(*expected, "a string");
 }
