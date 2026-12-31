@@ -57,8 +57,7 @@ fn take_pending(successors: &Successors, error: &mut FallbackError) -> Option<Ro
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take();
-    // Only the retry loop uses the retry-skip ID. Weighted failover and
-    // cooldown both need the exception's own failed_deployment_id, even if absent.
+    // A retry exclusion alone cannot identify the failed deployment for failover or cooldown.
     if let (Some(attempt), FallbackError::Provider(failure)) = (&pending, error) {
         failure
             .deployment_id

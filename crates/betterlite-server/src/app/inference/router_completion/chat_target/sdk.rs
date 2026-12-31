@@ -52,14 +52,14 @@ fn logged_proxy_request(request: &RequestMap) -> Json {
     Json::Object(logged)
 }
 
-// Intake strips the body flag and sets it only for caller deadlines. Every hop
-// has a newly resolved timeout and must replace the previous attempt's start.
+// Intake strips the body flag and sets it only for caller deadlines.
 fn record_deadline(environment: &mut SetupEnvironment, request: &RequestMap) {
     let caller = matches!(request.get("client_side_timeout"), Some(Json::Bool(true)));
     let params = &mut environment.litellm_params;
     params.insert("client_side_timeout".to_owned(), Json::Bool(caller));
     let limit = request.get("timeout").cloned().unwrap_or(Json::Null);
     params.insert("timeout".to_owned(), limit);
+    // A fallback shares the logging state but starts a fresh timeout window.
     environment.update.additional_params.insert(
         "api_call_start_time".to_owned(),
         Json::Text(Utc::now().to_rfc3339()),

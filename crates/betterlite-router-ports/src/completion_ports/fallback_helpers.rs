@@ -159,8 +159,7 @@ where
                 .unwrap_or_else(PoisonError::into_inner);
             *pending = Some(error.clone());
         }
-        // The retry engine has one identity slot. Successors restores the
-        // actual provider stamp from pending as soon as the retries finish.
+        // The retry engine has one ID slot, so pending preserves the provider stamp.
         let mut provider = provider_failure(error);
         if let Some(skip) = failure.retry_skip_deployment_id {
             provider.deployment_id = Some(skip);

@@ -488,12 +488,14 @@ fn embedding_router(walks: &Arc<LoggedFallbacks>, executor: Arc<Embeddings>) -> 
 }
 
 #[rstest]
-#[case::retry_skip_only(None)]
-#[case::server_stamp(Some(BACKUP))]
-#[case::distinct_ids(Some(PRIMARY))]
+#[case::retry_skip_only(None, 0, 0)]
+#[case::server_stamp(Some(BACKUP), 0, 1)]
+#[case::distinct_ids(Some(PRIMARY), 1, 0)]
 #[tokio::test]
 async fn logged_embedding_fallback_keeps_the_retry_skip_id_out_of_cooldown(
     #[case] failed_id: Option<&'static str>,
+    #[case] primary_count: i64,
+    #[case] backup_count: i64,
 ) {
     let walks = Arc::new(logged_walks());
     let executor = Arc::new(Embeddings {
@@ -520,10 +522,9 @@ async fn logged_embedding_fallback_keeps_the_retry_skip_id_out_of_cooldown(
     let ids = [PRIMARY.to_owned(), BACKUP.to_owned()];
     let cooling = walks.service.local_cooling_ids(&ids).unwrap();
     assert_eq!(cooling, failed_id.as_slice());
-    for id in ids {
-        let count = walks.service.counters.failures_for_minute(&id);
-        assert_eq!(count, i64::from(failed_id == Some(id.as_str())));
-    }
+    let counters = &walks.service.counters;
+    assert_eq!(counters.failures_for_minute(PRIMARY), primary_count);
+    assert_eq!(counters.failures_for_minute(BACKUP), backup_count);
 }
 
 struct RetryOnly(Mutex<Vec<Option<Json>>>);
