@@ -319,6 +319,12 @@ async fn openai_o_series_logprobs_policy(
 #[case::explicit_none("gpt-5.5", r#","reasoning_effort":"none""#, false, Ok(Some(3)))]
 #[case::default_none("gpt-5.1", "", false, Ok(Some(3)))]
 #[case::active_effort("gpt-5.1", r#","reasoning_effort":"high""#, false, Err("logprobs"))]
+#[case::effort_dropped(
+    "gpt-5.5",
+    r#","reasoning_effort":"none","additional_drop_params":["reasoning_effort"]"#,
+    false,
+    Err("logprobs")
+)]
 #[case::caller_hint(
     "gpt-5",
     r#","base_model":"gpt-5.1","allowed_openai_params":[]"#,
@@ -363,6 +369,25 @@ async fn openai_gpt5_logprobs_policy(
     )
     .await;
     check_depth(result, expected);
+}
+
+#[rstest]
+#[case::active("high", None)]
+#[case::disabled("none", Some(3_i64))]
+#[tokio::test]
+async fn gpt5_sampling_respects_deployment_effort(
+    #[case] effort: &str,
+    #[case] depth: Option<i64>,
+) {
+    let extra = format!("      reasoning_effort: '{effort}'\n");
+    let body = r#"{"model":"routed","prompt":"hi","logprobs":3,"top_p":0.5,"top_logprobs":2,"drop_params":true}"#;
+    let (result, _test) =
+        text_exchange("stepped", "openai/gpt-5.5", &extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload.get("logprobs"), depth.map(JsonValue::from).as_ref());
+    assert_eq!(payload.get("top_p").is_some(), depth.is_some());
+    assert_eq!(payload.get("top_logprobs").is_some(), depth.is_some());
+    assert_eq!(payload["reasoning_effort"], effort);
 }
 
 #[rstest]

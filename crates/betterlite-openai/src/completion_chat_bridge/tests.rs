@@ -1,8 +1,11 @@
 #![cfg(test)]
 
+use super::reasoning::{Capabilities, KeyCache, Reasoning};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_models::source::CatalogSnapshot;
 use secrecy::SecretString;
 use serde_json::{Number, Value};
+use std::sync::Arc;
 
 use super::answer::{
     chat_completion_body, text_answer_body, text_completion_body, text_completion_response,
@@ -398,22 +401,38 @@ fn openai_overrides_reject_routing_controls() {
     assert!(!chat.passthrough.contains_key("model"));
 }
 
-#[test]
-fn logprobs_uses_deployment_and_global_drop_settings() {
+#[tokio::test]
+async fn logprobs_uses_deployment_and_global_drop_settings() {
     let mut target = deployment("openai/o3-mini");
-    let mut request = completion(r#"{"model":"routed","prompt":"hi","logprobs":3}"#);
+    let mut request = chat(r#"{"model":"routed","messages":[{"role":"user","content":"hi"}]}"#);
+    let source = Arc::new(CatalogSnapshot::default());
+    let flags = Capabilities::live(&source, &KeyCache::default());
+    let config = Reasoning::azure("o3-mini", flags).unwrap();
     target.drop_policy.drop_params = Some(true);
-    assert_eq!(depth_flag(&request, &target, &[], &[]).unwrap(), None);
+    assert_eq!(
+        depth_flag(&mut request, &target, &config, &[], |_| false)
+            .await
+            .unwrap(),
+        None
+    );
     request
         .passthrough
         .insert("drop_params".to_owned(), Value::Bool(false));
-    let error = depth_flag(&request, &target, &[], &[]).unwrap_err();
+    let error = depth_flag(&mut request, &target, &config, &[], |_| false)
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("logprobs"));
     target.global_drop_params = true;
-    assert_eq!(depth_flag(&request, &target, &[], &[]).unwrap(), None);
-    let supported = [String::from("logprobs")];
     assert_eq!(
-        depth_flag(&request, &target, &supported, &[]).unwrap(),
+        depth_flag(&mut request, &target, &config, &[], |_| false)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        depth_flag(&mut request, &target, &config, &[], |_| true)
+            .await
+            .unwrap(),
         Some(true)
     );
 }
