@@ -21,7 +21,6 @@ use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
 use betterlite_sdk::completion_request::error::CompletionRequestError;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
-use chrono::{DateTime, FixedOffset};
 use serde_json::Number;
 use tokio::time::{sleep, timeout};
 
@@ -168,21 +167,12 @@ fn selected_destination(mut client: Json, deployment: &Deployment) -> Json {
 }
 
 // Intake strips the body flag and sets it only for caller deadlines.
-pub(super) fn record_deadline(
-    environment: &mut SetupEnvironment,
-    request: &RequestMap,
-    start: DateTime<FixedOffset>,
-) {
+pub(super) fn record_deadline(environment: &mut SetupEnvironment, request: &RequestMap) {
     let caller = matches!(request.get("client_side_timeout"), Some(Json::Bool(true)));
     let params = &mut environment.litellm_params;
     params.insert("client_side_timeout".to_owned(), Json::Bool(caller));
     let limit = request.get("timeout").cloned().unwrap_or(Json::Null);
     params.insert("timeout".to_owned(), limit);
-    // A fallback shares the logging state but starts a fresh timeout window.
-    environment.update.additional_params.insert(
-        "api_call_start_time".to_owned(),
-        Json::Text(start.to_rfc3339()),
-    );
 }
 
 pub(super) async fn bounded_calls(

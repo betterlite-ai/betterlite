@@ -1,8 +1,9 @@
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_config::types::LiteLlmParams;
+use betterlite_logging::logging_failure::FailureClock;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
@@ -24,9 +25,8 @@ use betterlite_sdk::completion_request::ports::{
     ProviderLookup,
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
-use chrono::{DateTime, FixedOffset};
 
-use super::{ChatTarget, Leg, model_info_id, record_attempt, text};
+use super::{ChatTarget, Leg, handoff, model_info_id, record_attempt, text};
 use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::completion_target::targets::{
     Attempt, CallKind, DeploymentPick as _, call_target,
@@ -56,14 +56,15 @@ fn logged_proxy_request(request: &RequestMap) -> Json {
 pub(super) fn record_environment(
     state: &mut LoggingState,
     request: &RequestMap,
-    start: Option<DateTime<FixedOffset>>,
+    routed_chat: bool,
 ) -> Result<(), CallError> {
     let Some(Json::Text(model)) = request.get("model") else {
         return Err(field_error("model", "a string"));
     };
     let mut environment = attempt_environment(model.clone(), request);
-    if let Some(started) = start {
-        record_deadline(&mut environment, request, started);
+    if routed_chat {
+        state.model_call_details.shift_remove("api_call_start_time");
+        record_deadline(&mut environment, request);
     }
     update_environment_variables(state, &environment.litellm_params, environment.update)
         .map_err(|error| CallError::from(plain_error(&error.to_string())))
@@ -207,7 +208,7 @@ impl ChatTarget {
     pub(super) async fn dispatch(
         &self,
         mut request: RequestMap,
-        logging: Option<&LoggingHandle>,
+        log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
         let deployment = self.pick(&request)?;
@@ -221,8 +222,11 @@ impl ChatTarget {
         let usage = calls.executor.mock.usage;
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout.saturating_sub(started.elapsed()));
+        let (provider, logging) = handoff::provider_calls(calls, log);
         let prepared = Prepared(logging);
-        let mut inner = self.client.target(deployment, &bridge, &deadline, calls)?;
+        let mut inner = self
+            .client
+            .target(deployment, &bridge, &deadline, provider)?;
         inner.mock.usage = usage;
         inner.ports.logging = &prepared;
         inner.ports.model_metadata = self;

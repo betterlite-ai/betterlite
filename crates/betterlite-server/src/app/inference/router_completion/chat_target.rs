@@ -1,3 +1,4 @@
+mod handoff;
 mod sdk;
 pub(crate) mod tests;
 
@@ -54,11 +55,13 @@ impl LoggedTarget {
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let clock = &self.failure.runtime.clock;
         match (model_info_id(&request), logging) {
             (None, _) => self.picker.direct(request, logging, attempt).await,
             (Some(_), None) => self.picker.dispatch(request, None, attempt).await,
-            (Some(_), Some(handle)) => self.logged_attempt(request, handle, attempt, clock).await,
+            (Some(_), Some(handle)) => {
+                let clock = Arc::clone(&self.failure.runtime);
+                self.logged_attempt(request, handle, attempt, clock).await
+            }
         }
     }
 
@@ -67,7 +70,7 @@ impl LoggedTarget {
         mut request: RequestMap,
         handle: &LoggingHandle,
         attempt: Attempt,
-        clock: &dyn FailureClock,
+        clock: Arc<dyn FailureClock>,
     ) -> Result<CallOutcome, CallError> {
         let start = clock.now();
         let asynchronous = matches!(self.picker.leg, Leg::Async);
@@ -77,9 +80,10 @@ impl LoggedTarget {
                 .state
                 .lock()
                 .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
-            sdk::record_environment(&mut state, &request, Some(start))?;
+            sdk::record_environment(&mut state, &request, true)?;
         }
-        let outcome = self.picker.dispatch(request, Some(handle), attempt).await;
+        let log = Some((handle, Arc::clone(&clock)));
+        let outcome = self.picker.dispatch(request, log, attempt).await;
         if let Err(error) = &outcome {
             let end = clock.now();
             let mut exception = exception_facts(error);
@@ -221,7 +225,7 @@ pub(in crate::app::inference) fn record_attempt(
         .state
         .lock()
         .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
-    sdk::record_environment(&mut state, request, None)
+    sdk::record_environment(&mut state, request, false)
 }
 
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into

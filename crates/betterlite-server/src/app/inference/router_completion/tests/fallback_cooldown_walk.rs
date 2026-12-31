@@ -219,21 +219,52 @@ async fn fallback_cooldown_override_uses_the_backup_tls_policy(#[case] verify: b
 }
 
 const PRIMARY_START: i64 = 1_800_000_000;
-const PRIMARY_END: i64 = PRIMARY_START + 1;
-const BACKUP_START: i64 = PRIMARY_START + 3_600;
-const EARLY_TIMEOUT: i64 = BACKUP_START + 1;
-const DEADLINE: i64 = BACKUP_START + 3_600;
+const PRIMARY_API: i64 = PRIMARY_START + 1;
+const PRIMARY_END: i64 = PRIMARY_API + 1;
+const BACKUP_START: i64 = PRIMARY_END + 1;
+const BACKUP_API: i64 = BACKUP_START + 80;
+const EARLY_TIMEOUT: i64 = BACKUP_API + 30;
+const DEADLINE: i64 = BACKUP_API + 100;
 
 struct TimedAttempts {
     inner: LoggedTarget,
-    times: Mutex<IntoIter<i64, 4>>,
+    clock: Arc<dyn FailureClock>,
     starts: Mutex<Vec<i64>>,
 }
 
-impl FailureClock for TimedAttempts {
+struct AttemptClock {
+    times: Mutex<IntoIter<i64, 6>>,
+    handle: LoggingHandle,
+}
+
+impl FailureClock for AttemptClock {
     fn now(&self) -> DateTime<FixedOffset> {
         let seconds = self.times.lock().unwrap().next().unwrap();
+        if matches!(seconds, PRIMARY_API | BACKUP_API) {
+            let prepared = self.handle.state.try_lock().unwrap();
+            assert_eq!(prepared.custom_llm_provider.as_deref(), Some("openai"));
+        }
         DateTime::from_timestamp(seconds, 0).unwrap().fixed_offset()
+    }
+}
+
+fn timed_attempts(state: &ServerState, handle: &LoggingHandle, elapsed: bool) -> TimedAttempts {
+    let end = if elapsed { DEADLINE } else { EARLY_TIMEOUT };
+    let times = [
+        PRIMARY_START,
+        PRIMARY_API,
+        PRIMARY_END,
+        BACKUP_START,
+        BACKUP_API,
+        end,
+    ];
+    TimedAttempts {
+        inner: logged_target(state),
+        clock: Arc::new(AttemptClock {
+            times: Mutex::new(times.into_iter()),
+            handle: handle.clone(),
+        }),
+        starts: Mutex::default(),
     }
 }
 
@@ -251,7 +282,7 @@ impl CallTarget for TimedAttempts {
         let handle = logging.unwrap();
         let answer = self
             .inner
-            .logged_attempt(request, handle, Attempt::Call, self)
+            .logged_attempt(request, handle, Attempt::Call, Arc::clone(&self.clock))
             .await;
         let state = handle.state.lock().unwrap();
         assert!(state.model_call_details.contains_key("api_call_start_time"));
@@ -325,17 +356,14 @@ fn assert_deadline(handle: &LoggingHandle, header: bool, attempts: &TimedAttempt
         logged.litellm_params["client_side_timeout"],
         Json::Bool(header)
     );
-    let limit = if header { "3600.0" } else { "1800.0" };
+    let limit = if header { "100.0" } else { "50.0" };
     assert_eq!(logged.litellm_params["timeout"], json(limit));
-    assert_eq!(
-        *attempts.starts.lock().unwrap(),
-        [PRIMARY_START, BACKUP_START]
-    );
+    assert_eq!(*attempts.starts.lock().unwrap(), [PRIMARY_API, BACKUP_API]);
 }
 
 #[rstest]
-#[case::caller_deadline(Some("3600"), true, 0)]
-#[case::early_provider_timeout(Some("3600"), false, 1)]
+#[case::caller_deadline(Some("100"), true, 0)]
+#[case::early_provider_timeout_after_slow_preparation(Some("100"), false, 1)]
 #[case::router_deadline(None, true, 1)]
 #[tokio::test]
 async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_408(
@@ -353,19 +381,14 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
     ])
     .unwrap();
     let source = format!(
-        "{}  allowed_fails: 0\n  timeout: 1800\n",
+        "{}  allowed_fails: 0\n  timeout: 50\n",
         config(upstream.address)
     );
     let state = cooldown_state(&source);
-    let times = [PRIMARY_START, PRIMARY_END, BACKUP_START, EARLY_TIMEOUT];
-    let attempts = Arc::new(TimedAttempts {
-        inner: logged_target(&state),
-        times: Mutex::new(times.into_iter()),
-        starts: Mutex::default(),
-    });
+    let handle = logging(0.0_f64);
+    let attempts = Arc::new(timed_attempts(&state, &handle, elapsed));
     let completion = timed_router(&state, Arc::clone(&attempts), elapsed);
     let request = intake_request(&state, header).await;
-    let handle = logging(0.0_f64);
     let error = completion
         .acompletion(request, Some(&handle), None)
         .await
