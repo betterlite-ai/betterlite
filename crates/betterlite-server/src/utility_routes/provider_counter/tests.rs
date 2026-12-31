@@ -3,6 +3,10 @@
 use std::time::Duration;
 
 use betterlite_bedrock::aws_endpoints::live_reads::AWS_BEARER_TOKEN_BEDROCK;
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
@@ -10,10 +14,10 @@ use betterlite_models::model_registration::JsonObject;
 
 use super::super::tests::router_selection::routed;
 use super::super::tests::{config, message, request, serve_once};
+use super::super::token_count::select;
 use super::super::token_counter;
 use super::count::ProviderCounter;
-use super::provider_token_counter;
-use crate::routes::tests::state_for;
+use crate::app::inference::router_calls::realtime_executors::tests::{add_deployment, configured};
 
 const BEDROCK_COUNT_REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 19\r\nConnection: close\r\n\r\n{\"inputTokens\": 12}";
 
@@ -51,9 +55,9 @@ async fn bedrock_counter_reads_the_shared_live_secrets() {
     assert_eq!(answer.total_tokens, 12);
 }
 
-#[test]
-fn selected_provider_and_vertex_pins_override_the_startup_row() {
-    let state = state_for(&config(
+#[tokio::test]
+async fn selected_provider_and_vertex_pins_override_the_startup_row() {
+    let state = routed(&config(
         "model_list:
   - model_name: voice
     litellm_params:
@@ -65,6 +69,7 @@ fn selected_provider_and_vertex_pins_override_the_startup_row() {
     ));
     let params: JsonObject = serde_json::from_str(
         r#"{
+            "model":"gemini-2.5-flash",
             "custom_llm_provider":"vertex_ai",
             "vertex_project":"new-project",
             "vertex_ai_project":"other-project",
@@ -74,7 +79,9 @@ fn selected_provider_and_vertex_pins_override_the_startup_row() {
         }"#,
     )
     .unwrap();
-    let choice = provider_token_counter(&state, &state.config.model_list[0], &params);
+    add_deployment(&state, params);
+    let picked = select(&state, "fresh").await.unwrap();
+    let (_, choice) = picked.counter(&state).unwrap();
     assert_eq!(choice.provider.as_deref(), Some("vertex_ai"));
     let Some(ProviderCounter::Vertex(vertex)) = choice.counter else {
         panic!("the selected provider should supply the Vertex counter");
@@ -85,5 +92,103 @@ fn selected_provider_and_vertex_pins_override_the_startup_row() {
     assert_eq!(
         settings.credentials.as_ref().unwrap().as_text(),
         Some("selected-credentials")
+    );
+}
+
+#[rstest]
+#[case::primary("vertex_credentials")]
+#[case::alias("vertex_ai_credentials")]
+#[tokio::test]
+async fn live_vertex_document_takes_precedence_over_global_credentials(#[case] key: &str) {
+    let mut config = config(
+        "model_list:\n  - model_name: initial\n    litellm_params: {model: openai/gpt-4o}\n",
+    );
+    config.sections.vertex_credential_sources.credentials =
+        Some(ConfiguredCredentials::from_text("global.json".to_owned()).unwrap());
+    let state = routed(&config);
+    let params = format!(
+        r#"{{"model":"vertex_ai/gemini-2.5-flash","{key}":{{"type":"service_account","project_id":"live-project","private_key":"test-key","client_email":"counter@example.org"}}}}"#
+    );
+    add_deployment(&state, serde_json::from_str(&params).unwrap());
+    let picked = select(&state, "fresh").await.unwrap();
+    let (_, choice) = picked.counter(&state).unwrap();
+    let Some(ProviderCounter::Vertex(vertex)) = choice.counter else {
+        panic!("the selected provider should supply the Vertex counter");
+    };
+    let Some(ConfiguredCredentials::Source(source)) = vertex.counter.settings.credentials else {
+        panic!("the selected credential should be a service account");
+    };
+    assert_eq!(source.project_id(), Some("live-project"));
+    assert_eq!(
+        state
+            .config
+            .sections
+            .vertex_credential_sources
+            .credentials
+            .as_ref()
+            .unwrap()
+            .as_text(),
+        Some("global.json")
+    );
+}
+
+#[tokio::test]
+async fn live_bedrock_selection_keeps_the_endpoint_region_and_signing_credentials() {
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"inputTokens":23}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = configured("127.0.0.1:1".parse().unwrap());
+    let params = format!(
+        r#"{{"model":"bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0","aws_bedrock_runtime_endpoint":"http://{}","aws_region_name":"eu-west-2","aws_access_key_id":"live-access","aws_secret_access_key":"live-secret","aws_session_token":"live-session"}}"#,
+        upstream.address
+    );
+    add_deployment(&state, serde_json::from_str(&params).unwrap());
+    let mut held = request("fresh");
+    held.messages = Some(vec![message("user", "hello")]);
+    let response = token_counter(&state, &held, true).await.unwrap();
+    assert_eq!(response.total_tokens, 23);
+    let received = upstream.finish().unwrap();
+    assert!(received.line.contains("/count-tokens"));
+    let headers = received.head.to_ascii_lowercase();
+    assert!(headers.contains("credential=live-access/"));
+    assert!(headers.contains("/eu-west-2/bedrock/aws4_request"));
+    assert!(headers.contains("x-amz-security-token: live-session"));
+}
+
+#[tokio::test]
+async fn live_gemini_selection_uses_the_deployment_gemini_api_key() {
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"totalTokens":17}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = configured("127.0.0.1:1".parse().unwrap());
+    let params = format!(
+        r#"{{"model":"gemini/gemini-2.0-flash","api_base":"http://{}","gemini_api_key":"studio-key"}}"#,
+        upstream.address
+    );
+    add_deployment(&state, serde_json::from_str(&params).unwrap());
+    let mut held = request("fresh");
+    held.contents =
+        Some(serde_json::from_str(r#"[{"role":"user","parts":[{"text":"hello"}]}]"#).unwrap());
+    let response = token_counter(&state, &held, true).await.unwrap();
+    assert_eq!(response.total_tokens, 17);
+    let received = upstream.finish().unwrap();
+    assert!(received.line.contains("/gemini-2.0-flash:countTokens"));
+    assert!(
+        received
+            .head
+            .to_ascii_lowercase()
+            .contains("x-goog-api-key: studio-key")
     );
 }
