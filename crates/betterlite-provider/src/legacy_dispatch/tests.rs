@@ -902,8 +902,8 @@ fn proxy_and_custom_send_the_extra_headers() {
     assert!(!custom_fields.contains_key("headers") && !custom_fields.contains_key("extra_headers"));
 }
 
-#[test]
-fn text_headers() {
+#[tokio::test]
+async fn text_headers() {
     use crate::prepared::tests::text_headers as fixture;
 
     use super::custom::handler::HandlerArguments;

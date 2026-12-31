@@ -180,8 +180,8 @@ fn explicit_empty_extra_overrides_absence() {
     assert!(request.caller_headers().unwrap().unwrap().is_empty());
 }
 
-#[test]
-fn malformed_values_fail_at_header_construction() {
+#[tokio::test]
+async fn malformed_values_fail_at_header_construction() {
     use crate::operation::OperationError;
     use crate::prepared::body::headers::openai_headers;
     let mut request = ChatRequest::parse(br#"{"messages":[]}"#).unwrap();
@@ -197,8 +197,8 @@ fn malformed_values_fail_at_header_construction() {
     assert_eq!(name, "Cookie");
 }
 
-#[test]
-fn self_hosted_keeps_resolved_entries() {
+#[tokio::test]
+async fn self_hosted_keeps_resolved_entries() {
     use crate::prepared::body::headers::{HostedAuth, wire_headers};
     use betterlite_openai::request::HeaderEntries;
     let resolved = HeaderEntries::from([(String::from("x-trace"), String::from("resolved"))]);
