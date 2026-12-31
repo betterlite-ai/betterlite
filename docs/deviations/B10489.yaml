@@ -1,0 +1,12 @@
+task: B10489
+deviations:
+  - what: The JEV response log runs through the proxy's pass-through success job, so its logging object also carries passthrough_logging_payload with the systemone url and method POST.
+    why: _log_response calls the typesafe normalizer and dispatch_success_handlers by hand; betterlite reuses the one pass-through success path that already runs that normalizer, and the payload write is the first step of that path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L226-L253
+  - what: The upstream exchange handed to the typesafe normalizer has empty request and response headers.
+    why: The JEV log record keeps the status, url and parsed body only, and the typesafe normalizer reads no header.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/typesafe_passthrough_logging_handler.py#L59-L121
+  - what: A failure inside the queued normalizer or success handlers is logged by the logging worker instead of by the "JEV response logging failed" warning, and the warning carries the error's message instead of its class name.
+    why: The normalizer runs on the logging worker after observe returns, so only the build and queue failures reach observe; betterlite has no Python exception class name to print.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L180-L183
+kept_bugs: []
