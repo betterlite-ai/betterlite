@@ -27,12 +27,12 @@ where
     let config = otel_config(&shared.env).map_err(|source| CatalogError::Init {
         message: source.to_string(),
     })?;
-    let mut prepared = legacy::prepare(context, shared, config, Some(CALLBACK_NAME))?;
+    let mut prepared = legacy::prepare(context.inputs, shared, config, Some(CALLBACK_NAME))?;
     let options = prepared.options()?;
     let lifecycle = phoenix_lifecycle(prepared.otel, options, &shared.env);
     Ok(Arc::new(LegacyOtelLogger::new(
         Arc::new(lifecycle),
-        prepared.privacy,
+        context.privacy,
     )))
 }
 

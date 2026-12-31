@@ -29,12 +29,12 @@ where
         return Ok(logger);
     }
     let config = legacy_config(context.inputs, shared)?;
-    let mut prepared = legacy::prepare(context, shared, config, Some(CALLBACK_NAME))?;
+    let mut prepared = legacy::prepare(context.inputs, shared, config, Some(CALLBACK_NAME))?;
     let options = prepared.options()?;
     let lifecycle = weave_lifecycle(prepared.otel, options);
     Ok(Arc::new(LegacyOtelLogger::new(
         Arc::new(lifecycle),
-        prepared.privacy,
+        context.privacy,
     )))
 }
 

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_config::sections::logging_privacy::Settings;
 use chrono::{Offset as _, Utc};
 use opentelemetry::logs::LoggerProvider as _;
 
@@ -9,7 +10,6 @@ use super::env;
 use super::shared::SharedOtel;
 use super::{build_v2, legacy_config, maybe};
 use crate::callback_logger::CallbackLogger;
-use crate::logging_privacy::PrivacySource;
 use crate::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
 use crate::otel::legacy_lifecycle::lifecycle::{LegacyLifecycle, LegacyLifecycleOptions};
 use crate::otel::legacy_lifecycle::logger::LegacyOtelLogger;
@@ -30,21 +30,15 @@ pub struct Prepared<'shared> {
     pub(crate) otel: LegacyOtel,
     pub(crate) view: Arc<dyn CallbackSettingsView>,
     pub(crate) shared: &'shared SharedOtel,
-    pub(crate) privacy: Arc<dyn PrivacySource>,
 }
 
 // B3868's init, after the metric filter this config names has been validated (opentelemetry.py 395-415).
-pub fn prepare<'shared, 'inputs, Sources>(
-    sources: Sources,
+pub fn prepare<'shared>(
+    inputs: &CatalogInputs,
     shared: &'shared SharedOtel,
     config: OpenTelemetryConfig,
     callback_name: Option<&str>,
-) -> Result<Prepared<'shared>, CatalogError>
-where
-    CatalogSources<&'inputs CatalogInputs>: From<Sources>,
-{
-    let CatalogSources { inputs, privacy } =
-        CatalogSources::<&'inputs CatalogInputs>::from(sources);
+) -> Result<Prepared<'shared>, CatalogError> {
     let view: Arc<dyn CallbackSettingsView> = Arc::new(AttributeSettings::from_settings(
         &inputs.config.sections.otel_settings,
     ));
@@ -74,12 +68,7 @@ where
     let otel = init_legacy_otel(init, &environment).map_err(|source| CatalogError::Init {
         message: source.to_string(),
     })?;
-    Ok(Prepared {
-        otel,
-        view,
-        shared,
-        privacy,
-    })
+    Ok(Prepared { otel, view, shared })
 }
 
 // B3910 builds the config and the LegacyOtel itself; it gets the same filter and the same lifecycle.
@@ -99,12 +88,7 @@ pub fn complete(
     .map_err(|source| CatalogError::Init {
         message: source.to_string(),
     })?;
-    plain(Prepared {
-        otel,
-        view,
-        shared,
-        privacy: Arc::new(inputs.config.sections.logging_privacy),
-    })
+    plain(Prepared { otel, view, shared })
 }
 
 impl Prepared<'_> {
@@ -150,15 +134,21 @@ pub(crate) fn build(
         return build_v2(sources.inputs, runtime, in_memory);
     }
     let config = legacy_config(sources.inputs, shared);
-    plain(prepare(sources, shared, config, None)?)
+    let mut prepared = prepare(sources.inputs, shared, config, None)?;
+    let options = prepared.options()?;
+    let lifecycle = LegacyLifecycle::from_otel(prepared.otel, options);
+    Ok(Arc::new(LegacyOtelLogger::new(
+        Arc::new(lifecycle),
+        sources.privacy,
+    )))
 }
 
-// The plain legacy lifecycle: these arms add no dynamic hooks to the OpenTelemetry it wraps.
+// These arms already receive a payload filtered with live settings. Reapplying startup privacy would mask a later override.
 pub fn plain(mut prepared: Prepared<'_>) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
     let options = prepared.options()?;
     let lifecycle = LegacyLifecycle::from_otel(prepared.otel, options);
     Ok(Arc::new(LegacyOtelLogger::new(
         Arc::new(lifecycle),
-        prepared.privacy,
+        Arc::new(Settings::default()),
     )))
 }

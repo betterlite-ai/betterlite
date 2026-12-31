@@ -17,16 +17,20 @@ use tracing::Level;
 use tracing::subscriber::with_default;
 use tracing_subscriber::fmt::MakeWriter;
 
+use super::otel::legacy;
 use super::otel::shared::SharedOtel;
+use super::otel::tests::support::catalog_inputs;
 use super::{BaseLogger, CatalogError, CatalogInputs, LoggerCatalog};
 use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::resolver::LoggerResolver;
+use crate::otel::legacy_policy::config::OpenTelemetryConfig;
 use crate::otel::logger_runtime::LoggerRuntime;
 use crate::registry::error::RegistryError;
 use crate::registry::phases::{CallbackList, CallbackPhase};
 use crate::registry::{CallbackRegistry, Registration};
+use crate::sqs_logging::tests::support::{event, payload_with_messages};
 
 #[derive(Clone, Default)]
 struct Buffer(Arc<Mutex<Vec<u8>>>);
@@ -195,6 +199,22 @@ fn an_enterprise_factory_name_builds_a_base_logger(#[case] name: &str) {
         .expect("the name is available")
         .expect("the factory builds a logger");
     assert_eq!(logger.callback_name(), name);
+}
+
+#[test]
+fn bare_legacy_arms_follow_the_projected_payload() {
+    let source = catalog_inputs(
+        "litellm_settings:\n  turn_off_message_logging: true\n",
+        &[("OTEL_EXPORTER", "in_memory")],
+    );
+    let shared = SharedOtel::new(&source);
+    let config = OpenTelemetryConfig::from_env(&shared.env);
+    let prepared = legacy::prepare(&source, &shared, config, None).unwrap();
+    let logger = legacy::plain(prepared).unwrap();
+    let payload = payload_with_messages(r#"[{"role":"user","content":"restored prompt"}]"#);
+    logger.log_success_event(&event(payload)).unwrap();
+    let spans = shared.shared_exporter.get_finished_spans().unwrap();
+    assert!(format!("{:?}", spans[0].attributes).contains("restored prompt"));
 }
 
 #[test]
