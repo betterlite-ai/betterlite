@@ -6,7 +6,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_config::credentials::CredentialValue;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -396,6 +398,15 @@ async fn list_limit_reaches_openai(
     );
 }
 
+fn rotate_key(state: &ServerState, name: &str, key: &str) {
+    let mut item = state.shared.credentials.find_credential(name).unwrap();
+    item.credential_values.0.insert(
+        "api_key".to_owned(),
+        CredentialValue::from(JsonData::String(key.to_owned())),
+    );
+    state.shared.credentials.upsert_credentials(vec![item]);
+}
+
 #[tokio::test]
 async fn credential_supplies_file_query_and_destination() {
     let configured = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
@@ -404,7 +415,7 @@ async fn credential_supplies_file_query_and_destination() {
         "credential_list:
   - credential_name: files
     credential_info: {{}}
-    credential_values: {{api_key: sk-files, api_base: 'http://{}', extra_query: {{limit: 8}}}}",
+    credential_values: {{api_key: sk-stale, api_base: 'http://{}', extra_query: {{limit: 8}}}}",
         named.address
     );
     let state = server(configured.address, configured.address, &extra);
@@ -412,6 +423,7 @@ async fn credential_supplies_file_query_and_destination() {
         serde_json::from_str(r#"{"vector_store_id":"vs_a","litellm_credential_name":"files"}"#)
             .unwrap();
     let calls = router_calls(&state).unwrap();
+    rotate_key(&state, "files", "sk-files");
     returned(calls.call_types.call(LIST, args).await.unwrap());
     let sent = named.finish().unwrap();
     assert!(
@@ -453,10 +465,11 @@ async fn database_store_credential_overrides_the_deployment() {
         "credential_list:
   - credential_name: managed
     credential_info: {}
-    credential_values: {api_key: sk-managed}",
+    credential_values: {api_key: sk-original}",
     );
     let calls = router_calls(&state).unwrap();
     let registry = database_registry().await;
+    rotate_key(&state, "managed", "sk-managed");
     *state.shared.vector_stores.stores.write().unwrap() = Some(registry);
     let args =
         serde_json::from_str(r#"{"model":"vs-group","vector_store_id":"vs_a","file_id":"f"}"#)

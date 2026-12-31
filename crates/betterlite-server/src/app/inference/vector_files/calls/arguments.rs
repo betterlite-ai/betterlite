@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_file_create::TransportRequest;
 use betterlite_error::error::ErrorClass;
@@ -14,7 +13,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_path_to_error::Segment;
 
-use super::FileRoute;
+use super::{FileRoute, selected_credential};
+use crate::credentials::registry::CredentialRegistry;
 
 pub(crate) fn check_destination(args: &RequestMap) -> Result<(), GenericError> {
     for name in ["api_base", "base_url"] {
@@ -28,7 +28,7 @@ pub(crate) fn check_destination(args: &RequestMap) -> Result<(), GenericError> {
 pub(super) fn parse(
     route: FileRoute,
     args: &RequestMap,
-    credentials: &CredentialSnapshot,
+    credentials: &CredentialRegistry,
 ) -> Result<Arguments, GenericError> {
     let mut fields = args.clone();
     if let Some(value) = args
@@ -40,9 +40,9 @@ pub(super) fn parse(
                 "litellm_credential_name must be a string".to_owned(),
             ));
         };
-        if let Some(item) = credentials.find(name) {
-            for (key, field) in &item.credential_values {
-                fields.entry(key.clone()).or_insert_with(|| field.clone());
+        if let Some(values) = selected_credential(credentials, name) {
+            for (key, field) in values {
+                fields.entry(key).or_insert(field);
             }
         } else if !name.is_empty() {
             tracing::warn!(credential = %name, "unknown vector store credential");
@@ -70,7 +70,10 @@ fn bad_request(message: String) -> GenericError {
     )))
 }
 
-pub(super) fn bind<Args: DeserializeOwned>(fields: &JsonValue) -> Result<Args, GenericError> {
+pub(super) fn bind<Args>(fields: &JsonValue) -> Result<Args, GenericError>
+where
+    Args: DeserializeOwned,
+{
     serde_path_to_error::deserialize(fields).map_err(|error| {
         // A type mismatch can quote the offending value, so only expose the field name.
         let field = error.path().iter().find_map(|part| match part {

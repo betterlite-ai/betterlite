@@ -7,10 +7,11 @@ mod write;
 
 use std::sync::{Arc, Mutex};
 
-use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_core::api::vector_file_read::service::configs::FileConfigs;
 use betterlite_core::api::vector_file_read::service::{ReadCall, ReadSession, SdkDeps};
-use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
+use betterlite_core::api::vector_store_registry::store::{
+    VectorStoreCredentials, VectorStoreRegistry,
+};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
@@ -28,8 +29,9 @@ use uuid::Uuid;
 use self::arguments::{Arguments, Collection, Item, bind};
 use self::provider::{Clients, SharedLog, Source};
 use self::write::Change;
+use crate::credentials::registry::CredentialRegistry;
+use crate::key_persistence::json::decision_from;
 use crate::state::ServerState;
-use crate::state::request_setup::snapshot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, IntoStaticStr, VariantArray)]
 pub enum FileRoute {
@@ -52,7 +54,7 @@ pub struct VectorFileCalls {
     configs: FileConfigs,
     redactor: Arc<Redactor>,
     stores: Arc<VectorStores>,
-    credentials: Arc<CredentialSnapshot>,
+    credentials: Arc<CredentialRegistry>,
     timeout: f64,
     next_id: fn() -> Uuid,
 }
@@ -81,7 +83,7 @@ impl VectorFileCalls {
             },
             redactor: Arc::clone(&state.redactor),
             stores: Arc::clone(&state.shared.vector_stores),
-            credentials: Arc::new(snapshot(&sections.credential_list.credentials)),
+            credentials: Arc::clone(&state.shared.credentials),
             timeout: sections.routing_timeouts.global.seconds,
             next_id: state.executor.next_id,
         }
@@ -123,7 +125,7 @@ impl VectorFileCalls {
         logging: Option<&LoggingHandle>,
     ) -> Result<Json, GenericError> {
         let input = arguments::parse(route_type, args, &self.credentials)?;
-        let registry = self.registry(&input.vector_store_id);
+        let registry = self.registry();
         let local;
         let state = if let Some(handle) = logging {
             handle.state.as_ref()
@@ -153,14 +155,36 @@ impl VectorFileCalls {
         result
     }
 
-    fn registry(&self, store_id: &str) -> VectorStoreRegistry {
+    fn registry(&self) -> VectorStoreRegistry {
         let mut registry = self.stores.store_snapshot().unwrap_or_default();
-        // Database sync supplies store rows. The credential list supplies the values for their names.
-        if registry.credentials_for_vector_store(store_id).is_empty() {
-            registry.credentials = Arc::<CredentialSnapshot>::clone(&self.credentials);
-        }
+        registry.credentials = Arc::new(StoreCredentials {
+            live: Arc::clone(&self.credentials),
+            fallback: registry.credentials,
+        });
         registry
     }
+}
+
+struct StoreCredentials {
+    live: Arc<CredentialRegistry>,
+    fallback: Arc<dyn VectorStoreCredentials>,
+}
+
+impl VectorStoreCredentials for StoreCredentials {
+    fn credential_values(&self, name: &str) -> RequestMap {
+        selected_credential(&self.live, name)
+            .unwrap_or_else(|| self.fallback.credential_values(name))
+    }
+}
+
+fn selected_credential(registry: &CredentialRegistry, name: &str) -> Option<RequestMap> {
+    let item = registry.find_credential(name)?;
+    let fields = item
+        .credential_values
+        .0
+        .into_iter()
+        .map(|(key, value)| (key, decision_from(&value.expose_json())));
+    Some(fields.collect())
 }
 
 pub(super) fn text<'args>(args: &'args RequestMap, key: &str) -> Option<&'args str> {
