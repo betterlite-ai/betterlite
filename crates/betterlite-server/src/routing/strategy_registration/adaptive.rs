@@ -54,12 +54,11 @@ where
     let mut declared = declarations(&loaded)?;
     let mut failures = BTreeMap::new();
     let mut occupied = BTreeSet::new();
-    let strategies = rows
+    // Dedicated routers claim their slots before complexity placements, regardless of catalog order.
+    let (dedicated, rest): (Vec<_>, Vec<_>) = rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| strategy_model(row).is_some());
-    // Dedicated routers claim their slots before complexity placements, regardless of catalog order.
-    let (dedicated, rest): (Vec<_>, Vec<_>) = strategies
+        .filter(|(_, row)| strategy_model(row).is_some())
         .zip(&mut declared.markers)
         .partition(|(_, entry)| matches!(entry.marker, Marker::Adaptive(_)));
     for ((index, _), marker) in dedicated.into_iter().chain(rest) {
@@ -69,7 +68,9 @@ where
         let result = deferred.resolve(index, &mut marker.marker, &settings, &mut declared.facts);
         if let Err(error) = result {
             failures.insert(index, error);
-        } else if matches!(marker.marker, Marker::Adaptive(Some(_))) {
+            continue;
+        }
+        if matches!(marker.marker, Marker::Adaptive(Some(_))) {
             occupied.insert(&marker.key);
         }
     }

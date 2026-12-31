@@ -32,11 +32,20 @@ use crate::state::ServerState;
 
 // the one router's strategy registries; the state is weak because Shared holds this registration
 pub struct LiveStrategies {
-    pub registration: StrategyRegistration<RouterRouteEmbedder>,
+    pub(crate) registration: StrategyRegistration<RouterRouteEmbedder>,
     state: Weak<ServerState>,
     runtime: Handle,
     tasks: TaskTracker,
     persistence: Persistence,
+}
+
+#[must_use]
+pub fn strategy_snapshot(state: &ServerState) -> Option<Arc<Registries<RouterRouteEmbedder>>> {
+    state
+        .shared
+        .strategies
+        .get()
+        .map(|live| live.registration.published.load_full())
 }
 
 fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategies {

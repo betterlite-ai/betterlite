@@ -85,14 +85,13 @@ impl LiveStrategies {
                 .work
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if matches!(*work, Work::Again) {
-                *work = Work::Running;
-                if let Err(error) = result {
-                    tracing::warn!(%error, "could not load the previous adaptive catalog");
-                }
-            } else {
+            if !matches!(*work, Work::Again) {
                 *work = Work::Idle;
                 return result;
+            }
+            *work = Work::Running;
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not load the previous adaptive catalog");
             }
         }
     }
@@ -176,12 +175,9 @@ impl Persistence {
                 active.remove(key);
                 return true;
             }
-            if let Some(service) = binding.service.take() {
-                retired.push(service);
-            }
+            retired.extend(binding.service.take());
             false
         });
-        drop(entries);
         retired
     }
 }

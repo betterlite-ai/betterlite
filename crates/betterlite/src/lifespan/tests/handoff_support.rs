@@ -270,11 +270,9 @@ async fn handoff_shares_strategies() {
         .add_rows(vec![row])
         .await
         .unwrap();
-    let live = state.shared.strategies.get().unwrap();
     assert!(
-        live.registration
-            .published
-            .load()
+        strategy_registration::strategy_snapshot(&state)
+            .unwrap()
             .adaptive
             .entries
             .contains_key("late")

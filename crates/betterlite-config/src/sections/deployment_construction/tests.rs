@@ -100,7 +100,7 @@ fn mirrored_tier_precision() {
         tier.range,
         Some(vec![
             Decimal::ZERO,
-            Decimal::from(9_007_199_254_740_993_i64)
+            Decimal::from(0x0020_0000_0000_0001_i64)
         ])
     );
 }

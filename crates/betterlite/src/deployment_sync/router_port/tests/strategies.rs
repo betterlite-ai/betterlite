@@ -19,7 +19,7 @@ use betterlite_router::strategy_registration::declarations::{Marker, declaration
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_server::routing::strategy_registration::catalog::{CatalogError, catalog_config};
-use betterlite_server::routing::strategy_registration::start;
+use betterlite_server::routing::strategy_registration::{start, strategy_snapshot};
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::shared_state::shared_from_process;
 use betterlite_server::state::ServerState;
@@ -167,15 +167,7 @@ async fn installed_with(rows: Vec<JsonObject>) -> (Arc<ServerState>, HandleRoute
 }
 
 fn snapshots(state: &ServerState) -> Vec<Vec<StateSnapshot>> {
-    state
-        .shared
-        .strategies
-        .get()
-        .unwrap()
-        .registration
-        .published
-        .load()
-        .adaptive_snapshots()
+    strategy_snapshot(state).unwrap().adaptive_snapshots()
 }
 
 #[test]
@@ -355,8 +347,7 @@ async fn literal_dimension_matchers() {
         .unwrap(),
     );
     assert!(port.upsert_deployment(entry));
-    let live = state.shared.strategies.get().unwrap();
-    let registered = live.registration.published.load_full();
+    let registered = strategy_snapshot(&state).unwrap();
     let scoring = &registered.complexity.entries["tiers"][0].strategy.scoring;
     assert_eq!(scoring.code_keywords, ["os.environ/HOME"]);
     assert_eq!(scoring.custom_dimensions.len(), 1);
@@ -499,14 +490,10 @@ async fn adaptive_add_delete_and_reuse() {
     assert_eq!(added[0].len(), 1);
     assert_eq!(added[0][0].router_name, "bandit");
     assert_eq!(added[0][0].available_models, ["small", "middle"]);
-    let live = state.shared.strategies.get().unwrap();
-    let published = live.registration.published.load_full();
+    let published = strategy_snapshot(&state).unwrap();
     assert!(port.upsert_deployment(deployment("bandit", "regular")));
     port.delete_deployment("regular");
-    assert!(Arc::ptr_eq(
-        &published,
-        &live.registration.published.load_full()
-    ));
+    assert!(Arc::ptr_eq(&published, &strategy_snapshot(&state).unwrap()));
     assert_eq!(snapshots(&state), added);
     port.delete_deployment("db");
     assert!(snapshots(&state).is_empty());
@@ -544,8 +531,7 @@ async fn placement_uses_catalog_prices() {
 async fn complexity_placement(#[case] enabled: bool) {
     let (state, port) = installed().await;
     assert!(port.upsert_deployment(tiered(enabled)));
-    let live = state.shared.strategies.get().unwrap();
-    let added = live.registration.published.load_full();
+    let added = strategy_snapshot(&state).unwrap();
     assert_eq!(added.complexity.entries["tiers"].len(), 1);
     let all = added.adaptive_snapshots();
     assert_eq!(all.len(), usize::from(enabled));
@@ -556,9 +542,8 @@ async fn complexity_placement(#[case] enabled: bool) {
     port.delete_deployment("complex");
     assert!(snapshots(&state).is_empty());
     assert!(
-        live.registration
-            .published
-            .load()
+        strategy_snapshot(&state)
+            .unwrap()
             .complexity
             .entries
             .is_empty()
@@ -574,15 +559,14 @@ async fn only_changed_routers_rebuild() {
     let initial = snapshots(&state);
     let posterior = BanditCell::new(12.0_f64, 5.0_f64).unwrap();
     let learned = snapshot_cells([(RequestType::General, "small", &posterior)]);
-    let live = state.shared.strategies.get().unwrap();
-    let registered = live.registration.published.load_full();
+    let registered = strategy_snapshot(&state).unwrap();
     registered.adaptive.entries["first"][0]
         .strategy
         .adopt_cells(&learned);
     assert!(!port.upsert_deployment(first.clone()));
     assert!(Arc::ptr_eq(
         &registered,
-        &live.registration.published.load_full()
+        &strategy_snapshot(&state).unwrap()
     ));
     assert!(port.upsert_deployment(adaptive("second", "next")));
     let both = snapshots(&state);
@@ -610,8 +594,7 @@ async fn replacement_uses_the_old_tags() {
     assert!(port.upsert_deployment(sibling));
     assert_eq!(snapshots(&state)[0].len(), 2);
     assert!(port.upsert_deployment(deployment("regular", "db")));
-    let live = state.shared.strategies.get().unwrap();
-    let held = live.registration.published.load_full();
+    let held = strategy_snapshot(&state).unwrap();
     let remaining = &held.adaptive.entries["shared"];
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].tags, ["west", "blue"]);
@@ -643,8 +626,7 @@ async fn release_drains_semantic_tasks() {
     )
     .unwrap();
     assert!(port.upsert_deployment(semantic));
-    let live = state.shared.strategies.get().unwrap();
-    let published = live.registration.published.load_full();
+    let published = strategy_snapshot(&state).unwrap();
     let tracker = &published.semantic.entries["routes"][0].strategy.tasks;
     assert!(!tracker.is_closed());
     let quality = serde_json::from_str(
@@ -657,14 +639,13 @@ async fn release_drains_semantic_tasks() {
     timeout(Duration::from_secs(2), tracker.wait())
         .await
         .unwrap();
-    let replaced = live.registration.published.load_full();
+    let replaced = strategy_snapshot(&state).unwrap();
     assert!(replaced.semantic.entries.is_empty());
     assert_eq!(replaced.quality.entries["routes"].len(), 1);
     port.delete_deployment("sem");
     assert!(
-        live.registration
-            .published
-            .load()
+        strategy_snapshot(&state)
+            .unwrap()
             .quality
             .entries
             .is_empty()
