@@ -9,7 +9,7 @@ use betterlite_router::latency_observations::event::{Channel, RequestChannels, S
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router_ports::completion_ports::routing::RoutingAdapter;
 use betterlite_sdk::router_completion::ports::Routing as _;
-use betterlite_sdk::router_completion::types::Selection;
+use betterlite_sdk::router_completion::types::{Deployment, Selection};
 use rust_decimal::Decimal;
 
 use crate::app::inference::router_completion::tests::{
@@ -33,14 +33,24 @@ fn apply(state: &Arc<ServerState>, strategy: &str) {
         .unwrap_or_else(PoisonError::into_inner) = Arc::new(applied);
 }
 
-async fn picked(adapter: &RoutingAdapter) -> String {
-    let request = chat_request();
-    let selection = Selection("chat", &Json::Null, None, &request, None, None);
-    let deployment = adapter.select(&selection).await.unwrap();
+fn id_of(deployment: &Deployment) -> String {
     let Some(Json::Text(id)) = deployment.model_info.get("id") else {
         panic!("the picked deployment carries no id");
     };
     id.clone()
+}
+
+async fn picked(adapter: &RoutingAdapter) -> String {
+    let request = chat_request();
+    let selection = Selection("chat", &Json::Null, None, &request, None, None);
+    id_of(&adapter.select(&selection).await.unwrap())
+}
+
+// the synchronous path reads the services through SyncRouteServices
+async fn picked_sync(adapter: &RoutingAdapter) -> String {
+    let request = chat_request();
+    let selection = Selection("chat", &Json::Null, None, &request, None, None);
+    id_of(&adapter.select_sync(&selection).await.unwrap())
 }
 
 fn seed(adapter: &RoutingAdapter, deployment_id: &str, seconds: i64) {
@@ -74,7 +84,7 @@ async fn strategy_switch_builds_the_latency_service_once_and_picks_the_faster_de
     seed(&adapter, "dep-one", 10_i64);
     seed(&adapter, "dep-two", 1_i64);
     assert_eq!(picked(&adapter).await, "dep-two");
-    assert_eq!(picked(&adapter).await, "dep-two");
+    assert_eq!(picked_sync(&adapter).await, "dep-two");
     let read = adapter.config.services.latency().unwrap();
     assert!(Arc::ptr_eq(&built, &read));
 }
