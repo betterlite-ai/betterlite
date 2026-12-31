@@ -1,0 +1,22 @@
+name: bedrock-comprehend-stream-member
+# A stream member is refused with 400 even when it is false, since only the key's presence counts.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  AWS_REGION_NAME: us-east-1
+request:
+  method: POST
+  path: /comprehendmedical/InferICD10CM
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    Text: streamed text
+    stream: false
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
