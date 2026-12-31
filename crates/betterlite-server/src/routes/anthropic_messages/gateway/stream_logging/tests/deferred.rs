@@ -101,16 +101,23 @@ async fn stream_deferred_success_at_eof(#[case] guarded: bool) {
     }
 }
 
+#[rstest]
+#[case::post_call(true)]
+#[case::immediate(false)]
 #[tokio::test]
-async fn stream_deferred_disconnect_bills_immediately() {
+async fn stream_deferred_disconnect_bills_immediately(#[case] guarded: bool) {
     let mut fixture = fixture();
     let dispatch = Arc::new(gateway(&fixture.server));
-    let (runtime, seen) = streaming(&mut fixture, true, dispatch);
+    let (runtime, seen) = streaming(&mut fixture, guarded, dispatch);
     let response = native(&fixture).await;
+    let stashes = &fixture.server.shared.proxy_logging.dynamic_stashes;
+    let _slot = stashes.claim(Some(CALL_ID));
+    assert!(!stashes.is_empty());
     assert_eq!(runtime.messages_worker.stats().accepted, 0);
     drop(response);
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
     drain_tasks(&fixture.server).await;
+    assert!(stashes.is_empty());
     runtime.stop_workers().await;
     assert_eq!(runtime.worker.stats().accepted, 0);
     let rows = seen.logged();
