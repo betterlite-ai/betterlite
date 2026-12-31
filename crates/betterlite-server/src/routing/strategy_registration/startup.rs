@@ -37,26 +37,26 @@ where
         return Ok(Rejected::new());
     }
     let current = registration.published.load_full();
-    let failures = match prepare(models, &current.adaptive) {
+    match prepare(models, &current.adaptive) {
         Ok(prepared) if prepared.failures.is_empty() => {
-            return register_configured(registration, &prepared.declared, catalog);
+            register_configured(registration, &prepared.declared, catalog)
         }
-        Ok(prepared) => prepared.failures,
-        Err(error) => match failed_index(&error) {
-            Some(index) => BTreeMap::from([(index, error)]),
-            None => return Err(error),
-        },
-    };
-    rejected_rows(
-        failures
-            .into_iter()
-            .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
-            .collect(),
-    )
+        Ok(prepared) => rejected_rows(
+            prepared
+                .failures
+                .into_iter()
+                .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
+                .collect(),
+        ),
+        Err(error) => {
+            let row = failed_config_row(models, &error);
+            Ok(Rejected::from([rejected_row(row, error)?]))
+        }
+    }
 }
 
 // Section conversion runs after the loader checks for unsupported paths.
-fn failed_index(error: &CatalogError) -> Option<usize> {
+fn failed_config_row<'row>(models: &'row [DeploymentSpec], error: &CatalogError) -> Row<'row> {
     let CatalogError::Config(
         ConfigError::InvalidScalar { path, .. }
         | ConfigError::InvalidFloat { path, .. }
@@ -66,8 +66,9 @@ fn failed_index(error: &CatalogError) -> Option<usize> {
     else {
         return None;
     };
-    let (index, _) = path.strip_prefix("model_list.")?.split_once('.')?;
-    index.parse().ok()
+    let (row, _) = path.strip_prefix("model_list.")?.split_once('.')?;
+    let index = row.parse::<usize>().ok()?;
+    models.get(index).map(|spec| (index, spec))
 }
 
 fn register_configured<E>(
@@ -169,18 +170,20 @@ fn rejected_rows(failures: Vec<Failure<'_>>) -> Result<Rejected, CatalogError> {
     let relevant = if other.is_empty() { quality } else { other };
     relevant
         .into_iter()
-        .map(|(row, error)| {
-            let Some((index, id)) = row
-                .filter(|(_, spec)| {
-                    spec.model_info.get("db_model") == Some(&Json::Bool(true))
-                        && strategy_model(spec).is_some()
-                })
-                .and_then(|(index, spec)| spec.id().map(|id| (index, id)))
-            else {
-                return Err(error);
-            };
-            tracing::warn!(%error, id, "dropping invalid database router");
-            Ok((index, id.to_owned()))
-        })
+        .map(|(row, error)| rejected_row(row, error))
         .collect()
+}
+
+fn rejected_row(row: Row<'_>, error: CatalogError) -> Result<(usize, String), CatalogError> {
+    let Some((index, id)) = row
+        .filter(|(_, spec)| {
+            spec.model_info.get("db_model") == Some(&Json::Bool(true))
+                && strategy_model(spec).is_some()
+        })
+        .and_then(|(index, spec)| spec.id().map(|id| (index, id)))
+    else {
+        return Err(error);
+    };
+    tracing::warn!(%error, id, "dropping invalid database router");
+    Ok((index, id.to_owned()))
 }

@@ -66,12 +66,13 @@ pub async fn load_applied_cells<S>(service: &AdaptivePersistence<S>) -> Vec<Snap
 where
     S: AdaptiveStore,
 {
-    let Some((applied, _)) = read_cells(service).await else {
-        return Vec::new();
-    };
-    let snapshot = snapshot_from_map(&applied);
-    replace_cells(service, applied);
-    snapshot
+    read_cells(service)
+        .await
+        .map_or_else(Vec::new, |(applied, _)| {
+            let snapshot = snapshot_from_map(&applied);
+            replace_cells(service, applied);
+            snapshot
+        })
 }
 
 async fn read_cells<S>(service: &AdaptivePersistence<S>) -> Option<(Cells, usize)>
@@ -151,10 +152,7 @@ pub fn cells_snapshot<S>(service: &AdaptivePersistence<S>) -> Vec<SnapshotCell>
 where
     S: AdaptiveStore,
 {
-    let cells = service.cells.read().unwrap_or_else(PoisonError::into_inner);
-    let snapshot = snapshot_from_map(&cells);
-    drop(cells);
-    snapshot
+    snapshot_from_map(&service.cells.read().unwrap_or_else(PoisonError::into_inner))
 }
 
 fn snapshot_from_map(cells: &Cells) -> Vec<SnapshotCell> {
