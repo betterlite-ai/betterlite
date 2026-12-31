@@ -96,7 +96,14 @@ impl RequestLog {
         let Some(chat) = self.take_bridged() else {
             return false;
         };
-        self.exit.log_full_reply(&self.state, chat);
+        let parked = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .park_assembled(chat.result.response().clone(), Some(false));
+        if !parked {
+            self.exit.log_full_reply(&self.state, chat);
+        }
         true
     }
 
