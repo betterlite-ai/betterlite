@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use crate::api::video_router_calls::calls::VideoRouterCalls;
 use crate::api::video_router_calls::route::{VideoRoute, VideoRouteView};
+use crate::api::video_router_calls::tests::users::{DOCUMENT, UserPorts, assert_refused, refusing};
 use crate::api::video_router_calls::types::VideoCallKind;
 use crate::operation::video_create_character::Routing;
 use async_trait::async_trait;
@@ -15,6 +16,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::videos::VideoOptions;
+use rstest::rstest;
 use uuid::Uuid;
 
 use crate::api::video_router_calls::calls::VideoRouterError;
@@ -51,6 +53,7 @@ fn no_router_or_user_model() {
         user_model: None,
         direct: Arc::new(Unused),
         routing: None,
+        users: Arc::new(UserPorts::default()),
     };
     let error = block_on(super::execute(request, &context).boxed()).unwrap_err();
     let DispatchError::Rejected {
@@ -133,7 +136,65 @@ fn private_request() -> VideoCreateCharacterRequest {
             view: Arc::new(Private),
             calls: Arc::new(Private),
         }),
+        users: Arc::new(UserPorts::default()),
     }
+}
+
+// seeds a stale specific_deployment flag so the tests see the user router branch clear it
+fn user_request(users: &Arc<UserPorts>) -> VideoCreateCharacterRequest {
+    let mut request = private_request();
+    request.admin = true;
+    request.args.specific_deployment = true;
+    let fields = &mut request.args.fields;
+    fields.insert("prompt".to_owned(), JsonValue::from("change"));
+    let document = serde_json::from_str::<JsonValue>(DOCUMENT).unwrap();
+    fields.insert("user_config".to_owned(), document);
+    request.users = Arc::<UserPorts>::clone(users);
+    request
+}
+
+fn call_context() -> CallContext<'static> {
+    CallContext::start(CallInputs {
+        now: || SystemTime::UNIX_EPOCH,
+        id: Uuid::nil,
+        deadline: None,
+        privacy: false,
+    })
+}
+
+#[tokio::test]
+async fn user_config_runs_create_character_on_the_user_router() {
+    let users = Arc::new(UserPorts::default());
+    let reply = super::execute(user_request(&users), &call_context())
+        .await
+        .unwrap();
+    assert_eq!(reply, VideoReply::Json(JsonValue::from("user")));
+    users.assert_ran("avideo_create_character", "team-model");
+}
+
+#[rstest]
+#[tokio::test]
+async fn user_config_refusal_answers_create_character_with_its_status(
+    #[values("invalid", "build")] kind: &str,
+) {
+    let users = refusing(kind);
+    let failure = super::execute(user_request(&users), &call_context())
+        .await
+        .unwrap_err();
+    assert_refused(failure, kind, &users);
+}
+
+#[tokio::test]
+async fn user_config_on_a_route_without_a_character_call_is_not_found() {
+    let users = Arc::new(UserPorts::default());
+    let plan = VideoRoute::UserConfig {
+        model: "team-model".to_owned(),
+    };
+    let error = super::dispatch(user_request(&users), plan, VideoCallKind::List)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, VideoRouterError::NotFound(_)));
+    assert!(users.calls.lock().unwrap().is_empty());
 }
 
 #[test]

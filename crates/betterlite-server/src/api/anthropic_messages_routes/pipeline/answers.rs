@@ -19,11 +19,14 @@ use crate::api::anthropic_messages_routes::hooks::{HookError, SuccessfulCall};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::response_tail;
+use crate::app::inference::stream_generator::native::NativeLog;
 use crate::app::inference::success_logging::FullReply;
+use crate::app::inference::success_logging::deferred::StreamSuccess;
 use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::custom_headers::custom_headers;
 use crate::first_byte_sse::ProducedResponse;
 use crate::messages_first_chunk::answer::first_chunk_answer;
+use crate::pre_call::route_type::RouteType;
 use crate::shared_stream::call::{SharedCall, SharedSource};
 
 pub(super) async fn stream_answer(
@@ -74,7 +77,7 @@ async fn open_stream(
     pipeline: Arc<MessagesPipeline>,
     key: MessagesKey,
     stream: StreamAnswer,
-    parts: Parts,
+    mut parts: Parts,
 ) -> ProducedResponse {
     let StreamAnswer {
         mut inputs,
@@ -87,6 +90,14 @@ async fn open_stream(
             JsonValue::String(model.to_owned()),
         );
     }
+    // The generator has the server ports, while only the pipeline knows the request's logging object.
+    parts.extensions.insert(NativeLog {
+        route_type: RouteType::AnthropicMessages,
+        success: Arc::new(StreamSuccess {
+            state: inputs.logging,
+            exit: pipeline.success.clone(),
+        }),
+    });
     let call = SharedCall {
         source,
         key: key.auth,
