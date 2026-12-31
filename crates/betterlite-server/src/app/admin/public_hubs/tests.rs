@@ -12,18 +12,23 @@ use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use crate::routes::tests::{router, state_for};
+use crate::routes::tests::{ReplicaPair, router, state_for, state_over};
 use crate::state::ServerState;
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 
 const MASTER: &str = "Bearer sk-master";
 const MODEL_LIST: &str = "model_list:\n  - model_name: gpt\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-test\nlitellm_settings:\n  public_model_groups: [gpt]\n";
+
+// SIDE is the fixture side, so the rows match on the writer and the replica
+const SEED: &str = r#"INSERT INTO "LiteLLM_ClaudeCodePluginTable" ("id", "name", "description", "enabled") VALUES ('plugin-on', 'hub-skill', 'SIDE', TRUE), ('plugin-off', 'hidden-skill', 'SIDE', FALSE);
+INSERT INTO "LiteLLM_HealthCheckTable" ("health_check_id", "model_name", "status", "response_time_ms", "updated_at") VALUES ('check-1', 'gpt', 'healthy', 12.5, CURRENT_TIMESTAMP);"#;
 
 #[derive(Default)]
 struct CountingAuth(AtomicUsize);
@@ -41,6 +46,10 @@ impl CustomAuth for CountingAuth {
 }
 
 fn state(settings: &str) -> Arc<ServerState> {
+    state_for(&loaded(settings))
+}
+
+fn loaded(settings: &str) -> Config {
     let environment = BTreeMap::from([
         (
             String::from("LITELLM_LOCAL_BLOG_POSTS"),
@@ -51,14 +60,13 @@ fn state(settings: &str) -> Arc<ServerState> {
             String::from("true"),
         ),
     ]);
-    let config = ConfigLoader {
+    ConfigLoader {
         lookup: environment,
     }
     .load(&format!(
         "general_settings:\n  master_key: sk-master\n{settings}"
     ))
-    .unwrap();
-    state_for(&config)
+    .unwrap()
 }
 
 fn application(server: &Arc<ServerState>) -> Router {
@@ -267,6 +275,27 @@ async fn useful_links_after_save() {
     let (_, body) = send(&app, Method::GET, "/public/model_hub/info", None).await;
     assert!(body.contains(r#""Wiki":{"#), "{body}");
     assert!(body.contains(r#""Docs":"https://new""#), "{body}");
+}
+
+#[tokio::test]
+async fn hubs_read_the_shared_database() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(SEED).await;
+    let server = state_over(&loaded(MODEL_LIST), Some(pair.stores.clone()));
+    server
+        .shared
+        .router
+        .install_from_config(&server.config, false, RouterConstruction::default())
+        .unwrap();
+    let app = application(&server);
+    let (skills, listed) = send(&app, Method::GET, "/public/skill_hub", None).await;
+    assert_eq!(skills, StatusCode::OK, "{listed}");
+    assert!(listed.contains(r#""name":"hub-skill""#), "{listed}");
+    assert!(!listed.contains("hidden-skill"), "{listed}");
+    let (hub, rows) = send(&app, Method::GET, "/public/model_hub", None).await;
+    assert_eq!(hub, StatusCode::OK, "{rows}");
+    assert!(rows.contains(r#""health_status":"healthy""#), "{rows}");
+    pair.close().await;
 }
 
 #[tokio::test]
