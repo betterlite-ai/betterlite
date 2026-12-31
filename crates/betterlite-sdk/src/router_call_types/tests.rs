@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod logging_handle;
+
 use super::ports::{Answer, Executor};
 use super::{
     Assistants, CallRoute, Container, EmbeddingFactory, Engine, Moderation, Responses,
@@ -513,16 +515,13 @@ async fn passthrough_hands_client_to_hop() {
 async fn vector_preserves_request_provider() {
     let fake = Arc::new(Fake::default());
     let router = table(&fake);
-    let input = serde_json::from_str(r#"{"custom_llm_provider":"existing"}"#).unwrap();
-    let answer = router
-        .call_with(
-            RouterCallType::AvectorStoreList,
-            input,
-            Some(String::from("argument")),
-            None,
-        )
-        .await
-        .unwrap();
+    let request = GenericRequest {
+        call_type: String::from("avector_store_list"),
+        args: serde_json::from_str(r#"{"custom_llm_provider":"existing"}"#).unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let answer = router.call_with(request).await.unwrap();
     let GenericOutcome::Json(Json::Object(args)) = answer else {
         panic!("missing direct answer")
     };

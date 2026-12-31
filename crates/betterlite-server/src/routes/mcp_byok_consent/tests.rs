@@ -98,7 +98,7 @@ fn app(
     authenticator: Option<Arc<dyn KeyAuthenticator>>,
 ) -> Router {
     router_with(Arc::new(ConsentState {
-        codes,
+        codes: Arc::new(codes),
         master_key: master_key.map(SecretString::from),
         authenticator,
     }))
@@ -320,7 +320,7 @@ async fn a_signed_in_form_redirects_to_the_callback_with_code_and_state() {
 #[tokio::test]
 async fn the_stored_code_belongs_to_the_cookie_user() {
     let consent = Arc::new(ConsentState {
-        codes: AuthCodeStore::new(),
+        codes: Arc::new(AuthCodeStore::new()),
         master_key: Some(SecretString::from(MASTER_KEY)),
         authenticator: Some(keyring(true)),
     });
