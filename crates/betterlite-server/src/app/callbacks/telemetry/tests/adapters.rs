@@ -1,12 +1,17 @@
-use super::super::management_transport;
 use super::super::rejection::Failures;
+use super::super::{auth, management_transport};
 use super::super::{auth::RequestState, published::Published};
 use super::super::{request::mount, start};
 use super::{REMOTE, TRACE};
+use crate::app::callbacks::auth_failure;
 use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
 use crate::app::inference::chat_stream::tests::logging_state;
+use crate::auth::failures::stage_failure_response;
+use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
+use crate::virtual_key_auth::authorize;
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use axum::{body::Body, http::Request, response::IntoResponse as _};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
@@ -17,12 +22,14 @@ use betterlite_logging::otel::plumbing::context::context_slots::AnchoredSpan;
 use betterlite_logging::otel::proxy_runtime::slot::{
     anchor_request_root, enter_request_slot, request_slot_scope,
 };
+use betterlite_logging::otel::service::post_call::FAILED_REQUEST_SPAN_NAME;
 use betterlite_logging::otel::v2_callback::registry::V2Registry;
 use betterlite_models::model_registration::JsonObject;
 use futures_util::FutureExt as _;
 use opentelemetry::context::FutureExt as _;
 use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry::{Context, KeyValue, trace::Tracer as _};
+use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::future::pending;
 use std::sync::Arc;
@@ -62,32 +69,13 @@ enum ManagementMode {
 async fn management_legacy_only(#[case] failed: bool, #[case] mode: ManagementMode) {
     let v2 = matches!(mode, ManagementMode::V2);
     let explicit = !matches!(mode, ManagementMode::Ambient);
-    let environment = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
-    let config = ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load("litellm_settings:\n  callbacks: [otel]")
-    .unwrap();
-    let state = state_in(&config, environment);
-    let sink = InMemorySpanExporter::default();
-    let provider = SdkTracerProvider::builder()
-        .with_simple_exporter(sink.clone())
-        .build();
-    let mut adapter = management_transport(
-        &config,
-        &state.shared.environment,
-        &state.shared.client.policy,
-        false,
-    )
-    .unwrap()
-    .unwrap();
-    let transport = Arc::get_mut(&mut adapter).unwrap();
-    let lifecycle = Arc::get_mut(&mut transport.lifecycle).unwrap();
-    lifecycle.tracer = provider.tracer("test");
+    let (state, sink, _provider) = recording_legacy();
+    let transport = state.callback_loggers.management.as_deref().unwrap();
+    let lifecycle = &transport.lifecycle;
     let now = Utc::now();
     let parent = start_proxy_request_span(&lifecycle.tracer, SpanTime::DateTime(now), 0, None);
     let deps = ManagementSpanDeps {
-        transport: Some(&*transport),
+        transport: Some(transport),
         otel_v2_enabled: v2,
         body_settings: &Settings::default(),
         limits: &ApiLimits::default(),
@@ -448,4 +436,79 @@ async fn delayed_stream_success() {
     assert_eq!(bytes, "data: [DONE]\n\n");
     release.send(()).unwrap();
     job.await.unwrap().await.unwrap();
+}
+
+fn recording_legacy() -> (Arc<ServerState>, InMemorySpanExporter, SdkTracerProvider) {
+    let environment = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("litellm_settings:\n  callbacks: [otel]")
+    .unwrap();
+    let mut state = state_in(&config, environment);
+    let sink = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(sink.clone())
+        .build();
+    let mut adapter = management_transport(
+        &config,
+        &state.shared.environment,
+        &state.shared.client.policy,
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    let transport = Arc::get_mut(&mut adapter).unwrap();
+    let lifecycle = Arc::get_mut(&mut transport.lifecycle).unwrap();
+    lifecycle.tracer = provider.tracer("test");
+    let gateway = Arc::get_mut(&mut state).unwrap();
+    gateway.callback_loggers.management = Some(adapter);
+    auth::install(&mut gateway.virtual_key_auth, &gateway.callback_loggers);
+    (state, sink, provider)
+}
+
+#[tokio::test]
+async fn legacy_missing_key() {
+    let (state, sink, _provider) = recording_legacy();
+    auth_failure::install(&state);
+    start(&state);
+    let request = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .extension(Arc::clone(&state))
+        .body(Body::from(r#"{"model":"tracing-chat","messages":[]}"#))
+        .unwrap();
+    let response = mount(request, |incoming| async move {
+        let master = Some(SecretString::from("sk-master".to_owned()));
+        let denied = Box::pin(authorize(state, master, incoming, stage_failure_response))
+            .await
+            .unwrap_err();
+        *denied.response
+    })
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    // The failure lifecycle finishes the legacy root before the body is dropped.
+    let spans = sink.get_finished_spans().unwrap();
+    let [failed, server] = spans.as_slice() else {
+        panic!("expected the failure child and its legacy parent")
+    };
+    assert_eq!(failed.name, FAILED_REQUEST_SPAN_NAME);
+    assert_eq!(failed.parent_span_id, server.span_context.span_id());
+    assert_eq!(server.status, Status::error(""));
+    let classes: Vec<_> = server
+        .attributes
+        .iter()
+        .filter(|attr| attr.key.as_str() == "error.type")
+        .map(|attr| attr.value.to_string())
+        .collect();
+    assert_eq!(classes, ["Exception"]);
+    let [event] = server.events.events.as_slice() else {
+        panic!("expected one exception")
+    };
+    assert!(
+        event
+            .attributes
+            .iter()
+            .any(|attr| attr.key.as_str() == "exception.type"
+                && attr.value.to_string() == "Exception")
+    );
 }

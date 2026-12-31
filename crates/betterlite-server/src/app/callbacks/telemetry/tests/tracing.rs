@@ -66,6 +66,7 @@ const REPLY: &str = r#"{"id":"chatcmpl-a","created":101,"object":"chat.completio
 const ENDPOINT: &str = "http://127.0.0.1:1";
 const LANGFUSE: &str = "http://127.0.0.1:1/api/public/otel";
 
+mod denial;
 mod mask;
 mod queued;
 mod shutdown;
@@ -81,6 +82,7 @@ enum Recording {
     Enabled,
     Unreachable,
     ExcludeChat,
+    WithMaster,
 }
 
 fn settings(
@@ -88,6 +90,7 @@ fn settings(
     upstream: &str,
     callback: &str,
     capture: &str,
+    recording: Recording,
 ) -> (Config, BTreeMap<String, String>) {
     let mut environment = BTreeMap::from([
         ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
@@ -95,9 +98,11 @@ fn settings(
         ("LANGFUSE_PUBLIC_KEY".to_owned(), "pk-test".to_owned()),
         ("LANGFUSE_SECRET_KEY".to_owned(), "sk-test".to_owned()),
     ]);
-    let master = if callback.is_empty() {
+    if callback.is_empty() {
         environment.insert("OTEL_EXPORTER".to_owned(), "otlp_http".to_owned());
         environment.insert("OTEL_ENDPOINT".to_owned(), ENDPOINT.to_owned());
+    }
+    let master = if callback.is_empty() && !matches!(recording, Recording::WithMaster) {
         ""
     } else {
         "general_settings:\n  master_key: sk-master\n"
@@ -120,7 +125,7 @@ async fn launch(
     capture: &str,
     recording: Recording,
 ) -> Boot {
-    let (config, environment) = settings(model, upstream, callback, capture);
+    let (config, environment) = settings(model, upstream, callback, capture, recording);
     let (chat, mut shared) = executor_and_shared(&config, environment, None);
     let sinks = RecordingSinks::new();
     if !matches!(recording, Unreachable) {
@@ -312,6 +317,9 @@ enum Credential {
 }
 
 #[rstest]
+#[case::fallback_deferred(Credential::Missing, "{", StatusCode::BAD_REQUEST, "")]
+#[case::fallback_missing(Credential::Missing, CHAT, StatusCode::UNAUTHORIZED, "")]
+#[case::fallback_transformed(Credential::Transformed, CHAT, StatusCode::FORBIDDEN, "")]
 #[case::missing_key(Credential::Missing, CHAT, StatusCode::UNAUTHORIZED, "otel")]
 #[case::transformed(Credential::Transformed, CHAT, StatusCode::FORBIDDEN, "otel")]
 #[case::malformed(Credential::Present, "{", StatusCode::BAD_REQUEST, "otel")]
@@ -329,7 +337,14 @@ async fn rejected_before_provider(
     #[case] callback: &str,
 ) {
     let authorized = matches!(key, Credential::Present);
-    let boot = launch(MODEL, "127.0.0.1:1", callback, "NO_CONTENT", Enabled).await;
+    let boot = launch(
+        MODEL,
+        "127.0.0.1:1",
+        callback,
+        "NO_CONTENT",
+        Recording::WithMaster,
+    )
+    .await;
     if matches!(key, Credential::Transformed) {
         add_proxy_callbacks(
             &boot.state.shared.proxy_logging,
@@ -339,19 +354,19 @@ async fn rejected_before_provider(
     let response = boot.request("/v1/chat/completions", body, authorized).await;
     assert_eq!(response.status(), status);
     let _body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let spans = boot.spans(if callback == "otel" {
-        ENDPOINT
-    } else {
+    let spans = boot.spans(if callback == "langfuse_otel" {
         LANGFUSE
+    } else {
+        ENDPOINT
     });
     assert!(!spans.iter().any(|span| span.span_kind == SpanKind::Client));
     let server = root(&spans);
-    let original = if authorized {
+    let original = if authorized || callback.is_empty() {
         "ProxyException"
     } else {
         "Exception"
     };
-    assert_rejection(server, original, status);
+    assert_rejection(server, "ProxyException", original, status);
     let auth = spans
         .iter()
         .find(|span| span.name == "auth /v1/chat/completions")
@@ -360,12 +375,12 @@ async fn rejected_before_provider(
         assert!(!matches!(auth.status, Status::Error { .. }));
         assert!(!auth.events.iter().any(|event| event.name == "exception"));
     } else {
-        assert_rejection(auth, "ProxyException", status);
+        assert_rejection(auth, "ProxyException", "ProxyException", status);
         assert!(auth.end_time <= server.end_time);
     }
 }
 
-fn assert_rejection(span: &SpanData, event_class: &str, status: StatusCode) {
+fn assert_rejection(span: &SpanData, class: &str, event_class: &str, status: StatusCode) {
     assert!(matches!(span.status, Status::Error { .. }));
     let mut exceptions = span.events.iter().filter(|event| event.name == "exception");
     let event = exceptions.next().unwrap();
@@ -383,7 +398,7 @@ fn assert_rejection(span: &SpanData, event_class: &str, status: StatusCode) {
             .map(|entry| entry.value.to_string())
             .collect::<Vec<_>>()
     };
-    assert_eq!(values("error.type"), ["ProxyException"]);
+    assert_eq!(values("error.type"), [class]);
     assert_eq!(values("error.message"), ["request rejected"]);
     assert_eq!(values("litellm.provider.error.code"), [status.as_str()]);
 }
