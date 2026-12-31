@@ -18,6 +18,12 @@ use super::error::UserManagerError;
 const SYNC_READ: &str = "sync_read_secret";
 const ASYNC_READ: &str = "async_read_secret";
 
+#[derive(Clone, Copy)]
+enum ReadKind {
+    Sync,
+    Async,
+}
+
 // an instance of the package's CustomSecretManager, read with the settings' model_dump as its optional_params
 pub(crate) struct PythonCustomManager {
     pub(crate) object: Arc<Py<PyAny>>,
@@ -40,8 +46,9 @@ impl CustomSecretManager for PythonCustomManager {
         Box::pin(async move {
             let runtime = Handle::try_current()
                 .map_err(|source| host_failure(CustomSecretOperation::AsyncRead, source))?;
-            let read = runtime
-                .spawn_blocking(move || read_answer(&object, ASYNC_READ, &name, params.as_ref()));
+            let read = runtime.spawn_blocking(move || {
+                read_answer(&object, ReadKind::Async, &name, params.as_ref())
+            });
             read.await
                 .map_err(|source| host_failure(CustomSecretOperation::AsyncRead, source))?
                 .map_err(|error| custom_failure(CustomSecretOperation::AsyncRead, error))
@@ -54,24 +61,29 @@ impl CustomSecretManager for PythonCustomManager {
         secret_name: &str,
         optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
-        read_answer(&self.object, SYNC_READ, secret_name, optional_params)
+        read_answer(&self.object, ReadKind::Sync, secret_name, optional_params)
             .map_err(|error| custom_failure(CustomSecretOperation::SyncRead, error))
     }
 }
 
 fn read_answer(
     object: &Py<PyAny>,
-    method: &'static str,
+    read: ReadKind,
     secret_name: &str,
     params: Option<&CustomParams>,
 ) -> Result<Option<SecretString>, UserManagerError> {
+    let method = match read {
+        ReadKind::Sync => SYNC_READ,
+        ReadKind::Async => ASYNC_READ,
+    };
     Python::attach(|py| {
         let called = read_call(py, object.bind(py), method, secret_name, params);
         // async_read_secret returns a coroutine, run to its end under its own asyncio loop on this blocking thread
-        let answer = if method == ASYNC_READ {
-            called.and_then(|pending| py.import("asyncio")?.call_method1("run", (pending,)))
-        } else {
-            called
+        let answer = match read {
+            ReadKind::Sync => called,
+            ReadKind::Async => {
+                called.and_then(|pending| py.import("asyncio")?.call_method1("run", (pending,)))
+            }
         };
         answer_text(method, &raised(py, method, answer)?)
     })
