@@ -1,0 +1,19 @@
+# with a signer the OpenID document adds its jwks_uri and RS256 as the only id token signing algorithm
+name: guardrails-tool-mcp-http-jwt-openid-configuration
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: jwt-signer
+      litellm_params: {guardrail: mcp_jwt_signer, mode: pre_mcp_call, default_on: true}
+env: {ORACLE_CASE_GROUP: jwt-openid-configuration}
+request:
+  method: GET
+  path: /.well-known/openid-configuration
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
