@@ -1,46 +1,41 @@
-use std::io::Error as IoError;
-
 use betterlite_context::embedding_optional_params::embedding_optional_params;
-use betterlite_context::embedding_optional_params::error::EmbeddingParamsError;
 use betterlite_context::embedding_optional_params::request::EmbeddingRequest as ParamsRequest;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::filters::filter_out_litellm_params;
 use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::{Extra, Json};
-use betterlite_models::{identity::provider_id::ProviderId, params::ParameterError};
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::cohere_embedding::SUPPORTED_OPENAI_PARAMS as COHERE;
 use betterlite_openai::dashscope_embedding::SUPPORTED_OPENAI_PARAMS as DASHSCOPE;
 use betterlite_openai::edenai_embedding::SUPPORTED_PARAMS as EDENAI;
-use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
+use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::fireworks_ai_embedding::supported_openai_params as fireworks_params;
 use betterlite_openai::gigachat_embedding::SUPPORTED_OPENAI_PARAMS as GIGACHAT;
 use betterlite_openai::infinity_embedding::SUPPORTED_OPENAI_PARAMS as INFINITY;
 use betterlite_openai::jina_embedding::SUPPORTED_OPENAI_PARAMS as JINA;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::nvidia_nim_embedding::SUPPORTED_OPENAI_PARAMS as NVIDIA_NIM;
-use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::openrouter_embedding::SUPPORTED_OPENAI_PARAMS as OPENROUTER;
 use betterlite_openai::ovhcloud_embedding::request::SUPPORTED_OPENAI_PARAMS as OVHCLOUD;
 use betterlite_openai::perplexity_embedding::SUPPORTED_OPENAI_PARAMS as PERPLEXITY;
+use betterlite_openai::request::EmbeddingRow;
 use betterlite_openai::sambanova_embedding::SUPPORTED_OPENAI_PARAMS as SAMBANOVA;
 use betterlite_openai::volcengine_embedding::params::SUPPORTED_OPENAI_PARAMS as VOLCENGINE;
-use betterlite_openai::voyage_embedding::VoyageEmbeddingVariant;
+use betterlite_openai::voyage_embedding::VoyageEmbeddingVariant as Voyage;
 use betterlite_vertex::vertex_text_embeddings::request::SUPPORTED_OPENAI_PARAMS as VERTEX;
 use indexmap::IndexMap;
-use secrecy::SecretString;
-use serde::de::Error as _;
-use serde::{Deserialize, Serialize};
-use serde_json::Error as JsonError;
 
 use self::Validation::{Config, Native};
-use super::OperationError;
-use crate::openai_dispatch::headers::Wire::{Azure, Cohere, Mistral, OpenAi, Standard, Vertex};
-use crate::openai_dispatch::headers::{Transport, Wire};
+use self::Wire::{Azure, Mistral, OpenAi, Standard, Vertex};
+use super::{EmbeddingOperation, OperationError};
+use crate::openai_dispatch::headers::Transport;
 use crate::prepared::body::headers::supplied_error;
 use crate::prepared::body::{convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
+use crate::provider::Adapter as _;
+use crate::self_hosted_dispatch::SelfHosted;
+use crate::self_hosted_dispatch::gateway::params::embedding::embedding_options;
 
 mod tests;
 
@@ -49,39 +44,12 @@ const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api
     organization base_url default_headers timeout max_retries encoding_format aembedding \
     headers extra_headers drop_params additional_drop_params allowed_openai_params";
 
-// The model_list entry's embedding options; router.py spreads them under the call's kwargs, so a key the call sent wins.
-#[serde_with::skip_serializing_none]
-#[derive(Clone, Default, Deserialize, Serialize)]
-pub struct RowOptions {
-    #[serde(skip_serializing)]
-    pub dimensions: Option<i64>,
-    #[serde(skip_serializing)]
-    pub encoding_format: Option<String>,
-    #[serde(skip)]
-    pub user: Option<String>,
-    pub allowed_openai_params: Option<Vec<String>>,
-    #[serde(skip_serializing)]
-    pub default_headers: Option<Headers>,
-    #[serde(skip_serializing)]
-    pub headers: Option<Headers>,
-    #[serde(skip_serializing)]
-    pub extra_headers: Option<Headers>,
-    pub api_version: Option<String>,
-    pub max_retries: Option<u32>,
-    pub extra_body: Option<Json>,
-    #[serde(skip)]
-    pub azure_ad_token: Option<SecretString>,
-    // The config section already typed the remaining provider defaults, including input_type and truncate.
-    #[serde(flatten)]
-    pub passthrough: Extra,
-}
-
 pub fn merged_request(
     request: &EmbeddingRequest,
-    row: RowOptions,
+    row: EmbeddingRow,
 ) -> Result<(EmbeddingRequest, Transport), OperationError> {
     let mut merged = request.clone();
-    fill_typed(&mut merged, &row)?;
+    row.fill_typed(&mut merged).map_err(supplied_error)?;
     let spread: IndexMap<String, _> = convert(&row)?;
     let fields = &mut merged.passthrough;
     for (name, value) in spread {
@@ -93,36 +61,77 @@ pub fn merged_request(
     Ok((merged, transport))
 }
 
-// The row's typed fields under the call's; a format text the typed field cannot hold, such as none, still reaches main.py's format resolution.
-fn fill_typed(merged: &mut EmbeddingRequest, row: &RowOptions) -> Result<(), OperationError> {
-    // router.py spreads the call over the row before anything reads it, so a row value the call replaced is never checked
-    if merged.dimensions.is_none()
-        && let Some(value) = row.dimensions
-    {
-        let sized = u32::try_from(value).map_err(|_error| {
-            supplied_error(JsonError::custom(format!(
-                "invalid model_list dimensions {value}"
-            )))
-        })?;
-        merged.dimensions = Some(sized);
+const TYPED: [&str; 5] = ["model", "input", "dimensions", "user", "encoding_format"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wire {
+    OpenAi,
+    Azure,
+    Mistral,
+    Vertex,
+    Standard,
+}
+
+impl Wire {
+    const fn passthrough(self) -> &'static [&'static str] {
+        match self {
+            Self::OpenAi => &["headers", "extra_headers"],
+            // The Mistral adapter reads this list again, so a call override must still shadow the deployment list.
+            Self::Mistral => &["additional_drop_params"],
+            Self::Azure => &[
+                "api_base",
+                "api_key",
+                "api_version",
+                "timeout",
+                "max_retries",
+            ],
+            Self::Vertex => &["vertex_credentials", "vertex_ai_credentials"],
+            Self::Standard => &[],
+        }
     }
-    merged.user = merged.user.take().or_else(|| row.user.clone());
-    if merged.encoding_format.is_none()
-        && !merged.passthrough.contains_key("encoding_format")
-        && let Some(text) = row.encoding_format.as_deref()
-    {
-        merged.encoding_format = match text {
-            "float" => Some(EncodingFormat::Float),
-            "base64" => Some(EncodingFormat::Base64),
-            other => {
-                merged
-                    .passthrough
-                    .insert(String::from("encoding_format"), convert(other)?);
-                None
+
+    fn sent_request(
+        self,
+        request: &EmbeddingRequest,
+        returned: Params,
+        deployment: &Deployment,
+    ) -> Result<EmbeddingRequest, OperationError> {
+        let openai = self == Self::OpenAi;
+        let mut sent = request.clone();
+        let retained = self.passthrough();
+        let keep_format = openai || returned.contains_key("encoding_format");
+        sent.passthrough.retain(|name, _| {
+            retained.contains(&name.as_str()) || (keep_format && name == "encoding_format")
+        });
+        sent.dimensions = sent
+            .dimensions
+            .filter(|_| returned.contains_key("dimensions"));
+        sent.user = sent.user.filter(|_| returned.contains_key("user"));
+        if !keep_format {
+            sent.encoding_format = None;
+        }
+        for (name, value) in returned {
+            if !TYPED.contains(&name.as_str()) {
+                sent.passthrough.insert(name, convert(value)?);
             }
-        };
+        }
+        if openai
+            && sent.encoding_format.is_none()
+            && sent
+                .passthrough
+                .get("encoding_format")
+                .and_then(|value| value.as_str())
+                .is_none_or(str::is_empty)
+            && let Some(text) = deployment
+                .regional
+                .as_ref()
+                .and_then(|runtime| runtime.hosted.embedding_format.as_deref())
+        {
+            sent.passthrough
+                .insert(String::from("encoding_format"), convert(text)?);
+        }
+        Ok(sent)
     }
-    Ok(())
 }
 
 enum Validation {
@@ -139,7 +148,7 @@ macro_rules! outside_gateway {
         outside_gateway! {
             Chatgpt, OpenaiLike, Xai, Zai, CustomOpenai, TextCompletionOpenai, Clarifai, Anthropic,
             AnthropicText, Bytez, Replicate, Reducto, AwsTextract, Runwayml, AwsPolly, Transcribe,
-            Huggingface, Datarobot, VertexAiBeta, Gemini, Ai21, Baseten, BlackForestLabs, AzureText,
+            Huggingface, Datarobot, VertexAiBeta, Ai21, Baseten, BlackForestLabs, AzureText,
             AzureAi, Sagemaker, SagemakerChat, SagemakerNova, Bedrock, Vllm, NlpCloud, Petals,
             Oobabooga, Ollama, OllamaChat, Deepinfra, Typesafe, StrandsDecider, Milvus,
             Groq, A2a, NvidiaRiva, Soniox, Cerebras, Nadir, Ai21Chat, Codestral,
@@ -162,6 +171,15 @@ macro_rules! outside_gateway {
 }
 
 impl Supported {
+    // Studio and self-hosted adapters normally check their own calls, but mocks bypass preparation.
+    #[must_use]
+    pub fn should_check(slug: &str, model: &str, bypasses_adapter: bool) -> bool {
+        if slug == "gemini" || SelfHosted::from_slug(slug).is_some() {
+            return bypasses_adapter;
+        }
+        Self::for_provider(slug, model).is_some()
+    }
+
     #[must_use]
     pub fn for_provider(slug: &str, model: &str) -> Option<Self> {
         Some(match slug.parse::<ProviderId>().ok()? {
@@ -172,18 +190,15 @@ impl Supported {
             ProviderId::Nebius | ProviderId::Wandb | ProviderId::Cometapi => {
                 Self(&[], Native, Standard)
             }
-            ProviderId::VertexAi => Self(&VERTEX, Native, Vertex),
+            ProviderId::VertexAi | ProviderId::Gemini => Self(&VERTEX, Native, Vertex),
             ProviderId::Infinity => Self(&INFINITY, Native, Standard),
-            ProviderId::Voyage
-                if VoyageEmbeddingVariant::for_model(model)
-                    == VoyageEmbeddingVariant::Multimodal =>
-            {
+            ProviderId::Voyage if Voyage::for_model(model) == Voyage::Multimodal => {
                 Self(&["dimensions"], Native, Standard)
             }
             ProviderId::Voyage => Self(&["dimensions", "encoding_format"], Native, Standard),
             ProviderId::NvidiaNim => Self(&NVIDIA_NIM, Config, OpenAi),
             ProviderId::Ovhcloud => Self(&OVHCLOUD, Config, Standard),
-            ProviderId::Cohere | ProviderId::CohereChat => Self(&COHERE, Config, Cohere),
+            ProviderId::Cohere | ProviderId::CohereChat => Self(&COHERE, Config, Standard),
             ProviderId::Mistral => Self(&MistralEmbeddingConfig::SUPPORTED_PARAMS, Native, Mistral),
             ProviderId::JinaAi => Self(&JINA, Config, Standard),
             ProviderId::Perplexity => Self(&PERPLEXITY, Config, Standard),
@@ -246,6 +261,14 @@ pub fn checked_request(
     provider: &str,
     deployment: &Deployment,
 ) -> Result<EmbeddingRequest, OperationError> {
+    if let Some(member) = SelfHosted::from_slug(provider) {
+        let operation = EmbeddingOperation {
+            model: deployment.model.clone(),
+            request: request.clone(),
+        };
+        embedding_options(member, &operation, deployment)?;
+        return Ok(operation.request);
+    }
     let fields = convert(&request.passthrough)?;
     let (policy, call_drop) = parameter_policy(&fields, deployment)?;
     let (passed, special) = arguments(request, fields)?;
@@ -271,30 +294,6 @@ pub fn checked_request(
         provider_config,
         mapper: Some(&support),
         supported: names.as_deref(),
-    })
-    .map_err(params_error)?;
+    })?;
     wire.sent_request(request, returned, deployment)
-}
-
-// UnsupportedParamsError is a 400 naming the parameter; the other failures keep their cause.
-fn params_error(error: EmbeddingParamsError) -> OperationError {
-    let source = match error {
-        EmbeddingParamsError::Unsupported { param, model, .. } => ParameterError::Unsupported {
-            model,
-            names: vec![param],
-        },
-        EmbeddingParamsError::DimensionsUnsupported { model } => ParameterError::Unsupported {
-            model,
-            names: vec![String::from("dimensions")],
-        },
-        invalid @ EmbeddingParamsError::WrongType(..) => ParameterError::Encode {
-            source: JsonError::custom(invalid),
-        },
-        other @ (EmbeddingParamsError::MissingMapper { .. }
-        | EmbeddingParamsError::Params(_)
-        | EmbeddingParamsError::Mapper(_)) => ParameterError::Encode {
-            source: JsonError::io(IoError::other(other)),
-        },
-    };
-    OperationError::Parameters { source }
 }

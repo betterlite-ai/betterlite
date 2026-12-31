@@ -175,7 +175,7 @@ pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Op
     let (config, sections) = (&server.config, &server.config.sections);
     let defaults = sections.deployment_request_params.embeddings.get(index)?;
     let params = &config.model_list.get(index)?.litellm_params;
-    let spread = Supported::for_provider(Provider::slug(row), &row.litellm_model).is_some();
+    let spread = Supported::should_check(Provider::slug(row), &row.litellm_model, true);
     if !spread && Adapter::select(row, &server.executor.model_cost).is_none() {
         return None;
     }
@@ -274,7 +274,7 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
         row: RowSource::default(),
     };
     let spread =
-        Supported::for_provider(Provider::slug(&deployment), &deployment.litellm_model).is_some();
+        Supported::should_check(Provider::slug(&deployment), &deployment.litellm_model, true);
     if !spread && Adapter::select(&deployment, &inputs.model_cost).is_none() {
         return Ok((deployment, settings));
     }

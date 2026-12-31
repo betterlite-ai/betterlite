@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::embedding::EmbeddingRequest;
+use betterlite_openai::request::EmbeddingRow;
 use betterlite_prompts::arguments::json::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -18,7 +19,7 @@ use serde_json::Number;
 
 use super::call::AdapterComposition;
 use super::{Azure, prepare_with_deployment};
-use crate::operation::embedding::{RowOptions, checked_request, merged_request};
+use crate::operation::embedding::{checked_request, merged_request};
 use crate::operation::{EmbeddingOperation, OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedRequest};
@@ -76,8 +77,8 @@ fn token_only_deployment() -> Deployment {
     Deployment::from_params(params).expect("the deployment")
 }
 
-fn row_options() -> RowOptions {
-    RowOptions {
+fn row_options() -> EmbeddingRow {
+    EmbeddingRow {
         passthrough: IndexMap::new(),
         allowed_openai_params: None,
         default_headers: Some(support::headers(&[
@@ -100,7 +101,7 @@ fn row_options() -> RowOptions {
 }
 
 // the server's order: the row under the call, the parameter check, then the live prepare with the token and header maps beside the request
-async fn deployed_embedding(body: &str, row: RowOptions) -> (PreparedChat, String) {
+async fn deployed_embedding(body: &str, row: EmbeddingRow) -> (PreparedChat, String) {
     let adapter = Azure {
         composition: AdapterComposition(Arc::new(support::composition(&[]))),
     };
@@ -183,7 +184,7 @@ async fn the_calls_own_version_token_and_extra_headers_replace_the_deployments()
 
 #[tokio::test]
 async fn a_deployment_without_options_keeps_the_default_version_and_no_token() {
-    let (chat, _) = deployed_embedding(r#"{"input":"a"}"#, RowOptions::default()).await;
+    let (chat, _) = deployed_embedding(r#"{"input":"a"}"#, EmbeddingRow::default()).await;
     assert_eq!(
         chat.http.url.query(),
         Some("api-version=2025-02-01-preview")
@@ -211,7 +212,7 @@ async fn azure_receives_the_row_format_unless_dropped(#[case] body: &str, #[case
 #[tokio::test]
 async fn an_extra_body_reaches_the_body_without_its_model() {
     let body = r#"{"input":"a","extra_body":{"model":"other","custom":{"nested":1}}}"#;
-    let (chat, _) = deployed_embedding(body, RowOptions::default()).await;
+    let (chat, _) = deployed_embedding(body, EmbeddingRow::default()).await;
     let sent = support::parse(&chat.http.body);
     let custom = support::at(&sent, "custom").expect("the custom field");
     assert_eq!(
@@ -253,7 +254,7 @@ fn header_maps_over_the_chat_caps_are_refused(#[case] count: usize, #[case] widt
         entries.join(",")
     );
     let given: EmbeddingRequest = serde_json::from_str(&body).expect("an embedding request");
-    let Err(refused) = merged_request(&given, RowOptions::default()) else {
+    let Err(refused) = merged_request(&given, EmbeddingRow::default()) else {
         panic!("a header map over the caps is refused");
     };
     assert!(matches!(refused, OperationError::Parameters { .. }));

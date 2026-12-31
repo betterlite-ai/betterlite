@@ -1,5 +1,6 @@
 use betterlite_anthropic::anthropic_http_stream::error::StreamFailure;
 use betterlite_anthropic::chat_call::error::ChatCallError;
+use betterlite_context::embedding_optional_params::error::EmbeddingParamsError;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -13,7 +14,9 @@ use betterlite_openai::output_limits::RejectedFieldsError;
 use betterlite_tokenizer::engine::error::EngineError;
 use http::header::InvalidHeaderValue;
 use serde::Serialize;
+use serde::de::Error as _;
 use serde_json::Error as JsonError;
+use std::io::Error as IoError;
 use thiserror::Error;
 
 use crate::aiohttp_openai_dispatch::{
@@ -253,6 +256,31 @@ pub enum OperationError {
     },
     #[error(transparent)]
     Anthropic { source: Box<AnthropicCallError> },
+}
+
+// UnsupportedParamsError is a 400 naming the parameter; the other failures keep their cause.
+impl From<EmbeddingParamsError> for OperationError {
+    fn from(error: EmbeddingParamsError) -> Self {
+        let source = match error {
+            EmbeddingParamsError::Unsupported { param, model, .. } => ParameterError::Unsupported {
+                model,
+                names: vec![param],
+            },
+            EmbeddingParamsError::DimensionsUnsupported { model } => ParameterError::Unsupported {
+                model,
+                names: vec![String::from("dimensions")],
+            },
+            invalid @ EmbeddingParamsError::WrongType(..) => ParameterError::Encode {
+                source: JsonError::custom(invalid),
+            },
+            other @ (EmbeddingParamsError::MissingMapper { .. }
+            | EmbeddingParamsError::Params(_)
+            | EmbeddingParamsError::Mapper(_)) => ParameterError::Encode {
+                source: JsonError::io(IoError::other(other)),
+            },
+        };
+        Self::Parameters { source }
+    }
 }
 
 // LiteLLM routes a status of 400 and up back as the provider's own error body, so the caller can render it

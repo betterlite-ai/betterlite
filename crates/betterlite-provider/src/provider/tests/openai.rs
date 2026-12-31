@@ -460,6 +460,32 @@ fn the_openai_compatible_hosts_skip_the_default_and_keep_their_model(#[case] slu
     assert!(sent.contains_key("custom"));
 }
 
+#[rstest]
+#[case::supported(
+    br#"{"input":"a","encoding_format":"base64_int8"}"#,
+    Some("base64_int8")
+)]
+#[case::removed(
+    br#"{"input":"a","encoding_format":"base64_int8","additional_drop_params":["encoding_format"]}"#,
+    None
+)]
+fn perplexity_sends_only_the_retained_format(#[case] body: &[u8], #[case] expected: Option<&str>) {
+    let entry = regional_deployment(Some("float"));
+    let request = EmbeddingRequest::parse(body).unwrap();
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: entry.model.clone(),
+        request: checked_request(&request, "perplexity", &entry).unwrap(),
+    }));
+    let prepared = Provider::HostedPlatform(HostedPlatform::Perplexity)
+        .prepare(&operation, &entry, &catalog())
+        .unwrap();
+    let PreparedRequest::Embedding(embedding) = prepared else {
+        panic!("Perplexity prepares an embedding");
+    };
+    let sent = serde_json::from_slice(&embedding.http.body).unwrap();
+    assert_eq!(sent_format(&sent).as_deref(), expected);
+}
+
 #[test]
 fn mistral_never_takes_the_configured_format() {
     let mut entry = regional_deployment(Some("base64"));

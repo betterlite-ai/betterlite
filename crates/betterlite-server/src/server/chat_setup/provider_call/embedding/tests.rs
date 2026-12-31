@@ -17,9 +17,9 @@ use betterlite_core::operation::embedding::{
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
+use betterlite_openai::request::EmbeddingRow;
 use betterlite_provider::openai_dispatch::OpenAi;
 use betterlite_provider::operation::OperationRequest;
-use betterlite_provider::operation::embedding::RowOptions;
 use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
@@ -155,8 +155,8 @@ fn operation(
     body: &str,
 ) -> Result<OperationRequest, CallError<EmbeddingError>> {
     let request: EmbeddingRequest = serde_json::from_str(body).unwrap();
-    let row = RowOptions::default();
-    embedding_operation(&executor.deployments[0], inputs, &request, row)
+    let row = EmbeddingRow::default();
+    embedding_operation(&executor.deployments[0], inputs, &request, row, false)
         .map(|(sent, _)| OperationRequest::Embedding(Box::new(sent)))
 }
 
@@ -239,9 +239,13 @@ fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_bod
     let body = r#"{"input":"a","headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","authorization":"Bearer caller-secret"},"default_headers":{"x-default":"1"}}"#;
     let request: EmbeddingRequest = serde_json::from_str(body).unwrap();
     let deployment = &executor.deployments[0];
-    let Ok((checked, transport)) =
-        embedding_operation(deployment, &inputs, &request, RowOptions::default())
-    else {
+    let Ok((checked, transport)) = embedding_operation(
+        deployment,
+        &inputs,
+        &request,
+        EmbeddingRow::default(),
+        false,
+    ) else {
         panic!("the request passes the parameter check");
     };
     let printed = format!("{checked:?}");
@@ -664,6 +668,28 @@ const COHERE_ANSWER: &str =
     r#"{"embeddings":{"float":[[0.1,0.2]]},"meta":{"billed_units":{"input_tokens":2}}}"#;
 
 #[rstest]
+#[case::unsupported(r#"{"model":"emb","input":"a","user":"u"}"#, StatusCode::BAD_REQUEST)]
+#[case::drop(
+    r#"{"model":"emb","input":"a","user":"u","drop_params":true}"#,
+    StatusCode::OK
+)]
+#[case::named(
+    r#"{"model":"emb","input":"a","user":"u","additional_drop_params":["user"]}"#,
+    StatusCode::OK
+)]
+#[tokio::test]
+async fn mock_checks_parameters_normally_validated_by_the_live_adapter(
+    #[case] body: &str,
+    #[case] expected: StatusCode,
+    #[values("gemini/text-embedding-004", "lm_studio/embed")] model: &str,
+    #[values(false, true)] routed: bool,
+) {
+    let list =
+        format!("- model_name: emb\n  litellm_params: {{model: {model}, mock_response: [0.1]}}\n");
+    assert_eq!(posted(&list, routed, body).await.status(), expected);
+}
+
+#[rstest]
 #[case::unsupported("", StatusCode::BAD_REQUEST)]
 #[case::drop(", drop_params: true", StatusCode::OK)]
 #[case::remove(", additional_drop_params: [user]", StatusCode::OK)]
@@ -671,10 +697,11 @@ const COHERE_ANSWER: &str =
 async fn mistral_checks_the_row_before_answering_a_mock(
     #[case] policy: &str,
     #[case] expected: StatusCode,
+    #[values("mistral/mistral-embed", "gemini/text-embedding-004")] model: &str,
     #[values(false, true)] routed: bool,
 ) {
     let list = format!(
-        "- model_name: emb\n  litellm_params: {{model: mistral/mistral-embed, mock_response: [0.1], user: row{policy}}}\n"
+        "- model_name: emb\n  litellm_params: {{model: {model}, mock_response: [0.1], user: row{policy}}}\n"
     );
     let body = r#"{"model":"emb","input":"hello"}"#;
     let response = posted(&list, routed, body).await;

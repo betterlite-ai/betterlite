@@ -1,9 +1,11 @@
 use std::fmt;
 use std::io::Error as IoError;
 
+use betterlite_models::decisions::{Extra, Json};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize as _;
+use serde::de::Error as _;
 use serde::ser::{SerializeMap as _, Serializer};
 use serde_json::Value;
 
@@ -57,6 +59,66 @@ pub fn embedding_request(bytes: &[u8]) -> Result<EmbeddingRequest, serde_json::E
         None => {}
     }
     Ok(request)
+}
+
+// The model_list entry's embedding options; router.py spreads them under the call's kwargs, so a key the call sent wins.
+#[serde_with::skip_serializing_none]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct EmbeddingRow {
+    #[serde(skip_serializing)]
+    pub dimensions: Option<i64>,
+    #[serde(skip_serializing)]
+    pub encoding_format: Option<String>,
+    #[serde(skip)]
+    pub user: Option<String>,
+    pub allowed_openai_params: Option<Vec<String>>,
+    #[serde(skip_serializing)]
+    pub default_headers: Option<Headers>,
+    #[serde(skip_serializing)]
+    pub headers: Option<Headers>,
+    #[serde(skip_serializing)]
+    pub extra_headers: Option<Headers>,
+    pub api_version: Option<String>,
+    pub max_retries: Option<u32>,
+    pub extra_body: Option<Json>,
+    #[serde(skip)]
+    pub azure_ad_token: Option<SecretString>,
+    // The config section already typed the remaining provider defaults, including input_type and truncate.
+    #[serde(flatten)]
+    pub passthrough: Extra,
+}
+
+// The row's typed fields under the call's; a format text the typed field cannot hold, such as none, still reaches main.py's format resolution.
+impl EmbeddingRow {
+    pub fn fill_typed(&self, merged: &mut EmbeddingRequest) -> Result<(), serde_json::Error> {
+        // router.py spreads the call over the row before anything reads it, so a row value the call replaced is never checked
+        if merged.dimensions.is_none()
+            && let Some(value) = self.dimensions
+        {
+            let sized = u32::try_from(value).map_err(|_error| {
+                serde_json::Error::custom(format!("invalid model_list dimensions {value}"))
+            })?;
+            merged.dimensions = Some(sized);
+        }
+        merged.user = merged.user.take().or_else(|| self.user.clone());
+        if merged.encoding_format.is_none()
+            && !merged.passthrough.contains_key("encoding_format")
+            && let Some(text) = self.encoding_format.as_deref()
+        {
+            merged.encoding_format = match text {
+                "float" => Some(EncodingFormat::Float),
+                "base64" => Some(EncodingFormat::Base64),
+                other => {
+                    merged.passthrough.insert(
+                        String::from("encoding_format"),
+                        Value::String(other.to_owned()),
+                    );
+                    None
+                }
+            };
+        }
+        Ok(())
+    }
 }
 
 impl From<serde_json::Error> for RequestError {

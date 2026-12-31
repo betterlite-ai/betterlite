@@ -16,12 +16,11 @@ use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
+use betterlite_openai::request::EmbeddingRow;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::openai_dispatch::{OpenAi, headers::Transport};
-use betterlite_provider::operation::embedding::{
-    RowOptions, Supported, checked_request, merged_request,
-};
+use betterlite_provider::operation::embedding::{Supported, checked_request, merged_request};
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -105,7 +104,7 @@ pub(crate) async fn provider_embedding(
 
 pub(crate) enum Source<'client> {
     Startup,
-    Catalog(&'client ProxiedClient, Configured, Box<RowOptions>),
+    Catalog(&'client ProxiedClient, Configured, Box<EmbeddingRow>),
 }
 
 impl<'client> Source<'client> {
@@ -114,11 +113,11 @@ impl<'client> Source<'client> {
         call: &EmbeddingCallInput<'_>,
     ) -> Result<EmbeddingRequest, CallError<EmbeddingError>> {
         let row = match self {
-            Self::Startup => RowOptions::default(),
+            Self::Startup => EmbeddingRow::default(),
             Self::Catalog(_, _, row) => *row,
         };
         let inputs = Deployment::from_chat(&call.deployment);
-        embedding_operation(&call.deployment, &inputs, call.request, row)
+        embedding_operation(&call.deployment, &inputs, call.request, row, true)
             .map(|(sent, _)| sent.request)
     }
 
@@ -127,11 +126,11 @@ impl<'client> Source<'client> {
         base: &'client ProxiedClient,
         deployment: &ChatDeployment,
         mut runtimes: Runtimes<'_>,
-    ) -> (&'client ProxiedClient, Deployment, RowOptions) {
+    ) -> (&'client ProxiedClient, Deployment, EmbeddingRow) {
         match self {
             Self::Startup => {
                 let client = base.deployments.get(&deployment.model_id).unwrap_or(base);
-                (client, runtimes.inputs(deployment), RowOptions::default())
+                (client, runtimes.inputs(deployment), EmbeddingRow::default())
             }
             Self::Catalog(client, configured, row) => {
                 // Runtimes::inputs would otherwise read the startup credential flags by ID.
@@ -160,7 +159,7 @@ pub(crate) async fn provider_embedding_with(
     if matches!(&provider, Provider::Gemini(_)) {
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     }
-    let (checked, transport) = embedding_operation(deployment, &inputs, request, row)?;
+    let (checked, transport) = embedding_operation(deployment, &inputs, request, row, false)?;
     let adapter = (&provider, Provider::slug(deployment));
     let operation = OperationRequest::Embedding(Box::new(checked));
     let prepared = transport
@@ -183,15 +182,15 @@ pub(crate) async fn provider_embedding_with(
     Ok((*response, upstream_headers, upstream_time))
 }
 
-// Self-hosted and Studio calls already validate in their own adapters.
 fn embedding_operation(
     deployment: &ChatDeployment,
     inputs: &Deployment,
     request: &EmbeddingRequest,
-    row: RowOptions,
+    row: EmbeddingRow,
+    bypasses_adapter: bool,
 ) -> Result<(EmbeddingOperation, Transport), CallError<EmbeddingError>> {
     let slug = Provider::slug(deployment);
-    let (sent, transport) = if Supported::for_provider(slug, &inputs.model).is_some() {
+    let (sent, transport) = if Supported::should_check(slug, &inputs.model, bypasses_adapter) {
         let (merged, beside) = merged_request(request, row).map_err(embedding_error)?;
         let checked = checked_request(&merged, slug, inputs).map_err(embedding_error)?;
         (checked, beside)
@@ -211,10 +210,10 @@ pub(crate) fn checked_mock(
     deployment: &ChatDeployment,
     request: &EmbeddingRequest,
     mock: &MockResponse,
-    row: RowOptions,
+    row: EmbeddingRow,
 ) -> Result<EmbeddingResponse, CallError<EmbeddingError>> {
     let inputs = Deployment::from_chat(deployment);
-    embedding_operation(deployment, &inputs, request, row)?;
+    embedding_operation(deployment, &inputs, request, row, true)?;
     let name = deployment.litellm_model.as_str();
     let model = name.split_once('/').map_or(name, |(_, model)| model);
     (executor.mock_embedding)(Some(mock), model)
@@ -262,13 +261,13 @@ impl RowSource {
     pub(crate) fn options(
         &self,
         defaults: &EmbeddingDefaults,
-    ) -> Result<RowOptions, CallError<EmbeddingError>> {
+    ) -> Result<EmbeddingRow, CallError<EmbeddingError>> {
         let fields = Options {
             defaults,
             client: &self.client,
         };
         let encoded = serde_json::to_value(fields).and_then(serde_json::from_value);
-        let mut row: RowOptions =
+        let mut row: EmbeddingRow =
             encoded.map_err(|source| CallError::Route(EmbeddingError::Encode { source }))?;
         row.user.clone_from(&self.params.user);
         row.extra_body.clone_from(&self.params.extra_body);

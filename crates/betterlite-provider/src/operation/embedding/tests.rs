@@ -7,12 +7,13 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::request::EmbeddingRow;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
-use super::{RowOptions, Supported, checked_request, merged_request};
+use super::{Supported, checked_request, merged_request};
 use crate::operation::{EmbeddingOperation, OperationError};
 use crate::prepared::deployment::Deployment;
 
@@ -185,8 +186,8 @@ fn extra_body_stays_whole_without_its_model_or_foreign_provider_kwargs(#[case] p
     assert_eq!(sent.model, None);
 }
 
-fn row() -> RowOptions {
-    RowOptions {
+fn row() -> EmbeddingRow {
+    EmbeddingRow {
         passthrough: IndexMap::new(),
         default_headers: None,
         allowed_openai_params: None,
@@ -348,6 +349,8 @@ fn the_calls_own_values_win_and_its_token_leaves_the_request() {
 #[case::other_on_openai("binary", "openai")]
 #[case::none_on_azure("none", "azure")]
 #[case::other_on_azure("binary", "azure")]
+#[case::perplexity("base64_int8", "perplexity")]
+#[case::cohere("int8", "cohere")]
 fn a_row_format_outside_float_and_base64_travels_as_text(
     #[case] format: &str,
     #[case] provider: &str,
@@ -416,7 +419,7 @@ fn row_dimensions_at_the_u32_bounds_are_kept() {
 #[test]
 fn a_token_that_is_not_text_is_refused() {
     let given = request(r#"{"input":"a","azure_ad_token":1}"#);
-    let Err(_refused) = merged_request(&given, RowOptions::default()) else {
+    let Err(_refused) = merged_request(&given, EmbeddingRow::default()) else {
         panic!("a token that is not text is refused");
     };
 }
