@@ -1,6 +1,10 @@
+#[cfg(test)]
+use super::tests::overflow::ObservedContext as FailureContext;
 use super::{Denied, intake::Received, lifecycle};
 use crate::auth::auth_context_sources::{PreAuthenticated, rewrite};
-use crate::auth::auth_errors::{FailureContext, ServerPorts};
+#[cfg(not(test))]
+use crate::auth::auth_errors::FailureContext;
+use crate::auth::auth_errors::ServerPorts;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::body_buffering::BufferError;
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
