@@ -1,7 +1,7 @@
 use secrecy::SecretString;
 
 use crate::identity::provider_id::ProviderId;
-use crate::provider_defaults_a::environment::{EnvironmentLookup, first_secret, first_set};
+use crate::provider_defaults_a::environment::{EnvironmentLookup, first_set};
 
 pub struct SimpleDefaults {
     pub base_env: &'static [&'static str],
@@ -37,7 +37,7 @@ where
     E: EnvironmentLookup + ?Sized,
 {
     explicit
-        .or_else(|| first_secret(env, key_env))
+        .or_else(|| env.first_secret(key_env))
         .or_else(|| key_default.map(SecretString::from))
 }
 

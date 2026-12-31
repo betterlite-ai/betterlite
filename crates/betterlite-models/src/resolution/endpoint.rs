@@ -1,7 +1,7 @@
 use secrecy::SecretString;
 
 use crate::identity::endpoint::endpoint_matches_api_base;
-use crate::provider_defaults_a::environment::{EnvironmentLookup, first_secret};
+use crate::provider_defaults_a::environment::EnvironmentLookup;
 
 use super::{ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest};
 use table::{ENDPOINTS, ENV_BRANCHES, EXPLICIT_BRANCHES, EndpointProvider, HTTPS_ONLY_BRANCHES};
@@ -41,7 +41,7 @@ where
         let api_key = request
             .api_key
             .cloned()
-            .or_else(|| first_secret(environment, &[descriptor.config.api_key_env.as_str()]));
+            .or_else(|| environment.first_secret(&[descriptor.config.api_key_env.as_str()]));
         let provider = ProviderIdentity::Known(descriptor.provider);
         return Ok(Some(EndpointMatch { provider, api_key }));
     }
@@ -81,6 +81,6 @@ where
     let api_key = request
         .api_key
         .cloned()
-        .or_else(|| first_secret(environment, names));
+        .or_else(|| environment.first_secret(names));
     Some((*provider, api_key))
 }

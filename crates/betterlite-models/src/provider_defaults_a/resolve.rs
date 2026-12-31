@@ -3,7 +3,7 @@ mod tests;
 use crate::identity::provider_id::ProviderId;
 use crate::json_provider_registry::{JSONProviderRegistry, ProviderDescriptor};
 use crate::provider_defaults_a::azure;
-use crate::provider_defaults_a::environment::{EnvironmentLookup, first_secret, first_set};
+use crate::provider_defaults_a::environment::{EnvironmentLookup, first_set};
 use crate::provider_defaults_a::error::ProviderDefaultsError;
 use crate::provider_defaults_a::model::{
     DefaultsProvider, ProviderDefaultsRequest, ResolvedProvider,
@@ -122,7 +122,7 @@ where
         .or_else(|| Some(descriptor.config.base_url.clone()));
     let key = request
         .api_key
-        .or_else(|| first_secret(env, &[descriptor.config.api_key_env.as_str()]));
+        .or_else(|| env.first_secret(&[descriptor.config.api_key_env.as_str()]));
     ResolvedProvider {
         provider,
         model: request.model,

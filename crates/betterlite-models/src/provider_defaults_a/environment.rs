@@ -12,12 +12,19 @@ pub trait EnvironmentLookup {
         self.lookup(name).map(SecretString::from)
     }
 
+    fn first_secret(&self, names: &[&str]) -> Option<SecretString> {
+        names
+            .iter()
+            .filter_map(|name| self.secret(name))
+            .find(|key| !key.expose_secret().is_empty())
+    }
+
     fn endpoint_key(
         &self,
         explicit: Option<&SecretString>,
         names: &[&str],
     ) -> Option<SecretString> {
-        explicit.cloned().or_else(|| first_secret(self, names))
+        explicit.cloned().or_else(|| self.first_secret(names))
     }
 }
 
@@ -32,7 +39,7 @@ impl EnvironmentLookup for BTreeMap<String, String> {
         _explicit: Option<&SecretString>,
         names: &[&str],
     ) -> Option<SecretString> {
-        first_secret(self, names)
+        self.first_secret(names)
     }
 }
 
@@ -44,14 +51,4 @@ where
     names
         .iter()
         .find_map(|name| env.lookup(name).filter(|value| !value.is_empty()))
-}
-
-pub(crate) fn first_secret<E>(env: &E, names: &[&str]) -> Option<SecretString>
-where
-    E: EnvironmentLookup + ?Sized,
-{
-    names.iter().find_map(|name| {
-        env.secret(name)
-            .filter(|key| !key.expose_secret().is_empty())
-    })
 }

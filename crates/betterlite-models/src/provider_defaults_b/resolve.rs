@@ -39,17 +39,10 @@ where
 {
     let provider = request.provider;
     let base_in = request.api_base.as_deref();
-    let key_in = request.api_key;
-
     if provider == ProviderId::Ragflow {
-        let (model, resolved_base, resolved_key) =
-            resolve_ragflow(&request.model, base_in, key_in, globals, env)?;
-        return Ok(ResolvedProvider {
-            model,
-            api_base: resolved_base,
-            api_key: resolved_key,
-        });
+        return resolve_ragflow(request, globals, env);
     }
+    let key_in = request.api_key;
 
     let special = SPECIAL_TABLE
         .iter()
