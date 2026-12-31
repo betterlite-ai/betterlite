@@ -23,10 +23,11 @@ async fn config_publishes_each_spec() {
     live.add(&row).await.unwrap();
     let first = delayed_document(&mut tasks, Document::Search).await;
     let second = delayed_document(&mut tasks, Document::OpenApi).await;
-    let (search, archive) = (&first.url, &second.url);
+    let (search, later) = (&first.url, &second.url);
+    // The mapping is sorted, so the docs entry loads before later.
     let servers = serde_json::from_str(&format!(r#"{{
         "docs":{{"server_id":"config-id","transport":"http","url":"{config_url}","spec_path":"{search}"}},
-        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{archive}"}}
+        "later":{{"server_id":"later-id","transport":"http","url":"https://later.test","spec_path":"{later}"}}
     }}"#)).unwrap();
     let paused = async {
         first.started.notified().await;
@@ -80,7 +81,7 @@ async fn config_generation_guards_tools() {
     let stale_publish = || {
         load.batch.lock().unwrap().staged =
             Some(("id".to_owned(), staged.clone(), Arc::clone(&older)));
-        ConfigBatch::publish(&load.batch);
+        ConfigBatch::publish(&load.batch, true);
     };
     let pending = delayed_document(&mut tasks, Document::OpenApi).await;
     let replacement = docs_config("docs", &new, &pending.url);
@@ -519,7 +520,7 @@ async fn failed_identical_load_keeps_spec() {
         McpRegistryError::Config(ConfigError::OpenApi { .. })
     ));
     register_refreshed(&refresh, &docs, "delete");
-    ConfigBatch::publish(&refresh.batch);
+    ConfigBatch::publish(&refresh.batch, true);
     assert_retired(&live, "docs", "write");
     assert_retired(&live, "docs", "delete");
     let retained = live.tools.get_tool("docs-read").unwrap();

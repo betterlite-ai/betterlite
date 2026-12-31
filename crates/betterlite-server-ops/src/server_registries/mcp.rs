@@ -5,6 +5,7 @@ pub mod ports;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::future::poll_fn;
 use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -190,10 +191,19 @@ impl McpRegistry {
             client: parts.client.as_ref(),
             id_jag_gap: parts.id_jag_gap.as_deref(),
         };
-        let result = loader.load(&config, mcp_aliases.as_ref()).await;
+        let mut loading = Box::pin(loader.load(&config, mcp_aliases.as_ref()));
+        // Registration never awaits once a spec arrives, so a filled slot at any suspension is a whole spec.
+        let result = poll_fn(|context| {
+            let polled = loading.as_mut().poll(context);
+            if polled.is_pending() {
+                ConfigBatch::publish(&load.batch, false);
+            }
+            polled
+        })
+        .await;
         // A later entry can fail validation before installing. Only a spec error discards the pending slot.
         if !matches!(result, Err(ConfigError::OpenApi { .. })) {
-            ConfigBatch::publish(&load.batch);
+            ConfigBatch::publish(&load.batch, true);
         }
         result?;
         self.finish_config_load(&load).await;
@@ -273,18 +283,16 @@ impl McpRegistry {
 }
 
 impl ConfigBatch {
-    fn publish(batch: &Mutex<Self>) {
+    fn publish(batch: &Mutex<Self>, settled: bool) {
         let mut ready = batch.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some((id, tools, origin)) = ready.staged.take() else {
+        let staged = ready.staged.take_if(|spec| settled || !spec.1.is_empty());
+        let Some((id, tools, origin)) = staged else {
             return;
         };
         let sink = &ready.sink;
         let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         // Keep the generation guard through publication, even for an empty replacement.
-        if latest
-            .get(&id)
-            .is_some_and(|current| Arc::ptr_eq(current, &origin))
-        {
+        if latest.get(&id).is_some_and(|now| Arc::ptr_eq(now, &origin)) {
             let specs = IndexMap::from([(id, tools)]);
             sink.publish_tools(ToolChange::Stage(specs), &ready.owners);
         }

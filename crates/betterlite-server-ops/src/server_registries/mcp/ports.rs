@@ -92,12 +92,12 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
     type Revision = ConfigOrigin;
 
     fn revision(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
-        ConfigBatch::publish(&self.batch);
+        ConfigBatch::publish(&self.batch, true);
         self.live.parts.sink.config_generation(server_id)
     }
 
     fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
-        ConfigBatch::publish(&self.batch);
+        ConfigBatch::publish(&self.batch, true);
         let live = self.live;
         live.parts.invalidator.invalidate_server(server_id);
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
@@ -135,7 +135,7 @@ impl MetadataFetcher for HttpMetadataFetcher {
         timeout: Duration,
     ) -> Result<FetchedDocument, FetchError> {
         if let Some(batch) = &self.before_discovery {
-            ConfigBatch::publish(batch);
+            ConfigBatch::publish(batch, true);
         }
         let mut request = self.client.client.get(url);
         for (name, value) in headers {

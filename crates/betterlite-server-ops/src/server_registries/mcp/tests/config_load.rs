@@ -620,26 +620,28 @@ async fn publish_with_writer(
     second: &PendingDocument,
 ) {
     let mut load = Box::pin(live.load_servers_from_config(servers, None));
-    let mut started = Box::pin(first.started.notified());
-    poll_fn(|context| {
-        assert!(load.as_mut().poll(context).is_pending());
-        started.as_mut().poll(context)
-    })
-    .await;
+    until_notified(load.as_mut(), &first.started).await;
     first.resume.notify_one();
+    let reading = live.servers.try_read().unwrap();
     let mut admin = Box::pin(live.servers.write());
     poll_fn(|context| {
-        let reading = live.servers.try_read().unwrap();
         assert!(load.as_mut().poll(context).is_pending());
         // Tokio refuses new readers only once the docs writer is queued.
         if live.servers.try_read().is_ok() {
             return Poll::Pending;
         }
         assert!(admin.as_mut().poll(context).is_pending());
-        drop(reading);
         Poll::Ready(())
     })
     .await;
+    // The docs writer waits behind this guard, so the finished archive spec must already serve.
+    for name in ["read", "archive-read"] {
+        let owners = live.owners.read().unwrap();
+        let owner = reading.server_for_tool_name(name, &owners, &live.prefixes, &live.parts.stdio);
+        assert_eq!(owner.unwrap().fields.server_id, "writer");
+    }
+    assert_eq!(invoke(live, "archive-read").await, "writer");
+    drop(reading);
     let inspect = async {
         let held = admin.await;
         assert!(held.is_config_declared_server("reader"));
