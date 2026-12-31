@@ -53,19 +53,18 @@ pub(super) async fn update_llm_router(
         }
     };
     let environment = sync.data.environment.lock().await.clone();
-    let search_tools = match &config {
-        Some(loaded) => {
-            match parse_search_tools(&loaded.values, &sync.data.secrets, &environment).await {
-                Ok(tools) => tools,
-                Err(error) => {
-                    tracing::warn!(
-                        "Failed to load config in _update_llm_router: {error}. Proceeding with model loading using cached/empty config."
-                    );
-                    None
-                }
+    let search_tools = if let Some(loaded) = &config {
+        match parse_search_tools(&loaded.values, &sync.data.secrets, &environment).await {
+            Ok(tools) => tools,
+            Err(error) => {
+                tracing::warn!(
+                    "Failed to load config in _update_llm_router: {error}. Proceeding with model loading using cached/empty config."
+                );
+                None
             }
         }
-        None => None,
+    } else {
+        None
     };
     let Some(found) = rows else {
         tracing::warn!(
@@ -117,14 +116,12 @@ async fn try_change_router(
         if deployments.is_empty() && !has_tools {
             return Ok(());
         }
-        sync.ports
-            .router
-            .build(RouterBuild {
-                deployments,
-                search_tools,
-                fallback_budget_check: &ROUTER_FALLBACK_BUDGET_CHECK,
-            })
-            .await;
+        let build = RouterBuild {
+            deployments,
+            search_tools,
+            fallback_budget_check: &ROUTER_FALLBACK_BUDGET_CHECK,
+        };
+        sync.ports.router.build(build).await;
         return Ok(());
     }
     if let (true, Some(tools)) = (sync.ports.router.exists(), search_tools) {
