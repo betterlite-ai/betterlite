@@ -172,7 +172,10 @@ async fn writer_pinned_read_finds_the_key() {
 
 async fn seed_redirect(database: &Database, old: &str, live: &str) {
     database.execute(INSERT_KEY, &[&live, &USER_ID]).await;
-    let revoke_at = Utc::now().naive_utc() + TimeDelta::try_hours(1).expect("an hour");
+    let revoke_at = Utc::now()
+        .naive_utc()
+        .checked_add_signed(TimeDelta::try_hours(1).expect("an hour"))
+        .expect("the revocation time fits");
     database
         .execute(INSERT_DEPRECATED, &[&"dep-source", &old, &live, &revoke_at])
         .await;
