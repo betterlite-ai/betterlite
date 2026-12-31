@@ -1,7 +1,7 @@
 task: B8608
 deviations:
-  - what: The Vertex routes read the operator's caller key header names (general_settings.pass_through_endpoints headers and litellm_key_header_name) from the startup config, so an endpoint added later through the config write routes does not add its header name until the next start.
-    why: B3623's VertexAuthParts takes the endpoint headers as one list fixed when the routes are mounted, and PassThroughState exposes only the startup Config.
+  - what: Vertex HTTP requests still filter caller key headers mapped at startup if a reload removes their mappings. New mappings take effect immediately.
+    why: The route checks the current settings after authentication and keeps the startup mappings in VertexAuthParts to protect caller keys when the live settings omit the endpoint list.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2499-L2516
   - what: When the router cannot list a model group's deployments, the Azure foreign-deployment check sees no served models and answers 400, where LiteLLM's raised lookup error answers 500.
     why: B3624's AzureRouterPort.models_served_by_group returns a plain list, so a lookup failure is logged and reads as an empty group.

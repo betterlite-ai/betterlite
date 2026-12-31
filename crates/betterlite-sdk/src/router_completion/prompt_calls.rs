@@ -37,8 +37,7 @@ impl PromptCalls<'_> {
         let compaction = parts.compaction.begin(CHAT_SURFACE);
         let arguments = context.request.clone();
         let target = parts.async_target.as_ref();
-        let logging = self.1.logging.as_ref();
-        let answered = timed_call(parts, target, ASYNC_CALL, arguments, logging).await?;
+        let answered = timed_call(parts, target, ASYNC_CALL, arguments, self.1).await?;
         finish_outcome(self.0, &context, &compaction, None, answered).await
     }
 

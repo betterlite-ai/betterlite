@@ -19,7 +19,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
-use betterlite_sdk::router_generic::ports::{MessagesCall, MessagesCallAnswer};
+use betterlite_sdk::router_generic::ports::{MessagesCall, MessagesCallAnswer, MessagesLog};
 use rust_decimal::Decimal;
 use std::{collections::BTreeMap, sync::Arc};
 // LiteLLM's polyfill error, which the server's chat bridge names for a context_management edit it refuses
@@ -241,6 +241,17 @@ async fn answer(
 }
 #[async_trait]
 impl MessagesCall for MessagesCallAdapter {
+    fn bind_logging(&self, log: MessagesLog) -> Result<Arc<dyn MessagesCall>, GenericError> {
+        let dispatcher = self
+            .dispatcher
+            .bind_logging(log)
+            .map_err(|failure| call_failure(&failure, self.dispatcher.redactor()))?;
+        Ok(Arc::new(Self {
+            source: Arc::clone(&self.source),
+            dispatcher,
+        }))
+    }
+
     async fn call(
         &self,
         input: MessagesNativeCallInput,

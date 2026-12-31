@@ -53,6 +53,25 @@ impl<Client> CatalogLookup<Client> {
         self
     }
 
+    // A lookup over one call's own snapshot: the same settings and registry, with caches of its own.
+    #[must_use]
+    pub fn over(&self, snapshot: Arc<CatalogSnapshot>) -> Self
+    where
+        Client: Clone,
+    {
+        Self {
+            model_cost: Arc::new(CatalogStore::from(snapshot)),
+            settings: self.settings.clone(),
+            registry: self.registry.clone(),
+            hf: HfConfigClient {
+                client: self.hf.client.clone(),
+                base_url: self.hf.base_url.clone(),
+            },
+            caches: CatalogDerived::default(),
+            capacity: self.capacity,
+        }
+    }
+
     #[must_use]
     pub fn load(&self) -> LoadedLookup<'_, Client> {
         let snapshot = self.model_cost.load();

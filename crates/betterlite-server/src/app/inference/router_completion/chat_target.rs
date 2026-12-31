@@ -5,6 +5,7 @@ use std::slice;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_error::error::class_message;
@@ -12,12 +13,10 @@ use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
 use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_state::updates::update_environment_variables;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_router::router_observations::logged::model_info_id;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{
     CallError, class_name, class_status, field_error, plain_error,
 };
@@ -26,21 +25,19 @@ use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
 use super::identity::{STARTUP_INDEX, r#override, position};
-use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
+use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
 
-// acompletion's async attempt or completion's blocking one; both legs share the target's lookup and state step
 #[derive(Clone, Copy)]
 pub(crate) enum Leg {
     Async,
     Blocking,
 }
 
-// Router._acompletion's litellm.acompletion: the deployment the router picked, called through the gateway's one ChatCalls
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
@@ -66,10 +63,8 @@ impl LoggedTarget {
         let clock = &self.failure.runtime.clock;
         let start = clock.now();
         if let Some(handle) = logging {
-            request.insert(
-                "acompletion".to_owned(),
-                Json::Bool(matches!(self.picker.leg, Leg::Async)),
-            );
+            let asynchronous = matches!(self.picker.leg, Leg::Async);
+            request.insert("acompletion".to_owned(), Json::Bool(asynchronous));
             record_attempt(handle, &request)?;
         }
         let outcome = self.picker.dispatch(request, logging, attempt).await;
@@ -112,6 +107,18 @@ impl CallTarget for LoggedTarget {
     ) -> Result<CallOutcome, CallError> {
         self.attempt(request, logging, Attempt::Call).await
     }
+    async fn call_for(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<CallOutcome, CallError> {
+        let Some(picker) = for_tools(&self.picker, &request, caller)? else {
+            return self.call(request, logging).await;
+        };
+        let failure = Arc::clone(&self.failure);
+        Self { picker, failure }.call(request, logging).await
+    }
 
     async fn retry(
         &self,
@@ -123,12 +130,9 @@ impl CallTarget for LoggedTarget {
 }
 
 fn exception_facts(error: &CallError) -> ExceptionFacts {
-    let metadata = error.class.metadata();
-    let mut facts = failure_facts(
-        class_name(&error.class),
-        class_message(&error.class),
-        class_status(&error.class),
-    );
+    let class = &error.class;
+    let metadata = class.metadata();
+    let mut facts = failure_facts(class_name(class), class_message(class), class_status(class));
     facts.llm_provider = metadata.provider;
     facts.code = metadata.openai_code;
     facts.category = metadata.rate_limit_category.map(|category| {
@@ -150,10 +154,8 @@ fn exception_facts(error: &CallError) -> ExceptionFacts {
         }
         .to_owned()
     });
-    facts.litellm_response_headers = error
-        .response_headers
-        .as_ref()
-        .map(|headers| headers.0.clone());
+    let headers = error.response_headers.as_ref();
+    facts.litellm_response_headers = headers.map(|values| values.0.clone());
     facts
 }
 
@@ -165,13 +167,15 @@ impl DeploymentPick for ChatTarget {
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
-        let matching = if request.contains_key(STARTUP_INDEX) {
-            let selected = position(request).and_then(|index| startup.get(index));
-            selected.filter(|row| Some(row.model_id.as_str()) == wanted)
+        let index = if request.contains_key(STARTUP_INDEX) {
+            position(request)
         } else {
-            wanted.and_then(|id| startup.iter().find(|row| row.model_id == id))
+            wanted.and_then(|id| startup.iter().position(|row| row.model_id == id))
         };
-        let change = self.resolution_override(request, matching);
+        let selected = index.and_then(|slot| startup.get(slot));
+        let matching = selected.filter(|row| Some(row.model_id.as_str()) == wanted);
+        let declared = matching.and_then(|_| self.rows.declarations.get(index?)?.as_deref());
+        let change = r#override::resolution_override(self, request, matching, declared);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
             r#override::for_attempt(found, request)?
         } else {
@@ -257,7 +261,6 @@ fn row_of(request: &RequestMap, id: Option<&str>, resolved: Option<String>) -> M
     }
 }
 
-// an invalid deployment raises inside litellm.acompletion, so a row that does not resolve answers resolve_with's error
 fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> CallError {
     let message = error.to_string();
     if let RowError::Setup(setup) = error

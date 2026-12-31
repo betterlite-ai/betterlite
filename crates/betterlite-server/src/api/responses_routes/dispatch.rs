@@ -115,7 +115,7 @@ impl ResponsesCall for Pipeline {
             state: &mut logging,
             env: &env,
         };
-        let answered = self.provider.invoke(call, &mut log).await;
+        let answered = Box::pin(self.provider.invoke(call, &mut log)).await;
         // the route's exits log on this state after the call, a failed call's included
         *self.logging.lock().unwrap_or_else(PoisonError::into_inner) = Some(logging);
         answered.map_err(|error| self.error(&error))
@@ -128,6 +128,16 @@ impl Pipeline {
         let not_built = if let AsyncCreateCause::Create(CreateError::Interception(cause)) =
             error.cause.as_ref()
         {
+            if let Some(detail) = cause.discovery_denial() {
+                return ResponsesFailure {
+                    status: 403,
+                    error_type: Some("permission_error".to_owned()),
+                    param: None,
+                    code: Some("403".to_owned()),
+                    message: detail.to_owned(),
+                    not_built: None,
+                };
+            }
             refusal_entry(cause)
         } else {
             None

@@ -1,8 +1,11 @@
-use self::catalog::Catalog;
 use self::reply::{exception, handle_exception, success};
 use self::sdk::Session;
 use crate::api::response_tail::logging_view;
+use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::vector_management_read::caller::CallerView;
+use crate::app::inference::video_runtime::deployment::selected;
+use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError, VideoSession};
+use crate::app::pass_through::llm_pipeline::views::RouteViews;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::messages_call::steps::mock_params_disallowed;
@@ -11,9 +14,8 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::proxy_logging::state::route_hooks::{during_call_hook, post_call_success_hook};
-use crate::proxy_router::ServingRouter;
-use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
+use async_trait::async_trait;
 use axum::{
     Extension, Router,
     body::Bytes,
@@ -27,20 +29,18 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::video_router_calls::{
-    calls::VideoRouterCalls,
-    types::{VideoCallArgs, VideoReply, VideoUpload},
-};
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply, VideoUpload};
 use betterlite_core::dispatch::{error::DispatchError, video_edit, video_extension};
-use betterlite_core::operation::video_edit::{Job, Routing, VideoEditRequest};
+use betterlite_core::operation::video_edit::{Job, Routing, VideoEditRequest, invalid};
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
+use futures_util::future::BoxFuture;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use uuid::Uuid;
 
-mod catalog;
 mod input;
 mod openai;
 mod reply;
@@ -50,8 +50,7 @@ mod tests;
 pub(crate) struct Routes {
     pub(crate) server: Arc<ServerState>,
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    pub(crate) serving: ServingRouter,
-    pub(crate) router: Option<Arc<dyn VideoRouterCalls>>,
+    pub(crate) router: Option<Result<VideoRuntime, VideoRuntimeError>>,
 }
 
 pub(crate) fn mount(routes: Routes) -> Router {
@@ -80,38 +79,68 @@ async fn handle(
         Ok(view) => view,
         Err(error) => return error.into_response(),
     };
-    let catalog = routes.serving.current().await;
+    let source = match &routes.router {
+        Some(Ok(runtime)) => Some(runtime),
+        Some(Err(error)) => {
+            tracing::error!(%error, "video edit calls unavailable");
+            return internal_error();
+        }
+        None => None,
+    };
     let call = Call {
         routes: &routes,
         key: &caller.key,
         job,
-        catalog,
+        source,
         parts: &parts,
     };
-    match input::prepare(&parts, &body, job, Some(&|id| call.resolve(id))) {
-        Ok(args) => Box::pin(call.process(args)).await,
-        Err(error) => Box::pin(handle_exception(&call, error.exception(), Object::new())).await,
-    }
+    let response: BoxFuture<'_, Response> = match call.prepare(&body) {
+        Ok(args) => Box::pin(call.process(args)),
+        Err(error) => Box::pin(handle_exception(&call, error.exception(), Object::new())),
+    };
+    response.await
 }
 
 struct Call<'request> {
     routes: &'request Routes,
     key: &'request UserAPIKeyAuth,
     job: Job,
-    catalog: Option<Arc<ProxyRouter>>,
+    source: Option<&'request VideoRuntime>,
     parts: &'request Parts,
 }
 
+#[async_trait]
+pub(crate) trait EditSession: Send + Sync {
+    async fn invoke(&self, job: Job, args: VideoCallArgs) -> Result<VideoReply, VideoRouterError>;
+}
+
+#[async_trait]
+impl EditSession for Session {
+    async fn invoke(&self, job: Job, args: VideoCallArgs) -> Result<VideoReply, VideoRouterError> {
+        let session = Self {
+            server: Arc::clone(&self.server),
+            logging: Arc::clone(&self.logging),
+            filename: self.filename.clone(),
+            deployment: Some(selected(&args.fields, &self.server).map_err(|error| {
+                invalid(self.server.redactor.redact_string(&error.to_string()))
+            })?),
+        };
+        job.direct(&session, args).await
+    }
+}
+
 impl Call<'_> {
-    fn resolve(&self, id: &str) -> Option<String> {
-        let router = self.catalog.as_ref()?;
-        router
-            .catalog_queries(&router.catalog_snapshot(), &router.indexes_snapshot())
-            .lookup
-            .resolve_model_name(Some(id))
-            .inspect_err(|error| tracing::warn!(%error, "video model lookup failed"))
-            .ok()
-            .flatten()
+    fn prepare(&self, body: &[u8]) -> Result<VideoCallArgs, input::InputError> {
+        let Some(view) = self.source else {
+            return input::prepare(self.parts, body, self.job, None);
+        };
+        let resolve = |id: &str| {
+            view.resolve_model_name(id)
+                .inspect_err(|error| tracing::warn!(%error, "video model lookup failed"))
+                .ok()
+                .flatten()
+        };
+        input::prepare(self.parts, body, self.job, Some(&resolve))
     }
 
     async fn process(&self, args: VideoCallArgs) -> Response {
@@ -213,20 +242,20 @@ impl Call<'_> {
             deployment: None,
             filename: args.uploads.first().map(|file| file.filename.clone()),
         });
-        let routing = self.catalog.as_ref().map(|router| Routing {
-            view: Arc::new(Catalog(Arc::clone(router))),
-            calls: self
-                .routes
-                .router
-                .clone()
-                .unwrap_or_else(|| Arc::<Session>::clone(&session)),
+        let team = team_id(self.key);
+        let routing = self.source.map(|runtime| {
+            let sdk = VideoSession::Edits(Arc::<Session>::clone(&session));
+            Routing {
+                view: Arc::<RouteViews>::clone(&runtime.view),
+                calls: runtime.bind(sdk, &args.fields, self.key),
+            }
         });
         let request = VideoEditRequest {
             args,
             direct: session,
             routing,
             user_model: None,
-            team: team_id(self.key).map(str::to_owned),
+            team: team.map(str::to_owned),
             admin: auth_is_proxy_admin(self.key),
         };
         let context = CallContext::start(CallInputs {

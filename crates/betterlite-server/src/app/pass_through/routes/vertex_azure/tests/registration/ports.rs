@@ -43,7 +43,7 @@ use crate::state::ServerState;
 
 const ANSWER: &str = r#"{"id":"chatcmpl-b8608","object":"chat.completion","choices":[]}"#;
 
-fn key() -> UserAPIKeyAuth {
+pub(super) fn key() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
 }
 

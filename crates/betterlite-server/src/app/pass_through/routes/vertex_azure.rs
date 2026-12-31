@@ -1,25 +1,29 @@
 mod azure_deps;
 mod azure_router;
+mod caller_keys;
+mod live;
+mod loader;
 mod vertex_deps;
 
 mod tests;
 
+use std::sync::Arc;
+
+use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::any;
-use axum::{Json, Router};
-use betterlite_error::envelope::DetailBody;
-use betterlite_server_passthrough::passthrough_openai_routes::helpers::is_websocket_upgrade;
 use tower::ServiceExt as _;
 
 use self::azure_deps::azure_router;
-use self::vertex_deps::vertex_router;
+use self::live::live_router;
+use self::vertex_deps::vertex_deps;
 use super::deps::PassThroughState;
+use crate::app::pass_through::ports::vertex::RelayAdapter;
+use crate::vertex_passthrough_routes::vertex_routes_router;
 
-const LIVE_PATH: &str = "/vertex_ai/live";
-const NO_LIVE_ROUTE: &str = "no Vertex Live route is installed";
 // LiteLLM includes the batch and file routers ahead of the pass-through router, so /{provider}/v1/... still reaches them under these prefixes
 const PREFIXES: [&str; 5] = ["/vertex_ai", "/vertex-ai", "/azure", "/azure_ai", "/milvus"];
 const COLLECTIONS: [&str; 2] = ["/v1/batches", "/v1/files"];
@@ -33,12 +37,11 @@ struct Front {
 // router already holds the /{provider}/v1 batch and file routes the catch-all routes would shadow
 pub fn mount(router: Router, ps: &PassThroughState) -> Router {
     let provider = router.clone();
-    let families = vertex_router(ps)
+    let relay = Arc::<RelayAdapter>::clone(&ps.ports.relay);
+    let families = vertex_routes_router(vertex_deps(ps, relay))
         .merge(azure_router(ps))
         .route_layer(from_fn_with_state(provider.clone(), family_front));
-    let live = Router::new()
-        .route(LIVE_PATH, any(vertex_live))
-        .with_state(families.clone());
+    let live = live_router(ps, families.clone());
     // a collection path gets a route without a capture, since a second match appends its captures and Path<String> refuses two
     let mut collections = Router::<Front>::new();
     for prefix in PREFIXES {
@@ -100,15 +103,4 @@ async fn rerouted(target: Router, mut request: Request) -> Response {
         .oneshot(request)
         .await
         .unwrap_or_else(|never| match never {})
-}
-
-// FastAPI matches the app's websocket route only for an upgrade, so every HTTP request falls through to /vertex_ai/{endpoint:path}
-async fn vertex_live(State(families): State<Router>, request: Request) -> Response {
-    if request.method() == Method::GET && is_websocket_upgrade(&request) {
-        let body = DetailBody {
-            detail: NO_LIVE_ROUTE,
-        };
-        return (StatusCode::NOT_IMPLEMENTED, Json(body)).into_response();
-    }
-    rerouted(families, request).await
 }

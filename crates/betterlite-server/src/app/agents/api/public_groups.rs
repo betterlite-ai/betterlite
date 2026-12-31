@@ -1,4 +1,4 @@
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::agent_search::Settings as AgentSearchSettings;
 use betterlite_server_mcp::agent_credentials::response::JwtAgentSettings;
@@ -9,19 +9,19 @@ use betterlite_server_mcp::agent_endpoints::agent_reads::AgentListSettings;
 #[derive(Clone, Default)]
 pub struct PublicAgentGroups {
     // both ports read it synchronously and nothing holds it across an await, so a std lock fits
-    pub current: Arc<RwLock<Option<Vec<String>>>>,
+    pub current: Arc<Mutex<Option<Vec<String>>>>,
 }
 
 impl PublicGroupStore for PublicAgentGroups {
     fn groups(&self) -> Option<Vec<String>> {
         self.current
-            .read()
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
     fn set_groups(&self, groups: Vec<String>) {
-        *self.current.write().unwrap_or_else(PoisonError::into_inner) = Some(groups);
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(groups);
     }
 }
 

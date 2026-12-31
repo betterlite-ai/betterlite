@@ -7,6 +7,7 @@ use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
 use crate::resolve::{parse_float, resolve_number, resolve_string};
 use crate::sections::Section;
+use crate::sections::tier_definitions::{TierEntry, TierPool};
 
 mod tests;
 
@@ -34,7 +35,7 @@ struct RawParams {
 pub struct RawRouterConfig {
     // LiteLLM spells these two keys tiers and token_thresholds
     #[serde(default, alias = "tiers")]
-    tier_models: Option<BTreeMap<String, TierModelValue>>,
+    tier_models: Option<BTreeMap<String, Option<TierPool>>>,
     #[serde(default, alias = "token_thresholds")]
     complexity_thresholds: Option<BTreeMap<String, RawNumber>>,
     #[serde(default)]
@@ -57,7 +58,7 @@ pub struct RawRouterConfig {
     default_model: Option<String>,
 }
 
-// B374 owns the parameterized tier entry schema, so this baseline view reads only the bare shapes
+// The scorer needs model names while tier_definitions retains their request parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged, expecting = "a model name or a list of model names")]
 pub enum TierModelValue {
@@ -114,7 +115,7 @@ impl RawRouterConfig {
     {
         let prefix = format!("model_list.{index}.{PATH_ROOT}");
         let config = Config {
-            tier_models: tier_map(self.tier_models, "tier_models", &prefix, lookup)?,
+            tier_models: tier_map(self.tier_models, &prefix, lookup)?,
             complexity_thresholds: None,
             dimension_weights: None,
             tier_boundaries: None,
@@ -184,10 +185,8 @@ where
     Ok(config)
 }
 
-// a tier's single model is a mapping value, so an os.environ reference in it is resolved; pool items stay literal
 fn tier_map<L>(
-    values: Option<BTreeMap<String, TierModelValue>>,
-    field: &str,
+    values: Option<BTreeMap<String, Option<TierPool>>>,
     prefix: &str,
     lookup: &L,
 ) -> Result<Option<BTreeMap<String, TierModelValue>>, ConfigError>
@@ -198,17 +197,44 @@ where
         return Ok(None);
     };
     let mut resolved = BTreeMap::new();
-    for (tier, value) in configured {
-        let path = format!("{prefix}.{field}.{tier}");
-        let entry = match value {
-            TierModelValue::Single(model) => {
+    for (tier, configured_pool) in configured {
+        let Some(pool) = configured_pool else {
+            continue;
+        };
+        let path = format!("{prefix}.tier_models.{tier}");
+        let names = match pool {
+            TierPool::Single(TierEntry::Model(model)) => {
                 TierModelValue::Single(resolve_string(model, &path, lookup)?)
             }
-            pool @ TierModelValue::Pool(_) => pool,
+            TierPool::Single(TierEntry::Detailed(entry)) => {
+                let field = format!("{path}.model_name");
+                TierModelValue::Single(resolve_string(entry.model_name, &field, lookup)?)
+            }
+            TierPool::Pool(entries) => TierModelValue::Pool(pool_names(entries, &path, lookup)?),
         };
-        resolved.insert(tier, entry);
+        resolved.insert(tier, names);
     }
     Ok(Some(resolved))
+}
+
+fn pool_names(
+    entries: Vec<TierEntry>,
+    path: &str,
+    lookup: &dyn EnvironmentLookup,
+) -> Result<Vec<String>, ConfigError> {
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(position, entry)| match entry {
+            // Proxy environment substitution only visits values in mappings.
+            TierEntry::Model(name) => Ok(name),
+            TierEntry::Detailed(detailed) => resolve_string(
+                detailed.model_name,
+                &format!("{path}.{position}.model_name"),
+                lookup,
+            ),
+        })
+        .collect()
 }
 
 fn numbers<L, T>(

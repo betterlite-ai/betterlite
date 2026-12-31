@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::extract::{MatchedPath, Request};
 use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn};
@@ -13,9 +13,9 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use rstest::rstest;
-use tower::ServiceExt as _;
 
 use super::super::mount;
+use super::{UPGRADE, answered, assert_live_forward, bare};
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
@@ -53,21 +53,6 @@ async fn matched_template(request: Request, next: Next) -> Response {
         return next.run(request).await;
     };
     template.into_response()
-}
-
-async fn answered(app: &Router, request: Request) -> (StatusCode, String) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, String::from_utf8(bytes.to_vec()).unwrap())
-}
-
-fn bare(method: &str, path: &str, headers: &[(&str, &str)]) -> Request {
-    let mut builder = Request::builder().method(method).uri(path);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    builder.body(Body::empty()).unwrap()
 }
 
 #[rstest]
@@ -119,15 +104,13 @@ async fn an_unlisted_method_is_refused(
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
+// With a caller but no WebSocket version or key, the socket layer rejects the incomplete handshake.
 #[tokio::test]
-async fn a_live_upgrade_answers_that_no_live_route_is_installed() {
-    let upgrade = [
-        ("connection", "keep-alive, Upgrade"),
-        ("upgrade", "websocket"),
-    ];
-    let answer = answered(&mounted(), bare("GET", "/vertex_ai/live", &upgrade)).await;
-    let body = r#"{"detail":"no Vertex Live route is installed"}"#;
-    assert_eq!(answer, (StatusCode::NOT_IMPLEMENTED, body.to_owned()));
+async fn a_live_upgrade_reaches_the_socket_layer() {
+    let mut request = bare("GET", "/vertex_ai/live", &UPGRADE);
+    request.extensions_mut().insert(ports::key());
+    let (status, _body) = answered(&mounted(), request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 // with no auth layer the aiplatform handler refuses for its missing AuthContext, which only that handler extracts
@@ -141,12 +124,7 @@ async fn a_live_request_that_is_no_upgrade_reaches_the_aiplatform_route(
     #[case] method: &str,
     #[case] headers: &[(&str, &str)],
 ) {
-    let app = mounted();
-    let live = answered(&app, bare(method, "/vertex_ai/live", headers)).await;
-    let catch_all = answered(&app, bare(method, "/vertex_ai/other", headers)).await;
-    assert_eq!(live.0, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(live.1.contains("AuthContext"), "{}", live.1);
-    assert_eq!(live, catch_all);
+    assert_live_forward(&mounted(), method, headers).await;
 }
 
 // the whole app merges without a route collision, and each family answers its own error behind key auth

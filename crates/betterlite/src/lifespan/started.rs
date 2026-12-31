@@ -39,7 +39,7 @@ use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use betterlite_server::state::shared::{SharedCli, SharedRedis};
+use betterlite_server::state::shared::{SharedCli, SharedRedis, StrategiesSlot};
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
@@ -95,6 +95,7 @@ pub struct Started {
     pub secrets: Arc<SecretLookup>,
     pub environment: Arc<AsyncMutex<Env>>,
     pub router: Arc<RouterHandle>,
+    pub strategies: StrategiesSlot,
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub proxy_logging: Arc<ProxyLogging>,
     pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,

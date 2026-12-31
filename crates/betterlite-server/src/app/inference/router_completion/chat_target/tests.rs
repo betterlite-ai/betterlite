@@ -5,6 +5,7 @@ mod deadlines;
 mod identities;
 mod overrides;
 mod provenance;
+mod provider_rows;
 mod selection;
 
 use std::collections::BTreeMap;
