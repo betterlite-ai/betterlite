@@ -10,4 +10,9 @@ deviations:
     why: >-
       axum matches the raw path, so the request lands on the configured pass-through fallback in app/pass_through.rs, outside this task's scope. The auth stage sees the decoded path but has no route to hand it to, and a catch-all route here would take every unmatched request away from that fallback. No Fal, AssemblyAI or TinyFish client escapes the prefix it calls. an_escaped_prefix_misses_the_mounted_routes pins the 404.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3426-L3430
+  - what: >-
+      Mounted Fal, AssemblyAI and TinyFish routes start a 90-second body intake deadline before key authentication. A stalled upload returns HTTP 408. The deadline ends before forwarding.
+    why: >-
+      A client could hold a request open indefinitely by stalling the body during authentication, creating a denial-of-service risk.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L481-L549
 kept_bugs: []

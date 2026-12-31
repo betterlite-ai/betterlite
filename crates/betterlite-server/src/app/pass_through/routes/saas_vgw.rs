@@ -14,6 +14,7 @@ use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::passthrough_request_policies::Settings as PassThroughTimeoutSettings;
 use betterlite_config::sections::tinyfish_route::Raw as TinyfishRouteRaw;
 use betterlite_config::sections::{Section as _, Sections};
+use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use tokio::sync::Mutex as AsyncMutex;
@@ -21,11 +22,12 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::deps::runtime::ServicePrices;
 use super::deps::{PassThroughState, RequestRoutes};
 use crate::api::vector_file_routes::failure::detail_response;
-use crate::app::pass_through::configured_route;
+use crate::app::pass_through::{IntakeDone, configured_route};
 use crate::cost_service::CostService;
 use crate::docs_routes::redirect_location;
 use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_saas_routes::assembly::assembly_ai_route;
+use crate::passthrough_saas_routes::body::request_body_bytes;
 use crate::passthrough_saas_routes::deps::SaasRouteDeps;
 use crate::passthrough_saas_routes::fal::fal_ai_route;
 use crate::passthrough_saas_routes::tinyfish::tinyfish_route;
@@ -147,6 +149,13 @@ fn saas_routes(saas: Arc<SaasMount>) -> Router {
         .with_state(saas)
 }
 
+pub(crate) fn matched_root(matched: &MatchedPath) -> Option<&'static str> {
+    let pattern = matched.as_str();
+    ROOTS
+        .into_iter()
+        .find(|root| matches!(pattern.strip_prefix(*root), Some("" | "{*endpoint}")))
+}
+
 // the auth stage calls this first: Starlette picks the route, its redirect or its 405 before any dependency runs
 pub(crate) fn method_error(route: &str, request: &Request) -> Option<Response> {
     let Some(matched) = request.extensions().get::<MatchedPath>() else {
@@ -160,11 +169,10 @@ pub(crate) fn method_error(route: &str, request: &Request) -> Option<Response> {
             .is_none()
             .then(|| slash_redirect(route, request));
     };
-    let pattern = matched.as_str();
-    let root = ROOTS.iter().find(|root| pattern.starts_with(**root))?;
+    let root = matched_root(matched)?;
     let method = request.method();
     // FastAPI adds no HEAD to these routes, unlike axum's GET
-    let listed = if *root == TINYFISH_ROOT {
+    let listed = if root == TINYFISH_ROOT {
         matches!(*method, Method::GET | Method::POST)
     } else {
         matches!(
@@ -183,8 +191,17 @@ async fn dispatch(
     family: Family,
     State(saas): MountState,
     endpoint: Option<Path<String>>,
-    request: Request,
+    mut request: Request,
 ) -> Response {
+    if let Some(IntakeDone(done)) = request.extensions_mut().remove::<IntakeDone>() {
+        // Configured public routes skip key auth and reach us with the upload still streaming.
+        if request.extensions().get::<RequestBodyInput>().is_none()
+            && let Err(response) = request_body_bytes(&mut request).await
+        {
+            return *response;
+        }
+        done.notify_one();
+    }
     let deps = match saas.deps().await {
         Ok(deps) => deps,
         Err(error) => {

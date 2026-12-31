@@ -1,17 +1,23 @@
 use std::collections::BTreeMap;
+use std::io;
+use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::request_root_paths::Settings as RootPathSettings;
 use betterlite_models::price_lookup::PriceLookup as _;
+use futures_util::stream::pending;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
+use tokio::time::{Instant, timeout};
 use tower::ServiceExt as _;
 
+use crate::app::pass_through::CONFIGURED_INTAKE;
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::app::pass_through::routes::saas_vgw::saas_mount;
 use crate::middleware::request_root_paths::RootPaths;
@@ -29,6 +35,7 @@ const TUNED: &str =
     "general_settings:\n  master_key: sk-saas-master\n  pass_through_request_timeout: 30\n";
 const LISTED: &str = "GET, POST, PUT, DELETE, PATCH";
 const TINYFISH_LISTED: &str = "GET, POST";
+const PAST_INTAKE: Duration = CONFIGURED_INTAKE.saturating_add(Duration::from_secs(1));
 const FAL_NO_KEY: &str =
     "FAL_AI_API_KEY is not set and no fal_ai pass-through deployment credentials are configured";
 const TINYFISH_NO_KEY: &str = "TinyFish API key not found. Set the TINYFISH_API_KEY environment variable or add a deployment with use_in_pass_through: true.";
@@ -283,6 +290,51 @@ async fn each_path_needs_a_key(#[case] method: &str, #[case] path: &str) {
     assert_eq!(parsed.error.kind, "auth_error");
     assert_eq!(parsed.error.param, "None");
     assert_eq!(parsed.error.code, "401");
+}
+
+#[rstest]
+#[case::fal("/fal_ai/fal-ai/flux/schnell", MASTER)]
+#[case::assemblyai("/assemblyai/v2/transcript", MASTER)]
+#[case::eu_assemblyai("/eu.assemblyai/v2/transcript", MASTER)]
+#[case::tinyfish("/tinyfish/v1/automation/run", MASTER)]
+#[case::root("/tinyfish/", MASTER)]
+#[case::public(
+    "/tinyfish/v1/automation/run",
+    "general_settings:\n  public_routes: [/tinyfish/v1/automation/run]\n"
+)]
+#[tokio::test(start_paused = true)]
+async fn stalled_post_stops_at_intake(#[case] path: &str, #[case] yaml: &str) {
+    let state = server(yaml, BTreeMap::new(), BTreeMap::new());
+    let application = app(&state);
+    let mut upload = keyed("POST", path);
+    *upload.body_mut() = Body::from_stream(pending::<io::Result<Bytes>>());
+    let started = Instant::now();
+    let reply = timeout(PAST_INTAKE, call(application, upload))
+        .await
+        .unwrap();
+    assert!(started.elapsed() >= CONFIGURED_INTAKE);
+    assert_eq!(reply.status, StatusCode::REQUEST_TIMEOUT);
+    let parsed: Internal = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(parsed.error.kind, "invalid_request_error");
+    assert_eq!(parsed.error.message, "request timed out");
+    // Every upstream call binds the shared pass-through runtime first.
+    assert!(state.shared.pass_through_logging.get().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn tinyfish_outlives_intake() {
+    let state = plain();
+    let application = app(&state);
+    let credentials = &state.shared.config_sync.pass_through.credentials;
+    let live = credentials.read().unwrap().secrets.clone();
+    // Hold the first provider lookup past the upload deadline without making a network call.
+    let held = live.environment.lock().await;
+    let run = keyed("POST", "/tinyfish/v1/automation/run");
+    let mut serving = pin!(application.oneshot(run));
+    timeout(PAST_INTAKE, serving.as_mut()).await.unwrap_err();
+    drop(held);
+    let response = serving.await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 // FastAPI refuses the method before the route's user_api_key_auth dependency runs

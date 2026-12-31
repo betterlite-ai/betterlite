@@ -97,6 +97,10 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     {
         return response;
     }
+    admit_route(request, next, &route).await
+}
+
+async fn admit_route(request: Request, next: Next, route: &str) -> Response {
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
@@ -105,7 +109,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     let server = request.extensions().get::<Arc<ServerState>>();
     let table = server.map(|state| &state.shared.config_sync.pass_through.routes);
     if let Some(found) = table.and_then(|routes| pass_through::configured_route(routes, &request)) {
-        return Box::pin(admit_configured(found, request, next, &route)).await;
+        return Box::pin(admit_configured(found, request, next, route)).await;
     }
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
@@ -113,23 +117,26 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if matched.is_some_and(|path| {
         let pattern = path.as_str();
         matches!(pattern, LIST_PATH | GET_PATH)
-            && route_matches_pattern(&RouteValue::Text(&route), pattern)
+            && route_matches_pattern(&RouteValue::Text(route), pattern)
     }) {
         return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();
-    if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
+    if admit(route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
+    }
+    if matched.and_then(saas_vgw::matched_root).is_some() {
+        return Box::pin(dispatch_intake(request, next, route, &method)).await;
     }
     let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
         server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
     });
-    dispatch_admitted(request, next, &route, &method, deadline).await
+    dispatch_admitted(request, next, route, &method, deadline).await
 }
 
 async fn admit_configured(
     found: RouteMatch,
-    mut request: Request,
+    request: Request,
     next: Next,
     route: &str,
 ) -> Response {
@@ -143,13 +150,17 @@ async fn admit_configured(
         | RouteMatch::UnregisteredMethod { .. }
         | RouteMatch::Found { .. } => {
             let method = request.method().as_str().to_owned();
-            let done = Arc::new(Notify::new());
-            let mark = pass_through::IntakeDone(Arc::clone(&done));
-            request.extensions_mut().insert(mark);
-            let serving = dispatch_admitted(request, next, route, &method, false);
-            pass_through::within_intake(serving, &done).await
+            dispatch_intake(request, next, route, &method).await
         }
     }
+}
+
+async fn dispatch_intake(mut request: Request, next: Next, route: &str, method: &str) -> Response {
+    let done = Arc::new(Notify::new());
+    let mark = pass_through::IntakeDone(Arc::clone(&done));
+    request.extensions_mut().insert(mark);
+    let serving = dispatch_admitted(request, next, route, method, false);
+    pass_through::within_intake(serving, &done).await
 }
 
 async fn dispatch_admitted(
