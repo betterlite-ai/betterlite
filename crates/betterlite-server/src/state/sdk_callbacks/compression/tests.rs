@@ -247,13 +247,15 @@ async fn the_agentic_view_answers_the_retrieval_call_from_the_same_cache() {
         gate.tools.get("tool_type").unwrap().get(),
         r#""compression_retrieval""#
     );
+    let optional_params: JsonMap =
+        serde_json::from_str(r#"{"max_tokens": 512, "temperature": 0.2}"#).unwrap();
     let plan = callback
         .build_agentic_loop_plan(&AgenticLoopCall {
             tools: &gate.tools,
             model: "claude-sonnet-4-20250514",
             messages: &messages,
             response: &response,
-            optional_params: &JsonMap::new(),
+            optional_params: &optional_params,
             logging: None,
             stream: false,
             kwargs: &kwargs,
@@ -262,7 +264,15 @@ async fn the_agentic_view_answers_the_retrieval_call_from_the_same_cache() {
         .unwrap();
     assert!(plan.run_agentic_loop);
     let patch = plan.request_patch.unwrap();
-    assert_eq!(patch.max_tokens, Some(256));
+    assert_eq!(patch.max_tokens, Some(512));
+    assert_eq!(
+        patch.optional_params.keys().collect::<Vec<_>>(),
+        ["temperature"]
+    );
+    assert_eq!(
+        patch.optional_params.get("temperature").unwrap().get(),
+        "0.2"
+    );
     let followup: Vec<Json> = converted(&patch.messages.unwrap());
     assert_eq!(followup.len(), 5);
     let Json::List(results) = message_content(&followup[4]) else {
