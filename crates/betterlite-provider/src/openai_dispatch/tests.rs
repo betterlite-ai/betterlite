@@ -744,6 +744,7 @@ fn configured_body_limit_counts_successive_events() {
 #[case::azure(Provider::Unsupported { model: "azure/production".to_owned() }, "up")]
 #[case::invoke(Provider::Unsupported { model: "bedrock/invoke/amazon.titan-text-lite-v1".to_owned() }, "amazon.titan-text-lite-v1")]
 #[case::chat_completions(Provider::Unsupported { model: "bedrock/chat_completions/test".to_owned() }, "test")]
+#[case::converse(Provider::Unsupported { model: "bedrock/converse/anthropic.claude-3-sonnet-20240229-v1:0".to_owned() }, "anthropic.claude-3-sonnet-20240229-v1:0")]
 fn private_usage_keeps_the_assembly_model(#[case] provider: Provider, #[case] expected: &str) {
     let mut usage = Accumulator::new(true, &None::<()>, None, 0x1_0000, Some(provider));
     let report = event("[]", r#"{"cost":0.01}"#);
