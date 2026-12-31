@@ -1,3 +1,4 @@
+use std::mem::take;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -104,12 +105,11 @@ async fn logs_blocked_tool_once() {
         callback.inspections.lock().unwrap().as_slice(),
         ["done reading"]
     );
-    let failed = callback.failures.lock().unwrap();
+    let failed = take(&mut *callback.failures.lock().unwrap());
     let [event] = failed.as_slice() else {
         panic!("expected one failure record");
     };
     assert_eq!(event.payload.litellm_call_id, Some(Uuid::nil().to_string()));
-    drop(failed);
     assert!(callback.successes.lock().unwrap().is_empty());
     assert_eq!(hooks.calls().failures, 1);
     tasks.shutdown().await;
