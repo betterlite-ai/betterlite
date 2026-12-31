@@ -170,13 +170,14 @@ fn gateway_options_stay_out_of_the_openai_body(#[case] provider: &str, #[case] k
 #[case::azure("azure")]
 fn extra_body_stays_whole_without_its_model_or_foreign_provider_kwargs(#[case] provider: &str) {
     let given = request(
-        r#"{"input":"a","vertex_project":"p","aws_region_name":"r","custom":true,"extra_body":{"model":"other","api_base":"https://elsewhere.test","nested":{"deep":1}}}"#,
+        r#"{"input":"a","dimensions":8,"vertex_project":"p","aws_region_name":"r","custom":true,"extra_body":{"model":"other","api_base":"https://elsewhere.test","nested":{"deep":1}}}"#,
     );
     let sent = checked_request(&given, provider, &deployment(NEWER)).unwrap();
     let expected =
         json!({"api_base": "https://elsewhere.test", "nested": {"deep": 1}, "custom": true});
     assert_eq!(sent.passthrough.get("extra_body"), Some(&expected));
     assert_eq!(sent.passthrough.len(), 1);
+    assert_eq!(sent.dimensions, Some(8));
     assert_eq!(sent.model, None);
 }
 

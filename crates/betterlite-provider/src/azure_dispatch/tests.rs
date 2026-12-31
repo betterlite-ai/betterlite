@@ -155,6 +155,7 @@ async fn a_token_only_deployment_sends_its_token_version_and_both_header_maps() 
     assert!(!debug.contains("row-secret"), "{debug}");
     assert!(!printed.contains("deployment-token"), "{printed}");
     assert!(!printed.contains("row-secret"), "{printed}");
+    assert!(printed.contains(r#""extra_headers""#), "{printed}");
 }
 
 // the router spreads the deployment's litellm_params first, so each argument the call sent replaces the deployment's
