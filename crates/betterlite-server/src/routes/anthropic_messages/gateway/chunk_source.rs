@@ -148,6 +148,7 @@ fn chunk_failure(error: PumpError) -> StreamFailure {
         },
     }
 }
+
 // the exception CustomStreamWrapper raised, as the failure handlers read it
 fn logged_failure(error: &StreamFailure) -> LoggedFailure {
     let (message, status_code) = match error {

@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use futures_util::StreamExt as _;
@@ -79,9 +80,12 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
     let _runtime = shared_runtime(&server).unwrap();
     let seen = record_failures(&server);
     let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
-    let state = Some(Arc::new(Mutex::new(logging_state())));
+    let state = Arc::new(Mutex::new(logging_state()));
     let answer = dispatch
-        .dispatch(anthropic_request(&base, r#","stream":true"#), state)
+        .dispatch(
+            anthropic_request(&base, r#","stream":true"#),
+            Some(Arc::clone(&state)),
+        )
         .await
         .unwrap();
     let MessagesOutcome::Stream { mut source, .. } = answer else {
@@ -93,20 +97,37 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
     // the message_start frame the client already saw carries seven input tokens
     assert!(seen.total_tokens().iter().all(|total| *total >= 7_i64));
+    let held = state.lock().unwrap();
+    let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
+    let information = &details["standard_logging_object"]["error_information"];
+    assert!(
+        information["error_class"]
+            .as_str()
+            .is_some_and(|class| !class.is_empty())
+    );
 }
 
+#[rstest]
+#[case::upstream("", true)]
+#[case::before_the_upstream(r#","model_info":"invalid""#, false)]
 #[tokio::test]
-async fn gateway_failure_log_a_failed_bridged_call_logs_once_on_the_requests_state() {
+async fn gateway_failure_log_a_failed_bridged_call_logs_once_on_the_requests_state(
+    #[case] extra: &str,
+    #[case] reaches_upstream: bool,
+) {
     let upstream = rejecting(OPENAI_ERROR);
     let base = format!("http://{}/v1", upstream.address);
     let run = fixture(&chat_config(&base));
     let failure = error_of(
         run.dispatch
-            .dispatch(openai_request(""), Some(Arc::clone(&run.state)))
+            .dispatch(openai_request(extra), Some(Arc::clone(&run.state)))
             .await,
     );
     assert_eq!(failure.status(), 400);
-    upstream.finish().unwrap();
+    // a call refused before the upstream leaves the fixture waiting, so only a sent request is read back
+    if reaches_upstream {
+        assert!(upstream.finish().unwrap().body.contains("gpt-4o-mini"));
+    }
     assert!(run.logged().await.is_empty());
     assert_eq!(run.failures.call_ids(), vec![Some(CALL_ID.to_owned())]);
 }

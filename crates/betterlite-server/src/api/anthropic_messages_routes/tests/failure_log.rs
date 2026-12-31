@@ -1,8 +1,12 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 
 use super::support::{
@@ -14,6 +18,15 @@ use crate::api::anthropic_messages_routes::errors::OrdinaryFailure;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::pipeline::failures::{RouteRequest, generic_error};
 use crate::first_byte_sse::ProducedResponse;
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+
+// the route bridges an openai deployment over chat completions only with this setting
+const CHAT_BRIDGE: &str =
+    "litellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\n";
+const ROUTED: &str =
+    r#"{"model":"routed","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
+const UPSTREAM_REFUSAL: &str =
+    r#"{"error":{"message":"bad input","type":"invalid_request_error","param":null,"code":null}}"#;
 
 fn failing(reply: DispatchReply, during: DuringReply) -> Harness {
     let events = new_events();
@@ -61,6 +74,34 @@ async fn messages_failure_log_the_hook_gets_the_requests_state(
         harness.hooks.failure_states(),
         vec![Some(CALL_ID.to_owned())]
     );
+}
+
+// the proxy's own hooks, as the mounted route builds them, run the failure hook once for an upstream refusal
+#[tokio::test]
+async fn messages_failure_log_the_proxy_hooks_run_the_failure_hook() {
+    let refusal = reply(
+        "400 Bad Request",
+        &[("content-type", "application/json")],
+        UPSTREAM_REFUSAL,
+    );
+    let upstream = serve(refusal, Duration::ZERO).unwrap();
+    let (app, state, recorded) =
+        hooked_app("openai/gpt-4o-mini", upstream.address, CHAT_BRIDGE).await;
+    let installed = state
+        .shared
+        .router
+        .install_from_config(&state.config, false, RouterConstruction::default())
+        .unwrap();
+    assert!(installed);
+    let exchange = exchanged(app, posted(MESSAGES_PATH, ROUTED), upstream).await;
+    assert_eq!(
+        exchange.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        exchange.body
+    );
+    assert!(exchange.sent.contains("gpt-4o-mini"), "{}", exchange.sent);
+    assert_eq!(recorded.hooks.calls().failures, 1);
 }
 
 #[tokio::test]
