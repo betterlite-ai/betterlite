@@ -1,12 +1,14 @@
+pub(super) mod clients;
 pub(crate) mod handoff;
 mod reply;
 
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_provider::provider::Provider;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::generic_attempts::ExecutorCallbacks;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -15,6 +17,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
+use uuid::Uuid;
 
 use self::handoff::UploadHandoff;
 use self::reply::{Answer, failure};
@@ -40,6 +43,7 @@ pub(crate) const TRANSCRIPTION: &str = "atranscription";
 pub(crate) struct AudioExecutor {
     state: Weak<ServerState>,
     pub(super) picker: Arc<ChatTarget>,
+    limit: usize,
     cache: CacheStepSlot,
     mint: CredentialCache,
     metadata: AttemptMetadata,
@@ -58,11 +62,15 @@ pub(super) fn audio_executors(
     let audio = Arc::new(AudioExecutor {
         state: Arc::downgrade(state),
         picker: deployment_target(state, seam),
+        limit: seam.calls.executor.client.limits.body_bytes,
         cache: Arc::default(),
         mint: vertex_credential_cache(state),
         metadata: router_metadata(state)?,
         clock: Arc::clone(&clock),
-        handoff: UploadHandoff::default(),
+        handoff: UploadHandoff {
+            identify: Uuid::new_v4,
+            entries: Mutex::default(),
+        },
     });
     let observed: Arc<dyn GenericCallExecutor> = Arc::new(ExecutorCallbacks {
         inner: Arc::<AudioExecutor>::clone(&audio),
@@ -90,6 +98,17 @@ impl GenericCallExecutor for AudioExecutor {
             .picker
             .pick(&request.args)
             .map_err(|error| error.class)?;
+        if request.call_type == SPEECH
+            && let Some(Json::Object(fields)) = request.args.shift_remove(clients::OVERRIDES)
+        {
+            if text_field(&fields, "custom_llm_provider")
+                .is_some_and(|name| !name.is_empty() && name != Provider::slug(&deployment))
+            {
+                request.args.shift_remove("api_key");
+                request.args.shift_remove("extra_headers");
+            }
+            request.args.extend(fields);
+        }
         let provider = ProviderCall {
             index: startup_index(&state, &deployment, &request),
             executor: state.as_ref(),
@@ -116,22 +135,22 @@ impl AudioExecutor {
     ) -> Result<Answer, GenericError> {
         let lookup =
             |field: &str| text_field(&request.args, field).and_then(|id| self.handoff.get(id));
-        let failed = |error| failure(error, provider.headers.get());
+        let failed = |error| failure(error, provider.headers.get(), &deployment.provider);
         match request.call_type.as_str() {
             SPEECH => {
                 let media = lookup(MEDIA_KEY).filter(|slot| slot.upload.is_none());
-                if let Some(held) = &media {
-                    held.restore_speech(&mut request.args);
+                if let Some(voice) = media.as_ref().and_then(|held| held.voice.as_ref())
+                    && request.args.get("voice") == request.args.get(MEDIA_KEY)
+                {
+                    request.args.insert("voice".to_owned(), voice.clone());
                 }
-                let input = speech_input(&request.args).map_err(failed)?;
+                let mut input = speech_input(&request.args).map_err(failed)?;
+                input.api_key = input.api_key.or_else(|| media.as_ref()?.api_key.clone());
                 let served = Box::pin(provider.speech(deployment, input))
                     .await
                     .map_err(failed)?;
-                Ok(Answer::Speech(
-                    served,
-                    provider.headers.get().cloned(),
-                    media,
-                ))
+                let headers = provider.headers.get().cloned();
+                Ok(Answer::Speech(served, headers, media))
             }
             TRANSCRIPTION => {
                 let missing = || plain_error("the transcription upload is missing");

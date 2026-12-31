@@ -8,30 +8,21 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use secrecy::SecretString;
+use uuid::Uuid;
 
 use crate::api::audio_routes::calls::ServedSpeech;
 
 // A single call's JSON arguments travel through retries. Its file and live speech stream stay here.
-#[derive(Default)]
 pub(crate) struct Media {
     fields: BTreeSet<String>,
-    speech_args: JsonObject,
+    pub(super) api_key: Option<SecretString>,
+    pub(super) voice: Option<Json>,
     pub(super) upload: Option<ProcessedAudioFile>,
     pub(crate) speech: Mutex<Option<ServedSpeech>>,
 }
 
 impl Media {
-    pub(super) fn restore_speech(&self, args: &mut JsonObject) {
-        // Only caller credentials may bypass SpeechCallInput::route's provider-switch checks.
-        if args.contains_key("custom_llm_provider")
-            || self.speech_args.contains_key("custom_llm_provider")
-        {
-            args.shift_remove("api_key");
-            args.shift_remove("extra_headers");
-        }
-        args.extend(self.speech_args.clone());
-    }
-
     pub(super) fn transcription_args(&self, args: &JsonObject) -> JsonObject {
         let mut data = args.clone();
         data.retain(|name, _| {
@@ -39,52 +30,48 @@ impl Media {
                 return false;
             }
             self.fields.contains(name)
-                || matches!(name.as_str(), "api_key" | "drop_params")
+                || matches!(name.as_str(), "api_key" | "drop_params" | "extra_headers")
                 || (!is_litellm_owned_kwarg(name)
                     && !matches!(
                         name.as_str(),
-                        "timeout" | "extra_headers" | "base_url" | "organization" | "project"
+                        "timeout" | "base_url" | "organization" | "project"
                     ))
         });
         data
     }
 }
 
-#[derive(Default)]
 pub(crate) struct UploadHandoff {
+    pub(in crate::app::inference::router_calls) identify: fn() -> Uuid,
     pub(in crate::app::inference::router_calls) entries: Mutex<BTreeMap<String, Arc<Media>>>,
 }
 
 pub(crate) struct Registration<'call> {
     handoff: &'call UploadHandoff,
-    id: &'call str,
+    pub(crate) id: String,
     pub(crate) media: Arc<Media>,
 }
 
 impl UploadHandoff {
-    pub(crate) fn register<'call>(
-        &'call self,
-        id: &'call str,
+    pub(crate) fn register(
+        &self,
         upload: Option<ProcessedAudioFile>,
         request: &JsonObject,
-    ) -> Result<Registration<'call>, GenericError> {
+        api_key: Option<SecretString>,
+    ) -> Result<Registration<'_>, GenericError> {
+        let id = (self.identify)().to_string();
         let media = Arc::new(Media {
             upload,
             fields: request.keys().cloned().collect(),
-            speech_args: request
-                .iter()
-                .filter(|(name, value)| {
-                    matches!(
-                        name.as_str(),
-                        "voice" | "api_key" | "extra_headers" | "custom_llm_provider"
-                    ) && !matches!(value, Json::Null)
-                })
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
+            api_key,
+            voice: request
+                .get("voice")
+                .filter(|voice| matches!(voice, Json::Object(_)))
+                .cloned(),
             speech: Mutex::default(),
         });
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let Entry::Vacant(slot) = entries.entry(id.to_owned()) else {
+        let Entry::Vacant(slot) = entries.entry(id.clone()) else {
             return Err(GenericError::from(plain_error(
                 "duplicate internal audio registration",
             )));
@@ -114,6 +101,6 @@ impl Drop for Registration<'_> {
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(self.id);
+            .remove(&self.id);
     }
 }

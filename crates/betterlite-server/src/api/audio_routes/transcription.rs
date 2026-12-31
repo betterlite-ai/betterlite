@@ -114,7 +114,7 @@ async fn hooked_call(
     };
     let calls = &call.state.calls;
     let (mut served, hidden) = if let Some(server) = calls.server() {
-        call.route(server, data, Some(processed))
+        call.route(server, data, Some(processed), None)
             .await?
             .transcript()
             .map_err(|failure| call.fail(failure))?

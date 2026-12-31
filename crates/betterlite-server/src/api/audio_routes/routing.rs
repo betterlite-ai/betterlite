@@ -7,12 +7,13 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::allowed_response_headers;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor as _, GenericRequest};
 use http::HeaderMap;
-use uuid::Uuid;
+use secrecy::SecretString;
 
 use super::calls::{
     AudioCallType, AudioFailure, HttpFailure, ServedSpeech, ServedTranscription, generic_failure,
@@ -71,17 +72,17 @@ impl AudioCall<'_> {
         server: &Arc<ServerState>,
         request: &JsonObject,
         upload: Option<ProcessedAudioFile>,
+        api_key: Option<SecretString>,
     ) -> Result<Routed, Box<Failed>> {
         let calls =
             router_calls(server).map_err(|error| self.fail(internal(&error.to_string())))?;
-        let key = Uuid::new_v4().to_string();
         let held = calls
             .audio
             .handoff
-            .register(&key, upload, request)
+            .register(upload, request, api_key)
             .map_err(|error| self.fail(internal(&error.to_string())))?;
         let (route, data) = self
-            .arguments(request, &key)
+            .arguments(request, &held.id)
             .map_err(|error| self.fail(error))?;
         let answer = self
             .steps(server, &calls, route, &data)
@@ -126,31 +127,26 @@ impl AudioCall<'_> {
         request: &JsonObject,
         key: &str,
     ) -> Result<(&'static str, JsonMap), AudioFailure> {
-        let mut data: JsonMap =
-            converted(request).map_err(|class| failure(class_failure(&class)))?;
-        // Deployment identity and outbound URLs belong to the router and server configuration.
-        for field in [
-            "api_base",
-            "base_url",
-            "_betterlite_startup_index",
-            "model_info",
-        ] {
-            data.remove(field);
+        let speech = self.call_type == AudioCallType::Speech;
+        let mut data = JsonMap::new();
+        for (name, value) in request {
+            let field = match name.as_str() {
+                "api_base" | "base_url" | "model_info" | MEDIA_KEY => continue,
+                other if other.starts_with("_betterlite_") => continue,
+                // Keep key presence for route_request. Only the handoff needs the secret.
+                "api_key" if speech => JsonValue::Null,
+                "voice" if speech && matches!(value, Json::Object(_)) => {
+                    JsonValue::String(key.to_owned())
+                }
+                _ => converted(value).map_err(|class| failure(class_failure(&class)))?,
+            };
+            data.insert(name.clone(), field);
         }
-        data.insert(
-            "litellm_call_id".to_owned(),
-            JsonValue::String(self.call_id.clone()),
-        );
-        let route = match self.call_type {
-            AudioCallType::Speech => {
-                data.insert(MEDIA_KEY.to_owned(), JsonValue::String(key.to_owned()));
-                SPEECH
-            }
-            AudioCallType::Transcription => {
-                data.insert("file".to_owned(), JsonValue::String(key.to_owned()));
-                TRANSCRIPTION
-            }
+        let (route, field) = match self.call_type {
+            AudioCallType::Speech => (SPEECH, MEDIA_KEY),
+            AudioCallType::Transcription => (TRANSCRIPTION, "file"),
         };
+        data.insert(field.to_owned(), JsonValue::String(key.to_owned()));
         Ok((route, data))
     }
 
@@ -229,22 +225,10 @@ fn failure(error: MessagesCallError) -> AudioFailure {
         }
         return AudioFailure::Other(exception);
     }
+    let mut exception = generic_failure(error.to_string(), None, None, Some(error.status()), None);
     if matches!(error, MessagesCallError::Blocked) {
-        let mut denied = generic_failure(
-            error.to_string(),
-            Some(String::new()),
-            None,
-            Some(error.status()),
-            None,
-        );
-        denied.param = None;
-        return AudioFailure::Other(denied);
+        exception.error_type.clear();
+        exception.param = None;
     }
-    AudioFailure::Other(generic_failure(
-        error.to_string(),
-        None,
-        None,
-        Some(error.status()),
-        None,
-    ))
+    AudioFailure::Other(exception)
 }

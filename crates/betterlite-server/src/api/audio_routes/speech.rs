@@ -29,6 +29,7 @@ use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use rust_decimal::Decimal;
+use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use serde_json::Number;
 use std::{io, mem, str::from_utf8};
@@ -109,7 +110,7 @@ async fn provider_call(
     let input = speech_input(data).map_err(|error| call.fail(error))?;
     let calls = &call.state.calls;
     if let Some(server) = calls.server() {
-        let reply = call.route(server, data, None).await?;
+        let reply = call.route(server, data, None, input.api_key).await?;
         let served = reply
             .speech
             .ok_or_else(|| call.fail(internal("missing speech response")))?;
@@ -130,7 +131,10 @@ pub(crate) fn speech_input(data: &JsonObject) -> Result<SpeechCallInput<'_>, Aud
         return Err(missing_argument("input"));
     };
     let voice = optional_field(data, "voice")?;
-    let api_key = optional_field(data, "api_key")?;
+    let api_key = match text_field(data, "api_key") {
+        Some(key) => Some(SecretString::from(key)),
+        None => optional_field(data, "api_key")?,
+    };
     let (options, headers_supplied) = speech_options(data)?;
     let timeouts = RequestTimeouts {
         timeout: optional_field(data, "timeout")?.map(Seconds),
@@ -213,7 +217,7 @@ fn speech_options(data: &JsonObject) -> Result<(SpeechOptions, bool), AudioFailu
     };
     Ok((options, headers_supplied))
 }
-fn optional_field<T>(data: &JsonObject, name: &str) -> Result<Option<T>, AudioFailure>
+pub(super) fn optional_field<T>(data: &JsonObject, name: &str) -> Result<Option<T>, AudioFailure>
 where
     T: DeserializeOwned,
 {

@@ -1,7 +1,9 @@
 #![cfg(test)]
 
-use std::sync::Arc;
+use secrecy::SecretString;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use uuid::Uuid;
 
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -76,15 +78,21 @@ async fn audio_executors_missing_upload() {
 
 #[test]
 fn audio_executors_release_slot() {
-    let slots = UploadHandoff::default();
+    let slots = UploadHandoff {
+        identify: Uuid::nil,
+        entries: Mutex::default(),
+    };
     let fields = json_request(r#"{"voice":{"voice_id":"named"}}"#);
-    let held = slots.register("one", None, &fields).unwrap();
-    assert!(slots.register("one", None, &fields).is_err());
-    let active = slots.get("one").unwrap();
+    let held = slots
+        .register(None, &fields, Some(SecretString::from("caller")))
+        .unwrap();
+    assert_eq!(held.id, Uuid::nil().to_string());
+    assert!(slots.register(None, &fields, None).is_err());
+    let active = slots.get(&held.id).unwrap();
     assert!(Arc::ptr_eq(&active, &held.media));
     drop(held);
     assert!(slots.is_empty());
-    let next = slots.register("one", None, &fields).unwrap();
+    let next = slots.register(None, &fields, None).unwrap();
     assert!(!Arc::ptr_eq(&active, &next.media));
 }
 

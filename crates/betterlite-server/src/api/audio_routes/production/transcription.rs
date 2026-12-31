@@ -44,6 +44,7 @@ use self::error::DispatchFailure;
 use super::super::calls::{
     AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure, text_field,
 };
+use super::super::speech::optional_field;
 use super::super::upload::NoFiles;
 use super::openai::run_transcription;
 use super::support::{Routing, call_logging};
@@ -135,6 +136,7 @@ fn request<'upload>(
     fields.remove("model");
     fields.remove("user");
     fields.remove("api_key");
+    fields.remove("extra_headers");
     let params = TranscriptionCall {
         model: deployment.litellm_model.clone(),
         language: text_field(call.data, "language").map(str::to_owned),
@@ -155,7 +157,7 @@ fn request<'upload>(
         base_url: None,
         atranscription: Some(Json::Bool(true)),
         client: None,
-        extra_headers: None,
+        extra_headers: optional_field(call.data, "extra_headers")?,
         shared_session: None,
         azure_ad_token: None,
         params: fields,

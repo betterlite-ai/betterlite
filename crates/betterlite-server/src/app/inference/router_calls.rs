@@ -18,6 +18,7 @@ mod tests;
 mod vector;
 
 use self::assistants::AssistantAdapter;
+use self::audio_executors::clients::for_single_calls;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
@@ -220,7 +221,7 @@ fn single_calls(
     executors: CallExecutors,
 ) -> Result<Arc<RouterSingleCalls>, RouterCallsError> {
     let calls = RouterSingleCalls::new(
-        ports.generic.completion.clone(),
+        for_single_calls(&ports.generic.completion),
         Arc::new(BlockingFallbacksAdapter {
             source: Arc::clone(&ports.source),
             config: Arc::clone(&ports.fallbacks),

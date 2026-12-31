@@ -5,6 +5,8 @@ use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::message::set_class_message;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::facts::ResponseFacts;
+use betterlite_error::openai::body::OpenaiErrorBody;
+use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_error::parse::extract_facts;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::status::status_error_class;
@@ -12,6 +14,7 @@ use betterlite_models::call_helpers::headers::{HeaderSource, process_response_he
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::decoder::{AudioDecodeLimits, decode_audio_duration};
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -65,15 +68,7 @@ impl Answer {
         if let Self::Speech(speech, _, media) = self {
             // RouterSingleCalls::carry_json accepts only an object for aspeech. Keep the stream live until the HTTP response owns it.
             let Some(slot) = media else {
-                let limit = executor
-                    .picker
-                    .client
-                    .calls
-                    .executor
-                    .client
-                    .limits
-                    .body_bytes;
-                return binary(speech, limit).await;
+                return binary(speech, executor.limit).await;
             };
             *slot.speech.lock().unwrap_or_else(PoisonError::into_inner) = Some(speech);
         }
@@ -120,22 +115,25 @@ fn duration(body: &JsonObject, measured: Option<&Json>, media: &Media) -> Option
     if matches!(body.get("duration"), Some(Json::Number(_))) {
         return None;
     }
-    if let Some(Json::Object(usage)) = body.get("usage") {
-        if matches!(usage.get("type"), Some(Json::Text(kind)) if kind == "tokens") {
-            return None;
-        }
-        if let Some(value @ Json::Number(_)) = usage.get("seconds") {
+    let usage = body.get("usage");
+    if let Some(Json::Object(fields)) = usage
+        && text_field(fields, "type") == Some("tokens")
+    {
+        return None;
+    }
+    let bytes = &media.upload.as_ref()?.file_content;
+    if let Some(seconds) = decode_audio_duration(bytes, &AudioDecodeLimits::default()) {
+        return Some(decimal_json(seconds));
+    }
+    // Never adopt a provider-supplied cost, deployment id or headers from transcript extras.
+    for (source, name) in [(measured, DURATION), (usage, "seconds")] {
+        if let Some(Json::Object(fields)) = source
+            && let Some(value @ Json::Number(_)) = fields.get(name)
+        {
             return Some(value.clone());
         }
     }
-    // Never adopt a provider-supplied cost, deployment id or headers from transcript extras.
-    if let Some(Json::Object(fields)) = measured
-        && let Some(value @ Json::Number(_)) = fields.get(DURATION)
-    {
-        return Some(value.clone());
-    }
-    let bytes = &media.upload.as_ref()?.file_content;
-    decode_audio_duration(bytes, &AudioDecodeLimits::default()).map(decimal_json)
+    None
 }
 
 fn transcript_fields(
@@ -177,7 +175,11 @@ async fn binary(served: ServedSpeech, limit: usize) -> Result<GenericOutcome, Ge
     Ok(GenericOutcome::Bytes(bytes))
 }
 
-pub(super) fn failure(error: AudioFailure, headers: Option<&ResponseHeaders>) -> GenericError {
+pub(super) fn failure(
+    error: AudioFailure,
+    headers: Option<&ResponseHeaders>,
+    provider: &Provider,
+) -> GenericError {
     let (exception, received) = match error {
         AudioFailure::Other(held) | AudioFailure::Proxy(held) => {
             let raw = headers.cloned().or_else(|| {
@@ -190,7 +192,28 @@ pub(super) fn failure(error: AudioFailure, headers: Option<&ResponseHeaders>) ->
             Some(ResponseHeaders::from(&http.headers)),
         ),
     };
-    let mapped = GenericError::from(classify(*exception, received.as_ref()));
+    let class = if let Provider::OpenAi { model } = provider
+        && headers.is_some()
+    {
+        map_openai_exception(&OpenaiExceptionInput {
+            model: model.clone(),
+            custom_llm_provider: "openai".to_owned(),
+            error_str: exception.message,
+            status_code: exception.code.parse().ok(),
+            status_code_is_synthesized: false,
+            message: None,
+            body: Some(OpenaiErrorBody {
+                kind: Some(exception.error_type).filter(|kind| !kind.is_empty()),
+                param: exception.param,
+                code: exception.openai_code,
+                message: None,
+                error: None,
+            }),
+        })
+    } else {
+        classify(*exception, received.as_ref())
+    };
+    let mapped = GenericError::from(class);
     if let Some(raw) = received {
         mapped.with_response_headers(raw)
     } else {
