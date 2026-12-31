@@ -12,7 +12,7 @@ use betterlite_streaming::streamed_response_assembly::{
 };
 use thiserror::Error;
 
-use super::{Accumulator, Json, JsonObject, Projected, StreamRecord, reported_totals};
+use super::{Accumulator, Json, JsonObject, PRESENT, Projected, StreamRecord, reported_totals};
 use crate::openai_dispatch::Report;
 
 const MEDIA: [&str; 2] = ["audio", "images"];
@@ -62,8 +62,16 @@ pub(super) fn prepare_media(
         *delta = Delta::default();
         first.retain(|key, _| MEDIA.contains(&key.as_str()));
     }
-    // A pending or sent finish reason must not discard generated media.
-    let send = media && (state.finish_reason.is_none() || first.values().any(non_empty));
+    // After a stop the usage fallback already delivers priced tool deltas.
+    let send = if state.finish_reason.is_none() {
+        media
+    } else {
+        let late = state.progress.sent_last_chunk && !reported;
+        (media || late)
+            && MEDIA
+                .iter()
+                .any(|key| first.get(*key).is_some_and(non_empty))
+    };
     // Only the unpriced opening media delta bypasses LiteLLM's Delta reconstruction.
     let untouched = media && !state.progress.sent_first_chunk && !reported;
     for fields in extensions.iter_mut().skip(usize::from(untouched)) {
@@ -72,6 +80,14 @@ pub(super) fn prepare_media(
         }
     }
     send
+}
+
+// First-choice media follows the special-content branch even alongside an empty tool list.
+pub(super) fn ordinary_field(position: usize, key: &str, item: &Json) -> bool {
+    if key == "role" || (position == 0 && MEDIA.contains(&key)) {
+        return false;
+    }
+    non_empty(item) || PRESENT.contains(&key)
 }
 
 // A stream that ends before any provider chunk still closes with a fresh id and time.

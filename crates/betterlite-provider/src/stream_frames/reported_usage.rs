@@ -173,7 +173,7 @@ impl Accumulator {
         let special = first.delta.tool_calls.is_some();
         let supplied = special.then(|| String::from("assistant"));
         let role = first.delta.role.take().or(supplied);
-        let (present, scored) = survey(projected, usize::from(media))?;
+        let (present, scored) = survey(projected)?;
         let pending = self.finish_reason.is_some();
         let found = present || (role.is_some() && !opened);
         let listed = !found && (media || (special && !closed));
@@ -248,17 +248,16 @@ impl Accumulator {
     }
 }
 
-// A media-only first delta takes a separate path unless another choice carries output.
-fn survey(projected: &mut Projected, start: usize) -> Result<(bool, bool), ChunkError> {
+// Later choices count too, since dropping the frame would lose their output.
+fn survey(projected: &mut Projected) -> Result<(bool, bool), ChunkError> {
     let (mut present, mut scored) = (false, false);
-    for (choice, extra) in zip(&mut projected.chunk.choices, &projected.extensions).skip(start) {
+    let pairs = zip(&mut projected.chunk.choices, &projected.extensions);
+    for (position, (choice, extra)) in pairs.enumerate() {
         choice.finish_reason = None;
-        let own = choice.delta.role.take();
         let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
         let mut fields = delta.iter().chain(extra);
-        present |= fields.any(|(key, item)| non_empty(item) || PRESENT.contains(&key.as_str()));
+        present |= fields.any(|(key, item)| closing::ordinary_field(position, key, item));
         scored |= choice.logprobs.is_some();
-        choice.delta.role = own;
     }
     Ok((present, scored))
 }
