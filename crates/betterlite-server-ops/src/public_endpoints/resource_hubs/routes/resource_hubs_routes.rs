@@ -115,7 +115,7 @@ async fn mcp_hub_lists_public_server() {
 }
 
 #[tokio::test]
-async fn mcp_hub_reads_the_explicit_list_after_make_public() {
+async fn mcp_hub_sees_make_public() {
     let record = r#"{"server_id":"open","name":"Open","transport":"http"}"#;
     let server: MCPServer = serde_json::from_str(record).expect("the MCP server record");
     let registry = Arc::new(RwLock::new(ServerRegistry::new(
