@@ -1,5 +1,7 @@
+use self::stream::Reader;
 use super::convert::{
-    ConvertError, TextArguments, TextCallWire, chat_messages, completion_request,
+    ConvertError, NativeTextErrorPayload, TextArguments, TextCallWire, chat_messages,
+    completion_request,
 };
 use super::error::{
     CallFacts, CallFailure, Raised, RawSource, convert_failure, provider_failure, raised,
@@ -21,13 +23,13 @@ use betterlite_openai::text_completion_execution::{CompletionCallAnswer, Complet
 use betterlite_openai::text_completion_request::{CompletionPrompt, PromptRefusal};
 use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_openai::text_completion_stream::shaped_chunk;
-use betterlite_openai::text_completion_transport::stream::CompletionStream;
-use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
-use futures_util::StreamExt as _;
 use secrecy::SecretString;
 use serde::Serialize;
 use std::fmt::Display;
+
+pub(crate) mod stream;
+mod tests;
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -37,6 +39,9 @@ pub(crate) enum TextAnswer {
     },
     Chunks {
         chunks: Vec<String>,
+        model: String,
+        provider: String,
+        error: Option<Box<NativeTextErrorPayload>>,
     },
     Chat {
         messages: Vec<Json>,
@@ -104,7 +109,7 @@ pub(crate) async fn call(
 
 pub(crate) async fn prepare(
     session: &TextSession,
-    arguments: TextArguments,
+    mut arguments: TextArguments,
     globals: &GlobalCredentials,
     default_key: Option<SecretString>,
     routed: bool,
@@ -138,6 +143,7 @@ pub(crate) async fn prepare(
     if !routed {
         deployment.global_drop_params = global_drop(session, arguments.global_drop_params.as_ref());
     }
+    deployment.litellm_model = arguments.model.take().unwrap_or_default();
     answer_for(session, &deployment, arguments, &facts, routed).await
 }
 
@@ -167,7 +173,7 @@ async fn answer_for(
     let streamed = arguments.stream == Some(true);
     let options = (streamed, routed.then_some(&arguments.provider_options));
     let prepared = executor.prepare_text(deployment, &request, &session.agent_hosts, options);
-    let transport = prepared.await.map_err(|failure| {
+    let mut transport = prepared.await.map_err(|failure| {
         if let PreparationError::Request(error) = failure {
             return provider_failure(&RawSource::Completion(&error), facts, &session.redactor);
         }
@@ -175,7 +181,14 @@ async fn answer_for(
         let tag = Some(facts.provider.to_owned());
         raised(Raised::UnsupportedParams, failure.to_string(), model, tag)
     })?;
-    if routed && streamed {
+    let stream = transport.request.optional_params.get("stream");
+    let pending_stream = if routed {
+        streamed
+    } else {
+        stream.is_some_and(|value| value.as_bool() == Some(true))
+    };
+    if pending_stream {
+        transport.request.acompletion = arguments.acompletion;
         let pending = Box::new((deployment.clone(), transport));
         return Ok(TextAnswer::Pending(pending));
     }
@@ -189,13 +202,12 @@ async fn sent_text(
     facts: &CallFacts<'_>,
 ) -> Result<TextAnswer, CallFailure> {
     let redactor = &session.redactor;
-    let flag = transport.request.optional_params.get("stream");
     let mut logger = TracingCompletionLog;
     let answer = session
         .executor
         .send(CompletionSend {
             deployment,
-            streamed: flag.is_some_and(|value| value.as_bool() == Some(true)),
+            streamed: false,
             request: transport,
             redactor,
             logger: &mut logger,
@@ -206,47 +218,71 @@ async fn sent_text(
         CompletionCallAnswer::Buffered(buffered) => Ok(TextAnswer::Text {
             response: buffered.response,
         }),
-        CompletionCallAnswer::Streamed(chunked) => Ok(TextAnswer::Chunks {
-            chunks: collect_stream(chunked.stream, facts, redactor).await?,
-        }),
+        CompletionCallAnswer::Streamed(_) => {
+            Err(internal_failure(&"a buffered call streamed", facts))
+        }
     }
 }
 
-// The provider's stream, read to its end: a trailing usage-only chunk moves its usage onto the last chunk LiteLLM can convert.
-async fn collect_stream(
-    mut stream: CompletionStream,
-    facts: &CallFacts<'_>,
-    redactor: &Redactor,
-) -> Result<Vec<String>, CallFailure> {
-    let mut kept: Vec<StreamChunk> = Vec::new();
-    let mut budget = StreamBudget::default();
-    while let Some(item) = stream.next().await {
-        let chunk =
-            item.map_err(|error| provider_failure(&RawSource::Stream(&error), facts, redactor))?;
+pub(crate) async fn collect_stream(mut reader: Reader) -> TextAnswer {
+    let mut chunks = Vec::new();
+    let error = loop {
+        match reader.next_text().await {
+            Ok(Some(chunk)) => chunks.push(chunk),
+            Ok(None) => break None,
+            Err(error) => break Some(error),
+        }
+    };
+    TextAnswer::Chunks {
+        chunks,
+        model: reader.model,
+        provider: reader.provider,
+        error,
+    }
+}
+
+#[derive(Default)]
+struct Output {
+    budget: StreamBudget,
+    finish: Option<StreamChunk>,
+}
+
+impl Output {
+    fn push(
+        &mut self,
+        chunk: StreamChunk,
+        include_usage: bool,
+        facts: &CallFacts<'_>,
+    ) -> Result<Option<StreamChunk>, CallFailure> {
         let bytes =
             serde_json::to_vec(&chunk).map_err(|source| internal_failure(&source, facts))?;
-        budget
+        self.budget
             .charge(bytes.len())
             .map_err(|limit| internal_failure(&limit, facts))?;
-        if !chunk.choices.is_empty() {
-            kept.push(chunk);
-            continue;
+        if chunk.choices.is_empty() {
+            if let Some(usage) = chunk.usage
+                && let Some(last) = &mut self.finish
+            {
+                last.usage = Some(usage);
+            }
+            return Ok(None);
         }
-        let Some(usage) = chunk.usage else {
-            continue;
-        };
-        if let Some(last) = kept.last_mut() {
-            last.usage = Some(usage);
+        // Only a finish chunk needs to wait for the separate usage report.
+        let finished = chunk
+            .choices
+            .iter()
+            .any(|choice| choice.finish_reason.is_some());
+        if include_usage && (finished || self.finish.is_some()) {
+            return Ok(self.finish.replace(chunk));
         }
+        Ok(Some(chunk))
     }
-    let mut chunks = Vec::with_capacity(kept.len());
-    for chunk in kept {
-        let shaped = shaped_chunk(chunk, "").map_err(|source| internal_failure(&source, facts))?;
-        let text =
-            serde_json::to_string(&shaped).map_err(|source| internal_failure(&source, facts))?;
-        chunks.push(text);
+
+    fn encode(chunk: StreamChunk, facts: &CallFacts<'_>) -> Result<String, CallFailure> {
+        shaped_chunk(chunk, "")
+            .and_then(|shaped| serde_json::to_string(&shaped))
+            .map_err(|source| internal_failure(&source, facts))
     }
-    Ok(chunks)
 }
 
 fn internal_failure<Source>(source: &Source, facts: &CallFacts<'_>) -> CallFailure
