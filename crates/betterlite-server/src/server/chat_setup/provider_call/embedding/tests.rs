@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use crate::redis_cloud_auth::azure_runtime::ThreadScheduler;
 use crate::state::{
     ServerState,
     azure_runtime::{ClockedHost, EmbeddingGrants, Sdk, sdk_token},
@@ -27,6 +28,7 @@ use betterlite_azure::azure_managed_identity::imds::ImdsTransport;
 use betterlite_azure::azure_managed_identity::runtime::{Scheduler, TokenFiles};
 use betterlite_azure::azure_username_password::transport as password;
 use betterlite_azure::oidc_exchange::transport as oidc;
+use tokio::runtime::Handle;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -166,6 +168,10 @@ fn studio_embeddings_keep_the_explicit_key_and_prefer_the_settings_base() {
 #[derive(Default)]
 pub(crate) struct IdentityEndpoint {
     pub(crate) delays: Mutex<Vec<Duration>>,
+    pub(crate) imds_timeouts: Mutex<Vec<Duration>>,
+    pub(crate) slow_imds: AtomicBool,
+    pub(crate) exchanges: Mutex<Vec<String>>,
+    pub(crate) exchange_clock_reads: AtomicUsize,
     pub(crate) clock_reads: AtomicUsize,
     pub(crate) issued_ids: AtomicUsize,
     pub(crate) certificate_reads: AtomicUsize,
@@ -272,6 +278,13 @@ impl IdSource for IdentityEndpoint {
 impl Scheduler for IdentityEndpoint {
     fn sleep(&self, delay: Duration) {
         self.delays.lock().unwrap().push(delay);
+        if self.slow_imds.load(Ordering::SeqCst) {
+            assert!(delay <= Duration::from_millis(500));
+            ThreadScheduler {
+                runtime: Handle::current(),
+            }
+            .sleep(delay);
+        }
     }
 }
 impl IdentityEndpoint {
@@ -309,7 +322,13 @@ impl ArcTransport for IdentityEndpoint {
 impl ImdsTransport for IdentityEndpoint {
     fn get(&self, request: &MetadataRequest) -> io::Result<MetadataResponse> {
         assert_eq!(request.headers[0].1.expose_secret(), "fixture-id");
-        Ok(self.metadata_reply(429, ("Retry-After", "3"), "imds-token"))
+        self.imds_timeouts.lock().unwrap().push(request.timeout);
+        let delay = if self.slow_imds.load(Ordering::SeqCst) {
+            "86400"
+        } else {
+            "3"
+        };
+        Ok(self.metadata_reply(429, ("Retry-After", delay), "imds-token"))
     }
 }
 
@@ -327,6 +346,7 @@ impl transport::Clock for IdentityEndpoint {
 }
 impl oidc::Clock for IdentityEndpoint {
     fn now_unix_seconds(&self) -> f64 {
+        self.exchange_clock_reads.fetch_add(1, Ordering::SeqCst);
         f64::from(self.now.load(Ordering::SeqCst))
     }
 }
@@ -412,6 +432,7 @@ impl password::Transport for IdentityEndpoint {
 impl oidc::Transport for IdentityEndpoint {
     fn post_form(&self, url: &str, form: &[(String, SecretString)]) -> io::Result<oidc::HttpReply> {
         assert!(url.ends_with("/tenant/oauth2/v2.0/token"));
+        self.exchanges.lock().unwrap().push(url.to_owned());
         let fields: BTreeMap<_, _> = form
             .iter()
             .map(|(key, value)| (key.as_str(), value.expose_secret()))

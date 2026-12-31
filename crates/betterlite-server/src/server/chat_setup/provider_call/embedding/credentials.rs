@@ -1,87 +1,80 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, io, sync::Arc, time::Duration};
 
-use crate::redis_cloud_auth::{
-    azure_http::AzureHttp,
-    azure_runtime::{ProductionClock, ProductionHost, ThreadScheduler},
-};
+use crate::api::ocr_wiring::azure::Sources;
+use crate::redis_cloud_auth::azure_http::AzureHttp;
+use crate::redis_cloud_auth::azure_runtime::{ProductionClock, ProductionHost, ThreadScheduler};
+use crate::state::ServerState as Server;
 use crate::state::azure_runtime::{EmbeddingGrants, EmbeddingSources, Sdk};
 use axum::http::HeaderMap;
+use betterlite_azure::azure_arc_identity::{MetadataRequest, MetadataResponse};
 use betterlite_azure::azure_certificate::{assertion::RandomIds, credential::StdFiles};
-use betterlite_azure::azure_managed_identity::runtime::FsTokenFiles;
+use betterlite_azure::azure_managed_identity::imds::ImdsTransport;
+use betterlite_azure::azure_managed_identity::runtime::{FsTokenFiles, Scheduler};
 use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
 use betterlite_bedrock::aws_endpoints::region::non_llm_region_name;
-use betterlite_bedrock::aws_endpoints::runtime::{
-    BedrockEndpointType, RuntimeEndpointInput, runtime_endpoint,
-};
-use betterlite_config::sections::azure_credentials::{self, DeploymentSettings as Identity};
-use betterlite_config::sections::bedrock_settings::{self, AwsSettings};
+use betterlite_bedrock::aws_endpoints::runtime::{self, BedrockEndpointType, RuntimeEndpointInput};
+use betterlite_config::sections::azure_credentials::DeploymentSettings as Row;
+use betterlite_config::sections::azure_credentials::Settings as Azure;
+use betterlite_config::sections::bedrock_settings::{AwsSettings, Settings as Aws};
 use betterlite_config::sections::foundry_credentials::API_KEY_VAR;
-use betterlite_config::types::LiteLlmParams;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::EmbeddingError as Error;
 use betterlite_provider::provider::embedding::{Adapter, internal};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::{runtime::Handle, time::timeout};
+use tokio::runtime::Handle;
+use tokio::time::{Instant, sleep, timeout_at};
 use url::Url;
-
-use crate::api::ocr_wiring::azure::Sources;
-use crate::server::chat_setup::legacy_providers::Configured;
-use crate::state::ServerState;
 
 #[derive(Default)]
 pub(crate) struct Credentials {
     pub(crate) aws: AwsSettings,
     endpoint: Option<String>,
     base: Option<String>,
-    azure: Option<Identity>,
+    azure: Option<Row>,
 }
 
 impl Credentials {
-    pub(crate) fn at(
-        index: usize,
-        aws: &bedrock_settings::Settings,
-        azure: &azure_credentials::Settings,
-        params: &LiteLlmParams,
-    ) -> Option<Self> {
-        let target = aws.embedding_targets.get(index)?;
+    pub(crate) fn at(index: usize, aws: &Aws, azure: &Azure, base: Option<String>) -> Option<Self> {
+        let (region, endpoint) = aws.embedding_targets.get(index)?;
         let mut selected = aws.deployments.get(index)?.clone();
-        selected.region_name.clone_from(&target.region);
+        selected.region_name.clone_from(region);
         let mut identity = azure.deployments.get(index)?.clone();
         if !azure.explicit_token_rows.contains(&index) {
             identity.azure_ad_token = None;
         }
         Some(Self {
-            base: params.api_base.clone(),
+            base,
             aws: selected,
-            endpoint: target.endpoint.clone(),
+            endpoint: endpoint.clone(),
             azure: Some(identity),
         })
     }
 
     pub(crate) async fn apply(
         &self,
-        server: &Arc<ServerState>,
+        server: &Arc<Server>,
         adapter: &Adapter,
-        configured: Configured,
+        has_key: bool,
         row: &mut ChatDeployment,
     ) -> Result<Cow<'_, AwsSettings>, Error> {
         let live = &server.shared.live_secrets;
-        let mut settings = Cow::Borrowed(&self.aws);
+        let mut aws = Cow::Borrowed(&self.aws);
         match adapter {
-            Adapter::Foundry if !configured.key => {
+            Adapter::Foundry if !has_key => {
                 let params = self.azure.clone().ok_or(Error::MissingApiKey)?;
-                let result = timeout(row.timeout, foundry(server, params)).await;
-                row.api_key = Some(result.map_err(|_elapsed| refused(Some(408)))??);
+                let deadline = sleep(row.timeout).deadline();
+                let call = foundry(server, params, deadline);
+                row.api_key = match timeout_at(deadline, call).await {
+                    Ok(key) if Instant::now() < deadline => Some(key?),
+                    Ok(_) | Err(_) => return Err(refused(Some(408))),
+                };
             }
             Adapter::Bedrock | Adapter::Sagemaker => {
                 let region = match &self.aws.region_name {
                     Some(explicit) => explicit,
-                    None => settings
-                        .to_mut()
-                        .region_name
-                        .insert(live_region(live).await?),
+                    None => aws.to_mut().region_name.insert(region(live).await?),
                 };
                 if matches!(adapter, Adapter::Bedrock) {
                     row.api_base = self.bedrock_base(live, region).await?;
@@ -89,13 +82,13 @@ impl Credentials {
             }
             Adapter::Foundry | Adapter::HuggingFace => {}
         }
-        Ok(settings)
+        Ok(aws)
     }
 
     async fn bedrock_base(&self, live: &LiveSecrets, region: &str) -> Result<String, Error> {
         let read = live.secret_str("AWS_BEDROCK_RUNTIME_ENDPOINT");
         let endpoint = read.await.map_err(internal)?;
-        let url = runtime_endpoint(RuntimeEndpointInput {
+        let url = runtime::runtime_endpoint(RuntimeEndpointInput {
             api_base: self.base.as_deref(),
             configured_endpoint: self.endpoint.as_deref(),
             environment_endpoint: endpoint.as_ref().map(ExposeSecret::expose_secret),
@@ -103,13 +96,12 @@ impl Credentials {
             endpoint_type: BedrockEndpointType::Runtime,
         })
         .endpoint_url;
-        // The adapter would treat an explicitly empty URL as permission to use its startup endpoint.
         Url::parse(&url).map_err(internal)?;
         Ok(url)
     }
 }
 
-async fn live_region(live: &LiveSecrets) -> Result<String, Error> {
+async fn region(live: &LiveSecrets) -> Result<String, Error> {
     let name = live.secret_str("AWS_REGION_NAME").await.map_err(internal)?;
     let standard = live.secret_str("AWS_REGION").await.map_err(internal)?;
     let fallback = name.as_ref().map(ExposeSecret::expose_secret);
@@ -117,7 +109,8 @@ async fn live_region(live: &LiveSecrets) -> Result<String, Error> {
     non_llm_region_name(None, fallback, primary).map_err(internal)
 }
 
-async fn foundry(server: &Arc<ServerState>, mut params: Identity) -> Result<SecretString, Error> {
+type Key = Result<SecretString, Error>;
+async fn foundry(server: &Arc<Server>, params: Row, end: Instant) -> Key {
     let azure = &server.azure_runtime;
     let global = azure.composition.globals.api_key.as_ref();
     if let Some(key) = global.filter(|key| !key.expose_secret().is_empty()) {
@@ -127,8 +120,8 @@ async fn foundry(server: &Arc<ServerState>, mut params: Identity) -> Result<Secr
     let permit = capacity.acquire_owned().await.map_err(internal)?;
     let init = azure.grants.get_or_try_init(|| async {
         let client = server.shared.client.clone();
-        let handle = Handle::current();
-        let runtime = handle.clone();
+        let runtime = Handle::current();
+        let handle = runtime.clone();
         let http = Arc::new(AzureHttp { runtime, client });
         let sdk = Sdk {
             host: |environment| Box::new(ProductionHost { environment }),
@@ -140,40 +133,42 @@ async fn foundry(server: &Arc<ServerState>, mut params: Identity) -> Result<Secr
         EmbeddingGrants::new(server, http, Arc::new(ProductionClock), sdk).map(Arc::new)
     });
     let grants = Arc::clone(init.await.map_err(internal)?);
-    let resolver = Sources {
+    let live = Sources {
         server: Arc::clone(server),
         environment: server.shared.live_secrets.environment.lock().await.clone(),
     };
     let task = server.shared.http.tracker.spawn_blocking(move || {
-        // A timeout drops the awaiting request while the grant can still be running.
         let _permit = permit;
-        let production = EmbeddingSources { resolver, grants };
-        let state = &production.resolver.server;
-        let lookup = &state.shared.live_secrets.lookup;
-        let env = &production.resolver.environment;
-        let read = |name| {
-            let item = lookup.get_secret_str(env, name, None).map_err(internal)?;
-            Ok::<_, Error>(item.filter(|text| !text.expose_secret().is_empty()))
-        };
-        if let Some(key) = read(API_KEY_VAR)? {
-            return Ok(key);
-        }
-        if params.azure_ad_token.is_none() {
-            params.azure_ad_token = read("AZURE_AD_TOKEN")?;
-        }
-        let injected = state.azure_runtime.sources.as_deref();
-        let settings = &state.config.sections.azure_credentials;
-        get_azure_ad_token(&AzureCredentialRequest {
-            params: &params,
-            provider: None,
-            sources: injected.unwrap_or(&production),
-            refresh_enabled: settings.enable_azure_ad_token_refresh,
-        })
-        .map_err(|error| refused(error.status()))?
-        .filter(|key| !key.expose_secret().is_empty())
-        .ok_or(Error::MissingApiKey)
+        let source = EmbeddingSources { live, grants, end };
+        acquire(&source, params)
     });
     task.await.map_err(internal)?
+}
+fn acquire(source: &EmbeddingSources, mut params: Row) -> Key {
+    let state = &source.live.server;
+    let env = &source.live.environment;
+    let lookup = &state.shared.live_secrets.lookup;
+    let read = |name| {
+        let item = lookup.get_secret_str(env, name, None).map_err(internal)?;
+        Ok::<_, Error>(item.filter(|text| !text.expose_secret().is_empty()))
+    };
+    if let Some(key) = read(API_KEY_VAR)? {
+        return Ok(key);
+    }
+    if params.azure_ad_token.is_none() {
+        params.azure_ad_token = read("AZURE_AD_TOKEN")?;
+    }
+    let injected = state.azure_runtime.sources.as_deref();
+    let settings = &state.config.sections.azure_credentials;
+    get_azure_ad_token(&AzureCredentialRequest {
+        params: &params,
+        provider: None,
+        sources: injected.unwrap_or(source),
+        refresh_enabled: settings.enable_azure_ad_token_refresh,
+    })
+    .map_err(|error| refused(error.status()))?
+    .filter(|key| !key.expose_secret().is_empty())
+    .ok_or(Error::MissingApiKey)
 }
 
 fn refused(upstream: Option<u16>) -> Error {
@@ -184,4 +179,24 @@ fn refused(upstream: Option<u16>) -> Error {
             body: Vec::new(),
         }),
     })
+}
+
+impl Scheduler for EmbeddingSources {
+    fn sleep(&self, delay: Duration) {
+        if let Some(left) = self.end.checked_duration_since(Instant::now()) {
+            self.grants.sdk.scheduler.sleep(delay.min(left));
+        }
+    }
+}
+
+impl ImdsTransport for EmbeddingSources {
+    fn get(&self, request: &MetadataRequest) -> io::Result<MetadataResponse> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        let mut limited = request.clone();
+        limited.timeout = limited.timeout.min(left);
+        ImdsTransport::get(&*self.grants.http, &limited)
+    }
 }

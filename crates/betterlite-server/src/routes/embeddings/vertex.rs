@@ -191,7 +191,7 @@ pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Op
         verify: params.ssl_verify,
         configured: Configured::from(params),
         mock: sections.mock_response.deployments.get(index)?.clone(),
-        credentials: Credentials::at(index, aws, azure, params)?,
+        credentials: Credentials::at(index, aws, azure, params.api_base.clone())?,
         defaults: defaults.clone(),
     })
 }
@@ -234,9 +234,9 @@ impl EmbeddingCall for Selected {
             wildcard::bedrock(model, call.request, context.defaults)?;
         }
         let backend = model.to_owned();
-        let (auth, flags) = (&settings.credentials, settings.configured);
+        let (auth, key) = (&settings.credentials, settings.configured.key);
         let row = &mut call.deployment;
-        let aws = auth.apply(server, &adapter, flags, row).await?;
+        let aws = auth.apply(server, &adapter, key, row).await?;
         context.settings = &aws;
         Ok(Box::pin(adapter.embed(&backend, &call, context)).await?)
     }
@@ -295,6 +295,6 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let (raw, _) = RawDefaults::parse(&document)?;
     settings.defaults = raw.convert(lookup)?.embeddings.pop().unwrap_or_default();
     settings.credentials =
-        Credentials::at(0, &aws, &azure, &entry.litellm_params).unwrap_or_default();
+        Credentials::at(0, &aws, &azure, entry.litellm_params.api_base).unwrap_or_default();
     Ok((deployment, settings))
 }

@@ -21,7 +21,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
 use tokio::sync::{OnceCell, oneshot};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::adapters::{FOUNDRY, TEXT, VECTOR, check_body, routes, sagemaker_request};
 use super::{ErrorEnvelope, FixtureError, executor_and_shared, installed, post, reply, serve};
@@ -607,7 +607,11 @@ async fn sdk_construction_preserves_error_class(#[case] credential: &str, #[case
     };
     let endpoint = Arc::new(IdentityEndpoint::default());
     let grants = mock_grants(&resolver.server, &endpoint);
-    let sources = EmbeddingSources { resolver, grants };
+    let sources = EmbeddingSources {
+        live: resolver,
+        grants,
+        end: sleep(Duration::from_secs(30)).deadline(),
+    };
     let Err(failure) = sources.sdk_refresh("custom") else {
         panic!("SDK construction must fail before token acquisition");
     };
@@ -644,14 +648,16 @@ fn sdk_loader(
     ConfigLoader { lookup }
 }
 
+const SUPPLIED: &str = "azure_ad_token: supplied";
+
 async fn sdk_route(
     base: SocketAddr,
+    options: &str,
     loader: ConfigLoader<BTreeMap<String, String>>,
     endpoint: &Arc<IdentityEndpoint>,
 ) -> Arc<ServerState> {
-    let row = format!(
-        "model: azure_ai/embed, api_base: http://{base}, azure_scope: custom, azure_ad_token: supplied"
-    );
+    let row =
+        format!("model: azure_ai/embed, api_base: http://{base}, azure_scope: custom, {options}");
     let yaml = format!(
         "model_list:\n- model_name: emb\n  litellm_params: {{{row}}}\nlitellm_settings: {{{REFRESH}}}"
     );
@@ -684,14 +690,18 @@ async fn certificate_refresh_distinguishes_io_from_value_error(
     }
     let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let endpoint = Arc::new(IdentityEndpoint::default());
-    let state = sdk_route(mock.address, loader, &endpoint).await;
+    let state = sdk_route(mock.address, SUPPLIED, loader, &endpoint).await;
     let resolver = Sources {
         server: Arc::clone(&state),
         environment: state.shared.live_secrets.environment.lock().await.clone(),
     };
     let grants = Arc::clone(state.azure_runtime.grants.get().unwrap());
     let construction = state.shared.http.tracker.spawn_blocking(move || {
-        let sources = EmbeddingSources { resolver, grants };
+        let sources = EmbeddingSources {
+            live: resolver,
+            grants,
+            end: sleep(Duration::from_secs(30)).deadline(),
+        };
         let Err(failure) = sources.sdk_refresh("custom") else {
             panic!("expected certificate construction to fail");
         };
@@ -713,7 +723,7 @@ async fn sdk_certificate_uses_injected_reader_and_id() {
     let loader = sdk_loader("CertificateCredential", "AZURE_CERTIFICATE_PATH", "plain");
     let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let endpoint = Arc::new(IdentityEndpoint::default());
-    let state = sdk_route(mock.address, loader, &endpoint).await;
+    let state = sdk_route(mock.address, SUPPLIED, loader, &endpoint).await;
     let _answer = post(routes(state), TEXT, StatusCode::OK).await;
     assert_eq!(endpoint.certificate_reads.load(Ordering::SeqCst), 1);
     assert_eq!(endpoint.issued_ids.load(Ordering::SeqCst), 1);
@@ -734,24 +744,30 @@ async fn sdk_arc_uses_injected_host_and_clock() {
         .insert("IMDS_ENDPOINT".to_owned(), "http://imds.test".to_owned());
     let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let endpoint = Arc::new(IdentityEndpoint::default());
-    let state = sdk_route(mock.address, loader, &endpoint).await;
+    let state = sdk_route(mock.address, SUPPLIED, loader, &endpoint).await;
     let _answer = post(routes(state), TEXT, StatusCode::OK).await;
     assert_eq!(endpoint.posts.load(Ordering::SeqCst), 2);
     assert_eq!(endpoint.clock_reads.load(Ordering::SeqCst), 1);
     check_tokens(vec![mock.finish().unwrap()], &["arc-token"]);
 }
 
+#[rstest]
+#[case::direct("ManagedIdentityCredential", SUPPLIED)]
+#[case::fallback("WorkloadIdentityCredential", "timeout: 10")]
 #[tokio::test]
-async fn sdk_imds_uses_injected_id_and_scheduler() {
+async fn sdk_imds_uses_injected_id_and_scheduler(#[case] credential: &str, #[case] options: &str) {
+    // Without AZURE_FEDERATED_TOKEN_FILE the workload provider fails construction.
     let loader = sdk_loader(
-        "ManagedIdentityCredential",
+        credential,
         "AZURE_POD_IDENTITY_AUTHORITY_HOST",
         "http://imds.test",
     );
     let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let endpoint = Arc::new(IdentityEndpoint::default());
-    let state = sdk_route(mock.address, loader, &endpoint).await;
+    let state = sdk_route(mock.address, options, loader, &endpoint).await;
     let _answer = post(routes(state), TEXT, StatusCode::OK).await;
+    assert_eq!(endpoint.workload_reads.load(Ordering::SeqCst), 0);
+    assert_eq!(endpoint.issued_ids.load(Ordering::SeqCst), 1);
     assert_eq!(endpoint.posts.load(Ordering::SeqCst), 2);
     assert_eq!(
         endpoint.delays.lock().unwrap().as_slice(),
@@ -768,19 +784,119 @@ async fn sdk_refresh_uses_injected_transport_and_clock(#[case] credential: &str)
     let loader = sdk_loader(credential, "AZURE_FEDERATED_TOKEN_FILE", "workload-file");
     let mock = serve_each(vec![reply("200 OK", &[], FOUNDRY); 3]).unwrap();
     let endpoint = Arc::new(IdentityEndpoint::default());
-    let state = sdk_route(mock.address, loader, &endpoint).await;
+    let state = sdk_route(mock.address, SUPPLIED, loader, &endpoint).await;
     let app = routes(state);
     let _first = post(app.clone(), TEXT, StatusCode::OK).await;
     endpoint.now.store(1, Ordering::SeqCst);
     let _second = post(app.clone(), TEXT, StatusCode::OK).await;
-    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 2);
     endpoint.now.store(3601, Ordering::SeqCst);
     let _renewed = post(app, TEXT, StatusCode::OK).await;
-    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 2);
+    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 3);
+    assert!(endpoint.exchange_clock_reads.load(Ordering::SeqCst) >= 3);
     check_tokens(
         mock.finish().unwrap(),
-        &["workload-0", "workload-0", "workload-1"],
+        &["workload-0", "workload-1", "workload-2"],
     );
+}
+
+#[rstest]
+#[case::bare(
+    "WorkloadIdentityCredential",
+    "login.microsoftonline.us",
+    true,
+    "workload-0"
+)]
+#[case::chain(
+    "DefaultAzureCredential",
+    "login.microsoftonline.us/ ",
+    true,
+    "workload-0"
+)]
+#[case::http(
+    "WorkloadIdentityCredential",
+    "http://login.microsoftonline.us",
+    true,
+    "supplied"
+)]
+#[case::insecure_chain(
+    "DefaultAzureCredential",
+    "http://login.microsoftonline.us",
+    true,
+    "supplied"
+)]
+#[case::missing_client(
+    "DefaultAzureCredential",
+    "https://login.microsoftonline.us",
+    false,
+    "supplied"
+)]
+#[tokio::test]
+async fn workload_construction_checks_authority_and_identity(
+    #[case] credential: &str,
+    #[case] authority: &str,
+    #[case] has_client: bool,
+    #[case] expected: &str,
+) {
+    let mut loader = sdk_loader(credential, "AZURE_FEDERATED_TOKEN_FILE", "workload-file");
+    loader
+        .lookup
+        .insert("AZURE_AUTHORITY_HOST".to_owned(), authority.to_owned());
+    if !has_client {
+        loader.lookup.remove("AZURE_CLIENT_ID");
+    }
+    let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    let state = sdk_route(mock.address, SUPPLIED, loader, &endpoint).await;
+    let _answer = post(routes(state), TEXT, StatusCode::OK).await;
+    check_tokens(vec![mock.finish().unwrap()], &[expected]);
+    let exchanges = endpoint.exchanges.lock().unwrap();
+    if expected == "supplied" {
+        assert!(exchanges.is_empty());
+        assert_eq!(endpoint.posts.load(Ordering::SeqCst), 0);
+        assert_eq!(endpoint.workload_reads.load(Ordering::SeqCst), 0);
+    } else {
+        assert_eq!(
+            exchanges.as_slice(),
+            ["https://login.microsoftonline.us/tenant/oauth2/v2.0/token"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn imds_retry_cannot_outlive_the_grant_deadline() {
+    let loader = sdk_loader(
+        "ManagedIdentityCredential",
+        "AZURE_POD_IDENTITY_AUTHORITY_HOST",
+        "http://imds.test",
+    );
+    let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    endpoint.slow_imds.store(true, Ordering::SeqCst);
+    let state = sdk_route(mock.address, "timeout: 0.5", loader, &endpoint).await;
+    let slots = &state.azure_runtime.capacity;
+    let _others = slots.try_acquire_many(3).unwrap();
+    let app = routes(Arc::clone(&state));
+    let _error = post(app.clone(), TEXT, StatusCode::REQUEST_TIMEOUT).await;
+    let free = timeout(Duration::from_secs(2), slots.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(free);
+    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 1);
+    let delays = endpoint.delays.lock().unwrap().clone();
+    assert_eq!(delays.len(), 1);
+    assert!(!delays[0].is_zero());
+    assert!(endpoint.imds_timeouts.lock().unwrap()[0] <= Duration::from_millis(500));
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert(API_KEY.to_owned(), "live".to_owned());
+    let _answer = post(app, TEXT, StatusCode::OK).await;
+    check_tokens(vec![mock.finish().unwrap()], &["live"]);
 }
 
 #[tokio::test]
@@ -800,7 +916,11 @@ async fn sdk_workload_failure_redacts_the_chain_warning() {
     let task = resolver.server.shared.http.tracker.clone();
     let logs = task
         .spawn_blocking(move || {
-            let sources = EmbeddingSources { resolver, grants };
+            let sources = EmbeddingSources {
+                live: resolver,
+                grants,
+                end: sleep(Duration::from_secs(30)).deadline(),
+            };
             let (buffer, _guard) = capture_logs(tracing::Level::WARN);
             let provider = sources.sdk_refresh("custom").unwrap();
             let failure = provider.token().unwrap_err();

@@ -4,23 +4,22 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_azure::azure_client_secret::SecretResolver;
+use betterlite_azure::azure_client_secret::authority::normalize_authority;
 use betterlite_azure::azure_client_secret::provider::ProviderCache;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::azure_default_chain::{
-    environment::ChainEnvironment,
-    native::NativeGrants,
-    provider::{ProviderRequest, get_azure_ad_token_provider},
+    environment::ChainEnvironment, native::NativeGrants, provider::ProviderRequest,
 };
 use betterlite_azure::azure_hosted_identity::request::HostedIo;
-use betterlite_azure::azure_managed_identity::{
-    environment::ManagedIdentityEnvironment, runtime::ImdsIo,
-};
+use betterlite_azure::azure_managed_identity::environment::ManagedIdentityEnvironment;
+use betterlite_azure::azure_managed_identity::runtime::ImdsIo;
 use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
 };
 use betterlite_azure::oidc_exchange::{AzureOidcExchange, OidcExchangeInput};
 use betterlite_config::sections::azure_default_chain::AzureCredentialType;
+use betterlite_config::sections::azure_oidc_exchange::Settings;
 use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_ocr::ocr_auth::AzureTokenSource;
 use betterlite_ocr::ocr_config::PreparedOcrRequest;
@@ -37,7 +36,7 @@ use crate::redis_cloud_auth::azure_http::AzureIo;
 use crate::redis_cloud_auth::azure_runtime::ProductionClock;
 use crate::shared_ports::secrets::azure::ProductionAzureTokens;
 use crate::state::ServerState;
-use crate::state::azure_runtime::{ClockedHost, EmbeddingGrants, construction, sdk_token};
+use crate::state::azure_runtime::{Built, ClockedHost, EmbeddingSources, sdk_provider, valid};
 
 pub(super) struct Azure {
     pub(super) server: Arc<ServerState>,
@@ -97,7 +96,13 @@ pub(super) struct Provider {
 
 impl CallableTokenProvider for Provider {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        TokenGrant(|| self.tokens.token(&self.scope).ok().flatten()).token()
+        match self.tokens.token(&self.scope) {
+            Ok(Some(token)) => Ok(TokenReply::Text(token)),
+            Ok(None) | Err(_) => Err(ProviderFailure {
+                class: "ClientAuthenticationError".to_owned(),
+                message: "Azure token unavailable".to_owned(),
+            }),
+        }
     }
 }
 
@@ -160,21 +165,29 @@ impl Sources {
             scope: scope.to_owned(),
         }
     }
+}
 
-    pub(crate) fn refresh(
-        &self,
-        grants: &EmbeddingGrants,
-        scope: &str,
-        credential: Option<AzureCredentialType>,
-    ) -> Result<Arc<dyn CallableTokenProvider>, SourceFailure> {
-        let sections = &self.server.config.sections;
+impl EmbeddingSources {
+    fn exchange(&self, environment: &ChainEnvironment) -> Result<AzureOidcExchange, SourceFailure> {
+        let mut settings = Settings::default();
+        if let Some(host) = &environment.authority_host {
+            settings.azure_authority_host = valid(normalize_authority(host))?;
+        }
+        let oidc = Arc::clone(&self.grants.http);
+        let time_source = Arc::clone(&self.grants.oidc_clock);
+        let env = BTreeMap::new();
+        valid(AzureOidcExchange::new(settings, env, oidc, time_source))
+    }
+    pub(crate) fn refresh(&self, scope: &str, kind: Option<AzureCredentialType>) -> Built<'static> {
+        let (grants, live) = (&self.grants, &self.live);
+        let sections = &live.server.config.sections;
         let environment =
-            ChainEnvironment::from_settings(&sections.azure_default_chain, &self.environment);
+            ChainEnvironment::from_settings(&sections.azure_default_chain, &live.environment);
         let sdk = &grants.sdk;
-        let (http, clock) = (&*grants.http, &*grants.clock);
-        let transport = Arc::clone(&grants.http);
+        let (transport, clock) = (&*grants.http, &*grants.clock);
+        let client = Arc::clone(&grants.http);
         let time = Arc::clone(&grants.clock);
-        let cache = ProviderCache::new(transport, time, sections.azure_client_secret.clone());
+        let cache = ProviderCache::new(client, time, sections.azure_client_secret.clone());
         let native = NativeGrants {
             transport: Arc::<dyn AzureIo>::clone(&grants.http),
             clock: Arc::clone(&grants.clock),
@@ -182,34 +195,30 @@ impl Sources {
             files: &*sdk.files,
             ids: Arc::clone(&sdk.ids),
             token_files: &*sdk.tokens,
-            exchange: &grants.exchange,
-            managed_environment: &ManagedIdentityEnvironment::from_lookup(&self.environment),
-            host: &ClockedHost((sdk.host)(self.environment.clone()), clock),
+            exchange: &self.exchange(&environment)?,
+            managed_environment: &ManagedIdentityEnvironment::from_lookup(&live.environment),
+            host: &ClockedHost((sdk.host)(live.environment.clone()), clock),
             hosted: HostedIo {
-                transport: http,
+                transport,
                 clock,
-                redactor: &self.server.redactor,
+                redactor: &live.server.redactor,
             },
-            arc: http,
+            arc: transport,
             imds: ImdsIo {
-                transport: http,
-                scheduler: &*sdk.scheduler,
+                transport: self,
+                scheduler: self,
                 ids: &*sdk.ids,
                 clock,
             },
-            password_transport: http,
+            password_transport: transport,
             authority_host: environment.authority_host.clone(),
         };
-        let request = ProviderRequest {
+        sdk_provider(&ProviderRequest {
             scope: Some(scope),
-            credential,
+            credential: kind,
             environment: &environment,
             grants: &native,
-        };
-        let provider = get_azure_ad_token_provider(&request).map_err(construction)?;
-        // The provider borrows these transports. Only construction errors may trigger fallback.
-        let token = sdk_token(provider.inner);
-        Ok(Arc::new(TokenGrant(move || token.clone())))
+        })
     }
 }
 
@@ -266,11 +275,10 @@ pub(crate) struct TokenGrant<F>(pub(crate) F);
 
 impl<F: Fn() -> Option<SecretString> + Send + Sync> CallableTokenProvider for TokenGrant<F> {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        (self.0)()
-            .map(TokenReply::Text)
-            .ok_or_else(|| ProviderFailure {
-                class: "ClientAuthenticationError".to_owned(),
-                message: "Azure token unavailable".to_owned(),
-            })
+        let token = (self.0)().ok_or_else(|| ProviderFailure {
+            class: "ClientAuthenticationError".to_owned(),
+            message: "Azure token unavailable".to_owned(),
+        })?;
+        Ok(TokenReply::Text(token))
     }
 }
