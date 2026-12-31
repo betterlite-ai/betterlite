@@ -9,7 +9,7 @@ deviations:
   - what: disable_bedrock_agent_runtime_passthrough and the caller-header filter settings (master key, litellm_key_header_name, pass_through_endpoints headers, auth mode flags, custom auth) are read once when the routes are mounted.
     why: LiteLLM reads proxy_server.general_settings on every request, so a general_settings change written through the config API takes effect at once; betterlite picks it up on the next start.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2497-L2513
-  - what: Each read of AWS_REGION_NAME, AWS_REGION and AWS_DEFAULT_REGION for the Bedrock and Comprehend Medical routes runs on the blocking pool and gives up after 10 seconds, logging a warning and counting the name as unset.
+  - what: Region reads run on the server's blocking pool with 16 slots and a 10-second deadline per name. A timeout warns and counts the name as unset. Bedrock reads only AWS_REGION_NAME. Comprehend Medical preloads all three names on route entry, including before operation validation.
     why: LiteLLM calls get_secret_str inline with no bound, so a hung secret manager holds the request forever and blocks the event loop.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1355-L1361
 kept_bugs: []

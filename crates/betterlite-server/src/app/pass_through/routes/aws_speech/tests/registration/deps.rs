@@ -12,11 +12,15 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_passthrough::passthrough_processor::{PassthroughCall, PassthroughProcessor};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
-use super::{Detail, MASTER_KEY, loaded};
+use super::{
+    AGENT_ENDPOINT, AGENT_RUNTIME_SETTING, Detail, MASTER, MASTER_KEY, OPERATION_PATH,
+    STREAM_MEMBER, booted, call, detail, loaded,
+};
 use crate::api::llm_api_exception::{LlmApiAnswer, StatusAnswer};
 use crate::api::proxy_endpoint_support::ModelNameCatalog as _;
 use crate::app::edge::layers::error_map::ProxyFailure;
@@ -29,7 +33,8 @@ use crate::passthrough_route_helpers::models::RouterModels as _;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::{load_config, router_from_config};
 use crate::router_views::RouterViews;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{executor_and_shared, state_for};
+use crate::state::ServerState;
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 
 const FILTERED: &str = "general_settings:
@@ -48,6 +53,31 @@ const FILTERED: &str = "general_settings:
       headers:
         Authorization: Bearer sk-endpoint-upstream-secret
 ";
+
+#[tokio::test]
+async fn only_comprehend_asks_for_fallback_regions() {
+    let reader = Arc::new(RecordingReader::default());
+    let names = ["AWS_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION"];
+    let hosted = Vec::from(names.map(str::to_owned));
+    let config = loaded(&format!("{MASTER}  {AGENT_RUNTIME_SETTING}: true\n"));
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    shared.live_secrets = live_with_reader(Arc::clone(&reader), Some(hosted), Arc::default());
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    let app = booted(&Arc::new(state));
+    reader.reads.lock().unwrap().clear();
+    let agent = call(app.clone(), "POST", AGENT_ENDPOINT, None, "{}").await;
+    assert_eq!(agent.status, StatusCode::FORBIDDEN);
+    assert_eq!(*reader.reads.lock().unwrap(), ["AWS_REGION_NAME"]);
+    reader.reads.lock().unwrap().clear();
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert("AWS_DEFAULT_REGION".to_owned(), "us-east-1".to_owned());
+    let operation = call(app, "POST", OPERATION_PATH, None, r#"{"stream":false}"#).await;
+    assert_eq!(detail(&operation), STREAM_MEMBER);
+    assert_eq!(*reader.reads.lock().unwrap(), names);
+}
 
 struct AnyCaller;
 

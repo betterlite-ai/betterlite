@@ -12,7 +12,9 @@ use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_passthrough::passthrough_processor::{PassthroughCall, PassthroughProcessor};
 use secrecy::ExposeSecret as _;
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
 
 use crate::api::llm_api_exception::LlmApiAnswer;
 use crate::api::proxy_endpoint_support::ModelNameCatalog;
@@ -102,30 +104,62 @@ const REGION_WAIT: Duration = Duration::from_secs(10);
 pub struct LiveRegions {
     pub secrets: LiveSecrets,
     pub resolved: RwLock<BTreeMap<String, String>>,
+    pub tasks: TaskTracker,
+    pub slots: Arc<Semaphore>,
 }
 
 impl LiveRegions {
-    pub async fn refresh(&self) {
+    pub async fn refresh(&self, bedrock: bool) {
+        let names: &[&str] = if bedrock {
+            &["AWS_REGION_NAME"]
+        } else {
+            &REGION_NAMES
+        };
         let mut resolved = BTreeMap::new();
-        for name in REGION_NAMES {
-            match timeout(REGION_WAIT, self.secrets.secret_str(name)).await {
-                Ok(Ok(Some(value))) => {
-                    resolved.insert(name.to_owned(), value.expose_secret().to_owned());
+        for &name in names {
+            match timeout(REGION_WAIT, self.read(name)).await {
+                Ok(Some(value)) => {
+                    resolved.insert(name.to_owned(), value);
                 }
-                Ok(Ok(None)) => {}
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, secret = name, "the AWS region could not be read");
-                }
+                Ok(None) => {}
                 Err(_elapsed) => {
                     tracing::warn!(secret = name, "the AWS region lookup timed out");
                 }
             }
         }
-        // concurrent requests each write what they read; any of them is the live value LiteLLM would read
-        *self
+        let mut current = self
             .resolved
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = resolved;
+            .unwrap_or_else(PoisonError::into_inner);
+        for &name in names {
+            current.remove(name);
+        }
+        current.extend(resolved);
+    }
+
+    async fn read(&self, name: &'static str) -> Option<String> {
+        let Ok(slot) = Arc::clone(&self.slots).acquire_owned().await else {
+            tracing::warn!(secret = name, "the region lookup pool is closed");
+            return None;
+        };
+        let environment = self.secrets.environment.lock().await.clone();
+        let lookup = Arc::clone(&self.secrets.lookup);
+        // A timed-out blocking read still owns its slot until the manager returns.
+        let job = self.tasks.spawn_blocking(move || {
+            let result = lookup.get_secret_str(&environment, name, None);
+            drop(slot);
+            result
+        });
+        match job.await {
+            Ok(Ok(value)) => return value.map(|text| text.expose_secret().to_owned()),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, secret = name, "the AWS region could not be read");
+            }
+            Err(error) => {
+                tracing::warn!(%error, secret = name, "the region lookup task failed");
+            }
+        }
+        None
     }
 }
 

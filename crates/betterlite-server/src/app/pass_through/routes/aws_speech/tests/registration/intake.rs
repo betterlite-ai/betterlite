@@ -1,19 +1,27 @@
 use std::io;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use axum::middleware::{from_fn, from_fn_with_state};
+use axum::routing::post;
 use futures_util::stream::{once, pending};
 use rstest::rstest;
+use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt as _;
 
 use super::{
-    AGENT_ENDPOINT, BEDROCK_ALLOW, Denial, Detail, MASTER, MASTER_KEY, MISSING_REGION,
-    OPERATION_PATH, SDK_PATH, STREAM_MEMBER, booted, call, live, loaded, state_for,
+    AGENT_ENDPOINT, BEDROCK_ALLOW, Denial, Detail, MASTER, MASTER_KEY, OPERATION_PATH, SDK_PATH,
+    STREAM_MEMBER, booted, call, live, loaded, state_for,
 };
 use crate::app::pass_through::mount;
+use crate::app::pass_through::routes::aws_speech::adapters::LiveRegions;
+use crate::app::pass_through::routes::aws_speech::with_live_regions;
+use crate::auth::route_match;
+use crate::bedrock_comprehend_routes::COMPREHEND_OPERATION_ROUTE;
 
 const NOT_OBJECT: &str = "Request body must be a JSON object";
 const PUBLIC: &str = "general_settings:\n  public_routes: ['/comprehendmedical/*']\n";
@@ -141,7 +149,20 @@ async fn public_routes_check_body_errors_before_dispatch() {
 #[tokio::test(start_paused = true)]
 async fn the_intake_deadline_ends_before_bounded_region_lookups() {
     let state = state_for(&loaded(MASTER));
-    let app = booted(&state);
+    // An exhausted pool makes every read wait for its own slot deadline.
+    let regions = Arc::new(LiveRegions {
+        secrets: state.shared.live_secrets.clone(),
+        resolved: RwLock::default(),
+        tasks: state.shared.http.tracker.clone(),
+        slots: Arc::new(Semaphore::new(0)),
+    });
+    let app = Router::new()
+        .route(
+            COMPREHEND_OPERATION_ROUTE,
+            post(|| async { StatusCode::ACCEPTED }),
+        )
+        .route_layer(from_fn_with_state(regions, with_live_regions))
+        .layer(from_fn(route_match::stage));
     let upload = once(async {
         sleep(Duration::from_secs(85)).await;
         Ok::<Bytes, io::Error>(Bytes::from_static(b"{}"))
@@ -150,15 +171,9 @@ async fn the_intake_deadline_ends_before_bounded_region_lookups() {
         .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
         .body(Body::from_stream(upload))
         .unwrap();
-    // Hold the live environment busy to make every region lookup hit its own timeout.
-    let busy = state.shared.live_secrets.environment.lock().await;
     let started = Instant::now();
     let answered = timeout(Duration::from_secs(116), app.oneshot(request)).await;
-    drop(busy);
     let response = answered.unwrap().unwrap();
     assert!(started.elapsed() >= Duration::from_secs(115));
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = to_bytes(response.into_body(), 4096).await.unwrap();
-    let answer: Detail = serde_json::from_slice(&body).unwrap();
-    assert_eq!(answer.detail, MISSING_REGION);
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
 }

@@ -15,10 +15,11 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::head;
 use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALLER_KEY_HEADER;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_bedrock::signing::executor::AwsSigningExecutor;
+use betterlite_bedrock::signing::executor::{AWS_SIGNING_MAX_THREADS, AwsSigningExecutor};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use tokio::sync::Semaphore;
 
 use self::adapters::{Answered, AnsweredProcessor, LiveRegions, RouterCatalog};
 use super::deps::{PassThroughState, RequestRoutes};
@@ -55,6 +56,8 @@ pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
     let regions = Arc::new(LiveRegions {
         secrets: shared.live_secrets.clone(),
         resolved: RwLock::default(),
+        tasks: shared.http.tracker.clone(),
+        slots: Arc::new(Semaphore::new(AWS_SIGNING_MAX_THREADS)),
     });
     let deps = BedrockComprehendDeps::<Answered> {
         processor: Arc::new(AnsweredProcessor {
@@ -85,6 +88,7 @@ pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
 
 async fn with_live_regions(
     State(regions): State<Arc<LiveRegions>>,
+    path: MatchedPath,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -98,7 +102,7 @@ async fn with_live_regions(
     if let Some(IntakeDone(done)) = request.extensions_mut().remove::<IntakeDone>() {
         done.notify_one();
     }
-    regions.refresh().await;
+    regions.refresh(path.as_str() == BEDROCK_ROUTE).await;
     next.run(request).await
 }
 

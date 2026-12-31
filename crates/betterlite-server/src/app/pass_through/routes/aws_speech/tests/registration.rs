@@ -251,8 +251,11 @@ async fn comprehend_reads_a_region_added_after_mount() {
     let before = call(app.clone(), "POST", OPERATION_PATH, None, body).await;
     assert_eq!(detail(&before), MISSING_REGION);
     live(&state, &[("AWS_REGION_NAME", "us-east-1")]).await;
-    let after = call(app, "POST", OPERATION_PATH, None, body).await;
+    let after = call(app.clone(), "POST", OPERATION_PATH, None, body).await;
     assert_eq!(detail(&after), STREAM_MEMBER);
+    live(&state, &[]).await;
+    let removed = call(app, "POST", OPERATION_PATH, None, body).await;
+    assert_eq!(detail(&removed), MISSING_REGION);
 }
 
 #[rstest]
