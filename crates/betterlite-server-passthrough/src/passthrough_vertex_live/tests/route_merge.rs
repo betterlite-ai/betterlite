@@ -143,8 +143,8 @@ async fn route_merge_region_reads_the_reloaded_cost_map() {
     let targets: Vec<String> = live
         .relay
         .calls()
-        .iter()
-        .map(|call| call.target.clone())
+        .into_iter()
+        .map(|call| call.target)
         .collect();
     assert_eq!(
         targets,

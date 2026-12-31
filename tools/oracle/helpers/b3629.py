@@ -1,7 +1,6 @@
 import asyncio
 from collections.abc import Callable
 from typing import Literal, TypeAlias, TypedDict, Unpack
-from unittest.mock import patch
 
 import litellm
 from litellm.proxy._types import UserAPIKeyAuth
@@ -112,13 +111,15 @@ async def live_route(call: UpstreamCall) -> None:
 def upstream(call: UpstreamCall) -> Upstream:
     relay = Relay()
     base = endpoint_module.vertex_llm_base
-    with (
-        # ast-grep-ignore: no-string-mocking
-        patch.object(endpoint_module, "websocket_passthrough_request", relay),
-        # ast-grep-ignore: no-string-mocking
-        patch.object(base, "get_access_token_async", Tokens(call["token"])),
-    ):
+    previous_relay = endpoint_module.websocket_passthrough_request  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2311-L2321
+    previous_tokens = base.get_access_token_async
+    endpoint_module.websocket_passthrough_request = relay  # type: ignore[assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2311-L2321
+    base.get_access_token_async = Tokens(call["token"])  # type: ignore[method-assign]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/vertex_llm_base.py#L993-L997
+    try:
         asyncio.run(live_route(call))
+    finally:
+        endpoint_module.websocket_passthrough_request = previous_relay
+        base.get_access_token_async = previous_tokens  # type: ignore[method-assign]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/vertex_llm_base.py#L993-L997
     return relay.seen[0]
 
 

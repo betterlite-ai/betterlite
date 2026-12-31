@@ -18,4 +18,10 @@ deviations:
   - what: A caller x-goog-* header whose value is not visible ASCII is skipped with a debug log naming only the header, where Starlette decodes it as latin-1 and forwards it.
     why: The relay port carries headers as text, and http's HeaderValue gives text only for visible ASCII.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3716-L3720
+  - what: The HTTP Vertex routes read the pass_through_endpoints caller key headers from the running general settings on each request, but litellm_key_header_name, master_key and the auth mode switches stay as the config file set them at startup.
+    why: The key-auth stage reads litellm_key_header_name from the startup config too (state/auth_headers.rs pins it), so reading it live here would let the two disagree about which header carries the caller's key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2499-L2516
+  - what: A general_settings.pass_through_endpoints value that is not a list of objects, or an entry whose headers is not an object, names no caller key header and logs a warning, where LiteLLM skips only the entries that fail its isinstance checks.
+    why: The settings routes validate pass_through_endpoints against PassThroughGenericEndpoint before storing it, so a stored value of another shape does not occur, and the typed read refuses it as a whole.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2505-L2515
 kept_bugs: []

@@ -10,15 +10,19 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::decisions::Json;
+use betterlite_vertex::token_cache::key::CredentialKey;
+use betterlite_vertex::token_cache::record::{CacheRecord, CredentialSnapshot};
+use betterlite_vertex::token_cache::state::TokenState;
 use indexmap::IndexMap;
 use rstest::rstest;
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use tower::ServiceExt as _;
 
 use super::live::live_deps;
 use super::mount;
-use super::vertex_deps::vertex_deps;
+use super::vertex_deps::VertexHttp;
 use crate::app::pass_through::routes::deps::PassThroughState;
+use crate::endpoints::passthrough_config_reads::db_read::PASS_THROUGH_FIELD;
 use crate::routes::tests::state_for;
 
 const UPGRADE: [(&str, &str); 2] = [
@@ -27,6 +31,13 @@ const UPGRADE: [(&str, &str); 2] = [
 ];
 
 const MASTER_KEY_CONFIG: &str = "general_settings:\n  master_key: sk-b3629-master\n";
+
+const PROJECT: &str = "b3629-project";
+
+const STORED_ENDPOINTS: &str = r#"[
+    {"path": "/first", "target": "http://127.0.0.1:9/first", "headers": {"litellm_user_api_key": "x-first-key"}},
+    {"path": "/second", "target": "http://127.0.0.1:9/second"}
+]"#;
 
 fn configured(yaml: &str) -> PassThroughState {
     let config = ConfigLoader {
@@ -50,6 +61,17 @@ async fn answered(app: &Router, request: Request) -> (StatusCode, String) {
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+fn store_general_setting(ps: &PassThroughState, text: &str) {
+    ps.routes
+        .server
+        .shared
+        .config_sync
+        .policy
+        .general()
+        .insert(PASS_THROUGH_FIELD, serde_json::from_str(text).unwrap())
+        .unwrap();
 }
 
 // with no auth layer the Live handler refuses for the key it reads, which only the upgrade arm asks for
@@ -80,49 +102,99 @@ async fn registration_a_plain_live_request_reaches_the_aiplatform_route(
     assert_eq!(live, catch_all);
 }
 
-// LiteLLM caches Vertex tokens at module level, so the Live route and the HTTP routes read one router and one credential loader
+// the hyphen alias reaches the same aiplatform handler as the underscore path
 #[tokio::test]
-async fn registration_live_and_http_share_the_credential_router_and_token_state() {
+async fn registration_the_hyphen_alias_reaches_the_aiplatform_route() {
+    let app = mount(Router::new(), &configured(MASTER_KEY_CONFIG));
+    let alias = answered(&app, bare("GET", "/vertex-ai/other", &[])).await;
+    let underscore = answered(&app, bare("GET", "/vertex_ai/other", &[])).await;
+    assert_eq!(alias.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(alias, underscore);
+}
+
+// LiteLLM's Live route reads the module-level VertexBase, so a token in startup's cache is used and nothing loads; the offline loader would fail
+#[tokio::test]
+async fn registration_the_live_route_reuses_a_token_in_the_startup_cache() {
+    let ps = configured(MASTER_KEY_CONFIG);
+    let seeded = CredentialSnapshot {
+        token: Some(SecretString::from("ya29.b3629-seeded")),
+        state: Some(TokenState::Fresh),
+        expires_at: None,
+        expired: None,
+        valid: None,
+        quota_project_id: None,
+        project_id: Some(PROJECT.to_owned()),
+    };
+    ps.registries.vertex_tokens.store_record(
+        CredentialKey::new(None, Some(PROJECT)),
+        CacheRecord::Paired {
+            credential: Arc::new(seeded),
+            project: Some(PROJECT.to_owned()),
+        },
+    );
+    let live = live_deps(&ps);
+    let access = live
+        .tokens
+        .get_access_token_async(None, Some(PROJECT))
+        .await
+        .unwrap();
+    assert_eq!(access.token.expose_secret(), "ya29.b3629-seeded");
+    assert_eq!(access.project, PROJECT);
+    assert!(Arc::ptr_eq(&live.tokens, &ps.ports.live.tokens));
+}
+
+// the Live route and the HTTP routes read one credential router and one cost map
+#[tokio::test]
+async fn registration_live_and_http_share_the_credential_router_and_cost_map() {
     let ps = configured(MASTER_KEY_CONFIG);
     let live = live_deps(&ps);
-    let routes = vertex_deps(&ps);
+    let routes = VertexHttp::new(&ps).request_deps();
     assert!(Arc::ptr_eq(&routes.resolution.model_cost, &ps.model_cost));
-    let http = routes.auth;
     assert!(Arc::ptr_eq(&live.credentials, &ps.ports.credentials.router));
     assert!(Arc::ptr_eq(&live.credentials, &ps.registries.credentials));
-    assert!(Arc::ptr_eq(&live.tokens, &ps.ports.live.tokens));
-    assert!(Arc::ptr_eq(&live_deps(&ps).tokens, &live.tokens));
-    assert!(ptr::addr_eq(
-        Arc::as_ptr(&http.executor),
-        Arc::as_ptr(&ps.ports.live.executor)
-    ));
-    assert!(Arc::ptr_eq(&http.clock, &ps.ports.live.clock));
     assert!(Arc::ptr_eq(&live.model_cost, &ps.model_cost));
     assert!(live.models.is_some());
 }
 
-// the HTTP routes read each configured endpoint's headers map, where a caller key header is named
+// _prepare_vertex_auth_headers builds its VertexBase per call, so each request's executor and SDK handles go when it ends
 #[tokio::test]
-async fn registration_http_auth_parts_keep_each_configured_headers_map() {
-    let ps = configured(concat!(
-        "general_settings:\n",
-        "  master_key: sk-b3629-master\n",
-        "  pass_through_endpoints:\n",
-        "    - path: /first\n",
-        "      target: http://127.0.0.1:9/first\n",
-        "      headers:\n",
-        "        litellm_user_api_key: x-first-key\n",
-        "    - path: /second\n",
-        "      target: http://127.0.0.1:9/second\n",
+async fn registration_each_http_request_drops_its_own_credential_executor() {
+    let http = VertexHttp::new(&configured(MASTER_KEY_CONFIG));
+    let first = http.request_deps();
+    let second = http.request_deps();
+    assert!(!ptr::addr_eq(
+        Arc::as_ptr(&first.auth.executor),
+        Arc::as_ptr(&second.auth.executor)
     ));
+    let released = Arc::downgrade(&first.auth.executor);
+    drop(first);
+    assert!(released.upgrade().is_none());
+}
+
+// general_settings is read on each call, so a pass-through endpoint stored after mount names its caller key header
+#[tokio::test]
+async fn registration_http_auth_reads_endpoint_headers_stored_after_mount() {
+    let ps = configured(MASTER_KEY_CONFIG);
+    let http = VertexHttp::new(&ps);
+    assert!(http.request_deps().auth.endpoint_headers.is_empty());
+    store_general_setting(&ps, STORED_ENDPOINTS);
     let expected = IndexMap::from([(
         "litellm_user_api_key".to_owned(),
         Json::Text("x-first-key".to_owned()),
     )]);
-    let http = vertex_deps(&ps).auth;
-    assert_eq!(http.endpoint_headers, vec![expected]);
+    let auth = http.request_deps().auth;
+    assert_eq!(auth.endpoint_headers, vec![expected]);
     assert_eq!(
-        http.master_key.as_ref().map(ExposeSecret::expose_secret),
+        auth.master_key.as_ref().map(ExposeSecret::expose_secret),
         Some("sk-b3629-master")
     );
+}
+
+// a stored value that is not a list of endpoints names no caller key header, as LiteLLM's isinstance check skips it
+#[tokio::test]
+async fn registration_http_auth_skips_a_stored_endpoint_value_that_is_not_a_list() {
+    let ps = configured(MASTER_KEY_CONFIG);
+    store_general_setting(&ps, r#""not a list""#);
+    let http = VertexHttp::new(&ps);
+    assert!(http.request_deps().auth.endpoint_headers.is_empty());
 }
