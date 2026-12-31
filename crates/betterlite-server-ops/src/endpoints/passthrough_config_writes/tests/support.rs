@@ -310,17 +310,19 @@ pub(crate) fn seeded(id: &str, path: &str) -> PassThroughEndpoint {
     }
 }
 
-pub(crate) fn seed(registry: &SharedPassThroughRoutes, items: &[(&str, &str)]) {
+pub(crate) async fn seed(registry: &SharedPassThroughRoutes, items: &[(&str, &str)]) {
     let endpoints: Vec<PassThroughEndpoint> =
         items.iter().map(|(id, path)| seeded(id, path)).collect();
     initialize_pass_through_endpoints(registry, &endpoints, None, &secrets(), &environment(&[]))
+        .await
         .expect("seed");
 }
 
-pub(crate) fn seed_subpath(registry: &SharedPassThroughRoutes, id: &str, path: &str) {
+pub(crate) async fn seed_subpath(registry: &SharedPassThroughRoutes, id: &str, path: &str) {
     let mut endpoint = seeded(id, path);
     endpoint.include_subpath = Some(Json::Bool(true));
     initialize_pass_through_endpoints(registry, &[endpoint], None, &secrets(), &environment(&[]))
+        .await
         .expect("seed");
 }
 
