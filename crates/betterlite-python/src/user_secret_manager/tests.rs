@@ -524,10 +524,9 @@ fn user_manager_inputs_outside_the_types_build_no_state(
             settings,
             ..VAULT
         };
-        let error = manager_state(py, inputs(&module, &client, manager)).unwrap_err();
         assert!(matches!(
-            error,
-            UserManagerError::System { .. } | UserManagerError::Settings { .. }
+            manager_state(py, inputs(&module, &client, manager)),
+            Err(UserManagerError::System { .. } | UserManagerError::Settings { .. })
         ));
     });
 }

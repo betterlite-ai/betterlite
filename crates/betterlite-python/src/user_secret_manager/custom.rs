@@ -40,15 +40,8 @@ impl CustomSecretManager for PythonCustomManager {
         Box::pin(async move {
             let runtime = Handle::try_current()
                 .map_err(|source| host_failure(CustomSecretOperation::AsyncRead, source))?;
-            let read = runtime.spawn_blocking(move || {
-                Python::attach(|py| {
-                    let coroutine =
-                        read_call(py, object.bind(py), ASYNC_READ, &name, params.as_ref());
-                    let answer = coroutine
-                        .and_then(|pending| py.import("asyncio")?.call_method1("run", (pending,)));
-                    answer_text(ASYNC_READ, &raised(py, ASYNC_READ, answer)?)
-                })
-            });
+            let read = runtime
+                .spawn_blocking(move || read_answer(&object, ASYNC_READ, &name, params.as_ref()));
             read.await
                 .map_err(|source| host_failure(CustomSecretOperation::AsyncRead, source))?
                 .map_err(|error| custom_failure(CustomSecretOperation::AsyncRead, error))
@@ -61,18 +54,27 @@ impl CustomSecretManager for PythonCustomManager {
         secret_name: &str,
         optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
-        Python::attach(|py| {
-            let answer = read_call(
-                py,
-                self.object.bind(py),
-                SYNC_READ,
-                secret_name,
-                optional_params,
-            );
-            answer_text(SYNC_READ, &raised(py, SYNC_READ, answer)?)
-        })
-        .map_err(|error| custom_failure(CustomSecretOperation::SyncRead, error))
+        read_answer(&self.object, SYNC_READ, secret_name, optional_params)
+            .map_err(|error| custom_failure(CustomSecretOperation::SyncRead, error))
     }
+}
+
+fn read_answer(
+    object: &Py<PyAny>,
+    method: &'static str,
+    secret_name: &str,
+    params: Option<&CustomParams>,
+) -> Result<Option<SecretString>, UserManagerError> {
+    Python::attach(|py| {
+        let called = read_call(py, object.bind(py), method, secret_name, params);
+        // async_read_secret returns a coroutine, run to its end under its own asyncio loop on this blocking thread
+        let answer = if method == ASYNC_READ {
+            called.and_then(|pending| py.import("asyncio")?.call_method1("run", (pending,)))
+        } else {
+            called
+        };
+        answer_text(method, &raised(py, method, answer)?)
+    })
 }
 
 fn read_call<'py>(
@@ -111,7 +113,7 @@ where
 
 fn custom_failure(operation: CustomSecretOperation, error: UserManagerError) -> CustomSecretError {
     match error {
-        UserManagerError::Raised { method: _, source } => {
+        UserManagerError::Raised { source, .. } => {
             CustomSecretError::Operation(CustomOperationFailure {
                 operation,
                 exception_type: source.type_name,
