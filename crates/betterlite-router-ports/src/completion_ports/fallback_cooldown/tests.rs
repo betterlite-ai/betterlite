@@ -69,6 +69,10 @@ fn configured_walks(settings: &str, policy: Option<Json>) -> LoggedFallbacks {
             .insert("allowed_fails_policy".to_owned(), value);
     }
     let router = ProxyRouter::build(parts(vec![primary, backup])).unwrap();
+    walks_over(router, settings)
+}
+
+fn walks_over(router: ProxyRouter, settings: &str) -> LoggedFallbacks {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -460,10 +464,14 @@ impl GenericCallExecutor for Embeddings {
     }
 }
 
-fn embedding_router(walks: &Arc<LoggedFallbacks>, executor: Arc<Embeddings>) -> RouterSingleCalls {
+fn embedding_router(
+    walks: &Arc<LoggedFallbacks>,
+    executor: Arc<Embeddings>,
+    chain: &str,
+) -> RouterSingleCalls {
     let source = &walks.walk.source;
     let router = source.current().unwrap();
-    install_applied(&router, &[("fallbacks", CHAIN)]);
+    install_applied(&router, &[("fallbacks", chain)]);
     let gateway = completion(
         router,
         Arc::default(),
@@ -487,22 +495,16 @@ fn embedding_router(walks: &Arc<LoggedFallbacks>, executor: Arc<Embeddings>) -> 
     .unwrap()
 }
 
-#[rstest]
-#[case::retry_skip_only(None, 0, 0)]
-#[case::server_stamp(Some(BACKUP), 0, 1)]
-#[case::distinct_ids(Some(PRIMARY), 1, 0)]
-#[tokio::test]
-async fn logged_embedding_fallback_keeps_the_retry_skip_id_out_of_cooldown(
-    #[case] failed_id: Option<&'static str>,
-    #[case] primary_count: i64,
-    #[case] backup_count: i64,
-) {
-    let walks = Arc::new(logged_walks());
+async fn embedding_attempts(
+    walks: &Arc<LoggedFallbacks>,
+    chain: &str,
+    failed_id: Option<&'static str>,
+) -> Vec<String> {
     let executor = Arc::new(Embeddings {
         seen: Mutex::default(),
         failed_id,
     });
-    let calls = embedding_router(&walks, Arc::clone(&executor));
+    let calls = embedding_router(walks, Arc::clone(&executor), chain);
     let scope = AttemptScope {
         logging: Some(handle(LoggingEvent::SyncFailure, false)),
         caller: None,
@@ -518,13 +520,50 @@ async fn logged_embedding_fallback_keeps_the_retry_skip_id_out_of_cooldown(
         panic!("the embedding executor returned a provider error");
     };
     assert_eq!(failure.failed_deployment_id, None);
-    assert_eq!(*executor.seen.lock().unwrap(), [PRIMARY, BACKUP]);
+    executor.seen.lock().unwrap().clone()
+}
+
+#[rstest]
+#[case::retry_skip_only(None, 0, 0)]
+#[case::server_stamp(Some(BACKUP), 0, 1)]
+#[case::distinct_ids(Some(PRIMARY), 1, 0)]
+#[tokio::test]
+async fn logged_embedding_fallback_keeps_the_retry_skip_id_out_of_cooldown(
+    #[case] failed_id: Option<&'static str>,
+    #[case] primary_count: i64,
+    #[case] backup_count: i64,
+) {
+    let walks = Arc::new(logged_walks());
+    let seen = embedding_attempts(&walks, CHAIN, failed_id).await;
+    assert_eq!(seen, [PRIMARY, BACKUP]);
     let ids = [PRIMARY.to_owned(), BACKUP.to_owned()];
     let cooling = walks.service.local_cooling_ids(&ids).unwrap();
     assert_eq!(cooling, failed_id.as_slice());
     let counters = &walks.service.counters;
     assert_eq!(counters.failures_for_minute(PRIMARY), primary_count);
     assert_eq!(counters.failures_for_minute(BACKUP), backup_count);
+}
+
+#[tokio::test]
+async fn embedding_retry_excludes_the_pick_but_cools_only_the_provider_stamp() {
+    let primary = entry("chat", PRIMARY, "openai/gpt-4o");
+    let mut backup = entry("backup", BACKUP, "openai/gpt-4o-mini");
+    // Simple shuffle can pick the unweighted spare only after the retry excludes the backup.
+    backup
+        .litellm_params
+        .insert("weight".to_owned(), Json::Number(Number::from(1_u32)));
+    let spare = entry("backup", "dep-spare", "openai/gpt-4.1");
+    let router = ProxyRouter::build(parts(vec![primary, backup, spare])).unwrap();
+    let walks = Arc::new(walks_over(router, ""));
+    let chain = r#"[{"chat":[{"model":"backup","num_retries":1}]}]"#;
+    let seen = embedding_attempts(&walks, chain, Some(PRIMARY)).await;
+    assert_eq!(seen, [PRIMARY, BACKUP, "dep-spare"]);
+    let ids = [PRIMARY, BACKUP, "dep-spare"].map(str::to_owned);
+    let service = &walks.service;
+    assert_eq!(service.local_cooling_ids(&ids).unwrap(), [PRIMARY]);
+    assert_eq!(service.counters.failures_for_minute(PRIMARY), 1);
+    assert_eq!(service.counters.failures_for_minute(BACKUP), 0);
+    assert_eq!(service.counters.failures_for_minute("dep-spare"), 0);
 }
 
 struct RetryOnly(Mutex<Vec<Option<Json>>>);
